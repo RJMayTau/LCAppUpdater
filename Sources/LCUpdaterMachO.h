@@ -34,7 +34,7 @@ FOUNDATION_EXPORT NSUInteger LCUpdaterFindArm64CodeSignatures(
 /// executable would pass attachment and only be SIGKILLed at launch. The
 /// user-space page-hash verification, the requirement that CodeDirectory
 /// coverage reach the signature blob, and the kernel coverage write-back
-/// consistency check together keep a signing error, a corrupted executable,
+/// check together keep a signing error, a corrupted executable,
 /// or a non-executable Mach-O from being mistaken for a successful install.
 /// A symlinked final path, directories, non-arm64 files, dylibs, malformed
 /// signature commands, and invalid signatures return NO.

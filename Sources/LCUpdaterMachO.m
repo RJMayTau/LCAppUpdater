@@ -598,21 +598,32 @@ static bool LCUpdaterVerifySignaturePageHashes(int fd,
     return false;
 }
 
-// F_ADDFILESIGS_RETURN writes the signature-coverage end offset back into
-// fs_file_start ("return end offset in structure on success", xnu fcntl.h).
-// In the kernel this is csb_end_offset, documented in ubc_internal.h as
-// "Blob coverage area end, from csb_base_offset" — relative to the slice
-// base, i.e. the CodeDirectory codeLimit whose pages were just verified;
+// F_ADDFILESIGS_RETURN writes a signature-coverage end offset back into
+// fs_file_start ("return end offset in structure on success", xnu fcntl.h);
 // dyld stores it as the covered code length and rejects segments extending
-// past it. The relative reading cannot be confirmed without a fat-file
-// device test, so accept exactly the relative value or exactly the absolute
-// (sliceOffset + codeLimit) value and reject anything else: the kernel must
-// have attached the same coverage that was verified page by page, not a
-// shorter one that would only fail at load.
-static bool LCUpdaterCoverageEndIsConsistent(uint64_t coverageEnd,
-                                             uint64_t sliceOffset,
-                                             uint64_t codeLimit) {
-    return coverageEnd == codeLimit || coverageEnd == sliceOffset + codeLimit;
+// past it. The exact reported value is not documented: it may be the
+// CodeDirectory codeLimit, that value rounded up to a page boundary, the
+// end of the signature blob, or an absolute file offset rather than a
+// slice-relative one. Requiring exact equality with codeLimit (or
+// sliceOffset + codeLimit) was an unverified assumption about those
+// semantics, made in the same change after which macOS CI false-rejected
+// every legitimately signed executable — fat /bin/ls, a thin ad-hoc-signed
+// binary, and a bundle copy — all of which passed kernel attachment before
+// the check existed. The Mach-O tests now print the actual write-back
+// value next to codeLimit so the semantics are visible in the CI log.
+//
+// Accept any reported coverage reaching at least the verified codeLimit;
+// reject only provably short coverage. This does not reopen
+// short-coverage acceptance: a CodeDirectory whose codeLimit falls short
+// of LC_CODE_SIGNATURE.dataoff is rejected before the kernel is consulted,
+// and every CodeDirectory in the SuperBlob must verify page by page with
+// the same codeLimit, so the kernel cannot attach a shorter-coverage
+// directory than the one verified here. The write-back check is defense in
+// depth against the kernel reporting coverage shorter than what was
+// verified, not the primary short-coverage gate.
+static bool LCUpdaterCoverageEndCoversCodeLimit(uint64_t coverageEnd,
+                                                uint64_t codeLimit) {
+    return coverageEnd >= codeLimit;
 }
 // === LCUpdater portable core end ===
 
@@ -629,11 +640,11 @@ static BOOL LCUpdaterKernelAcceptsCodeSignature(int fd,
     if (fcntl(fd, F_ADDFILESIGS_RETURN, &signatures) == -1) {
         return NO;
     }
-    // The kernel must have attached the same coverage whose pages were
-    // verified above; see LCUpdaterCoverageEndIsConsistent.
+    // The kernel must not report coverage shorter than the codeLimit whose
+    // pages were verified above; see LCUpdaterCoverageEndCoversCodeLimit.
     if (signatures.fs_file_start < 0 ||
-        !LCUpdaterCoverageEndIsConsistent((uint64_t)signatures.fs_file_start,
-                                          sliceOffset, codeLimit)) {
+        !LCUpdaterCoverageEndCoversCodeLimit((uint64_t)signatures.fs_file_start,
+                                             codeLimit)) {
         return NO;
     }
 
