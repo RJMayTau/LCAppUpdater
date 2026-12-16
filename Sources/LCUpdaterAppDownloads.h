@@ -7,7 +7,7 @@
 NS_ASSUME_NONNULL_BEGIN
 
 FOUNDATION_EXPORT NSString * const LCUpdaterAppDownloadsDidChangeNotification;
-/// UserDefaults key for the per-app archive keep count (NSNumber, 1-3,
+/// UserDefaults key for the per-app archive keep count (NSNumber, 0-3,
 /// default 2). Included in the config-backup whitelist.
 FOUNDATION_EXPORT NSString * const LCUpdaterAppArchiveKeepCountDefaultsKey;
 /// UserDefaults key for the pause/resume map: remote URL string ->
@@ -19,8 +19,17 @@ FOUNDATION_EXPORT NSString * const LCUpdaterAppDownloadResumeMapDefaultsKey;
 /// the file name cannot carry. size/sha256 are only present for
 /// archives recorded by 1.5.17+ downloads (S1).
 FOUNDATION_EXPORT NSString * const LCUpdaterAppDownloadedIPAsDefaultsKey;
+/// Error domain/codes returned by archive deletion.
+FOUNDATION_EXPORT NSString * const LCUpdaterAppDownloadsDeleteErrorDomain;
+typedef NS_ENUM(NSInteger, LCUpdaterAppDownloadsDeleteErrorCode) {
+    LCUpdaterAppDownloadsDeleteErrorProtected = 1,
+    LCUpdaterAppDownloadsDeleteErrorNotFound,
+    LCUpdaterAppDownloadsDeleteErrorBusy,
+    LCUpdaterAppDownloadsDeleteErrorPermissionDenied,
+    LCUpdaterAppDownloadsDeleteErrorFailed
+};
 
-/// Effective per-app archive keep count (1-3; a missing or out-of-range
+/// Effective per-app archive keep count (0-3; a missing or out-of-range
 /// stored value means the default 2).
 NSUInteger LCUpdaterAppArchiveKeepCount(void);
 /// Global archive cap: 2 GB. When exceeded, the oldest archived IPAs
@@ -147,18 +156,30 @@ typedef NS_ENUM(NSInteger, LCUpdaterAppDownloadState) {
                   expectedSHA256:(nullable NSString *)expectedSHA256
                       completion:(void (^)(BOOL valid))completion;
 
-/// Delete one archived file (and its index entry).
-- (void)deleteArchivedIPA:(LCUpdaterArchivedIPA *)archived completion:(nullable void (^)(BOOL success))completion;
+/// Delete one archived file (and its index entry). Completion runs on the
+/// main queue with nil on success, or a localized LCUpdaterAppDownloadsDeleteErrorDomain
+/// error explaining a protection window, missing file, busy file, permission
+/// failure, or other filesystem error.
+- (void)deleteArchivedIPA:(LCUpdaterArchivedIPA *)archived completion:(nullable void (^)(NSError * _Nullable error))completion;
 /// Delete one archived file by path (and its index entry).
-- (void)deleteArchivedFileAtPath:(NSString *)path completion:(nullable void (^)(BOOL success))completion;
-/// Delete every archived file. Protected paths (an install handoff is
-/// using them) are skipped. Completion runs on the main queue.
-- (void)clearAllArchivesWithCompletion:(nullable void (^)(NSUInteger deletedCount))completion;
+- (void)deleteArchivedFileAtPath:(NSString *)path completion:(nullable void (^)(NSError * _Nullable error))completion;
+/// Delete every archived file that is not protected by an unconfirmed
+/// install handoff. Completion runs on the main queue with the deleted count
+/// and localized messages for files that were skipped or failed.
+- (void)clearAllArchivesWithCompletion:(nullable void (^)(NSUInteger deletedCount, NSArray<NSString *> *skippedMessages))completion;
 /// Re-run pruning now (e.g. after the keep count changes).
 - (void)pruneArchivesNow;
-/// Protect a path from pruning (an install handoff is using it).
-/// Protection expires after 30 minutes.
+/// Track an install handoff to LiveContainer. While unconfirmed, the path is
+/// protected from automatic pruning and manual deletion for up to 30 minutes.
+/// When LiveContainer records a successful installation at or after the
+/// handoff time, reconciliation releases the protection immediately; with
+/// keep count 0 the corresponding archive is then deleted automatically.
+- (void)beginInstallHandoffForPath:(NSString *)path bundleIdentifier:(nullable NSString *)bundleIdentifier;
+/// Legacy alias for beginInstallHandoffForPath:bundleIdentifier: with nil.
 - (void)protectPathFromPruning:(NSString *)path;
+/// Reconcile pending handoffs against LiveContainer's installed-app metadata.
+/// Safe to call repeatedly; runs off the main thread.
+- (void)reconcileInstallHandoffs;
 @end
 
 NS_ASSUME_NONNULL_END

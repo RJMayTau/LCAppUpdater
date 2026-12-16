@@ -1,0 +1,173 @@
+// LCAppUpdater — pure archive retention, install-handoff and deletion policy.
+// Copyright (c) 2026 LCAppUpdater contributors. MIT License.
+
+#import <Foundation/Foundation.h>
+
+NS_ASSUME_NONNULL_BEGIN
+
+/// Normalize a stored per-app keep-count preference. 0-3 are valid; a
+/// missing, Boolean, non-finite, non-number or out-of-range value falls
+/// back to the default 2.
+FOUNDATION_EXPORT NSUInteger LCUpdaterNormalizeAppArchiveKeepCount(id _Nullable stored);
+
+/// YES for a finite NSNumber that is not CFBoolean. JSON booleans decode as
+/// NSNumber subclasses, so exact Core Foundation type checking is required
+/// for numeric configuration values.
+FOUNDATION_EXPORT BOOL LCUpdaterConfigNumberIsValid(id _Nullable value);
+
+/// YES when `path` is a strict descendant of `rootDirectory`, every path
+/// component below the canonical root is an existing non-symlink directory,
+/// and the final entry exists without being a symlink. When
+/// `requireRegularFile` is YES, the final entry must also be a regular file.
+FOUNDATION_EXPORT BOOL LCUpdaterPathIsContainedInDirectory(
+    NSString * _Nullable path,
+    NSString * _Nullable rootDirectory,
+    BOOL requireRegularFile);
+
+/// Remove a regular file strictly contained in `rootDirectory` using a
+/// component-wise, no-symlink directory-fd walk followed by unlinkat.
+/// Symlinks, non-regular entries and paths outside the root fail closed;
+/// a missing file reports ENOENT in `error`.
+FOUNDATION_EXPORT BOOL LCUpdaterRemoveContainedRegularFile(
+    NSString * _Nullable path,
+    NSString * _Nullable rootDirectory,
+    NSError * _Nullable * _Nullable error);
+
+/// One archive entry, newest-first, fed to the pruning planner.
+@interface LCUpdaterArchivePlanEntry : NSObject
+@property (nonatomic, copy) NSString *path;
+@property (nonatomic, copy) NSString *groupKey;
+@property (nonatomic, assign) int64_t size;
++ (instancetype)entryWithPath:(NSString *)path
+                     groupKey:(NSString *)groupKey
+                         size:(int64_t)size;
+@end
+
+/// Return the entries to delete: per-app overflow first (only when keepCount
+/// is greater than zero), then oldest-first until the global cap is met.
+/// keepCount == 0 disables per-app pruning; successful-install cleanup owns
+/// those files instead. `exceptPath` and `protectedPaths` are never selected.
+FOUNDATION_EXPORT NSArray<LCUpdaterArchivePlanEntry *> *LCUpdaterPlanArchivePruning(
+    NSArray<LCUpdaterArchivePlanEntry *> *newestFirst,
+    NSUInteger keepCount,
+    int64_t maxBytes,
+    NSSet<NSString *> *protectedPaths,
+    NSString * _Nullable exceptPath);
+
+/// Installed-app metadata observed on disk for install-completion detection.
+@interface LCUpdaterInstalledAppMarker : NSObject
+@property (nonatomic, copy) NSString *bundleIdentifier;
+@property (nonatomic, strong, nullable) NSDate *installationDate;
+@property (nonatomic, copy, nullable) NSString *bundlePath;
+/// YES only when the installed bundle's actual regular main executable is a
+/// signed arm64 MH_EXECUTE accepted by the kernel. App-bundle `dontSign` and
+/// `is32bit` metadata are untrusted and never prove success.
+@property (nonatomic, assign) BOOL installationSucceeded;
++ (instancetype)markerWithBundleIdentifier:(NSString *)bundleIdentifier
+                          installationDate:(nullable NSDate *)installationDate
+                                bundlePath:(nullable NSString *)bundlePath
+                     installationSucceeded:(BOOL)installationSucceeded;
+@end
+
+/// Resolve the observed identity of an installed bundle from its
+/// `Info.plist` only. Post-install `LCAppInfo.plist` override fields
+/// (`doUseLCBundleId` / `LCOrignalBundleIdentifier`) are deliberately ignored
+/// so they cannot forge a match for a different expected handoff bundle.
+FOUNDATION_EXPORT NSString * _Nullable LCUpdaterObservedInstalledBundleIdentifier(
+    id _Nullable infoBundleIdentifier,
+    NSDictionary * _Nullable lcAppInfo);
+
+/// YES when a matching bundle has a LiveContainer installation timestamp at
+/// or after handoffDate. This means LiveContainer's install pass ended and no
+/// longer holds the source IPA, so manual deletion is safe. Bundle IDs are
+/// compared case-insensitively; an empty expectedBundleIdentifier never
+/// matches (deletion must not guess which app was installed).
+FOUNDATION_EXPORT BOOL LCUpdaterInstallHandoffFinished(
+    NSString * _Nullable expectedBundleIdentifier,
+    NSDate *handoffDate,
+    NSArray<LCUpdaterInstalledAppMarker *> *markers);
+
+/// YES only when a matching finished installation is also verified usable
+/// (`installationSucceeded == YES`). Only this permits keep=0 auto-deletion.
+FOUNDATION_EXPORT BOOL LCUpdaterInstallHandoffSucceeded(
+    NSString * _Nullable expectedBundleIdentifier,
+    NSDate *handoffDate,
+    NSArray<LCUpdaterInstalledAppMarker *> *markers);
+
+/// Combine the observable installation facts into the success bit used by the
+/// handoff policy. A missing executable or an unverified signature is never
+/// usable. The `signingIntentionallySkipped` argument is retained only for
+/// compatibility with the initial integration and is ignored: untrusted
+/// app-bundle skip metadata can never replace kernel signature acceptance.
+FOUNDATION_EXPORT BOOL LCUpdaterInstalledBundleIsUsable(
+    BOOL executableExists,
+    BOOL signingIntentionallySkipped,
+    BOOL codeSignatureValid);
+
+/// Minimal handoff metadata used to match pending installs against a newly
+/// written installationDate.
+@interface LCUpdaterPendingHandoffSummary : NSObject
+@property (nonatomic, copy) NSString *path;
+@property (nonatomic, copy, nullable) NSString *bundleIdentifier;
+@property (nonatomic, strong) NSDate *handoffDate;
++ (instancetype)summaryWithPath:(NSString *)path
+               bundleIdentifier:(nullable NSString *)bundleIdentifier
+                    handoffDate:(NSDate *)handoffDate;
+@end
+
+/// Validate and decode one persisted install-handoff record. The archive path
+/// must exist as a regular file strictly contained under `archiveDirectory`
+/// without symlink components. `handoffDate` must be a finite non-Boolean
+/// number, and `bundleIdentifier` (when present) must be a string. The
+/// persisted `completed` flag is intentionally ignored so restored handoffs
+/// must pass fresh reconciliation before any automatic deletion.
+FOUNDATION_EXPORT BOOL LCUpdaterParseInstallHandoffRecord(
+    id _Nullable record,
+    NSString * _Nullable archiveDirectory,
+    NSString * _Nullable * _Nullable outPath,
+    NSString * _Nullable * _Nullable outBundleIdentifier,
+    NSDate * _Nullable * _Nullable outHandoffDate);
+
+/// Return the paths whose bundle has a marker installed at or after the
+/// handoff time. LiveContainer has finished reading those IPAs, so their
+/// manual-delete protection can be released, but this does not prove that a
+/// particular IPA was the one installed or that signing succeeded.
+FOUNDATION_EXPORT NSSet<NSString *> *LCUpdaterFinishedHandoffPaths(
+    NSArray<LCUpdaterPendingHandoffSummary *> *pending,
+    NSArray<LCUpdaterInstalledAppMarker *> *markers);
+
+/// Return the paths eligible for keep=0 auto-deletion. LiveContainer ignores
+/// new install requests while another install is running, so when more than
+/// one handoff exists for the same bundle (case-insensitive) we cannot know
+/// which archive produced a new installationDate. In that ambiguous case no
+/// path is returned and every archive is retained for manual deletion/retry.
+/// A pending handoff without a bundle identifier cannot be matched to an app
+/// and could belong to any bundle, so it suppresses auto-deletion for every
+/// identified handoff until that ambiguity is gone.
+/// For a unique handoff, both completion and verified usability are required.
+FOUNDATION_EXPORT NSSet<NSString *> *LCUpdaterAutoDeleteHandoffPaths(
+    NSArray<LCUpdaterPendingHandoffSummary *> *pending,
+    NSArray<LCUpdaterInstalledAppMarker *> *markers);
+
+/// Automatic post-install deletion is only allowed for keep count 0 after a
+/// confirmed successful install, and only when the file is not currently
+/// busy. Failed, cancelled, signature-failed or unconfirmed installs (and
+/// keep count 1-3) always keep the file.
+FOUNDATION_EXPORT BOOL LCUpdaterShouldAutoDeleteAfterInstall(
+    NSUInteger keepCount,
+    BOOL installSucceeded,
+    BOOL fileBusy);
+
+typedef NS_ENUM(NSInteger, LCUpdaterArchiveDeleteFailure) {
+    LCUpdaterArchiveDeleteFailureNone = 0,
+    LCUpdaterArchiveDeleteFailureNotFound,
+    LCUpdaterArchiveDeleteFailureBusy,
+    LCUpdaterArchiveDeleteFailurePermissionDenied,
+    LCUpdaterArchiveDeleteFailureOther
+};
+
+/// Classify an NSFileManager deletion error, including wrapped POSIX errors.
+FOUNDATION_EXPORT LCUpdaterArchiveDeleteFailure LCUpdaterClassifyArchiveDeleteError(
+    NSError * _Nullable error);
+
+NS_ASSUME_NONNULL_END

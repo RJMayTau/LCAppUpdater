@@ -2,6 +2,7 @@
 // Copyright (c) 2026 LCAppUpdater contributors. MIT License.
 
 #import "LCUpdaterCore.h"
+#import "LCUpdaterAppDownloads.h"
 #import "LCUpdaterLog.h"
 #import "LCUpdaterService.h"
 #import "LCUpdaterUI.h"
@@ -221,6 +222,7 @@ NSString *LCUpdaterHomePath(void) {
     LCUpdaterRemoveLegacyEntryApp();
     LCUpdaterAttachFallbackGestures();
     [[LCUpdaterUI sharedUI] installOverlay];
+    [[LCUpdaterAppDownloadManager sharedManager] reconcileInstallHandoffs];
     // 1.5.16: paint from the shared on-disk source caches first (no network),
     // then let the cache-respecting refresh below update the stale sources.
     [[LCUpdaterService sharedService] loadCachedSnapshotWithCompletion:^(LCUpdaterSnapshot *snapshot) {
@@ -252,6 +254,7 @@ NSString *LCUpdaterHomePath(void) {
             }
             LCUpdaterAttachFallbackGestures();
             [[LCUpdaterUI sharedUI] installOverlay];
+            [[LCUpdaterAppDownloadManager sharedManager] reconcileInstallHandoffs];
             if (![name isEqualToString:UIWindowDidBecomeVisibleNotification]) {
                 [core refreshInBackground];
             }
@@ -289,7 +292,8 @@ static void LCAppUpdaterEntry(void) {
         return;
     }
     // Remove the old virtual .app before LiveContainer scans Documents/Applications.
-    // The always-on floating Apps-page button is the entry now (1.3.0).
+    // The always-on floating button is the entry now (1.3.0; page selection
+    // was added in 1.5.18).
     LCUpdaterClearLegacyFloatingButtonPreference();
     LCUpdaterClearStaleEntrySelection();
     LCUpdaterRemoveLegacyEntryApp();
