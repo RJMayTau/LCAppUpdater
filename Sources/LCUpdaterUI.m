@@ -9200,6 +9200,11 @@ static NSDictionary<NSString *, Class> *LCConfigBackupWhitelist(void) {
         // NSString/NSNumber are always JSON-safe; containers are checked.
         if (([value isKindOfClass:[NSArray class]] || [value isKindOfClass:[NSDictionary class]]) &&
             ![NSJSONSerialization isValidJSONObject:value]) { continue; }
+        if ([key isEqualToString:LCUpdaterAppBindingsDefaultsKey]) {
+            // Bindings persisted before credential redaction must not
+            // leak source-URL credentials into an exported file.
+            value = LCUpdaterSanitizedAppBindings(value);
+        }
         prefs[key] = value;
     }
     NSISO8601DateFormatter *iso = [[NSISO8601DateFormatter alloc] init];
@@ -9276,6 +9281,9 @@ static NSDictionary<NSString *, Class> *LCConfigBackupWhitelist(void) {
                 }
                 value = @(interval);
             }
+        }
+        if ([key isEqualToString:LCUpdaterAppBindingsDefaultsKey]) {
+            value = LCUpdaterSanitizedAppBindings(value);
         }
         [defaults setObject:value forKey:key];
         restored++;

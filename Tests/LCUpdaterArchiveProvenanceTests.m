@@ -7,6 +7,7 @@
 #import "LCUpdaterArchiveStore.h"
 #import "LCUpdaterDownloadURLPolicy.h"
 #import <CommonCrypto/CommonDigest.h>
+#import <limits.h>
 
 @interface LCMemoryStorage : NSObject <LCUpdaterPreferenceStorage>
 @property (nonatomic, strong) NSMutableDictionary *values;
@@ -166,12 +167,81 @@ int main(void) {
                             [NSURL URLWithString:@"https://example.com/apps.json?token=b"],
                             @"App"),
                         @"binding identity matches GitHub case and canonical JSON query");
+    NSDictionary *namedBinding = @{
+        @"kind": @"json",
+        @"url": @"https://example.com/apps.json",
+        @"appName": @"App",
+    };
+    NSDictionary *unnamedBinding = @{
+        @"kind": @"json",
+        @"url": @"https://example.com/apps.json",
+    };
+    failures += LCCheck(!LCUpdaterBindingMatchesSource(
+                            namedBinding, NO, nil,
+                            [NSURL URLWithString:@"https://example.com/apps.json"],
+                            nil) &&
+                        !LCUpdaterBindingMatchesSource(
+                            namedBinding, NO, nil,
+                            [NSURL URLWithString:@"https://example.com/apps.json"],
+                            @"") &&
+                        LCUpdaterBindingMatchesSource(
+                            unnamedBinding, NO, nil,
+                            [NSURL URLWithString:@"https://example.com/apps.json"],
+                            nil),
+                        @"named binding never matches a nil or empty app name");
+    NSDictionary *legacyBindings = @{
+        @"Com.Example.One": @{
+            @"kind": @"json",
+            @"url": @"https://user:pass-one@example.com/apps.json?token=secret-one",
+            @"sourceName": @"https://user:pass-one@example.com/apps.json?token=secret-one",
+            @"appName": @"App",
+            @"nested": @{@"mirror": @"https://user:pass-two@example.net/a.json?token=secret-two"},
+        },
+        @"com.example.two": @{
+            @"kind": @"github",
+            @"repo": @"https://user:pass-three@github.com/Owner/Repo.git?token=secret-three",
+            @"sourceName": @"GitHub · Owner/Repo",
+            @"appName": @"Other",
+        },
+        @"com.example.malformed": @"not-a-binding",
+    };
+    NSDictionary *sanitizedBindings = LCUpdaterSanitizedAppBindings(legacyBindings);
+    NSString *sanitizedText = [sanitizedBindings description];
+    failures += LCCheck(sanitizedBindings.count == 2 &&
+                        sanitizedBindings[@"com.example.one"] != nil &&
+                        ![sanitizedText containsString:@"pass-one"] &&
+                        ![sanitizedText containsString:@"secret-one"] &&
+                        ![sanitizedText containsString:@"pass-two"] &&
+                        ![sanitizedText containsString:@"secret-two"] &&
+                        ![sanitizedText containsString:@"pass-three"] &&
+                        ![sanitizedText containsString:@"secret-three"] &&
+                        [sanitizedBindings[@"com.example.one"][@"sourceName"]
+                            isEqualToString:@"example.com"] &&
+                        [sanitizedBindings[@"com.example.two"][@"repo"]
+                            isEqualToString:@"Owner/Repo"] &&
+                        [LCUpdaterSanitizedAppBindings(sanitizedBindings)
+                            isEqualToDictionary:sanitizedBindings] &&
+                        LCUpdaterBindingMatchesSource(
+                            sanitizedBindings[@"com.example.one"], NO, nil,
+                            [NSURL URLWithString:
+                                @"https://user:pass-one@example.com/apps.json?token=secret-one"],
+                            @"app") &&
+                        LCUpdaterBindingMatchesSource(
+                            sanitizedBindings[@"com.example.two"], YES,
+                            @"owner/repo", nil, @"Other"),
+                        @"all legacy bindings migrate without plaintext credentials");
     failures += LCCheck(LCUpdaterNormalizedDeclaredSize(@0) == nil &&
                         LCUpdaterNormalizedDeclaredSize(@2.5) == nil &&
                         [LCUpdaterNormalizedDeclaredSize(@123.0) isEqualToNumber:@123] &&
                         [LCUpdaterNormalizedDeclaredSize(@"123") isEqualToNumber:@123] &&
                         LCUpdaterNormalizedDeclaredSize(@"12.5") == nil &&
                         LCUpdaterNormalizedDeclaredSize(@YES) == nil &&
+                        [LCUpdaterNormalizedDeclaredSize(@(LLONG_MAX))
+                            isEqualToNumber:@(LLONG_MAX)] &&
+                        LCUpdaterNormalizedDeclaredSize(@9223372036854775808.0) == nil &&
+                        [LCUpdaterNormalizedDeclaredSize(@"9223372036854775807")
+                            isEqualToNumber:@(LLONG_MAX)] &&
+                        LCUpdaterNormalizedDeclaredSize(@"9223372036854775808") == nil &&
                         LCUpdaterNormalizedDeclaredSHA256(@"not-hex") == nil &&
                         LCUpdaterNormalizedDeclaredSHA256(
                             @"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA").length == 64,

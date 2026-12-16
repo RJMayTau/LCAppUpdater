@@ -539,41 +539,38 @@ static UIImage *LCLoadAppIcon(NSString *bundlePath, NSDictionary *info) {
 
 #pragma mark - Manual app bindings (1.5.1)
 
+/// Load every stored binding through the credential sanitizer and write
+/// the migrated dictionary back when anything changed. Bindings persisted
+/// before redaction existed can carry credential-bearing source URLs;
+/// sanitizing only the binding being saved would leave the rest in
+/// plaintext until each happened to be re-saved.
+- (NSDictionary *)sanitizedStoredAppBindings {
+    NSDictionary *stored = LCSafeDictionary(
+        [[self defaults] dictionaryForKey:LCUpdaterAppBindingsDefaultsKey]);
+    NSDictionary *sanitized = LCUpdaterSanitizedAppBindings(stored);
+    if (stored && ![sanitized isEqualToDictionary:stored]) {
+        [[self defaults] setObject:sanitized
+                            forKey:LCUpdaterAppBindingsDefaultsKey];
+    }
+    return sanitized;
+}
+
 - (nullable NSDictionary *)appBindingForBundleIdentifier:(NSString *)bundleIdentifier {
     NSString *key = LCSafeString(bundleIdentifier).lowercaseString;
     if (key.length == 0) {
         return nil;
     }
-    NSDictionary *all = LCSafeDictionary([[self defaults] dictionaryForKey:LCUpdaterAppBindingsDefaultsKey]);
+    NSDictionary *all = [self sanitizedStoredAppBindings];
     return LCSafeDictionary(all[key]);
 }
 
 - (void)saveAppBinding:(NSDictionary *)binding forBundleIdentifier:(NSString *)bundleIdentifier {
     NSString *key = LCSafeString(bundleIdentifier).lowercaseString;
-    if (key.length == 0 || ![binding isKindOfClass:[NSDictionary class]]) {
+    NSDictionary *sanitized = LCUpdaterSanitizedAppBinding(binding);
+    if (key.length == 0 || !sanitized) {
         return;
     }
-    NSMutableDictionary *all = [NSMutableDictionary dictionary];
-    NSDictionary *stored = LCSafeDictionary([[self defaults] dictionaryForKey:LCUpdaterAppBindingsDefaultsKey]);
-    if (stored) {
-        [all addEntriesFromDictionary:stored];
-    }
-    NSMutableDictionary *sanitized = [binding mutableCopy];
-    NSString *boundURL = LCSafeString(binding[@"url"]);
-    if (boundURL.length) {
-        NSString *canonical = LCUpdaterCanonicalArchiveURLStringFromString(boundURL);
-        if (canonical.length) {
-            sanitized[@"url"] = canonical;
-        } else {
-            [sanitized removeObjectForKey:@"url"];
-        }
-    }
-    NSString *sourceName = LCSafeString(binding[@"sourceName"]);
-    if (sourceName.length &&
-        LCUpdaterCanonicalArchiveURLStringFromString(sourceName).length) {
-        NSURL *nameURL = [NSURL URLWithString:sourceName];
-        sanitized[@"sourceName"] = nameURL.host.length ? nameURL.host : @"";
-    }
+    NSMutableDictionary *all = [[self sanitizedStoredAppBindings] mutableCopy];
     all[key] = sanitized;
     [[self defaults] setObject:all forKey:LCUpdaterAppBindingsDefaultsKey];
 }
@@ -583,7 +580,7 @@ static UIImage *LCLoadAppIcon(NSString *bundlePath, NSDictionary *info) {
     if (key.length == 0) {
         return;
     }
-    NSDictionary *stored = LCSafeDictionary([[self defaults] dictionaryForKey:LCUpdaterAppBindingsDefaultsKey]);
+    NSDictionary *stored = [self sanitizedStoredAppBindings];
     if (!stored[key]) {
         return;
     }

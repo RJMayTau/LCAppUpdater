@@ -5,8 +5,10 @@
 #import "LCUpdaterArchivePolicy.h"
 #import <CommonCrypto/CommonDigest.h>
 #import <CoreFoundation/CoreFoundation.h>
+#import <errno.h>
 #import <limits.h>
 #import <math.h>
+#import <stdlib.h>
 #import <string.h>
 
 NSString * const LCUpdaterArchiveIndexSchemaKey = @"schemaVersion";
@@ -281,17 +283,58 @@ NSString *LCUpdaterNormalizedSourceKey(NSString *sourceKey) {
 }
 
 NSNumber *LCUpdaterNormalizedDeclaredSize(id value) {
-    NSNumber *number = nil;
     if ([value isKindOfClass:[NSNumber class]]) {
-        number = (NSNumber *)value;
+        NSNumber *number = (NSNumber *)value;
         if (CFGetTypeID((CFTypeRef)number) == CFBooleanGetTypeID()) {
             return nil;
         }
-    } else if ([value isKindOfClass:[NSString class]]) {
+        if (!CFNumberIsFloatType((CFNumberRef)number)) {
+            const char *type = number.objCType;
+            if (type && (strcmp(type, @encode(unsigned char)) == 0 ||
+                         strcmp(type, @encode(unsigned short)) == 0 ||
+                         strcmp(type, @encode(unsigned int)) == 0 ||
+                         strcmp(type, @encode(unsigned long)) == 0 ||
+                         strcmp(type, @encode(unsigned long long)) == 0)) {
+                unsigned long long unsignedSize = number.unsignedLongLongValue;
+                if (unsignedSize == 0 ||
+                    unsignedSize > (unsigned long long)LLONG_MAX) {
+                    return nil;
+                }
+                return @((long long)unsignedSize);
+            }
+            long long size = number.longLongValue;
+            return size > 0 ? @(size) : nil;
+        }
+        double size = number.doubleValue;
+        // (double)LLONG_MAX rounds up to exactly 2^63, so the bound must
+        // be strict: converting 2^63 to long long would be undefined.
+        if (!(size > 0) || size != floor(size) || size >= 9223372036854775808.0) {
+            return nil;
+        }
+        return @((long long)size);
+    }
+    if ([value isKindOfClass:[NSString class]]) {
         NSString *text = [(NSString *)value stringByTrimmingCharactersInSet:
             [NSCharacterSet whitespaceAndNewlineCharacterSet]];
         if (text.length == 0) {
             return nil;
+        }
+        // Plain integer strings parse exactly (LLONG_MAX included);
+        // decimal/exponent spellings fall through to the double path.
+        const char *utf8 = text.UTF8String;
+        BOOL plainInteger = utf8 && utf8[0] != '\0';
+        for (NSUInteger i = (utf8 && utf8[0] == '+') ? 1 : 0;
+             plainInteger && utf8[i] != '\0'; i++) {
+            plainInteger = utf8[i] >= '0' && utf8[i] <= '9';
+        }
+        if (plainInteger && (utf8[0] != '+' || text.length > 1)) {
+            errno = 0;
+            char *end = NULL;
+            long long parsed = strtoll(utf8, &end, 10);
+            if (errno == ERANGE || !end || *end != '\0' || parsed <= 0) {
+                return nil;
+            }
+            return @(parsed);
         }
         NSScanner *scanner = [NSScanner scannerWithString:text];
         scanner.locale = [NSLocale localeWithLocaleIdentifier:@"en_US_POSIX"];
@@ -299,15 +342,13 @@ NSNumber *LCUpdaterNormalizedDeclaredSize(id value) {
         if (![scanner scanDouble:&parsed] || !scanner.isAtEnd) {
             return nil;
         }
-        number = @(parsed);
-    } else {
-        return nil;
+        if (!(parsed > 0) || parsed != floor(parsed) ||
+            parsed >= 9223372036854775808.0) {
+            return nil;
+        }
+        return @((long long)parsed);
     }
-    double size = number.doubleValue;
-    if (!(size > 0) || size != floor(size) || size > (double)LLONG_MAX) {
-        return nil;
-    }
-    return @(number.longLongValue);
+    return nil;
 }
 
 NSString *LCUpdaterNormalizedDeclaredSHA256(id value) {
@@ -360,10 +401,172 @@ BOOL LCUpdaterBindingMatchesSource(NSDictionary *binding,
         }
         id nameValue = binding[@"appName"];
         NSString *boundName = [nameValue isKindOfClass:[NSString class]] ? nameValue : @"";
-        return boundName.length == 0 ||
-            [appName caseInsensitiveCompare:boundName] == NSOrderedSame;
+        if (boundName.length == 0) {
+            return YES;
+        }
+        // Messaging nil returns NSOrderedSame (0), which would match any
+        // bound name; a missing candidate name must never match a named
+        // binding.
+        if (appName.length == 0) {
+            return NO;
+        }
+        return [appName caseInsensitiveCompare:boundName] == NSOrderedSame;
     }
     return NO;
+}
+
+static NSString *LCUpdaterSanitizedBindingString(NSString *text) {
+    if ([text rangeOfString:@"://"].location == NSNotFound) {
+        return text;
+    }
+    NSString *canonical = LCUpdaterCanonicalArchiveURLStringFromString(text);
+    if (canonical.length) {
+        return canonical;
+    }
+    NSString *digest = LCUpdaterArchiveHexDigest(text);
+    return digest.length ? [@"invalid-url-sha256:" stringByAppendingString:digest] : @"";
+}
+
+static id LCUpdaterSanitizedBindingValue(id value) {
+    if ([value isKindOfClass:[NSString class]]) {
+        return LCUpdaterSanitizedBindingString((NSString *)value);
+    }
+    if ([value isKindOfClass:[NSDictionary class]]) {
+        NSMutableDictionary *out = [NSMutableDictionary dictionary];
+        for (id key in (NSDictionary *)value) {
+            if (![key isKindOfClass:[NSString class]]) {
+                continue;
+            }
+            id sanitized = LCUpdaterSanitizedBindingValue(((NSDictionary *)value)[key]);
+            if (sanitized) {
+                out[LCUpdaterSanitizedBindingString((NSString *)key)] = sanitized;
+            }
+        }
+        return out;
+    }
+    if ([value isKindOfClass:[NSArray class]]) {
+        NSMutableArray *out = [NSMutableArray array];
+        for (id item in (NSArray *)value) {
+            id sanitized = LCUpdaterSanitizedBindingValue(item);
+            [out addObject:sanitized ?: [NSNull null]];
+        }
+        return out;
+    }
+    if ([value isKindOfClass:[NSNumber class]] ||
+        [value isKindOfClass:[NSDate class]] ||
+        [value isKindOfClass:[NSData class]] ||
+        [value isKindOfClass:[NSNull class]]) {
+        return value;
+    }
+    return nil;
+}
+
+static NSString *LCUpdaterSanitizedBindingSourceName(NSString *sourceName) {
+    if ([sourceName rangeOfString:@"://"].location == NSNotFound) {
+        return sourceName;
+    }
+    NSString *canonical = LCUpdaterCanonicalArchiveURLStringFromString(sourceName);
+    NSString *host = canonical.length ? [NSURL URLWithString:canonical].host : nil;
+    return host.length ? host : @"";
+}
+
+static NSString *LCUpdaterSanitizedBindingRepo(NSString *repo) {
+    NSString *text = [repo stringByTrimmingCharactersInSet:
+        [NSCharacterSet whitespaceAndNewlineCharacterSet]];
+    if ([text rangeOfString:@"://"].location != NSNotFound) {
+        NSURL *url = [NSURL URLWithString:text];
+        NSMutableArray<NSString *> *parts = [NSMutableArray array];
+        for (NSString *part in [url.path componentsSeparatedByString:@"/"]) {
+            if (part.length) {
+                [parts addObject:part];
+            }
+        }
+        if (parts.count < 2) {
+            return nil;
+        }
+        NSString *owner = parts[parts.count - 2];
+        NSString *name = parts.lastObject;
+        if ([name.lowercaseString hasSuffix:@".git"]) {
+            name = [name substringToIndex:name.length - 4];
+        }
+        return owner.length && name.length
+            ? [NSString stringWithFormat:@"%@/%@", owner, name] : nil;
+    }
+    NSRange query = [text rangeOfCharacterFromSet:
+        [NSCharacterSet characterSetWithCharactersInString:@"?#"]];
+    if (query.location != NSNotFound) {
+        text = [text substringToIndex:query.location];
+    }
+    NSRange at = [text rangeOfString:@"@" options:NSBackwardsSearch];
+    if (at.location != NSNotFound) {
+        text = [text substringFromIndex:at.location + 1];
+        NSRange colon = [text rangeOfString:@":"];
+        NSRange slash = [text rangeOfString:@"/"];
+        if (colon.location != NSNotFound && slash.location != NSNotFound &&
+            slash.location > colon.location) {
+            text = [text substringFromIndex:colon.location + 1];
+        }
+    }
+    if ([text.lowercaseString hasSuffix:@".git"]) {
+        text = [text substringToIndex:text.length - 4];
+    }
+    return text.length ? text : nil;
+}
+
+NSDictionary *LCUpdaterSanitizedAppBinding(NSDictionary *binding) {
+    if (![binding isKindOfClass:[NSDictionary class]]) {
+        return nil;
+    }
+    NSMutableDictionary *out = [NSMutableDictionary dictionary];
+    for (id key in binding) {
+        if (![key isKindOfClass:[NSString class]]) {
+            continue;
+        }
+        NSString *field = (NSString *)key;
+        id value = binding[field];
+        if ([field isEqualToString:@"url"]) {
+            NSString *canonical = [value isKindOfClass:[NSString class]]
+                ? LCUpdaterCanonicalArchiveURLStringFromString((NSString *)value) : nil;
+            if (canonical.length) {
+                out[field] = canonical;
+            }
+        } else if ([field isEqualToString:@"sourceName"]) {
+            if ([value isKindOfClass:[NSString class]]) {
+                out[field] = LCUpdaterSanitizedBindingSourceName((NSString *)value);
+            }
+        } else if ([field isEqualToString:@"repo"]) {
+            NSString *repo = [value isKindOfClass:[NSString class]]
+                ? LCUpdaterSanitizedBindingRepo((NSString *)value) : nil;
+            if (repo.length) {
+                out[field] = repo;
+            }
+        } else {
+            id sanitized = LCUpdaterSanitizedBindingValue(value);
+            if (sanitized) {
+                out[LCUpdaterSanitizedBindingString(field)] = sanitized;
+            }
+        }
+    }
+    return out;
+}
+
+NSDictionary *LCUpdaterSanitizedAppBindings(NSDictionary *bindings) {
+    NSMutableDictionary *out = [NSMutableDictionary dictionary];
+    if (![bindings isKindOfClass:[NSDictionary class]]) {
+        return out;
+    }
+    for (id key in bindings) {
+        if (![key isKindOfClass:[NSString class]]) {
+            continue;
+        }
+        NSDictionary *sanitized = LCUpdaterSanitizedAppBinding(bindings[key]);
+        if (sanitized) {
+            NSString *bundleKey =
+                LCUpdaterSanitizedBindingString((NSString *)key).lowercaseString;
+            out[bundleKey] = sanitized;
+        }
+    }
+    return out;
 }
 
 static NSString *LCUpdaterArchiveSanitizedComponent(NSString *value) {

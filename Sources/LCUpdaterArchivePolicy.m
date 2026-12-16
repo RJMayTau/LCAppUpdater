@@ -51,6 +51,106 @@ static BOOL LCUpdaterArchiveNameIsHex(NSString *text) {
     return YES;
 }
 
+static BOOL LCUpdaterArchiveNameIsDigit(unichar c) {
+    return c >= '0' && c <= '9';
+}
+
+static BOOL LCUpdaterArchiveSegmentStartsVersionLike(NSString *segment) {
+    if (segment.length == 0) {
+        return NO;
+    }
+    unichar first = [segment characterAtIndex:0];
+    if (LCUpdaterArchiveNameIsDigit(first)) {
+        return YES;
+    }
+    return (first == 'v' || first == 'V') && segment.length > 1 &&
+        LCUpdaterArchiveNameIsDigit([segment characterAtIndex:1]);
+}
+
+static BOOL LCUpdaterArchiveSegmentIsDottedVersionCore(NSString *segment) {
+    if (!LCUpdaterArchiveSegmentStartsVersionLike(segment)) {
+        return NO;
+    }
+    NSRange dot = [segment rangeOfString:@"."];
+    if (dot.location == NSNotFound || dot.location == 0 ||
+        dot.location + 1 >= segment.length) {
+        return NO;
+    }
+    NSUInteger start = ([segment characterAtIndex:0] == 'v' ||
+                        [segment characterAtIndex:0] == 'V') ? 1 : 0;
+    for (NSUInteger i = start; i < dot.location; i++) {
+        if (!LCUpdaterArchiveNameIsDigit([segment characterAtIndex:i])) {
+            return NO;
+        }
+    }
+    return YES;
+}
+
+static BOOL LCUpdaterArchiveSegmentIsPureAlpha(NSString *segment) {
+    if (segment.length == 0) {
+        return NO;
+    }
+    for (NSUInteger i = 0; i < segment.length; i++) {
+        unichar c = [segment characterAtIndex:i];
+        if (!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z'))) {
+            return NO;
+        }
+    }
+    return YES;
+}
+
+static BOOL LCUpdaterArchiveSegmentIsKnownVersionWord(NSString *segment) {
+    NSString *word = segment.lowercaseString;
+    return [word isEqualToString:@"alpha"] || [word isEqualToString:@"beta"] ||
+        [word isEqualToString:@"rc"] || [word isEqualToString:@"preview"] ||
+        [word isEqualToString:@"dev"] || [word isEqualToString:@"build"] ||
+        [word isEqualToString:@"final"] || [word isEqualToString:@"stable"] ||
+        [word isEqualToString:@"release"];
+}
+
+/// Origin slot names sanitize both app and version with underscores, so
+/// without the index there is no unambiguous split. Score every candidate
+/// instead of taking the rightmost digit-led suffix: a dotted version core
+/// (`2.0_123`, `1.0_deadbeef`) must win over treating its last numeric or
+/// hex-like segment as the whole version, while underscores that are part
+/// of the app name (`My_App_1.2.3`) still stay with the app. Ties prefer
+/// the later split, preserving more of the app name.
+static NSInteger LCUpdaterArchiveOriginSplitScore(NSString *appName,
+                                                  NSString *version) {
+    NSArray<NSString *> *versionSegments =
+        [version componentsSeparatedByString:@"_"];
+    NSInteger score = 0;
+    if (LCUpdaterArchiveSegmentStartsVersionLike(versionSegments.firstObject)) {
+        score += 100;
+    }
+    if (LCUpdaterArchiveSegmentIsDottedVersionCore(versionSegments.firstObject)) {
+        score += 50;
+    }
+    BOOL allLaterSegmentsDigitLed = versionSegments.count > 1;
+    for (NSUInteger i = 1; i < versionSegments.count; i++) {
+        NSString *segment = versionSegments[i];
+        if (segment.length && LCUpdaterArchiveNameIsDigit([segment characterAtIndex:0])) {
+            score += 5;
+        } else {
+            allLaterSegmentsDigitLed = NO;
+            if (LCUpdaterArchiveSegmentIsPureAlpha(segment) &&
+                !LCUpdaterArchiveSegmentIsKnownVersionWord(segment)) {
+                score -= 10;
+            }
+        }
+    }
+    if (allLaterSegmentsDigitLed) {
+        score += 20;
+    }
+    NSString *lastAppSegment = [appName componentsSeparatedByString:@"_"].lastObject;
+    if (LCUpdaterArchiveSegmentIsDottedVersionCore(lastAppSegment)) {
+        // `App_2.0` is much more likely to be app `App` plus version core
+        // `2.0` than an app name ending in a dotted version.
+        score -= 30;
+    }
+    return score;
+}
+
 void LCUpdaterParseArchiveFileName(NSString *fileName,
                                    NSString **outAppName,
                                    NSString **outVersion) {
@@ -66,25 +166,25 @@ void LCUpdaterParseArchiveFileName(NSString *fileName,
             if (digest.length == 32 && LCUpdaterArchiveNameIsHex(digest)) {
                 NSString *appAndVersion = [rest substringToIndex:digestSeparator.location];
                 // App and version are both sanitized with underscores, so
-                // the split is inherently ambiguous. Prefer the last
-                // underscore whose suffix starts like a version (digit);
-                // otherwise fall back to the last underscore. Either way
-                // the digest is stripped and grouping stays stable.
+                // the split is inherently ambiguous. Score every candidate
+                // (see LCUpdaterArchiveOriginSplitScore): the rightmost
+                // digit-led suffix alone would turn version `2.0_123` into
+                // app `App_2.0` + version `123`. Either way the digest is
+                // stripped and grouping stays stable.
                 NSUInteger split = NSNotFound;
-                for (NSUInteger i = appAndVersion.length; i > 0; i--) {
-                    if ([appAndVersion characterAtIndex:i - 1] != '_') {
+                NSInteger bestScore = NSIntegerMin;
+                for (NSUInteger i = 1; i + 1 < appAndVersion.length; i++) {
+                    if ([appAndVersion characterAtIndex:i] != '_') {
                         continue;
                     }
-                    NSUInteger suffixStart = i;
-                    if (suffixStart < appAndVersion.length) {
-                        unichar first = [appAndVersion characterAtIndex:suffixStart];
-                        if (first >= '0' && first <= '9') {
-                            split = i - 1;
-                            break;
-                        }
-                    }
-                    if (split == NSNotFound) {
-                        split = i - 1;
+                    NSString *candidateApp = [appAndVersion substringToIndex:i];
+                    NSString *candidateVersion =
+                        [appAndVersion substringFromIndex:i + 1];
+                    NSInteger score = LCUpdaterArchiveOriginSplitScore(candidateApp,
+                                                                       candidateVersion);
+                    if (split == NSNotFound || score >= bestScore) {
+                        split = i;
+                        bestScore = score;
                     }
                 }
                 if (split != NSNotFound && split > 0 &&

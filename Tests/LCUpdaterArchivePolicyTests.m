@@ -539,6 +539,24 @@ int main(void) {
     failures += LCExpect([parsedApp isEqualToString:@"App"] &&
                          [parsedVersion isEqualToString:@"2.0_123"],
                          @"origin slot filename keeps underscored version suffix");
+    LCUpdaterParseArchiveFileName(
+        @"origin_My_App_2.0_beta_123_0123456789abcdef0123456789abcdef.ipa",
+        &parsedApp, &parsedVersion);
+    failures += LCExpect([parsedApp isEqualToString:@"My_App"] &&
+                         [parsedVersion isEqualToString:@"2.0_beta_123"],
+                         @"origin slot filename keeps app and version underscores");
+    LCUpdaterParseArchiveFileName(
+        @"origin_App_1.0_deadbeef_0123456789abcdef0123456789abcdef.ipa",
+        &parsedApp, &parsedVersion);
+    failures += LCExpect([parsedApp isEqualToString:@"App"] &&
+                         [parsedVersion isEqualToString:@"1.0_deadbeef"],
+                         @"origin slot filename keeps hex-like version suffix");
+    LCUpdaterParseArchiveFileName(
+        @"origin_App_1.2_3.4_0123456789abcdef0123456789abcdef.ipa",
+        &parsedApp, &parsedVersion);
+    failures += LCExpect([parsedApp isEqualToString:@"App"] &&
+                         [parsedVersion isEqualToString:@"1.2_3.4"],
+                         @"origin slot filename keeps repeated dotted version suffix");
     LCUpdaterParseArchiveFileName(@"Legacy_12345678_8.0.60_123.ipa",
                                   &parsedApp, &parsedVersion);
     failures += LCExpect([parsedApp isEqualToString:@"Legacy"] &&

@@ -30,6 +30,18 @@ FOUNDATION_EXPORT BOOL LCUpdaterBindingMatchesSource(NSDictionary * _Nullable bi
                                                      NSString * _Nullable gitHubFullName,
                                                      NSURL * _Nullable sourceURL,
                                                      NSString * _Nullable appName);
+/// Return a credential-free copy of one persisted app binding. JSON source
+/// URLs become canonical hash-marker identities, URL-shaped display names
+/// collapse to their host, GitHub repo URLs collapse to owner/repo, and any
+/// other URL-shaped string (including nested values) is canonicalized or
+/// replaced by a digest. Idempotent; nil for a non-dictionary binding.
+FOUNDATION_EXPORT NSDictionary * _Nullable LCUpdaterSanitizedAppBinding(
+    NSDictionary * _Nullable binding);
+/// Sanitize every stored app binding (bundle ID -> binding), dropping
+/// malformed non-dictionary entries. Used to migrate bindings persisted
+/// before credential redaction existed, on both load and save.
+FOUNDATION_EXPORT NSDictionary *LCUpdaterSanitizedAppBindings(
+    NSDictionary * _Nullable bindings);
 
 typedef NS_ENUM(NSInteger, LCUpdaterArchiveProvenanceMatch) {
     LCUpdaterArchiveProvenanceMatchNo = 0,
