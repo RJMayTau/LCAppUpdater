@@ -4351,7 +4351,8 @@ static void LCUpdaterStyleManageCell(UITableViewCell *cell,
                                             _match,
                                             _app.bundleIdentifier,
                                             _match.sourceApp.iconURL,
-                                            _match.allVersions ?: @[]);
+                                            _match.allVersions ?: @[],
+                                            _match.sourceApp.subtitle);
     LCSizeTableHeader(self.tableView, header);
 }
 
