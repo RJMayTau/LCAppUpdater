@@ -10073,7 +10073,7 @@ static void LCUpdaterOpenSourceManagement(UITabBarController *tabs) {
     LCUpdaterAppCell *cell = [tableView dequeueReusableCellWithIdentifier:@"app" forIndexPath:indexPath];
     LCSourceApp *app = _status.apps[indexPath.row];
     cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
-    LCUpdaterConfigureSourceAppCell(cell, app, _snapshot, _displayMap ?: @{}, self, NO);
+    LCUpdaterConfigureSourceAppCell(cell, app, _snapshot, _displayMap ?: @{}, self, NO, nil);
     return cell;
 }
 - (void)tableView:(UITableView *)tableView didSelectRowAtIndexPath:(NSIndexPath *)indexPath {
