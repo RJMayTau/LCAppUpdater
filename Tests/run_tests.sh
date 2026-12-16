@@ -57,3 +57,15 @@ xcrun clang \
   -o "$STATE_OUT"
 
 "$STATE_OUT"
+
+BROWSE_OUT="${TMPDIR:-/tmp}/lcappupdater-browse-policy-tests"
+
+xcrun clang \
+  -fobjc-arc \
+  -framework Foundation \
+  -I "$ROOT/Sources" \
+  "$ROOT/Sources/LCUpdaterBrowsePolicy.m" \
+  "$ROOT/Tests/LCUpdaterBrowsePolicyTests.m" \
+  -o "$BROWSE_OUT"
+
+"$BROWSE_OUT"

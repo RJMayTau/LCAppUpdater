@@ -87,6 +87,12 @@ BOOL LCVersionsAreComparable(NSString * _Nullable a, NSString * _Nullable b);
 @property (nonatomic, copy) NSString *name;
 @property (nonatomic, copy, nullable) NSString *bundleIdentifier;
 @property (nonatomic, copy, nullable) NSString *developerName;
+/// Short tagline from the source metadata (AltStore `subtitle`), when present.
+@property (nonatomic, copy, nullable) NSString *subtitle;
+/// Longer introduction from the source metadata (AltStore app-level
+/// `localizedDescription`), when present. GitHub sources have none; their
+/// release notes live on each version instead.
+@property (nonatomic, copy, nullable) NSString *appDescription;
 @property (nonatomic, strong, nullable) NSURL *iconURL;
 @property (nonatomic, copy) NSArray<LCSourceVersion *> *versions; // newest first
 @property (nonatomic, strong, nullable) LCSourceVersion *latestVersion;

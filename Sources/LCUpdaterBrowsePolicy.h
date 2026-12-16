@@ -1,0 +1,79 @@
+// LCAppUpdater — pure browse-page layout/sort/filter policy (1.5.20).
+// Copyright (c) 2026 LCAppUpdater contributors. MIT License.
+
+#import <Foundation/Foundation.h>
+
+NS_ASSUME_NONNULL_BEGIN
+
+FOUNDATION_EXPORT NSString * const LCUpdaterBrowseLayoutDefaultsKey;
+FOUNDATION_EXPORT NSString * const LCUpdaterBrowseSortDefaultsKey;
+
+typedef NS_ENUM(NSInteger, LCUpdaterBrowseLayout) {
+    LCUpdaterBrowseLayoutList = 0,
+    LCUpdaterBrowseLayoutGrid3,
+    LCUpdaterBrowseLayoutGrid4,
+    LCUpdaterBrowseLayoutCards
+};
+
+typedef NS_ENUM(NSInteger, LCUpdaterBrowseSort) {
+    /// Historical order: sources by name, apps by name within each source.
+    LCUpdaterBrowseSortDefault = 0,
+    /// Latest-version release date, newest first; undated entries last.
+    LCUpdaterBrowseSortRecent,
+    /// App name A-Z (localized standard compare).
+    LCUpdaterBrowseSortName
+};
+
+/// Parse stored preferences. Missing or unknown values fall back to the
+/// defaults (list layout, default sort) so existing users see no change.
+FOUNDATION_EXPORT LCUpdaterBrowseLayout LCUpdaterBrowseLayoutFromStoredValue(
+    id _Nullable stored);
+FOUNDATION_EXPORT LCUpdaterBrowseSort LCUpdaterBrowseSortFromStoredValue(
+    id _Nullable stored);
+
+/// Canonical stored values ("list"/"grid3"/"grid4"/"cards" and
+/// "default"/"recent"/"name"). Unknown enum values normalize to defaults.
+FOUNDATION_EXPORT NSString *LCUpdaterBrowseLayoutStoredValue(
+    LCUpdaterBrowseLayout layout);
+FOUNDATION_EXPORT NSString *LCUpdaterBrowseSortStoredValue(
+    LCUpdaterBrowseSort sort);
+
+/// Grid column count for a layout (list and cards are single-column).
+FOUNDATION_EXPORT NSUInteger LCUpdaterBrowseColumnCount(
+    LCUpdaterBrowseLayout layout);
+
+/// Resolve a remembered source-pill selection against the sources that
+/// currently exist. Returns the selected key when it is still available,
+/// otherwise nil (meaning "all sources") — e.g. after the selected source
+/// was removed or renamed.
+FOUNDATION_EXPORT NSString * _Nullable LCUpdaterBrowseEffectiveSourceKey(
+    NSString * _Nullable selectedKey,
+    NSArray<NSString *> *availableKeys);
+
+/// Search matching for one browse entry, same semantics as the historical
+/// browse search: the query is trimmed and lowercased, an empty query
+/// matches everything, otherwise any of name / bundle ID / source name /
+/// GitHub full name containing the query (case-insensitive) matches.
+FOUNDATION_EXPORT BOOL LCUpdaterBrowseMatchesQuery(
+    NSString * _Nullable query,
+    NSString * _Nullable name,
+    NSString * _Nullable bundleIdentifier,
+    NSString * _Nullable sourceName,
+    NSString * _Nullable gitHubFullName);
+
+/// Sort browse entries. Items are opaque; the extractor blocks supply the
+/// fields each ordering needs (any may return nil). Default sort returns
+/// the input order unchanged (the caller supplies sources-by-name,
+/// apps-by-name order). Recent sorts by date descending with undated
+/// entries last; ties fall back to name, then source name, then bundle ID
+/// so the result is deterministic. Name sorts by localized standard
+/// compare with the same tie-breakers.
+FOUNDATION_EXPORT NSArray *LCUpdaterBrowseSortedItems(
+    NSArray *items,
+    LCUpdaterBrowseSort sort,
+    NSString * _Nullable (^nameOf)(id item),
+    NSDate * _Nullable (^dateOf)(id item),
+    NSString * _Nullable (^sourceNameOf)(id item),
+    NSString * _Nullable (^bundleIdentifierOf)(id item));
+
+NS_ASSUME_NONNULL_END

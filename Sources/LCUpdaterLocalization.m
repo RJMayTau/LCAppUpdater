@@ -652,6 +652,24 @@ static NSDictionary<NSString *, NSString *> *LCUpdaterEnglishStrings(void) {
             @"仅「源」页": @"Sources Page Only",
             @"「App」和「源」页": @"Apps and Sources Pages",
             @"选择悬浮按钮在 LiveContainer 的哪些页面显示。长按底部标签栏仍可作为备用入口；由于该入口在部分机型或版本上不可靠，不提供完全隐藏。": @"Choose which LiveContainer pages show the floating button. Long-pressing the tab bar remains a backup entry point; because it is unreliable on some devices or versions, a fully hidden option is not offered.",
+            // 1.5.20: browse-page layouts, source pills, sort, detail extras.
+            @"全部": @"All",
+            @"布局": @"Layout",
+            @"布局：%@": @"Layout: %@",
+            @"列表": @"List",
+            @"3 列网格": @"3-Column Grid",
+            @"4 列网格": @"4-Column Grid",
+            @"横排卡片": @"Cards",
+            @"排序": @"Sort",
+            @"排序：%@": @"Sort: %@",
+            @"默认排序": @"Default Order",
+            @"最近更新": @"Recently Updated",
+            @"名称 A-Z": @"Name A-Z",
+            @"简介": @"About",
+            @"包名与链接": @"Bundle ID & Links",
+            @"复制 IPA 直链": @"Copy IPA Link",
+            @"复制最新版 IPA 直链": @"Copy Latest IPA Link",
+            @"点按打开详情": @"Tap to open details",
         };
     });
     return strings;
