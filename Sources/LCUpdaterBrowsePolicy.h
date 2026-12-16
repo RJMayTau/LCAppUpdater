@@ -2,6 +2,7 @@
 // Copyright (c) 2026 LCAppUpdater contributors. MIT License.
 
 #import <Foundation/Foundation.h>
+#import "LCUpdaterPreferenceStorage.h"
 
 NS_ASSUME_NONNULL_BEGIN
 
@@ -49,6 +50,53 @@ FOUNDATION_EXPORT NSUInteger LCUpdaterBrowseColumnCount(
 FOUNDATION_EXPORT NSString * _Nullable LCUpdaterBrowseEffectiveSourceKey(
     NSString * _Nullable selectedKey,
     NSArray<NSString *> *availableKeys);
+
+/// One whitespace rule for query, fields, debounce, count, empty/error state,
+/// and Retry: trim Unicode edge whitespace/newlines and collapse each internal
+/// whitespace run to one ordinary space.
+FOUNDATION_EXPORT NSString *LCUpdaterNormalizeBrowseQuery(NSString * _Nullable query);
+FOUNDATION_EXPORT NSString *LCUpdaterNormalizeBrowseSearchableField(NSString * _Nullable field);
+
+typedef NS_ENUM(NSInteger, LCUpdaterBrowsePresentationState) {
+    LCUpdaterBrowsePresentationStateLoading = 0,
+    LCUpdaterBrowsePresentationStateSelectedSourceErrorEmpty,
+    LCUpdaterBrowsePresentationStateNoSources,
+    LCUpdaterBrowsePresentationStateNoMatches,
+    LCUpdaterBrowsePresentationStateEmptySelectedSource,
+    LCUpdaterBrowsePresentationStateEmptyAllSources,
+    LCUpdaterBrowsePresentationStateContent
+};
+
+@interface LCUpdaterBrowseStateResolution : NSObject
+@property (nonatomic, assign) LCUpdaterBrowsePresentationState state;
+@property (nonatomic, copy) NSString *effectiveQuery;
+@property (nonatomic, assign) BOOL effectiveQueryIsEmpty;
+@property (nonatomic, assign) BOOL showsTopErrorBar;
+@property (nonatomic, assign) BOOL showsRetry;
+@property (nonatomic, readonly) BOOL showsContent;
+@property (nonatomic, readonly) BOOL showsCommonEmptyState;
+@end
+
+/// Ordered state table shared by list, grid, and cards.
+FOUNDATION_EXPORT LCUpdaterBrowseStateResolution *LCUpdaterResolveBrowseState(
+    BOOL hasSnapshot,
+    BOOL selectedSourceExists,
+    BOOL selectedSourceFailed,
+    NSUInteger selectedSourceUsableCount,
+    NSUInteger sourceCount,
+    NSString * _Nullable query,
+    NSUInteger displayedCount);
+
+/// Persist and load browse preferences exclusively through injected storage.
+/// Existing defaults keys and stored values remain unchanged.
+FOUNDATION_EXPORT LCUpdaterBrowseLayout LCUpdaterLoadBrowseLayout(
+    id<LCUpdaterPreferenceStorage> _Nullable storage);
+FOUNDATION_EXPORT void LCUpdaterSaveBrowseLayout(
+    id<LCUpdaterPreferenceStorage> _Nullable storage, LCUpdaterBrowseLayout layout);
+FOUNDATION_EXPORT LCUpdaterBrowseSort LCUpdaterLoadBrowseSort(
+    id<LCUpdaterPreferenceStorage> _Nullable storage);
+FOUNDATION_EXPORT void LCUpdaterSaveBrowseSort(
+    id<LCUpdaterPreferenceStorage> _Nullable storage, LCUpdaterBrowseSort sort);
 
 /// Search matching for one browse entry, same semantics as the historical
 /// browse search: the query is trimmed and lowercased, an empty query

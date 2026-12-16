@@ -2,10 +2,13 @@
 // Copyright (c) 2026 LCAppUpdater contributors. MIT License.
 
 #import "LCUpdaterService.h"
+#import "LCUpdaterArchiveProvenance.h"
 #import "LCUpdaterCore.h"
+#import "LCUpdaterDownloadURLPolicy.h"
 #import "LCUpdaterLocalization.h"
 #import "LCUpdaterLog.h"
 #import "LCUpdaterSelfUpdate.h"
+#import "LCUpdaterTargetAdapter.h"
 #import <UIKit/UIKit.h>
 
 @interface LCUpdaterService ()
@@ -555,7 +558,23 @@ static UIImage *LCLoadAppIcon(NSString *bundlePath, NSDictionary *info) {
     if (stored) {
         [all addEntriesFromDictionary:stored];
     }
-    all[key] = binding;
+    NSMutableDictionary *sanitized = [binding mutableCopy];
+    NSString *boundURL = LCSafeString(binding[@"url"]);
+    if (boundURL.length) {
+        NSString *canonical = LCUpdaterCanonicalArchiveURLStringFromString(boundURL);
+        if (canonical.length) {
+            sanitized[@"url"] = canonical;
+        } else {
+            [sanitized removeObjectForKey:@"url"];
+        }
+    }
+    NSString *sourceName = LCSafeString(binding[@"sourceName"]);
+    if (sourceName.length &&
+        LCUpdaterCanonicalArchiveURLStringFromString(sourceName).length) {
+        NSURL *nameURL = [NSURL URLWithString:sourceName];
+        sanitized[@"sourceName"] = nameURL.host.length ? nameURL.host : @"";
+    }
+    all[key] = sanitized;
     [[self defaults] setObject:all forKey:LCUpdaterAppBindingsDefaultsKey];
 }
 
@@ -582,34 +601,11 @@ static UIImage *LCLoadAppIcon(NSString *bundlePath, NSDictionary *info) {
     if (!binding) {
         return nil;
     }
-    NSString *kind = LCSafeString(binding[@"kind"]);
-    if ([kind isEqualToString:@"github"]) {
-        NSString *repo = LCSafeString(binding[@"repo"]);
-        if (repo.length == 0) {
-            return nil;
-        }
-        for (LCSourceApp *sourceApp in library) {
-            if (sourceApp.isGitHub && sourceApp.gitHubFullName.length &&
-                [sourceApp.gitHubFullName caseInsensitiveCompare:repo] == NSOrderedSame) {
-                return sourceApp;
-            }
-        }
-    } else if ([kind isEqualToString:@"json"]) {
-        NSString *url = LCSafeString(binding[@"url"]);
-        NSString *appName = LCSafeString(binding[@"appName"]);
-        if (url.length == 0) {
-            return nil;
-        }
-        for (LCSourceApp *sourceApp in library) {
-            if (sourceApp.isGitHub) {
-                continue;
-            }
-            if (![sourceApp.sourceURL.absoluteString isEqualToString:url]) {
-                continue;
-            }
-            if (appName.length && [sourceApp.name caseInsensitiveCompare:appName] != NSOrderedSame) {
-                continue;
-            }
+    for (LCSourceApp *sourceApp in library) {
+        if (LCUpdaterBindingMatchesSource(binding, sourceApp.isGitHub,
+                                          sourceApp.gitHubFullName,
+                                          sourceApp.sourceURL,
+                                          sourceApp.name)) {
             return sourceApp;
         }
     }
@@ -848,25 +844,33 @@ static UIImage *LCLoadAppIcon(NSString *bundlePath, NSDictionary *info) {
             continue;
         }
         NSString *version = LCSafeString(dict[@"version"]);
-        NSURL *download = LCSafeURL(dict[@"downloadURL"], baseURL);
-        if (version.length == 0 || !download) {
+        if (version.length == 0) {
             continue;
         }
+        LCUpdaterDownloadURLPolicyResult *downloadPolicy =
+            LCUpdaterEvaluateRawArchiveDownloadURL(dict[@"downloadURL"], baseURL, NO);
+        NSURL *download = downloadPolicy.resolvedURL;
         LCSourceVersion *entry = [[LCSourceVersion alloc] init];
         entry.version = version;
         entry.buildVersion = LCSafeString(dict[@"buildVersion"]);
         entry.releaseDate = LCSafeDate(dict[@"date"]);
         entry.localizedDescription = LCSafeString(dict[@"localizedDescription"]);
         entry.downloadURL = download;
+        entry.downloadRejected = downloadPolicy.decision != LCUpdaterDownloadURLDecisionMissing &&
+                                 !downloadPolicy.allowed;
         entry.size = LCSafeNumber(dict[@"size"]);
         entry.sourceName = sourceName;
+        entry.sourceKey = LCUpdaterCanonicalArchiveURLString(sourceURL) ?: @"";
         entry.sourceURL = sourceURL;
+        entry.isGitHub = NO;
         [versions addObject:entry];
     }
     if (versions.count == 0) {
         NSString *version = LCSafeString(response[@"version"]);
-        NSURL *download = LCSafeURL(response[@"downloadURL"], baseURL);
-        if (version.length && download) {
+        if (version.length) {
+            LCUpdaterDownloadURLPolicyResult *downloadPolicy =
+                LCUpdaterEvaluateRawArchiveDownloadURL(response[@"downloadURL"], baseURL, NO);
+            NSURL *download = downloadPolicy.resolvedURL;
             LCSourceVersion *entry = [[LCSourceVersion alloc] init];
             entry.version = version;
             entry.releaseDate = LCSafeDate(response[@"versionDate"]);
@@ -876,8 +880,12 @@ static UIImage *LCLoadAppIcon(NSString *bundlePath, NSDictionary *info) {
             }
             entry.localizedDescription = desc;
             entry.downloadURL = download;
+            entry.downloadRejected = downloadPolicy.decision != LCUpdaterDownloadURLDecisionMissing &&
+                                     !downloadPolicy.allowed;
             entry.sourceName = sourceName;
+            entry.sourceKey = LCUpdaterCanonicalArchiveURLString(sourceURL) ?: @"";
             entry.sourceURL = sourceURL;
+            entry.isGitHub = NO;
             [versions addObject:entry];
         }
     }
@@ -896,7 +904,7 @@ static UIImage *LCLoadAppIcon(NSString *bundlePath, NSDictionary *info) {
 - (NSArray<LCSourceApp *> *)appsFromSourceJSON:(NSDictionary *)json baseURL:(NSURL *)baseURL status:(LCSourceStatus *)status {
     NSString *name = LCSafeString(json[@"name"]);
     if (name.length == 0) {
-        name = baseURL.host.length ? baseURL.host : (baseURL.absoluteString ?: LCLocalized(@"未命名源"));
+        name = baseURL.host.length ? baseURL.host : LCLocalized(@"未命名源");
     }
     status.name = name;
     NSMutableArray<LCSourceApp *> *apps = [NSMutableArray array];
@@ -936,7 +944,7 @@ static UIImage *LCLoadAppIcon(NSString *bundlePath, NSDictionary *info) {
 
 - (NSArray<LCSourceApp *> *)loadJSONSource:(NSURL *)url status:(LCSourceStatus *)status {
     status.url = url;
-    status.name = url.host.length ? url.host : (url.absoluteString ?: LCLocalized(@"JSON 源"));
+    status.name = url.host.length ? url.host : LCLocalized(@"JSON 源");
     status.isGitHub = NO;
     status.apps = @[];
     NSHTTPURLResponse *response = nil;
@@ -955,7 +963,7 @@ static UIImage *LCLoadAppIcon(NSString *bundlePath, NSDictionary *info) {
             fromCache = YES;
         } else {
             status.errorMessage = error.localizedDescription ?: LCLocalized(@"无法下载软件源。");
-            LCUpdaterLog(@"JSON source failed: %@ (%@)", url.absoluteString, status.errorMessage);
+            LCUpdaterLog(@"JSON source failed: %@", LCUpdaterDiagnosticSourceOrigin(url));
             return @[];
         }
     }
@@ -973,7 +981,7 @@ static UIImage *LCLoadAppIcon(NSString *bundlePath, NSDictionary *info) {
         }
         if (!dict) {
             status.errorMessage = LCLocalized(@"源不是有效的 AltStore JSON。");
-            LCUpdaterLog(@"JSON source parse failed: %@", url.absoluteString);
+            LCUpdaterLog(@"JSON source parse failed: %@", LCUpdaterDiagnosticSourceOrigin(url));
             return @[];
         }
     }
@@ -1005,7 +1013,7 @@ static UIImage *LCLoadAppIcon(NSString *bundlePath, NSDictionary *info) {
     status.url = url;
     status.isGitHub = NO;
     if (!status.name.length) {
-        status.name = url.host.length ? url.host : (url.absoluteString ?: LCLocalized(@"JSON 源"));
+        status.name = url.host.length ? url.host : LCLocalized(@"JSON 源");
     }
     return [self appsFromSourceJSON:dict baseURL:url status:status];
 }
@@ -1137,10 +1145,11 @@ static UIImage *LCLoadAppIcon(NSString *bundlePath, NSDictionary *info) {
             if (![lower hasSuffix:@".ipa"] && ![lower hasSuffix:@".tipa"]) {
                 continue;
             }
-            NSURL *download = LCSafeURL(asset[@"browser_download_url"], nil);
-            if (!download) {
-                continue;
-            }
+            LCUpdaterDownloadURLPolicyResult *downloadPolicy =
+                LCUpdaterEvaluateRawArchiveDownloadURL(asset[@"browser_download_url"], repo.pageURL, YES);
+            NSURL *download = downloadPolicy.resolvedURL;
+            BOOL downloadRejected = downloadPolicy.decision != LCUpdaterDownloadURLDecisionMissing &&
+                                    !downloadPolicy.allowed;
             // 1.5.17: keep the asset digest so the app download can be
             // verified by SHA-256, like the tweak self-update already is.
             NSString *digest = LCSafeString(asset[@"digest"]);
@@ -1148,7 +1157,14 @@ static UIImage *LCLoadAppIcon(NSString *bundlePath, NSDictionary *info) {
             if ([digest hasPrefix:@"sha256:"]) {
                 sha = [digest substringFromIndex:@"sha256:".length];
             }
-            [ipas addObject:@{@"name": assetName, @"url": download, @"size": LCSafeNumber(asset[@"size"]) ?: [NSNull null], @"sha256": sha ?: [NSNull null]}];
+            NSMutableDictionary *ipa = [@{@"name": assetName,
+                                          @"size": LCSafeNumber(asset[@"size"]) ?: [NSNull null],
+                                          @"sha256": sha ?: [NSNull null],
+                                          @"rejected": @(downloadRejected)} mutableCopy];
+            if (download) {
+                ipa[@"url"] = download;
+            }
+            [ipas addObject:ipa];
         }
         if (ipas.count == 0) {
             continue;
@@ -1160,10 +1176,13 @@ static UIImage *LCLoadAppIcon(NSString *bundlePath, NSDictionary *info) {
             entry.releaseDate = date;
             entry.localizedDescription = body;
             entry.downloadURL = ipa[@"url"];
+            entry.downloadRejected = [ipa[@"rejected"] boolValue];
             entry.size = LCSafeNumber(ipa[@"size"]);
             entry.assetSHA256 = LCSafeString(ipa[@"sha256"]);
             entry.sourceName = status.name;
+            entry.sourceKey = LCUpdaterGitHubSourceKey(repo.fullName) ?: @"";
             entry.sourceURL = repo.pageURL;
+            entry.isGitHub = YES;
             entry.prerelease = prerelease;
             if (multiple) {
                 entry.assetName = LCSafeString(ipa[@"name"]);
@@ -1346,10 +1365,11 @@ static UIImage *LCLoadAppIcon(NSString *bundlePath, NSDictionary *info) {
         NSMutableSet<NSString *> *seen = [NSMutableSet set];
         for (LCSourceApp *sourceApp in matches) {
             for (LCSourceVersion *version in sourceApp.versions) {
-                NSString *key = [NSString stringWithFormat:@"%@|%@|%@",
+                NSString *key = [NSString stringWithFormat:@"%@|%@|%@|%@",
                                  version.version ?: @"",
                                  version.buildVersion ?: @"",
-                                 version.downloadURL.absoluteString ?: @""];
+                                 LCUpdaterCanonicalArchiveURLString(version.downloadURL) ?: @"",
+                                 LCUpdaterCanonicalArchiveURLString(sourceApp.sourceURL) ?: @""];
                 if ([seen containsObject:key]) {
                     continue;
                 }
@@ -1369,57 +1389,40 @@ static UIImage *LCLoadAppIcon(NSString *bundlePath, NSDictionary *info) {
             }
             return NSOrderedSame;
         }];
-        LCSourceApp *primary = matches.firstObject;
-        LCSourceVersion *bestLatest = allVersions.firstObject;
+        NSMutableArray<LCUpdaterTargetSource *> *targetSources = [NSMutableArray array];
         for (LCSourceApp *sourceApp in matches) {
-            if (!sourceApp.latestVersion) {
-                continue;
-            }
-            if (!bestLatest) {
-                bestLatest = sourceApp.latestVersion;
-                primary = sourceApp;
-                continue;
-            }
-            if (sourceApp.latestVersion.releaseDate && bestLatest.releaseDate &&
-                [sourceApp.latestVersion.releaseDate compare:bestLatest.releaseDate] == NSOrderedDescending) {
-                bestLatest = sourceApp.latestVersion;
-                primary = sourceApp;
-            } else if (LCVersionsAreComparable(sourceApp.latestVersion.version, bestLatest.version) &&
-                       LCCompareVersions(sourceApp.latestVersion.version, sourceApp.latestVersion.buildVersion,
-                                         bestLatest.version, bestLatest.buildVersion) == NSOrderedDescending) {
-                bestLatest = sourceApp.latestVersion;
-                primary = sourceApp;
-            }
+            [targetSources addObject:LCUpdaterTargetSourceFromSourceApp(sourceApp)];
         }
+        LCUpdaterTargetResolution *resolution =
+            LCUpdaterResolveAggregateTarget(targetSources, app.version, app.buildVersion);
+        LCSourceVersion *bestLatest =
+            [resolution.targetCandidate.originalVersion isKindOfClass:[LCSourceVersion class]]
+            ? (LCSourceVersion *)resolution.targetCandidate.originalVersion
+            : allVersions.firstObject;
+        LCUpdaterAggregateDisplay *metadata =
+            LCUpdaterSynthesizeAggregateDisplay(resolution, app.displayName, app.bundleIdentifier);
         LCSourceApp *display = [[LCSourceApp alloc] init];
-        display.name = primary.name;
-        display.bundleIdentifier = app.bundleIdentifier;
-        display.developerName = primary.developerName;
-        display.iconURL = primary.iconURL;
+        display.name = metadata.name;
+        display.bundleIdentifier = metadata.bundleIdentifier;
+        display.developerName = metadata.developerName;
+        display.iconURL = metadata.iconURL;
+        display.subtitle = metadata.subtitle;
+        display.appDescription = metadata.appDescription;
         display.versions = allVersions;
         display.latestVersion = bestLatest;
-        display.sourceName = primary.sourceName;
-        display.sourceURL = primary.sourceURL;
-        display.isGitHub = primary.isGitHub;
-        display.gitHubFullName = primary.gitHubFullName;
+        display.sourceName = metadata.sourceName;
+        display.sourceURL = metadata.sourceURL;
+        display.isGitHub = metadata.isGitHub;
+        display.gitHubFullName = metadata.gitHubFullName;
 
         LCAppUpdateMatch *match = [[LCAppUpdateMatch alloc] init];
         match.installed = app;
         match.sourceApp = display;
         match.allVersions = allVersions;
         match.bound = boundDerived;
-        BOOL newer = bestLatest && LCVersionIsOlder(app.version, app.buildVersion, bestLatest.version, bestLatest.buildVersion);
-        if (!newer && bestLatest && !LCVersionsAreComparable(app.version, bestLatest.version) &&
-            bestLatest.releaseDate && ![bestLatest matchesInstalled:app]) {
-            // Incomparable tags: treat a strictly newer release date as an update
-            // only when the installed tag/version string is not already this release.
-            newer = YES;
-        }
-        if (bestLatest && [bestLatest matchesInstalled:app]) {
-            newer = NO;
-        }
-        match.hasUpdate = newer;
-        if (newer) {
+        match.targetResolution = resolution;
+        match.hasUpdate = resolution.hasUpdate;
+        if (resolution.hasUpdate) {
             [updates addObject:match];
         } else {
             [upToDate addObject:match];
@@ -1443,15 +1446,15 @@ static UIImage *LCLoadAppIcon(NSString *bundlePath, NSDictionary *info) {
 - (NSDictionary<NSString *, LCSourceStatus *> *)statusMapForSnapshot:(LCUpdaterSnapshot *)snapshot {
     NSMutableDictionary *map = [NSMutableDictionary dictionary];
     for (LCSourceStatus *status in snapshot.jsonStatuses) {
-        NSString *key = status.url.absoluteString;
+        NSString *key = LCUpdaterCanonicalArchiveURLString(status.url);
         if (key.length) {
             map[key] = status;
         }
     }
     for (LCSourceStatus *status in snapshot.gitHubStatuses) {
-        NSString *name = status.gitHubFullName.lowercaseString;
-        if (name.length) {
-            map[[@"gh:" stringByAppendingString:name]] = status;
+        NSString *key = LCUpdaterGitHubSourceKey(status.gitHubFullName);
+        if (key.length) {
+            map[key] = status;
         }
     }
     return map;
@@ -1476,7 +1479,7 @@ static UIImage *LCLoadAppIcon(NSString *bundlePath, NSDictionary *info) {
 
     for (NSURL *url in jsonURLs) {
         if (!forced) {
-            LCSourceStatus *cached = previous[url.absoluteString];
+            LCSourceStatus *cached = previous[LCUpdaterCanonicalArchiveURLString(url) ?: @""];
             if (![self statusIsFresh:cached]) {
                 NSURL *cacheURL = [self cacheFileURLForJSONSource:url];
                 cached = [self cacheIsFresh:cacheURL] ? [self cachedStatusForJSONSource:url] : nil;
@@ -1500,7 +1503,7 @@ static UIImage *LCLoadAppIcon(NSString *bundlePath, NSDictionary *info) {
     }
     for (LCGitHubRepo *repo in repos) {
         if (!forced) {
-            NSString *key = [@"gh:" stringByAppendingString:repo.fullName.lowercaseString];
+            NSString *key = LCUpdaterGitHubSourceKey(repo.fullName) ?: @"";
             LCSourceStatus *cached = previous[key];
             if (![self statusIsFresh:cached]) {
                 NSURL *cacheURL = [self cacheFileURLForGitHubRepo:repo];

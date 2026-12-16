@@ -1,0 +1,90 @@
+// LCAppUpdater — pure presentation identity, text bounds, and toolbar fit.
+// Copyright (c) 2026 LCAppUpdater contributors. MIT License.
+
+#import <Foundation/Foundation.h>
+
+NS_ASSUME_NONNULL_BEGIN
+
+@interface LCUpdaterSourceIdentityInput : NSObject
+@property (nonatomic, copy) NSString *stableKey;
+@property (nonatomic, copy) NSString *humanName;
+@property (nonatomic, strong, nullable) NSURL *sourceURL;
+@property (nonatomic, assign) BOOL isGitHub;
+@property (nonatomic, copy, nullable) NSString *gitHubFullName;
++ (instancetype)inputWithStableKey:(NSString *)stableKey
+                         humanName:(nullable NSString *)humanName
+                         sourceURL:(nullable NSURL *)sourceURL
+                          isGitHub:(BOOL)isGitHub
+                    gitHubFullName:(nullable NSString *)gitHubFullName;
+@end
+
+@interface LCUpdaterSourceDisplayIdentity : NSObject
+@property (nonatomic, copy) NSString *stableKey;
+@property (nonatomic, copy) NSString *humanName;
+@property (nonatomic, copy, nullable) NSString *marker;
+@property (nonatomic, copy) NSString *spokenOrigin;
+@property (nonatomic, assign) BOOL collisionMarked;
+@property (nonatomic, copy) NSString *wideDisplayName;
+@property (nonatomic, copy) NSString *gridDisplayName;
+@property (nonatomic, copy) NSString *accessibleLabel;
+@end
+
+/// Resolve collision-marked identities without changing selection keys.
+/// measuredHeads optionally maps stable keys to normalized visible heads for
+/// the current surface/font/width; equal nonempty heads create a collision.
+FOUNDATION_EXPORT NSArray<LCUpdaterSourceDisplayIdentity *> *
+LCUpdaterResolveSourceDisplayIdentities(
+    NSArray<LCUpdaterSourceIdentityInput *> *inputs,
+    NSDictionary<NSString *, NSString *> * _Nullable measuredHeads,
+    NSString * _Nullable fallbackName,
+    NSString * _Nullable ordinalPrefix);
+
+/// Resolve identities while checking measured visible heads from every
+/// concrete surface in use (for example pills, list rows, and grids). Equal
+/// nonempty heads in any one surface create a collision for that surface's
+/// shared display map.
+FOUNDATION_EXPORT NSArray<LCUpdaterSourceDisplayIdentity *> *
+LCUpdaterResolveSourceDisplayIdentitiesForSurfaces(
+    NSArray<LCUpdaterSourceIdentityInput *> *inputs,
+    NSArray<NSDictionary<NSString *, NSString *> *> * _Nullable measuredHeadsBySurface,
+    NSString * _Nullable fallbackName,
+    NSString * _Nullable ordinalPrefix);
+
+/// Resolve identities with an optional per-key grid-marker grapheme budget.
+/// When a collision marker cannot fit the grid surface budget, gridDisplayName
+/// falls back to the deterministic short ordinal while wide/marker/accessible
+/// identity keeps the full sanitized context. Keys are never mutated.
+FOUNDATION_EXPORT NSArray<LCUpdaterSourceDisplayIdentity *> *
+LCUpdaterResolveSourceDisplayIdentitiesForSurfacesWithGridMarkerBudgets(
+    NSArray<LCUpdaterSourceIdentityInput *> *inputs,
+    NSArray<NSDictionary<NSString *, NSString *> *> * _Nullable measuredHeadsBySurface,
+    NSDictionary<NSString *, NSNumber *> * _Nullable gridMarkerBudgets,
+    NSString * _Nullable fallbackName,
+    NSString * _Nullable ordinalPrefix);
+
+/// Bound raw text before trim, paragraph scanning, Markdown parsing, or other
+/// grapheme expansion. Both consumed UTF-16 units and emitted grapheme
+/// clusters are capped; a cluster that cannot fit whole is omitted.
+FOUNDATION_EXPORT NSString *LCUpdaterBoundedTextPrefix(
+    NSString * _Nullable text,
+    NSUInteger rawUTF16Ceiling,
+    NSUInteger graphemeCeiling,
+    NSString * _Nullable ellipsis,
+    BOOL * _Nullable outTruncated);
+
+typedef NS_ENUM(NSInteger, LCUpdaterToolbarArrangement) {
+    LCUpdaterToolbarArrangementSingleRow = 0,
+    LCUpdaterToolbarArrangementSplitCount,
+    LCUpdaterToolbarArrangementStacked
+};
+
+/// Measured-width fit. It never returns shrink or truncation.
+FOUNDATION_EXPORT LCUpdaterToolbarArrangement LCUpdaterToolbarFit(
+    CGFloat availableWidth,
+    CGFloat sortWidth,
+    CGFloat layoutWidth,
+    CGFloat countWidth,
+    CGFloat minimumGap,
+    BOOL hasCount);
+
+NS_ASSUME_NONNULL_END

@@ -14,6 +14,29 @@ static NSString * const kLCUpdaterBrowseSortDefault = @"default";
 static NSString * const kLCUpdaterBrowseSortRecent = @"recent";
 static NSString * const kLCUpdaterBrowseSortName = @"name";
 
+NSString *LCUpdaterNormalizeBrowseSearchableField(NSString *field) {
+    if (![field isKindOfClass:[NSString class]] || field.length == 0) {
+        return @"";
+    }
+    NSArray<NSString *> *parts =
+        [field componentsSeparatedByCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+    NSMutableArray<NSString *> *nonempty = [NSMutableArray array];
+    for (NSString *part in parts) {
+        if (part.length > 0) {
+            [nonempty addObject:part];
+        }
+    }
+    return [nonempty componentsJoinedByString:@" "];
+}
+
+NSString *LCUpdaterNormalizeBrowseQuery(NSString *query) {
+    return LCUpdaterNormalizeBrowseSearchableField(query);
+}
+
+static BOOL LCUpdaterNormalizePreferenceIsValid(id stored) {
+    return [stored isKindOfClass:[NSString class]];
+}
+
 LCUpdaterBrowseLayout LCUpdaterBrowseLayoutFromStoredValue(id stored) {
     if (![stored isKindOfClass:[NSString class]]) {
         return LCUpdaterBrowseLayoutList;
@@ -93,8 +116,8 @@ NSString *LCUpdaterBrowseEffectiveSourceKey(NSString *selectedKey,
 }
 
 static BOOL LCUpdaterBrowseFieldContainsQuery(NSString *field, NSString *query) {
-    return field.length > 0 &&
-           [field.lowercaseString containsString:query];
+    NSString *normalized = LCUpdaterNormalizeBrowseSearchableField(field).lowercaseString;
+    return normalized.length > 0 && [normalized containsString:query];
 }
 
 BOOL LCUpdaterBrowseMatchesQuery(NSString *query,
@@ -102,8 +125,7 @@ BOOL LCUpdaterBrowseMatchesQuery(NSString *query,
                                  NSString *bundleIdentifier,
                                  NSString *sourceName,
                                  NSString *gitHubFullName) {
-    NSString *normalized = [query stringByTrimmingCharactersInSet:
-        [NSCharacterSet whitespaceAndNewlineCharacterSet]].lowercaseString;
+    NSString *normalized = LCUpdaterNormalizeBrowseQuery(query).lowercaseString;
     if (normalized.length == 0) {
         return YES;
     }
@@ -111,6 +133,80 @@ BOOL LCUpdaterBrowseMatchesQuery(NSString *query,
            LCUpdaterBrowseFieldContainsQuery(bundleIdentifier, normalized) ||
            LCUpdaterBrowseFieldContainsQuery(sourceName, normalized) ||
            LCUpdaterBrowseFieldContainsQuery(gitHubFullName, normalized);
+}
+
+@implementation LCUpdaterBrowseStateResolution
+- (BOOL)showsContent {
+    return self.state == LCUpdaterBrowsePresentationStateContent;
+}
+- (BOOL)showsCommonEmptyState {
+    return self.state == LCUpdaterBrowsePresentationStateSelectedSourceErrorEmpty ||
+        self.state == LCUpdaterBrowsePresentationStateNoSources ||
+        self.state == LCUpdaterBrowsePresentationStateNoMatches ||
+        self.state == LCUpdaterBrowsePresentationStateEmptySelectedSource ||
+        self.state == LCUpdaterBrowsePresentationStateEmptyAllSources ||
+        self.state == LCUpdaterBrowsePresentationStateLoading;
+}
+@end
+
+LCUpdaterBrowseStateResolution *LCUpdaterResolveBrowseState(
+    BOOL hasSnapshot,
+    BOOL selectedSourceExists,
+    BOOL selectedSourceFailed,
+    NSUInteger selectedSourceUsableCount,
+    NSUInteger sourceCount,
+    NSString *query,
+    NSUInteger displayedCount) {
+    LCUpdaterBrowseStateResolution *resolution = [[LCUpdaterBrowseStateResolution alloc] init];
+    resolution.effectiveQuery = LCUpdaterNormalizeBrowseQuery(query);
+    resolution.effectiveQueryIsEmpty = resolution.effectiveQuery.length == 0;
+    if (!hasSnapshot) {
+        resolution.state = LCUpdaterBrowsePresentationStateLoading;
+        return resolution;
+    }
+    if (selectedSourceExists && selectedSourceFailed && selectedSourceUsableCount == 0) {
+        resolution.state = LCUpdaterBrowsePresentationStateSelectedSourceErrorEmpty;
+        resolution.showsRetry = YES;
+        return resolution;
+    }
+    if (sourceCount == 0) {
+        resolution.state = LCUpdaterBrowsePresentationStateNoSources;
+        return resolution;
+    }
+    resolution.showsTopErrorBar = selectedSourceExists && selectedSourceFailed &&
+        selectedSourceUsableCount > 0;
+    if (!resolution.effectiveQueryIsEmpty && displayedCount == 0) {
+        resolution.state = LCUpdaterBrowsePresentationStateNoMatches;
+        return resolution;
+    }
+    if (displayedCount == 0) {
+        resolution.state = selectedSourceExists
+            ? LCUpdaterBrowsePresentationStateEmptySelectedSource
+            : LCUpdaterBrowsePresentationStateEmptyAllSources;
+        return resolution;
+    }
+    resolution.state = LCUpdaterBrowsePresentationStateContent;
+    return resolution;
+}
+
+LCUpdaterBrowseLayout LCUpdaterLoadBrowseLayout(id<LCUpdaterPreferenceStorage> storage) {
+    id stored = [storage objectForKey:LCUpdaterBrowseLayoutDefaultsKey];
+    return LCUpdaterBrowseLayoutFromStoredValue(LCUpdaterNormalizePreferenceIsValid(stored) ? stored : nil);
+}
+
+void LCUpdaterSaveBrowseLayout(id<LCUpdaterPreferenceStorage> storage, LCUpdaterBrowseLayout layout) {
+    [storage setObject:LCUpdaterBrowseLayoutStoredValue(layout)
+                forKey:LCUpdaterBrowseLayoutDefaultsKey];
+}
+
+LCUpdaterBrowseSort LCUpdaterLoadBrowseSort(id<LCUpdaterPreferenceStorage> storage) {
+    id stored = [storage objectForKey:LCUpdaterBrowseSortDefaultsKey];
+    return LCUpdaterBrowseSortFromStoredValue(LCUpdaterNormalizePreferenceIsValid(stored) ? stored : nil);
+}
+
+void LCUpdaterSaveBrowseSort(id<LCUpdaterPreferenceStorage> storage, LCUpdaterBrowseSort sort) {
+    [storage setObject:LCUpdaterBrowseSortStoredValue(sort)
+                forKey:LCUpdaterBrowseSortDefaultsKey];
 }
 
 static NSComparisonResult LCUpdaterBrowseCompareStrings(NSString *a, NSString *b) {

@@ -3,6 +3,7 @@
 
 #import <Foundation/Foundation.h>
 #import <UIKit/UIKit.h>
+#import "LCUpdaterTargetPolicy.h"
 
 NS_ASSUME_NONNULL_BEGIN
 
@@ -70,15 +71,21 @@ BOOL LCVersionsAreComparable(NSString * _Nullable a, NSString * _Nullable b);
 @property (nonatomic, strong, nullable) NSDate *releaseDate;
 @property (nonatomic, copy, nullable) NSString *localizedDescription;
 @property (nonatomic, strong, nullable) NSURL *downloadURL;
+/// YES when the source declared a download target that the archive policy
+/// rejected. The rejected URL is never displayed or copied; this preserves
+/// the distinction between an unavailable download and a missing link.
+@property (nonatomic, assign) BOOL downloadRejected;
 @property (nonatomic, strong, nullable) NSNumber *size;
 /// SHA-256 of the asset (1.5.17): GitHub Release assets carry it in
 /// `digest` ("sha256:<hex>"); JSON sources do not provide one, so this
 /// stays nil there and the download is verified by size only.
 @property (nonatomic, copy, nullable) NSString *assetSHA256;
 @property (nonatomic, copy, nullable) NSString *sourceName;
+@property (nonatomic, copy, nullable) NSString *sourceKey;
 @property (nonatomic, strong, nullable) NSURL *sourceURL;
 @property (nonatomic, copy, nullable) NSString *assetName;
 @property (nonatomic, assign) BOOL prerelease;
+@property (nonatomic, assign) BOOL isGitHub;
 - (NSString *)displayVersion;
 - (BOOL)matchesInstalled:(LCInstalledApp *)app;
 @end
@@ -106,6 +113,8 @@ BOOL LCVersionsAreComparable(NSString * _Nullable a, NSString * _Nullable b);
 @property (nonatomic, strong) LCInstalledApp *installed;
 @property (nonatomic, strong) LCSourceApp *sourceApp;
 @property (nonatomic, copy) NSArray<LCSourceVersion *> *allVersions;
+/// Canonical aggregate decision consumed by Installed/Updates/Manage.
+@property (nonatomic, strong, nullable) LCUpdaterTargetResolution *targetResolution;
 @property (nonatomic, assign) BOOL hasUpdate;
 /// YES when this match comes from a manual app binding
 /// (LCAppUpdaterAppBindings) rather than a bundle-ID match.

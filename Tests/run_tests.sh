@@ -69,3 +69,58 @@ xcrun clang \
   -o "$BROWSE_OUT"
 
 "$BROWSE_OUT"
+
+DOWNLOAD_URL_POLICY_OUT="${TMPDIR:-/tmp}/lcappupdater-download-url-policy-tests"
+
+xcrun clang \
+  -fobjc-arc \
+  -framework Foundation \
+  -I "$ROOT/Sources" \
+  "$ROOT/Sources/LCUpdaterDownloadURLPolicy.m" \
+  "$ROOT/Tests/LCUpdaterDownloadURLPolicyTests.m" \
+  -o "$DOWNLOAD_URL_POLICY_OUT"
+
+"$DOWNLOAD_URL_POLICY_OUT"
+
+ARCHIVE_PROVENANCE_OUT="${TMPDIR:-/tmp}/lcappupdater-archive-provenance-tests"
+
+xcrun clang \
+  -fobjc-arc \
+  -framework Foundation \
+  -I "$ROOT/Sources" \
+  "$ROOT/Sources/LCUpdaterDownloadURLPolicy.m" \
+  "$ROOT/Sources/LCUpdaterArchivePolicy.m" \
+  "$ROOT/Sources/LCUpdaterArchiveProvenance.m" \
+  "$ROOT/Sources/LCUpdaterArchiveStore.m" \
+  "$ROOT/Tests/LCUpdaterArchiveProvenanceTests.m" \
+  -o "$ARCHIVE_PROVENANCE_OUT"
+
+"$ARCHIVE_PROVENANCE_OUT"
+
+TARGET_POLICY_OUT="${TMPDIR:-/tmp}/lcappupdater-target-policy-tests"
+
+xcrun clang \
+  -fobjc-arc \
+  -framework Foundation \
+  -I "$ROOT/Sources" \
+  "$ROOT/Sources/LCUpdaterVersionOrder.m" \
+  "$ROOT/Sources/LCUpdaterDownloadURLPolicy.m" \
+  "$ROOT/Sources/LCUpdaterArchivePolicy.m" \
+  "$ROOT/Sources/LCUpdaterArchiveProvenance.m" \
+  "$ROOT/Sources/LCUpdaterTargetPolicy.m" \
+  "$ROOT/Tests/LCUpdaterTargetPolicyTests.m" \
+  -o "$TARGET_POLICY_OUT"
+
+"$TARGET_POLICY_OUT"
+
+PRESENTATION_POLICY_OUT="${TMPDIR:-/tmp}/lcappupdater-presentation-policy-tests"
+
+xcrun clang \
+  -fobjc-arc \
+  -framework Foundation \
+  -I "$ROOT/Sources" \
+  "$ROOT/Sources/LCUpdaterPresentationPolicy.m" \
+  "$ROOT/Tests/LCUpdaterPresentationPolicyTests.m" \
+  -o "$PRESENTATION_POLICY_OUT"
+
+"$PRESENTATION_POLICY_OUT"

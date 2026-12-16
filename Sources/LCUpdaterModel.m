@@ -3,6 +3,7 @@
 
 #import "LCUpdaterModel.h"
 #import "LCUpdaterLocalization.h"
+#import "LCUpdaterVersionOrder.h"
 #import <CommonCrypto/CommonDigest.h>
 
 NSString * const LCUpdaterVersion = @"1.5.20";
@@ -170,95 +171,15 @@ static void LCParseVersion(NSString *raw, NSMutableArray<NSNumber *> **outNums, 
 }
 
 NSComparisonResult LCCompareVersions(NSString *a, NSString *aBuild, NSString *b, NSString *bBuild) {
-    NSMutableArray<NSNumber *> *an = nil;
-    NSMutableArray<NSNumber *> *bn = nil;
-    NSString *as = nil;
-    NSString *bs = nil;
-    LCParseVersion(a, &an, &as);
-    LCParseVersion(b, &bn, &bs);
-    NSUInteger count = MAX(an.count, bn.count);
-    for (NSUInteger i = 0; i < count; i++) {
-        long long av = i < an.count ? an[i].longLongValue : 0;
-        long long bv = i < bn.count ? bn[i].longLongValue : 0;
-        if (av < bv) {
-            return NSOrderedAscending;
-        }
-        if (av > bv) {
-            return NSOrderedDescending;
-        }
-    }
-    // Equal numeric core: a pre-release suffix is older than a clean release.
-    BOOL aPre = as.length > 0;
-    BOOL bPre = bs.length > 0;
-    if (aPre != bPre) {
-        return aPre ? NSOrderedAscending : NSOrderedDescending;
-    }
-    if (aPre && bPre) {
-        NSComparisonResult suffix = [as compare:bs];
-        if (suffix != NSOrderedSame) {
-            return suffix;
-        }
-    }
-    if (LCSafeString(aBuild).length || LCSafeString(bBuild).length) {
-        NSMutableArray<NSNumber *> *abn = nil;
-        NSMutableArray<NSNumber *> *bbn = nil;
-        NSString *absuf = nil;
-        NSString *bbsuf = nil;
-        LCParseVersion(aBuild, &abn, &absuf);
-        LCParseVersion(bBuild, &bbn, &bbsuf);
-        if (abn.count || bbn.count) {
-            NSUInteger bcount = MAX(abn.count, bbn.count);
-            for (NSUInteger i = 0; i < bcount; i++) {
-                long long av = i < abn.count ? abn[i].longLongValue : 0;
-                long long bv = i < bbn.count ? bbn[i].longLongValue : 0;
-                if (av < bv) {
-                    return NSOrderedAscending;
-                }
-                if (av > bv) {
-                    return NSOrderedDescending;
-                }
-            }
-        } else {
-            NSString *ab = LCSafeString(aBuild) ?: @"";
-            NSString *bb = LCSafeString(bBuild) ?: @"";
-            NSComparisonResult build = [ab compare:bb options:NSNumericSearch];
-            if (build != NSOrderedSame) {
-                return build;
-            }
-        }
-    }
-    return NSOrderedSame;
+    return LCUpdaterVersionCompare(a, aBuild, b, bBuild);
 }
 
 BOOL LCVersionsAreComparable(NSString *a, NSString *b) {
-    NSMutableArray<NSNumber *> *an = nil;
-    NSMutableArray<NSNumber *> *bn = nil;
-    NSString *as = nil;
-    NSString *bs = nil;
-    LCParseVersion(a, &an, &as);
-    LCParseVersion(b, &bn, &bs);
-    return an.count > 0 && bn.count > 0;
+    return LCUpdaterVersionsAreComparable(a, b);
 }
 
 BOOL LCVersionIsOlder(NSString *installed, NSString *installedBuild, NSString *latest, NSString *latestBuild) {
-    if (LCSafeString(latest).length == 0) {
-        return NO;
-    }
-    if (LCSafeString(installed).length == 0) {
-        return YES;
-    }
-    if (!LCVersionsAreComparable(installed, latest)) {
-        // Fall through to a conservative string compare so "nightly" vs "nightly" is not an update.
-        NSString *ia = [LCSafeString(installed) lowercaseString] ?: @"";
-        NSString *lb = [LCSafeString(latest) lowercaseString] ?: @"";
-        if ([ia isEqualToString:lb]) {
-            NSString *ib = LCSafeString(installedBuild) ?: @"";
-            NSString *lbb = LCSafeString(latestBuild) ?: @"";
-            return ib.length && lbb.length ? ![ib isEqualToString:lbb] && [ib compare:lbb options:NSNumericSearch] == NSOrderedAscending : NO;
-        }
-        return NO;
-    }
-    return LCCompareVersions(installed, installedBuild, latest, latestBuild) == NSOrderedAscending;
+    return LCUpdaterVersionIsOlder(installed, installedBuild, latest, latestBuild);
 }
 
 @implementation LCInstalledApp
@@ -304,26 +225,8 @@ BOOL LCVersionIsOlder(NSString *installed, NSString *installedBuild, NSString *l
     if (!app) {
         return NO;
     }
-    NSString *iv = LCSafeString(app.version) ?: @"";
-    NSString *sv = LCSafeString(self.version) ?: @"";
-    if (iv.length == 0 || sv.length == 0) {
-        return NO;
-    }
-    if (LCCompareVersions(iv, app.buildVersion, sv, self.buildVersion) == NSOrderedSame) {
-        return YES;
-    }
-    // Tag-style equality: "v3.8.0" vs "3.8.0"
-    NSString *ia = iv.lowercaseString;
-    NSString *sb = sv.lowercaseString;
-    if ([ia hasPrefix:@"v"]) {
-        ia = [ia substringFromIndex:1];
-    }
-    if ([sb hasPrefix:@"v"]) {
-        sb = [sb substringFromIndex:1];
-    }
-    return [ia isEqualToString:sb] &&
-        ((LCSafeString(app.buildVersion).length == 0 && LCSafeString(self.buildVersion).length == 0) ||
-         [LCSafeString(app.buildVersion) isEqualToString:LCSafeString(self.buildVersion)]);
+    return LCUpdaterVersionMatchesInstalled(self.version, self.buildVersion,
+                                             app.version, app.buildVersion);
 }
 @end
 

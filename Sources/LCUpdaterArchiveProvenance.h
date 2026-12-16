@@ -1,0 +1,101 @@
+// LCAppUpdater — canonical archive provenance and origin-bound slot identity.
+// Copyright (c) 2026 LCAppUpdater contributors. MIT License.
+
+#import <Foundation/Foundation.h>
+
+NS_ASSUME_NONNULL_BEGIN
+
+FOUNDATION_EXPORT NSString * const LCUpdaterArchiveIndexSchemaKey;
+FOUNDATION_EXPORT const NSInteger LCUpdaterArchiveProvenanceSchemaVersion;
+
+/// Canonical absolute URL used only for equality and hashing. Scheme and host
+/// are lowercased, default HTTP/HTTPS ports and dot path segments are removed,
+/// and the fragment is ignored. Path case is kept. Userinfo and the query can
+/// select different bytes, so they still distinguish identities, but only as
+/// SHA-256 markers; credential text itself is never returned or persisted.
+FOUNDATION_EXPORT NSString * _Nullable LCUpdaterCanonicalArchiveURLString(NSURL * _Nullable url);
+FOUNDATION_EXPORT NSString * _Nullable
+LCUpdaterCanonicalArchiveURLStringFromString(NSString * _Nullable string);
+/// Canonical, credential-free source identity. GitHub keys are always
+/// lowercase `gh:owner/repo`; JSON keys are canonical URL strings.
+FOUNDATION_EXPORT NSString * _Nullable LCUpdaterGitHubSourceKey(NSString * _Nullable fullName);
+FOUNDATION_EXPORT NSString * _Nullable LCUpdaterNormalizedSourceKey(NSString * _Nullable sourceKey);
+/// Declared metadata is advisory. Only a positive integral size and a valid
+/// 64-hex SHA-256 survive normalization; anything else is dropped.
+FOUNDATION_EXPORT NSNumber * _Nullable LCUpdaterNormalizedDeclaredSize(id _Nullable value);
+FOUNDATION_EXPORT NSString * _Nullable LCUpdaterNormalizedDeclaredSHA256(id _Nullable value);
+/// Pure binding/source identity predicate used by LCUpdaterService.
+FOUNDATION_EXPORT BOOL LCUpdaterBindingMatchesSource(NSDictionary * _Nullable binding,
+                                                     BOOL isGitHub,
+                                                     NSString * _Nullable gitHubFullName,
+                                                     NSURL * _Nullable sourceURL,
+                                                     NSString * _Nullable appName);
+
+typedef NS_ENUM(NSInteger, LCUpdaterArchiveProvenanceMatch) {
+    LCUpdaterArchiveProvenanceMatchNo = 0,
+    LCUpdaterArchiveProvenanceMatchExact,
+    LCUpdaterArchiveProvenanceMatchLegacy,
+    LCUpdaterArchiveProvenanceMatchUnknownSchema,
+    LCUpdaterArchiveProvenanceMatchTupleMismatch,
+    LCUpdaterArchiveProvenanceMatchOriginMismatch,
+    LCUpdaterArchiveProvenanceMatchSlotMismatch,
+    LCUpdaterArchiveProvenanceMatchMalformed
+};
+
+/// Request-bound archive identity. appName/version are sanitized tuple values;
+/// sourceURL and downloadURL are canonicalized independently so two sources
+/// advertising the same asset cannot share a slot.
+@interface LCUpdaterArchiveIdentity : NSObject <NSCopying>
+@property (nonatomic, copy) NSString *appName;
+@property (nonatomic, copy, nullable) NSString *bundleIdentifier;
+@property (nonatomic, copy) NSString *version;
+@property (nonatomic, copy) NSString *canonicalSourceURL;
+@property (nonatomic, copy) NSString *canonicalDownloadURL;
+/// Archive download scheme decision ("http", "https", or "file").
+@property (nonatomic, copy) NSString *downloadScheme;
+@property (nonatomic, readonly) BOOL isValid;
++ (nullable instancetype)identityWithAppName:(NSString *)appName
+                            bundleIdentifier:(nullable NSString *)bundleIdentifier
+                                     version:(NSString *)version
+                                 sourceURL:(nullable NSURL *)sourceURL
+                               downloadURL:(nullable NSURL *)downloadURL
+                              downloadScheme:(nullable NSString *)downloadScheme;
+- (NSString *)provenanceDigest;
+- (NSString *)slotFileName;
+@end
+
+/// Versioned index record. Declared facts come from the source; actual facts
+/// are computed from the completed staged bytes before publication.
+@interface LCUpdaterArchiveRecord : NSObject
+@property (nonatomic, assign) NSInteger schemaVersion;
+@property (nonatomic, copy) NSString *file;
+@property (nonatomic, copy) NSString *appName;
+@property (nonatomic, copy, nullable) NSString *bundleIdentifier;
+@property (nonatomic, copy) NSString *version;
+@property (nonatomic, copy) NSString *canonicalSourceURL;
+@property (nonatomic, copy) NSString *canonicalDownloadURL;
+@property (nonatomic, copy) NSString *downloadScheme;
+@property (nonatomic, strong, nullable) NSNumber *declaredSize;
+@property (nonatomic, copy, nullable) NSString *declaredSHA256;
+@property (nonatomic, strong, nullable) NSNumber *actualSize;
+@property (nonatomic, copy, nullable) NSString *actualSHA256;
+- (NSDictionary *)dictionaryValue;
+@end
+
+/// Decode a persisted index entry without migrating or repairing it.
+FOUNDATION_EXPORT LCUpdaterArchiveRecord * _Nullable
+LCUpdaterArchiveRecordFromDictionary(id _Nullable value);
+
+/// Strictly compare one persisted record to an expected identity and derived
+/// slot. A mismatch is a cache miss; callers must never turn it into deletion
+/// or verification-failure cleanup.
+FOUNDATION_EXPORT LCUpdaterArchiveProvenanceMatch
+LCUpdaterCompareArchiveRecord(id _Nullable rawRecord,
+                              LCUpdaterArchiveIdentity *expectedIdentity,
+                              NSString *expectedSlot);
+
+/// The exact origin-bound slot for an identity; nil for an invalid identity.
+FOUNDATION_EXPORT NSString * _Nullable
+LCUpdaterArchiveSlotFileName(LCUpdaterArchiveIdentity * _Nullable identity);
+
+NS_ASSUME_NONNULL_END

@@ -4,6 +4,7 @@
 
 #import "LCUpdaterTweaks.h"
 #import "LCUpdaterCore.h"
+#import "LCUpdaterDownloadURLPolicy.h"
 #import "LCUpdaterDeb.h"
 #import "LCUpdaterLocalization.h"
 #import "LCUpdaterLog.h"
@@ -804,7 +805,7 @@ static NSString *LCUpdaterVersionFromFileName(NSString *fileName) {
             source.installedSHA256.length > 0 &&
             [strongSelf headBaselineMatchesSource:source response:response]) {
             // Unchanged since the last check: no download, no update.
-            LCUpdaterLog(@"HEAD unchanged, skipped download: %@", url.absoluteString);
+            LCUpdaterLog(@"HEAD unchanged, skipped download: %@", LCUpdaterDiagnosticSourceOrigin(url));
             LCUpdaterTweakUpdateInfo *result = [[LCUpdaterTweakUpdateInfo alloc] init];
             result.available = NO;
             result.version = LCUpdaterVersionFromFileName(url.lastPathComponent);

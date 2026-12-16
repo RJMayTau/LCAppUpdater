@@ -3,6 +3,7 @@
 // Copyright (c) 2026 LCAppUpdater contributors. MIT License.
 
 #import <Foundation/Foundation.h>
+#import "LCUpdaterArchiveProvenance.h"
 
 NS_ASSUME_NONNULL_BEGIN
 
@@ -61,8 +62,16 @@ typedef NS_ENUM(NSInteger, LCUpdaterAppDownloadState) {
 @property (nonatomic, copy, nullable) NSString *bundleIdentifier;
 @property (nonatomic, copy) NSString *version;
 @property (nonatomic, strong) NSURL *remoteURL;
+/// Stable source identity used with remoteURL to bind archive reuse.
+@property (nonatomic, strong, nullable) NSURL *sourceURL;
+@property (nonatomic, assign) BOOL sourceIsGitHub;
+@property (nonatomic, copy, nullable) NSString *sourceName;
+@property (nonatomic, copy, nullable) NSString *sourceKey;
 @property (nonatomic, strong, nullable) NSNumber *expectedSize;
 @property (nonatomic, copy, nullable) NSString *expectedSHA256;
+@property (nonatomic, copy, nullable) NSString *canonicalSourceURL;
+@property (nonatomic, copy, nullable) NSString *canonicalDownloadURL;
+@property (nonatomic, copy, nullable) NSString *downloadScheme;
 @property (nonatomic, assign) LCUpdaterAppDownloadState state;
 @property (nonatomic, assign) int64_t receivedBytes;
 @property (nonatomic, assign) int64_t expectedBytes;
@@ -78,12 +87,27 @@ typedef NS_ENUM(NSInteger, LCUpdaterAppDownloadState) {
 @property (nonatomic, copy, nullable) NSString *bundleIdentifier;
 @property (nonatomic, copy) NSString *version;
 @property (nonatomic, strong) NSURL *remoteURL;
+@property (nonatomic, strong, nullable) NSURL *sourceURL;
+@property (nonatomic, assign) BOOL sourceIsGitHub;
+@property (nonatomic, copy, nullable) NSString *sourceName;
+@property (nonatomic, copy, nullable) NSString *sourceKey;
 @property (nonatomic, strong, nullable) NSNumber *expectedSize;
 @property (nonatomic, copy, nullable) NSString *expectedSHA256;
+@property (nonatomic, copy, nullable) NSString *canonicalSourceURL;
+@property (nonatomic, copy, nullable) NSString *canonicalDownloadURL;
+@property (nonatomic, copy, nullable) NSString *downloadScheme;
 + (instancetype)requestWithAppName:(NSString *)appName
                   bundleIdentifier:(nullable NSString *)bundleIdentifier
                            version:(NSString *)version
                          remoteURL:(NSURL *)remoteURL
+                      expectedSize:(nullable NSNumber *)expectedSize
+                    expectedSHA256:(nullable NSString *)expectedSHA256;
++ (instancetype)requestWithAppName:(NSString *)appName
+                  bundleIdentifier:(nullable NSString *)bundleIdentifier
+                           version:(NSString *)version
+                         remoteURL:(NSURL *)remoteURL
+                         sourceURL:(nullable NSURL *)sourceURL
+                    sourceIsGitHub:(BOOL)sourceIsGitHub
                       expectedSize:(nullable NSNumber *)expectedSize
                     expectedSHA256:(nullable NSString *)expectedSHA256;
 @end
@@ -94,17 +118,6 @@ typedef NS_ENUM(NSInteger, LCUpdaterAppDownloadState) {
 /// Archive directory: Documents/LCAppUpdaterDownloads (sibling of the
 /// Tweaks root, visible in Files). Created on demand.
 - (NSString *)archiveDirectory;
-/// Archive file name for an app + version: sanitized display name, an
-/// 8-hex short hash of the bundle ID (so two apps that sanitize to the
-/// same name can never collide — B1), and the sanitized version:
-/// <name>_<hash8>_<version>.ipa. An empty bundle ID uses the
-/// placeholder "unknown" and logs a warning.
-+ (NSString *)archiveFileNameForAppName:(NSString *)appName version:(NSString *)version bundleIdentifier:(nullable NSString *)bundleIdentifier;
-/// The archived file for this exact app + version, or nil. Accepts both
-/// the current <name>_<hash8>_<version>.ipa form and the legacy
-/// 1.5.17 <name>_<version>.ipa form (B1); a legacy file pinned in the
-/// index to a different bundle ID is never returned.
-- (nullable NSURL *)archivedFileURLForAppName:(NSString *)appName version:(NSString *)version bundleIdentifier:(nullable NSString *)bundleIdentifier;
 /// Index entry for an archived file name (@{file, bundleIdentifier,
 /// appName, version, size, sha256}), or nil. Size/sha256 are the
 /// values the source declared when the file was downloaded.
@@ -119,6 +132,17 @@ typedef NS_ENUM(NSInteger, LCUpdaterAppDownloadState) {
 /// newest first. Finished downloads leave this list — they are archives
 /// by then.
 - (NSArray<LCUpdaterAppDownload *> *)allDownloads;
+
+/// Request-bound automatic cache preflight and verification. Missing or
+/// mismatched provenance is a cache miss, never a destructive verification
+/// failure.
+- (void)lookupReusableArchiveForRequest:(LCUpdaterAppDownloadRequest *)request
+                             completion:(void (^)(NSURL * _Nullable fileURL,
+                                                  BOOL contentConflict,
+                                                  NSError * _Nullable error))completion;
+- (void)verifyArchiveForRequest:(LCUpdaterAppDownloadRequest *)request
+                       filePath:(NSString *)filePath
+                     completion:(void (^)(BOOL valid, BOOL provenanceMiss))completion;
 
 /// Start (or resume) a download. The returned object is tracked until it
 /// finishes, fails, or is cancelled; completion runs on the main queue.
@@ -146,7 +170,7 @@ typedef NS_ENUM(NSInteger, LCUpdaterAppDownloadState) {
 /// YES while the exact URL is queued in, or being downloaded by, a
 /// serial batch (Update All phase 1). A single install of that URL
 /// must not race the batch (S4).
-- (BOOL)isURLInBatch:(NSString *)urlString;
+- (BOOL)isRequestInBatch:(LCUpdaterAppDownloadRequest *)request;
 
 /// Verify an archived file against the expected size (when known) and
 /// SHA-256 (when the source declared one) before installing it (S1).

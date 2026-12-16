@@ -36,6 +36,102 @@ NSUInteger LCUpdaterNormalizeAppArchiveKeepCount(id stored) {
     return (NSUInteger)value;
 }
 
+static BOOL LCUpdaterArchiveNameIsHex(NSString *text) {
+    if (text.length == 0) {
+        return NO;
+    }
+    for (NSUInteger i = 0; i < text.length; i++) {
+        unichar c = [text characterAtIndex:i];
+        BOOL hex = (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') ||
+            (c >= 'A' && c <= 'F');
+        if (!hex) {
+            return NO;
+        }
+    }
+    return YES;
+}
+
+void LCUpdaterParseArchiveFileName(NSString *fileName,
+                                   NSString **outAppName,
+                                   NSString **outVersion) {
+    NSString *base = [fileName isKindOfClass:[NSString class]]
+        ? [fileName stringByDeletingPathExtension] : @"";
+    NSString *appName = base;
+    NSString *version = @"";
+    if ([base hasPrefix:@"origin_"]) {
+        NSString *rest = [base substringFromIndex:@"origin_".length];
+        NSRange digestSeparator = [rest rangeOfString:@"_" options:NSBackwardsSearch];
+        if (digestSeparator.location != NSNotFound) {
+            NSString *digest = [rest substringFromIndex:digestSeparator.location + 1];
+            if (digest.length == 32 && LCUpdaterArchiveNameIsHex(digest)) {
+                NSString *appAndVersion = [rest substringToIndex:digestSeparator.location];
+                // App and version are both sanitized with underscores, so
+                // the split is inherently ambiguous. Prefer the last
+                // underscore whose suffix starts like a version (digit);
+                // otherwise fall back to the last underscore. Either way
+                // the digest is stripped and grouping stays stable.
+                NSUInteger split = NSNotFound;
+                for (NSUInteger i = appAndVersion.length; i > 0; i--) {
+                    if ([appAndVersion characterAtIndex:i - 1] != '_') {
+                        continue;
+                    }
+                    NSUInteger suffixStart = i;
+                    if (suffixStart < appAndVersion.length) {
+                        unichar first = [appAndVersion characterAtIndex:suffixStart];
+                        if (first >= '0' && first <= '9') {
+                            split = i - 1;
+                            break;
+                        }
+                    }
+                    if (split == NSNotFound) {
+                        split = i - 1;
+                    }
+                }
+                if (split != NSNotFound && split > 0 &&
+                    split + 1 < appAndVersion.length) {
+                    appName = [appAndVersion substringToIndex:split];
+                    version = [appAndVersion substringFromIndex:split + 1];
+                } else {
+                    appName = appAndVersion;
+                    version = @"";
+                }
+                if (outAppName) { *outAppName = appName; }
+                if (outVersion) { *outVersion = version; }
+                return;
+            }
+        }
+    }
+    NSUInteger len = base.length;
+    for (NSUInteger i = 0; i + 10 <= len; i++) {
+        if ([base characterAtIndex:i] != '_' || [base characterAtIndex:i + 9] != '_') {
+            continue;
+        }
+        NSString *hash = [base substringWithRange:NSMakeRange(i + 1, 8)];
+        if (LCUpdaterArchiveNameIsHex(hash)) {
+            appName = [base substringToIndex:i];
+            version = [base substringFromIndex:i + 10];
+            if (outAppName) { *outAppName = appName; }
+            if (outVersion) { *outVersion = version; }
+            return;
+        }
+    }
+    NSRange unknown = [base rangeOfString:@"_unknown_"];
+    if (unknown.location != NSNotFound) {
+        appName = [base substringToIndex:unknown.location];
+        version = [base substringFromIndex:NSMaxRange(unknown)];
+        if (outAppName) { *outAppName = appName; }
+        if (outVersion) { *outVersion = version; }
+        return;
+    }
+    NSRange underscore = [base rangeOfString:@"_" options:NSBackwardsSearch];
+    if (underscore.location != NSNotFound && underscore.location > 0) {
+        appName = [base substringToIndex:underscore.location];
+        version = [base substringFromIndex:underscore.location + 1];
+    }
+    if (outAppName) { *outAppName = appName; }
+    if (outVersion) { *outVersion = version; }
+}
+
 static BOOL LCUpdaterPathComponentIsSafe(NSString *component) {
     if (![component isKindOfClass:[NSString class]] || component.length == 0 ||
         [component isEqualToString:@"."] || [component isEqualToString:@".."] ||
