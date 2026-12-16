@@ -231,11 +231,17 @@ int main(void) {
     LCWriteText([mergeOld stringByAppendingPathComponent:@"20261208-130500.dylib"], @"incoming");
     LCWriteText([mergeNew stringByAppendingPathComponent:@"20261208-130500.dylib"], @"existing");
     BOOL mergedBackups = LCUpdaterMoveTweakBackups(backupsRoot, @"MergeOld", @"MergeNew", YES);
+    // The colliding incoming backup continues the numeric sequence for its
+    // second ("-2"), so it sorts as the newest backup of that second and
+    // latest-backup lookup returns it.
+    NSString *mergedLatest = LCUpdaterTweakLatestBackupPath(backupsRoot, @"MergeNew/Foo.dylib");
     failures += LCExpect(mergedBackups &&
                          ![fm fileExistsAtPath:[backupsRoot stringByAppendingPathComponent:@"MergeOld"]] &&
                          [LCReadText([mergeNew stringByAppendingPathComponent:@"20261208-130500.dylib"]) isEqualToString:@"existing"] &&
-                         [LCReadText([mergeNew stringByAppendingPathComponent:@"20261208-130500-migrated.dylib"]) isEqualToString:@"incoming"],
-                         @"backup migration preserves conflicting destination backups");
+                         [LCReadText([mergeNew stringByAppendingPathComponent:@"20261208-130500-2.dylib"]) isEqualToString:@"incoming"] &&
+                         [mergedLatest.lastPathComponent isEqualToString:@"20261208-130500-2.dylib"] &&
+                         [LCReadText(mergedLatest) isEqualToString:@"incoming"],
+                         @"backup migration preserves conflicting destination backups with numeric suffixes");
 
     NSString *deleteApp = [backupsRoot stringByAppendingPathComponent:@"DeleteApp"];
     LCWriteText([deleteApp stringByAppendingPathComponent:@"Foo.dylib/backup.dylib"], @"foo");
@@ -500,6 +506,42 @@ int main(void) {
                          [LCReadText([collisionDir stringByAppendingPathComponent:collision3])
                              isEqualToString:@"backup-v3-bytes"],
                          @"backup creation preserves same-timestamp backups with numbered suffixes");
+
+    // Regression: candidate ordering used localizedStandardCompare:, which
+    // ignores punctuation and sorted the unsuffixed (oldest) name after
+    // "-2"/"-3"/"-4". Latest lookup returned the oldest backup of the
+    // second and keep-3 pruning deleted "-2" while keeping the oldest.
+    NSString *order1 = nil;
+    NSString *order2 = nil;
+    NSString *order3 = nil;
+    NSString *order4 = nil;
+    BOOL orderCreated = LCUpdaterTweakCreateBackup(opsRoot, @"App/CollisionOrder.dylib",
+                                                   backupSource1, backupDate1, 10, &order1) &&
+        LCUpdaterTweakCreateBackup(opsRoot, @"App/CollisionOrder.dylib",
+                                   backupSource2, backupDate1, 10, &order2) &&
+        LCUpdaterTweakCreateBackup(opsRoot, @"App/CollisionOrder.dylib",
+                                   backupSource3, backupDate1, 10, &order3) &&
+        LCUpdaterTweakCreateBackup(opsRoot, @"App/CollisionOrder.dylib",
+                                   backupSource4, backupDate1, 10, &order4);
+    NSString *orderDir = [opsRoot stringByAppendingPathComponent:@"App/CollisionOrder.dylib"];
+    NSString *orderLatestBeforePrune = LCUpdaterTweakLatestBackupPath(opsRoot, @"App/CollisionOrder.dylib");
+    BOOL orderPruned = LCUpdaterTweakPruneBackups(opsRoot, @"App/CollisionOrder.dylib", 3);
+    NSSet<NSString *> *expectedOrderAfterPrune = [NSSet setWithObjects:order2, order3, order4, nil];
+    NSString *orderLatestName = nil;
+    NSData *orderLatestData = LCUpdaterTweakReadLatestBackupData(opsRoot, @"App/CollisionOrder.dylib",
+                                                                 &orderLatestName);
+    failures += LCExpect(orderCreated &&
+                         [order1 isEqualToString:fileName1] &&
+                         [order4 isEqualToString:[stamp1 stringByAppendingString:@"-4.dylib"]] &&
+                         [orderLatestBeforePrune.lastPathComponent isEqualToString:order4] &&
+                         [LCReadText(orderLatestBeforePrune) isEqualToString:@"backup-v4-bytes"] &&
+                         orderPruned &&
+                         [LCFileNamesInDirectory(orderDir) isEqualToSet:expectedOrderAfterPrune] &&
+                         ![fm fileExistsAtPath:[orderDir stringByAppendingPathComponent:order1]] &&
+                         [orderLatestName isEqualToString:order4] &&
+                         [[[NSString alloc] initWithData:orderLatestData encoding:NSUTF8StringEncoding]
+                             isEqualToString:@"backup-v4-bytes"],
+                         @"same-second collision backups prune to and resolve the newest three");
 
     NSString *danglingDir = [opsRoot stringByAppendingPathComponent:@"App/Dangling.dylib"];
     [fm createDirectoryAtPath:danglingDir withIntermediateDirectories:YES attributes:nil error:nil];

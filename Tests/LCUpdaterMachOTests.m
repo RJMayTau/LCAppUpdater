@@ -125,6 +125,42 @@ static NSString *LCActiveSignedDylibFixturePath(void) {
     return nil;
 }
 
+// Kernel attachment alone does not validate code page hashes (the kernel
+// checks them lazily on page fault), so a signed executable with one flipped
+// code byte used to be judged valid and could confirm a keep-count-0
+// auto-deletion of the only archived IPA. Writes an untouched copy and a
+// copy with one covered code byte flipped; only the untouched copy may
+// validate.
+static BOOL LCTamperedCopyIsRejected(NSString *sourcePath,
+                                     NSString *tamperedPath,
+                                     NSString *untouchedPath) {
+    NSData *original = [NSData dataWithContentsOfFile:sourcePath];
+    if (!original.length) {
+        return NO;
+    }
+    LCUpdaterMachOCodeSignature signatures[4];
+    NSUInteger count = LCUpdaterFindArm64CodeSignatures(original, signatures, 4);
+    if (count == 0) {
+        return NO;
+    }
+    // Halfway to the signature blob: past the header and load commands, well
+    // inside the CodeDirectory-covered code region, so rejection must come
+    // from page-hash verification rather than parsing.
+    uint64_t flipOffset = signatures[0].sliceOffset + signatures[0].signatureOffset / 2;
+    if (signatures[0].signatureOffset < 8192 || flipOffset >= original.length) {
+        return NO;
+    }
+    NSMutableData *tampered = [original mutableCopy];
+    unsigned char *bytes = tampered.mutableBytes;
+    bytes[flipOffset] ^= 0xff;
+    if (![tampered writeToFile:tamperedPath atomically:YES] ||
+        ![original writeToFile:untouchedPath atomically:YES]) {
+        return NO;
+    }
+    return !LCUpdaterFileHasValidCodeSignature(tamperedPath) &&
+           LCUpdaterFileHasValidCodeSignature(untouchedPath);
+}
+
 int main(void) {
     int failures = 0;
 
@@ -260,6 +296,18 @@ int main(void) {
     NSString *goodExecutable = [goodBundle stringByAppendingPathComponent:@"Good"];
     BOOL copiedGoodExecutable = selfExecutable.length &&
         [fm copyItemAtPath:selfExecutable toPath:goodExecutable error:nil];
+
+    NSString *tamperDir = [tempRoot stringByAppendingPathComponent:@"Tamper"];
+    [fm createDirectoryAtPath:tamperDir withIntermediateDirectories:YES attributes:nil error:nil];
+    failures += LCExpect(selfExecutable.length &&
+                         LCTamperedCopyIsRejected(selfExecutable,
+                                                  [tamperDir stringByAppendingPathComponent:@"thin-tampered"],
+                                                  [tamperDir stringByAppendingPathComponent:@"thin-untouched"]),
+                         @"tampered thin signed executable is rejected, untouched copy stays valid");
+    failures += LCExpect(LCTamperedCopyIsRejected(@"/bin/ls",
+                                                  [tamperDir stringByAppendingPathComponent:@"fat-tampered"],
+                                                  [tamperDir stringByAppendingPathComponent:@"fat-untouched"]),
+                         @"tampered fat signed executable is rejected, untouched copy stays valid");
     failures += LCExpect(copiedGoodExecutable &&
                          LCUpdaterBundleMainExecutableIsValid(applicationsRoot, @"Good.app", @"Good") &&
                          !LCUpdaterBundleMainExecutableIsValid(applicationsRoot, @"Good.app", @"../Good") &&

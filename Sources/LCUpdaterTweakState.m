@@ -5,6 +5,8 @@
 #import <errno.h>
 #import <fcntl.h>
 #import <limits.h>
+#import <stdbool.h>
+#import <stdint.h>
 #import <stdlib.h>
 #import <string.h>
 #import <sys/param.h>
@@ -359,7 +361,161 @@ static LCTweakPathState LCTweakInspectPath(int rootFd,
     return LCTweakPathFound;
 }
 
+static BOOL LCTweakCollectEntryNames(int directoryFd,
+                                     NSMutableArray<NSString *> *outNames);
+static BOOL LCTweakNameIsBackupCandidate(NSString *name);
+
+// === LCUpdater portable core begin ===
+// Plain C, no Foundation: backup candidate name ordering. Extracted verbatim
+// by the Linux test harness.
+//
+// Backup names are "<yyyyMMdd-HHmmss><suffix>.dylib": the first backup of a
+// second is unsuffixed, same-second collisions take "-2", "-3", ... Order
+// is the fixed-width timestamp first (lexicographic = chronological), then
+// the numeric collision suffix with the unsuffixed name counting as 1 —
+// the oldest of its second. localizedStandardCompare: must not be used for
+// this: it ignores punctuation, so the unsuffixed name compares as if it
+// were "2dylib"/"3dylib" and sorts AFTER "-2"/"-3", which made
+// latest-backup lookup return the oldest backup of a colliding second and
+// keep-count pruning delete newer backups while keeping the oldest.
+// Legacy "-migrated" collision names (written by migration before it took
+// numeric suffixes) rank after the native names of the same second, in
+// their own collision order; anything unrecognized ranks last. The final
+// strcmp makes the order total and deterministic for every input.
+typedef struct {
+    int group;          // 0 native, 1 legacy migrated, 2 unrecognized
+    uint32_t base;      // collision number; unsuffixed counts as 1
+    uint32_t migrated;  // legacy migration collision number
+} LCTweakBackupNameRank;
+
+static bool LCTweakParseUnsigned(const char **cursor, const char *end, uint32_t *out) {
+    if (*cursor >= end || **cursor < '0' || **cursor > '9') {
+        return false;
+    }
+    uint64_t value = 0;
+    while (*cursor < end && **cursor >= '0' && **cursor <= '9') {
+        value = value * 10 + (uint64_t)(**cursor - '0');
+        if (value > 1000000000ULL) {
+            value = 1000000000ULL;
+        }
+        (*cursor)++;
+    }
+    *out = (uint32_t)value;
+    return true;
+}
+
+// Parses the part of a backup name between the 15-character timestamp and
+// ".dylib": "" (first of the second), "-N", "-migrated[-M]", or
+// "-N-migrated[-M]". Returns false for anything else.
+static bool LCTweakParseBackupSuffix(const char *middle,
+                                     size_t length,
+                                     LCTweakBackupNameRank *outRank) {
+    const char *cursor = middle;
+    const char *end = middle + length;
+    outRank->group = 0;
+    outRank->base = 1;
+    outRank->migrated = 0;
+    if (cursor == end) {
+        return true;
+    }
+    if (*cursor != '-') {
+        return false;
+    }
+    cursor++;
+    uint32_t number = 0;
+    if (LCTweakParseUnsigned(&cursor, end, &number)) {
+        outRank->base = number;
+        if (cursor == end) {
+            return true;
+        }
+        if (*cursor != '-') {
+            return false;
+        }
+        cursor++;
+    }
+    static const char marker[] = "migrated";
+    if ((size_t)(end - cursor) < sizeof(marker) - 1 ||
+        memcmp(cursor, marker, sizeof(marker) - 1) != 0) {
+        return false;
+    }
+    cursor += sizeof(marker) - 1;
+    outRank->group = 1;
+    outRank->migrated = 1;
+    if (cursor == end) {
+        return true;
+    }
+    if (*cursor != '-') {
+        return false;
+    }
+    cursor++;
+    return LCTweakParseUnsigned(&cursor, end, &outRank->migrated) && cursor == end;
+}
+
+static int LCTweakBackupNameCompare(const char *a, const char *b) {
+    size_t aLength = strlen(a);
+    size_t bLength = strlen(b);
+    if (aLength < 21 || bLength < 21) {
+        return strcmp(a, b);
+    }
+    int stampCompare = memcmp(a, b, 15);
+    if (stampCompare != 0) {
+        return stampCompare;
+    }
+    LCTweakBackupNameRank aRank;
+    LCTweakBackupNameRank bRank;
+    if (!LCTweakParseBackupSuffix(a + 15, aLength - 21, &aRank)) {
+        aRank.group = 2;
+        aRank.base = 0;
+        aRank.migrated = 0;
+    }
+    if (!LCTweakParseBackupSuffix(b + 15, bLength - 21, &bRank)) {
+        bRank.group = 2;
+        bRank.base = 0;
+        bRank.migrated = 0;
+    }
+    if (aRank.group != bRank.group) {
+        return aRank.group < bRank.group ? -1 : 1;
+    }
+    if (aRank.base != bRank.base) {
+        return aRank.base < bRank.base ? -1 : 1;
+    }
+    if (aRank.migrated != bRank.migrated) {
+        return aRank.migrated < bRank.migrated ? -1 : 1;
+    }
+    return strcmp(a, b);
+}
+// === LCUpdater portable core end ===
+
 static NSString *LCTweakUniqueCollisionName(int destinationDirectoryFd, NSString *name) {
+    if (LCTweakNameIsBackupCandidate(name)) {
+        // A colliding backup continues the numeric sequence for its second
+        // instead of taking a "-migrated" name: candidate ordering is
+        // timestamp, then numeric suffix, so the migrated backup must carry
+        // the next number to sort — and prune — as the newest backup of
+        // that second. The caller's RENAME_EXCL retry recomputes this on
+        // every attempt, so a racing entry only costs one retry.
+        NSString *stamp = [name substringToIndex:15];
+        NSMutableArray<NSString *> *existing = [NSMutableArray array];
+        if (!LCTweakCollectEntryNames(destinationDirectoryFd, existing)) {
+            return nil;
+        }
+        uint32_t maxBase = 1;
+        for (NSString *entry in existing) {
+            if (![entry hasPrefix:stamp] || !LCTweakNameIsBackupCandidate(entry)) {
+                continue;
+            }
+            const char *entryName = entry.fileSystemRepresentation;
+            size_t entryLength = entryName ? strlen(entryName) : 0;
+            LCTweakBackupNameRank rank;
+            if (entryLength >= 21 &&
+                LCTweakParseBackupSuffix(entryName + 15, entryLength - 21, &rank) &&
+                rank.group == 0 && rank.base > maxBase) {
+                maxBase = rank.base;
+            }
+        }
+        NSString *candidate = [NSString stringWithFormat:@"%@-%u.dylib", stamp, maxBase + 1];
+        return LCTweakComponentIsSafeName(candidate) ? candidate : nil;
+    }
     NSString *extension = name.pathExtension;
     NSString *stem = extension.length ? name.stringByDeletingPathExtension : name;
     for (NSUInteger suffix = 1; suffix <= 100000; suffix++) {
@@ -1186,7 +1342,16 @@ static NSArray<NSString *> *LCTweakBackupCandidateNames(
                                                  objCType:@encode(struct stat)];
         }
     }
-    [candidates sortUsingSelector:@selector(localizedStandardCompare:)];
+    // Timestamp, then numeric collision suffix (unsuffixed = 1, oldest of
+    // its second). See LCTweakBackupNameCompare for why
+    // localizedStandardCompare: cannot be used here.
+    [candidates sortUsingComparator:^NSComparisonResult(NSString *a, NSString *b) {
+        int order = LCTweakBackupNameCompare(a.fileSystemRepresentation,
+                                             b.fileSystemRepresentation);
+        return order < 0 ? NSOrderedAscending
+             : order > 0 ? NSOrderedDescending
+                         : NSOrderedSame;
+    }];
     if (outScanOK) {
         *outScanOK = YES;
     }

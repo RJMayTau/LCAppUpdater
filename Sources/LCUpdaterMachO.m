@@ -2,9 +2,11 @@
 // Copyright (c) 2026 LCAppUpdater contributors. MIT License.
 
 #import "LCUpdaterMachO.h"
+#import <CommonCrypto/CommonDigest.h>
 #import <errno.h>
 #import <fcntl.h>
 #import <limits.h>
+#import <stdbool.h>
 #import <stdlib.h>
 #import <sys/stat.h>
 #import <unistd.h>
@@ -301,36 +303,337 @@ NSUInteger LCUpdaterFindArm64CodeSignatures(NSData *data,
     return foundCount;
 }
 
-static BOOL LCUpdaterPreadAll(int fd, uint64_t offset, void *buffer, size_t length) {
+// === LCUpdater portable core begin ===
+// Plain C, no Foundation: signature page-hash verification. Extracted
+// verbatim by the Linux test harness, which supplies CommonCrypto-compatible
+// one-shot hash functions backed by OpenSSL.
+static bool LCUpdaterPreadAll(int fd, uint64_t offset, void *buffer, size_t length) {
     unsigned char *bytes = (unsigned char *)buffer;
     size_t done = 0;
     while (done < length) {
         if (offset > (uint64_t)LLONG_MAX ||
             done > (size_t)((uint64_t)LLONG_MAX - offset)) {
-            return NO;
+            return false;
         }
         ssize_t readCount = pread(fd, bytes + done, length - done, (off_t)(offset + done));
         if (readCount < 0 && errno == EINTR) {
             continue;
         }
         if (readCount <= 0) {
-            return NO;
+            return false;
         }
         done += (size_t)readCount;
     }
-    return YES;
+    return true;
 }
+
+// User-space CodeDirectory page-hash verification.
+//
+// F_ADDFILESIGS_RETURN only attaches the signature blob to the vnode after
+// checking the blob is self-consistent; the kernel validates code page
+// hashes lazily, on page fault, and F_CHECK_LV only evaluates Library
+// Validation. A signed executable with one flipped __TEXT byte — or a new
+// signature blob written over old code by an interrupted re-sign — therefore
+// passes kernel attachment and is only SIGKILLed at launch. Because this
+// result gates keep-count-0 auto-deletion of the archived IPA (the user's
+// only rollback copy), attachment alone is not sufficient evidence: every
+// code page is hashed here, through the same file descriptor, and compared
+// against every CodeDirectory in the signature SuperBlob before the kernel
+// is asked to attach anything.
+//
+// Everything fails closed. A false reject only means the archived IPA is
+// kept; a false accept deletes the only copy of a broken app. Special slots
+// (Info.plist, entitlements, ...) are not verified: they hash bundle
+// resources, not executable pages, and launchability is what is being
+// proven. Authenticating the CodeDirectory itself (CMS signature, Library
+// Validation) remains the kernel's job below; this layer proves the pages
+// on disk are the pages the CodeDirectory describes.
+
+static const uint32_t kCSSuperBlobMagic = 0xfade0cc0;
+static const uint32_t kCSCodeDirectoryMagic = 0xfade0c02;
+static const uint32_t kCSSlotCodeDirectory = 0;
+static const uint32_t kCSSlotAlternateCodeDirectories = 0x1000;
+static const uint32_t kCSSlotSignature = 0x10000;
+static const uint32_t kCSMaxSignatureBlobBytes = 40 * 1024 * 1024;
+static const uint32_t kCSMaxSuperBlobEntries = 64;
+
+static uint32_t LCReadBE32(const unsigned char *bytes, size_t offset) {
+    return ((uint32_t)bytes[offset] << 24) |
+           ((uint32_t)bytes[offset + 1] << 16) |
+           ((uint32_t)bytes[offset + 2] << 8) |
+           (uint32_t)bytes[offset + 3];
+}
+
+static uint64_t LCReadBE64(const unsigned char *bytes, size_t offset) {
+    return ((uint64_t)LCReadBE32(bytes, offset) << 32) |
+           (uint64_t)LCReadBE32(bytes, offset + 4);
+}
+
+// CodeDirectory hash types (cs_blobs.h): 1 SHA-1, 2 SHA-256, 3 SHA-256
+// truncated to 20 bytes, 4 SHA-384, 5 SHA-512. The stored slot length must
+// match the type exactly; anything else is not a CodeDirectory we can trust.
+static bool LCUpdaterHashTypeLengths(uint8_t hashType,
+                                     size_t *outDigestLength,
+                                     size_t *outStoredLength) {
+    switch (hashType) {
+        case 1:
+            *outDigestLength = CC_SHA1_DIGEST_LENGTH;
+            *outStoredLength = CC_SHA1_DIGEST_LENGTH;
+            return true;
+        case 2:
+            *outDigestLength = CC_SHA256_DIGEST_LENGTH;
+            *outStoredLength = CC_SHA256_DIGEST_LENGTH;
+            return true;
+        case 3:
+            *outDigestLength = CC_SHA256_DIGEST_LENGTH;
+            *outStoredLength = 20;
+            return true;
+        case 4:
+            *outDigestLength = CC_SHA384_DIGEST_LENGTH;
+            *outStoredLength = CC_SHA384_DIGEST_LENGTH;
+            return true;
+        case 5:
+            *outDigestLength = CC_SHA512_DIGEST_LENGTH;
+            *outStoredLength = CC_SHA512_DIGEST_LENGTH;
+            return true;
+        default:
+            return false;
+    }
+}
+
+// Caller must have validated hashType with LCUpdaterHashTypeLengths; length
+// is at most one page (256 KiB by the pageSize cap below), so the CC_LONG
+// truncation cannot bite.
+static void LCUpdaterHashPage(uint8_t hashType,
+                              const unsigned char *data,
+                              size_t length,
+                              unsigned char *outDigest) {
+    switch (hashType) {
+        case 1:
+            CC_SHA1(data, (CC_LONG)length, outDigest);
+            break;
+        case 4:
+            CC_SHA384(data, (CC_LONG)length, outDigest);
+            break;
+        case 5:
+            CC_SHA512(data, (CC_LONG)length, outDigest);
+            break;
+        default:
+            CC_SHA256(data, (CC_LONG)length, outDigest);
+            break;
+    }
+}
+
+static bool LCUpdaterVerifyCodeDirectoryPages(int fd,
+                                              uint64_t sliceOffset,
+                                              uint64_t sliceSize,
+                                              uint32_t signatureOffset,
+                                              const unsigned char *codeDirectory,
+                                              size_t availableLength,
+                                              uint64_t *outCodeLimit) {
+    // CodeDirectory header (cs_blobs.h CS_CodeDirectory), all big-endian:
+    //   0 magic, 4 length, 8 version, 12 flags, 16 hashOffset,
+    //   20 identOffset, 24 nSpecialSlots, 28 nCodeSlots, 32 codeLimit,
+    //   36 hashSize, 37 hashType, 38 platform, 39 pageSize (log2),
+    //   40 spare2, 44 scatterOffset (version >= 0x20100),
+    //   48 teamOffset (0x20200), 52 spare3, 56 codeLimit64 (0x20300).
+    if (availableLength < 44 ||
+        LCReadBE32(codeDirectory, 0) != kCSCodeDirectoryMagic) {
+        return false;
+    }
+    uint32_t length = LCReadBE32(codeDirectory, 4);
+    uint32_t version = LCReadBE32(codeDirectory, 8);
+    uint32_t hashOffset = LCReadBE32(codeDirectory, 16);
+    uint32_t nSpecialSlots = LCReadBE32(codeDirectory, 24);
+    uint32_t nCodeSlots = LCReadBE32(codeDirectory, 28);
+    uint32_t codeLimit32 = LCReadBE32(codeDirectory, 32);
+    uint8_t hashSize = codeDirectory[36];
+    uint8_t hashType = codeDirectory[37];
+    uint8_t pageSizeLog2 = codeDirectory[39];
+    if (length < 44 || (uint64_t)length > (uint64_t)availableLength) {
+        return false;
+    }
+    if (version >= 0x20100) {
+        if (length < 48) {
+            return false;
+        }
+        // Scattered coverage hashes disjoint ranges instead of one prefix;
+        // it is not verified here, so fail closed rather than guess.
+        if (LCReadBE32(codeDirectory, 44) != 0) {
+            return false;
+        }
+    }
+    uint64_t codeLimit = codeLimit32;
+    if (version >= 0x20300) {
+        if (length < 64) {
+            return false;
+        }
+        uint64_t codeLimit64 = LCReadBE64(codeDirectory, 56);
+        if (codeLimit64 != 0) {
+            codeLimit = codeLimit64;
+        }
+    }
+    size_t digestLength = 0;
+    size_t storedLength = 0;
+    if (!LCUpdaterHashTypeLengths(hashType, &digestLength, &storedLength) ||
+        (size_t)hashSize != storedLength) {
+        return false;
+    }
+    if (pageSizeLog2 < 10 || pageSizeLog2 > 18) {
+        return false;
+    }
+    uint64_t pageSize = (uint64_t)1 << pageSizeLog2;
+    // Coverage must be a nonempty prefix of the slice reaching at least the
+    // signature blob. A codeLimit short of LC_CODE_SIGNATURE.dataoff leaves
+    // segments outside the signed region; dyld rejects such images at load
+    // even though kernel attachment succeeds.
+    if (codeLimit == 0 || codeLimit > sliceSize ||
+        codeLimit < (uint64_t)signatureOffset) {
+        return false;
+    }
+    if ((uint64_t)nCodeSlots != (codeLimit + pageSize - 1) / pageSize) {
+        return false;
+    }
+    // Hash slots: special slots sit immediately before hashOffset, code
+    // slots start at hashOffset. Neither may overlap the header or run past
+    // the CodeDirectory.
+    if (nSpecialSlots > 4096) {
+        return false;
+    }
+    uint64_t specialBytes = (uint64_t)nSpecialSlots * hashSize;
+    uint64_t codeBytes = (uint64_t)nCodeSlots * hashSize;
+    if ((uint64_t)hashOffset < specialBytes + 44 ||
+        (uint64_t)hashOffset > (uint64_t)length ||
+        codeBytes > (uint64_t)length - (uint64_t)hashOffset) {
+        return false;
+    }
+    unsigned char *page = malloc((size_t)pageSize);
+    if (!page) {
+        return false;
+    }
+    bool ok = true;
+    for (uint32_t i = 0; i < nCodeSlots && ok; i++) {
+        uint64_t pageStart = (uint64_t)i * pageSize;
+        uint64_t remaining = codeLimit - pageStart;
+        size_t pageLength = (size_t)(remaining < pageSize ? remaining : pageSize);
+        unsigned char digest[CC_SHA512_DIGEST_LENGTH];
+        ok = LCUpdaterPreadAll(fd, sliceOffset + pageStart, page, pageLength);
+        if (ok) {
+            LCUpdaterHashPage(hashType, page, pageLength, digest);
+            const unsigned char *slot =
+                codeDirectory + hashOffset + (size_t)i * hashSize;
+            ok = memcmp(digest, slot, hashSize) == 0;
+        }
+    }
+    free(page);
+    if (ok) {
+        *outCodeLimit = codeLimit;
+    }
+    return ok;
+}
+
+static bool LCUpdaterVerifySignaturePageHashes(int fd,
+                                               uint64_t sliceOffset,
+                                               uint64_t sliceSize,
+                                               uint32_t signatureOffset,
+                                               uint32_t signatureSize,
+                                               uint64_t *outCodeLimit) {
+    // SuperBlob (cs_blobs.h CS_SuperBlob), big-endian: 0 magic, 4 length,
+    // 8 count, then count index entries of {type, offset}. Every primary
+    // and alternate CodeDirectory present must verify: the kernel may
+    // attach any of them, so an unverified one is a hole.
+    if (signatureSize < 12 || signatureSize > kCSMaxSignatureBlobBytes) {
+        return false;
+    }
+    unsigned char *blob = malloc(signatureSize);
+    if (!blob) {
+        return false;
+    }
+    bool ok = LCUpdaterPreadAll(fd, sliceOffset + signatureOffset, blob, signatureSize);
+    uint64_t codeLimit = 0;
+    bool foundCodeDirectory = false;
+    if (ok) {
+        uint32_t superLength = LCReadBE32(blob, 4);
+        uint32_t count = LCReadBE32(blob, 8);
+        ok = LCReadBE32(blob, 0) == kCSSuperBlobMagic &&
+             superLength >= 12 && superLength <= signatureSize &&
+             count > 0 && count <= kCSMaxSuperBlobEntries &&
+             (uint64_t)12 + (uint64_t)count * 8 <= (uint64_t)superLength;
+        for (uint32_t i = 0; ok && i < count; i++) {
+            uint32_t type = LCReadBE32(blob, 12 + (size_t)i * 8);
+            uint32_t offset = LCReadBE32(blob, 16 + (size_t)i * 8);
+            bool isCodeDirectory = type == kCSSlotCodeDirectory ||
+                (type >= kCSSlotAlternateCodeDirectories && type < kCSSlotSignature);
+            if (!isCodeDirectory) {
+                continue;
+            }
+            if (offset < 12 || offset >= superLength) {
+                ok = false;
+                break;
+            }
+            uint64_t entryCodeLimit = 0;
+            ok = LCUpdaterVerifyCodeDirectoryPages(fd, sliceOffset, sliceSize,
+                                                   signatureOffset,
+                                                   blob + offset,
+                                                   superLength - offset,
+                                                   &entryCodeLimit);
+            if (!ok) {
+                break;
+            }
+            if (!foundCodeDirectory) {
+                codeLimit = entryCodeLimit;
+                foundCodeDirectory = true;
+            } else if (entryCodeLimit != codeLimit) {
+                // CodeDirectories disagreeing on coverage: the kernel may
+                // attach any of them, so none can be trusted alone.
+                ok = false;
+            }
+        }
+    }
+    free(blob);
+    if (ok && foundCodeDirectory) {
+        *outCodeLimit = codeLimit;
+        return true;
+    }
+    return false;
+}
+
+// F_ADDFILESIGS_RETURN writes the signature-coverage end offset back into
+// fs_file_start ("return end offset in structure on success", xnu fcntl.h).
+// In the kernel this is csb_end_offset, documented in ubc_internal.h as
+// "Blob coverage area end, from csb_base_offset" — relative to the slice
+// base, i.e. the CodeDirectory codeLimit whose pages were just verified;
+// dyld stores it as the covered code length and rejects segments extending
+// past it. The relative reading cannot be confirmed without a fat-file
+// device test, so accept exactly the relative value or exactly the absolute
+// (sliceOffset + codeLimit) value and reject anything else: the kernel must
+// have attached the same coverage that was verified page by page, not a
+// shorter one that would only fail at load.
+static bool LCUpdaterCoverageEndIsConsistent(uint64_t coverageEnd,
+                                             uint64_t sliceOffset,
+                                             uint64_t codeLimit) {
+    return coverageEnd == codeLimit || coverageEnd == sliceOffset + codeLimit;
+}
+// === LCUpdater portable core end ===
 
 static BOOL LCUpdaterKernelAcceptsCodeSignature(int fd,
                                                 uint64_t sliceOffset,
                                                 uint32_t signatureOffset,
-                                                uint32_t signatureSize) {
+                                                uint32_t signatureSize,
+                                                uint64_t codeLimit) {
     fsignatures_t signatures;
     memset(&signatures, 0, sizeof(signatures));
     signatures.fs_file_start = (off_t)sliceOffset;
     signatures.fs_blob_start = (void *)(uintptr_t)signatureOffset;
     signatures.fs_blob_size = (size_t)signatureSize;
     if (fcntl(fd, F_ADDFILESIGS_RETURN, &signatures) == -1) {
+        return NO;
+    }
+    // The kernel must have attached the same coverage whose pages were
+    // verified above; see LCUpdaterCoverageEndIsConsistent.
+    if (signatures.fs_file_start < 0 ||
+        !LCUpdaterCoverageEndIsConsistent((uint64_t)signatures.fs_file_start,
+                                          sliceOffset, codeLimit)) {
         return NO;
     }
 
@@ -395,10 +698,16 @@ static BOOL LCUpdaterFileSliceHasValidExecutableCodeSignature(int fd,
                                                         &signature);
     }
     free(prefix);
-    return ok && LCUpdaterKernelAcceptsCodeSignature(fd,
-                                                     sliceOffset,
-                                                     signature.signatureOffset,
-                                                     signature.signatureSize);
+    uint64_t codeLimit = 0;
+    return ok &&
+           LCUpdaterVerifySignaturePageHashes(fd, sliceOffset, sliceSize,
+                                              signature.signatureOffset,
+                                              signature.signatureSize,
+                                              &codeLimit) &&
+           LCUpdaterKernelAcceptsCodeSignature(fd, sliceOffset,
+                                               signature.signatureOffset,
+                                               signature.signatureSize,
+                                               codeLimit);
 }
 
 static BOOL LCUpdaterFileDescriptorHasValidExecutableCodeSignature(int fd) {
