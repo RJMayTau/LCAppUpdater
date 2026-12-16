@@ -722,6 +722,34 @@ static NSAttributedString *LCNotesAttributedString(NSString *notes) {
     }];
 }
 
+// 1.5.20: full app description for the version page's 简介 section. Unlike
+// release notes (a 480-char preview in 13pt secondary), the description is
+// where users read the whole introduction, so it renders untruncated at
+// the cell's own 14pt primary styling. The generous cap is only a safety
+// valve against pathological source metadata.
+static NSAttributedString *LCDescriptionAttributedString(NSString *description) {
+    NSString *text = [description stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+    if (text.length == 0) {
+        return nil;
+    }
+    if (text.length > 20000) {
+        NSRange range = [text rangeOfComposedCharacterSequencesForRange:NSMakeRange(0, 20000)];
+        text = [[text substringWithRange:range] stringByAppendingString:@"…"];
+    }
+    NSAttributedString *parsed = LCMarkdownAttributedString(text, 14.0, [UIColor labelColor]);
+    if (parsed) {
+        return parsed;
+    }
+    NSMutableParagraphStyle *style = [[NSMutableParagraphStyle alloc] init];
+    style.lineSpacing = 3.0;
+    style.lineBreakMode = NSLineBreakByWordWrapping;
+    return [[NSAttributedString alloc] initWithString:text attributes:@{
+        NSFontAttributeName: LCScaledFont(14, UIFontWeightRegular),
+        NSForegroundColorAttributeName: [UIColor labelColor],
+        NSParagraphStyleAttributeName: style
+    }];
+}
+
 @interface LCUpdaterActionButton : UIButton
 @end
 @implementation LCUpdaterActionButton
@@ -2588,11 +2616,16 @@ typedef NS_ENUM(NSInteger, LCUpdaterVersionsSectionKind) {
 - (BOOL)hasCopySection {
     return _bundleIdentifier.length > 0 || [self latestDownloadableVersion] != nil;
 }
+- (BOOL)hasAppDescription {
+    // Whitespace-only metadata must not produce a blank 简介 section.
+    return [self.appDescription stringByTrimmingCharactersInSet:
+        [NSCharacterSet whitespaceAndNewlineCharacterSet]].length > 0;
+}
 - (LCUpdaterVersionsSectionKind)sectionKindAtIndex:(NSInteger)section {
     if (section == 0) {
         return LCUpdaterVersionsSectionVersions;
     }
-    if (section == 1 && self.appDescription.length > 0) {
+    if (section == 1 && [self hasAppDescription]) {
         return LCUpdaterVersionsSectionDescription;
     }
     return LCUpdaterVersionsSectionCopy;
@@ -2600,7 +2633,7 @@ typedef NS_ENUM(NSInteger, LCUpdaterVersionsSectionKind) {
 - (NSInteger)numberOfSectionsInTableView:(UITableView *)tableView {
     (void)tableView;
     NSInteger count = 1;
-    if (self.appDescription.length > 0) {
+    if ([self hasAppDescription]) {
         count++;
     }
     if ([self hasCopySection]) {
@@ -2650,11 +2683,12 @@ typedef NS_ENUM(NSInteger, LCUpdaterVersionsSectionKind) {
         cell.textLabel.font = LCScaledFont(14, UIFontWeightRegular);
         cell.textLabel.textColor = [UIColor labelColor];
         cell.textLabel.adjustsFontForContentSizeCategory = YES;
-        NSAttributedString *notes = LCNotesAttributedString(self.appDescription);
+        NSAttributedString *notes = LCDescriptionAttributedString(self.appDescription);
         if (notes.length) {
             cell.textLabel.attributedText = notes;
         } else {
-            cell.textLabel.text = self.appDescription;
+            cell.textLabel.text = [self.appDescription stringByTrimmingCharactersInSet:
+                [NSCharacterSet whitespaceAndNewlineCharacterSet]];
         }
         cell.accessoryType = UITableViewCellAccessoryNone;
         return cell;
@@ -4895,6 +4929,49 @@ static NSString *LCUpdaterSourceKeyForStatus(LCSourceStatus *status) {
 static char kLCUpdaterPillKeyAssociation;
 static char kLCUpdaterPillTitleAssociation;
 
+// Card subtitle text: the source subtitle when present, otherwise the
+// first paragraph of the description, capped at 120 characters. The card
+// shows at most two lines and sizeForItemAtIndexPath measures this text
+// for every card, so feeding it a multi-KB description (as before) wasted
+// layout time on text that could never be displayed. Configure and
+// sizing must use this same helper so measured and shown text agree.
+static NSString *LCBrowseCardSubtitleText(NSString *subtitle, NSString *appDescription) {
+    NSCharacterSet *trimSet = [NSCharacterSet whitespaceAndNewlineCharacterSet];
+    NSString *text = [subtitle stringByTrimmingCharactersInSet:trimSet];
+    if (text.length == 0) {
+        text = [appDescription stringByTrimmingCharactersInSet:trimSet];
+    }
+    if (text.length == 0) {
+        return nil;
+    }
+    NSRange paragraphEnd = [text rangeOfString:@"\n\n"];
+    if (paragraphEnd.location != NSNotFound) {
+        text = [text substringToIndex:paragraphEnd.location];
+    }
+    text = [text stringByReplacingOccurrencesOfString:@"\n" withString:@" "];
+    if (text.length > 120) {
+        NSRange range = [text rangeOfComposedCharacterSequencesForRange:NSMakeRange(0, 120)];
+        text = [text substringWithRange:range];
+    }
+    return text;
+}
+
+// Browse pill/menu buttons are configuration-based; setting
+// titleLabel.font directly is overwritten whenever the configuration is
+// reassigned (pill selection restyle, menu title refresh), silently
+// falling back to the configuration's default font. Route the font
+// through the configuration's text-attributes transformer instead; the
+// block re-evaluates the scaled font each time UIKit reapplies the
+// configuration, including Dynamic Type changes.
+static void LCApplyBrowseButtonFont(UIButtonConfiguration *config) {
+    config.titleTextAttributesTransformer =
+        ^NSDictionary<NSAttributedStringKey, id> *(NSDictionary<NSAttributedStringKey, id> *attributes) {
+            NSMutableDictionary<NSAttributedStringKey, id> *updated = [attributes mutableCopy];
+            updated[NSFontAttributeName] = LCScaledFont(13, UIFontWeightSemibold);
+            return updated;
+        };
+}
+
 @interface LCUpdaterBrowseViewController : UIViewController <UISearchResultsUpdating,
     UITableViewDataSource, UITableViewDelegate,
     UICollectionViewDataSource, UICollectionViewDelegateFlowLayout>
@@ -4903,6 +4980,10 @@ static char kLCUpdaterPillTitleAssociation;
 @implementation LCUpdaterBrowseViewController {
     LCUpdaterSnapshot *_snapshot;
     NSArray<LCSourceStatus *> *_sources;
+    // Name-sorted apps per source, index-aligned with _sources. Built once
+    // per snapshot in applySnapshot so applyFilter (every search
+    // keystroke, pill tap, sort switch) never re-sorts whole sources.
+    NSArray<NSArray<LCSourceApp *> *> *_nameSortedAppsBySource;
     NSArray<LCSourceApp *> *_entries;
     NSString *_selectedSourceKey;
     LCUpdaterBrowseLayout _layout;
@@ -4912,6 +4993,7 @@ static char kLCUpdaterPillTitleAssociation;
     NSLayoutConstraint *_headerHeight;
     UIScrollView *_pillScrollView;
     UIStackView *_pillStack;
+    NSLayoutConstraint *_pillScrollHeight;
     UIView *_errorContainer;
     UILabel *_errorLabel;
     UIButton *_sortButton;
@@ -4970,14 +5052,16 @@ static char kLCUpdaterPillTitleAssociation;
     _pillStack.alignment = UIStackViewAlignmentCenter;
     _pillStack.translatesAutoresizingMaskIntoConstraints = NO;
     [_pillScrollView addSubview:_pillStack];
+    _pillScrollHeight = [_pillScrollView.heightAnchor constraintEqualToConstant:38];
     [NSLayoutConstraint activateConstraints:@[
-        [_pillScrollView.heightAnchor constraintEqualToConstant:38],
+        _pillScrollHeight,
         [_pillStack.leadingAnchor constraintEqualToAnchor:_pillScrollView.contentLayoutGuide.leadingAnchor constant:16],
         [_pillStack.trailingAnchor constraintEqualToAnchor:_pillScrollView.contentLayoutGuide.trailingAnchor constant:-16],
         [_pillStack.topAnchor constraintEqualToAnchor:_pillScrollView.contentLayoutGuide.topAnchor constant:4],
         [_pillStack.bottomAnchor constraintEqualToAnchor:_pillScrollView.contentLayoutGuide.bottomAnchor constant:-4],
         [_pillStack.heightAnchor constraintEqualToAnchor:_pillScrollView.frameLayoutGuide.heightAnchor constant:-8]
     ]];
+    [self updatePillBarHeight];
 
     _errorLabel = [[UILabel alloc] init];
     _errorLabel.font = LCScaledFont(12, UIFontWeightRegular);
@@ -5109,6 +5193,22 @@ static char kLCUpdaterPillTitleAssociation;
     }
 }
 
+- (void)traitCollectionDidChange:(UITraitCollection *)previousTraitCollection {
+    [super traitCollectionDidChange:previousTraitCollection];
+    if (![previousTraitCollection.preferredContentSizeCategory
+            isEqualToString:self.traitCollection.preferredContentSizeCategory]) {
+        [self updatePillBarHeight];
+    }
+}
+
+// The pill bar is 38pt at default Dynamic Type, but the pill font scales
+// with content size category; grow the bar (6+6 configuration insets,
+// 4+4 stack padding) so large text is never clipped by a fixed height.
+- (void)updatePillBarHeight {
+    CGFloat textHeight = ceil(LCScaledFont(13, UIFontWeightSemibold).lineHeight);
+    _pillScrollHeight.constant = MAX(38.0, textHeight + 20.0);
+}
+
 - (UIButton *)menuButton {
     UIButton *button = [UIButton buttonWithType:UIButtonTypeSystem];
     button.translatesAutoresizingMaskIntoConstraints = NO;
@@ -5121,9 +5221,8 @@ static char kLCUpdaterPillTitleAssociation;
     config.imagePadding = 4;
     config.preferredSymbolConfigurationForImage =
         [UIImageSymbolConfiguration configurationWithPointSize:11 weight:UIImageSymbolWeightSemibold];
+    LCApplyBrowseButtonFont(config);
     button.configuration = config;
-    button.titleLabel.font = LCScaledFont(13, UIFontWeightSemibold);
-    button.titleLabel.adjustsFontForContentSizeCategory = YES;
     return button;
 }
 
@@ -5274,6 +5373,15 @@ static char kLCUpdaterPillTitleAssociation;
     _sources = [sources sortedArrayUsingComparator:^NSComparisonResult(LCSourceStatus *a, LCSourceStatus *b) {
         return [a.name localizedStandardCompare:b.name];
     }];
+    NSMutableArray<NSArray<LCSourceApp *> *> *sortedBySource =
+        [NSMutableArray arrayWithCapacity:_sources.count];
+    for (LCSourceStatus *status in _sources) {
+        [sortedBySource addObject:
+            [status.apps sortedArrayUsingComparator:^NSComparisonResult(LCSourceApp *a, LCSourceApp *b) {
+                return [a.name localizedStandardCompare:b.name];
+            }] ?: @[]];
+    }
+    _nameSortedAppsBySource = sortedBySource;
     [self refreshWarningHeader];
     [self rebuildPills];
     [self applyFilter];
@@ -5325,9 +5433,9 @@ static char kLCUpdaterPillTitleAssociation;
     UIButton *button = [UIButton buttonWithType:UIButtonTypeSystem];
     button.translatesAutoresizingMaskIntoConstraints = NO;
     button.accessibilityLabel = LCLocalizedFormat(@"%@ · %lu 个应用", title, (unsigned long)count);
-    button.titleLabel.font = LCScaledFont(13, UIFontWeightSemibold);
-    button.titleLabel.adjustsFontForContentSizeCategory = YES;
-    button.titleLabel.lineBreakMode = NSLineBreakByTruncatingTail;
+    // Font and line-break mode are applied through the configuration in
+    // refreshPillSelection (LCApplyBrowseButtonFont); direct titleLabel
+    // styling would be overwritten when the configuration is assigned.
     [button.widthAnchor constraintLessThanOrEqualToConstant:200].active = YES;
     [button setContentCompressionResistancePriority:UILayoutPriorityRequired
                                             forAxis:UILayoutConstraintAxisHorizontal];
@@ -5361,6 +5469,8 @@ static char kLCUpdaterPillTitleAssociation;
         config.cornerStyle = UIButtonConfigurationCornerStyleCapsule;
         config.contentInsets = NSDirectionalEdgeInsetsMake(6, 14, 6, 14);
         config.title = title;
+        config.titleLineBreakMode = NSLineBreakByTruncatingTail;
+        LCApplyBrowseButtonFont(config);
         button.configuration = config;
         button.accessibilityTraits = selected
             ? (UIAccessibilityTraitButton | UIAccessibilityTraitSelected)
@@ -5378,7 +5488,14 @@ static char kLCUpdaterPillTitleAssociation;
     [self applyFilter];
     if (button) {
         [_pillScrollView layoutIfNeeded];
+        // convertRect:toView: the scroll view yields bounds coordinates
+        // (already minus contentOffset); scrollRectToVisible: expects
+        // content coordinates, so add the offset back — otherwise a
+        // half-visible pill at the edge of an already-scrolled bar
+        // never scrolls fully into view.
         CGRect frame = [button convertRect:button.bounds toView:_pillScrollView];
+        frame.origin.x += _pillScrollView.contentOffset.x;
+        frame.origin.y += _pillScrollView.contentOffset.y;
         frame = CGRectInset(frame, -16, 0);
         [_pillScrollView scrollRectToVisible:frame animated:YES];
     }
@@ -5405,14 +5522,16 @@ static char kLCUpdaterPillTitleAssociation;
 
     NSString *query = _search.searchBar.text;
     NSMutableArray<LCSourceApp *> *entries = [NSMutableArray array];
-    for (LCSourceStatus *status in _sources) {
+    for (NSUInteger i = 0; i < _sources.count; i++) {
+        LCSourceStatus *status = _sources[i];
         if (_selectedSourceKey &&
             ![LCUpdaterSourceKeyForStatus(status) isEqualToString:_selectedSourceKey]) {
             continue;
         }
-        NSArray *apps = [status.apps sortedArrayUsingComparator:^NSComparisonResult(LCSourceApp *a, LCSourceApp *b) {
-            return [a.name localizedStandardCompare:b.name];
-        }];
+        // Per-source name order is cached at snapshot time; filtering
+        // preserves it, so the default sort needs no further work.
+        NSArray<LCSourceApp *> *apps = i < _nameSortedAppsBySource.count
+            ? _nameSortedAppsBySource[i] : status.apps;
         for (LCSourceApp *app in apps) {
             if (LCUpdaterBrowseMatchesQuery(query, app.name, app.bundleIdentifier,
                                             app.sourceName, app.gitHubFullName)) {
@@ -5428,7 +5547,12 @@ static char kLCUpdaterPillTitleAssociation;
 
     _countLabel.text = LCLocalizedFormat(@"%lu 个应用", (unsigned long)_entries.count);
     LCSourceStatus *selected = [self selectedSourceStatus];
-    if (selected.errorMessage.length) {
+    // When the selected source errored with no entries and no active
+    // search, the empty-state cell already shows the error (with a retry
+    // action); don't repeat it in the top error bar.
+    BOOL emptyStateShowsError = _entries.count == 0 &&
+        _search.searchBar.text.length == 0 && selected.errorMessage.length > 0;
+    if (selected.errorMessage.length && !emptyStateShowsError) {
         _errorLabel.text = selected.errorMessage;
         _errorContainer.hidden = NO;
     } else {
@@ -5554,7 +5678,7 @@ static char kLCUpdaterPillTitleAssociation;
             ^(NSString *actionTitle, LCPillStyle style, void (^handler)(void),
               LCInstalledApp *installed, LCAppUpdateMatch *match) {
             (void)match;
-            NSString *subtitle = app.subtitle.length ? app.subtitle : app.appDescription;
+            NSString *subtitle = LCBrowseCardSubtitleText(app.subtitle, app.appDescription);
             [cell configureName:app.name
                         version:version
                        subtitle:subtitle
@@ -5600,7 +5724,7 @@ static char kLCUpdaterPillTitleAssociation;
         CGFloat textWidth = MAX(available - 16 - 56 - 12 - 10 - 68 - 16, 40);
         CGFloat textHeight = ceil(LCScaledFont(16, UIFontWeightSemibold).lineHeight)
             + 3 + ceil(LCScaledMono(13, UIFontWeightMedium).lineHeight);
-        NSString *subtitle = app.subtitle.length ? app.subtitle : app.appDescription;
+        NSString *subtitle = LCBrowseCardSubtitleText(app.subtitle, app.appDescription);
         if (subtitle.length) {
             UIFont *font = LCScaledFont(12, UIFontWeightRegular);
             CGRect bounds = [subtitle boundingRectWithSize:CGSizeMake(textWidth, CGFLOAT_MAX)

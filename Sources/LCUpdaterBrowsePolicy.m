@@ -126,10 +126,41 @@ NSArray *LCUpdaterBrowseSortedItems(NSArray *items,
     if (sort != LCUpdaterBrowseSortRecent && sort != LCUpdaterBrowseSortName) {
         return [items copy] ?: @[];
     }
-    return [items sortedArrayUsingComparator:^NSComparisonResult(id a, id b) {
+    // Decorate-sort-undecorate: extractor blocks run once per item instead
+    // of on every comparison (this runs on each search keystroke, pill
+    // tap, and sort switch over potentially 10k+ entries). The original
+    // index is the final tie-break so fully-tied items keep input order,
+    // matching the stable result of the previous comparator sort.
+    NSMutableArray<NSDictionary *> *decorated = [NSMutableArray arrayWithCapacity:items.count];
+    NSUInteger index = 0;
+    for (id item in items) {
+        NSMutableDictionary *entry = [NSMutableDictionary dictionaryWithCapacity:6];
+        entry[@"item"] = item;
+        entry[@"index"] = @(index++);
+        NSString *name = nameOf ? nameOf(item) : nil;
+        if (name) {
+            entry[@"name"] = name;
+        }
         if (sort == LCUpdaterBrowseSortRecent) {
-            NSDate *dateA = dateOf ? dateOf(a) : nil;
-            NSDate *dateB = dateOf ? dateOf(b) : nil;
+            NSDate *date = dateOf ? dateOf(item) : nil;
+            if (date) {
+                entry[@"date"] = date;
+            }
+        }
+        NSString *sourceName = sourceNameOf ? sourceNameOf(item) : nil;
+        if (sourceName) {
+            entry[@"source"] = sourceName;
+        }
+        NSString *bundleIdentifier = bundleIdentifierOf ? bundleIdentifierOf(item) : nil;
+        if (bundleIdentifier) {
+            entry[@"bundle"] = bundleIdentifier;
+        }
+        [decorated addObject:entry];
+    }
+    [decorated sortUsingComparator:^NSComparisonResult(NSDictionary *a, NSDictionary *b) {
+        if (sort == LCUpdaterBrowseSortRecent) {
+            NSDate *dateA = a[@"date"];
+            NSDate *dateB = b[@"date"];
             if (dateA && dateB) {
                 NSComparisonResult byDate = [dateB compare:dateA];
                 if (byDate != NSOrderedSame) {
@@ -141,19 +172,23 @@ NSArray *LCUpdaterBrowseSortedItems(NSArray *items,
                 return NSOrderedDescending;
             }
         }
-        NSComparisonResult byName = LCUpdaterBrowseCompareStrings(
-            nameOf ? nameOf(a) : nil, nameOf ? nameOf(b) : nil);
+        NSComparisonResult byName = LCUpdaterBrowseCompareStrings(a[@"name"], b[@"name"]);
         if (byName != NSOrderedSame) {
             return byName;
         }
-        NSComparisonResult bySource = LCUpdaterBrowseCompareStrings(
-            sourceNameOf ? sourceNameOf(a) : nil,
-            sourceNameOf ? sourceNameOf(b) : nil);
+        NSComparisonResult bySource = LCUpdaterBrowseCompareStrings(a[@"source"], b[@"source"]);
         if (bySource != NSOrderedSame) {
             return bySource;
         }
-        return LCUpdaterBrowseCompareStrings(
-            bundleIdentifierOf ? bundleIdentifierOf(a) : nil,
-            bundleIdentifierOf ? bundleIdentifierOf(b) : nil);
+        NSComparisonResult byBundle = LCUpdaterBrowseCompareStrings(a[@"bundle"], b[@"bundle"]);
+        if (byBundle != NSOrderedSame) {
+            return byBundle;
+        }
+        return [a[@"index"] compare:b[@"index"]];
     }];
+    NSMutableArray *sorted = [NSMutableArray arrayWithCapacity:decorated.count];
+    for (NSDictionary *entry in decorated) {
+        [sorted addObject:entry[@"item"]];
+    }
+    return sorted;
 }

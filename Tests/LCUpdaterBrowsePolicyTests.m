@@ -172,6 +172,74 @@ int main(void) {
                                                    nameOf, dateOf, sourceOf, bundleOf).count == items.count,
                         @"unknown sort behaves like default");
 
+    // Ordering semantics pinned for the decorate-sort-undecorate rewrite:
+    // localized standard compare is numeric-aware, tie-breaks run
+    // name -> source -> bundle, and fully-tied items keep input order.
+    NSArray<NSDictionary *> *numeric = @[
+        @{@"name": @"App 10", @"source": @"S", @"bundle": @"com.a10"},
+        @{@"name": @"App 2", @"source": @"S", @"bundle": @"com.a2"},
+        @{@"name": @"App 1", @"source": @"S", @"bundle": @"com.a1"},
+    ];
+    NSArray<NSString *> *numericOrder =
+        [LCUpdaterBrowseSortedItems(numeric, LCUpdaterBrowseSortName,
+                                    nameOf, dateOf, sourceOf, bundleOf) valueForKey:@"name"];
+    failures += LCCheck([numericOrder isEqualToArray:@[@"App 1", @"App 2", @"App 10"]],
+                        @"name sort uses numeric-aware localized ordering");
+
+    NSArray<NSDictionary *> *tied = @[
+        @{@"name": @"Same", @"date": jun, @"source": @"B", @"bundle": @"com.same"},
+        @{@"name": @"Same", @"date": jun, @"source": @"A", @"bundle": @"com.same2"},
+        @{@"name": @"Same", @"date": jun, @"source": @"A", @"bundle": @"com.same1"},
+    ];
+    NSArray<NSString *> *tiedBundles =
+        [LCUpdaterBrowseSortedItems(tied, LCUpdaterBrowseSortName,
+                                    nameOf, dateOf, sourceOf, bundleOf) valueForKey:@"bundle"];
+    failures += LCCheck([tiedBundles isEqualToArray:@[@"com.same1", @"com.same2", @"com.same"]],
+                        @"name ties break by source, then bundle ID");
+
+    NSArray<NSDictionary *> *identical = @[
+        @{@"name": @"Twin", @"date": jun, @"source": @"S", @"bundle": @"com.twin", @"tag": @1},
+        @{@"name": @"Twin", @"date": jun, @"source": @"S", @"bundle": @"com.twin", @"tag": @2},
+        @{@"name": @"Twin", @"date": jun, @"source": @"S", @"bundle": @"com.twin", @"tag": @3},
+    ];
+    NSArray<NSNumber *> *identicalNameTags =
+        [LCUpdaterBrowseSortedItems(identical, LCUpdaterBrowseSortName,
+                                    nameOf, dateOf, sourceOf, bundleOf) valueForKey:@"tag"];
+    failures += LCCheck([identicalNameTags isEqualToArray:@[@1, @2, @3]],
+                        @"fully-tied name sort keeps input order");
+    NSArray<NSNumber *> *identicalRecentTags =
+        [LCUpdaterBrowseSortedItems(identical, LCUpdaterBrowseSortRecent,
+                                    nameOf, dateOf, sourceOf, bundleOf) valueForKey:@"tag"];
+    failures += LCCheck([identicalRecentTags isEqualToArray:@[@1, @2, @3]],
+                        @"fully-tied recent sort keeps input order");
+
+    NSArray<NSDictionary *> *sparse = @[
+        @{@"name": @"Zulu"},
+        @{@"source": @"S"},
+        @{@"name": @"Alpha", @"date": jan},
+    ];
+    NSArray *sparseByName = LCUpdaterBrowseSortedItems(sparse, LCUpdaterBrowseSortName,
+                                                       nameOf, dateOf, sourceOf, bundleOf);
+    failures += LCCheck(sparseByName.count == 3 &&
+                        [sparseByName[1][@"name"] isEqualToString:@"Alpha"] &&
+                        [sparseByName[2][@"name"] isEqualToString:@"Zulu"],
+                        @"missing names sort first without crashing");
+    NSArray *sparseByRecent = LCUpdaterBrowseSortedItems(sparse, LCUpdaterBrowseSortRecent,
+                                                         nameOf, dateOf, sourceOf, bundleOf);
+    failures += LCCheck([sparseByRecent[0][@"name"] isEqualToString:@"Alpha"],
+                        @"dated entry precedes undated sparse entries");
+
+    // Extractors run once per item, not once per comparison.
+    __block NSUInteger nameCalls = 0;
+    NSString *(^countingNameOf)(id) = ^NSString *(NSDictionary *item) {
+        nameCalls++;
+        return item[@"name"];
+    };
+    (void)LCUpdaterBrowseSortedItems(items, LCUpdaterBrowseSortName,
+                                     countingNameOf, dateOf, sourceOf, bundleOf);
+    failures += LCCheck(nameCalls == items.count,
+                        @"name extractor runs once per item");
+
     if (failures == 0) {
         printf("All browse policy tests passed.\n");
     }
