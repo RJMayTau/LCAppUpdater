@@ -4,6 +4,7 @@
 #import "LCUpdaterUI.h"
 #import "LCUpdaterEntry.h"
 #import "LCUpdaterAppDownloads.h"
+#import "LCUpdaterArchivePolicy.h"
 #import "LCUpdaterCore.h"
 #import "LCUpdaterLocalization.h"
 #import "LCUpdaterLog.h"
@@ -36,38 +37,54 @@ static NSString * const kPillYKey = @"LCAppUpdater.pillY";
 }
 @end
 
-static NSString *LCUpdaterAppListTitle(void) {
+static NSString *LCUpdaterHostLocalizedString(NSString *key, NSString *fallback) {
     Class defaults = [NSUserDefaults class];
     SEL selector = NSSelectorFromString(@"lcMainBundle");
     if (![defaults respondsToSelector:selector]) {
-        return @"My Apps";
+        return fallback;
     }
     NSBundle *bundle = ((id (*)(id, SEL))objc_msgSend)(defaults, selector);
     if (![bundle isKindOfClass:[NSBundle class]]) {
-        return @"My Apps";
+        return fallback;
     }
-    NSString *title = [bundle localizedStringForKey:@"lc.appList.myApps" value:@"My Apps" table:nil];
-    return title.length ? title : @"My Apps";
+    NSString *title = [bundle localizedStringForKey:key value:fallback table:nil];
+    return title.length ? title : fallback;
 }
 
-static UIViewController *LCUpdaterFindAppListController(UIViewController *controller) {
-    if (!controller || !controller.isViewLoaded || !controller.view.window || controller.view.hidden) {
+static BOOL LCUpdaterHostTitleMatches(NSString *title, NSString *key, NSString *fallback) {
+    if (!title.length) {
+        return NO;
+    }
+    if ([title caseInsensitiveCompare:key] == NSOrderedSame ||
+        [title caseInsensitiveCompare:fallback] == NSOrderedSame) {
+        return YES;
+    }
+    NSString *localized = LCUpdaterHostLocalizedString(key, fallback);
+    return localized.length > 0 && [title caseInsensitiveCompare:localized] == NSOrderedSame;
+}
+
+static BOOL LCUpdaterHostTitleIsAppList(NSString *title) {
+    return LCUpdaterHostTitleMatches(title, @"lc.appList.myApps", @"My Apps") ||
+           LCUpdaterHostTitleMatches(title, @"lc.tabView.apps", @"Apps");
+}
+
+static BOOL LCUpdaterHostTitleIsSources(NSString *title) {
+    return LCUpdaterHostTitleMatches(title, @"lc.tabView.sources", @"Sources");
+}
+
+static NSString *LCUpdaterFirstNonEmptyString(NSString *first, NSString *second) {
+    return first.length > 0 ? first : second;
+}
+
+static UITabBarController *LCUpdaterFindHostTabBarController(UIViewController *controller) {
+    if (!controller) {
         return nil;
     }
     if ([controller isKindOfClass:[UITabBarController class]]) {
-        return LCUpdaterFindAppListController(((UITabBarController *)controller).selectedViewController);
-    }
-    if ([controller isKindOfClass:[UINavigationController class]]) {
-        UINavigationController *nav = (UINavigationController *)controller;
-        UIViewController *top = nav.topViewController;
-        NSString *title = top.navigationItem.title ?: nav.navigationBar.topItem.title;
-        NSString *className = NSStringFromClass(top.class);
-        BOOL isHosting = [className containsString:@"HostingController"];
-        BOOL titleMatches = [title isEqualToString:LCUpdaterAppListTitle()] || title.length == 0;
-        return nav.viewControllers.count == 1 && isHosting && titleMatches ? top : nil;
+        return (UITabBarController *)controller;
     }
     for (UIViewController *child in controller.childViewControllers) {
-        UIViewController *found = LCUpdaterFindAppListController(child);
+        UITabBarController *found = LCUpdaterFindHostTabBarController(child);
         if (found) {
             return found;
         }
@@ -75,13 +92,177 @@ static UIViewController *LCUpdaterFindAppListController(UIViewController *contro
     return nil;
 }
 
-static UIViewController *LCUpdaterAppListHost(void) {
-    if (!LCUpdaterIsHostUI()) {
+static UIViewController *LCUpdaterFindSelectedHostingController(UIViewController *controller,
+                                                                 BOOL *outPushedDetail) {
+    if (!controller) {
         return nil;
+    }
+    if ([controller isKindOfClass:[UITabBarController class]]) {
+        UIViewController *selected = ((UITabBarController *)controller).selectedViewController;
+        return selected && selected != controller
+            ? LCUpdaterFindSelectedHostingController(selected, outPushedDetail)
+            : nil;
+    }
+    if ([controller isKindOfClass:[UINavigationController class]]) {
+        UINavigationController *nav = (UINavigationController *)controller;
+        if (nav.viewControllers.count > 1) {
+            if (outPushedDetail) {
+                *outPushedDetail = YES;
+            }
+            return nav.topViewController;
+        }
+        if (nav.viewControllers.count == 0) {
+            return nil;
+        }
+        UIViewController *top = nav.topViewController;
+        if (!top || top == controller) {
+            return nil;
+        }
+        return LCUpdaterFindSelectedHostingController(top, outPushedDetail);
+    }
+    // SwiftUI may host its NavigationView inside a hosting controller rather
+    // than making the navigation controller the tab's direct child. Descend
+    // into an embedded navigation/tab controller before accepting a hosting
+    // controller, so a pushed detail page cannot be mistaken for a root tab.
+    for (UIViewController *child in controller.childViewControllers) {
+        if ([child isKindOfClass:[UINavigationController class]] ||
+            [child isKindOfClass:[UITabBarController class]]) {
+            UIViewController *found = LCUpdaterFindSelectedHostingController(child, outPushedDetail);
+            if (found) {
+                return found;
+            }
+        }
+    }
+    if ([NSStringFromClass(controller.class) containsString:@"HostingController"]) {
+        return controller;
+    }
+    for (UIViewController *child in controller.childViewControllers) {
+        UIViewController *found = LCUpdaterFindSelectedHostingController(child, outPushedDetail);
+        if (found) {
+            return found;
+        }
+    }
+    return nil;
+}
+
+static BOOL LCUpdaterControllerHasPresentedModal(UIViewController *controller) {
+    for (UIViewController *current = controller; current; current = current.parentViewController) {
+        if (current.presentedViewController) {
+            return YES;
+        }
+    }
+    return NO;
+}
+
+static LCUpdaterHostPageKind LCUpdaterClassifyHostPage(UIViewController *hosting,
+                                                       UITabBarController *tabs) {
+    if (!hosting) {
+        return LCUpdaterHostPageKindOther;
+    }
+    NSMutableArray<NSString *> *titles = [NSMutableArray array];
+    if (hosting.navigationItem.title.length) {
+        [titles addObject:hosting.navigationItem.title];
+    }
+    for (UIViewController *current = hosting; current; current = current.parentViewController) {
+        if ([current isKindOfClass:[UINavigationController class]]) {
+            UINavigationController *nav = (UINavigationController *)current;
+            NSString *topTitle = LCUpdaterFirstNonEmptyString(
+                nav.navigationBar.topItem.title, nav.topViewController.navigationItem.title);
+            if (topTitle.length) {
+                [titles addObject:topTitle];
+            }
+        } else if ([current isKindOfClass:[UITabBarController class]]) {
+            break;
+        }
+    }
+    if (hosting.title.length) {
+        [titles addObject:hosting.title];
+    }
+    for (NSString *title in titles) {
+        if (LCUpdaterHostTitleIsSources(title)) {
+            return LCUpdaterHostPageKindSources;
+        }
+        if (LCUpdaterHostTitleIsAppList(title)) {
+            return LCUpdaterHostPageKindApps;
+        }
+    }
+    if (tabs) {
+        // Secondary identification: LiveContainer's SwiftUI TabView tag items.
+        NSString *selectedTitle = LCUpdaterFirstNonEmptyString(
+            tabs.tabBar.selectedItem.title, tabs.selectedViewController.tabBarItem.title);
+        if (LCUpdaterHostTitleIsSources(selectedTitle)) {
+            return LCUpdaterHostPageKindSources;
+        }
+        if (LCUpdaterHostTitleIsAppList(selectedTitle)) {
+            return LCUpdaterHostPageKindApps;
+        }
+    }
+    // Compatibility fallback: older LiveContainer builds did not always set
+    // a navigation title on the Apps root, and pre-1.5.18 detection treated
+    // an untitled hosting root as the Apps page. Only fall back when neither
+    // the controller nor the selected tab exposes any title we could use, so
+    // titled Sources/Settings/Tweaks pages never land here.
+    BOOL hasControllerTitle = NO;
+    for (NSString *title in titles) {
+        if (title.length > 0) {
+            hasControllerTitle = YES;
+            break;
+        }
+    }
+    NSString *selectedTabTitle = tabs
+        ? LCUpdaterFirstNonEmptyString(
+            tabs.tabBar.selectedItem.title, tabs.selectedViewController.tabBarItem.title)
+        : nil;
+    BOOL canUseUntitledAppsFallback = !tabs || tabs.selectedIndex == 0;
+    if (!hasControllerTitle && selectedTabTitle.length == 0 && canUseUntitledAppsFallback) {
+        return LCUpdaterHostPageKindApps;
+    }
+    return LCUpdaterHostPageKindOther;
+}
+
+static BOOL LCUpdaterHostHasSourcesTab(UITabBarController *tabs) {
+    if (!tabs) {
+        return NO;
+    }
+    for (UITabBarItem *item in tabs.tabBar.items) {
+        if (LCUpdaterHostTitleIsSources(item.title)) {
+            return YES;
+        }
+    }
+    for (UIViewController *controller in tabs.viewControllers) {
+        if (LCUpdaterHostTitleIsSources(controller.tabBarItem.title) ||
+            LCUpdaterHostTitleIsSources(controller.navigationItem.title) ||
+            LCUpdaterHostTitleIsSources(controller.title)) {
+            return YES;
+        }
+        if ([controller isKindOfClass:[UINavigationController class]]) {
+            for (UIViewController *item in ((UINavigationController *)controller).viewControllers) {
+                if (LCUpdaterHostTitleIsSources(item.navigationItem.title) ||
+                    LCUpdaterHostTitleIsSources(item.title)) {
+                    return YES;
+                }
+            }
+        }
+        for (UIViewController *child in controller.childViewControllers) {
+            if (LCUpdaterHostTitleIsSources(child.navigationItem.title) ||
+                LCUpdaterHostTitleIsSources(child.tabBarItem.title)) {
+                return YES;
+            }
+        }
+    }
+    return NO;
+}
+
+static LCUpdaterHostPageKind LCUpdaterCurrentHostPage(UIViewController * _Nullable * _Nullable outHosting,
+                                                      UITabBarController * _Nullable * _Nullable outTabs) {
+    if (outHosting) { *outHosting = nil; }
+    if (outTabs) { *outTabs = nil; }
+    if (!LCUpdaterIsHostUI()) {
+        return LCUpdaterHostPageKindOther;
     }
     UIWindowScene *scene = LCUpdaterActiveScene();
     if (!scene) {
-        return nil;
+        return LCUpdaterHostPageKindOther;
     }
     UIWindow *host = nil;
     for (UIWindow *window in scene.windows) {
@@ -94,9 +275,42 @@ static UIViewController *LCUpdaterAppListHost(void) {
         }
     }
     if (!host || host.rootViewController.presentedViewController) {
-        return nil;
+        return LCUpdaterHostPageKindOther;
     }
-    return LCUpdaterFindAppListController(host.rootViewController);
+    UITabBarController *tabs = LCUpdaterFindHostTabBarController(host.rootViewController);
+    BOOL pushedDetail = NO;
+    UIViewController *hosting = LCUpdaterFindSelectedHostingController(
+        tabs ?: host.rootViewController, &pushedDetail);
+    if (!tabs && hosting.tabBarController) {
+        tabs = hosting.tabBarController;
+    }
+    if (pushedDetail || !hosting || !hosting.isViewLoaded || !hosting.view.window || hosting.view.hidden ||
+        LCUpdaterControllerHasPresentedModal(hosting)) {
+        return LCUpdaterHostPageKindOther;
+    }
+    LCUpdaterHostPageKind kind = LCUpdaterClassifyHostPage(hosting, tabs);
+    if (kind != LCUpdaterHostPageKindOther) {
+        if (outHosting) { *outHosting = hosting; }
+        if (outTabs) { *outTabs = tabs; }
+    }
+    return kind;
+}
+
+static BOOL LCUpdaterFloatingPageAllows(LCUpdaterHostPageKind page, BOOL sourcesAvailable) {
+    if (!LCUpdaterFloatingButtonEnabled()) {
+        return NO;
+    }
+    return LCUpdaterFloatingPageShouldShow(LCUpdaterFloatingPageModeGet(), page, sourcesAvailable);
+}
+
+static NSString *LCUpdaterFloatingPageModeLabel(LCUpdaterFloatingPageMode mode) {
+    if (mode == LCUpdaterFloatingPageModeSourcesOnly) {
+        return LCLocalized(@"仅「源」页");
+    }
+    if (mode == LCUpdaterFloatingPageModeBoth) {
+        return LCLocalized(@"「App」和「源」页");
+    }
+    return LCLocalized(@"仅「App」页");
 }
 
 #pragma mark - Helpers
@@ -263,9 +477,15 @@ static NSDictionary *LCUpdaterPopNextPendingInstall(void) {
     LCUpdaterSavePendingInstallQueue(queue);
     return next;
 }
-static NSDictionary *LCUpdaterPendingInstallDictWithLocal(NSString *name, NSString *from, NSString *to, NSURL *url, NSURL *localURL) {
+static NSDictionary *LCUpdaterPendingInstallDictWithLocal(NSString *name,
+                                                          NSString *from,
+                                                          NSString *to,
+                                                          NSString *bundleIdentifier,
+                                                          NSURL *url,
+                                                          NSURL *localURL) {
     if (!url) { return nil; }
     NSMutableDictionary *dict = [NSMutableDictionary dictionaryWithDictionary:@{@"name": name ?: @"", @"from": from ?: @"", @"to": to ?: @"", @"url": url.absoluteString}];
+    if (bundleIdentifier.length) { dict[@"bundleIdentifier"] = bundleIdentifier; }
     // 1.5.17: the downloaded archive, when the batch already fetched it.
     // Install prefers it (instant, works offline); "url" stays as the
     // fallback when the file was pruned since.
@@ -913,17 +1133,24 @@ static BOOL LCUpdaterInstallNextPendingFromController(UIViewController *controll
             // the remote URL is used instead.
             LCUpdaterAppDownloadManager *manager = [LCUpdaterAppDownloadManager sharedManager];
             NSDictionary *entry = [manager archiveIndexEntryForFileName:localURL.lastPathComponent];
+            NSString *handoffBundle = LCSafeString(next[@"bundleIdentifier"]);
+            if (!handoffBundle.length) {
+                handoffBundle = LCSafeString(entry[@"bundleIdentifier"]);
+            }
             [manager verifyArchivedFileAtPath:localURL.path
                                  expectedSize:LCSafeNumber(entry[@"size"])
                                expectedSHA256:LCSafeString(entry[@"sha256"])
                                    completion:^(BOOL valid) {
                 if (valid) {
-                    [manager protectPathFromPruning:localURL.path];
+                    [manager beginInstallHandoffForPath:localURL.path bundleIdentifier:handoffBundle];
                     LCUpdaterLog(@"Install handoff (queued, local file): %@ -> %@", LCSafeString(next[@"name"]), localURL.path);
                     LCDismissAndInstall(controller, localURL);
                 } else {
                     LCUpdaterLog(@"Install handoff (queued): archived IPA failed verification, deleting and falling back to remote URL: %@", LCSafeString(next[@"name"]));
-                    [manager deleteArchivedFileAtPath:localURL.path completion:^(__unused BOOL success) {
+                    [manager deleteArchivedFileAtPath:localURL.path completion:^(NSError *deleteError) {
+                        if (deleteError) {
+                            LCUpdaterLog(@"Failed to delete corrupt queued archive: %@", deleteError.localizedDescription);
+                        }
                         LCDismissAndInstall(controller, url);
                     }];
                 }
@@ -1104,7 +1331,8 @@ static void LCUpdaterDownloadThenInstall(UIViewController *host,
             if (!fileURL) {
                 return;
             }
-            [manager protectPathFromPruning:fileURL.path];
+            [manager beginInstallHandoffForPath:fileURL.path
+                               bundleIdentifier:LCSafeString(finished.bundleIdentifier) ?: bundleIdentifier];
             LCUpdaterLog(@"Install handoff (downloaded): %@ %@ -> %@", finished.appName, finished.version, fileURL.path);
             UIViewController *strongHost = weakHost;
             if (!strongHost) {
@@ -1122,12 +1350,16 @@ static void LCUpdaterDownloadThenInstall(UIViewController *host,
     };
     NSURL *archived = [manager archivedFileURLForAppName:appName version:LCUpdaterArchiveVersionForSourceVersion(version) bundleIdentifier:bundleIdentifier];
     if (archived) {
+        NSDictionary *archiveEntry = [manager archiveIndexEntryForFileName:archived.lastPathComponent];
+        NSString *handoffBundle = bundleIdentifier.length
+            ? bundleIdentifier
+            : LCSafeString(archiveEntry[@"bundleIdentifier"]);
         LCUpdaterConfirmInstall(host, appName, fromVersion, toVersion, version, confirmTitle, ^{
             // S1: verify the archived file before installing it — size
             // and SHA against what this source declares now.
             [manager verifyArchivedFileAtPath:archived.path expectedSize:version.size expectedSHA256:version.assetSHA256 completion:^(BOOL valid) {
                 if (valid) {
-                    [manager protectPathFromPruning:archived.path];
+                    [manager beginInstallHandoffForPath:archived.path bundleIdentifier:handoffBundle];
                     LCUpdaterLog(@"Install handoff (archived): %@ %@ -> %@", appName, toVersion, archived.path);
                     UIViewController *controller = weakHost;
                     if (controller) {
@@ -1136,7 +1368,10 @@ static void LCUpdaterDownloadThenInstall(UIViewController *host,
                     return;
                 }
                 LCUpdaterLog(@"Archived IPA failed verification, deleting and re-downloading: %@", archived.path);
-                [manager deleteArchivedFileAtPath:archived.path completion:^(__unused BOOL success) {
+                [manager deleteArchivedFileAtPath:archived.path completion:^(NSError *deleteError) {
+                    if (deleteError) {
+                        LCUpdaterLog(@"Failed to delete corrupt archive: %@", deleteError.localizedDescription);
+                    }
                     startDownload();
                 }];
             }];
@@ -2310,15 +2545,67 @@ static NSString *LCUpdaterDownloadsSummary(void) {
 }
 @end
 
+static UIViewController *LCUpdaterPluginPresentableController(UIViewController *preferred) {
+    if (!preferred) {
+        return nil;
+    }
+    UIViewController *root = preferred.tabBarController ?: preferred.navigationController ?: preferred;
+    if (!root.isViewLoaded || !root.view.window) {
+        return nil;
+    }
+    if ([root isKindOfClass:[UITabBarController class]]) {
+        UIViewController *selected = ((UITabBarController *)root).selectedViewController;
+        UINavigationController *nav = [selected isKindOfClass:[UINavigationController class]]
+            ? (UINavigationController *)selected
+            : selected.navigationController;
+        return nav.topViewController ?: selected;
+    }
+    if ([root isKindOfClass:[UINavigationController class]]) {
+        return ((UINavigationController *)root).topViewController;
+    }
+    return root;
+}
+
+static void LCUpdaterPresentAlertRetrying(UIViewController *preferred,
+                                          UIAlertController *alert,
+                                          NSUInteger attempt) {
+    UIViewController *presenter = LCUpdaterPluginPresentableController(preferred);
+    if (!presenter) {
+        LCUpdaterLog(@"Delete result alert skipped (plugin UI is no longer visible)");
+        return;
+    }
+    if (presenter.presentedViewController &&
+        !presenter.presentedViewController.isBeingDismissed &&
+        attempt < 3) {
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.15 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+            LCUpdaterPresentAlertRetrying(preferred, alert, attempt + 1);
+        });
+        return;
+    }
+    if (presenter.presentedViewController) {
+        LCUpdaterLog(@"Delete result alert skipped (another modal is presented)");
+        return;
+    }
+    [presenter presentViewController:alert animated:YES completion:nil];
+}
+
+static void LCUpdaterPresentAlertFromController(UIViewController *preferred, UIAlertController *alert) {
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.15 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        LCUpdaterPresentAlertRetrying(preferred, alert, 0);
+    });
+}
+
 @interface LCUpdaterDownloadsViewController : UITableViewController
 @end
 
 @implementation LCUpdaterDownloadsViewController {
     NSArray<LCUpdaterAppDownload *> *_downloads;
     NSArray<LCUpdaterArchivedIPA *> *_archives;
+    NSMutableSet<NSString *> *_deletingPaths;
 }
 - (void)viewDidLoad {
     [super viewDidLoad];
+    _deletingPaths = [NSMutableSet set];
     self.title = LCLocalized(@"下载");
     self.view.backgroundColor = [UIColor systemGroupedBackgroundColor];
     [self.tableView registerClass:[LCUpdaterDownloadCell class] forCellReuseIdentifier:@"download"];
@@ -2334,6 +2621,7 @@ static NSString *LCUpdaterDownloadsSummary(void) {
 }
 - (void)viewWillAppear:(BOOL)animated {
     [super viewWillAppear:animated];
+    [[LCUpdaterAppDownloadManager sharedManager] reconcileInstallHandoffs];
     [self reloadFromManager];
 }
 - (void)downloadsDidChange:(__unused NSNotification *)note {
@@ -2375,7 +2663,11 @@ static NSString *LCUpdaterDownloadsSummary(void) {
         int64_t total = [[LCUpdaterAppDownloadManager sharedManager] totalArchivedBytes];
         NSString *size = LCFormatSize(@(total));
         if (size.length) {
-            return LCLocalizedFormat(@"共 %@，每个应用保留最近 %lu 份，总量上限 2 GB，超出时自动删除最旧的文件。", size, (unsigned long)LCUpdaterAppArchiveKeepCount());
+            NSUInteger keep = LCUpdaterAppArchiveKeepCount();
+            if (keep == 0) {
+                return LCLocalizedFormat(@"共 %@，安装成功后自动删除对应 IPA；失败、取消或暂时无法确认时会保留。总量上限 2 GB，超出时自动删除最旧的文件。", size);
+            }
+            return LCLocalizedFormat(@"共 %@，每个应用保留最近 %lu 份，总量上限 2 GB，超出时自动删除最旧的文件。", size, (unsigned long)keep);
         }
     }
     return nil;
@@ -2471,13 +2763,45 @@ static NSString *LCUpdaterDownloadsSummary(void) {
         return;
     }
     LCUpdaterArchivedIPA *archived = _archives[indexPath.row];
+    [self deleteArchivedIPA:archived];
+}
+- (void)clearDeletingPath:(NSString *)path {
+    if (path.length) {
+        [_deletingPaths removeObject:path];
+    }
+}
+- (void)deleteArchivedIPA:(LCUpdaterArchivedIPA *)archived {
+    if (!archived.filePath.length || [_deletingPaths containsObject:archived.filePath]) {
+        return;
+    }
+    [_deletingPaths addObject:archived.filePath];
     __weak typeof(self) weakSelf = self;
-    [[LCUpdaterAppDownloadManager sharedManager] deleteArchivedIPA:archived completion:^(__unused BOOL success) {
+    [[LCUpdaterAppDownloadManager sharedManager] deleteArchivedIPA:archived completion:^(NSError *error) {
         LCUpdaterDownloadsViewController *controller = weakSelf;
-        if (controller) {
-            [controller reloadFromManager];
+        if (!controller) {
+            return;
+        }
+        [controller clearDeletingPath:archived.filePath];
+        [controller reloadFromManager];
+        if (error) {
+            [controller presentArchiveDeleteError:error forArchived:archived];
         }
     }];
+}
+- (void)presentArchiveDeleteError:(NSError *)error forArchived:(LCUpdaterArchivedIPA *)archived {
+    UIAlertController *alert = [UIAlertController alertControllerWithTitle:LCLocalized(@"无法删除 IPA")
+                                                                   message:error.localizedDescription
+                                                            preferredStyle:UIAlertControllerStyleAlert];
+    [alert addAction:[UIAlertAction actionWithTitle:LCLocalized(@"好") style:UIAlertActionStyleDefault handler:nil]];
+    BOOL retryable = [error.domain isEqualToString:LCUpdaterAppDownloadsDeleteErrorDomain] &&
+        (error.code == LCUpdaterAppDownloadsDeleteErrorBusy || error.code == LCUpdaterAppDownloadsDeleteErrorFailed);
+    if (retryable && archived) {
+        __weak typeof(self) weakSelf = self;
+        [alert addAction:[UIAlertAction actionWithTitle:LCLocalized(@"重试") style:UIAlertActionStyleDefault handler:^(__unused UIAlertAction *action) {
+            [weakSelf deleteArchivedIPA:archived];
+        }]];
+    }
+    LCUpdaterPresentAlertFromController(self, alert);
 }
 - (void)tableView:(UITableView *)tableView didSelectRowAtIndexPath:(NSIndexPath *)indexPath {
     [tableView deselectRowAtIndexPath:indexPath animated:YES];
@@ -2512,6 +2836,9 @@ static NSString *LCUpdaterDownloadsSummary(void) {
         }
         LCUpdaterAppDownloadManager *manager = [LCUpdaterAppDownloadManager sharedManager];
         NSDictionary *entry = [manager archiveIndexEntryForFileName:archived.fileName];
+        NSString *handoffBundle = archived.bundleIdentifier.length
+            ? archived.bundleIdentifier
+            : LCSafeString(entry[@"bundleIdentifier"]);
         [manager verifyArchivedFileAtPath:archived.filePath
                              expectedSize:LCSafeNumber(entry[@"size"])
                            expectedSHA256:LCSafeString(entry[@"sha256"])
@@ -2521,7 +2848,7 @@ static NSString *LCUpdaterDownloadsSummary(void) {
                 return;
             }
             if (valid) {
-                [manager protectPathFromPruning:archived.filePath];
+                [manager beginInstallHandoffForPath:archived.filePath bundleIdentifier:handoffBundle];
                 LCUpdaterLog(@"Install handoff (archived, Downloads page): %@ %@ -> %@", archived.appName, archived.version, archived.filePath);
                 LCDismissAndInstall(strongController, fileURL);
                 return;
@@ -2529,15 +2856,18 @@ static NSString *LCUpdaterDownloadsSummary(void) {
             // S1: the archived file no longer matches its download
             // record — delete it and say so instead of installing it.
             LCUpdaterLog(@"Archived IPA failed verification, deleting: %@", archived.filePath);
-            [manager deleteArchivedFileAtPath:archived.filePath completion:^(__unused BOOL success) {
+            [manager deleteArchivedFileAtPath:archived.filePath completion:^(NSError *deleteError) {
                 LCUpdaterDownloadsViewController *reloadController = weakSelf;
                 if (reloadController) {
                     [reloadController reloadFromManager];
+                    NSString *message = deleteError
+                        ? LCLocalizedFormat(@"该 IPA 文件与下载记录不一致，且未能删除：%@", deleteError.localizedDescription)
+                        : LCLocalized(@"该 IPA 文件与下载记录不一致，已删除，请重新下载。");
                     UIAlertController *damaged = [UIAlertController alertControllerWithTitle:LCLocalized(@"下载文件已损坏")
-                                                                                     message:LCLocalized(@"该 IPA 文件与下载记录不一致，已删除，请重新下载。")
+                                                                                     message:message
                                                                               preferredStyle:UIAlertControllerStyleAlert];
                     [damaged addAction:[UIAlertAction actionWithTitle:LCLocalized(@"好") style:UIAlertActionStyleDefault handler:nil]];
-                    [reloadController presentViewController:damaged animated:YES completion:nil];
+                    LCUpdaterPresentAlertFromController(reloadController, damaged);
                 }
             }];
         }];
@@ -2546,7 +2876,7 @@ static NSString *LCUpdaterDownloadsSummary(void) {
 - (void)confirmClearAll {
     __weak typeof(self) weakSelf = self;
     UIAlertController *alert = [UIAlertController alertControllerWithTitle:LCLocalized(@"清空全部下载？")
-                                                                   message:LCLocalized(@"将删除所有已下载的 IPA 文件。正在安装的文件不会被删除。")
+                                                                   message:LCLocalized(@"将删除所有可删除的已下载 IPA；仍在安装保护中的文件会保留并说明原因。")
                                                             preferredStyle:UIAlertControllerStyleAlert];
     [alert addAction:[UIAlertAction actionWithTitle:LCLocalized(@"取消") style:UIAlertActionStyleCancel handler:nil]];
     [alert addAction:[UIAlertAction actionWithTitle:LCLocalized(@"清空") style:UIAlertActionStyleDestructive handler:^(__unused UIAlertAction *action) {
@@ -2554,10 +2884,25 @@ static NSString *LCUpdaterDownloadsSummary(void) {
         if (!controller) {
             return;
         }
-        [[LCUpdaterAppDownloadManager sharedManager] clearAllArchivesWithCompletion:^(__unused NSUInteger deletedCount) {
+        [[LCUpdaterAppDownloadManager sharedManager] clearAllArchivesWithCompletion:^(NSUInteger deletedCount, NSArray<NSString *> *skippedMessages) {
             LCUpdaterDownloadsViewController *strongController = weakSelf;
-            if (strongController) {
-                [strongController reloadFromManager];
+            if (!strongController) {
+                return;
+            }
+            [strongController reloadFromManager];
+            if (skippedMessages.count > 0) {
+                NSString *details = [skippedMessages componentsJoinedByString:@"\n"];
+                NSString *message = deletedCount > 0
+                    ? LCLocalizedFormat(@"已删除 %lu 个文件，以下文件未删除：\n%@", (unsigned long)deletedCount, details)
+                    : LCLocalizedFormat(@"以下文件未删除：\n%@", details);
+                NSString *title = deletedCount > 0
+                    ? LCLocalized(@"部分文件未删除")
+                    : LCLocalized(@"无法删除 IPA");
+                UIAlertController *partial = [UIAlertController alertControllerWithTitle:title
+                                                                                 message:message
+                                                                          preferredStyle:UIAlertControllerStyleAlert];
+                [partial addAction:[UIAlertAction actionWithTitle:LCLocalized(@"好") style:UIAlertActionStyleDefault handler:nil]];
+                LCUpdaterPresentAlertFromController(strongController, partial);
             }
         }];
     }]];
@@ -2756,6 +3101,7 @@ static NSString *LCUpdaterDownloadsSummary(void) {
                 NSDictionary *pending = LCUpdaterPendingInstallDictWithLocal(match.installed.displayName,
                                                                              match.installed.version,
                                                                              match.sourceApp.latestVersion.displayVersion,
+                                                                             match.installed.bundleIdentifier,
                                                                              match.sourceApp.latestVersion.downloadURL,
                                                                              download.archivedFileURL);
                 if (pending) {
@@ -4861,8 +5207,9 @@ static NSDictionary<NSString *, Class> *LCConfigBackupWhitelist(void) {
             LCUpdaterGitHubAccountDefaultsKey: [NSString class],
             LCUpdaterLanguageDefaultsKey: [NSString class],
             LCUpdaterSourceRefreshIntervalDefaultsKey: [NSNumber class],
-            // 1.5.17: per-app archive keep count (NSNumber, 1-3).
+            // 1.5.17: per-app archive keep count (NSNumber, 0-3).
             LCUpdaterAppArchiveKeepCountDefaultsKey: [NSNumber class],
+            LCUpdaterFloatingPageModeDefaultsKey: [NSString class],
             kPillSideKey: [NSNumber class],
             kPillYKey: [NSNumber class],
         };
@@ -5083,7 +5430,8 @@ static NSDictionary<NSString *, Class> *LCConfigBackupWhitelist(void) {
     // 1.5.1: + Config backup (export / restore).
     // 1.5.16: + Diagnostics (log viewer).
     // 1.5.17: + Downloads (archive keep count + Downloads page).
-    return 6;
+    // 1.5.18: + Interface (floating button page mode).
+    return 7;
 }
 - (NSInteger)tableView:(UITableView *)tableView numberOfRowsInSection:(NSInteger)section {
     if (section == 0) {
@@ -5099,13 +5447,16 @@ static NSDictionary<NSString *, Class> *LCConfigBackupWhitelist(void) {
         return (info.isNewer && info.notes.length) ? 2 : 1;
     }
     if (section == 3) {
-        // 1.5.17: 下载管理 + 每个应用保留份数.
+        // 1.5.17: 下载管理 + 每个应用保留份数 (0-3 since 1.5.18).
         return 2;
     }
     if (section == 4) {
-        return 2; // Back up config, Restore config
+        return 1; // 1.5.18: floating-button page mode
     }
     if (section == 5) {
+        return 2; // Back up config, Restore config
+    }
+    if (section == 6) {
         return 1; // 1.5.16: View log
     }
     return 6; // 1.5.9: 账号状态，Token 状态，编辑账号与 Token，验证连接，清除凭据，Token 说明
@@ -5121,15 +5472,18 @@ static NSDictionary<NSString *, Class> *LCConfigBackupWhitelist(void) {
         return LCLocalized(@"下载");
     }
     if (section == 4) {
-        return LCLocalized(@"配置备份");
+        return LCLocalized(@"界面与显示");
     }
     if (section == 5) {
+        return LCLocalized(@"配置备份");
+    }
+    if (section == 6) {
         return LCLocalized(@"诊断");
     }
     return LCLocalized(@"GitHub 授权");
 }
 - (NSString *)tableView:(UITableView *)tableView titleForFooterInSection:(NSInteger)section {
-    if (section == 0 || section == 3 || section == 4 || section == 5) {
+    if (section == 0 || section == 3 || section == 4 || section == 5 || section == 6) {
         return nil;
     }
     if (section == 1) {
@@ -5326,7 +5680,7 @@ static NSDictionary<NSString *, Class> *LCConfigBackupWhitelist(void) {
     }
     if (indexPath.section == 3) {
         // 1.5.17: Downloads — open the Downloads page, or pick how many
-        // archived IPAs to keep per app (1/2/3, default 2). Both rows are
+        // archived IPAs to keep per app (0-3 since 1.5.18, default 2). Both rows are
         // functional, not display-only.
         if (indexPath.row == 0) {
             UITableViewCell *cell = [tableView dequeueReusableCellWithIdentifier:@"downloads"];
@@ -5347,11 +5701,26 @@ static NSDictionary<NSString *, Class> *LCConfigBackupWhitelist(void) {
         [self styleSettingsCell:cell];
         [self setSettingsRowIcon:cell symbol:@"tray.and.arrow.down" tint:[UIColor systemBlueColor]];
         cell.textLabel.text = LCLocalized(@"每个应用保留份数");
-        cell.detailTextLabel.text = LCLocalizedFormat(@"%lu 份", (unsigned long)LCUpdaterAppArchiveKeepCount());
+        NSUInteger keep = LCUpdaterAppArchiveKeepCount();
+        cell.detailTextLabel.text = keep == 0
+            ? LCLocalized(@"安装成功后删除")
+            : LCLocalizedFormat(@"%lu 份", (unsigned long)keep);
         cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
         return cell;
     }
     if (indexPath.section == 4) {
+        UITableViewCell *cell = [tableView dequeueReusableCellWithIdentifier:@"floatingpage"];
+        if (!cell) {
+            cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleValue1 reuseIdentifier:@"floatingpage"];
+        }
+        [self styleSettingsCell:cell];
+        [self setSettingsRowIcon:cell symbol:@"square.on.square" tint:[UIColor systemBlueColor]];
+        cell.textLabel.text = LCLocalized(@"悬浮按钮显示页面");
+        cell.detailTextLabel.text = LCUpdaterFloatingPageModeLabel(LCUpdaterFloatingPageModeGet());
+        cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
+        return cell;
+    }
+    if (indexPath.section == 5) {
         // 1.5.6: no subtitles — the row titles are the actions. Tapping a
         // row shows a short explanation alert first, then the file picker
         // (see confirmExportConfigBackup / confirmImportConfigBackup).
@@ -5366,7 +5735,7 @@ static NSDictionary<NSString *, Class> *LCConfigBackupWhitelist(void) {
         cell.textLabel.textColor = [UIColor systemBlueColor];
         return cell;
     }
-    if (indexPath.section == 5) {
+    if (indexPath.section == 6) {
         // 1.5.16: diagnostics log viewer.
         UITableViewCell *cell = [tableView dequeueReusableCellWithIdentifier:@"log"];
         if (!cell) {
@@ -5411,7 +5780,11 @@ static NSDictionary<NSString *, Class> *LCConfigBackupWhitelist(void) {
         [self pickArchiveKeepCount];
         return;
     }
-    if (indexPath.section == 5) {
+    if (indexPath.section == 4 && indexPath.row == 0) {
+        [self pickFloatingPageMode];
+        return;
+    }
+    if (indexPath.section == 6) {
         [self openLogViewer];
         return;
     }
@@ -5445,11 +5818,11 @@ static NSDictionary<NSString *, Class> *LCConfigBackupWhitelist(void) {
             LCLocalized(@"账号可选，用于核对 Token 对应的用户；留空也可以正常使用。未配置 Token 时，GitHub API 限制为每小时 60 次请求。若更新仓库是私有的，检查插件更新也会返回 404，必须填写具备 Contents: Read 权限的 Token。建议使用权限尽量小的 fine-grained token。Token 保存在 LiveContainer 的 UserDefaults（LCAppUpdaterGitHubToken）中，不是钥匙串。"), NO);
         return;
     }
-    if (indexPath.section == 4 && indexPath.row == 0) {
+    if (indexPath.section == 5 && indexPath.row == 0) {
         [self confirmExportConfigBackup];
         return;
     }
-    if (indexPath.section == 4 && indexPath.row == 1) {
+    if (indexPath.section == 5 && indexPath.row == 1) {
         [self confirmImportConfigBackup];
         return;
     }
@@ -5495,21 +5868,49 @@ static NSDictionary<NSString *, Class> *LCConfigBackupWhitelist(void) {
     sheet.popoverPresentationController.sourceRect = CGRectMake(CGRectGetMidX(self.tableView.bounds), CGRectGetMidY(self.tableView.bounds), 1, 1);
     [self presentViewController:sheet animated:YES completion:nil];
 }
-/// 1.5.17: how many archived IPAs to keep per app (1/2/3, default 2).
+/// 1.5.17: how many archived IPAs to keep per app (0-3 since 1.5.18, default 2).
 /// Takes effect at once: lowering it prunes the extras right away.
 /// The 2 GB global cap still applies on top.
 - (void)pickArchiveKeepCount {
     NSUInteger current = LCUpdaterAppArchiveKeepCount();
     UIAlertController *sheet = [UIAlertController alertControllerWithTitle:LCLocalized(@"每个应用保留份数")
-                                                                   message:LCLocalized(@"每个应用最多保留几个已下载的 IPA 版本。总量超过 2 GB 时仍会自动删除最旧的文件。")
+                                                                   message:LCLocalized(@"每个应用最多保留几个已下载的 IPA 版本；超过 2 GB 时仍会自动删除最旧的文件。选择 0 份时，仅在确认安装成功且文件不再被使用后自动删除对应 IPA；安装失败、取消或暂时无法确认时会保留文件。")
                                                             preferredStyle:UIAlertControllerStyleActionSheet];
     __weak typeof(self) weakSelf = self;
-    for (NSUInteger value = 1; value <= 3; value++) {
-        NSString *label = LCLocalizedFormat(@"%lu 份", (unsigned long)value);
+    for (NSUInteger value = 0; value <= 3; value++) {
+        NSString *label = value == 0
+            ? LCLocalized(@"0 份（安装成功后删除）")
+            : LCLocalizedFormat(@"%lu 份", (unsigned long)value);
         NSString *title = value == current ? [@"✓ " stringByAppendingString:label] : label;
         [sheet addAction:[UIAlertAction actionWithTitle:title style:UIAlertActionStyleDefault handler:^(__unused UIAlertAction *action) {
             [[NSUserDefaults standardUserDefaults] setObject:@(value) forKey:LCUpdaterAppArchiveKeepCountDefaultsKey];
             [[LCUpdaterAppDownloadManager sharedManager] pruneArchivesNow];
+            [weakSelf.tableView reloadData];
+        }]];
+    }
+    [sheet addAction:[UIAlertAction actionWithTitle:LCLocalized(@"取消") style:UIAlertActionStyleCancel handler:nil]];
+    sheet.popoverPresentationController.sourceView = self.tableView;
+    sheet.popoverPresentationController.sourceRect = CGRectMake(CGRectGetMidX(self.tableView.bounds), CGRectGetMidY(self.tableView.bounds), 1, 1);
+    [self presentViewController:sheet animated:YES completion:nil];
+}
+- (void)pickFloatingPageMode {
+    LCUpdaterFloatingPageMode current = LCUpdaterFloatingPageModeGet();
+    UIAlertController *sheet = [UIAlertController alertControllerWithTitle:LCLocalized(@"悬浮按钮显示页面")
+                                                                   message:LCLocalized(@"选择悬浮按钮在 LiveContainer 的哪些页面显示。长按底部标签栏仍可作为备用入口；由于该入口在部分机型或版本上不可靠，不提供完全隐藏。")
+                                                            preferredStyle:UIAlertControllerStyleActionSheet];
+    NSArray<NSNumber *> *modes = @[
+        @(LCUpdaterFloatingPageModeAppsOnly),
+        @(LCUpdaterFloatingPageModeSourcesOnly),
+        @(LCUpdaterFloatingPageModeBoth)
+    ];
+    __weak typeof(self) weakSelf = self;
+    for (NSNumber *number in modes) {
+        LCUpdaterFloatingPageMode mode = (LCUpdaterFloatingPageMode)number.integerValue;
+        NSString *label = LCUpdaterFloatingPageModeLabel(mode);
+        NSString *title = mode == current ? [@"✓ " stringByAppendingString:label] : label;
+        [sheet addAction:[UIAlertAction actionWithTitle:title style:UIAlertActionStyleDefault handler:^(__unused UIAlertAction *action) {
+            LCUpdaterFloatingPageModeSet(mode);
+            [[LCUpdaterUI sharedUI] reloadOverlayPreference];
             [weakSelf.tableView reloadData];
         }]];
     }
@@ -5600,7 +6001,11 @@ static NSDictionary<NSString *, Class> *LCConfigBackupWhitelist(void) {
     NSDictionary<NSString *, Class> *allowed = LCConfigBackupWhitelist();
     for (NSString *key in allowed) {
         id value = [defaults objectForKey:key];
-        if (!value || ![value isKindOfClass:allowed[key]]) { continue; }
+        Class expected = allowed[key];
+        if (!value || ![value isKindOfClass:expected]) { continue; }
+        if (expected == [NSNumber class] && !LCUpdaterConfigNumberIsValid(value)) {
+            continue;
+        }
         // NSString/NSNumber are always JSON-safe; containers are checked.
         if (([value isKindOfClass:[NSArray class]] || [value isKindOfClass:[NSDictionary class]]) &&
             ![NSJSONSerialization isValidJSONObject:value]) { continue; }
@@ -5663,13 +6068,29 @@ static NSDictionary<NSString *, Class> *LCConfigBackupWhitelist(void) {
     NSDictionary<NSString *, Class> *allowed = LCConfigBackupWhitelist();
     NSUInteger restored = 0;
     BOOL needsRelaunchNote = NO;
+    BOOL archiveKeepChanged = NO;
     for (NSString *key in prefs) {
         Class expected = allowed[key];
         if (!expected) { continue; } // never write arbitrary keys; the token is not whitelisted
         id value = prefs[key];
         if (![value isKindOfClass:expected]) { continue; }
+        if (expected == [NSNumber class]) {
+            if (!LCUpdaterConfigNumberIsValid(value)) { continue; }
+            if ([key isEqualToString:LCUpdaterAppArchiveKeepCountDefaultsKey]) {
+                value = @(LCUpdaterNormalizeAppArchiveKeepCount(value));
+            } else if ([key isEqualToString:LCUpdaterSourceRefreshIntervalDefaultsKey]) {
+                double interval = [(NSNumber *)value doubleValue];
+                if (interval != 0 && interval != 900 && interval != 3600 && interval != 28800) {
+                    continue;
+                }
+                value = @(interval);
+            }
+        }
         [defaults setObject:value forKey:key];
         restored++;
+        if ([key isEqualToString:LCUpdaterAppArchiveKeepCountDefaultsKey]) {
+            archiveKeepChanged = YES;
+        }
         if ([key isEqualToString:LCUpdaterLanguageDefaultsKey] || [key isEqualToString:kPillSideKey] || [key isEqualToString:kPillYKey]) {
             needsRelaunchNote = YES;
         }
@@ -5680,8 +6101,12 @@ static NSDictionary<NSString *, Class> *LCConfigBackupWhitelist(void) {
     }
     // Sources, tweak sources and bindings are read from defaults on
     // demand, so they take effect as soon as the snapshot refreshes.
-    // Language is cached once per launch and the pill position is read
-    // when the overlay is installed — those two apply next launch.
+    // Floating-button page mode applies now; language and the saved pill
+    // position apply on next launch.
+    [[LCUpdaterUI sharedUI] reloadOverlayPreference];
+    if (archiveKeepChanged) {
+        [[LCUpdaterAppDownloadManager sharedManager] pruneArchivesNow];
+    }
     [[NSNotificationCenter defaultCenter] postNotificationName:LCUpdaterSourcesDidChangeNotification object:nil];
     __weak typeof(self) weakSelf = self;
     [[LCUpdaterService sharedService] refreshAllWithCompletion:^(LCUpdaterSnapshot *snapshot) {
@@ -6497,6 +6922,8 @@ static void LCUpdaterOpenSourceManagement(UITabBarController *tabs) {
 @property (nonatomic, strong) NSTimer *visibilityTimer;
 @property (nonatomic, assign) BOOL overlayVisible;
 @property (nonatomic, assign) NSUInteger badgeCount;
+@property (nonatomic, weak, nullable) UIView *overlayHostView;
+@property (nonatomic, assign) CGSize overlayHostBoundsSize;
 @end
 
 @implementation LCUpdaterUI
@@ -6531,17 +6958,12 @@ static void LCUpdaterOpenSourceManagement(UITabBarController *tabs) {
     if (!LCUpdaterIsHostUI()) {
         return;
     }
-    // 1.5.4 (LCGridLayout): the pill is no longer a separate window. It
-    // is mounted inside the host UI's own view hierarchy, so it is on
-    // screen exactly when the host UI is — when a guest app opens, the
-    // host UI leaves the screen and the pill goes with it, with no
-    // visibility logic to get wrong. 1.5.5: mounted on the host tab bar
-    // controller's view (not the app-list page's view), one level above
-    // page overlays like LCGridLayout's grid, so their bring-to-front
-    // ticks cannot fight with ours. The tick below (re)attaches it
-    // whenever SwiftUI rebuilds the page underneath it.
-    // 1.3.0: the pill cannot be hidden, so there is no "disabled" path here.
-    // (LCUpdaterFloatingButtonEnabled() is unconditionally YES.)
+    // 1.5.4 (LCGridLayout): the pill is mounted inside the host UI, so it
+    // leaves the screen with the host when a guest app opens. 1.5.5 mounts
+    // it on the host tab bar controller's view, above page-level overlays
+    // such as LCGridLayout. 1.5.18 lets it appear on the Apps page, Sources
+    // page, or both; the visibility tick below reuses this single pill and
+    // hides it on other pages or while a modal is presented.
     [self startVisibilityTimer];
     LCUpdaterAttachFallbackGestures();
 }
@@ -6687,6 +7109,8 @@ static void LCUpdaterOpenSourceManagement(UITabBarController *tabs) {
     _badge = nil;
     _updateDot = nil;
     _overlayVisible = NO;
+    _overlayHostView = nil;
+    _overlayHostBoundsSize = CGSizeZero;
 }
 
 - (void)startVisibilityTimer {
@@ -6707,56 +7131,88 @@ static void LCUpdaterOpenSourceManagement(UITabBarController *tabs) {
 }
 
 - (void)updateOverlayVisibility {
-    // 1.5.5 (LCGridLayout LGTick): every tick, find the host app-list
-    // page and make sure the pill is attached and on top. 1.5.4 mounted
-    // the pill on the app-list page's own view — the same view
-    // LCGridLayout mounts its grid overlay on — so the two ticks fought
-    // for the front every 0.1s/0.15s: the pill was alternately covered
-    // by the grid overlay (flicker) and its taps were stolen by the
-    // grid's icons. The pill now mounts on the host tab bar
-    // controller's view, one level above the page: structurally above
-    // LCGridLayout's overlay (and any other page overlay), so the two
-    // ticks no longer share a superview and cannot fight. The pill
-    // still disappears with the host UI, because the whole tab bar
-    // controller leaves the screen when a guest app opens, and the
-    // hidden flag below still limits it to the Apps page. SwiftUI
-    // rebuilds the page under us; re-attaching here (at most every
-    // 0.15s) is what keeps the pill alive across rebuilds. When the
-    // host page is not on screen (guest app, another tab, pushed
-    // page), the pill simply rides along off-screen — it is never
-    // hidden explicitly for that case. The hidden flag below only
-    // covers our own manager sheet, which presents over the host page.
-    UIViewController *hostVC = LCUpdaterAppListHost();
-    UIView *attachView = hostVC.tabBarController.view ?: hostVC.view;
-    if (hostVC) {
-        if (!_pill) {
+    // Keep one pill mounted on the host tab bar controller's view, one level
+    // above page overlays such as LCGridLayout. Switching between Apps and
+    // Sources does not recreate it: it only changes visibility and layout.
+    UIViewController *hosting = nil;
+    UITabBarController *tabs = nil;
+    LCUpdaterHostPageKind page = LCUpdaterCurrentHostPage(&hosting, &tabs);
+    if (page == LCUpdaterHostPageKindOther || !hosting) {
+        if (_pill) {
+            _pill.hidden = YES;
+        }
+        _overlayVisible = NO;
+        _overlayHostView = nil;
+        return;
+    }
+
+    UIView *attachView = tabs.view ?: hosting.tabBarController.view ?: hosting.view;
+    if (!attachView) {
+        if (_pill) {
+            _pill.hidden = YES;
+        }
+        _overlayVisible = NO;
+        _overlayHostView = nil;
+        return;
+    }
+
+    BOOL sourcesAvailable = page == LCUpdaterHostPageKindSources ||
+        LCUpdaterHostHasSourcesTab(tabs);
+    BOOL allowed = LCUpdaterFloatingPageAllows(page, sourcesAvailable);
+    BOOL attachChanged = NO;
+    if (!_pill) {
+        if (allowed) {
             [self buildPillInView:attachView];
-        } else if (_pill.superview != attachView) {
-            [attachView addSubview:_pill];
+            attachChanged = YES;
         }
-        if (_pill.superview == attachView && attachView.subviews.lastObject != _pill) {
-            [attachView bringSubviewToFront:_pill];
-        }
+    } else if (_pill.superview != attachView) {
+        [attachView addSubview:_pill];
+        attachChanged = YES;
     }
-    BOOL visible = LCUpdaterFloatingButtonEnabled() && hostVC != nil;
-    if (visible != _overlayVisible) {
-        // Visibility flipped: lay out only now (never every 0.15s tick), and
-        // re-attach the long-press fallback — a tab bar that only exists now
-        // gets its recognizer. Attach itself is throttled to once per 2s.
+    if (!_pill) {
+        _overlayVisible = NO;
+        _overlayHostView = nil;
+        return;
+    }
+
+    if (allowed && _pill.superview == attachView && attachView.subviews.lastObject != _pill) {
+        [attachView bringSubviewToFront:_pill];
+    }
+    BOOL visible = allowed && _pill.superview == attachView;
+    BOOL visibilityChanged = visible != _overlayVisible;
+    if (visibilityChanged) {
+        // A tab bar that appeared later gets its long-press recognizer.
+        // Attach itself is throttled, and the recognizer is idempotent.
         LCUpdaterAttachFallbackGestures();
-        if (visible && hostVC) {
+    }
+    if (visible) {
+        CGSize boundsSize = attachView.bounds.size;
+        BOOL hostChanged = _overlayHostView != attachView;
+        BOOL boundsChanged = !CGSizeEqualToSize(_overlayHostBoundsSize, boundsSize);
+        if (visibilityChanged || attachChanged || hostChanged || boundsChanged) {
             [self layoutPillInBounds:attachView.bounds animated:NO];
+            _overlayHostView = attachView;
+            _overlayHostBoundsSize = boundsSize;
         }
+    } else {
+        _overlayHostView = nil;
     }
-    if (_pill) {
-        _pill.hidden = !visible;
-    }
+    _pill.hidden = !visible;
     _overlayVisible = visible;
 }
 
 - (void)reloadOverlayPreference {
-    // 1.3.0: the pill is always on; "preference" is just (re)installing it.
-    [self installOverlay];
+    if (![NSThread isMainThread]) {
+        dispatch_async(dispatch_get_main_queue(), ^{
+            [self reloadOverlayPreference];
+        });
+        return;
+    }
+    if (!_visibilityTimer) {
+        [self installOverlay];
+        return;
+    }
+    [self updateOverlayVisibility];
 }
 
 - (void)updateBadgeWithSnapshot:(LCUpdaterSnapshot *)snapshot {
@@ -9057,8 +9513,8 @@ static UIView *LCMakeTweakSummaryHeader(CGFloat width,
 }
 - (void)saveTapped {
     LCUpdaterTweakSource *source = [[LCUpdaterTweakSource alloc] init];
-    source.installedVersion = _existing.installedVersion ?: @"";
-    source.installedSHA256 = _existing.installedSHA256 ?: @"";
+    source.installedVersion = @"";
+    source.installedSHA256 = @"";
     if (_kindIndex == 0) {
         NSString *owner = nil;
         NSString *repo = nil;
@@ -9096,22 +9552,40 @@ static UIView *LCMakeTweakSummaryHeader(CGFloat width,
     if (_kindIndex != 0) {
         // 1.5.11: direct/.deb — match the SHA before dismissing, so the
         // list's re-check (onSaved) does not report a phantom update.
-        [[LCUpdaterTweakManager sharedManager] saveSource:source forRelativePath:_item.relativePath];
+        // 1.5.19: only do this for a new or changed target. Re-saving the
+        // same source keeps its existing baseline (and must not overwrite
+        // the reset state left by a rollback).
+        BOOL needsSHAMatch = !_existing || ![_existing hasSameIdentityAsSource:source];
+        [self saveConfiguredSource:source presetVersion:nil];
         LCUpdaterNotifyHaptic(YES);
-        [self matchSHAAndFinishSaving:source];
+        if (needsSHAMatch) {
+            [self matchSHAAndFinishSaving:source];
+        } else {
+            [self dismissAndNotifySaved];
+        }
         return;
     }
     [self finishSavingSource:source];
+}
+- (void)saveConfiguredSource:(LCUpdaterTweakSource *)source presetVersion:(nullable NSString *)presetVersion {
+    // 1.5.19: source identity may only be final after async asset
+    // resolution, so reconcile here. Re-saving the same target keeps its
+    // installed version/SHA and HEAD baseline; changing the target clears
+    // them and must not backfill the SHA from the old target's cached state.
+    BOOL allowBackfill = LCUpdaterPrepareTweakSourceForSave(source, _existing);
+    if (presetVersion.length && !source.installedVersion.length) {
+        source.installedVersion = presetVersion;
+    }
+    [[LCUpdaterTweakManager sharedManager] saveSource:source
+                                      forRelativePath:_item.relativePath
+                                       fillMissingSHA:allowBackfill];
 }
 - (void)finishSavingSource:(LCUpdaterTweakSource *)source {
     // 1.5.14: a GitHub import knows the Release version it came from.
     // Record it, otherwise the first check treats an unknown installed
     // version as newer and offers the same version as an update
     // (infoFromSelection) unless the release happens to carry a digest.
-    if (self.presetInstalledVersion.length && !source.installedVersion.length) {
-        source.installedVersion = self.presetInstalledVersion;
-    }
-    [[LCUpdaterTweakManager sharedManager] saveSource:source forRelativePath:_item.relativePath];
+    [self saveConfiguredSource:source presetVersion:self.presetInstalledVersion];
     LCUpdaterNotifyHaptic(YES);
     [self dismissAndNotifySaved];
 }

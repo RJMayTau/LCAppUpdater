@@ -11,6 +11,7 @@
 
 #import <Foundation/Foundation.h>
 #import "LCUpdaterSelfUpdate.h"
+#import "LCUpdaterTweakState.h"
 
 NS_ASSUME_NONNULL_BEGIN
 
@@ -28,27 +29,6 @@ FOUNDATION_EXPORT NSString * const LCUpdaterTweakSourcesDefaultsKey; // LCAppUpd
 @property (nonatomic, strong, nullable) NSNumber *size;
 @property (nonatomic, strong, nullable) NSDate *modificationDate;
 - (BOOL)isGlobal; // relativePath has no "/"
-@end
-
-/// One registered update source for a tweak, stored in NSUserDefaults under
-/// LCAppUpdaterTweakSources, keyed by the tweak's path relative to the
-/// Tweaks root. kind is "github", "direct" or "deb".
-@interface LCUpdaterTweakSource : NSObject
-@property (nonatomic, copy) NSString *kind;
-@property (nonatomic, copy, nullable) NSString *repo;       // github: "owner/repo"
-@property (nonatomic, copy, nullable) NSString *urlString;  // direct/deb: download URL
-@property (nonatomic, copy, nullable) NSString *assetName;  // github: .dylib asset, optional
-@property (nonatomic, copy) NSString *installedVersion;     // "" = unknown
-@property (nonatomic, copy) NSString *installedSHA256;      // "" = unknown
-/// 1.5.16: HEAD baseline for direct/.deb sources — the ETag, Last-Modified
-/// and Content-Length seen on the last check. When the next HEAD matches,
-/// the file is unchanged and the full download is skipped.
-@property (nonatomic, copy, nullable) NSString *headETag;
-@property (nonatomic, copy, nullable) NSString *headLastModified;
-@property (nonatomic, strong, nullable) NSNumber *headContentLength;
-+ (instancetype)sourceWithKind:(NSString *)kind;
-- (NSDictionary *)dictionaryValue;
-+ (nullable instancetype)fromDictionary:(id)dict;
 @end
 
 /// Result of one update check. For github, `releaseInfo` carries the Release.
@@ -106,6 +86,13 @@ FOUNDATION_EXPORT NSString * const LCUpdaterTweakSourcesDefaultsKey; // LCAppUpd
 
 - (nullable LCUpdaterTweakSource *)sourceForRelativePath:(NSString *)relativePath;
 - (void)saveSource:(LCUpdaterTweakSource *)source forRelativePath:(NSString *)relativePath;
+/// Same as saveSource:, with control over whether an empty installedSHA256 may
+/// be inferred from the original-payload cache or the on-disk file. Pass NO
+/// after resetting installed state (rollback, source change) so stale hashes
+/// cannot be written straight back.
+- (void)saveSource:(LCUpdaterTweakSource *)source
+    forRelativePath:(NSString *)relativePath
+    fillMissingSHA:(BOOL)fillMissingSHA;
 - (void)removeSourceForRelativePath:(NSString *)relativePath;
 
 /// Enable/disable = rename adding/removing ".disabled". NO for TweakLoader.
@@ -160,10 +147,11 @@ FOUNDATION_EXPORT NSString * const LCUpdaterTweakSourcesDefaultsKey; // LCAppUpd
 - (void)backupDylibAtDestination:(NSString *)destination;
 /// Reinstalls the newest backup for a tweak through the same sign flow as
 /// an update (which first backs up the current file, so a rollback is
-/// itself reversible). On success the registry's recorded version/SHA are
-/// cleared — the backup's version is unknown, so the next check offers the
-/// update again instead of reporting "up to date". Completion runs on the
-/// main queue.
+/// itself reversible). On success the registry's recorded version/SHA and
+/// direct/.deb HEAD baseline are cleared, and the stashed original payload
+/// hash is removed — the backup's version/hash are unknown, so the next check
+/// offers the update again instead of reporting "up to date". Completion runs
+/// on the main queue.
 - (void)rollbackItem:(LCUpdaterTweakItem *)item
           completion:(void (^)(BOOL success, NSString * _Nullable message, BOOL needsRestart))completion;
 

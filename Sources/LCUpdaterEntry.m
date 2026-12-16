@@ -48,6 +48,16 @@ void LCUpdaterClearLegacyFloatingButtonPreference(void) {
     [[NSUserDefaults standardUserDefaults] removeObjectForKey:LCUpdaterShowFloatingButtonDefaultsKey];
 }
 
+LCUpdaterFloatingPageMode LCUpdaterFloatingPageModeGet(void) {
+    id stored = [[NSUserDefaults standardUserDefaults] objectForKey:LCUpdaterFloatingPageModeDefaultsKey];
+    return LCUpdaterFloatingPageModeFromStoredValue(stored);
+}
+
+void LCUpdaterFloatingPageModeSet(LCUpdaterFloatingPageMode mode) {
+    [[NSUserDefaults standardUserDefaults] setObject:LCUpdaterFloatingPageModeStoredValue(mode)
+                                              forKey:LCUpdaterFloatingPageModeDefaultsKey];
+}
+
 void LCUpdaterRemoveLegacyEntryApp(void) {
     NSString *home = LCUpdaterHomePath();
     NSFileManager *fm = [NSFileManager defaultManager];

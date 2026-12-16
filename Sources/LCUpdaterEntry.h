@@ -2,6 +2,7 @@
 // Copyright (c) 2026 LCAppUpdater contributors. MIT License.
 
 #import <Foundation/Foundation.h>
+#import "LCUpdaterDisplayPolicy.h"
 
 NS_ASSUME_NONNULL_BEGIN
 
@@ -23,6 +24,8 @@ void LCUpdaterAttachFallbackGestures(void);
 BOOL LCUpdaterFloatingButtonEnabled(void);
 void LCUpdaterSetFloatingButtonEnabled(BOOL enabled);
 void LCUpdaterClearLegacyFloatingButtonPreference(void);
+LCUpdaterFloatingPageMode LCUpdaterFloatingPageModeGet(void);
+void LCUpdaterFloatingPageModeSet(LCUpdaterFloatingPageMode mode);
 
 /// Diagnostic state for the long-press fallback entry (Settings shows this).
 /// tabBarFound = a real UITabBar was found and got a recognizer; windowAttached
@@ -31,10 +34,13 @@ void LCUpdaterClearLegacyFloatingButtonPreference(void);
 BOOL LCUpdaterFallbackTabBarFound(void);
 BOOL LCUpdaterFallbackWindowAttached(void);
 
-/// Product decision (1.3.0): the floating pill is always shown on LC's Apps
-/// page and cannot be hidden. LCUpdaterFloatingButtonEnabled() therefore
-/// always returns YES; the old LCAppUpdaterShowFloatingButton default is
-/// ignored and deleted at startup (see LCUpdaterClearLegacyFloatingButtonPreference).
+/// Product decision (1.3.0): the floating pill is always enabled and cannot
+/// be hidden. Since 1.5.18 it can be shown on LC's Apps page (default), its
+/// Sources page, or both. There is deliberately no hidden mode: the
+/// long-press tab-bar fallback is not reliable on every LC version/device.
+/// LCUpdaterFloatingButtonEnabled() therefore always returns YES; the old
+/// LCAppUpdaterShowFloatingButton default is ignored and deleted at startup
+/// (see LCUpdaterClearLegacyFloatingButtonPreference).
 /// LCUpdaterSetFloatingButtonEnabled() is kept as a no-op for source
 /// compatibility only. The long-press tab-bar entry remains as a backup.
 

@@ -68,66 +68,6 @@ static void LCTweakTryPatchRPath(NSString *path) {
 }
 @end
 
-// ---------------------------------------------------------------------------
-// LCUpdaterTweakSource
-// ---------------------------------------------------------------------------
-
-@implementation LCUpdaterTweakSource
-+ (instancetype)sourceWithKind:(NSString *)kind {
-    LCUpdaterTweakSource *source = [[LCUpdaterTweakSource alloc] init];
-    source.kind = kind.length ? kind : @"github";
-    source.installedVersion = @"";
-    source.installedSHA256 = @"";
-    return source;
-}
-- (NSDictionary *)dictionaryValue {
-    NSMutableDictionary *dict = [NSMutableDictionary dictionary];
-    dict[@"kind"] = self.kind ?: @"github";
-    if (self.repo.length) {
-        dict[@"repo"] = self.repo;
-    }
-    if (self.urlString.length) {
-        dict[@"url"] = self.urlString;
-    }
-    if (self.assetName.length) {
-        dict[@"assetName"] = self.assetName;
-    }
-    dict[@"installedVersion"] = self.installedVersion ?: @"";
-    dict[@"installedSHA256"] = self.installedSHA256 ?: @"";
-    if (self.headETag.length) {
-        dict[@"headETag"] = self.headETag;
-    }
-    if (self.headLastModified.length) {
-        dict[@"headLastModified"] = self.headLastModified;
-    }
-    if (self.headContentLength) {
-        dict[@"headContentLength"] = self.headContentLength;
-    }
-    return dict;
-}
-+ (nullable instancetype)fromDictionary:(id)dict {
-    NSDictionary *d = LCSafeDictionary(dict);
-    if (!d) {
-        return nil;
-    }
-    NSString *kind = LCSafeString(d[@"kind"]);
-    if (![kind isEqualToString:@"github"] && ![kind isEqualToString:@"direct"] && ![kind isEqualToString:@"deb"]) {
-        return nil;
-    }
-    LCUpdaterTweakSource *source = [[LCUpdaterTweakSource alloc] init];
-    source.kind = kind;
-    source.repo = LCSafeString(d[@"repo"]);
-    source.urlString = LCSafeString(d[@"url"]);
-    source.assetName = LCSafeString(d[@"assetName"]);
-    source.installedVersion = LCSafeString(d[@"installedVersion"]) ?: @"";
-    source.installedSHA256 = LCSafeString(d[@"installedSHA256"]) ?: @"";
-    source.headETag = LCSafeString(d[@"headETag"]);
-    source.headLastModified = LCSafeString(d[@"headLastModified"]);
-    source.headContentLength = LCSafeNumber(d[@"headContentLength"]);
-    return source;
-}
-@end
-
 @implementation LCUpdaterTweakUpdateInfo
 @end
 
@@ -217,9 +157,7 @@ static void LCTweakTryPatchRPath(NSString *path) {
     if (!source) {
         return @"";
     }
-    return [NSString stringWithFormat:@"%@|%@|%@|%@",
-            LCSafeString(source.kind), LCSafeString(source.repo),
-            LCSafeString(source.urlString), LCSafeString(source.assetName)];
+    return [source identityFingerprint];
 }
 
 // Original payload hashes, keyed by relative path. The registry's
@@ -415,6 +353,12 @@ static NSString * const LCUpdaterTweakOriginalSHA256DefaultsKey = @"LCAppUpdater
 }
 
 - (void)saveSource:(LCUpdaterTweakSource *)source forRelativePath:(NSString *)relativePath {
+    [self saveSource:source forRelativePath:relativePath fillMissingSHA:YES];
+}
+
+- (void)saveSource:(LCUpdaterTweakSource *)source
+    forRelativePath:(NSString *)relativePath
+    fillMissingSHA:(BOOL)fillMissingSHA {
     if (!source || !relativePath.length) {
         return;
     }
@@ -423,7 +367,7 @@ static NSString * const LCUpdaterTweakOriginalSHA256DefaultsKey = @"LCAppUpdater
     // Prefer the recorded ORIGINAL payload hash: the on-disk file was
     // rpath-patched and re-signed at import, so its hash differs from the
     // downloaded payload and would report a phantom update immediately.
-    if (!source.installedSHA256.length) {
+    if (fillMissingSHA && !source.installedSHA256.length) {
         NSString *stashed = [self originalPayloadHashForRelativePath:relativePath];
         if (stashed.length) {
             source.installedSHA256 = stashed;
@@ -535,6 +479,9 @@ static NSString * const LCUpdaterTweakOriginalSHA256DefaultsKey = @"LCAppUpdater
     // patched on-disk hash and reports a phantom update.
     [self migrateOriginalHashesFromPrefix:item.relativePath toPrefix:newRelativePath];
     [self discardCachedUpdateResultsForRelativePath:item.relativePath];
+    if (!LCUpdaterMoveTweakBackups([self tweakBackupsRootPath], item.relativePath, newRelativePath, item.isFolder)) {
+        LCUpdaterLog(@"Backup migration failed for %@ -> %@", item.relativePath, newRelativePath);
+    }
     return YES;
 }
 
@@ -561,6 +508,9 @@ static NSString * const LCUpdaterTweakOriginalSHA256DefaultsKey = @"LCAppUpdater
     [self removeRegistryKeysWithPrefix:item.relativePath];
     [self removeOriginalHashesWithPrefix:item.relativePath];
     [self discardCachedUpdateResultsForRelativePath:item.relativePath];
+    if (!LCUpdaterRemoveTweakBackups([self tweakBackupsRootPath], item.relativePath, item.isFolder)) {
+        LCUpdaterLog(@"Backup cleanup failed for %@", item.relativePath);
+    }
     return YES;
 }
 
@@ -662,6 +612,9 @@ static NSString * const LCUpdaterTweakOriginalSHA256DefaultsKey = @"LCAppUpdater
     [self migrateRegistryFromPrefix:item.relativePath toPrefix:newRelativePath];
     [self migrateOriginalHashesFromPrefix:item.relativePath toPrefix:newRelativePath];
     [self discardCachedUpdateResultsForRelativePath:item.relativePath];
+    if (!LCUpdaterMoveTweakBackups([self tweakBackupsRootPath], item.relativePath, newRelativePath, item.isFolder)) {
+        LCUpdaterLog(@"Backup migration failed for %@ -> %@", item.relativePath, newRelativePath);
+    }
     return [self itemForFileName:newFileName fullPath:newPath relativePath:newRelativePath];
 }
 
@@ -1083,40 +1036,6 @@ static NSString *LCUpdaterVersionFromFileName(NSString *fileName) {
     return [[root stringByDeletingLastPathComponent] stringByAppendingPathComponent:@"LCAppUpdaterTweakBackups"];
 }
 
-- (nullable NSString *)backupDirectoryForRelativePath:(NSString *)relativePath {
-    NSString *root = [self tweakBackupsRootPath];
-    if (!root.length || !relativePath.length) {
-        return nil;
-    }
-    // 1.5.16 review: a disabled tweak lives at "Foo.dylib.disabled" but
-    // its backup is keyed by "Foo.dylib" — normalize here so storing and
-    // looking up agree.
-    if ([relativePath hasSuffix:@".disabled"]) {
-        relativePath = [relativePath substringToIndex:relativePath.length - 9];
-    }
-    return [root stringByAppendingPathComponent:relativePath];
-}
-
-/// File names are timestamps, so a plain sort is chronological.
-- (NSArray<NSString *> *)backupFileNamesInDirectory:(NSString *)dir {
-    NSArray<NSString *> *names = [[NSFileManager defaultManager] contentsOfDirectoryAtPath:dir error:nil];
-    if (!names.count) {
-        return @[];
-    }
-    return [names sortedArrayUsingSelector:@selector(localizedStandardCompare:)];
-}
-
-- (void)pruneBackupsInDirectory:(NSString *)dir keep:(NSUInteger)keep {
-    NSArray<NSString *> *sorted = [self backupFileNamesInDirectory:dir];
-    if (sorted.count <= keep) {
-        return;
-    }
-    NSFileManager *fm = [NSFileManager defaultManager];
-    for (NSUInteger i = 0; i < sorted.count - keep; i++) {
-        [fm removeItemAtPath:[dir stringByAppendingPathComponent:sorted[i]] error:nil];
-    }
-}
-
 - (nullable NSDate *)dateFromBackupFileName:(NSString *)name {
     // "20261208-130500.dylib" (or "20261208-130500-2.dylib" on a
     // same-second collision): the first 15 characters are the timestamp.
@@ -1129,21 +1048,8 @@ static NSString *LCUpdaterVersionFromFileName(NSString *fileName) {
     return [formatter dateFromString:[name substringToIndex:15]];
 }
 
-- (nullable NSString *)latestBackupPathForRelativePath:(NSString *)relativePath {
-    NSString *dir = [self backupDirectoryForRelativePath:relativePath];
-    if (!dir.length) {
-        return nil;
-    }
-    NSArray<NSString *> *sorted = [self backupFileNamesInDirectory:dir];
-    if (!sorted.count) {
-        return nil;
-    }
-    NSString *candidate = [dir stringByAppendingPathComponent:sorted.lastObject];
-    return [[NSFileManager defaultManager] fileExistsAtPath:candidate] ? candidate : nil;
-}
-
 - (nullable NSDate *)latestBackupDateForRelativePath:(NSString *)relativePath {
-    NSString *path = [self latestBackupPathForRelativePath:relativePath];
+    NSString *path = LCUpdaterTweakLatestBackupPath([self tweakBackupsRootPath], relativePath);
     if (!path.length) {
         return nil;
     }
@@ -1163,42 +1069,19 @@ static NSString *LCUpdaterVersionFromFileName(NSString *fileName) {
         return;
     }
     NSString *relativePath = [destination substringFromIndex:prefix.length];
-    // A disabled tweak installs to "Foo.dylib.disabled"; the backup key is
-    // the tweak's own path, so the rollback lookup finds it.
-    if ([relativePath hasSuffix:@".disabled"]) {
-        relativePath = [relativePath substringToIndex:relativePath.length - 9];
-    }
     if (!relativePath.length) {
         return;
     }
-    NSFileManager *fm = [NSFileManager defaultManager];
-    if (![fm fileExistsAtPath:destination]) {
+    struct stat destinationStat;
+    if (lstat(destination.fileSystemRepresentation, &destinationStat) != 0 ||
+        !S_ISREG(destinationStat.st_mode)) {
         return;
     }
-    NSString *dir = [self backupDirectoryForRelativePath:relativePath];
-    if (!dir.length) {
-        return;
+    NSString *createdName = nil;
+    if (!LCUpdaterTweakCreateBackup([self tweakBackupsRootPath], relativePath,
+                                    destination, [NSDate date], 3, &createdName)) {
+        LCUpdaterLog(@"Backup failed for %@: unsafe backup path or copy failed", relativePath);
     }
-    if (![fm createDirectoryAtPath:dir withIntermediateDirectories:YES attributes:nil error:nil]) {
-        LCUpdaterLog(@"Backup failed for %@: cannot create backup directory", relativePath);
-        return;
-    }
-    NSDateFormatter *formatter = [[NSDateFormatter alloc] init];
-    formatter.locale = [NSLocale localeWithLocaleIdentifier:@"en_US_POSIX"];
-    formatter.dateFormat = @"yyyyMMdd-HHmmss";
-    NSString *stamp = [formatter stringFromDate:[NSDate date]];
-    NSString *name = [stamp stringByAppendingString:@".dylib"];
-    NSString *target = [dir stringByAppendingPathComponent:name];
-    NSUInteger suffix = 2;
-    while ([fm fileExistsAtPath:target]) {
-        target = [dir stringByAppendingPathComponent:[NSString stringWithFormat:@"%@-%lu.dylib", stamp, (unsigned long)suffix]];
-        suffix++;
-    }
-    if (![fm copyItemAtPath:destination toPath:target error:nil]) {
-        LCUpdaterLog(@"Backup failed for %@: copy failed", relativePath);
-        return;
-    }
-    [self pruneBackupsInDirectory:dir keep:3];
 }
 
 - (void)rollbackItem:(LCUpdaterTweakItem *)item
@@ -1217,13 +1100,14 @@ static NSString *LCUpdaterVersionFromFileName(NSString *fileName) {
         done(NO, LCLocalized(@"这个插件不能回退。"), NO);
         return;
     }
-    NSString *backup = [self latestBackupPathForRelativePath:item.relativePath];
-    if (!backup.length) {
+    NSString *backupName = nil;
+    NSData *data = LCUpdaterTweakReadLatestBackupData([self tweakBackupsRootPath],
+                                                       item.relativePath, &backupName);
+    if (!backupName.length) {
         done(NO, LCLocalized(@"没有可回退的备份。"), NO);
         return;
     }
-    NSDate *backupDate = [self dateFromBackupFileName:backup.lastPathComponent];
-    NSData *data = [NSData dataWithContentsOfFile:backup];
+    NSDate *backupDate = [self dateFromBackupFileName:backupName];
     if (!data.length || !LCUpdaterDataIsMachODylib(data)) {
         done(NO, LCLocalized(@"备份文件已损坏，无法回退。"), NO);
         return;
@@ -1245,14 +1129,15 @@ static NSString *LCUpdaterVersionFromFileName(NSString *fileName) {
             return;
         }
         // The backup's version is unknown: clear the recorded version and
-        // SHA so the next check offers the update again instead of
-        // reporting "up to date" for a version that is no longer
-        // installed. The cached result belongs to the replaced file.
+        // SHA, the direct/.deb HEAD baseline, and the stashed payload hash
+        // so the next check offers the update again instead of reporting
+        // "up to date" for a version that is no longer installed. Do not
+        // backfill a SHA from the newly re-signed file on disk.
+        [self removeOriginalHashesWithPrefix:item.relativePath];
         LCUpdaterTweakSource *source = [self sourceForRelativePath:item.relativePath];
         if (source) {
-            source.installedVersion = @"";
-            source.installedSHA256 = @"";
-            [self saveSource:source forRelativePath:item.relativePath];
+            [source resetInstalledState];
+            [self saveSource:source forRelativePath:item.relativePath fillMissingSHA:NO];
         }
         [self discardCachedUpdateResultsForRelativePath:item.relativePath];
         NSString *result = needsRestart
@@ -1393,7 +1278,22 @@ static NSString *LCUpdaterVersionFromFileName(NSString *fileName) {
         // tweak uses it instead of the patched on-disk hash.
         dispatch_async(dispatch_get_main_queue(), ^{
             LCUpdaterTweakSource *current = [self sourceForRelativePath:item.relativePath];
-            if (current) {
+            if (!current || ![current hasSameIdentityAsSource:source]) {
+                done(NO, LCLocalized(@"这个插件的更新源已更改，请重新检查更新。"));
+                return;
+            }
+            NSString *installedPayload = [self originalPayloadHashForRelativePath:item.relativePath];
+            if (!LCUpdaterTweakAutoMatchShouldRecordRemoteSHA(installedPayload, sha)) {
+                // The remote payload differs from the bytes that installed
+                // the current file. Keep that factual baseline so the
+                // immediate re-check offers the update instead of treating
+                // the installed file as up to date.
+                current.installedSHA256 = installedPayload;
+                current.headETag = nil;
+                current.headLastModified = nil;
+                current.headContentLength = nil;
+                [self saveSource:current forRelativePath:item.relativePath fillMissingSHA:NO];
+            } else {
                 [self recordInstalledSource:current relativePath:item.relativePath version:nil sha256:sha];
             }
             [self discardCachedUpdateResultsForRelativePath:item.relativePath];

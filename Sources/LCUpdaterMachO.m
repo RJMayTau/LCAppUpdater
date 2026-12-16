@@ -1,7 +1,15 @@
-// LCAppUpdater — strict Mach-O dylib validation, Foundation only.
+// LCAppUpdater — strict Mach-O dylib and code-signature validation.
 // Copyright (c) 2026 LCAppUpdater contributors. MIT License.
 
 #import "LCUpdaterMachO.h"
+#import <CommonCrypto/CommonDigest.h>
+#import <errno.h>
+#import <fcntl.h>
+#import <limits.h>
+#import <stdbool.h>
+#import <stdlib.h>
+#import <sys/stat.h>
+#import <unistd.h>
 #import <string.h>
 
 static const uint32_t kMHMagic64 = 0xfeedfacf;
@@ -11,7 +19,14 @@ static const uint32_t kFatCigam = 0xbebafeca;
 static const uint32_t kFatMagic64 = 0xcafebabf;
 static const uint32_t kFatCigam64 = 0xbfbafeca;
 static const uint32_t kMHDylib = 6;
+static const uint32_t kMHExecutable = 2;
 static const uint32_t kCPUTypeARM64 = 0x0100000c;
+static const uint32_t kLCCodeSignature = 0x1d;
+static const uint32_t kMachHeader64Size = 32;
+static const uint32_t kLinkeditDataCommandSize = 16;
+static const uint32_t kMaxLoadCommandBytes = 16 * 1024 * 1024;
+static const uint32_t kMaxLoadCommands = 65536;
+static const uint32_t kMaxFatArchs = 64;
 
 static BOOL LCReadU32(const unsigned char *bytes, NSUInteger length, NSUInteger offset, BOOL swap, uint32_t *out) {
     if (!bytes || !out || offset > length || length - offset < 4) {
@@ -128,4 +143,773 @@ BOOL LCUpdaterDataIsMachODylib(NSData *data) {
         return LCDataLooksLikeThinArm64Dylib(data);
     }
     return NO;
+}
+
+static BOOL LCUpdaterSnapshotParsesArm64SliceSignature(const unsigned char *bytes,
+                                                       NSUInteger available,
+                                                       uint64_t sliceOffset,
+                                                       uint64_t sliceSize,
+                                                       LCUpdaterMachOCodeSignature *outSignature) {
+    if (!bytes || !outSignature || available < kMachHeader64Size || sliceSize < kMachHeader64Size) {
+        return NO;
+    }
+    uint32_t magic = 0;
+    memcpy(&magic, bytes, sizeof(magic));
+    BOOL swap = NO;
+    if (magic == kMHMagic64) {
+        swap = NO;
+    } else if (magic == kMHCigam64) {
+        swap = YES;
+    } else {
+        return NO;
+    }
+    uint32_t cputype = 0;
+    uint32_t ncmds = 0;
+    uint32_t sizeofcmds = 0;
+    if (!LCReadU32(bytes, available, 4, swap, &cputype) ||
+        !LCReadU32(bytes, available, 16, swap, &ncmds) ||
+        !LCReadU32(bytes, available, 20, swap, &sizeofcmds) ||
+        cputype != kCPUTypeARM64) {
+        return NO;
+    }
+    if (ncmds == 0 || ncmds > kMaxLoadCommands ||
+        sizeofcmds < 8 || sizeofcmds > kMaxLoadCommandBytes ||
+        (uint64_t)sizeofcmds > sliceSize - kMachHeader64Size ||
+        available - kMachHeader64Size < sizeofcmds) {
+        return NO;
+    }
+
+    BOOL found = NO;
+    uint32_t cmdOffset = kMachHeader64Size;
+    uint32_t commandsEnd = kMachHeader64Size + sizeofcmds;
+    for (uint32_t i = 0; i < ncmds; i++) {
+        if (cmdOffset > commandsEnd || commandsEnd - cmdOffset < 8) {
+            return NO;
+        }
+        uint32_t cmd = 0;
+        uint32_t cmdsize = 0;
+        if (!LCReadU32(bytes, available, cmdOffset, swap, &cmd) ||
+            !LCReadU32(bytes, available, cmdOffset + 4, swap, &cmdsize)) {
+            return NO;
+        }
+        if (cmdsize < 8 || (cmdsize & 3u) != 0 || cmdsize > commandsEnd - cmdOffset) {
+            return NO;
+        }
+        if (cmd == kLCCodeSignature) {
+            if (found || cmdsize < kLinkeditDataCommandSize) {
+                return NO;
+            }
+            uint32_t dataOffset = 0;
+            uint32_t dataSize = 0;
+            if (!LCReadU32(bytes, available, cmdOffset + 8, swap, &dataOffset) ||
+                !LCReadU32(bytes, available, cmdOffset + 12, swap, &dataSize) ||
+                dataOffset < kMachHeader64Size || dataSize == 0 ||
+                (uint64_t)dataOffset + (uint64_t)dataSize > sliceSize) {
+                return NO;
+            }
+            found = YES;
+            outSignature->sliceOffset = sliceOffset;
+            outSignature->signatureOffset = dataOffset;
+            outSignature->signatureSize = dataSize;
+        }
+        cmdOffset += cmdsize;
+    }
+    return found && cmdOffset == commandsEnd;
+}
+
+NSUInteger LCUpdaterFindArm64CodeSignatures(NSData *data,
+                                            LCUpdaterMachOCodeSignature *outSignatures,
+                                            NSUInteger maxCount) {
+    if (![data isKindOfClass:[NSData class]] || data.length < 8 ||
+        !outSignatures || maxCount == 0) {
+        return 0;
+    }
+    const unsigned char *bytes = (const unsigned char *)data.bytes;
+    NSUInteger length = data.length;
+    uint32_t magic = 0;
+    memcpy(&magic, bytes, sizeof(magic));
+
+    if (magic == kMHMagic64 || magic == kMHCigam64) {
+        LCUpdaterMachOCodeSignature signature;
+        memset(&signature, 0, sizeof(signature));
+        if (!LCUpdaterSnapshotParsesArm64SliceSignature(bytes, length, 0, length, &signature)) {
+            return 0;
+        }
+        outSignatures[0] = signature;
+        return 1;
+    }
+
+    if (magic != kFatMagic && magic != kFatCigam &&
+        magic != kFatMagic64 && magic != kFatCigam64) {
+        return 0;
+    }
+    BOOL swap = (magic == kFatCigam || magic == kFatCigam64);
+    BOOL isFat64 = (magic == kFatMagic64 || magic == kFatCigam64);
+    uint32_t count = 0;
+    if (!LCReadU32(bytes, length, 4, swap, &count) ||
+        count == 0 || count > kMaxFatArchs) {
+        return 0;
+    }
+    NSUInteger archSize = isFat64 ? 32 : 20;
+    if (count > (NSUInteger)(length - 8) / archSize) {
+        return 0;
+    }
+
+    NSUInteger foundCount = 0;
+    for (uint32_t i = 0; i < count; i++) {
+        NSUInteger offset = 8 + (NSUInteger)i * archSize;
+        uint32_t cputype = 0;
+        uint64_t sliceOffset = 0;
+        uint64_t sliceSize = 0;
+        if (!LCReadU32(bytes, length, offset, swap, &cputype)) {
+            return 0;
+        }
+        if (isFat64) {
+            if (!LCReadU64(bytes, length, offset + 8, swap, &sliceOffset) ||
+                !LCReadU64(bytes, length, offset + 16, swap, &sliceSize)) {
+                return 0;
+            }
+        } else {
+            uint32_t offset32 = 0;
+            uint32_t size32 = 0;
+            if (!LCReadU32(bytes, length, offset + 8, swap, &offset32) ||
+                !LCReadU32(bytes, length, offset + 12, swap, &size32)) {
+                return 0;
+            }
+            sliceOffset = offset32;
+            sliceSize = size32;
+        }
+        if (cputype != kCPUTypeARM64) {
+            continue;
+        }
+        if (sliceOffset > length || sliceSize < kMachHeader64Size ||
+            sliceSize > (uint64_t)length - sliceOffset) {
+            return 0;
+        }
+        LCUpdaterMachOCodeSignature signature;
+        memset(&signature, 0, sizeof(signature));
+        if (!LCUpdaterSnapshotParsesArm64SliceSignature(bytes + (NSUInteger)sliceOffset,
+                                                        (NSUInteger)sliceSize,
+                                                        sliceOffset,
+                                                        sliceSize,
+                                                        &signature)) {
+            return 0;
+        }
+        if (foundCount >= maxCount) {
+            return 0;
+        }
+        outSignatures[foundCount++] = signature;
+    }
+    return foundCount;
+}
+
+// === LCUpdater portable core begin ===
+// Plain C, no Foundation: signature page-hash verification. Extracted
+// verbatim by the Linux test harness, which supplies CommonCrypto-compatible
+// one-shot hash functions backed by OpenSSL.
+static bool LCUpdaterPreadAll(int fd, uint64_t offset, void *buffer, size_t length) {
+    unsigned char *bytes = (unsigned char *)buffer;
+    size_t done = 0;
+    while (done < length) {
+        if (offset > (uint64_t)LLONG_MAX ||
+            done > (size_t)((uint64_t)LLONG_MAX - offset)) {
+            return false;
+        }
+        ssize_t readCount = pread(fd, bytes + done, length - done, (off_t)(offset + done));
+        if (readCount < 0 && errno == EINTR) {
+            continue;
+        }
+        if (readCount <= 0) {
+            return false;
+        }
+        done += (size_t)readCount;
+    }
+    return true;
+}
+
+// User-space CodeDirectory page-hash verification.
+//
+// F_ADDFILESIGS_RETURN only attaches the signature blob to the vnode after
+// checking the blob is self-consistent; the kernel validates code page
+// hashes lazily, on page fault, and F_CHECK_LV only evaluates Library
+// Validation. A signed executable with one flipped __TEXT byte — or a new
+// signature blob written over old code by an interrupted re-sign — therefore
+// passes kernel attachment and is only SIGKILLed at launch. Because this
+// result gates keep-count-0 auto-deletion of the archived IPA (the user's
+// only rollback copy), attachment alone is not sufficient evidence: every
+// code page is hashed here, through the same file descriptor, and compared
+// against every CodeDirectory in the signature SuperBlob before the kernel
+// is asked to attach anything.
+//
+// Everything fails closed. A false reject only means the archived IPA is
+// kept; a false accept deletes the only copy of a broken app. Special slots
+// (Info.plist, entitlements, ...) are not verified: they hash bundle
+// resources, not executable pages, and launchability is what is being
+// proven. Authenticating the CodeDirectory itself (CMS signature, Library
+// Validation) remains the kernel's job below; this layer proves the pages
+// on disk are the pages the CodeDirectory describes.
+
+static const uint32_t kCSSuperBlobMagic = 0xfade0cc0;
+static const uint32_t kCSCodeDirectoryMagic = 0xfade0c02;
+static const uint32_t kCSSlotCodeDirectory = 0;
+static const uint32_t kCSSlotAlternateCodeDirectories = 0x1000;
+static const uint32_t kCSSlotSignature = 0x10000;
+static const uint32_t kCSMaxSignatureBlobBytes = 40 * 1024 * 1024;
+static const uint32_t kCSMaxSuperBlobEntries = 64;
+
+static uint32_t LCReadBE32(const unsigned char *bytes, size_t offset) {
+    return ((uint32_t)bytes[offset] << 24) |
+           ((uint32_t)bytes[offset + 1] << 16) |
+           ((uint32_t)bytes[offset + 2] << 8) |
+           (uint32_t)bytes[offset + 3];
+}
+
+static uint64_t LCReadBE64(const unsigned char *bytes, size_t offset) {
+    return ((uint64_t)LCReadBE32(bytes, offset) << 32) |
+           (uint64_t)LCReadBE32(bytes, offset + 4);
+}
+
+// CodeDirectory hash types (cs_blobs.h): 1 SHA-1, 2 SHA-256, 3 SHA-256
+// truncated to 20 bytes, 4 SHA-384, 5 SHA-512. The stored slot length must
+// match the type exactly; anything else is not a CodeDirectory we can trust.
+static bool LCUpdaterHashTypeLengths(uint8_t hashType,
+                                     size_t *outDigestLength,
+                                     size_t *outStoredLength) {
+    switch (hashType) {
+        case 1:
+            *outDigestLength = CC_SHA1_DIGEST_LENGTH;
+            *outStoredLength = CC_SHA1_DIGEST_LENGTH;
+            return true;
+        case 2:
+            *outDigestLength = CC_SHA256_DIGEST_LENGTH;
+            *outStoredLength = CC_SHA256_DIGEST_LENGTH;
+            return true;
+        case 3:
+            *outDigestLength = CC_SHA256_DIGEST_LENGTH;
+            *outStoredLength = 20;
+            return true;
+        case 4:
+            *outDigestLength = CC_SHA384_DIGEST_LENGTH;
+            *outStoredLength = CC_SHA384_DIGEST_LENGTH;
+            return true;
+        case 5:
+            *outDigestLength = CC_SHA512_DIGEST_LENGTH;
+            *outStoredLength = CC_SHA512_DIGEST_LENGTH;
+            return true;
+        default:
+            return false;
+    }
+}
+
+// Caller must have validated hashType with LCUpdaterHashTypeLengths; length
+// is at most one page (256 KiB by the pageSize cap below), so the CC_LONG
+// truncation cannot bite.
+static void LCUpdaterHashPage(uint8_t hashType,
+                              const unsigned char *data,
+                              size_t length,
+                              unsigned char *outDigest) {
+    switch (hashType) {
+        case 1:
+            CC_SHA1(data, (CC_LONG)length, outDigest);
+            break;
+        case 4:
+            CC_SHA384(data, (CC_LONG)length, outDigest);
+            break;
+        case 5:
+            CC_SHA512(data, (CC_LONG)length, outDigest);
+            break;
+        default:
+            CC_SHA256(data, (CC_LONG)length, outDigest);
+            break;
+    }
+}
+
+static bool LCUpdaterVerifyCodeDirectoryPages(int fd,
+                                              uint64_t sliceOffset,
+                                              uint64_t sliceSize,
+                                              uint32_t signatureOffset,
+                                              const unsigned char *codeDirectory,
+                                              size_t availableLength,
+                                              uint64_t *outCodeLimit) {
+    // CodeDirectory header (cs_blobs.h CS_CodeDirectory), all big-endian:
+    //   0 magic, 4 length, 8 version, 12 flags, 16 hashOffset,
+    //   20 identOffset, 24 nSpecialSlots, 28 nCodeSlots, 32 codeLimit,
+    //   36 hashSize, 37 hashType, 38 platform, 39 pageSize (log2),
+    //   40 spare2, 44 scatterOffset (version >= 0x20100),
+    //   48 teamOffset (0x20200), 52 spare3, 56 codeLimit64 (0x20300).
+    if (availableLength < 44 ||
+        LCReadBE32(codeDirectory, 0) != kCSCodeDirectoryMagic) {
+        return false;
+    }
+    uint32_t length = LCReadBE32(codeDirectory, 4);
+    uint32_t version = LCReadBE32(codeDirectory, 8);
+    uint32_t hashOffset = LCReadBE32(codeDirectory, 16);
+    uint32_t nSpecialSlots = LCReadBE32(codeDirectory, 24);
+    uint32_t nCodeSlots = LCReadBE32(codeDirectory, 28);
+    uint32_t codeLimit32 = LCReadBE32(codeDirectory, 32);
+    uint8_t hashSize = codeDirectory[36];
+    uint8_t hashType = codeDirectory[37];
+    uint8_t pageSizeLog2 = codeDirectory[39];
+    if (length < 44 || (uint64_t)length > (uint64_t)availableLength) {
+        return false;
+    }
+    if (version >= 0x20100) {
+        if (length < 48) {
+            return false;
+        }
+        // Scattered coverage hashes disjoint ranges instead of one prefix;
+        // it is not verified here, so fail closed rather than guess.
+        if (LCReadBE32(codeDirectory, 44) != 0) {
+            return false;
+        }
+    }
+    uint64_t codeLimit = codeLimit32;
+    if (version >= 0x20300) {
+        if (length < 64) {
+            return false;
+        }
+        uint64_t codeLimit64 = LCReadBE64(codeDirectory, 56);
+        if (codeLimit64 != 0) {
+            codeLimit = codeLimit64;
+        }
+    }
+    size_t digestLength = 0;
+    size_t storedLength = 0;
+    if (!LCUpdaterHashTypeLengths(hashType, &digestLength, &storedLength) ||
+        (size_t)hashSize != storedLength) {
+        return false;
+    }
+    if (pageSizeLog2 < 10 || pageSizeLog2 > 18) {
+        return false;
+    }
+    uint64_t pageSize = (uint64_t)1 << pageSizeLog2;
+    // Coverage must be a nonempty prefix of the slice reaching at least the
+    // signature blob. A codeLimit short of LC_CODE_SIGNATURE.dataoff leaves
+    // segments outside the signed region; dyld rejects such images at load
+    // even though kernel attachment succeeds.
+    if (codeLimit == 0 || codeLimit > sliceSize ||
+        codeLimit < (uint64_t)signatureOffset) {
+        return false;
+    }
+    if ((uint64_t)nCodeSlots != (codeLimit + pageSize - 1) / pageSize) {
+        return false;
+    }
+    // Hash slots: special slots sit immediately before hashOffset, code
+    // slots start at hashOffset. Neither may overlap the header or run past
+    // the CodeDirectory.
+    if (nSpecialSlots > 4096) {
+        return false;
+    }
+    uint64_t specialBytes = (uint64_t)nSpecialSlots * hashSize;
+    uint64_t codeBytes = (uint64_t)nCodeSlots * hashSize;
+    if ((uint64_t)hashOffset < specialBytes + 44 ||
+        (uint64_t)hashOffset > (uint64_t)length ||
+        codeBytes > (uint64_t)length - (uint64_t)hashOffset) {
+        return false;
+    }
+    unsigned char *page = malloc((size_t)pageSize);
+    if (!page) {
+        return false;
+    }
+    bool ok = true;
+    for (uint32_t i = 0; i < nCodeSlots && ok; i++) {
+        uint64_t pageStart = (uint64_t)i * pageSize;
+        uint64_t remaining = codeLimit - pageStart;
+        size_t pageLength = (size_t)(remaining < pageSize ? remaining : pageSize);
+        unsigned char digest[CC_SHA512_DIGEST_LENGTH];
+        ok = LCUpdaterPreadAll(fd, sliceOffset + pageStart, page, pageLength);
+        if (ok) {
+            LCUpdaterHashPage(hashType, page, pageLength, digest);
+            const unsigned char *slot =
+                codeDirectory + hashOffset + (size_t)i * hashSize;
+            ok = memcmp(digest, slot, hashSize) == 0;
+        }
+    }
+    free(page);
+    if (ok) {
+        *outCodeLimit = codeLimit;
+    }
+    return ok;
+}
+
+static bool LCUpdaterVerifySignaturePageHashes(int fd,
+                                               uint64_t sliceOffset,
+                                               uint64_t sliceSize,
+                                               uint32_t signatureOffset,
+                                               uint32_t signatureSize,
+                                               uint64_t *outCodeLimit) {
+    // SuperBlob (cs_blobs.h CS_SuperBlob), big-endian: 0 magic, 4 length,
+    // 8 count, then count index entries of {type, offset}. Every primary
+    // and alternate CodeDirectory present must verify: the kernel may
+    // attach any of them, so an unverified one is a hole.
+    if (signatureSize < 12 || signatureSize > kCSMaxSignatureBlobBytes) {
+        return false;
+    }
+    unsigned char *blob = malloc(signatureSize);
+    if (!blob) {
+        return false;
+    }
+    bool ok = LCUpdaterPreadAll(fd, sliceOffset + signatureOffset, blob, signatureSize);
+    uint64_t codeLimit = 0;
+    bool foundCodeDirectory = false;
+    if (ok) {
+        uint32_t superLength = LCReadBE32(blob, 4);
+        uint32_t count = LCReadBE32(blob, 8);
+        ok = LCReadBE32(blob, 0) == kCSSuperBlobMagic &&
+             superLength >= 12 && superLength <= signatureSize &&
+             count > 0 && count <= kCSMaxSuperBlobEntries &&
+             (uint64_t)12 + (uint64_t)count * 8 <= (uint64_t)superLength;
+        for (uint32_t i = 0; ok && i < count; i++) {
+            uint32_t type = LCReadBE32(blob, 12 + (size_t)i * 8);
+            uint32_t offset = LCReadBE32(blob, 16 + (size_t)i * 8);
+            bool isCodeDirectory = type == kCSSlotCodeDirectory ||
+                (type >= kCSSlotAlternateCodeDirectories && type < kCSSlotSignature);
+            if (!isCodeDirectory) {
+                continue;
+            }
+            if (offset < 12 || offset >= superLength) {
+                ok = false;
+                break;
+            }
+            uint64_t entryCodeLimit = 0;
+            ok = LCUpdaterVerifyCodeDirectoryPages(fd, sliceOffset, sliceSize,
+                                                   signatureOffset,
+                                                   blob + offset,
+                                                   superLength - offset,
+                                                   &entryCodeLimit);
+            if (!ok) {
+                break;
+            }
+            if (!foundCodeDirectory) {
+                codeLimit = entryCodeLimit;
+                foundCodeDirectory = true;
+            } else if (entryCodeLimit != codeLimit) {
+                // CodeDirectories disagreeing on coverage: the kernel may
+                // attach any of them, so none can be trusted alone.
+                ok = false;
+            }
+        }
+    }
+    free(blob);
+    if (ok && foundCodeDirectory) {
+        *outCodeLimit = codeLimit;
+        return true;
+    }
+    return false;
+}
+
+// F_ADDFILESIGS_RETURN writes a signature-coverage end offset back into
+// fs_file_start ("return end offset in structure on success", xnu fcntl.h);
+// dyld stores it as the covered code length and rejects segments extending
+// past it. The exact reported value is not documented: it may be the
+// CodeDirectory codeLimit, that value rounded up to a page boundary, the
+// end of the signature blob, or an absolute file offset rather than a
+// slice-relative one. Requiring exact equality with codeLimit (or
+// sliceOffset + codeLimit) was an unverified assumption about those
+// semantics, made in the same change after which macOS CI false-rejected
+// every legitimately signed executable — fat /bin/ls, a thin ad-hoc-signed
+// binary, and a bundle copy — all of which passed kernel attachment before
+// the check existed. The Mach-O tests now print the actual write-back
+// value next to codeLimit so the semantics are visible in the CI log.
+//
+// Accept any reported coverage reaching at least the verified codeLimit;
+// reject only provably short coverage. This does not reopen
+// short-coverage acceptance: a CodeDirectory whose codeLimit falls short
+// of LC_CODE_SIGNATURE.dataoff is rejected before the kernel is consulted,
+// and every CodeDirectory in the SuperBlob must verify page by page with
+// the same codeLimit, so the kernel cannot attach a shorter-coverage
+// directory than the one verified here. The write-back check is defense in
+// depth against the kernel reporting coverage shorter than what was
+// verified, not the primary short-coverage gate.
+static bool LCUpdaterCoverageEndCoversCodeLimit(uint64_t coverageEnd,
+                                                uint64_t codeLimit) {
+    return coverageEnd >= codeLimit;
+}
+// === LCUpdater portable core end ===
+
+static BOOL LCUpdaterKernelAcceptsCodeSignature(int fd,
+                                                uint64_t sliceOffset,
+                                                uint32_t signatureOffset,
+                                                uint32_t signatureSize,
+                                                uint64_t codeLimit) {
+    fsignatures_t signatures;
+    memset(&signatures, 0, sizeof(signatures));
+    signatures.fs_file_start = (off_t)sliceOffset;
+    signatures.fs_blob_start = (void *)(uintptr_t)signatureOffset;
+    signatures.fs_blob_size = (size_t)signatureSize;
+    if (fcntl(fd, F_ADDFILESIGS_RETURN, &signatures) == -1) {
+        return NO;
+    }
+    // The kernel must not report coverage shorter than the codeLimit whose
+    // pages were verified above; see LCUpdaterCoverageEndCoversCodeLimit.
+    if (signatures.fs_file_start < 0 ||
+        !LCUpdaterCoverageEndCoversCodeLimit((uint64_t)signatures.fs_file_start,
+                                             codeLimit)) {
+        return NO;
+    }
+
+    char messageBuffer[512];
+    memset(messageBuffer, 0, sizeof(messageBuffer));
+    fchecklv_t checkInfo;
+    memset(&checkInfo, 0, sizeof(checkInfo));
+    checkInfo.lv_file_start = (off_t)sliceOffset;
+    checkInfo.lv_error_message_size = sizeof(messageBuffer);
+    checkInfo.lv_error_message = messageBuffer;
+    return fcntl(fd, F_CHECK_LV, &checkInfo) == 0;
+}
+
+static BOOL LCUpdaterFileSliceHasValidExecutableCodeSignature(int fd,
+                                                              uint64_t sliceOffset,
+                                                              uint64_t sliceSize) {
+    if (sliceSize < kMachHeader64Size) {
+        return NO;
+    }
+    unsigned char header[32];
+    if (!LCUpdaterPreadAll(fd, sliceOffset, header, sizeof(header))) {
+        return NO;
+    }
+    uint32_t magic = 0;
+    memcpy(&magic, header, sizeof(magic));
+    BOOL swap = NO;
+    if (magic == kMHMagic64) {
+        swap = NO;
+    } else if (magic == kMHCigam64) {
+        swap = YES;
+    } else {
+        return NO;
+    }
+    uint32_t cputype = 0;
+    uint32_t filetype = 0;
+    uint32_t ncmds = 0;
+    uint32_t sizeofcmds = 0;
+    if (!LCReadU32(header, sizeof(header), 4, swap, &cputype) ||
+        !LCReadU32(header, sizeof(header), 12, swap, &filetype) ||
+        !LCReadU32(header, sizeof(header), 16, swap, &ncmds) ||
+        !LCReadU32(header, sizeof(header), 20, swap, &sizeofcmds) ||
+        cputype != kCPUTypeARM64 ||
+        filetype != kMHExecutable ||
+        ncmds == 0 || ncmds > kMaxLoadCommands ||
+        sizeofcmds < 8 || sizeofcmds > kMaxLoadCommandBytes ||
+        (uint64_t)sizeofcmds > sliceSize - kMachHeader64Size) {
+        return NO;
+    }
+    NSUInteger prefixLength = (NSUInteger)kMachHeader64Size + (NSUInteger)sizeofcmds;
+    unsigned char *prefix = malloc(prefixLength);
+    if (!prefix) {
+        return NO;
+    }
+    BOOL ok = LCUpdaterPreadAll(fd, sliceOffset, prefix, prefixLength);
+    LCUpdaterMachOCodeSignature signature;
+    memset(&signature, 0, sizeof(signature));
+    if (ok) {
+        ok = LCUpdaterSnapshotParsesArm64SliceSignature(prefix,
+                                                        prefixLength,
+                                                        sliceOffset,
+                                                        sliceSize,
+                                                        &signature);
+    }
+    free(prefix);
+    uint64_t codeLimit = 0;
+    return ok &&
+           LCUpdaterVerifySignaturePageHashes(fd, sliceOffset, sliceSize,
+                                              signature.signatureOffset,
+                                              signature.signatureSize,
+                                              &codeLimit) &&
+           LCUpdaterKernelAcceptsCodeSignature(fd, sliceOffset,
+                                               signature.signatureOffset,
+                                               signature.signatureSize,
+                                               codeLimit);
+}
+
+static BOOL LCUpdaterFileDescriptorHasValidExecutableCodeSignature(int fd) {
+    struct stat info;
+    BOOL result = NO;
+    if (fstat(fd, &info) == 0 && S_ISREG(info.st_mode) && info.st_size >= (off_t)kMachHeader64Size) {
+        uint64_t fileSize = (uint64_t)info.st_size;
+        unsigned char prefix[8];
+        if (LCUpdaterPreadAll(fd, 0, prefix, sizeof(prefix))) {
+            uint32_t magic = 0;
+            memcpy(&magic, prefix, sizeof(magic));
+            if (magic == kMHMagic64 || magic == kMHCigam64) {
+                result = LCUpdaterFileSliceHasValidExecutableCodeSignature(fd, 0, fileSize);
+            } else if (magic == kFatMagic || magic == kFatCigam ||
+                       magic == kFatMagic64 || magic == kFatCigam64) {
+                BOOL swap = (magic == kFatCigam || magic == kFatCigam64);
+                BOOL isFat64 = (magic == kFatMagic64 || magic == kFatCigam64);
+                uint32_t count = 0;
+                if (LCReadU32(prefix, sizeof(prefix), 4, swap, &count) &&
+                    count > 0 && count <= kMaxFatArchs) {
+                    NSUInteger archSize = isFat64 ? 32 : 20;
+                    NSUInteger tableSize = (NSUInteger)count * archSize;
+                    unsigned char *table = tableSize <= 4096 ? malloc(tableSize) : NULL;
+                    if (table && LCUpdaterPreadAll(fd, 8, table, tableSize)) {
+                        NSUInteger checked = 0;
+                        BOOL allValid = YES;
+                        for (uint32_t i = 0; i < count && allValid; i++) {
+                            NSUInteger offset = (NSUInteger)i * archSize;
+                            uint32_t cputype = 0;
+                            uint64_t sliceOffset = 0;
+                            uint64_t sliceSize = 0;
+                            BOOL parsed = LCReadU32(table, tableSize, offset, swap, &cputype);
+                            if (parsed && isFat64) {
+                                parsed = LCReadU64(table, tableSize, offset + 8, swap, &sliceOffset) &&
+                                         LCReadU64(table, tableSize, offset + 16, swap, &sliceSize);
+                            } else if (parsed) {
+                                uint32_t offset32 = 0;
+                                uint32_t size32 = 0;
+                                parsed = LCReadU32(table, tableSize, offset + 8, swap, &offset32) &&
+                                         LCReadU32(table, tableSize, offset + 12, swap, &size32);
+                                sliceOffset = offset32;
+                                sliceSize = size32;
+                            }
+                            if (!parsed) {
+                                allValid = NO;
+                                break;
+                            }
+                            if (cputype != kCPUTypeARM64) {
+                                continue;
+                            }
+                            checked++;
+                            if (sliceOffset > fileSize ||
+                                sliceSize < kMachHeader64Size ||
+                                sliceSize > fileSize - sliceOffset ||
+                                !LCUpdaterFileSliceHasValidExecutableCodeSignature(fd, sliceOffset, sliceSize)) {
+                                allValid = NO;
+                            }
+                        }
+                        result = allValid && checked > 0;
+                    }
+                    free(table);
+                }
+            }
+        }
+    }
+    return result;
+}
+
+BOOL LCUpdaterFileHasValidCodeSignature(NSString *path) {
+    if (![path isKindOfClass:[NSString class]] || path.length == 0) {
+        return NO;
+    }
+    int fd = open(path.fileSystemRepresentation,
+                  O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC);
+    if (fd < 0) {
+        return NO;
+    }
+    BOOL result = LCUpdaterFileDescriptorHasValidExecutableCodeSignature(fd);
+    close(fd);
+    return result;
+}
+
+static BOOL LCUpdaterPathComponentIsSafe(NSString *component) {
+    if (![component isKindOfClass:[NSString class]] || component.length == 0 ||
+        [component isEqualToString:@"."] || [component isEqualToString:@".."] ||
+        [component rangeOfString:@"/"].location != NSNotFound) {
+        return NO;
+    }
+    for (NSUInteger i = 0; i < component.length; i++) {
+        if ([component characterAtIndex:i] == 0) {
+            return NO;
+        }
+    }
+    const char *name = component.fileSystemRepresentation;
+    return name && name[0] != '\0' && strlen(name) <= NAME_MAX;
+}
+
+static BOOL LCUpdaterPathIsStrictDescendant(const char *candidate, const char *directory) {
+    if (!candidate || !directory || !candidate[0] || !directory[0]) {
+        return NO;
+    }
+    size_t directoryLength = strlen(directory);
+    if (strcmp(candidate, directory) == 0) {
+        return NO;
+    }
+    if (strncmp(candidate, directory, directoryLength) != 0) {
+        return NO;
+    }
+    return directory[directoryLength - 1] == '/' || candidate[directoryLength] == '/';
+}
+
+BOOL LCUpdaterBundleMainExecutableIsValidAtDirectoryFD(int bundleDirectoryFD,
+                                                       NSString *executableName) {
+    if (bundleDirectoryFD < 0 || !LCUpdaterPathComponentIsSafe(executableName)) {
+        return NO;
+    }
+    struct stat bundleStat;
+    if (fstat(bundleDirectoryFD, &bundleStat) != 0 || !S_ISDIR(bundleStat.st_mode)) {
+        return NO;
+    }
+    char bundlePath[MAXPATHLEN];
+    if (fcntl(bundleDirectoryFD, F_GETPATH, bundlePath) != 0) {
+        return NO;
+    }
+    int executableFd = openat(bundleDirectoryFD, executableName.fileSystemRepresentation,
+                              O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC);
+    BOOL valid = NO;
+    if (executableFd >= 0) {
+        struct stat executableStat;
+        struct stat entryStat;
+        char executablePath[MAXPATHLEN];
+        memset(&executableStat, 0, sizeof(executableStat));
+        memset(&entryStat, 0, sizeof(entryStat));
+        BOOL regularAndStable =
+            fstat(executableFd, &executableStat) == 0 &&
+            S_ISREG(executableStat.st_mode) &&
+            fstatat(bundleDirectoryFD, executableName.fileSystemRepresentation,
+                    &entryStat, AT_SYMLINK_NOFOLLOW) == 0 &&
+            S_ISREG(entryStat.st_mode) &&
+            entryStat.st_dev == executableStat.st_dev &&
+            entryStat.st_ino == executableStat.st_ino &&
+            fcntl(executableFd, F_GETPATH, executablePath) == 0 &&
+            LCUpdaterPathIsStrictDescendant(executablePath, bundlePath);
+        if (regularAndStable) {
+            valid = LCUpdaterFileDescriptorHasValidExecutableCodeSignature(executableFd);
+        }
+        close(executableFd);
+    }
+    return valid;
+}
+
+BOOL LCUpdaterBundleMainExecutableIsValid(NSString *applicationsRoot,
+                                          NSString *bundleName,
+                                          NSString *executableName) {
+    if (![applicationsRoot isKindOfClass:[NSString class]] || applicationsRoot.length == 0 ||
+        !LCUpdaterPathComponentIsSafe(bundleName) ||
+        !LCUpdaterPathComponentIsSafe(executableName)) {
+        return NO;
+    }
+    const char *rootFileSystemPath = applicationsRoot.fileSystemRepresentation;
+    char canonicalRoot[PATH_MAX];
+    if (!rootFileSystemPath || !rootFileSystemPath[0] ||
+        !realpath(rootFileSystemPath, canonicalRoot)) {
+        return NO;
+    }
+    struct stat rootStat;
+    if (lstat(canonicalRoot, &rootStat) != 0 || !S_ISDIR(rootStat.st_mode)) {
+        return NO;
+    }
+
+    int rootFd = open(canonicalRoot, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+    if (rootFd < 0) {
+        return NO;
+    }
+    char resolvedRoot[MAXPATHLEN];
+    BOOL rootPathOK = fcntl(rootFd, F_GETPATH, resolvedRoot) == 0 &&
+        strcmp(resolvedRoot, canonicalRoot) == 0;
+    int bundleFd = rootPathOK
+        ? openat(rootFd, bundleName.fileSystemRepresentation,
+                 O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+        : -1;
+    close(rootFd);
+    if (bundleFd < 0) {
+        return NO;
+    }
+
+    char bundlePath[MAXPATHLEN];
+    BOOL bundlePathOK = fcntl(bundleFd, F_GETPATH, bundlePath) == 0 &&
+        LCUpdaterPathIsStrictDescendant(bundlePath, canonicalRoot);
+    BOOL valid = bundlePathOK &&
+        LCUpdaterBundleMainExecutableIsValidAtDirectoryFD(bundleFd, executableName);
+    close(bundleFd);
+    return valid;
 }

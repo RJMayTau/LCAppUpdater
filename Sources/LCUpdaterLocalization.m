@@ -628,6 +628,30 @@ static NSDictionary<NSString *, NSString *> *LCUpdaterEnglishStrings(void) {
             @"批量下载进行中": @"Batch Download in Progress",
             @"该应用正在批量下载中，请等待下载完成后再安装。": @"This app is being downloaded as part of the batch. Please wait for the batch download to finish, then install it.",
             @"安装 %@ %@": @"Install %@ %@",
+            // 1.5.18: install-completion handoff, deletion feedback, keep=0
+            // and floating-button page selection.
+            @"无法删除 IPA": @"Unable to Delete IPA",
+            @"删除 IPA 失败：%@。请稍后重试。": @"Could not delete the IPA: %@. Please try again later.",
+            @"该 IPA 仍处于安装保护期，LiveContainer 可能还在使用它。请等安装完成后重试；保护最晚于 %@ 自动解除。": @"This IPA is still protected while LiveContainer may be using it. Wait for the installation to finish, then try again; protection is automatically released no later than %@.",
+            @"该 IPA 文件已不存在，列表已刷新。": @"This IPA file no longer exists. The list has been refreshed.",
+            @"该 IPA 文件正在被占用。请等待占用它的操作结束后重试。": @"This IPA file is currently in use. Wait for the operation using it to finish, then try again.",
+            @"没有权限删除该 IPA 文件。请检查文件权限后重试。": @"You do not have permission to delete this IPA file. Check its permissions and try again.",
+            @"%@ 仍处于安装保护期，LiveContainer 可能还在使用它。请在安装完成后重试；保护最晚于 %@ 自动解除。": @"%@ is still protected while LiveContainer may be using it. Try again after installation finishes; protection is automatically released no later than %@.",
+            @"%@：%@": @"%@: %@",
+            @"该 IPA 文件与下载记录不一致，且未能删除：%@": @"This IPA no longer matches its download record, and it could not be deleted: %@",
+            @"将删除所有可删除的已下载 IPA；仍在安装保护中的文件会保留并说明原因。": @"This deletes all downloaded IPAs that can be deleted. Files still protected during installation will be kept, with an explanation.",
+            @"已删除 %lu 个文件，以下文件未删除：\n%@": @"Deleted %lu file(s). The following files were not deleted:\n%@",
+            @"以下文件未删除：\n%@": @"The following files were not deleted:\n%@",
+            @"部分文件未删除": @"Some Files Were Not Deleted",
+            @"安装成功后删除": @"Delete After Install",
+            @"共 %@，安装成功后自动删除对应 IPA；失败、取消或暂时无法确认时会保留。总量上限 2 GB，超出时自动删除最旧的文件。": @"%@ in total. Each installed IPA is deleted automatically after a confirmed install; files are kept if installation fails, is cancelled, or cannot yet be confirmed. The total is capped at 2 GB, and the oldest files are deleted first.",
+            @"每个应用最多保留几个已下载的 IPA 版本；超过 2 GB 时仍会自动删除最旧的文件。选择 0 份时，仅在确认安装成功且文件不再被使用后自动删除对应 IPA；安装失败、取消或暂时无法确认时会保留文件。": @"How many downloaded IPA versions to keep per app; over 2 GB in total, the oldest files are still deleted automatically. With 0 copies, the matching IPA is deleted automatically only after a confirmed successful install and once it is no longer in use; failed, cancelled, or unconfirmed installs keep the file.",
+            @"0 份（安装成功后删除）": @"0 copies (delete after successful install)",
+            @"悬浮按钮显示页面": @"Show Floating Button On",
+            @"仅「App」页": @"Apps Page Only",
+            @"仅「源」页": @"Sources Page Only",
+            @"「App」和「源」页": @"Apps and Sources Pages",
+            @"选择悬浮按钮在 LiveContainer 的哪些页面显示。长按底部标签栏仍可作为备用入口；由于该入口在部分机型或版本上不可靠，不提供完全隐藏。": @"Choose which LiveContainer pages show the floating button. Long-pressing the tab bar remains a backup entry point; because it is unreliable on some devices or versions, a fully hidden option is not offered.",
         };
     });
     return strings;

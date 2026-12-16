@@ -1,0 +1,622 @@
+// LCAppUpdater — pure archive retention, install-handoff and deletion policy.
+// Copyright (c) 2026 LCAppUpdater contributors. MIT License.
+
+#import "LCUpdaterArchivePolicy.h"
+#import <dirent.h>
+#import <errno.h>
+#import <fcntl.h>
+#import <limits.h>
+#import <math.h>
+#import <stdlib.h>
+#import <string.h>
+#import <sys/param.h>
+#import <sys/stat.h>
+#import <unistd.h>
+
+static const NSUInteger LCUpdaterDefaultAppArchiveKeepCount = 2;
+
+BOOL LCUpdaterConfigNumberIsValid(id stored) {
+    if (![stored isKindOfClass:[NSNumber class]]) {
+        return NO;
+    }
+    if (CFGetTypeID((__bridge CFTypeRef)stored) == CFBooleanGetTypeID()) {
+        return NO;
+    }
+    return isfinite([(NSNumber *)stored doubleValue]);
+}
+
+NSUInteger LCUpdaterNormalizeAppArchiveKeepCount(id stored) {
+    if (!LCUpdaterConfigNumberIsValid(stored)) {
+        return LCUpdaterDefaultAppArchiveKeepCount;
+    }
+    double value = [(NSNumber *)stored doubleValue];
+    if (value < 0.0 || value > 3.0 || value != floor(value)) {
+        return LCUpdaterDefaultAppArchiveKeepCount;
+    }
+    return (NSUInteger)value;
+}
+
+static BOOL LCUpdaterPathComponentIsSafe(NSString *component) {
+    if (![component isKindOfClass:[NSString class]] || component.length == 0 ||
+        [component isEqualToString:@"."] || [component isEqualToString:@".."] ||
+        [component rangeOfString:@"/"].location != NSNotFound) {
+        return NO;
+    }
+    for (NSUInteger i = 0; i < component.length; i++) {
+        if ([component characterAtIndex:i] == 0) {
+            return NO;
+        }
+    }
+    const char *name = component.fileSystemRepresentation;
+    return name && name[0] != '\0' && strlen(name) <= NAME_MAX;
+}
+
+static NSString *LCUpdaterRelativeDescendantPath(NSString *standardPath, NSString *base) {
+    if (base.length == 0) {
+        return nil;
+    }
+    if ([base isEqualToString:@"/"]) {
+        if (standardPath.length <= 1 || [standardPath characterAtIndex:0] != '/') {
+            return nil;
+        }
+        return [standardPath substringFromIndex:1];
+    }
+    if (![standardPath hasPrefix:base] || standardPath.length <= base.length + 1 ||
+        [standardPath characterAtIndex:base.length] != '/') {
+        return nil;
+    }
+    return [standardPath substringFromIndex:base.length + 1];
+}
+
+static BOOL LCUpdaterFDPathIsWithinRoot(int fd, const char *canonicalRoot) {
+    char resolved[MAXPATHLEN];
+    if (fd < 0 || !canonicalRoot || !canonicalRoot[0] ||
+        fcntl(fd, F_GETPATH, resolved) != 0) {
+        return NO;
+    }
+    size_t rootLength = strlen(canonicalRoot);
+    if (strcmp(resolved, canonicalRoot) == 0) {
+        return YES;
+    }
+    if (strncmp(resolved, canonicalRoot, rootLength) != 0) {
+        return NO;
+    }
+    return canonicalRoot[rootLength - 1] == '/' || resolved[rootLength] == '/';
+}
+
+static void LCUpdaterSetPOSIXError(NSError * _Nullable * _Nullable error, int code) {
+    if (error) {
+        *error = [NSError errorWithDomain:NSPOSIXErrorDomain
+                                     code:code > 0 ? code : EPERM
+                                 userInfo:nil];
+    }
+}
+
+/// Opens the parent directory of a strict descendant of rootDirectory without
+/// following any symlink below the canonical root. On success returns an owned
+/// directory fd and the validated final component. On failure returns -1 and
+/// leaves errno set to the POSIX reason.
+static int LCUpdaterOpenContainedParent(NSString *path,
+                                        NSString *rootDirectory,
+                                        BOOL requireRegularFinal,
+                                        NSString **outLeaf,
+                                        struct stat *outLeafStat) {
+    if (![path isKindOfClass:[NSString class]] || path.length == 0 ||
+        ![rootDirectory isKindOfClass:[NSString class]] || rootDirectory.length == 0) {
+        errno = EINVAL;
+        return -1;
+    }
+    NSString *standardPath = path.stringByStandardizingPath;
+    NSString *standardRoot = rootDirectory.stringByStandardizingPath;
+    if (![standardPath isAbsolutePath] || ![standardRoot isAbsolutePath]) {
+        errno = EINVAL;
+        return -1;
+    }
+
+    const char *rootFileSystemPath = rootDirectory.fileSystemRepresentation;
+    char canonicalRoot[PATH_MAX];
+    if (!rootFileSystemPath || !rootFileSystemPath[0] ||
+        !realpath(rootFileSystemPath, canonicalRoot)) {
+        if (errno == 0) {
+            errno = ENOENT;
+        }
+        return -1;
+    }
+    struct stat rootStat;
+    if (lstat(canonicalRoot, &rootStat) != 0 || !S_ISDIR(rootStat.st_mode)) {
+        errno = ENOTDIR;
+        return -1;
+    }
+
+    NSString *relative = LCUpdaterRelativeDescendantPath(standardPath, standardRoot);
+    if (!relative.length) {
+        NSString *canonicalString = [NSString stringWithUTF8String:canonicalRoot];
+        NSString *standardCanonical = canonicalString.stringByStandardizingPath;
+        relative = LCUpdaterRelativeDescendantPath(standardPath, standardCanonical);
+    }
+    if (!relative.length) {
+        errno = EPERM;
+        return -1;
+    }
+    NSArray<NSString *> *components = [relative componentsSeparatedByString:@"/"];
+    if (components.count == 0) {
+        errno = EINVAL;
+        return -1;
+    }
+    for (NSString *component in components) {
+        if (!LCUpdaterPathComponentIsSafe(component)) {
+            errno = EINVAL;
+            return -1;
+        }
+    }
+
+    int rootFd = open(canonicalRoot, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+    if (rootFd < 0) {
+        return -1;
+    }
+    if (!LCUpdaterFDPathIsWithinRoot(rootFd, canonicalRoot)) {
+        close(rootFd);
+        errno = EPERM;
+        return -1;
+    }
+
+    int parentFd = rootFd;
+    BOOL ownsParent = NO;
+    for (NSUInteger i = 0; i + 1 < components.count; i++) {
+        const char *component = components[i].fileSystemRepresentation;
+        int nextFd = openat(parentFd, component,
+                            O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+        if (nextFd < 0) {
+            int saved = errno;
+            if (ownsParent) {
+                close(parentFd);
+            } else {
+                close(rootFd);
+            }
+            errno = saved;
+            return -1;
+        }
+        if (!LCUpdaterFDPathIsWithinRoot(nextFd, canonicalRoot)) {
+            close(nextFd);
+            if (ownsParent) {
+                close(parentFd);
+            } else {
+                close(rootFd);
+            }
+            errno = EPERM;
+            return -1;
+        }
+        if (ownsParent) {
+            close(parentFd);
+        } else {
+            close(rootFd);
+        }
+        parentFd = nextFd;
+        ownsParent = YES;
+    }
+
+    NSString *leaf = components.lastObject;
+    struct stat leafStat;
+    memset(&leafStat, 0, sizeof(leafStat));
+    if (fstatat(parentFd, leaf.fileSystemRepresentation, &leafStat, AT_SYMLINK_NOFOLLOW) != 0) {
+        int saved = errno;
+        close(parentFd);
+        errno = saved;
+        return -1;
+    }
+    if (S_ISLNK(leafStat.st_mode)) {
+        close(parentFd);
+        errno = ELOOP;
+        return -1;
+    }
+    if (requireRegularFinal && !S_ISREG(leafStat.st_mode)) {
+        close(parentFd);
+        errno = EINVAL;
+        return -1;
+    }
+    if (outLeaf) {
+        *outLeaf = [leaf copy];
+    }
+    if (outLeafStat) {
+        *outLeafStat = leafStat;
+    }
+    return parentFd;
+}
+
+BOOL LCUpdaterPathIsContainedInDirectory(NSString *path,
+                                         NSString *rootDirectory,
+                                         BOOL requireRegularFile) {
+    NSString *leaf = nil;
+    struct stat leafStat;
+    memset(&leafStat, 0, sizeof(leafStat));
+    int parentFd = LCUpdaterOpenContainedParent(path, rootDirectory,
+                                                requireRegularFile,
+                                                &leaf, &leafStat);
+    if (parentFd < 0) {
+        return NO;
+    }
+    close(parentFd);
+    return YES;
+}
+
+BOOL LCUpdaterRemoveContainedRegularFile(NSString *path,
+                                         NSString *rootDirectory,
+                                         NSError **error) {
+    if (error) {
+        *error = nil;
+    }
+    NSString *leaf = nil;
+    struct stat leafStat;
+    memset(&leafStat, 0, sizeof(leafStat));
+    int parentFd = LCUpdaterOpenContainedParent(path, rootDirectory, YES, &leaf, &leafStat);
+    if (parentFd < 0) {
+        LCUpdaterSetPOSIXError(error, errno);
+        return NO;
+    }
+
+    // Revalidate immediately before unlinking. unlinkat removes only the final
+    // directory entry and never follows a symlink if the entry is swapped.
+    struct stat checkStat;
+    memset(&checkStat, 0, sizeof(checkStat));
+    if (fstatat(parentFd, leaf.fileSystemRepresentation, &checkStat, AT_SYMLINK_NOFOLLOW) != 0) {
+        int saved = errno;
+        close(parentFd);
+        LCUpdaterSetPOSIXError(error, saved);
+        return NO;
+    }
+    if (!S_ISREG(checkStat.st_mode) ||
+        checkStat.st_dev != leafStat.st_dev ||
+        checkStat.st_ino != leafStat.st_ino) {
+        close(parentFd);
+        LCUpdaterSetPOSIXError(error, EPERM);
+        return NO;
+    }
+    if (unlinkat(parentFd, leaf.fileSystemRepresentation, 0) != 0) {
+        int saved = errno;
+        close(parentFd);
+        LCUpdaterSetPOSIXError(error, saved);
+        return NO;
+    }
+    close(parentFd);
+    return YES;
+}
+
+@implementation LCUpdaterArchivePlanEntry
++ (instancetype)entryWithPath:(NSString *)path
+                     groupKey:(NSString *)groupKey
+                         size:(int64_t)size {
+    LCUpdaterArchivePlanEntry *entry = [[LCUpdaterArchivePlanEntry alloc] init];
+    entry.path = path ?: @"";
+    entry.groupKey = groupKey ?: @"";
+    entry.size = size;
+    return entry;
+}
+@end
+
+NSArray<LCUpdaterArchivePlanEntry *> *LCUpdaterPlanArchivePruning(
+    NSArray<LCUpdaterArchivePlanEntry *> *newestFirst,
+    NSUInteger keepCount,
+    int64_t maxBytes,
+    NSSet<NSString *> *protectedPaths,
+    NSString *exceptPath) {
+    NSMutableArray<LCUpdaterArchivePlanEntry *> *plan = [NSMutableArray array];
+    NSMutableSet<NSString *> *selectedPaths = [NSMutableSet set];
+    NSSet<NSString *> *protectedSet = protectedPaths ?: [NSSet set];
+
+    BOOL (^isLocked)(LCUpdaterArchivePlanEntry *) = ^BOOL(LCUpdaterArchivePlanEntry *entry) {
+        if (entry.path.length == 0) {
+            return YES;
+        }
+        if (exceptPath.length && [entry.path isEqualToString:exceptPath]) {
+            return YES;
+        }
+        return [protectedSet containsObject:entry.path];
+    };
+
+    if (keepCount > 0) {
+        NSMutableDictionary<NSString *, NSMutableArray<LCUpdaterArchivePlanEntry *> *> *groups = [NSMutableDictionary dictionary];
+        NSMutableArray<NSString *> *groupOrder = [NSMutableArray array];
+        for (LCUpdaterArchivePlanEntry *entry in newestFirst) {
+            NSString *key = entry.groupKey.length ? entry.groupKey : entry.path;
+            NSMutableArray<LCUpdaterArchivePlanEntry *> *group = groups[key];
+            if (!group) {
+                group = [NSMutableArray array];
+                groups[key] = group;
+                [groupOrder addObject:key];
+            }
+            [group addObject:entry];
+        }
+        for (NSString *key in groupOrder) {
+            NSMutableArray<LCUpdaterArchivePlanEntry *> *group = groups[key];
+            for (NSUInteger i = keepCount; i < group.count; i++) {
+                LCUpdaterArchivePlanEntry *entry = group[i];
+                if (isLocked(entry) || [selectedPaths containsObject:entry.path]) {
+                    continue;
+                }
+                [selectedPaths addObject:entry.path];
+                [plan addObject:entry];
+            }
+        }
+    }
+
+    NSMutableArray<LCUpdaterArchivePlanEntry *> *remaining = [NSMutableArray array];
+    int64_t total = 0;
+    for (LCUpdaterArchivePlanEntry *entry in newestFirst) {
+        if ([selectedPaths containsObject:entry.path]) {
+            continue;
+        }
+        [remaining addObject:entry];
+        int64_t size = entry.size > 0 ? entry.size : 0;
+        total = (total > INT64_MAX - size) ? INT64_MAX : total + size;
+    }
+
+    for (NSInteger i = (NSInteger)remaining.count - 1; i >= 0 && total > maxBytes; i--) {
+        LCUpdaterArchivePlanEntry *entry = remaining[(NSUInteger)i];
+        if (isLocked(entry) || [selectedPaths containsObject:entry.path]) {
+            continue;
+        }
+        [selectedPaths addObject:entry.path];
+        [plan addObject:entry];
+        int64_t size = entry.size > 0 ? entry.size : 0;
+        total -= size;
+    }
+    return [plan copy];
+}
+
+@implementation LCUpdaterInstalledAppMarker
++ (instancetype)markerWithBundleIdentifier:(NSString *)bundleIdentifier
+                          installationDate:(NSDate *)installationDate
+                                bundlePath:(NSString *)bundlePath
+                     installationSucceeded:(BOOL)installationSucceeded {
+    LCUpdaterInstalledAppMarker *marker = [[LCUpdaterInstalledAppMarker alloc] init];
+    marker.bundleIdentifier = bundleIdentifier ?: @"";
+    marker.installationDate = installationDate;
+    marker.bundlePath = bundlePath;
+    marker.installationSucceeded = installationSucceeded;
+    return marker;
+}
+@end
+
+static BOOL LCUpdaterInstallHandoffMatches(
+    NSString *expectedBundleIdentifier,
+    NSDate *handoffDate,
+    NSArray<LCUpdaterInstalledAppMarker *> *markers,
+    BOOL requireSuccess) {
+    if (!handoffDate || expectedBundleIdentifier.length == 0) {
+        return NO;
+    }
+    for (LCUpdaterInstalledAppMarker *marker in markers) {
+        if (!marker.installationDate || marker.bundleIdentifier.length == 0) {
+            continue;
+        }
+        if ([marker.bundleIdentifier caseInsensitiveCompare:expectedBundleIdentifier] != NSOrderedSame) {
+            continue;
+        }
+        if ([marker.installationDate compare:handoffDate] != NSOrderedAscending &&
+            (!requireSuccess || marker.installationSucceeded)) {
+            return YES;
+        }
+    }
+    return NO;
+}
+
+BOOL LCUpdaterInstallHandoffFinished(
+    NSString *expectedBundleIdentifier,
+    NSDate *handoffDate,
+    NSArray<LCUpdaterInstalledAppMarker *> *markers) {
+    return LCUpdaterInstallHandoffMatches(expectedBundleIdentifier, handoffDate, markers, NO);
+}
+
+BOOL LCUpdaterInstallHandoffSucceeded(
+    NSString *expectedBundleIdentifier,
+    NSDate *handoffDate,
+    NSArray<LCUpdaterInstalledAppMarker *> *markers) {
+    return LCUpdaterInstallHandoffMatches(expectedBundleIdentifier, handoffDate, markers, YES);
+}
+
+NSString *LCUpdaterObservedInstalledBundleIdentifier(id infoBundleIdentifier,
+                                                     NSDictionary *lcAppInfo) {
+    (void)lcAppInfo;
+    if (![infoBundleIdentifier isKindOfClass:[NSString class]]) {
+        return nil;
+    }
+    NSString *bundle = (NSString *)infoBundleIdentifier;
+    return bundle.length ? bundle : nil;
+}
+
+BOOL LCUpdaterInstalledBundleIsUsable(
+    BOOL executableExists,
+    BOOL signingIntentionallySkipped,
+    BOOL codeSignatureValid) {
+    (void)signingIntentionallySkipped;
+    return executableExists && codeSignatureValid;
+}
+
+@implementation LCUpdaterPendingHandoffSummary
++ (instancetype)summaryWithPath:(NSString *)path
+               bundleIdentifier:(NSString *)bundleIdentifier
+                    handoffDate:(NSDate *)handoffDate {
+    LCUpdaterPendingHandoffSummary *summary = [[LCUpdaterPendingHandoffSummary alloc] init];
+    summary.path = path ?: @"";
+    summary.bundleIdentifier = bundleIdentifier;
+    summary.handoffDate = handoffDate;
+    return summary;
+}
+@end
+
+BOOL LCUpdaterParseInstallHandoffRecord(
+    id record,
+    NSString *archiveDirectory,
+    NSString **outPath,
+    NSString **outBundleIdentifier,
+    NSDate **outHandoffDate) {
+    if (outPath) {
+        *outPath = nil;
+    }
+    if (outBundleIdentifier) {
+        *outBundleIdentifier = nil;
+    }
+    if (outHandoffDate) {
+        *outHandoffDate = nil;
+    }
+    if (![record isKindOfClass:[NSDictionary class]] ||
+        ![archiveDirectory isKindOfClass:[NSString class]] ||
+        archiveDirectory.length == 0) {
+        return NO;
+    }
+    NSDictionary *dict = (NSDictionary *)record;
+    id rawPath = dict[@"path"];
+    if (![rawPath isKindOfClass:[NSString class]] || [(NSString *)rawPath length] == 0) {
+        return NO;
+    }
+    NSString *path = [(NSString *)rawPath stringByStandardizingPath];
+    if (![path isAbsolutePath] ||
+        !LCUpdaterPathIsContainedInDirectory(path, archiveDirectory, YES)) {
+        return NO;
+    }
+
+    id rawTimestamp = dict[@"handoffDate"];
+    if (!LCUpdaterConfigNumberIsValid(rawTimestamp)) {
+        return NO;
+    }
+    double timestamp = [(NSNumber *)rawTimestamp doubleValue];
+    if (timestamp < 0.0) {
+        return NO;
+    }
+    NSDate *handoffDate = [NSDate dateWithTimeIntervalSince1970:timestamp];
+    if (!handoffDate) {
+        return NO;
+    }
+
+    NSString *bundleIdentifier = nil;
+    id rawBundle = dict[@"bundleIdentifier"];
+    if (rawBundle != nil) {
+        if (![rawBundle isKindOfClass:[NSString class]]) {
+            return NO;
+        }
+        if ([(NSString *)rawBundle length] > 0) {
+            bundleIdentifier = (NSString *)rawBundle;
+        }
+    }
+
+    if (outPath) {
+        *outPath = path;
+    }
+    if (outBundleIdentifier) {
+        *outBundleIdentifier = bundleIdentifier;
+    }
+    if (outHandoffDate) {
+        *outHandoffDate = handoffDate;
+    }
+    return YES;
+}
+
+static NSDictionary<NSString *, NSArray<LCUpdaterPendingHandoffSummary *> *> *
+LCUpdaterPendingHandoffsByBundle(NSArray<LCUpdaterPendingHandoffSummary *> *pending) {
+    NSMutableDictionary<NSString *, NSMutableArray<LCUpdaterPendingHandoffSummary *> *> *groups = [NSMutableDictionary dictionary];
+    for (LCUpdaterPendingHandoffSummary *summary in pending) {
+        if (summary.path.length == 0 || summary.bundleIdentifier.length == 0 || !summary.handoffDate) {
+            continue;
+        }
+        NSString *bundleKey = summary.bundleIdentifier.lowercaseString;
+        NSMutableArray<LCUpdaterPendingHandoffSummary *> *group = groups[bundleKey];
+        if (!group) {
+            group = [NSMutableArray array];
+            groups[bundleKey] = group;
+        }
+        [group addObject:summary];
+    }
+    return groups;
+}
+
+NSSet<NSString *> *LCUpdaterFinishedHandoffPaths(
+    NSArray<LCUpdaterPendingHandoffSummary *> *pending,
+    NSArray<LCUpdaterInstalledAppMarker *> *markers) {
+    NSMutableSet<NSString *> *paths = [NSMutableSet set];
+    NSDictionary<NSString *, NSArray<LCUpdaterPendingHandoffSummary *> *> *groups =
+        LCUpdaterPendingHandoffsByBundle(pending);
+    for (NSArray<LCUpdaterPendingHandoffSummary *> *group in groups.allValues) {
+        for (LCUpdaterPendingHandoffSummary *summary in group) {
+            if (LCUpdaterInstallHandoffFinished(summary.bundleIdentifier, summary.handoffDate, markers)) {
+                [paths addObject:summary.path];
+            }
+        }
+    }
+    return [paths copy];
+}
+
+NSSet<NSString *> *LCUpdaterAutoDeleteHandoffPaths(
+    NSArray<LCUpdaterPendingHandoffSummary *> *pending,
+    NSArray<LCUpdaterInstalledAppMarker *> *markers) {
+    NSMutableSet<NSString *> *paths = [NSMutableSet set];
+    for (LCUpdaterPendingHandoffSummary *summary in pending) {
+        if (summary.path.length > 0 && summary.bundleIdentifier.length == 0 && summary.handoffDate) {
+            // A bundle-less pending handoff cannot be attributed to an app.
+            // Until it expires or finishes, every identified handoff is
+            // ambiguous and must be retained for manual deletion/retry.
+            return [paths copy];
+        }
+    }
+    NSDictionary<NSString *, NSArray<LCUpdaterPendingHandoffSummary *> *> *groups =
+        LCUpdaterPendingHandoffsByBundle(pending);
+    for (NSArray<LCUpdaterPendingHandoffSummary *> *group in groups.allValues) {
+        if (group.count != 1) {
+            continue;
+        }
+        LCUpdaterPendingHandoffSummary *summary = group.firstObject;
+        if (LCUpdaterInstallHandoffSucceeded(summary.bundleIdentifier, summary.handoffDate, markers)) {
+            [paths addObject:summary.path];
+        }
+    }
+    return [paths copy];
+}
+
+BOOL LCUpdaterShouldAutoDeleteAfterInstall(
+    NSUInteger keepCount,
+    BOOL installSucceeded,
+    BOOL fileBusy) {
+    return keepCount == 0 && installSucceeded && !fileBusy;
+}
+
+LCUpdaterArchiveDeleteFailure LCUpdaterClassifyArchiveDeleteError(NSError *error) {
+    if (![error isKindOfClass:[NSError class]]) {
+        return LCUpdaterArchiveDeleteFailureOther;
+    }
+    NSError *current = error;
+    for (NSUInteger depth = 0; current && depth < 4; depth++) {
+        if ([current.domain isEqualToString:NSPOSIXErrorDomain]) {
+            switch (current.code) {
+                case ENOENT:
+                case ENOTDIR:
+                    return LCUpdaterArchiveDeleteFailureNotFound;
+                case EBUSY:
+                case EAGAIN:
+#ifdef ETXTBSY
+                case ETXTBSY:
+#endif
+                    return LCUpdaterArchiveDeleteFailureBusy;
+                case EACCES:
+                case EPERM:
+                case EROFS:
+                    return LCUpdaterArchiveDeleteFailurePermissionDenied;
+                default:
+                    break;
+            }
+        } else if ([current.domain isEqualToString:NSCocoaErrorDomain]) {
+            if (current.code == NSFileNoSuchFileError || current.code == NSFileReadNoSuchFileError) {
+                return LCUpdaterArchiveDeleteFailureNotFound;
+            }
+            if (current.code == NSFileWriteNoPermissionError ||
+                current.code == NSFileReadNoPermissionError ||
+                current.code == NSFileWriteVolumeReadOnlyError) {
+                return LCUpdaterArchiveDeleteFailurePermissionDenied;
+            }
+            if (current.code == NSFileLockingError) {
+                return LCUpdaterArchiveDeleteFailureBusy;
+            }
+        }
+        id underlying = current.userInfo[NSUnderlyingErrorKey];
+        current = [underlying isKindOfClass:[NSError class]] ? underlying : nil;
+    }
+    return LCUpdaterArchiveDeleteFailureOther;
+}

@@ -1,0 +1,121 @@
+// LCAppUpdater — Foundation-only state for tweak update sources and backups.
+
+#import <Foundation/Foundation.h>
+
+NS_ASSUME_NONNULL_BEGIN
+
+/// One registered update source for a tweak, stored in NSUserDefaults under
+/// LCAppUpdaterTweakSources, keyed by the tweak's path relative to the
+/// Tweaks root. kind is "github", "direct" or "deb".
+@interface LCUpdaterTweakSource : NSObject
+@property (nonatomic, copy) NSString *kind;
+@property (nonatomic, copy, nullable) NSString *repo;       // github: "owner/repo"
+@property (nonatomic, copy, nullable) NSString *urlString;  // direct/deb: download URL
+@property (nonatomic, copy, nullable) NSString *assetName;  // github: .dylib asset, optional
+@property (nonatomic, copy) NSString *installedVersion;     // "" = unknown
+@property (nonatomic, copy) NSString *installedSHA256;      // "" = unknown
+/// 1.5.16: HEAD baseline for direct/.deb sources — the ETag, Last-Modified
+/// and Content-Length seen on the last check. When the next HEAD matches,
+/// the file is unchanged and the full download is skipped.
+@property (nonatomic, copy, nullable) NSString *headETag;
+@property (nonatomic, copy, nullable) NSString *headLastModified;
+@property (nonatomic, strong, nullable) NSNumber *headContentLength;
++ (instancetype)sourceWithKind:(NSString *)kind;
+- (NSDictionary *)dictionaryValue;
++ (nullable instancetype)fromDictionary:(id)dict;
+
+/// Stable identity of the update target (kind + repo/URL + asset), independent
+/// of installed-file state such as version, payload SHA and HEAD metadata.
+- (NSString *)identityFingerprint;
+- (BOOL)hasSameIdentityAsSource:(nullable LCUpdaterTweakSource *)other;
+
+/// Clears installed version, payload SHA and direct/.deb HEAD baseline.
+- (void)resetInstalledState;
+@end
+
+/// Reconciles a source assembled by the editor with the stored source:
+/// - no stored source: leaves the candidate intact and returns YES;
+/// - same identity: preserves stored installed/HEAD state and returns YES;
+/// - different identity: clears target-derived state and returns NO.
+///
+/// The return value says whether a missing installed SHA may be backfilled
+/// from local payload history or the on-disk file. It must be NO after an
+/// identity change so stale data is not immediately written back.
+FOUNDATION_EXPORT BOOL LCUpdaterPrepareTweakSourceForSave(
+    LCUpdaterTweakSource *source,
+    LCUpdaterTweakSource * _Nullable existing);
+
+/// YES when saving a direct/.deb source may record the downloaded payload SHA
+/// as installed. If the file's original payload hash is known and differs,
+/// the remote bytes are an update and must not overwrite that baseline.
+FOUNDATION_EXPORT BOOL LCUpdaterTweakAutoMatchShouldRecordRemoteSHA(
+    NSString * _Nullable installedPayloadSHA,
+    NSString * _Nullable remotePayloadSHA);
+
+/// Normalizes a Tweaks-relative path into a backup key. A disabled .dylib
+/// shares the enabled file's backup; folder paths are left unchanged.
+/// Invalid relative paths return an empty string.
+FOUNDATION_EXPORT NSString *LCUpdaterTweakBackupKey(
+    NSString * _Nullable relativePath,
+    BOOL isFolder);
+
+/// Moves or merges the backup directory for a renamed tweak/folder.
+/// Existing destination backups are preserved rather than overwritten.
+/// Returns YES when there was nothing to move or migration succeeded.
+FOUNDATION_EXPORT BOOL LCUpdaterMoveTweakBackups(
+    NSString * _Nullable backupsRoot,
+    NSString * _Nullable oldRelativePath,
+    NSString * _Nullable newRelativePath,
+    BOOL isFolder);
+
+/// Deletes the backup directory for a deleted tweak, or the whole backup tree
+/// for a deleted folder. Returns YES when nothing existed or cleanup succeeded.
+FOUNDATION_EXPORT BOOL LCUpdaterRemoveTweakBackups(
+    NSString * _Nullable backupsRoot,
+    NSString * _Nullable relativePath,
+    BOOL isFolder);
+
+/// Copies a regular source file to a timestamped backup file under
+/// backupsRoot/<normalized key>. Every component below the canonical trusted
+/// backup root is opened/created with O_NOFOLLOW directory-fd operations;
+/// existing entries (including dangling symlinks) count as name collisions.
+/// New files use yyyyMMdd-HHmmss.dylib, then -2.dylib, -3.dylib, ... on
+/// collisions. After a successful copy, regular backups are pruned to keep
+/// the newest keepCount entries. Returns YES when a backup file was created;
+/// outFileName optionally receives the new file's name.
+FOUNDATION_EXPORT BOOL LCUpdaterTweakCreateBackup(
+    NSString * _Nullable backupsRoot,
+    NSString * _Nullable relativePath,
+    NSString * _Nullable sourcePath,
+    NSDate * _Nullable date,
+    NSUInteger keepCount,
+    NSString * _Nullable * _Nullable outFileName);
+
+/// Prunes regular backup files inside backupsRoot/<normalized key>, retaining
+/// the newest keepCount timestamp-named regular files. Symlinks and other
+/// non-regular entries are ignored and never followed or unlinked. A missing
+/// root or backup directory is a no-op returning YES; unsafe paths return NO.
+FOUNDATION_EXPORT BOOL LCUpdaterTweakPruneBackups(
+    NSString * _Nullable backupsRoot,
+    NSString * _Nullable relativePath,
+    NSUInteger keepCount);
+
+/// Returns the canonical full path of the newest regular backup file for a
+/// tweak, or nil when none exists or any path component below the trusted
+/// root is a symlink/non-directory. The newest timestamp-named candidate must
+/// itself be a regular non-symlink file; otherwise lookup fails closed.
+FOUNDATION_EXPORT NSString * _Nullable LCUpdaterTweakLatestBackupPath(
+    NSString * _Nullable backupsRoot,
+    NSString * _Nullable relativePath);
+
+/// Reads the newest regular backup file for a tweak using a no-follow
+/// directory walk and O_NOFOLLOW/O_NONBLOCK open, returning nil when no safe
+/// regular backup exists or reading fails. outFileName is set only when a
+/// newest regular candidate was identified (even if opening/reading it then
+/// fails). Symlinked directories or backup-file entries fail closed.
+FOUNDATION_EXPORT NSData * _Nullable LCUpdaterTweakReadLatestBackupData(
+    NSString * _Nullable backupsRoot,
+    NSString * _Nullable relativePath,
+    NSString * _Nullable * _Nullable outFileName);
+
+NS_ASSUME_NONNULL_END

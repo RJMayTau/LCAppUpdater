@@ -1,0 +1,726 @@
+// LCAppUpdater — macOS tests for tweak source state and backup lifecycle.
+
+#import <Foundation/Foundation.h>
+#import "LCUpdaterTweakState.h"
+#import <sys/stat.h>
+
+static int LCFail(NSString *name) {
+    fprintf(stderr, "FAIL: %s\n", name.UTF8String);
+    return 1;
+}
+
+static int LCPass(NSString *name) {
+    printf("PASS: %s\n", name.UTF8String);
+    return 0;
+}
+
+static int LCExpect(BOOL condition, NSString *name) {
+    return condition ? LCPass(name) : LCFail(name);
+}
+
+static LCUpdaterTweakSource *LCMakeSource(NSString *kind,
+                                          NSString *repo,
+                                          NSString *urlString,
+                                          NSString *assetName) {
+    LCUpdaterTweakSource *source = [[LCUpdaterTweakSource alloc] init];
+    source.kind = kind;
+    source.repo = repo;
+    source.urlString = urlString;
+    source.assetName = assetName;
+    source.installedVersion = @"";
+    source.installedSHA256 = @"";
+    return source;
+}
+
+static void LCSetInstalledState(LCUpdaterTweakSource *source, NSString *version, NSString *sha) {
+    source.installedVersion = version;
+    source.installedSHA256 = sha;
+    source.headETag = @"\"etag-1\"";
+    source.headLastModified = @"Wed, 09 Dec 2026 00:00:00 GMT";
+    source.headContentLength = @(4096);
+}
+
+static BOOL LCWriteText(NSString *path, NSString *text) {
+    NSFileManager *fm = [NSFileManager defaultManager];
+    [fm createDirectoryAtPath:path.stringByDeletingLastPathComponent
+  withIntermediateDirectories:YES
+                   attributes:nil
+                        error:nil];
+    return [[text dataUsingEncoding:NSUTF8StringEncoding] writeToFile:path atomically:YES];
+}
+
+static NSString *LCReadText(NSString *path) {
+    NSData *data = [NSData dataWithContentsOfFile:path];
+    if (!data) {
+        return nil;
+    }
+    return [[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding];
+}
+
+static NSString *LCBackupStamp(NSDate *date) {
+    NSDateFormatter *formatter = [[NSDateFormatter alloc] init];
+    formatter.locale = [NSLocale localeWithLocaleIdentifier:@"en_US_POSIX"];
+    formatter.dateFormat = @"yyyyMMdd-HHmmss";
+    return [formatter stringFromDate:date];
+}
+
+static NSSet<NSString *> *LCFileNamesInDirectory(NSString *directory) {
+    NSArray<NSString *> *names = [[NSFileManager defaultManager]
+        contentsOfDirectoryAtPath:directory error:nil] ?: @[];
+    return [NSSet setWithArray:names];
+}
+
+static NSSet<NSString *> *LCExpectedOutsideBackupNames(void) {
+    return [NSSet setWithObjects:
+        @"20260101-010000.dylib",
+        @"20260101-020000.dylib",
+        @"20260101-030000.dylib",
+        @"20260101-040000.dylib",
+        @"20991231-235959.dylib",
+        nil];
+}
+
+static void LCWriteOutsideBackupSet(NSString *directory) {
+    LCWriteText([directory stringByAppendingPathComponent:@"20260101-010000.dylib"], @"outside-1");
+    LCWriteText([directory stringByAppendingPathComponent:@"20260101-020000.dylib"], @"outside-2");
+    LCWriteText([directory stringByAppendingPathComponent:@"20260101-030000.dylib"], @"outside-3");
+    LCWriteText([directory stringByAppendingPathComponent:@"20260101-040000.dylib"], @"outside-4");
+    LCWriteText([directory stringByAppendingPathComponent:@"20991231-235959.dylib"], @"outside-sentinel");
+}
+
+int main(void) {
+    int failures = 0;
+
+    LCUpdaterTweakSource *roundTrip = LCMakeSource(@"direct", nil, @"https://example.com/Foo.dylib", nil);
+    LCSetInstalledState(roundTrip, @"2.1.0", @"abc123");
+    LCUpdaterTweakSource *decoded = [LCUpdaterTweakSource fromDictionary:roundTrip.dictionaryValue];
+    BOOL roundTripOK = decoded &&
+        [decoded.kind isEqualToString:@"direct"] &&
+        [decoded.urlString isEqualToString:@"https://example.com/Foo.dylib"] &&
+        [decoded.installedVersion isEqualToString:@"2.1.0"] &&
+        [decoded.installedSHA256 isEqualToString:@"abc123"] &&
+        [decoded.headETag isEqualToString:@"\"etag-1\""] &&
+        [decoded.headLastModified isEqualToString:@"Wed, 09 Dec 2026 00:00:00 GMT"] &&
+        [decoded.headContentLength isEqualToNumber:@(4096)];
+    failures += LCExpect(roundTripOK, @"source dictionary round-trips installed and HEAD state");
+    failures += LCExpect([LCUpdaterTweakSource fromDictionary:@{@"kind": @"unknown"}] == nil,
+                         @"unknown source kind is rejected");
+
+    LCUpdaterTweakSource *newSource = LCMakeSource(@"github", @"owner/repo", nil, @"Foo.dylib");
+    newSource.installedVersion = @"1.4.0";
+    BOOL allowNewBackfill = LCUpdaterPrepareTweakSourceForSave(newSource, nil);
+    failures += LCExpect(allowNewBackfill &&
+                         [newSource.installedVersion isEqualToString:@"1.4.0"] &&
+                         newSource.installedSHA256.length == 0,
+                         @"new source keeps preset version and allows SHA backfill");
+
+    LCUpdaterTweakSource *existing = LCMakeSource(@"github", @"owner/repo", nil, nil);
+    LCSetInstalledState(existing, @"2.0.0", @"old-sha");
+    LCUpdaterTweakSource *sameIdentity = LCMakeSource(@"github", @"owner/repo", nil, @"");
+    BOOL allowSameBackfill = LCUpdaterPrepareTweakSourceForSave(sameIdentity, existing);
+    failures += LCExpect(allowSameBackfill &&
+                         [sameIdentity hasSameIdentityAsSource:existing] &&
+                         [sameIdentity.installedVersion isEqualToString:@"2.0.0"] &&
+                         [sameIdentity.installedSHA256 isEqualToString:@"old-sha"] &&
+                         [sameIdentity.headETag isEqualToString:@"\"etag-1\""] &&
+                         [sameIdentity.headLastModified isEqualToString:@"Wed, 09 Dec 2026 00:00:00 GMT"] &&
+                         [sameIdentity.headContentLength isEqualToNumber:@(4096)],
+                         @"same source identity preserves installed and HEAD state");
+
+    LCUpdaterTweakSource *sameIdentityPreset = LCMakeSource(@"github", @"owner/repo", nil, @"");
+    sameIdentityPreset.installedVersion = @"9.9.9";
+    LCUpdaterTweakSource *existingWithoutVersion = LCMakeSource(@"github", @"owner/repo", nil, nil);
+    existingWithoutVersion.installedVersion = @"";
+    existingWithoutVersion.installedSHA256 = @"";
+    LCUpdaterPrepareTweakSourceForSave(sameIdentityPreset, existingWithoutVersion);
+    failures += LCExpect([sameIdentityPreset.installedVersion isEqualToString:@"9.9.9"],
+                         @"same identity does not erase a known preset version");
+
+    LCUpdaterTweakSource *oldDirect = LCMakeSource(@"direct", nil, @"https://example.com/old.dylib", nil);
+    LCSetInstalledState(oldDirect, @"1.5.0", @"stale-hash");
+    LCUpdaterTweakSource *newDirect = LCMakeSource(@"direct", nil, @"https://example.com/new.dylib", nil);
+    LCSetInstalledState(newDirect, @"1.5.0", @"stale-hash");
+    BOOL allowChangedURLBackfill = LCUpdaterPrepareTweakSourceForSave(newDirect, oldDirect);
+    failures += LCExpect(!allowChangedURLBackfill &&
+                         newDirect.installedVersion.length == 0 &&
+                         newDirect.installedSHA256.length == 0 &&
+                         newDirect.headETag == nil &&
+                         newDirect.headLastModified == nil &&
+                         newDirect.headContentLength == nil,
+                         @"changed URL clears installed state and disables SHA backfill");
+
+    LCUpdaterTweakSource *changedKind = LCMakeSource(@"deb", nil, @"https://example.com/old.dylib", nil);
+    LCSetInstalledState(changedKind, @"1.5.0", @"stale-hash");
+    BOOL allowKindBackfill = LCUpdaterPrepareTweakSourceForSave(changedKind, oldDirect);
+    failures += LCExpect(!allowKindBackfill && changedKind.installedSHA256.length == 0,
+                         @"changed source kind clears installed state");
+
+    LCUpdaterTweakSource *changedRepo = LCMakeSource(@"github", @"other/repo", nil, @"Foo.dylib");
+    LCSetInstalledState(changedRepo, @"3.0.0", @"stale-hash");
+    BOOL allowRepoBackfill = LCUpdaterPrepareTweakSourceForSave(changedRepo, existing);
+    failures += LCExpect(!allowRepoBackfill && changedRepo.installedVersion.length == 0,
+                         @"changed GitHub repo clears installed state");
+
+    LCUpdaterTweakSource *changedAsset = LCMakeSource(@"github", @"owner/repo", nil, @"Bar.dylib");
+    LCSetInstalledState(changedAsset, @"3.0.0", @"stale-hash");
+    BOOL allowAssetBackfill = LCUpdaterPrepareTweakSourceForSave(changedAsset, existing);
+    failures += LCExpect(!allowAssetBackfill && changedAsset.installedSHA256.length == 0,
+                         @"changed GitHub asset clears installed state");
+
+    LCUpdaterTweakSource *rolledBack = LCMakeSource(@"direct", nil, @"https://example.com/old.dylib", nil);
+    LCSetInstalledState(rolledBack, @"3.0.0", @"v3-sha");
+    [rolledBack resetInstalledState];
+    failures += LCExpect(rolledBack.installedVersion.length == 0 &&
+                         rolledBack.installedSHA256.length == 0 &&
+                         rolledBack.headETag == nil &&
+                         rolledBack.headLastModified == nil &&
+                         rolledBack.headContentLength == nil,
+                         @"rollback reset clears version, SHA and HEAD baseline");
+
+    failures += LCExpect(LCUpdaterTweakAutoMatchShouldRecordRemoteSHA(nil, @"remote-sha") &&
+                         LCUpdaterTweakAutoMatchShouldRecordRemoteSHA(@"abc123", @"ABC123") &&
+                         !LCUpdaterTweakAutoMatchShouldRecordRemoteSHA(@"old-sha", @"new-sha") &&
+                         !LCUpdaterTweakAutoMatchShouldRecordRemoteSHA(@"old-sha", @""),
+                         @"auto-match preserves a known installed payload when remote differs");
+
+    failures += LCExpect([LCUpdaterTweakBackupKey(@"Foo.dylib.disabled", NO) isEqualToString:@"Foo.dylib"] &&
+                         [LCUpdaterTweakBackupKey(@"App/Foo.dylib.disabled", NO) isEqualToString:@"App/Foo.dylib"] &&
+                         [LCUpdaterTweakBackupKey(@"Foo.DYLIB.disabled", NO) isEqualToString:@"Foo.DYLIB"],
+                         @"disabled dylib backup keys normalize to the enabled path");
+    failures += LCExpect([LCUpdaterTweakBackupKey(@"Open.dylib.disabled", YES) isEqualToString:@"Open.dylib.disabled"] &&
+                         [LCUpdaterTweakBackupKey(@"../Escape", NO) isEqualToString:@""] &&
+                         [LCUpdaterTweakBackupKey(@"/tmp/Escape", NO) isEqualToString:@""] &&
+                         [LCUpdaterTweakBackupKey(@"App//Foo.dylib", NO) isEqualToString:@""] &&
+                         [LCUpdaterTweakBackupKey(@"App/..", NO) isEqualToString:@""],
+                         @"backup keys leave folders alone and reject unsafe paths");
+
+    NSFileManager *fm = [NSFileManager defaultManager];
+    NSString *tempRoot = [NSTemporaryDirectory() stringByAppendingPathComponent:
+        [NSString stringWithFormat:@"lcappupdater-tweak-state-%@", NSUUID.UUID.UUIDString]];
+    NSString *backupsRoot = [tempRoot stringByAppendingPathComponent:@"LCAppUpdaterTweakBackups"];
+    [fm createDirectoryAtPath:backupsRoot withIntermediateDirectories:YES attributes:nil error:nil];
+
+    NSString *oldFileDir = [backupsRoot stringByAppendingPathComponent:@"App/Old.dylib"];
+    LCWriteText([oldFileDir stringByAppendingPathComponent:@"20261208-130500.dylib"], @"backup-1");
+    LCWriteText([oldFileDir stringByAppendingPathComponent:@"20261208-140000.dylib"], @"backup-2");
+    BOOL movedFileBackups = LCUpdaterMoveTweakBackups(backupsRoot, @"App/Old.dylib", @"App/New.dylib", NO);
+    NSString *newFileDir = [backupsRoot stringByAppendingPathComponent:@"App/New.dylib"];
+    failures += LCExpect(movedFileBackups &&
+                         ![fm fileExistsAtPath:oldFileDir] &&
+                         [LCReadText([newFileDir stringByAppendingPathComponent:@"20261208-130500.dylib"]) isEqualToString:@"backup-1"] &&
+                         [LCReadText([newFileDir stringByAppendingPathComponent:@"20261208-140000.dylib"]) isEqualToString:@"backup-2"],
+                         @"renaming a tweak moves its backup directory");
+
+    BOOL sameKeyMove = LCUpdaterMoveTweakBackups(backupsRoot, @"App/New.dylib.disabled", @"App/New.dylib", NO);
+    failures += LCExpect(sameKeyMove && [fm fileExistsAtPath:newFileDir],
+                         @"enable/disable rename keeps the shared backup directory");
+
+    NSString *oldFolderDir = [backupsRoot stringByAppendingPathComponent:@"OldFolder"];
+    LCWriteText([oldFolderDir stringByAppendingPathComponent:@"One.dylib/20261208-130500.dylib"], @"one");
+    LCWriteText([oldFolderDir stringByAppendingPathComponent:@"Sub/Two.dylib/20261208-140000.dylib"], @"two");
+    BOOL movedFolderBackups = LCUpdaterMoveTweakBackups(backupsRoot, @"OldFolder", @"NewFolder", YES);
+    NSString *newFolderDir = [backupsRoot stringByAppendingPathComponent:@"NewFolder"];
+    failures += LCExpect(movedFolderBackups &&
+                         ![fm fileExistsAtPath:oldFolderDir] &&
+                         [LCReadText([newFolderDir stringByAppendingPathComponent:@"One.dylib/20261208-130500.dylib"]) isEqualToString:@"one"] &&
+                         [LCReadText([newFolderDir stringByAppendingPathComponent:@"Sub/Two.dylib/20261208-140000.dylib"]) isEqualToString:@"two"],
+                         @"renaming a folder moves nested child backups");
+
+    NSString *mergeOld = [backupsRoot stringByAppendingPathComponent:@"MergeOld/Foo.dylib"];
+    NSString *mergeNew = [backupsRoot stringByAppendingPathComponent:@"MergeNew/Foo.dylib"];
+    LCWriteText([mergeOld stringByAppendingPathComponent:@"20261208-130500.dylib"], @"incoming");
+    LCWriteText([mergeNew stringByAppendingPathComponent:@"20261208-130500.dylib"], @"existing");
+    BOOL mergedBackups = LCUpdaterMoveTweakBackups(backupsRoot, @"MergeOld", @"MergeNew", YES);
+    // The colliding incoming backup continues the numeric sequence for its
+    // second ("-2"), so it sorts as the newest backup of that second and
+    // latest-backup lookup returns it.
+    NSString *mergedLatest = LCUpdaterTweakLatestBackupPath(backupsRoot, @"MergeNew/Foo.dylib");
+    failures += LCExpect(mergedBackups &&
+                         ![fm fileExistsAtPath:[backupsRoot stringByAppendingPathComponent:@"MergeOld"]] &&
+                         [LCReadText([mergeNew stringByAppendingPathComponent:@"20261208-130500.dylib"]) isEqualToString:@"existing"] &&
+                         [LCReadText([mergeNew stringByAppendingPathComponent:@"20261208-130500-2.dylib"]) isEqualToString:@"incoming"] &&
+                         [mergedLatest.lastPathComponent isEqualToString:@"20261208-130500-2.dylib"] &&
+                         [LCReadText(mergedLatest) isEqualToString:@"incoming"],
+                         @"backup migration preserves conflicting destination backups with numeric suffixes");
+
+    NSString *deleteApp = [backupsRoot stringByAppendingPathComponent:@"DeleteApp"];
+    LCWriteText([deleteApp stringByAppendingPathComponent:@"Foo.dylib/backup.dylib"], @"foo");
+    LCWriteText([deleteApp stringByAppendingPathComponent:@"Keep.dylib/backup.dylib"], @"keep");
+    BOOL removedDisabledBackup = LCUpdaterRemoveTweakBackups(backupsRoot, @"DeleteApp/Foo.dylib.disabled", NO);
+    failures += LCExpect(removedDisabledBackup &&
+                         ![fm fileExistsAtPath:[deleteApp stringByAppendingPathComponent:@"Foo.dylib"]] &&
+                         [fm fileExistsAtPath:[deleteApp stringByAppendingPathComponent:@"Keep.dylib"]],
+                         @"deleting a disabled tweak removes only its normalized backup");
+
+    NSString *deleteFolder = [backupsRoot stringByAppendingPathComponent:@"DeleteFolder"];
+    LCWriteText([deleteFolder stringByAppendingPathComponent:@"Child.dylib/backup.dylib"], @"child");
+    LCWriteText([backupsRoot stringByAppendingPathComponent:@"OtherFolder/Child.dylib/backup.dylib"], @"other");
+    BOOL removedFolderBackups = LCUpdaterRemoveTweakBackups(backupsRoot, @"DeleteFolder", YES);
+    failures += LCExpect(removedFolderBackups &&
+                         ![fm fileExistsAtPath:deleteFolder] &&
+                         [fm fileExistsAtPath:[backupsRoot stringByAppendingPathComponent:@"OtherFolder/Child.dylib/backup.dylib"]],
+                         @"deleting a folder removes its whole backup tree");
+
+    NSString *outsideMarker = [tempRoot stringByAppendingPathComponent:@"Outside/marker.dylib"];
+    LCWriteText(outsideMarker, @"keep-outside");
+    LCUpdaterRemoveTweakBackups(backupsRoot, @"../Outside", NO);
+    LCUpdaterMoveTweakBackups(backupsRoot, @"../Outside", @"../Moved", NO);
+    failures += LCExpect([LCReadText(outsideMarker) isEqualToString:@"keep-outside"],
+                         @"backup helpers never operate outside the backups root");
+
+    failures += LCExpect(LCUpdaterMoveTweakBackups(backupsRoot, @"Missing.dylib", @"Renamed.dylib", NO) &&
+                         LCUpdaterRemoveTweakBackups(backupsRoot, @"Missing.dylib", NO),
+                         @"missing backup cleanup and migration are no-ops");
+
+    // Symlink containment: no component below the canonical backups root may
+    // be followed. Unsafe operations fail closed without touching outside
+    // sentinels or unrelated backup entries.
+    NSString *outsideMove = [tempRoot stringByAppendingPathComponent:@"OutsideMove"];
+    NSString *outsideMoveFile = [outsideMove stringByAppendingPathComponent:@"Foo.dylib/victim.dylib"];
+    LCWriteText(outsideMoveFile, @"outside-move");
+    NSString *unrelatedMove = [backupsRoot stringByAppendingPathComponent:@"Unrelated/Keep.dylib/backup.dylib"];
+    LCWriteText(unrelatedMove, @"unrelated");
+    NSString *linkedSourceParent = [backupsRoot stringByAppendingPathComponent:@"LinkedSourceApp"];
+    [fm createSymbolicLinkAtPath:linkedSourceParent withDestinationPath:outsideMove error:nil];
+    BOOL refusedMoveSourceLink = !LCUpdaterMoveTweakBackups(backupsRoot,
+                                                            @"LinkedSourceApp/Foo.dylib",
+                                                            @"MovedFromLinked/Foo.dylib", NO) &&
+        [LCReadText(outsideMoveFile) isEqualToString:@"outside-move"] &&
+        [LCReadText(unrelatedMove) isEqualToString:@"unrelated"] &&
+        ![fm fileExistsAtPath:[backupsRoot stringByAppendingPathComponent:@"MovedFromLinked/Foo.dylib"]];
+    failures += LCExpect(refusedMoveSourceLink,
+                         @"move refuses a symlinked intermediate source and leaves outside/unrelated files intact");
+
+    NSString *outsideDest = [tempRoot stringByAppendingPathComponent:@"OutsideDest"];
+    NSString *outsideDestFile = [outsideDest stringByAppendingPathComponent:@"Bar.dylib/victim.dylib"];
+    LCWriteText(outsideDestFile, @"outside-dest");
+    NSString *moveSafeSource = [backupsRoot stringByAppendingPathComponent:@"MoveSafeSource/Bar.dylib/backup.dylib"];
+    LCWriteText(moveSafeSource, @"safe-source");
+    NSString *linkedDestParent = [backupsRoot stringByAppendingPathComponent:@"LinkedDestApp"];
+    [fm createSymbolicLinkAtPath:linkedDestParent withDestinationPath:outsideDest error:nil];
+    BOOL refusedMoveDestLink = !LCUpdaterMoveTweakBackups(backupsRoot,
+                                                          @"MoveSafeSource/Bar.dylib",
+                                                          @"LinkedDestApp/Bar.dylib", NO) &&
+        [LCReadText(outsideDestFile) isEqualToString:@"outside-dest"] &&
+        [LCReadText(moveSafeSource) isEqualToString:@"safe-source"];
+    failures += LCExpect(refusedMoveDestLink,
+                         @"move refuses a symlinked intermediate destination without modifying either side");
+
+    NSString *outsideFinalDest = [tempRoot stringByAppendingPathComponent:@"OutsideFinalDest"];
+    NSString *outsideFinalDestFile = [outsideFinalDest stringByAppendingPathComponent:@"victim.dylib"];
+    LCWriteText(outsideFinalDestFile, @"outside-final-dest");
+    NSString *finalMoveSource = [backupsRoot stringByAppendingPathComponent:@"FinalMoveSource/Foo.dylib/backup.dylib"];
+    LCWriteText(finalMoveSource, @"final-source");
+    [fm createDirectoryAtPath:[backupsRoot stringByAppendingPathComponent:@"FinalDestApp"]
+  withIntermediateDirectories:YES attributes:nil error:nil];
+    NSString *finalDestLink = [backupsRoot stringByAppendingPathComponent:@"FinalDestApp/Foo.dylib"];
+    [fm createSymbolicLinkAtPath:finalDestLink withDestinationPath:outsideFinalDest error:nil];
+    BOOL refusedMoveFinalLink = !LCUpdaterMoveTweakBackups(backupsRoot,
+                                                           @"FinalMoveSource/Foo.dylib",
+                                                           @"FinalDestApp/Foo.dylib", NO) &&
+        [LCReadText(outsideFinalDestFile) isEqualToString:@"outside-final-dest"] &&
+        [LCReadText(finalMoveSource) isEqualToString:@"final-source"];
+    failures += LCExpect(refusedMoveFinalLink,
+                         @"move refuses a symlinked final destination entry");
+
+    NSString *outsideMergeSource = [tempRoot stringByAppendingPathComponent:@"OutsideMergeSource"];
+    NSString *outsideMergeSourceFile = [outsideMergeSource stringByAppendingPathComponent:@"Foo.dylib/incoming.dylib"];
+    LCWriteText(outsideMergeSourceFile, @"outside-merge-source");
+    NSString *mergeDestExisting = [backupsRoot stringByAppendingPathComponent:@"MergeSafeDest/Foo.dylib/existing.dylib"];
+    LCWriteText(mergeDestExisting, @"merge-dest-existing");
+    NSString *linkedMergeSource = [backupsRoot stringByAppendingPathComponent:@"LinkedMergeSource"];
+    [fm createSymbolicLinkAtPath:linkedMergeSource withDestinationPath:outsideMergeSource error:nil];
+    BOOL refusedMergeSourceLink = !LCUpdaterMoveTweakBackups(backupsRoot,
+                                                             @"LinkedMergeSource/Foo.dylib",
+                                                             @"MergeSafeDest/Foo.dylib", NO) &&
+        [LCReadText(outsideMergeSourceFile) isEqualToString:@"outside-merge-source"] &&
+        [LCReadText(mergeDestExisting) isEqualToString:@"merge-dest-existing"] &&
+        ![fm fileExistsAtPath:[backupsRoot stringByAppendingPathComponent:@"MergeSafeDest/Foo.dylib/incoming.dylib"]];
+    failures += LCExpect(refusedMergeSourceLink,
+                         @"merge refuses a symlinked intermediate source and preserves outside/destination backups");
+
+    NSString *outsideMergeDest = [tempRoot stringByAppendingPathComponent:@"OutsideMergeDest"];
+    NSString *outsideMergeDestFile = [outsideMergeDest stringByAppendingPathComponent:@"Foo.dylib/outside-existing.dylib"];
+    LCWriteText(outsideMergeDestFile, @"outside-merge-dest");
+    NSString *mergeSafeSourceFile = [backupsRoot stringByAppendingPathComponent:@"MergeSafeSource/Foo.dylib/incoming.dylib"];
+    LCWriteText(mergeSafeSourceFile, @"merge-safe-source");
+    NSString *linkedMergeDest = [backupsRoot stringByAppendingPathComponent:@"LinkedMergeDest"];
+    [fm createSymbolicLinkAtPath:linkedMergeDest withDestinationPath:outsideMergeDest error:nil];
+    BOOL refusedMergeDestLink = !LCUpdaterMoveTweakBackups(backupsRoot,
+                                                           @"MergeSafeSource/Foo.dylib",
+                                                           @"LinkedMergeDest/Foo.dylib", NO) &&
+        [LCReadText(outsideMergeDestFile) isEqualToString:@"outside-merge-dest"] &&
+        [LCReadText(mergeSafeSourceFile) isEqualToString:@"merge-safe-source"] &&
+        ![fm fileExistsAtPath:[outsideMergeDest stringByAppendingPathComponent:@"Foo.dylib/incoming.dylib"]] &&
+        ![fm fileExistsAtPath:[outsideMergeDest stringByAppendingPathComponent:@"Foo.dylib/incoming-migrated.dylib"]];
+    failures += LCExpect(refusedMergeDestLink,
+                         @"merge refuses a symlinked intermediate destination and leaves outside backup untouched");
+
+    NSString *outsideDelete = [tempRoot stringByAppendingPathComponent:@"OutsideDelete"];
+    NSString *outsideDeleteFile = [outsideDelete stringByAppendingPathComponent:@"Foo.dylib/sentinel.dylib"];
+    LCWriteText(outsideDeleteFile, @"outside-delete");
+    NSString *deleteUnrelated = [backupsRoot stringByAppendingPathComponent:@"DeleteUnrelated/Keep.dylib/backup.dylib"];
+    LCWriteText(deleteUnrelated, @"delete-unrelated");
+    NSString *linkedDeleteParent = [backupsRoot stringByAppendingPathComponent:@"LinkedDeleteApp"];
+    [fm createSymbolicLinkAtPath:linkedDeleteParent withDestinationPath:outsideDelete error:nil];
+    BOOL refusedDeleteLink = !LCUpdaterRemoveTweakBackups(backupsRoot, @"LinkedDeleteApp/Foo.dylib", NO) &&
+        [LCReadText(outsideDeleteFile) isEqualToString:@"outside-delete"] &&
+        [LCReadText(deleteUnrelated) isEqualToString:@"delete-unrelated"] &&
+        [fm fileExistsAtPath:linkedDeleteParent];
+    failures += LCExpect(refusedDeleteLink,
+                         @"delete refuses a symlinked intermediate path and leaves outside sentinel intact");
+
+    NSString *outsideDeleteFinal = [tempRoot stringByAppendingPathComponent:@"OutsideDeleteFinal"];
+    NSString *outsideDeleteFinalFile = [outsideDeleteFinal stringByAppendingPathComponent:@"sentinel.dylib"];
+    LCWriteText(outsideDeleteFinalFile, @"outside-delete-final");
+    NSString *finalDeleteLink = [backupsRoot stringByAppendingPathComponent:@"FinalDelete.dylib"];
+    [fm createSymbolicLinkAtPath:finalDeleteLink withDestinationPath:outsideDeleteFinal error:nil];
+    BOOL refusedDeleteFinalLink = !LCUpdaterRemoveTweakBackups(backupsRoot, @"FinalDelete.dylib", NO) &&
+        [LCReadText(outsideDeleteFinalFile) isEqualToString:@"outside-delete-final"] &&
+        [fm fileExistsAtPath:finalDeleteLink];
+    failures += LCExpect(refusedDeleteFinalLink,
+                         @"delete refuses a symlinked final entry without deleting the outside target");
+
+    NSString *nestedDelete = [backupsRoot stringByAppendingPathComponent:@"NestedDelete"];
+    NSString *nestedRegular = [nestedDelete stringByAppendingPathComponent:@"Regular.dylib/backup.dylib"];
+    LCWriteText(nestedRegular, @"nested-regular");
+    NSString *nestedLink = [nestedDelete stringByAppendingPathComponent:@"Linked.dylib"];
+    [fm createSymbolicLinkAtPath:nestedLink withDestinationPath:outsideDeleteFinal error:nil];
+    BOOL refusedNestedDelete = !LCUpdaterRemoveTweakBackups(backupsRoot, @"NestedDelete", YES) &&
+        [LCReadText(outsideDeleteFinalFile) isEqualToString:@"outside-delete-final"] &&
+        [LCReadText(nestedRegular) isEqualToString:@"nested-regular"];
+    failures += LCExpect(refusedNestedDelete,
+                         @"recursive delete refuses a tree containing symlinks without partial deletion");
+
+    NSString *realRoot = [tempRoot stringByAppendingPathComponent:@"RealBackups"];
+    NSString *rootLink = [tempRoot stringByAppendingPathComponent:@"BackupsRootLink"];
+    LCWriteText([realRoot stringByAppendingPathComponent:@"SymRootOld/Foo.dylib/backup.dylib"], @"root-link");
+    [fm createSymbolicLinkAtPath:rootLink withDestinationPath:realRoot error:nil];
+    BOOL movedThroughCanonicalRoot = LCUpdaterMoveTweakBackups(rootLink,
+                                                               @"SymRootOld/Foo.dylib",
+                                                               @"SymRootNew/Foo.dylib", NO) &&
+        [LCReadText([realRoot stringByAppendingPathComponent:@"SymRootNew/Foo.dylib/backup.dylib"])
+            isEqualToString:@"root-link"] &&
+        ![fm fileExistsAtPath:[realRoot stringByAppendingPathComponent:@"SymRootOld/Foo.dylib"]];
+    failures += LCExpect(movedThroughCanonicalRoot,
+                         @"trusted backup root symlink is canonicalized while normal move still succeeds");
+
+    // SEC-6: backup creation, pruning, latest lookup, and rollback reads must
+    // use the canonical root and reject symlinks below it.
+    NSDate *backupDate1 = [NSDate dateWithTimeIntervalSince1970:1796700000];
+    NSDate *backupDate2 = [NSDate dateWithTimeIntervalSince1970:1796700060];
+    NSDate *backupDate3 = [NSDate dateWithTimeIntervalSince1970:1796700120];
+    NSDate *backupDate4 = [NSDate dateWithTimeIntervalSince1970:1796700180];
+    NSDate *backupDate5 = [NSDate dateWithTimeIntervalSince1970:1796700240];
+    NSString *stamp1 = LCBackupStamp(backupDate1);
+    NSString *fileName1 = [stamp1 stringByAppendingString:@".dylib"];
+    NSString *fileName2 = [LCBackupStamp(backupDate2) stringByAppendingString:@".dylib"];
+    NSString *fileName3 = [LCBackupStamp(backupDate3) stringByAppendingString:@".dylib"];
+    NSString *fileName4 = [LCBackupStamp(backupDate4) stringByAppendingString:@".dylib"];
+    NSString *fileName5 = [LCBackupStamp(backupDate5) stringByAppendingString:@".dylib"];
+
+    NSString *opsRoot = [tempRoot stringByAppendingPathComponent:@"BackupOpsRoot"];
+    NSString *opsSourceDir = [tempRoot stringByAppendingPathComponent:@"BackupOpsSources"];
+    [fm createDirectoryAtPath:opsSourceDir withIntermediateDirectories:YES attributes:nil error:nil];
+    NSString *backupSource1 = [opsSourceDir stringByAppendingPathComponent:@"v1.dylib"];
+    NSString *backupSource2 = [opsSourceDir stringByAppendingPathComponent:@"v2.dylib"];
+    NSString *backupSource3 = [opsSourceDir stringByAppendingPathComponent:@"v3.dylib"];
+    NSString *backupSource4 = [opsSourceDir stringByAppendingPathComponent:@"v4.dylib"];
+    NSString *backupSource5 = [opsSourceDir stringByAppendingPathComponent:@"v5.dylib"];
+    LCWriteText(backupSource1, @"backup-v1-bytes");
+    LCWriteText(backupSource2, @"backup-v2-bytes");
+    LCWriteText(backupSource3, @"backup-v3-bytes");
+    LCWriteText(backupSource4, @"backup-v4-bytes");
+    LCWriteText(backupSource5, @"backup-v5-bytes");
+
+    NSString *created1 = nil;
+    BOOL createdFirst = LCUpdaterTweakCreateBackup(opsRoot, @"App/Foo.dylib",
+                                                   backupSource1, backupDate1, 3, &created1);
+    NSString *fooBackupDir = [opsRoot stringByAppendingPathComponent:@"App/Foo.dylib"];
+    failures += LCExpect(createdFirst &&
+                         [created1 isEqualToString:fileName1] &&
+                         [LCReadText([fooBackupDir stringByAppendingPathComponent:fileName1])
+                             isEqualToString:@"backup-v1-bytes"],
+                         @"ordinary backup creation writes expected bytes inside the canonical root");
+
+    NSString *created2 = nil;
+    NSString *created3 = nil;
+    NSString *created4 = nil;
+    LCUpdaterTweakCreateBackup(opsRoot, @"App/Foo.dylib", backupSource2, backupDate2, 3, &created2);
+    LCUpdaterTweakCreateBackup(opsRoot, @"App/Foo.dylib", backupSource3, backupDate3, 3, &created3);
+    BOOL createdFourth = LCUpdaterTweakCreateBackup(opsRoot, @"App/Foo.dylib",
+                                                    backupSource4, backupDate4, 3, &created4);
+    NSSet<NSString *> *expectedAfterFour = [NSSet setWithObjects:fileName2, fileName3, fileName4, nil];
+    failures += LCExpect(createdFourth &&
+                         [created4 isEqualToString:fileName4] &&
+                         [LCFileNamesInDirectory(fooBackupDir) isEqualToSet:expectedAfterFour] &&
+                         ![fm fileExistsAtPath:[fooBackupDir stringByAppendingPathComponent:fileName1]] &&
+                         [LCReadText([fooBackupDir stringByAppendingPathComponent:fileName4])
+                             isEqualToString:@"backup-v4-bytes"],
+                         @"backup creation prunes to the newest three regular backups");
+
+    NSString *created5 = nil;
+    BOOL createdDisabledKey = LCUpdaterTweakCreateBackup(opsRoot, @"App/Foo.dylib.disabled",
+                                                         backupSource5, backupDate5, 3, &created5);
+    NSSet<NSString *> *expectedAfterFive = [NSSet setWithObjects:fileName3, fileName4, fileName5, nil];
+    failures += LCExpect(createdDisabledKey &&
+                         [created5 isEqualToString:fileName5] &&
+                         [LCFileNamesInDirectory(fooBackupDir) isEqualToSet:expectedAfterFive] &&
+                         [LCReadText([fooBackupDir stringByAppendingPathComponent:fileName5])
+                             isEqualToString:@"backup-v5-bytes"],
+                         @"disabled backup key shares the enabled directory and keeps three newest backups");
+
+    NSString *latestFoo = LCUpdaterTweakLatestBackupPath(opsRoot, @"App/Foo.dylib");
+    NSString *latestFooDisabled = LCUpdaterTweakLatestBackupPath(opsRoot, @"App/Foo.dylib.disabled");
+    NSString *readLatestName = nil;
+    NSData *latestFooData = LCUpdaterTweakReadLatestBackupData(opsRoot, @"App/Foo.dylib", &readLatestName);
+    failures += LCExpect(latestFoo.length &&
+                         [latestFoo.lastPathComponent isEqualToString:fileName5] &&
+                         latestFooDisabled.length &&
+                         [latestFooDisabled.lastPathComponent isEqualToString:fileName5] &&
+                         [LCReadText(latestFoo) isEqualToString:@"backup-v5-bytes"] &&
+                         latestFooData.length &&
+                         [readLatestName isEqualToString:fileName5] &&
+                         [[[NSString alloc] initWithData:latestFooData encoding:NSUTF8StringEncoding]
+                             isEqualToString:@"backup-v5-bytes"],
+                         @"ordinary latest backup lookup and rollback read return the newest valid regular backup");
+
+    NSString *collision1 = nil;
+    NSString *collision2 = nil;
+    NSString *collision3 = nil;
+    BOOL collisionOK = LCUpdaterTweakCreateBackup(opsRoot, @"App/Collision.dylib",
+                                                  backupSource1, backupDate1, 3, &collision1) &&
+        LCUpdaterTweakCreateBackup(opsRoot, @"App/Collision.dylib",
+                                   backupSource2, backupDate1, 3, &collision2) &&
+        LCUpdaterTweakCreateBackup(opsRoot, @"App/Collision.dylib",
+                                   backupSource3, backupDate1, 3, &collision3);
+    NSString *collisionDir = [opsRoot stringByAppendingPathComponent:@"App/Collision.dylib"];
+    failures += LCExpect(collisionOK &&
+                         [collision1 isEqualToString:fileName1] &&
+                         [collision2 isEqualToString:[stamp1 stringByAppendingString:@"-2.dylib"]] &&
+                         [collision3 isEqualToString:[stamp1 stringByAppendingString:@"-3.dylib"]] &&
+                         [LCReadText([collisionDir stringByAppendingPathComponent:collision1])
+                             isEqualToString:@"backup-v1-bytes"] &&
+                         [LCReadText([collisionDir stringByAppendingPathComponent:collision2])
+                             isEqualToString:@"backup-v2-bytes"] &&
+                         [LCReadText([collisionDir stringByAppendingPathComponent:collision3])
+                             isEqualToString:@"backup-v3-bytes"],
+                         @"backup creation preserves same-timestamp backups with numbered suffixes");
+
+    // Regression: candidate ordering used localizedStandardCompare:, which
+    // ignores punctuation and sorted the unsuffixed (oldest) name after
+    // "-2"/"-3"/"-4". Latest lookup returned the oldest backup of the
+    // second and keep-3 pruning deleted "-2" while keeping the oldest.
+    NSString *order1 = nil;
+    NSString *order2 = nil;
+    NSString *order3 = nil;
+    NSString *order4 = nil;
+    BOOL orderCreated = LCUpdaterTweakCreateBackup(opsRoot, @"App/CollisionOrder.dylib",
+                                                   backupSource1, backupDate1, 10, &order1) &&
+        LCUpdaterTweakCreateBackup(opsRoot, @"App/CollisionOrder.dylib",
+                                   backupSource2, backupDate1, 10, &order2) &&
+        LCUpdaterTweakCreateBackup(opsRoot, @"App/CollisionOrder.dylib",
+                                   backupSource3, backupDate1, 10, &order3) &&
+        LCUpdaterTweakCreateBackup(opsRoot, @"App/CollisionOrder.dylib",
+                                   backupSource4, backupDate1, 10, &order4);
+    NSString *orderDir = [opsRoot stringByAppendingPathComponent:@"App/CollisionOrder.dylib"];
+    NSString *orderLatestBeforePrune = LCUpdaterTweakLatestBackupPath(opsRoot, @"App/CollisionOrder.dylib");
+    BOOL orderPruned = LCUpdaterTweakPruneBackups(opsRoot, @"App/CollisionOrder.dylib", 3);
+    NSSet<NSString *> *expectedOrderAfterPrune = [NSSet setWithObjects:order2, order3, order4, nil];
+    NSString *orderLatestName = nil;
+    NSData *orderLatestData = LCUpdaterTweakReadLatestBackupData(opsRoot, @"App/CollisionOrder.dylib",
+                                                                 &orderLatestName);
+    failures += LCExpect(orderCreated &&
+                         [order1 isEqualToString:fileName1] &&
+                         [order4 isEqualToString:[stamp1 stringByAppendingString:@"-4.dylib"]] &&
+                         [orderLatestBeforePrune.lastPathComponent isEqualToString:order4] &&
+                         [LCReadText(orderLatestBeforePrune) isEqualToString:@"backup-v4-bytes"] &&
+                         orderPruned &&
+                         [LCFileNamesInDirectory(orderDir) isEqualToSet:expectedOrderAfterPrune] &&
+                         ![fm fileExistsAtPath:[orderDir stringByAppendingPathComponent:order1]] &&
+                         [orderLatestName isEqualToString:order4] &&
+                         [[[NSString alloc] initWithData:orderLatestData encoding:NSUTF8StringEncoding]
+                             isEqualToString:@"backup-v4-bytes"],
+                         @"same-second collision backups prune to and resolve the newest three");
+
+    NSString *danglingDir = [opsRoot stringByAppendingPathComponent:@"App/Dangling.dylib"];
+    [fm createDirectoryAtPath:danglingDir withIntermediateDirectories:YES attributes:nil error:nil];
+    NSString *danglingTarget = [tempRoot stringByAppendingPathComponent:@"OutsideDanglingTarget.dylib"];
+    NSString *danglingLink = [danglingDir stringByAppendingPathComponent:fileName1];
+    [fm createSymbolicLinkAtPath:danglingLink withDestinationPath:danglingTarget error:nil];
+    NSString *danglingCreated = nil;
+    BOOL createdAfterDangling = LCUpdaterTweakCreateBackup(opsRoot, @"App/Dangling.dylib",
+                                                           backupSource2, backupDate1, 3,
+                                                           &danglingCreated);
+    failures += LCExpect(createdAfterDangling &&
+                         [danglingCreated isEqualToString:[stamp1 stringByAppendingString:@"-2.dylib"]] &&
+                         [[fm destinationOfSymbolicLinkAtPath:danglingLink error:nil]
+                             isEqualToString:danglingTarget] &&
+                         ![fm fileExistsAtPath:danglingTarget] &&
+                         [LCReadText([danglingDir stringByAppendingPathComponent:danglingCreated])
+                             isEqualToString:@"backup-v2-bytes"],
+                         @"backup creation treats a dangling symlink entry as a collision without following it");
+
+    NSString *pruneDir = [opsRoot stringByAppendingPathComponent:@"App/Pruned.dylib"];
+    [fm createDirectoryAtPath:pruneDir withIntermediateDirectories:YES attributes:nil error:nil];
+    for (NSUInteger index = 1; index <= 5; index++) {
+        NSString *name = [NSString stringWithFormat:@"20261201-00000%lu.dylib", (unsigned long)index];
+        LCWriteText([pruneDir stringByAppendingPathComponent:name],
+                    [NSString stringWithFormat:@"pruned-%lu", (unsigned long)index]);
+    }
+    BOOL prunedOrdinary = LCUpdaterTweakPruneBackups(opsRoot, @"App/Pruned.dylib", 3);
+    failures += LCExpect(prunedOrdinary &&
+                         ![fm fileExistsAtPath:[pruneDir stringByAppendingPathComponent:@"20261201-000001.dylib"]] &&
+                         ![fm fileExistsAtPath:[pruneDir stringByAppendingPathComponent:@"20261201-000002.dylib"]] &&
+                         [LCReadText([pruneDir stringByAppendingPathComponent:@"20261201-000003.dylib"])
+                             isEqualToString:@"pruned-3"] &&
+                         [LCReadText([pruneDir stringByAppendingPathComponent:@"20261201-000004.dylib"])
+                             isEqualToString:@"pruned-4"] &&
+                         [LCReadText([pruneDir stringByAppendingPathComponent:@"20261201-000005.dylib"])
+                             isEqualToString:@"pruned-5"],
+                         @"ordinary backup pruning keeps the newest three regular backups");
+
+    NSString *missingReadName = @"unexpected";
+    NSString *missingCreated = @"unexpected";
+    BOOL missingOK = LCUpdaterTweakPruneBackups(opsRoot, @"App/Missing.dylib", 3) &&
+        LCUpdaterTweakLatestBackupPath(opsRoot, @"App/Missing.dylib") == nil &&
+        LCUpdaterTweakReadLatestBackupData(opsRoot, @"App/Missing.dylib", &missingReadName) == nil &&
+        missingReadName == nil &&
+        !LCUpdaterTweakCreateBackup(opsRoot, @"App/Missing.dylib",
+                                    [tempRoot stringByAppendingPathComponent:@"NoSuchSource.dylib"],
+                                    backupDate1, 3, &missingCreated) &&
+        missingCreated == nil;
+    failures += LCExpect(missingOK,
+                         @"missing backup paths remain no-ops and nil lookups");
+
+    NSString *secRoot = [tempRoot stringByAppendingPathComponent:@"BackupSecOpsRoot"];
+    [fm createDirectoryAtPath:secRoot withIntermediateDirectories:YES attributes:nil error:nil];
+    NSString *outsideInter = [tempRoot stringByAppendingPathComponent:@"OutsideInterBackups"];
+    LCWriteOutsideBackupSet(outsideInter);
+    NSString *interLink = [secRoot stringByAppendingPathComponent:@"App"];
+    [fm createSymbolicLinkAtPath:interLink withDestinationPath:outsideInter error:nil];
+    NSString *interCreated = nil;
+    BOOL interCreateOK = LCUpdaterTweakCreateBackup(secRoot, @"App/Foo.dylib",
+                                                    backupSource1, backupDate1, 3, &interCreated);
+    failures += LCExpect(!interCreateOK && interCreated == nil &&
+                         [LCFileNamesInDirectory(outsideInter) isEqualToSet:LCExpectedOutsideBackupNames()] &&
+                         [LCReadText([outsideInter stringByAppendingPathComponent:@"20991231-235959.dylib"])
+                             isEqualToString:@"outside-sentinel"],
+                         @"intermediate symlink refuses backup creation and leaves outside files unchanged");
+    BOOL interPruneOK = LCUpdaterTweakPruneBackups(secRoot, @"App/Foo.dylib", 1);
+    failures += LCExpect(!interPruneOK &&
+                         [LCFileNamesInDirectory(outsideInter) isEqualToSet:LCExpectedOutsideBackupNames()] &&
+                         [LCReadText([outsideInter stringByAppendingPathComponent:@"20991231-235959.dylib"])
+                             isEqualToString:@"outside-sentinel"],
+                         @"intermediate symlink refuses pruning and leaves outside files unchanged");
+    failures += LCExpect(LCUpdaterTweakLatestBackupPath(secRoot, @"App/Foo.dylib") == nil,
+                         @"intermediate symlink makes latest backup lookup fail closed");
+    NSString *interReadName = @"unexpected";
+    NSData *interReadData = LCUpdaterTweakReadLatestBackupData(secRoot, @"App/Foo.dylib", &interReadName);
+    failures += LCExpect(interReadData == nil && interReadName == nil &&
+                         [LCFileNamesInDirectory(outsideInter) isEqualToSet:LCExpectedOutsideBackupNames()] &&
+                         [LCReadText([outsideInter stringByAppendingPathComponent:@"20991231-235959.dylib"])
+                             isEqualToString:@"outside-sentinel"],
+                         @"intermediate symlink makes rollback read fail closed without touching outside files");
+
+    NSString *outsideFinal = [tempRoot stringByAppendingPathComponent:@"OutsideFinalBackupDir"];
+    LCWriteOutsideBackupSet(outsideFinal);
+    NSString *finalLink = [secRoot stringByAppendingPathComponent:@"Final.dylib"];
+    [fm createSymbolicLinkAtPath:finalLink withDestinationPath:outsideFinal error:nil];
+    NSString *finalCreated = nil;
+    BOOL finalCreateOK = LCUpdaterTweakCreateBackup(secRoot, @"Final.dylib",
+                                                    backupSource1, backupDate1, 3, &finalCreated);
+    failures += LCExpect(!finalCreateOK && finalCreated == nil &&
+                         [LCFileNamesInDirectory(outsideFinal) isEqualToSet:LCExpectedOutsideBackupNames()] &&
+                         [LCReadText([outsideFinal stringByAppendingPathComponent:@"20991231-235959.dylib"])
+                             isEqualToString:@"outside-sentinel"],
+                         @"final symlink directory refuses backup creation and leaves outside files unchanged");
+    BOOL finalPruneOK = LCUpdaterTweakPruneBackups(secRoot, @"Final.dylib", 1);
+    failures += LCExpect(!finalPruneOK &&
+                         [LCFileNamesInDirectory(outsideFinal) isEqualToSet:LCExpectedOutsideBackupNames()] &&
+                         [LCReadText([outsideFinal stringByAppendingPathComponent:@"20991231-235959.dylib"])
+                             isEqualToString:@"outside-sentinel"],
+                         @"final symlink directory refuses pruning and leaves outside files unchanged");
+    failures += LCExpect(LCUpdaterTweakLatestBackupPath(secRoot, @"Final.dylib") == nil,
+                         @"final symlink directory makes latest backup lookup fail closed");
+    NSString *finalReadName = @"unexpected";
+    NSData *finalReadData = LCUpdaterTweakReadLatestBackupData(secRoot, @"Final.dylib", &finalReadName);
+    failures += LCExpect(finalReadData == nil && finalReadName == nil &&
+                         [LCFileNamesInDirectory(outsideFinal) isEqualToSet:LCExpectedOutsideBackupNames()] &&
+                         [LCReadText([outsideFinal stringByAppendingPathComponent:@"20991231-235959.dylib"])
+                             isEqualToString:@"outside-sentinel"],
+                         @"final symlink directory makes rollback read fail closed without touching outside files");
+
+    NSString *linkedFileDir = [secRoot stringByAppendingPathComponent:@"LinkedFile.dylib"];
+    [fm createDirectoryAtPath:linkedFileDir withIntermediateDirectories:YES attributes:nil error:nil];
+    LCWriteText([linkedFileDir stringByAppendingPathComponent:@"20260101-010000.dylib"], @"inside-oldest");
+    LCWriteText([linkedFileDir stringByAppendingPathComponent:@"20260101-020000.dylib"], @"inside-newer");
+    NSString *outsideFileTarget = [tempRoot stringByAppendingPathComponent:@"OutsideBackupTarget.dylib"];
+    LCWriteText(outsideFileTarget, @"outside-secret-bytes");
+    NSString *symlinkBackupEntry = [linkedFileDir stringByAppendingPathComponent:@"20991231-235959.dylib"];
+    [fm createSymbolicLinkAtPath:symlinkBackupEntry withDestinationPath:outsideFileTarget error:nil];
+    failures += LCExpect(LCUpdaterTweakLatestBackupPath(secRoot, @"LinkedFile.dylib") == nil,
+                         @"symlinked backup file is not returned as latest backup");
+    NSString *linkedReadName = @"unexpected";
+    NSData *linkedReadData = LCUpdaterTweakReadLatestBackupData(secRoot, @"LinkedFile.dylib", &linkedReadName);
+    failures += LCExpect(linkedReadData == nil && linkedReadName == nil &&
+                         [LCReadText(outsideFileTarget) isEqualToString:@"outside-secret-bytes"],
+                         @"symlinked backup file is not read by rollback data lookup");
+    BOOL prunedLinkedFile = LCUpdaterTweakPruneBackups(secRoot, @"LinkedFile.dylib", 1);
+    failures += LCExpect(prunedLinkedFile &&
+                         ![fm fileExistsAtPath:[linkedFileDir stringByAppendingPathComponent:@"20260101-010000.dylib"]] &&
+                         [LCReadText([linkedFileDir stringByAppendingPathComponent:@"20260101-020000.dylib"])
+                             isEqualToString:@"inside-newer"] &&
+                         [[fm destinationOfSymbolicLinkAtPath:symlinkBackupEntry error:nil]
+                             isEqualToString:outsideFileTarget] &&
+                         [LCReadText(outsideFileTarget) isEqualToString:@"outside-secret-bytes"],
+                         @"pruning ignores symlinked backup entry and keeps outside target intact");
+
+    NSString *fifoDir = [secRoot stringByAppendingPathComponent:@"FifoFile.dylib"];
+    [fm createDirectoryAtPath:fifoDir withIntermediateDirectories:YES attributes:nil error:nil];
+    LCWriteText([fifoDir stringByAppendingPathComponent:@"20260101-010000.dylib"], @"inside-regular");
+    NSString *fifoEntry = [fifoDir stringByAppendingPathComponent:@"20991231-235959.dylib"];
+    BOOL madeFifo = mkfifo(fifoEntry.fileSystemRepresentation, 0600) == 0;
+    NSString *fifoReadName = @"unexpected";
+    NSData *fifoData = LCUpdaterTweakReadLatestBackupData(secRoot, @"FifoFile.dylib", &fifoReadName);
+    failures += LCExpect(madeFifo &&
+                         LCUpdaterTweakLatestBackupPath(secRoot, @"FifoFile.dylib") == nil &&
+                         fifoData == nil && fifoReadName == nil,
+                         @"FIFO backup entry is rejected without blocking lookup or rollback read");
+
+    NSString *opsRealRoot = [tempRoot stringByAppendingPathComponent:@"RealBackupOpsRoot"];
+    [fm createDirectoryAtPath:opsRealRoot withIntermediateDirectories:YES attributes:nil error:nil];
+    NSString *opsRootLink = [tempRoot stringByAppendingPathComponent:@"BackupOpsRootLink"];
+    [fm createSymbolicLinkAtPath:opsRootLink withDestinationPath:opsRealRoot error:nil];
+    NSString *rootCreated1 = nil;
+    NSString *rootCreated2 = nil;
+    BOOL rootCreate1 = LCUpdaterTweakCreateBackup(opsRootLink, @"LinkedRoot/Foo.dylib",
+                                                  backupSource1, backupDate1, 3, &rootCreated1);
+    BOOL rootCreate2 = LCUpdaterTweakCreateBackup(opsRootLink, @"LinkedRoot/Foo.dylib",
+                                                  backupSource2, backupDate2, 3, &rootCreated2);
+    NSString *realFooDir = [opsRealRoot stringByAppendingPathComponent:@"LinkedRoot/Foo.dylib"];
+    BOOL rootWrittenInsideReal = rootCreate1 && rootCreate2 &&
+        [LCReadText([realFooDir stringByAppendingPathComponent:rootCreated1])
+            isEqualToString:@"backup-v1-bytes"] &&
+        [LCReadText([realFooDir stringByAppendingPathComponent:rootCreated2])
+            isEqualToString:@"backup-v2-bytes"];
+    NSString *rootLatest = LCUpdaterTweakLatestBackupPath(opsRootLink, @"LinkedRoot/Foo.dylib");
+    NSString *rootReadName = nil;
+    NSData *rootReadData = LCUpdaterTweakReadLatestBackupData(opsRootLink, @"LinkedRoot/Foo.dylib",
+                                                              &rootReadName);
+    BOOL rootLookupOK = rootLatest.length &&
+        [rootLatest.lastPathComponent isEqualToString:rootCreated2] &&
+        rootReadData.length &&
+        [rootReadName isEqualToString:rootCreated2] &&
+        [[[NSString alloc] initWithData:rootReadData encoding:NSUTF8StringEncoding]
+            isEqualToString:@"backup-v2-bytes"];
+    BOOL rootPruneOK = LCUpdaterTweakPruneBackups(opsRootLink, @"LinkedRoot/Foo.dylib", 1) &&
+        ![fm fileExistsAtPath:[realFooDir stringByAppendingPathComponent:rootCreated1]] &&
+        [LCReadText([realFooDir stringByAppendingPathComponent:rootCreated2])
+            isEqualToString:@"backup-v2-bytes"];
+    failures += LCExpect(rootWrittenInsideReal && rootLookupOK && rootPruneOK,
+                         @"trusted backup root symlink is canonicalized for create, lookup, read, and prune");
+
+    [fm removeItemAtPath:tempRoot error:nil];
+    return failures == 0 ? 0 : 1;
+}

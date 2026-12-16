@@ -23,33 +23,45 @@
 // Copyright (c) 2026 LCAppUpdater contributors. MIT License.
 
 #import "LCUpdaterAppDownloads.h"
+#import "LCUpdaterArchivePolicy.h"
 #import "LCUpdaterCore.h"
 #import "LCUpdaterLocalization.h"
 #import "LCUpdaterLog.h"
+#import "LCUpdaterMachO.h"
 #import "LCUpdaterModel.h"
 #import "LCUpdaterService.h"
 #import <CommonCrypto/CommonDigest.h>
+#import <dirent.h>
+#import <errno.h>
+#import <fcntl.h>
+#import <limits.h>
+#import <sys/param.h>
+#import <sys/stat.h>
+#import <unistd.h>
 
 NSString * const LCUpdaterAppDownloadsDidChangeNotification = @"LCUpdaterAppDownloadsDidChange";
 NSString * const LCUpdaterAppArchiveKeepCountDefaultsKey = @"LCAppUpdaterAppArchiveKeepCount";
 NSString * const LCUpdaterAppDownloadResumeMapDefaultsKey = @"LCAppUpdaterDownloadResumeMap";
 NSString * const LCUpdaterAppDownloadedIPAsDefaultsKey = @"LCAppUpdaterDownloadedIPAs";
+NSString * const LCUpdaterAppDownloadsDeleteErrorDomain = @"LCAppUpdater.AppDownloads.Delete";
 const int64_t LCUpdaterAppArchiveMaxBytes = 2LL * 1024 * 1024 * 1024;
+static NSString * const kInstallHandoffsDefaultsKey = @"LCAppUpdaterInstallHandoffs";
 
 NSUInteger LCUpdaterAppArchiveKeepCount(void) {
     id stored = [[NSUserDefaults standardUserDefaults] objectForKey:LCUpdaterAppArchiveKeepCountDefaultsKey];
-    if ([stored isKindOfClass:[NSNumber class]]) {
-        NSInteger value = [(NSNumber *)stored integerValue];
-        if (value >= 1 && value <= 3) {
-            return (NSUInteger)value;
-        }
-    }
-    return 2;
+    return LCUpdaterNormalizeAppArchiveKeepCount(stored);
 }
 
 static NSString * const kResumeDataDirectoryName = @"LCAppUpdaterResumeData";
-/// How long an install handoff protects its file from pruning.
+/// Upper bound on how long an unconfirmed install handoff protects a file.
+/// Successful installs release it earlier once LiveContainer records them.
 static const NSTimeInterval LCUpdaterPruneProtectionInterval = 30 * 60;
+static const NSTimeInterval LCUpdaterReconcileTimerInterval = 1.0;
+static const NSTimeInterval LCUpdaterRetryDeleteBackoff = 1.5;
+static const NSTimeInterval LCUpdaterMarkerScanFastWindow = 30.0;
+static const NSTimeInterval LCUpdaterMarkerScanMediumWindow = 300.0;
+static const NSTimeInterval LCUpdaterMarkerScanMediumInterval = 5.0;
+static const NSTimeInterval LCUpdaterMarkerScanSlowInterval = 15.0;
 
 #pragma mark - Helpers
 
@@ -146,6 +158,281 @@ static NSError *LCUpdaterDownloadError(NSString *message) {
     return [NSError errorWithDomain:@"LCAppUpdater.AppDownloads" code:1 userInfo:@{NSLocalizedDescriptionKey: message ?: LCLocalized(@"下载失败")}];
 }
 
+static NSString *LCUpdaterFormatRetryDate(NSDate *date) {
+    if (!date) {
+        return @"";
+    }
+    static NSDateFormatter *formatter;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        formatter = [[NSDateFormatter alloc] init];
+        formatter.locale = [NSLocale localeWithLocaleIdentifier:LCUpdaterUsesEnglish() ? @"en_US" : @"zh_CN"];
+        formatter.dateStyle = NSDateFormatterShortStyle;
+        formatter.timeStyle = NSDateFormatterShortStyle;
+    });
+    return [formatter stringFromDate:date];
+}
+
+static NSError *LCUpdaterArchiveDeleteError(LCUpdaterAppDownloadsDeleteErrorCode code,
+                                            NSString *message,
+                                            NSError *underlying) {
+    NSMutableDictionary *userInfo = [NSMutableDictionary dictionary];
+    userInfo[NSLocalizedDescriptionKey] = message.length
+        ? message
+        : LCLocalizedFormat(@"删除 IPA 失败：%@。请稍后重试。", LCLocalized(@"未知错误"));
+    if (underlying) {
+        userInfo[NSUnderlyingErrorKey] = underlying;
+    }
+    return [NSError errorWithDomain:LCUpdaterAppDownloadsDeleteErrorDomain code:code userInfo:userInfo];
+}
+
+static NSError *LCUpdaterProtectedArchiveError(NSDate *expiry) {
+    NSString *message = LCLocalizedFormat(
+        @"该 IPA 仍处于安装保护期，LiveContainer 可能还在使用它。请等安装完成后重试；保护最晚于 %@ 自动解除。",
+        LCUpdaterFormatRetryDate(expiry));
+    return LCUpdaterArchiveDeleteError(LCUpdaterAppDownloadsDeleteErrorProtected, message, nil);
+}
+
+static NSError *LCUpdaterArchiveRemovalError(NSError *rawError) {
+    switch (LCUpdaterClassifyArchiveDeleteError(rawError)) {
+        case LCUpdaterArchiveDeleteFailureNotFound:
+            return LCUpdaterArchiveDeleteError(LCUpdaterAppDownloadsDeleteErrorNotFound,
+                                               LCLocalized(@"该 IPA 文件已不存在，列表已刷新。"),
+                                               rawError);
+        case LCUpdaterArchiveDeleteFailureBusy:
+            return LCUpdaterArchiveDeleteError(LCUpdaterAppDownloadsDeleteErrorBusy,
+                                               LCLocalized(@"该 IPA 文件正在被占用。请等待占用它的操作结束后重试。"),
+                                               rawError);
+        case LCUpdaterArchiveDeleteFailurePermissionDenied:
+            return LCUpdaterArchiveDeleteError(LCUpdaterAppDownloadsDeleteErrorPermissionDenied,
+                                               LCLocalized(@"没有权限删除该 IPA 文件。请检查文件权限后重试。"),
+                                               rawError);
+        case LCUpdaterArchiveDeleteFailureOther:
+        case LCUpdaterArchiveDeleteFailureNone:
+        default: {
+            NSString *detail = rawError.localizedDescription ?: LCLocalized(@"未知错误");
+            return LCUpdaterArchiveDeleteError(LCUpdaterAppDownloadsDeleteErrorFailed,
+                                               LCLocalizedFormat(@"删除 IPA 失败：%@。请稍后重试。", detail),
+                                               rawError);
+        }
+    }
+}
+
+static NSString *LCUpdaterArchivePathKey(NSString *path) {
+    return path.length ? path.stringByStandardizingPath : @"";
+}
+
+static NSDictionary *LCUpdaterReadPlistAtDirectoryFD(int directoryFd,
+                                                     NSString *fileName,
+                                                     struct stat *outStat) {
+    int fd = openat(directoryFd, fileName.fileSystemRepresentation,
+                    O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC);
+    if (fd < 0) {
+        return nil;
+    }
+    struct stat info;
+    memset(&info, 0, sizeof(info));
+    if (fstat(fd, &info) != 0 || !S_ISREG(info.st_mode) ||
+        info.st_size <= 0 || info.st_size > 8 * 1024 * 1024) {
+        close(fd);
+        return nil;
+    }
+    NSMutableData *data = [NSMutableData dataWithLength:(NSUInteger)info.st_size];
+    unsigned char *bytes = data.mutableBytes;
+    size_t total = 0;
+    while (total < (size_t)info.st_size) {
+        ssize_t count = read(fd, bytes + total, (size_t)info.st_size - total);
+        if (count < 0 && errno == EINTR) {
+            continue;
+        }
+        if (count <= 0) {
+            break;
+        }
+        total += (size_t)count;
+    }
+    close(fd);
+    if (total != (size_t)info.st_size) {
+        return nil;
+    }
+    id plist = [NSPropertyListSerialization propertyListWithData:data
+                                                         options:0
+                                                          format:NULL
+                                                           error:nil];
+    if (![plist isKindOfClass:[NSDictionary class]]) {
+        return nil;
+    }
+    if (outStat) {
+        *outStat = info;
+    }
+    return (NSDictionary *)plist;
+}
+
+static BOOL LCUpdaterResolvedPathIsStrictDescendant(const char *candidate,
+                                                    const char *directory) {
+    if (!candidate || !directory || !candidate[0] || !directory[0]) {
+        return NO;
+    }
+    size_t directoryLength = strlen(directory);
+    if (strcmp(candidate, directory) == 0 ||
+        strncmp(candidate, directory, directoryLength) != 0) {
+        return NO;
+    }
+    return directory[directoryLength - 1] == '/' || candidate[directoryLength] == '/';
+}
+
+static void LCUpdaterCollectInstalledMarkersAtRoot(
+    NSString *root,
+    NSSet<NSString *> *wantedBundleIDs,
+    NSDate *modifiedAfter,
+    NSMutableArray<LCUpdaterInstalledAppMarker *> *markers) {
+    const char *rootPath = root.fileSystemRepresentation;
+    char canonicalRoot[PATH_MAX];
+    if (!rootPath || !rootPath[0] || !realpath(rootPath, canonicalRoot)) {
+        return;
+    }
+    struct stat rootStat;
+    if (lstat(canonicalRoot, &rootStat) != 0 || !S_ISDIR(rootStat.st_mode)) {
+        return;
+    }
+    int rootFd = open(canonicalRoot, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+    if (rootFd < 0) {
+        return;
+    }
+    if (![NSString stringWithUTF8String:canonicalRoot].length) {
+        close(rootFd);
+        return;
+    }
+    int scanFd = dup(rootFd);
+    DIR *directory = scanFd >= 0 ? fdopendir(scanFd) : NULL;
+    if (!directory) {
+        if (scanFd >= 0) {
+            close(scanFd);
+        }
+        close(rootFd);
+        return;
+    }
+    struct dirent *entry = NULL;
+    while ((entry = readdir(directory)) != NULL) {
+        NSString *name = [NSString stringWithUTF8String:entry->d_name];
+        if (!name.length || ![name hasSuffix:@".app"] || [name hasPrefix:@"."] ||
+            [name rangeOfString:@"/"].location != NSNotFound) {
+            continue;
+        }
+        int bundleFd = openat(rootFd, entry->d_name,
+                              O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+        if (bundleFd < 0) {
+            continue;
+        }
+        char resolvedBundle[MAXPATHLEN];
+        BOOL bundleContained = fcntl(bundleFd, F_GETPATH, resolvedBundle) == 0 &&
+            LCUpdaterResolvedPathIsStrictDescendant(resolvedBundle, canonicalRoot);
+        if (!bundleContained) {
+            close(bundleFd);
+            continue;
+        }
+        struct stat lcFileStat;
+        memset(&lcFileStat, 0, sizeof(lcFileStat));
+        NSDictionary *lcInfo = LCUpdaterReadPlistAtDirectoryFD(bundleFd, @"LCAppInfo.plist", &lcFileStat);
+        NSDictionary *info = LCUpdaterReadPlistAtDirectoryFD(bundleFd, @"Info.plist", NULL);
+        if (!lcInfo || !info) {
+            close(bundleFd);
+            continue;
+        }
+        if (modifiedAfter) {
+            NSTimeInterval modifiedSeconds = (NSTimeInterval)lcFileStat.st_mtimespec.tv_sec +
+                (NSTimeInterval)lcFileStat.st_mtimespec.tv_nsec / 1000000000.0;
+            NSDate *modified = [NSDate dateWithTimeIntervalSince1970:modifiedSeconds];
+            if (modified && [modified compare:modifiedAfter] == NSOrderedAscending) {
+                close(bundleFd);
+                continue;
+            }
+        }
+        NSDate *installed = LCSafeDate(lcInfo[@"installationDate"]);
+        if (!installed) {
+            close(bundleFd);
+            continue;
+        }
+        NSString *bundle = LCUpdaterObservedInstalledBundleIdentifier(info[@"CFBundleIdentifier"], lcInfo);
+        if (!bundle.length) {
+            close(bundleFd);
+            continue;
+        }
+        if (wantedBundleIDs.count > 0 &&
+            ![wantedBundleIDs containsObject:bundle.lowercaseString]) {
+            close(bundleFd);
+            continue;
+        }
+        id rawExecutable = info[@"CFBundleExecutable"];
+        NSString *executableName = [rawExecutable isKindOfClass:[NSString class]]
+            ? (NSString *)rawExecutable
+            : nil;
+        BOOL installationSucceeded = executableName.length > 0 &&
+            LCUpdaterBundleMainExecutableIsValidAtDirectoryFD(bundleFd, executableName);
+        close(bundleFd);
+        NSString *bundlePath = [[NSString stringWithUTF8String:resolvedBundle] copy];
+        [markers addObject:[LCUpdaterInstalledAppMarker markerWithBundleIdentifier:bundle
+                                                                  installationDate:installed
+                                                                        bundlePath:bundlePath
+                                                             installationSucceeded:installationSucceeded]];
+    }
+    closedir(directory);
+    close(rootFd);
+}
+
+/// Read installation timestamps from LiveContainer's installed app metadata.
+/// LiveContainer writes installationDate to LCAppInfo.plist after it has
+/// moved the bundle and finished its install/sign pass. Invalid archives,
+/// extraction failures and cancelling the replace prompt return before that
+/// write. LiveContainer also writes installationDate after a signing error,
+/// so success is verified only from the bundle's actual main executable:
+/// symlink-free bundle and executable traversal, the installed bundle's
+/// Info.plist identity, and a regular signed arm64 MH_EXECUTE accepted by the
+/// same kernel check LiveContainer uses. App-bundle dontSign/is32bit metadata
+/// and LCAppInfo bundle-ID overrides are untrusted and never grant success.
+/// This helper does no UIKit work and is safe on the serial queue.
+static NSArray<LCUpdaterInstalledAppMarker *> *LCUpdaterInstalledAppMarkers(
+    NSSet<NSString *> *wantedBundleIDs,
+    NSDate * _Nullable modifiedAfter) {
+    NSMutableArray<LCUpdaterInstalledAppMarker *> *markers = [NSMutableArray array];
+    NSString *home = LCUpdaterHomePath();
+    if (home.length) {
+        NSString *root = [home stringByAppendingPathComponent:@"Documents/Applications"];
+        LCUpdaterCollectInstalledMarkersAtRoot(root, wantedBundleIDs, modifiedAfter, markers);
+    }
+    NSString *group = LCUpdaterAppGroupPath();
+    if (group.length) {
+        NSString *root = [[group stringByAppendingPathComponent:@"LiveContainer"]
+            stringByAppendingPathComponent:@"Applications"];
+        LCUpdaterCollectInstalledMarkersAtRoot(root, wantedBundleIDs, modifiedAfter, markers);
+    }
+    return markers;
+}
+
+@interface LCUpdaterInstallHandoff : NSObject
+@property (nonatomic, copy) NSString *path;
+@property (nonatomic, copy, nullable) NSString *bundleIdentifier;
+@property (nonatomic, strong) NSDate *handoffDate;
+@property (nonatomic, assign) BOOL completed;
+/// In-memory retry gate for automatic deletion; not persisted.
+@property (nonatomic, strong, nullable) NSDate *lastDeleteAttempt;
+- (NSDate *)protectionExpiry;
+- (NSDictionary *)dictionaryValue;
+@end
+
+@implementation LCUpdaterInstallHandoff
+- (NSDate *)protectionExpiry {
+    return [self.handoffDate dateByAddingTimeInterval:LCUpdaterPruneProtectionInterval];
+}
+- (NSDictionary *)dictionaryValue {
+    NSMutableDictionary *dict = [NSMutableDictionary dictionary];
+    if (self.path.length) { dict[@"path"] = self.path; }
+    if (self.bundleIdentifier.length) { dict[@"bundleIdentifier"] = self.bundleIdentifier; }
+    dict[@"handoffDate"] = @([self.handoffDate timeIntervalSince1970]);
+    dict[@"completed"] = @(self.completed);
+    return dict;
+}
+@end
+
 static NSError *LCUpdaterDownloadCancelledError(void); // defined with the delegate, used by cancelDownload:
 
 @interface LCUpdaterAppDownload ()
@@ -229,8 +516,12 @@ static NSError *LCUpdaterDownloadCancelledError(void); // defined with the deleg
 @property (nonatomic, strong) NSMutableDictionary<NSURLSessionDownloadTask *, LCUpdaterAppDownload *> *byTask;
 /// Remote URL string -> waiters attached while in flight.
 @property (nonatomic, strong) NSMutableDictionary<NSString *, NSMutableArray<void (^)(LCUpdaterAppDownload *, NSURL * _Nullable, NSError * _Nullable)> *> *waitersByURL;
-/// path -> protection expiry.
-@property (nonatomic, strong) NSMutableDictionary<NSString *, NSDate *> *protectedPaths;
+/// standardized path -> install handoff state (queue-only).
+@property (nonatomic, strong) NSMutableDictionary<NSString *, LCUpdaterInstallHandoff *> *handoffs;
+/// Timestamp of the last installed-app metadata scan (queue-only).
+@property (nonatomic, strong, nullable) NSDate *lastMarkerScanDate;
+/// Main-thread timer while any handoff is pending or awaiting retry.
+@property (nonatomic, strong, nullable) NSTimer *reconcileTimer;
 /// Serial batch state: pending requests (each @{request, batch}), the
 /// current download, and per-batch accumulated results + completions.
 @property (nonatomic, strong) NSMutableArray<NSDictionary *> *batchQueue;
@@ -238,6 +529,11 @@ static NSError *LCUpdaterDownloadCancelledError(void); // defined with the deleg
 @property (nonatomic, strong) NSMutableDictionary<NSString *, NSMutableDictionary *> *batchResults;
 @property (nonatomic, strong) NSMutableDictionary<NSString *, void (^)(NSArray<NSDictionary *> *, NSArray<NSDictionary *> *, NSArray<NSDictionary *> *)> *batchCompletions;
 @property (nonatomic, assign) NSUInteger batchSerial;
+- (BOOL)reconcileInstallHandoffsOnQueueForce:(BOOL)force;
+- (NSTimeInterval)markerScanIntervalOnQueue:(NSDate *)now;
+- (void)persistHandoffsOnQueue;
+- (void)restoreInstallHandoffsOnQueue;
+- (void)syncReconcileTimerForPending:(BOOL)pending;
 @end
 
 @implementation LCUpdaterAppDownloadManager
@@ -259,7 +555,7 @@ static NSError *LCUpdaterDownloadCancelledError(void); // defined with the deleg
         _byURL = [NSMutableDictionary dictionary];
         _byTask = [NSMutableDictionary dictionary];
         _waitersByURL = [NSMutableDictionary dictionary];
-        _protectedPaths = [NSMutableDictionary dictionary];
+        _handoffs = [NSMutableDictionary dictionary];
         _batchQueue = [NSMutableArray array];
         _batchResults = [NSMutableDictionary dictionary];
         _batchCompletions = [NSMutableDictionary dictionary];
@@ -272,7 +568,10 @@ static NSError *LCUpdaterDownloadCancelledError(void); // defined with the deleg
         [self restorePausedDownloads];
         [self reconnectInFlightTasks];
         dispatch_async(_queue, ^{
+            [self restoreInstallHandoffsOnQueue];
             [self removeStaleStagingFiles];
+            BOOL pending = [self reconcileInstallHandoffsOnQueueForce:YES];
+            [self syncReconcileTimerForPending:pending];
         });
     }
     return self;
@@ -286,7 +585,8 @@ static NSError *LCUpdaterDownloadCancelledError(void); // defined with the deleg
     NSString *dir = [self archiveDirectory];
     for (NSString *name in [fm contentsOfDirectoryAtPath:dir error:nil] ?: @[]) {
         if ([name hasSuffix:@".part"]) {
-            [fm removeItemAtPath:[dir stringByAppendingPathComponent:name] error:nil];
+            NSString *path = [dir stringByAppendingPathComponent:name];
+            LCUpdaterRemoveContainedRegularFile(path, dir, nil);
         }
     }
 }
@@ -383,10 +683,9 @@ willPerformHTTPRedirection:(NSHTTPURLResponse *)response
 }
 
 - (nullable NSURL *)archivedFileURLForAppName:(NSString *)appName version:(NSString *)version bundleIdentifier:(nullable NSString *)bundleIdentifier {
-    NSFileManager *fm = [NSFileManager defaultManager];
     NSString *dir = [self archiveDirectory];
     NSString *newPath = [dir stringByAppendingPathComponent:[LCUpdaterAppDownloadManager archiveFileNameForAppName:appName version:version bundleIdentifier:bundleIdentifier]];
-    if ([fm fileExistsAtPath:newPath]) {
+    if (LCUpdaterPathIsContainedInDirectory(newPath, dir, YES)) {
         return [NSURL fileURLWithPath:newPath];
     }
     // Legacy 1.5.17 file without the bundle-ID hash: accept it, but
@@ -394,7 +693,7 @@ willPerformHTTPRedirection:(NSHTTPURLResponse *)response
     // name to a different bundle ID.
     NSString *oldName = [NSString stringWithFormat:@"%@_%@.ipa", LCUpdaterSanitizeFileComponent(appName), LCUpdaterSanitizeFileComponent(version)];
     NSString *oldPath = [dir stringByAppendingPathComponent:oldName];
-    if ([fm fileExistsAtPath:oldPath]) {
+    if (LCUpdaterPathIsContainedInDirectory(oldPath, dir, YES)) {
         NSString *indexedBid = [self archiveBundleIDIndex][oldName];
         if (!indexedBid.length || !bundleIdentifier.length || [indexedBid isEqualToString:bundleIdentifier]) {
             return [NSURL fileURLWithPath:oldPath];
@@ -546,8 +845,10 @@ static NSRange LCUpdaterRangeOfArchiveHashInBaseName(NSString *base) {
             continue;
         }
         NSString *path = [dir stringByAppendingPathComponent:name];
-        NSDictionary *attrs = [fm attributesOfItemAtPath:path error:nil];
-        if (!attrs) {
+        struct stat fileStat;
+        memset(&fileStat, 0, sizeof(fileStat));
+        if (lstat(path.fileSystemRepresentation, &fileStat) != 0 ||
+            !S_ISREG(fileStat.st_mode)) {
             continue;
         }
         LCUpdaterArchivedIPA *archived = [[LCUpdaterArchivedIPA alloc] init];
@@ -563,8 +864,10 @@ static NSRange LCUpdaterRangeOfArchiveHashInBaseName(NSString *base) {
         archived.version = version ?: @"";
         archived.filePath = path;
         archived.fileName = name;
-        archived.size = [(NSNumber *)attrs[NSFileSize] longLongValue];
-        archived.modifiedDate = attrs[NSFileModificationDate];
+        archived.size = (int64_t)fileStat.st_size;
+        archived.modifiedDate = [NSDate dateWithTimeIntervalSince1970:
+            (NSTimeInterval)fileStat.st_mtimespec.tv_sec +
+            (NSTimeInterval)fileStat.st_mtimespec.tv_nsec / 1000000000.0];
         archived.bundleIdentifier = LCSafeString(entry[@"bundleIdentifier"]);
         [out addObject:archived];
     }
@@ -600,25 +903,268 @@ static NSRange LCUpdaterRangeOfArchiveHashInBaseName(NSString *base) {
     return result ?: @[];
 }
 
-- (void)protectPathFromPruning:(NSString *)path {
+- (void)persistHandoffsOnQueue {
+    NSArray<LCUpdaterInstallHandoff *> *sorted = [[_handoffs allValues] sortedArrayUsingComparator:^NSComparisonResult(LCUpdaterInstallHandoff *a, LCUpdaterInstallHandoff *b) {
+        return [a.path compare:b.path];
+    }];
+    NSMutableArray<NSDictionary *> *items = [NSMutableArray arrayWithCapacity:sorted.count];
+    for (LCUpdaterInstallHandoff *handoff in sorted) {
+        [items addObject:[handoff dictionaryValue]];
+    }
+    [[NSUserDefaults standardUserDefaults] setObject:items forKey:kInstallHandoffsDefaultsKey];
+}
+
+- (void)restoreInstallHandoffsOnQueue {
+    NSString *archiveDir = [self archiveDirectory];
+    NSArray *stored = [[NSUserDefaults standardUserDefaults] arrayForKey:kInstallHandoffsDefaultsKey] ?: @[];
+    for (id item in stored) {
+        NSString *key = nil;
+        NSString *bundleIdentifier = nil;
+        NSDate *handoffDate = nil;
+        if (!LCUpdaterParseInstallHandoffRecord(item, archiveDir, &key,
+                                                &bundleIdentifier, &handoffDate)) {
+            continue;
+        }
+        LCUpdaterInstallHandoff *handoff = [[LCUpdaterInstallHandoff alloc] init];
+        handoff.path = key;
+        handoff.bundleIdentifier = bundleIdentifier;
+        handoff.handoffDate = handoffDate;
+        // Never trust a persisted completed flag: require fresh marker
+        // reconciliation before automatic deletion after a relaunch.
+        handoff.completed = NO;
+        _handoffs[key] = handoff;
+    }
+    if (stored.count > 0) {
+        [self persistHandoffsOnQueue];
+    }
+}
+
+- (NSTimeInterval)markerScanIntervalOnQueue:(NSDate *)now {
+    NSTimeInterval youngestAge = -1;
+    for (LCUpdaterInstallHandoff *handoff in [_handoffs allValues]) {
+        if (handoff.completed || !handoff.bundleIdentifier.length) {
+            continue;
+        }
+        NSTimeInterval age = MAX(0, [now timeIntervalSinceDate:handoff.handoffDate]);
+        if (youngestAge < 0 || age < youngestAge) {
+            youngestAge = age;
+        }
+    }
+    // Poll quickly while an install normally finishes, then back off for the
+    // remainder of the 30-minute protection ceiling. Manual deletion and
+    // foreground activation always force an immediate scan.
+    if (youngestAge < 0 || youngestAge < LCUpdaterMarkerScanFastWindow) {
+        return LCUpdaterReconcileTimerInterval;
+    }
+    if (youngestAge < LCUpdaterMarkerScanMediumWindow) {
+        return LCUpdaterMarkerScanMediumInterval;
+    }
+    return LCUpdaterMarkerScanSlowInterval;
+}
+
+- (void)syncReconcileTimerForPending:(BOOL)pending {
+    if (![NSThread isMainThread]) {
+        __weak typeof(self) weakSelf = self;
+        dispatch_async(dispatch_get_main_queue(), ^{
+            [weakSelf syncReconcileTimerForPending:pending];
+        });
+        return;
+    }
+    if (pending) {
+        if (_reconcileTimer) {
+            return;
+        }
+        __weak typeof(self) weakSelf = self;
+        NSTimer *timer = [NSTimer timerWithTimeInterval:LCUpdaterReconcileTimerInterval repeats:YES block:^(__unused NSTimer *timer) {
+            LCUpdaterAppDownloadManager *strongSelf = weakSelf;
+            if (!strongSelf) {
+                return;
+            }
+            dispatch_async(strongSelf->_queue, ^{
+                BOOL stillPending = [strongSelf reconcileInstallHandoffsOnQueueForce:NO];
+                [strongSelf syncReconcileTimerForPending:stillPending];
+            });
+        }];
+        timer.tolerance = 0.2;
+        [[NSRunLoop mainRunLoop] addTimer:timer forMode:NSRunLoopCommonModes];
+        _reconcileTimer = timer;
+    } else {
+        [_reconcileTimer invalidate];
+        _reconcileTimer = nil;
+    }
+}
+
+- (void)beginInstallHandoffForPath:(NSString *)path bundleIdentifier:(nullable NSString *)bundleIdentifier {
     if (!path.length) {
         return;
     }
+    NSString *key = LCUpdaterArchivePathKey(path);
+    LCUpdaterInstallHandoff *handoff = [[LCUpdaterInstallHandoff alloc] init];
+    handoff.path = key;
+    handoff.bundleIdentifier = bundleIdentifier.length ? bundleIdentifier : nil;
+    // Capture the timestamp on the caller's thread so a busy serial queue can
+    // never make the handoff appear newer than an immediately finished install.
+    handoff.handoffDate = [NSDate date];
+    handoff.completed = NO;
     dispatch_async(_queue, ^{
-        self->_protectedPaths[path] = [NSDate dateWithTimeIntervalSinceNow:LCUpdaterPruneProtectionInterval];
+        self->_handoffs[key] = handoff;
+        self->_lastMarkerScanDate = nil;
+        [self persistHandoffsOnQueue];
+        LCUpdaterLog(@"Install handoff recorded: %@ (bundle %@)", key.lastPathComponent, handoff.bundleIdentifier ?: @"unknown");
+        [self syncReconcileTimerForPending:YES];
     });
 }
 
-- (BOOL)isPathProtected:(NSString *)path {
-    NSDate *until = _protectedPaths[path];
-    if (!until) {
+- (void)protectPathFromPruning:(NSString *)path {
+    [self beginInstallHandoffForPath:path bundleIdentifier:nil];
+}
+
+- (void)reconcileInstallHandoffs {
+    dispatch_async(_queue, ^{
+        BOOL pending = [self reconcileInstallHandoffsOnQueueForce:YES];
+        [self syncReconcileTimerForPending:pending];
+    });
+}
+
+/// Inspect LiveContainer's installed-app metadata and advance every handoff.
+/// Must be called on _queue. Returns YES while another reconcile is needed.
+- (BOOL)reconcileInstallHandoffsOnQueueForce:(BOOL)force {
+    if (_handoffs.count == 0) {
         return NO;
     }
-    if ([until timeIntervalSinceNow] <= 0) {
-        [_protectedPaths removeObjectForKey:path];
-        return NO;
+    NSDate *now = [NSDate date];
+    NSString *archiveDir = [self archiveDirectory];
+
+    NSMutableArray<LCUpdaterPendingHandoffSummary *> *pending = [NSMutableArray array];
+    NSDate *earliestHandoffDate = nil;
+    BOOL hasIdentifiedPending = NO;
+    for (NSString *path in _handoffs) {
+        LCUpdaterInstallHandoff *handoff = _handoffs[path];
+        if (handoff.completed || [handoff.protectionExpiry timeIntervalSinceDate:now] <= 0) {
+            continue;
+        }
+        [pending addObject:[LCUpdaterPendingHandoffSummary summaryWithPath:path
+                                                          bundleIdentifier:handoff.bundleIdentifier
+                                                               handoffDate:handoff.handoffDate]];
+        if (handoff.bundleIdentifier.length) {
+            hasIdentifiedPending = YES;
+            if (!earliestHandoffDate ||
+                [handoff.handoffDate compare:earliestHandoffDate] == NSOrderedAscending) {
+                earliestHandoffDate = handoff.handoffDate;
+            }
+        }
     }
-    return YES;
+
+    NSArray<LCUpdaterInstalledAppMarker *> *markers = nil;
+    if (hasIdentifiedPending) {
+        NSTimeInterval interval = [self markerScanIntervalOnQueue:now];
+        NSDate *lastScan = _lastMarkerScanDate;
+        if (force || !lastScan || [now timeIntervalSinceDate:lastScan] >= interval) {
+            NSMutableSet<NSString *> *wantedBundles = [NSMutableSet set];
+            for (LCUpdaterPendingHandoffSummary *summary in pending) {
+                if (summary.bundleIdentifier.length) {
+                    [wantedBundles addObject:summary.bundleIdentifier.lowercaseString];
+                }
+            }
+            NSDate *modifiedAfter = earliestHandoffDate
+                ? [earliestHandoffDate dateByAddingTimeInterval:-2.0]
+                : nil;
+            markers = LCUpdaterInstalledAppMarkers(wantedBundles, modifiedAfter);
+            _lastMarkerScanDate = now;
+        }
+    }
+
+    BOOL changed = NO;
+    NSUInteger keep = LCUpdaterAppArchiveKeepCount();
+    NSSet<NSString *> *finishedPaths = markers
+        ? LCUpdaterFinishedHandoffPaths(pending, markers)
+        : [NSSet set];
+    NSSet<NSString *> *autoDeletePaths = (markers && keep == 0)
+        ? LCUpdaterAutoDeleteHandoffPaths(pending, markers)
+        : [NSSet set];
+    for (NSString *path in [_handoffs.allKeys copy]) {
+        LCUpdaterInstallHandoff *handoff = _handoffs[path];
+        NSDate *expiry = handoff.protectionExpiry;
+        BOOL expired = [expiry timeIntervalSinceDate:now] <= 0;
+        if (!LCUpdaterPathIsContainedInDirectory(path, archiveDir, YES)) {
+            [_handoffs removeObjectForKey:path];
+            [self removeArchiveIndexForFileName:path.lastPathComponent];
+            changed = YES;
+            LCUpdaterLog(@"Install handoff dropped (archive missing or unsafe): %@", path.lastPathComponent);
+            continue;
+        }
+        if (!handoff.completed) {
+            if (expired) {
+                [_handoffs removeObjectForKey:path];
+                changed = YES;
+                LCUpdaterLog(@"Install handoff protection expired: %@", path.lastPathComponent);
+                continue;
+            }
+            if (![finishedPaths containsObject:path]) {
+                continue;
+            }
+            if (keep == 0 && [autoDeletePaths containsObject:path]) {
+                handoff.completed = YES;
+                changed = YES;
+                LCUpdaterLog(@"Install handoff confirmed: %@", path.lastPathComponent);
+            } else {
+                // LiveContainer wrote installationDate, so it is no longer
+                // reading the IPA. Release manual protection, but retain the
+                // archive when signing failed, the keep count is non-zero, or
+                // overlapping handoffs make attribution ambiguous.
+                [_handoffs removeObjectForKey:path];
+                changed = YES;
+                LCUpdaterLog(@"Install finished; releasing protection and retaining archive: %@",
+                             path.lastPathComponent);
+                continue;
+            }
+        }
+        if (!handoff.completed) {
+            continue;
+        }
+        if (expired) {
+            [_handoffs removeObjectForKey:path];
+            changed = YES;
+            LCUpdaterLog(@"Completed install handoff expired before auto-delete: %@", path.lastPathComponent);
+            continue;
+        }
+        BOOL recentlyAttempted = handoff.lastDeleteAttempt &&
+            [now timeIntervalSinceDate:handoff.lastDeleteAttempt] < LCUpdaterRetryDeleteBackoff;
+        if (!LCUpdaterShouldAutoDeleteAfterInstall(keep, handoff.completed, recentlyAttempted)) {
+            if (keep > 0) {
+                [_handoffs removeObjectForKey:path];
+                changed = YES;
+                LCUpdaterLog(@"Install handoff released (retaining %lu): %@", (unsigned long)keep, path.lastPathComponent);
+            }
+            continue;
+        }
+        handoff.lastDeleteAttempt = now;
+        NSError *rawError = nil;
+        if (LCUpdaterRemoveContainedRegularFile(path, archiveDir, &rawError)) {
+            [self removeArchiveIndexForFileName:path.lastPathComponent];
+            [_handoffs removeObjectForKey:path];
+            changed = YES;
+            LCUpdaterLog(@"Archive auto-deleted after confirmed install (keep 0): %@", path.lastPathComponent);
+        } else {
+            LCUpdaterArchiveDeleteFailure failure = LCUpdaterClassifyArchiveDeleteError(rawError);
+            if (failure == LCUpdaterArchiveDeleteFailureBusy) {
+                LCUpdaterLog(@"Auto-delete deferred (busy): %@", path.lastPathComponent);
+            } else {
+                if (failure == LCUpdaterArchiveDeleteFailureNotFound) {
+                    [self removeArchiveIndexForFileName:path.lastPathComponent];
+                }
+                [_handoffs removeObjectForKey:path];
+                changed = YES;
+                LCUpdaterLog(@"Auto-delete failed; retained file and released handoff: %@ (%@)",
+                             path.lastPathComponent, rawError.localizedDescription ?: @"unknown error");
+            }
+        }
+    }
+    if (changed) {
+        [self persistHandoffsOnQueue];
+        [self postChangeNotification];
+    }
+    return _handoffs.count > 0;
 }
 
 #pragma mark - Downloads
@@ -1108,8 +1654,8 @@ didFinishDownloadingToURL:(NSURL *)location {
         NSString *staged = [[dir stringByAppendingPathComponent:fileName] stringByAppendingString:@".part"];
         // Same version re-downloaded (e.g. re-tagged): the old staging
         // file, if any, is replaced.
-        if ([fm fileExistsAtPath:staged]) {
-            [fm removeItemAtPath:staged error:nil];
+        if (LCUpdaterPathIsContainedInDirectory(staged, dir, YES)) {
+            LCUpdaterRemoveContainedRegularFile(staged, dir, nil);
         }
         if (![fm moveItemAtPath:location.path toPath:staged error:nil]) {
             download.finishErrorMessage = LCLocalized(@"无法保存下载的 IPA 文件。");
@@ -1143,10 +1689,11 @@ didFinishDownloadingToURL:(NSURL *)location {
         return; // already handled (pause/cancel path owns the state)
     }
     NSFileManager *fm = [NSFileManager defaultManager];
+    NSString *archiveDir = [self archiveDirectory];
     if (download.state != LCUpdaterAppDownloadStateDownloading) {
         // Paused/cancelled while verification was queued: drop the
         // staging file; the pause/cancel path owns the state now.
-        [fm removeItemAtPath:staged error:nil];
+        LCUpdaterRemoveContainedRegularFile(staged, archiveDir, nil);
         download.stagedPath = nil;
         download.verifying = NO;
         LCUpdaterLog(@"Staged download dropped (no longer downloading): %@ %@", download.appName, download.version);
@@ -1163,8 +1710,8 @@ didFinishDownloadingToURL:(NSURL *)location {
     }
     if (!failure) {
         // Same version re-downloaded (e.g. re-tagged): replace the old file.
-        if ([fm fileExistsAtPath:dest]) {
-            [fm removeItemAtPath:dest error:nil];
+        if (LCUpdaterPathIsContainedInDirectory(dest, archiveDir, YES)) {
+            LCUpdaterRemoveContainedRegularFile(dest, archiveDir, nil);
         }
         if (![fm moveItemAtPath:staged toPath:dest error:nil]) {
             failure = LCLocalized(@"无法保存下载的 IPA 文件。");
@@ -1173,7 +1720,7 @@ didFinishDownloadingToURL:(NSURL *)location {
     download.stagedPath = nil;
     download.verifying = NO;
     if (failure) {
-        [fm removeItemAtPath:staged error:nil];
+        LCUpdaterRemoveContainedRegularFile(staged, archiveDir, nil);
         download.finishErrorMessage = failure;
         [self completeDownload:download archivedFileURL:nil error:LCUpdaterDownloadError(failure)];
         return;
@@ -1246,51 +1793,39 @@ didCompleteWithError:(nullable NSError *)error {
 - (void)pruneArchivesExceptPath:(nullable NSString *)exceptPath {
     NSUInteger keep = LCUpdaterAppArchiveKeepCount();
     NSArray<LCUpdaterArchivedIPA *> *all = [self scanArchivedIPAs]; // newest first
-    NSFileManager *fm = [NSFileManager defaultManager];
-    NSMutableDictionary<NSString *, NSMutableArray<LCUpdaterArchivedIPA *> *> *byApp = [NSMutableDictionary dictionary];
+    NSMutableArray<LCUpdaterArchivePlanEntry *> *entries = [NSMutableArray arrayWithCapacity:all.count];
     for (LCUpdaterArchivedIPA *item in all) {
         NSString *key = item.bundleIdentifier.length ? item.bundleIdentifier : item.appName;
-        NSMutableArray *group = byApp[key];
-        if (!group) {
-            group = [NSMutableArray array];
-            byApp[key] = group;
-        }
-        [group addObject:item];
+        NSString *entryPath = LCUpdaterArchivePathKey(item.filePath);
+        [entries addObject:[LCUpdaterArchivePlanEntry entryWithPath:entryPath
+                                                          groupKey:key
+                                                              size:item.size]];
     }
-    NSMutableSet<NSString *> *deleted = [NSMutableSet set];
-    for (NSString *appName in byApp) {
-        NSArray<LCUpdaterArchivedIPA *> *group = byApp[appName]; // newest first
-        for (NSUInteger i = keep; i < group.count; i++) {
-            LCUpdaterArchivedIPA *item = group[i];
-            if ([item.filePath isEqualToString:exceptPath] || [self isPathProtected:item.filePath]) {
-                continue;
-            }
-            if ([fm removeItemAtPath:item.filePath error:nil]) {
-                [deleted addObject:item.filePath];
-                [self removeArchiveIndexForFileName:item.fileName];
-                LCUpdaterLog(@"Archive pruned (keep %lu): %@", (unsigned long)keep, item.fileName);
-            }
+    NSMutableSet<NSString *> *protectedPaths = [NSMutableSet set];
+    NSDate *now = [NSDate date];
+    for (NSString *path in _handoffs) {
+        LCUpdaterInstallHandoff *handoff = _handoffs[path];
+        if (handoff.completed || [handoff.protectionExpiry timeIntervalSinceDate:now] > 0) {
+            [protectedPaths addObject:path];
         }
     }
-    int64_t total = 0;
-    NSMutableArray<LCUpdaterArchivedIPA *> *remaining = [NSMutableArray array];
-    for (LCUpdaterArchivedIPA *item in [self scanArchivedIPAs]) {
-        if ([deleted containsObject:item.filePath]) {
-            continue;
-        }
-        total += item.size;
-        [remaining addObject:item];
-    }
-    // remaining is newest first; delete oldest first.
-    for (NSInteger i = (NSInteger)remaining.count - 1; i >= 0 && total > LCUpdaterAppArchiveMaxBytes; i--) {
-        LCUpdaterArchivedIPA *item = remaining[(NSUInteger)i];
-        if ([item.filePath isEqualToString:exceptPath] || [self isPathProtected:item.filePath]) {
-            continue;
-        }
-        if ([fm removeItemAtPath:item.filePath error:nil]) {
-            total -= item.size;
-            [self removeArchiveIndexForFileName:item.fileName];
-            LCUpdaterLog(@"Archive pruned (2 GB cap): %@", item.fileName);
+    NSString *exceptKey = LCUpdaterArchivePathKey(exceptPath);
+    NSArray<LCUpdaterArchivePlanEntry *> *plan = LCUpdaterPlanArchivePruning(
+        entries,
+        keep,
+        LCUpdaterAppArchiveMaxBytes,
+        protectedPaths,
+        exceptKey.length ? exceptKey : nil);
+    NSString *archiveDir = [self archiveDirectory];
+    for (LCUpdaterArchivePlanEntry *entry in plan) {
+        NSError *rawError = nil;
+        if (LCUpdaterRemoveContainedRegularFile(entry.path, archiveDir, &rawError)) {
+            [self removeArchiveIndexForFileName:entry.path.lastPathComponent];
+            LCUpdaterLog(@"Archive pruned: %@", entry.path.lastPathComponent);
+        } else if (LCUpdaterClassifyArchiveDeleteError(rawError) == LCUpdaterArchiveDeleteFailureNotFound) {
+            [self removeArchiveIndexForFileName:entry.path.lastPathComponent];
+        } else {
+            LCUpdaterLog(@"Archive prune failed: %@ (%@)", entry.path.lastPathComponent, rawError.localizedDescription ?: @"unknown error");
         }
     }
 }
@@ -1299,29 +1834,84 @@ didCompleteWithError:(nullable NSError *)error {
 
 - (void)pruneArchivesNow {
     dispatch_async(_queue, ^{
+        [self reconcileInstallHandoffsOnQueueForce:YES];
         [self pruneArchivesExceptPath:nil];
         [self postChangeNotification];
     });
 }
 
-- (void)deleteArchivedIPA:(LCUpdaterArchivedIPA *)archived completion:(nullable void (^)(BOOL success))completion {
+- (void)deleteArchivedIPA:(LCUpdaterArchivedIPA *)archived completion:(nullable void (^)(NSError * _Nullable error))completion {
     [self deleteArchivedFileAtPath:archived.filePath completion:completion];
 }
 
-- (void)deleteArchivedFileAtPath:(NSString *)path completion:(nullable void (^)(BOOL success))completion {
-    dispatch_async(_queue, ^{
-        BOOL ok = NO;
-        if (path.length && ![self isPathProtected:path]) {
-            ok = [[NSFileManager defaultManager] removeItemAtPath:path error:nil];
-            if (ok) {
-                [self removeArchiveIndexForFileName:path.lastPathComponent];
-                LCUpdaterLog(@"Archive deleted: %@", path.lastPathComponent);
-            }
+- (void)deleteArchivedFileAtPath:(NSString *)path completion:(nullable void (^)(NSError * _Nullable error))completion {
+    if (!path.length) {
+        if (completion) {
+            NSError *error = LCUpdaterArchiveDeleteError(LCUpdaterAppDownloadsDeleteErrorNotFound,
+                                                         LCLocalized(@"该 IPA 文件已不存在，列表已刷新。"), nil);
+            dispatch_async(dispatch_get_main_queue(), ^{
+                completion(error);
+            });
         }
-        [self postChangeNotification];
+        return;
+    }
+    NSString *key = LCUpdaterArchivePathKey(path);
+    dispatch_async(_queue, ^{
+        NSString *archiveDir = [self archiveDirectory];
+        BOOL existedBefore = LCUpdaterPathIsContainedInDirectory(key, archiveDir, YES);
+        [self reconcileInstallHandoffsOnQueueForce:YES];
+        NSError *result = nil;
+        BOOL changed = NO;
+        LCUpdaterInstallHandoff *handoff = _handoffs[key];
+        if (handoff && !handoff.completed && [handoff.protectionExpiry timeIntervalSinceNow] > 0) {
+            result = LCUpdaterProtectedArchiveError(handoff.protectionExpiry);
+        } else if (LCUpdaterPathIsContainedInDirectory(key, archiveDir, YES)) {
+            NSError *rawError = nil;
+            if (LCUpdaterRemoveContainedRegularFile(key, archiveDir, &rawError)) {
+                [self removeArchiveIndexForFileName:key.lastPathComponent];
+                [_handoffs removeObjectForKey:key];
+                [self persistHandoffsOnQueue];
+                changed = YES;
+                LCUpdaterLog(@"Archive deleted: %@", key.lastPathComponent);
+            } else {
+                result = LCUpdaterArchiveRemovalError(rawError);
+                LCUpdaterArchiveDeleteFailure failure = LCUpdaterClassifyArchiveDeleteError(rawError);
+                if (failure == LCUpdaterArchiveDeleteFailureNotFound) {
+                    [self removeArchiveIndexForFileName:key.lastPathComponent];
+                    [_handoffs removeObjectForKey:key];
+                    [self persistHandoffsOnQueue];
+                    changed = YES;
+                } else {
+                    LCUpdaterLog(@"Archive delete failed: %@ (%@)", key.lastPathComponent, rawError.localizedDescription ?: @"unknown error");
+                    if (handoff.completed && failure != LCUpdaterArchiveDeleteFailureBusy) {
+                        [_handoffs removeObjectForKey:key];
+                        [self persistHandoffsOnQueue];
+                        changed = YES;
+                    }
+                }
+            }
+        } else {
+            if (existedBefore) {
+                // Reconcile just auto-deleted the file (keep count 0); the
+                // requested end state is already satisfied.
+                result = nil;
+            } else {
+                result = LCUpdaterArchiveDeleteError(LCUpdaterAppDownloadsDeleteErrorNotFound,
+                                                     LCLocalized(@"该 IPA 文件已不存在，列表已刷新。"), nil);
+            }
+            [self removeArchiveIndexForFileName:key.lastPathComponent];
+            if (handoff) {
+                [_handoffs removeObjectForKey:key];
+                [self persistHandoffsOnQueue];
+            }
+            changed = YES;
+        }
+        if (changed) {
+            [self postChangeNotification];
+        }
         if (completion) {
             dispatch_async(dispatch_get_main_queue(), ^{
-                completion(ok);
+                completion(result);
             });
         }
     });
@@ -1346,19 +1936,24 @@ didCompleteWithError:(nullable NSError *)error {
     }
     dispatch_async(_queue, ^{
         BOOL valid = YES;
-        NSFileManager *fm = [NSFileManager defaultManager];
-        NSDictionary *attrs = [fm attributesOfItemAtPath:path error:nil];
-        int64_t size = [(NSNumber *)attrs[NSFileSize] longLongValue];
-        if (!attrs || size <= 0) {
+        NSString *archiveDir = [self archiveDirectory];
+        if (!LCUpdaterPathIsContainedInDirectory(path, archiveDir, YES)) {
             valid = NO;
-        } else if (expectedSize && size != expectedSize.longLongValue) {
-            valid = NO;
-            LCUpdaterLog(@"Archive verification failed (size %@ != %@): %@", @(size), expectedSize, path.lastPathComponent);
-        } else if (expectedSHA256.length) {
-            NSString *sha = LCUpdaterSHA256OfFileAtPath(path);
-            if (!sha || [sha caseInsensitiveCompare:expectedSHA256] != NSOrderedSame) {
+        } else {
+            NSFileManager *fm = [NSFileManager defaultManager];
+            NSDictionary *attrs = [fm attributesOfItemAtPath:path error:nil];
+            int64_t size = [(NSNumber *)attrs[NSFileSize] longLongValue];
+            if (!attrs || size <= 0) {
                 valid = NO;
-                LCUpdaterLog(@"Archive verification failed (SHA mismatch): %@", path.lastPathComponent);
+            } else if (expectedSize && size != expectedSize.longLongValue) {
+                valid = NO;
+                LCUpdaterLog(@"Archive verification failed (size %@ != %@): %@", @(size), expectedSize, path.lastPathComponent);
+            } else if (expectedSHA256.length) {
+                NSString *sha = LCUpdaterSHA256OfFileAtPath(path);
+                if (!sha || [sha caseInsensitiveCompare:expectedSHA256] != NSOrderedSame) {
+                    valid = NO;
+                    LCUpdaterLog(@"Archive verification failed (SHA mismatch): %@", path.lastPathComponent);
+                }
             }
         }
         if (completion) {
@@ -1392,23 +1987,48 @@ didCompleteWithError:(nullable NSError *)error {
     return found;
 }
 
-- (void)clearAllArchivesWithCompletion:(nullable void (^)(NSUInteger deletedCount))completion {
+- (void)clearAllArchivesWithCompletion:(nullable void (^)(NSUInteger deletedCount, NSArray<NSString *> *skippedMessages))completion {
     dispatch_async(_queue, ^{
+        [self reconcileInstallHandoffsOnQueueForce:YES];
+        NSString *archiveDir = [self archiveDirectory];
+        NSDate *now = [NSDate date];
         NSUInteger deleted = 0;
+        NSMutableArray<NSString *> *skipped = [NSMutableArray array];
+        BOOL handoffsChanged = NO;
         for (LCUpdaterArchivedIPA *item in [self scanArchivedIPAs]) {
-            if ([self isPathProtected:item.filePath]) {
-                continue; // an install handoff is using it
+            NSString *key = LCUpdaterArchivePathKey(item.filePath);
+            LCUpdaterInstallHandoff *handoff = _handoffs[key];
+            if (handoff && !handoff.completed && [handoff.protectionExpiry timeIntervalSinceDate:now] > 0) {
+                NSString *message = LCLocalizedFormat(
+                    @"%@ 仍处于安装保护期，LiveContainer 可能还在使用它。请在安装完成后重试；保护最晚于 %@ 自动解除。",
+                    item.fileName,
+                    LCUpdaterFormatRetryDate(handoff.protectionExpiry));
+                [skipped addObject:message];
+                continue;
             }
-            if ([[NSFileManager defaultManager] removeItemAtPath:item.filePath error:nil]) {
+            NSError *rawError = nil;
+            if (LCUpdaterRemoveContainedRegularFile(key, archiveDir, &rawError) ||
+                LCUpdaterClassifyArchiveDeleteError(rawError) == LCUpdaterArchiveDeleteFailureNotFound) {
                 deleted++;
                 [self removeArchiveIndexForFileName:item.fileName];
+                if (handoff) {
+                    [_handoffs removeObjectForKey:key];
+                    handoffsChanged = YES;
+                }
+            } else {
+                NSError *localized = LCUpdaterArchiveRemovalError(rawError);
+                [skipped addObject:LCLocalizedFormat(@"%@：%@", item.fileName, localized.localizedDescription)];
             }
         }
-        LCUpdaterLog(@"Archive cleared: %lu file(s)", (unsigned long)deleted);
+        if (handoffsChanged) {
+            [self persistHandoffsOnQueue];
+        }
+        LCUpdaterLog(@"Archive cleared: %lu deleted, %lu skipped", (unsigned long)deleted, (unsigned long)skipped.count);
         [self postChangeNotification];
         if (completion) {
+            NSArray<NSString *> *messages = [skipped copy];
             dispatch_async(dispatch_get_main_queue(), ^{
-                completion(deleted);
+                completion(deleted, messages);
             });
         }
     });
