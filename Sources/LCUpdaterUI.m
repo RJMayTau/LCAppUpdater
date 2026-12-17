@@ -5740,7 +5740,6 @@ typedef NS_ENUM(NSInteger, LCUpdaterInstalledFilter) {
     UIButton *button = _pillButtons[filter];
     [_pillScrollView layoutIfNeeded];
     CGRect frame = [button convertRect:button.bounds toView:_pillScrollView];
-    frame.origin.x += _pillScrollView.contentOffset.x;
     CGFloat offset = LCUpdaterPillScrollOffset(frame.origin.x, frame.size.width,
                                                _pillScrollView.bounds.size.width,
                                                _pillScrollView.contentSize.width, 14.0);
@@ -7942,7 +7941,6 @@ measuredSourceHeadsForCurrentSurfacesWithViewport:(CGFloat)viewport {
     // convertRect:toView: yields bounds coordinates (origin = contentOffset);
     // convert to content coordinates, then clamp via policy so a
     // long-name pill is never scrolled into the hidden left area.
-    frame.origin.x += _pillScrollView.contentOffset.x;
     CGFloat offset = LCUpdaterPillScrollOffset(frame.origin.x, frame.size.width,
                                                _pillScrollView.bounds.size.width,
                                                _pillScrollView.contentSize.width, 14.0);
