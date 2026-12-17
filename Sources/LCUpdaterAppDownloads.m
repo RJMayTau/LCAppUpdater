@@ -24,12 +24,16 @@
 
 #import "LCUpdaterAppDownloads.h"
 #import "LCUpdaterArchivePolicy.h"
+#import "LCUpdaterArchiveProvenance.h"
+#import "LCUpdaterArchiveStore.h"
 #import "LCUpdaterCore.h"
+#import "LCUpdaterDownloadURLPolicy.h"
 #import "LCUpdaterLocalization.h"
 #import "LCUpdaterLog.h"
 #import "LCUpdaterMachO.h"
 #import "LCUpdaterModel.h"
 #import "LCUpdaterService.h"
+#import "LCUpdaterUserDefaultsStorage.h"
 #import <CommonCrypto/CommonDigest.h>
 #import <dirent.h>
 #import <errno.h>
@@ -116,10 +120,6 @@ static NSString *LCUpdaterShortHashOfString(NSString *value) {
         [hex appendFormat:@"%02x", digest[i]];
     }
     return hex;
-}
-
-static BOOL LCUpdaterIsHexDigit(unichar c) {
-    return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F');
 }
 
 /// Streaming SHA-256 of a file (64 KB chunks — a whole IPA must never
@@ -492,13 +492,42 @@ static NSError *LCUpdaterDownloadCancelledError(void); // defined with the deleg
                          remoteURL:(NSURL *)remoteURL
                       expectedSize:(nullable NSNumber *)expectedSize
                     expectedSHA256:(nullable NSString *)expectedSHA256 {
+    return [self requestWithAppName:appName
+                   bundleIdentifier:bundleIdentifier
+                            version:version
+                          remoteURL:remoteURL
+                          sourceURL:nil
+                     sourceIsGitHub:NO
+                       expectedSize:expectedSize
+                     expectedSHA256:expectedSHA256];
+}
+
++ (instancetype)requestWithAppName:(NSString *)appName
+                  bundleIdentifier:(nullable NSString *)bundleIdentifier
+                           version:(NSString *)version
+                         remoteURL:(NSURL *)remoteURL
+                         sourceURL:(nullable NSURL *)sourceURL
+                    sourceIsGitHub:(BOOL)sourceIsGitHub
+                      expectedSize:(nullable NSNumber *)expectedSize
+                    expectedSHA256:(nullable NSString *)expectedSHA256 {
     LCUpdaterAppDownloadRequest *request = [[LCUpdaterAppDownloadRequest alloc] init];
     request.appName = appName;
     request.bundleIdentifier = bundleIdentifier;
     request.version = version;
     request.remoteURL = remoteURL;
-    request.expectedSize = expectedSize;
-    request.expectedSHA256 = expectedSHA256;
+    request.sourceURL = sourceURL;
+    request.sourceIsGitHub = sourceIsGitHub;
+    request.sourceName = nil;
+    request.sourceKey = nil;
+    // Declared size/SHA are advisory: 0, fractional or invalid values are
+    // dropped here (and again at commit) instead of poisoning the archive.
+    request.expectedSize = LCUpdaterNormalizedDeclaredSize(expectedSize);
+    request.expectedSHA256 = LCUpdaterNormalizedDeclaredSHA256(expectedSHA256);
+    request.canonicalSourceURL = LCUpdaterCanonicalArchiveURLString(sourceURL);
+    request.canonicalDownloadURL = LCUpdaterCanonicalArchiveURLString(remoteURL);
+    LCUpdaterDownloadURLPolicyResult *policy =
+        LCUpdaterEvaluateArchiveDownloadURL(remoteURL, sourceURL, sourceIsGitHub);
+    request.downloadScheme = policy.allowed ? policy.resolvedURL.scheme.lowercaseString : nil;
     return request;
 }
 @end
@@ -529,6 +558,10 @@ static NSError *LCUpdaterDownloadCancelledError(void); // defined with the deleg
 @property (nonatomic, strong) NSMutableDictionary<NSString *, NSMutableDictionary *> *batchResults;
 @property (nonatomic, strong) NSMutableDictionary<NSString *, void (^)(NSArray<NSDictionary *> *, NSArray<NSDictionary *> *, NSArray<NSDictionary *> *)> *batchCompletions;
 @property (nonatomic, assign) NSUInteger batchSerial;
+@property (nonatomic, strong) LCUpdaterArchiveStore *archiveStore;
+- (nullable LCUpdaterArchiveIdentity *)identityForRequest:(LCUpdaterAppDownloadRequest *)request;
+- (nullable LCUpdaterArchiveIdentity *)identityForDownload:(LCUpdaterAppDownload *)download;
+- (nullable NSString *)provenanceKeyForIdentity:(nullable LCUpdaterArchiveIdentity *)identity;
 - (BOOL)reconcileInstallHandoffsOnQueueForce:(BOOL)force;
 - (NSTimeInterval)markerScanIntervalOnQueue:(NSDate *)now;
 - (void)persistHandoffsOnQueue;
@@ -559,6 +592,25 @@ static NSError *LCUpdaterDownloadCancelledError(void); // defined with the deleg
         _batchQueue = [NSMutableArray array];
         _batchResults = [NSMutableDictionary dictionary];
         _batchCompletions = [NSMutableDictionary dictionary];
+        LCUpdaterUserDefaultsStorage *storage =
+            [[LCUpdaterUserDefaultsStorage alloc] initWithUserDefaults:[NSUserDefaults standardUserDefaults]];
+        _archiveStore = [[LCUpdaterArchiveStore alloc]
+            initWithArchiveDirectory:[self archiveDirectory]
+                              storage:storage
+                      indexDefaultsKey:LCUpdaterAppDownloadedIPAsDefaultsKey];
+        __weak typeof(self) weakSelfForStore = self;
+        _archiveStore.destinationProtectionChecker = ^BOOL(NSString *destinationPath) {
+            // Commit verification runs on the manager's serial queue, the
+            // same queue that owns _handoffs, so this read is consistent.
+            LCUpdaterAppDownloadManager *manager = weakSelfForStore;
+            if (!manager) {
+                return NO;
+            }
+            NSString *key = LCUpdaterArchivePathKey(destinationPath);
+            LCUpdaterInstallHandoff *handoff = manager->_handoffs[key];
+            return handoff &&
+                [handoff.protectionExpiry timeIntervalSinceNow] > 0;
+        };
         NSURLSessionConfiguration *config = [NSURLSessionConfiguration ephemeralSessionConfiguration];
         // 1.5.17: 60s — the plugin's 30s default is too short for IPAs,
         // which routinely take minutes on a slow link.
@@ -568,6 +620,7 @@ static NSError *LCUpdaterDownloadCancelledError(void); // defined with the deleg
         [self restorePausedDownloads];
         [self reconnectInFlightTasks];
         dispatch_async(_queue, ^{
+            [self->_archiveStore sanitizePersistedIndexEntries];
             [self restoreInstallHandoffsOnQueue];
             [self removeStaleStagingFiles];
             BOOL pending = [self reconcileInstallHandoffsOnQueueForce:YES];
@@ -575,6 +628,44 @@ static NSError *LCUpdaterDownloadCancelledError(void); // defined with the deleg
         });
     }
     return self;
+}
+
+- (nullable LCUpdaterArchiveIdentity *)identityForRequest:(LCUpdaterAppDownloadRequest *)request {
+    if (!request) {
+        return nil;
+    }
+    LCUpdaterDownloadURLPolicyResult *policy =
+        LCUpdaterEvaluateArchiveDownloadURL(request.remoteURL, request.sourceURL, request.sourceIsGitHub);
+    if (!policy.allowed || !policy.resolvedURL) {
+        return nil;
+    }
+    return [LCUpdaterArchiveIdentity identityWithAppName:request.appName
+                                       bundleIdentifier:request.bundleIdentifier
+                                                version:request.version
+                                              sourceURL:request.sourceURL
+                                            downloadURL:policy.resolvedURL
+                                         downloadScheme:policy.resolvedURL.scheme];
+}
+
+- (nullable LCUpdaterArchiveIdentity *)identityForDownload:(LCUpdaterAppDownload *)download {
+    if (!download) {
+        return nil;
+    }
+    LCUpdaterDownloadURLPolicyResult *policy =
+        LCUpdaterEvaluateArchiveDownloadURL(download.remoteURL, download.sourceURL, download.sourceIsGitHub);
+    if (!policy.allowed || !policy.resolvedURL) {
+        return nil;
+    }
+    return [LCUpdaterArchiveIdentity identityWithAppName:download.appName
+                                       bundleIdentifier:download.bundleIdentifier
+                                                version:download.version
+                                              sourceURL:download.sourceURL
+                                            downloadURL:policy.resolvedURL
+                                         downloadScheme:policy.resolvedURL.scheme];
+}
+
+- (nullable NSString *)provenanceKeyForIdentity:(LCUpdaterArchiveIdentity *)identity {
+    return identity.isValid ? identity.provenanceDigest : nil;
 }
 
 /// A crash during async verification (S7) can leave a ".part" staging
@@ -607,7 +698,7 @@ static NSError *LCUpdaterDownloadCancelledError(void); // defined with the deleg
         }
         dispatch_async(strongSelf->_queue, ^{
             for (NSURLSessionDownloadTask *task in downloadTasks) {
-                NSString *key = task.originalRequest.URL.absoluteString;
+                NSString *key = task.taskDescription;
                 LCUpdaterAppDownload *download = key.length ? strongSelf->_byURL[key] : nil;
                 if (download && download.state == LCUpdaterAppDownloadStatePaused) {
                     download.task = task;
@@ -644,10 +735,25 @@ static NSError *LCUpdaterDownloadCancelledError(void); // defined with the deleg
 }
 
 - (void)URLSession:(__unused NSURLSession *)session
-              task:(__unused NSURLSessionTask *)task
+              task:(NSURLSessionTask *)task
 willPerformHTTPRedirection:(NSHTTPURLResponse *)response
         newRequest:(NSURLRequest *)request
  completionHandler:(void (^)(NSURLRequest * _Nullable))completionHandler {
+    __block LCUpdaterAppDownload *download = nil;
+    dispatch_sync(_queue, ^{
+        download = self->_byTask[(NSURLSessionDownloadTask *)task];
+    });
+    if (download) {
+        LCUpdaterDownloadURLPolicyResult *policy =
+            LCUpdaterEvaluateArchiveDownloadURL(request.URL, download.sourceURL, download.sourceIsGitHub);
+        if (!policy.allowed) {
+            dispatch_sync(_queue, ^{
+                download.finishErrorMessage = LCLocalized(@"下载不可用");
+            });
+            completionHandler(nil);
+            return;
+        }
+    }
     NSMutableURLRequest *next = [request mutableCopy];
     BOOL api = [next.URL.scheme.lowercaseString isEqualToString:@"https"] &&
                [next.URL.host.lowercaseString isEqualToString:@"api.github.com"];
@@ -669,91 +775,11 @@ willPerformHTTPRedirection:(NSHTTPURLResponse *)response
     return [dir stringByAppendingPathComponent:kResumeDataDirectoryName];
 }
 
-+ (NSString *)archiveFileNameForAppName:(NSString *)appName version:(NSString *)version bundleIdentifier:(nullable NSString *)bundleIdentifier {
-    NSString *app = LCUpdaterSanitizeFileComponent(appName);
-    NSString *ver = LCUpdaterSanitizeFileComponent(version);
-    NSString *hash = LCUpdaterShortHashOfString(bundleIdentifier);
-    if (!hash) {
-        // No bundle ID (e.g. an unbound source app): the name still
-        // needs an identity slot, or every such app would collide.
-        LCUpdaterLog(@"Archive file name without bundle ID for %@: using 'unknown'", app);
-        hash = @"unknown";
-    }
-    return [NSString stringWithFormat:@"%@_%@_%@.ipa", app, hash, ver];
-}
-
-- (nullable NSURL *)archivedFileURLForAppName:(NSString *)appName version:(NSString *)version bundleIdentifier:(nullable NSString *)bundleIdentifier {
-    NSString *dir = [self archiveDirectory];
-    NSString *newPath = [dir stringByAppendingPathComponent:[LCUpdaterAppDownloadManager archiveFileNameForAppName:appName version:version bundleIdentifier:bundleIdentifier]];
-    if (LCUpdaterPathIsContainedInDirectory(newPath, dir, YES)) {
-        return [NSURL fileURLWithPath:newPath];
-    }
-    // Legacy 1.5.17 file without the bundle-ID hash: accept it, but
-    // never return another app's file — the index must not pin this
-    // name to a different bundle ID.
-    NSString *oldName = [NSString stringWithFormat:@"%@_%@.ipa", LCUpdaterSanitizeFileComponent(appName), LCUpdaterSanitizeFileComponent(version)];
-    NSString *oldPath = [dir stringByAppendingPathComponent:oldName];
-    if (LCUpdaterPathIsContainedInDirectory(oldPath, dir, YES)) {
-        NSString *indexedBid = [self archiveBundleIDIndex][oldName];
-        if (!indexedBid.length || !bundleIdentifier.length || [indexedBid isEqualToString:bundleIdentifier]) {
-            return [NSURL fileURLWithPath:oldPath];
-        }
-        LCUpdaterLog(@"Archive lookup skipped legacy file pinned to another app: %@", oldName);
-    }
-    return nil;
-}
-
-/// Range of "_<8 hex>_" (or "_unknown_") inside a base file name,
-/// including both underscores. The hash is the only fixed-shape
-/// anchor in "<name>_<hash>_<version>": the name and the version may
-/// both contain underscores, so neither end can be split blindly.
-static NSRange LCUpdaterRangeOfArchiveHashInBaseName(NSString *base) {
-    NSUInteger len = base.length;
-    for (NSUInteger i = 0; i + 10 <= len; i++) {
-        if ([base characterAtIndex:i] != '_' || [base characterAtIndex:i + 9] != '_') {
-            continue;
-        }
-        BOOL hex = YES;
-        for (NSUInteger j = 1; j <= 8; j++) {
-            if (!LCUpdaterIsHexDigit([base characterAtIndex:i + j])) {
-                hex = NO;
-                break;
-            }
-        }
-        if (hex) {
-            return NSMakeRange(i, 10);
-        }
-    }
-    NSRange unknown = [base rangeOfString:@"_unknown_"];
-    if (unknown.location != NSNotFound) {
-        return unknown;
-    }
-    return NSMakeRange(NSNotFound, 0);
-}
-
-/// Split an archive file name. New form "<name>_<hash8>_<version>.ipa":
-/// the name is before the hash anchor, the version after it — the
-/// version itself may contain underscores (e.g. "8.0.60_123" from a
-/// build number), so splitting on the last underscore mis-parses it
-/// (N9). Legacy "<name>_<version>.ipa" files fall back to the old
-/// last-underscore split. Both parts are lossy display strings; the
-/// bundle ID always comes from the index, never the file name.
+/// Split an archive file name into lossy display strings. The pure parser
+/// recognizes origin slots as well as legacy forms, so index loss cannot
+/// strand origin archives outside list/prune grouping.
 + (void)parseArchiveFileName:(NSString *)fileName appName:(NSString **)appName version:(NSString **)version {
-    NSString *base = [fileName stringByDeletingPathExtension];
-    NSRange hashRange = LCUpdaterRangeOfArchiveHashInBaseName(base);
-    if (hashRange.location != NSNotFound) {
-        if (appName) { *appName = [base substringToIndex:hashRange.location]; }
-        if (version) { *version = [base substringFromIndex:NSMaxRange(hashRange)]; }
-        return;
-    }
-    NSRange underscore = [base rangeOfString:@"_" options:NSBackwardsSearch];
-    if (underscore.location == NSNotFound) {
-        if (appName) { *appName = base; }
-        if (version) { *version = @""; }
-        return;
-    }
-    if (appName) { *appName = [base substringToIndex:underscore.location]; }
-    if (version) { *version = [base substringFromIndex:underscore.location + 1]; }
+    LCUpdaterParseArchiveFileName(fileName, appName, version);
 }
 
 /// fileName -> bundleIdentifier, from the index (UserDefaults). The
@@ -761,7 +787,7 @@ static NSRange LCUpdaterRangeOfArchiveHashInBaseName(NSString *base) {
 /// adds metadata the file name cannot carry.
 - (NSDictionary<NSString *, NSString *> *)archiveBundleIDIndex {
     NSMutableDictionary *map = [NSMutableDictionary dictionary];
-    for (id item in [[NSUserDefaults standardUserDefaults] arrayForKey:LCUpdaterAppDownloadedIPAsDefaultsKey] ?: @[]) {
+    for (id item in [self.archiveStore indexEntries]) {
         NSDictionary *d = LCSafeDictionary(item);
         NSString *file = LCSafeString(d[@"file"]);
         NSString *bid = LCSafeString(d[@"bundleIdentifier"]);
@@ -777,7 +803,7 @@ static NSRange LCUpdaterRangeOfArchiveHashInBaseName(NSString *base) {
 /// metadata the file name cannot carry.
 - (NSDictionary<NSString *, NSDictionary *> *)archiveIndexByFileName {
     NSMutableDictionary *map = [NSMutableDictionary dictionary];
-    for (id item in [[NSUserDefaults standardUserDefaults] arrayForKey:LCUpdaterAppDownloadedIPAsDefaultsKey] ?: @[]) {
+    for (id item in [self.archiveStore indexEntries]) {
         NSDictionary *d = LCSafeDictionary(item);
         NSString *file = LCSafeString(d[@"file"]);
         if (file.length) {
@@ -792,44 +818,11 @@ static NSRange LCUpdaterRangeOfArchiveHashInBaseName(NSString *base) {
     if (!fileName.length) {
         return nil;
     }
-    return [self archiveIndexByFileName][fileName];
-}
-
-- (void)recordArchiveIndexForFileName:(NSString *)fileName
-                     bundleIdentifier:(nullable NSString *)bundleIdentifier
-                              appName:(nullable NSString *)appName
-                              version:(nullable NSString *)version
-                         expectedSize:(nullable NSNumber *)expectedSize
-                       expectedSHA256:(nullable NSString *)expectedSHA256 {
-    if (!fileName.length) {
-        return;
-    }
-    NSMutableDictionary *entry = [NSMutableDictionary dictionaryWithDictionary:@{@"file": fileName}];
-    if (bundleIdentifier.length) { entry[@"bundleIdentifier"] = bundleIdentifier; }
-    if (appName.length) { entry[@"appName"] = appName; }
-    if (version.length) { entry[@"version"] = version; }
-    if (expectedSize) { entry[@"size"] = expectedSize; }
-    if (expectedSHA256.length) { entry[@"sha256"] = expectedSHA256; }
-    NSMutableArray *index = [[[NSUserDefaults standardUserDefaults] arrayForKey:LCUpdaterAppDownloadedIPAsDefaultsKey] ?: @[] mutableCopy];
-    NSIndexSet *old = [index indexesOfObjectsPassingTest:^BOOL(id obj, __unused NSUInteger idx, __unused BOOL *stop) {
-        return [LCSafeString(LCSafeDictionary(obj)[@"file"]) isEqualToString:fileName];
-    }];
-    if (old.count) {
-        [index removeObjectsAtIndexes:old];
-    }
-    [index addObject:entry];
-    [[NSUserDefaults standardUserDefaults] setObject:index forKey:LCUpdaterAppDownloadedIPAsDefaultsKey];
+    return [self.archiveStore indexEntryForFileName:fileName];
 }
 
 - (void)removeArchiveIndexForFileName:(NSString *)fileName {
-    NSMutableArray *index = [[[NSUserDefaults standardUserDefaults] arrayForKey:LCUpdaterAppDownloadedIPAsDefaultsKey] ?: @[] mutableCopy];
-    NSIndexSet *gone = [index indexesOfObjectsPassingTest:^BOOL(id obj, __unused NSUInteger idx, __unused BOOL *stop) {
-        return [LCSafeString(LCSafeDictionary(obj)[@"file"]) isEqualToString:fileName];
-    }];
-    if (gone.count) {
-        [index removeObjectsAtIndexes:gone];
-        [[NSUserDefaults standardUserDefaults] setObject:index forKey:LCUpdaterAppDownloadedIPAsDefaultsKey];
-    }
+    [self.archiveStore removeIndexEntryForFileName:fileName];
 }
 
 /// Directory scan. Must be called on _queue (file I/O, never main).
@@ -1191,10 +1184,12 @@ static NSRange LCUpdaterRangeOfArchiveHashInBaseName(NSString *base) {
     // Failed downloads stay in _downloads (the Downloads page offers
     // Retry); finished and cancelled ones leave — they are archives now,
     // or gone.
-    NSString *key = download.remoteURL.absoluteString;
-    NSMutableArray *waiters = _waitersByURL[key];
-    [_waitersByURL removeObjectForKey:key];
-    [_byURL removeObjectForKey:key];
+    NSString *key = [self provenanceKeyForIdentity:[self identityForDownload:download]];
+    NSMutableArray *waiters = key.length ? _waitersByURL[key] : nil;
+    if (key.length) {
+        [_waitersByURL removeObjectForKey:key];
+        [_byURL removeObjectForKey:key];
+    }
     if (download.task) {
         [_byTask removeObjectForKey:download.task];
         download.task = nil;
@@ -1213,7 +1208,7 @@ static NSRange LCUpdaterRangeOfArchiveHashInBaseName(NSString *base) {
         download.state = LCUpdaterAppDownloadStateFinished;
         download.archivedFileURL = fileURL;
         [_downloads removeObject:download];
-        LCUpdaterLog(@"Download finished: %@ %@ -> %@", download.appName, download.version, fileURL.path ?: @"");
+        LCUpdaterLog(@"Download finished: %@ %@ -> %@", download.appName, download.version, fileURL.lastPathComponent ?: @"");
     }
     [self postChangeNotification];
     NSArray *blocks = [waiters copy] ?: @[];
@@ -1238,7 +1233,36 @@ static NSRange LCUpdaterRangeOfArchiveHashInBaseName(NSString *base) {
 /// dispatch_sync).
 - (LCUpdaterAppDownload *)downloadAppOnQueue:(LCUpdaterAppDownloadRequest *)request
                                   completion:(void (^)(LCUpdaterAppDownload *download, NSURL * _Nullable archivedFileURL, NSError * _Nullable error))completion {
-    NSString *key = request.remoteURL.absoluteString;
+    LCUpdaterDownloadURLPolicyResult *policy =
+        LCUpdaterEvaluateArchiveDownloadURL(request.remoteURL, request.sourceURL, request.sourceIsGitHub);
+    LCUpdaterArchiveIdentity *identity = [self identityForRequest:request];
+    NSString *key = [self provenanceKeyForIdentity:identity];
+    if (!policy.allowed || !identity.isValid || key.length == 0) {
+        NSString *message = policy.allowed ? LCLocalized(@"缺少归档来源信息。") : LCLocalized(@"下载不可用");
+        NSError *error = LCUpdaterDownloadError(message);
+        LCUpdaterAppDownload *failed = [[LCUpdaterAppDownload alloc] init];
+        failed.appName = request.appName;
+        failed.bundleIdentifier = request.bundleIdentifier;
+        failed.version = request.version;
+        failed.remoteURL = request.remoteURL;
+        failed.sourceURL = request.sourceURL;
+        failed.sourceIsGitHub = request.sourceIsGitHub;
+        failed.sourceName = request.sourceName;
+        failed.sourceKey = LCUpdaterNormalizedSourceKey(request.sourceKey);
+        failed.canonicalSourceURL = request.canonicalSourceURL;
+        failed.canonicalDownloadURL = request.canonicalDownloadURL;
+        failed.downloadScheme = request.downloadScheme;
+        failed.expectedSize = LCUpdaterNormalizedDeclaredSize(request.expectedSize);
+        failed.expectedSHA256 = LCUpdaterNormalizedDeclaredSHA256(request.expectedSHA256);
+        failed.state = LCUpdaterAppDownloadStateFailed;
+        failed.errorMessage = message;
+        if (completion) {
+            dispatch_async(dispatch_get_main_queue(), ^{
+                completion(failed, nil, error);
+            });
+        }
+        return failed;
+    }
     LCUpdaterAppDownload *existing = _byURL[key];
     if (existing) {
         if (existing.state == LCUpdaterAppDownloadStateDownloading) {
@@ -1270,12 +1294,17 @@ static NSRange LCUpdaterRangeOfArchiveHashInBaseName(NSString *base) {
     // A stale failed entry for the same URL must not sit next to the
     // fresh download in the list.
     for (LCUpdaterAppDownload *old in [_downloads copy]) {
-        if (old.state == LCUpdaterAppDownloadStateFailed && [old.remoteURL.absoluteString isEqualToString:key]) {
+        NSString *oldKey = [self provenanceKeyForIdentity:[self identityForDownload:old]];
+        if (old.state == LCUpdaterAppDownloadStateFailed && [oldKey isEqualToString:key]) {
             [_downloads removeObject:old];
         }
     }
-    // Exact version already archived: no network at all.
-    NSURL *archived = [self archivedFileURLForAppName:request.appName version:request.version bundleIdentifier:request.bundleIdentifier];
+    // Provenance-matched content already archived: no network at all.
+    LCUpdaterArchiveLookupResult *lookup =
+        [self.archiveStore lookupReusableArchiveForIdentity:identity
+                                               expectedSize:request.expectedSize
+                                             expectedSHA256:request.expectedSHA256];
+    NSURL *archived = lookup.status == LCUpdaterArchiveStoreLookupReusable ? lookup.fileURL : nil;
     if (archived) {
         LCUpdaterLog(@"Download skipped (already archived): %@ %@", request.appName, request.version);
         // A stale paused/failed entry for the same URL must not sit
@@ -1289,8 +1318,9 @@ static NSRange LCUpdaterRangeOfArchiveHashInBaseName(NSString *base) {
             [_byURL removeObjectForKey:key];
         }
         for (LCUpdaterAppDownload *old in [_downloads copy]) {
+            NSString *oldKey = [self provenanceKeyForIdentity:[self identityForDownload:old]];
             if ((old.state == LCUpdaterAppDownloadStatePaused || old.state == LCUpdaterAppDownloadStateFailed) &&
-                [old.remoteURL.absoluteString isEqualToString:key]) {
+                [oldKey isEqualToString:key]) {
                 [_downloads removeObject:old];
             }
         }
@@ -1299,8 +1329,15 @@ static NSRange LCUpdaterRangeOfArchiveHashInBaseName(NSString *base) {
         done.bundleIdentifier = request.bundleIdentifier;
         done.version = request.version;
         done.remoteURL = request.remoteURL;
-        done.expectedSize = request.expectedSize;
-        done.expectedSHA256 = request.expectedSHA256;
+        done.sourceURL = request.sourceURL;
+        done.sourceIsGitHub = request.sourceIsGitHub;
+        done.sourceName = request.sourceName;
+        done.sourceKey = LCUpdaterNormalizedSourceKey(request.sourceKey);
+        done.canonicalSourceURL = identity.canonicalSourceURL;
+        done.canonicalDownloadURL = identity.canonicalDownloadURL;
+        done.downloadScheme = identity.downloadScheme;
+        done.expectedSize = LCUpdaterNormalizedDeclaredSize(request.expectedSize);
+        done.expectedSHA256 = LCUpdaterNormalizedDeclaredSHA256(request.expectedSHA256);
         done.state = LCUpdaterAppDownloadStateFinished;
         done.archivedFileURL = archived;
         done.receivedBytes = done.expectedBytes = request.expectedSize.longLongValue;
@@ -1316,8 +1353,15 @@ static NSRange LCUpdaterRangeOfArchiveHashInBaseName(NSString *base) {
     download.bundleIdentifier = request.bundleIdentifier;
     download.version = request.version;
     download.remoteURL = request.remoteURL;
-    download.expectedSize = request.expectedSize;
-    download.expectedSHA256 = request.expectedSHA256;
+    download.sourceURL = request.sourceURL;
+    download.sourceIsGitHub = request.sourceIsGitHub;
+    download.sourceName = request.sourceName;
+    download.sourceKey = LCUpdaterNormalizedSourceKey(request.sourceKey);
+    download.canonicalSourceURL = identity.canonicalSourceURL;
+    download.canonicalDownloadURL = identity.canonicalDownloadURL;
+    download.downloadScheme = identity.downloadScheme;
+    download.expectedSize = LCUpdaterNormalizedDeclaredSize(request.expectedSize);
+    download.expectedSHA256 = LCUpdaterNormalizedDeclaredSHA256(request.expectedSHA256);
     download.state = LCUpdaterAppDownloadStateDownloading;
     download.expectedBytes = request.expectedSize.longLongValue;
     [_downloads insertObject:download atIndex:0];
@@ -1326,7 +1370,7 @@ static NSRange LCUpdaterRangeOfArchiveHashInBaseName(NSString *base) {
         NSMutableArray *waiters = [NSMutableArray arrayWithObject:[completion copy]];
         _waitersByURL[key] = waiters;
     }
-    LCUpdaterLog(@"Download started: %@ %@ (%@)", request.appName, request.version, request.remoteURL.absoluteString);
+    LCUpdaterLog(@"Download started: %@ %@", request.appName, request.version);
     [self startTaskForDownload:download resumeData:nil];
     [self postChangeNotification];
     return download;
@@ -1334,7 +1378,27 @@ static NSRange LCUpdaterRangeOfArchiveHashInBaseName(NSString *base) {
 
 /// Start the URLSession task for a download. Must be called on _queue.
 - (void)startTaskForDownload:(LCUpdaterAppDownload *)download resumeData:(nullable NSData *)resumeData {
+    LCUpdaterArchiveIdentity *identity = [self identityForDownload:download];
+    NSString *provenanceKey = [self provenanceKeyForIdentity:identity];
+    if (!identity.isValid || provenanceKey.length == 0) {
+        [self completeDownload:download archivedFileURL:nil
+                         error:LCUpdaterDownloadError(LCLocalized(@"下载不可用"))];
+        return;
+    }
     NSURLSessionDownloadTask *task = nil;
+    BOOL redactedURL = [download.remoteURL.absoluteString containsString:@"__lc_query_sha256="] ||
+        [download.remoteURL.absoluteString containsString:@"__lc_userinfo_sha256="];
+    if (!resumeData.length && redactedURL) {
+        // Restored paused downloads carry only the credential-free
+        // canonical URL. Resume data can still resume the original
+        // request; a fresh fetch of the redacted URL cannot, so say so
+        // instead of downloading from a bogus address.
+        [self clearResumeDataForDownload:download];
+        download.resumeFileName = nil;
+        [self completeDownload:download archivedFileURL:nil
+                         error:LCUpdaterDownloadError(LCLocalized(@"下载链接已失效，请从软件源重新开始下载。"))];
+        return;
+    }
     if (resumeData.length) {
         @try {
             task = [_session downloadTaskWithResumeData:resumeData];
@@ -1345,11 +1409,17 @@ static NSRange LCUpdaterRangeOfArchiveHashInBaseName(NSString *base) {
             LCUpdaterLog(@"Download resume data corrupt, starting fresh: %@ %@ (%@)", download.appName, download.version, exception.reason ?: @"");
             [self clearResumeDataForDownload:download];
             download.resumeFileName = nil;
+            if (redactedURL) {
+                [self completeDownload:download archivedFileURL:nil
+                                 error:LCUpdaterDownloadError(LCLocalized(@"下载链接已失效，请从软件源重新开始下载。"))];
+                return;
+            }
             task = [_session downloadTaskWithRequest:[self requestForURL:download.remoteURL]];
         }
     } else {
         task = [_session downloadTaskWithRequest:[self requestForURL:download.remoteURL]];
     }
+    task.taskDescription = provenanceKey;
     download.task = task;
     _byTask[task] = download;
     [task resume];
@@ -1433,9 +1503,12 @@ static NSRange LCUpdaterRangeOfArchiveHashInBaseName(NSString *base) {
         // Re-register: failed downloads left _byURL in completeDownload:,
         // and a resumed download must be findable again (a second
         // downloadApp: for the same URL attaches instead of duplicating).
-        self->_byURL[download.remoteURL.absoluteString] = download;
-        if (!self->_waitersByURL[download.remoteURL.absoluteString]) {
-            self->_waitersByURL[download.remoteURL.absoluteString] = [NSMutableArray array];
+        NSString *key = [self provenanceKeyForIdentity:[self identityForDownload:download]];
+        if (key.length) {
+            self->_byURL[key] = download;
+            if (!self->_waitersByURL[key]) {
+                self->_waitersByURL[key] = [NSMutableArray array];
+            }
         }
         if (restart) {
             download.receivedBytes = 0;
@@ -1507,13 +1580,26 @@ static NSRange LCUpdaterRangeOfArchiveHashInBaseName(NSString *base) {
         return;
     }
     NSMutableDictionary *map = [[[NSUserDefaults standardUserDefaults] dictionaryForKey:LCUpdaterAppDownloadResumeMapDefaultsKey] ?: @{} mutableCopy];
-    map[download.remoteURL.absoluteString] = @{
+    LCUpdaterArchiveIdentity *identity = [self identityForDownload:download];
+    NSString *key = [self provenanceKeyForIdentity:identity];
+    if (key.length == 0) {
+        return;
+    }
+    map[key] = @{
         @"file": fileName,
         @"appName": download.appName ?: @"",
         @"version": download.version ?: @"",
         @"bundleIdentifier": download.bundleIdentifier ?: @"",
-        @"size": download.expectedSize ?: [NSNull null],
-        @"sha256": download.expectedSHA256 ?: @"",
+        @"sourceURL": identity.canonicalSourceURL,
+        @"canonicalSourceURL": identity.canonicalSourceURL,
+        @"canonicalDownloadURL": identity.canonicalDownloadURL,
+        @"downloadScheme": identity.downloadScheme,
+        @"sourceIsGitHub": @(download.sourceIsGitHub),
+        @"sourceName": download.sourceName ?: @"",
+        @"sourceKey": LCUpdaterNormalizedSourceKey(download.sourceKey) ?: @"",
+        @"provenanceVersion": @(LCUpdaterArchiveProvenanceSchemaVersion),
+        @"size": LCUpdaterNormalizedDeclaredSize(download.expectedSize) ?: [NSNull null],
+        @"sha256": LCUpdaterNormalizedDeclaredSHA256(download.expectedSHA256) ?: @"",
         @"received": @(download.receivedBytes)
     };
     [[NSUserDefaults standardUserDefaults] setObject:map forKey:LCUpdaterAppDownloadResumeMapDefaultsKey];
@@ -1530,33 +1616,52 @@ static NSRange LCUpdaterRangeOfArchiveHashInBaseName(NSString *base) {
     if (download.resumeFileName.length) {
         [[NSFileManager defaultManager] removeItemAtPath:[self resumeFilePathForFileName:download.resumeFileName] error:nil];
     }
+    NSString *key = [self provenanceKeyForIdentity:[self identityForDownload:download]];
+    if (key.length == 0) {
+        return;
+    }
     NSMutableDictionary *map = [[[NSUserDefaults standardUserDefaults] dictionaryForKey:LCUpdaterAppDownloadResumeMapDefaultsKey] ?: @{} mutableCopy];
-    [map removeObjectForKey:download.remoteURL.absoluteString];
+    [map removeObjectForKey:key];
     [[NSUserDefaults standardUserDefaults] setObject:map forKey:LCUpdaterAppDownloadResumeMapDefaultsKey];
 }
 
 /// Rebuild paused entries from the resume map, so a paused download
 /// survives a LiveContainer relaunch and can be resumed from the
-/// Downloads page.
+/// Downloads page. Records are rewritten credential-free; legacy,
+/// malformed or identity-mismatched records (including pre-redaction
+/// canonical URLs) are dropped with their resume file. Archived IPAs are
+/// never touched by this migration.
 - (void)restorePausedDownloads {
     NSDictionary *map = [[NSUserDefaults standardUserDefaults] dictionaryForKey:LCUpdaterAppDownloadResumeMapDefaultsKey];
     if (!map.count) {
         return;
     }
     NSFileManager *fm = [NSFileManager defaultManager];
-    NSMutableArray<NSString *> *staleKeys = [NSMutableArray array];
-    for (NSString *urlString in map) {
-        NSDictionary *d = LCSafeDictionary(map[urlString]);
-        NSURL *url = [NSURL URLWithString:urlString];
-        NSString *fileName = LCSafeString(d[@"file"]);
-        if (!url || !fileName.length) {
-            [staleKeys addObject:urlString];
-            continue;
+    NSMutableDictionary *cleaned = [NSMutableDictionary dictionary];
+    BOOL changed = NO;
+    for (NSString *mapKey in map) {
+        NSDictionary *d = LCSafeDictionary(map[mapKey]);
+        NSString *sourceString = LCSafeString(d[@"canonicalSourceURL"]);
+        if (!sourceString.length) {
+            sourceString = LCSafeString(d[@"sourceURL"]);
         }
-        if (![fm fileExistsAtPath:[self resumeFilePathForFileName:fileName]]) {
-            // Resume file gone (user cleared Caches, or a failed save):
-            // drop the map entry too, or stale entries accumulate (N2).
-            [staleKeys addObject:urlString];
+        NSString *downloadString = LCSafeString(d[@"canonicalDownloadURL"]);
+        NSString *canonicalSource = LCUpdaterCanonicalArchiveURLStringFromString(sourceString);
+        NSString *canonicalDownload = LCUpdaterCanonicalArchiveURLStringFromString(downloadString);
+        NSURL *url = canonicalDownload.length ? [NSURL URLWithString:canonicalDownload] : nil;
+        NSURL *sourceURL = canonicalSource.length ? [NSURL URLWithString:canonicalSource] : nil;
+        NSString *fileName = LCSafeString(d[@"file"]);
+        NSNumber *version = LCSafeNumber(d[@"provenanceVersion"]);
+        BOOL fileNameSafe = fileName.length &&
+            [fileName isEqualToString:fileName.lastPathComponent] &&
+            ![fileName isEqualToString:@"."] && ![fileName isEqualToString:@".."];
+        if (!url || !sourceURL || !fileNameSafe ||
+            version.integerValue != LCUpdaterArchiveProvenanceSchemaVersion ||
+            ![fm fileExistsAtPath:[self resumeFilePathForFileName:fileName]]) {
+            if (fileNameSafe) {
+                [fm removeItemAtPath:[self resumeFilePathForFileName:fileName] error:nil];
+            }
+            changed = YES;
             continue;
         }
         LCUpdaterAppDownload *download = [[LCUpdaterAppDownload alloc] init];
@@ -1564,18 +1669,51 @@ static NSRange LCUpdaterRangeOfArchiveHashInBaseName(NSString *base) {
         download.bundleIdentifier = LCSafeString(d[@"bundleIdentifier"]);
         download.version = LCSafeString(d[@"version"]) ?: @"";
         download.remoteURL = url;
-        download.expectedSize = LCSafeNumber(d[@"size"]);
-        download.expectedSHA256 = LCSafeString(d[@"sha256"]);
+        download.sourceURL = sourceURL;
+        download.sourceIsGitHub = [LCSafeNumber(d[@"sourceIsGitHub"]) boolValue];
+        download.sourceName = LCSafeString(d[@"sourceName"]);
+        download.sourceKey = LCUpdaterNormalizedSourceKey(LCSafeString(d[@"sourceKey"]));
+        download.canonicalSourceURL = canonicalSource;
+        download.canonicalDownloadURL = canonicalDownload;
+        download.downloadScheme = LCSafeString(d[@"downloadScheme"]);
+        download.expectedSize = LCUpdaterNormalizedDeclaredSize(d[@"size"]);
+        download.expectedSHA256 = LCUpdaterNormalizedDeclaredSHA256(d[@"sha256"]);
         download.state = LCUpdaterAppDownloadStatePaused;
         download.resumeFileName = fileName;
         download.expectedBytes = download.expectedSize.longLongValue;
         download.receivedBytes = [LCSafeNumber(d[@"received"]) longLongValue];
+        LCUpdaterArchiveIdentity *identity = [self identityForDownload:download];
+        NSString *computedKey = [self provenanceKeyForIdentity:identity];
+        if (!identity.isValid || ![computedKey isEqualToString:mapKey]) {
+            [fm removeItemAtPath:[self resumeFilePathForFileName:fileName] error:nil];
+            changed = YES;
+            continue;
+        }
         [_downloads addObject:download];
-        _byURL[urlString] = download;
+        _byURL[mapKey] = download;
+        NSDictionary *sanitized = @{
+            @"file": fileName,
+            @"appName": download.appName ?: @"",
+            @"version": download.version ?: @"",
+            @"bundleIdentifier": download.bundleIdentifier ?: @"",
+            @"sourceURL": canonicalSource,
+            @"canonicalSourceURL": canonicalSource,
+            @"canonicalDownloadURL": canonicalDownload,
+            @"downloadScheme": identity.downloadScheme ?: @"",
+            @"sourceIsGitHub": @(download.sourceIsGitHub),
+            @"sourceName": download.sourceName ?: @"",
+            @"sourceKey": download.sourceKey ?: @"",
+            @"provenanceVersion": @(LCUpdaterArchiveProvenanceSchemaVersion),
+            @"size": download.expectedSize ?: [NSNull null],
+            @"sha256": download.expectedSHA256 ?: @"",
+            @"received": @(download.receivedBytes)
+        };
+        cleaned[mapKey] = sanitized;
+        if (![sanitized isEqualToDictionary:d]) {
+            changed = YES;
+        }
     }
-    if (staleKeys.count) {
-        NSMutableDictionary *cleaned = [map mutableCopy];
-        [cleaned removeObjectsForKeys:staleKeys];
+    if (changed) {
         [[NSUserDefaults standardUserDefaults] setObject:cleaned forKey:LCUpdaterAppDownloadResumeMapDefaultsKey];
     }
 }
@@ -1641,7 +1779,8 @@ didFinishDownloadingToURL:(NSURL *)location {
             download.finishErrorMessage = LCLocalized(@"下载内容不是有效的 IPA 文件（可能是登录页或错误页），已取消保存。");
             return;
         }
-        if (download.expectedSize.longLongValue > 0 && size != download.expectedSize.longLongValue) {
+        NSNumber *declaredSize = LCUpdaterNormalizedDeclaredSize(download.expectedSize);
+        if (declaredSize && size != declaredSize.longLongValue) {
             download.finishErrorMessage = LCLocalized(@"下载大小与软件源声明的不一致，已取消保存。");
             return;
         }
@@ -1650,7 +1789,12 @@ didFinishDownloadingToURL:(NSURL *)location {
             download.finishErrorMessage = LCLocalized(@"无法创建下载目录。");
             return;
         }
-        NSString *fileName = [LCUpdaterAppDownloadManager archiveFileNameForAppName:download.appName version:download.version bundleIdentifier:download.bundleIdentifier];
+        LCUpdaterArchiveIdentity *identity = [self identityForDownload:download];
+        NSString *fileName = identity.isValid ? [identity slotFileName] : nil;
+        if (fileName.length == 0) {
+            download.finishErrorMessage = LCLocalized(@"下载不可用");
+            return;
+        }
         NSString *staged = [[dir stringByAppendingPathComponent:fileName] stringByAppendingString:@".part"];
         // Same version re-downloaded (e.g. re-tagged): the old staging
         // file, if any, is replaced.
@@ -1688,7 +1832,6 @@ didFinishDownloadingToURL:(NSURL *)location {
     if (!staged.length) {
         return; // already handled (pause/cancel path owns the state)
     }
-    NSFileManager *fm = [NSFileManager defaultManager];
     NSString *archiveDir = [self archiveDirectory];
     if (download.state != LCUpdaterAppDownloadStateDownloading) {
         // Paused/cancelled while verification was queued: drop the
@@ -1699,33 +1842,35 @@ didFinishDownloadingToURL:(NSURL *)location {
         LCUpdaterLog(@"Staged download dropped (no longer downloading): %@ %@", download.appName, download.version);
         return;
     }
-    NSString *fileName = [LCUpdaterAppDownloadManager archiveFileNameForAppName:download.appName version:download.version bundleIdentifier:download.bundleIdentifier];
-    NSString *dest = [[self archiveDirectory] stringByAppendingPathComponent:fileName];
-    NSString *failure = nil;
-    if (download.expectedSHA256.length) {
-        NSString *sha = LCUpdaterSHA256OfFileAtPath(staged);
-        if (!sha || [sha caseInsensitiveCompare:download.expectedSHA256] != NSOrderedSame) {
-            failure = LCLocalized(@"下载内容与软件源声明的 SHA-256 不一致，已取消保存。");
-        }
-    }
-    if (!failure) {
-        // Same version re-downloaded (e.g. re-tagged): replace the old file.
-        if (LCUpdaterPathIsContainedInDirectory(dest, archiveDir, YES)) {
-            LCUpdaterRemoveContainedRegularFile(dest, archiveDir, nil);
-        }
-        if (![fm moveItemAtPath:staged toPath:dest error:nil]) {
-            failure = LCLocalized(@"无法保存下载的 IPA 文件。");
-        }
-    }
+    LCUpdaterArchiveIdentity *identity = [self identityForDownload:download];
+    NSURL *committedURL = nil;
+    NSError *commitError = nil;
+    BOOL committed = identity.isValid &&
+        [self.archiveStore commitStagedFileAtPath:staged
+                                        identity:identity
+                                    declaredSize:download.expectedSize
+                                  declaredSHA256:download.expectedSHA256
+                                       finalURL:&committedURL
+                                          error:&commitError];
+    NSString *dest = committedURL.path;
     download.stagedPath = nil;
     download.verifying = NO;
-    if (failure) {
+    if (!committed) {
+        BOOL protectedDestination =
+            [commitError.domain isEqualToString:LCUpdaterArchiveStoreErrorDomain] &&
+            commitError.code == LCUpdaterArchiveStoreErrorDestinationProtected;
+        NSString *failure = protectedDestination
+            ? LCLocalized(@"该 IPA 仍处于安装保护期，新的下载未覆盖它。请等安装完成后重试。")
+            : LCLocalized(@"下载内容与软件源声明的校验不一致，已取消保存。");
+        if (protectedDestination) {
+            LCUpdaterLog(@"Download commit refused (install-protected destination): %@ %@",
+                         download.appName, download.version);
+        }
         LCUpdaterRemoveContainedRegularFile(staged, archiveDir, nil);
         download.finishErrorMessage = failure;
         [self completeDownload:download archivedFileURL:nil error:LCUpdaterDownloadError(failure)];
         return;
     }
-    [self recordArchiveIndexForFileName:fileName bundleIdentifier:download.bundleIdentifier appName:download.appName version:download.version expectedSize:download.expectedSize expectedSHA256:download.expectedSHA256];
     download.verifiedArchivePath = dest;
     [self pruneArchivesExceptPath:dest];
     [self completeDownload:download archivedFileURL:[NSURL fileURLWithPath:dest] error:nil];
@@ -1756,6 +1901,11 @@ didCompleteWithError:(nullable NSError *)error {
             }
             return; // otherwise the resume-data block owns the transition
         }
+        if (download.finishErrorMessage.length) {
+            [self completeDownload:download archivedFileURL:nil
+                             error:LCUpdaterDownloadError(download.finishErrorMessage)];
+            return;
+        }
         if (error) {
             if (error.code == NSURLErrorCancelled && [error.domain isEqualToString:NSURLErrorDomain]) {
                 [self completeDownload:download archivedFileURL:nil error:LCUpdaterDownloadCancelledError()];
@@ -1767,10 +1917,6 @@ didCompleteWithError:(nullable NSError *)error {
                 }
                 [self completeDownload:download archivedFileURL:nil error:LCUpdaterDownloadError(message)];
             }
-            return;
-        }
-        if (download.finishErrorMessage.length) {
-            [self completeDownload:download archivedFileURL:nil error:LCUpdaterDownloadError(download.finishErrorMessage)];
             return;
         }
         if (download.verifiedArchivePath.length) {
@@ -1935,26 +2081,15 @@ didCompleteWithError:(nullable NSError *)error {
         return;
     }
     dispatch_async(_queue, ^{
-        BOOL valid = YES;
-        NSString *archiveDir = [self archiveDirectory];
-        if (!LCUpdaterPathIsContainedInDirectory(path, archiveDir, YES)) {
-            valid = NO;
-        } else {
-            NSFileManager *fm = [NSFileManager defaultManager];
-            NSDictionary *attrs = [fm attributesOfItemAtPath:path error:nil];
-            int64_t size = [(NSNumber *)attrs[NSFileSize] longLongValue];
-            if (!attrs || size <= 0) {
-                valid = NO;
-            } else if (expectedSize && size != expectedSize.longLongValue) {
-                valid = NO;
-                LCUpdaterLog(@"Archive verification failed (size %@ != %@): %@", @(size), expectedSize, path.lastPathComponent);
-            } else if (expectedSHA256.length) {
-                NSString *sha = LCUpdaterSHA256OfFileAtPath(path);
-                if (!sha || [sha caseInsensitiveCompare:expectedSHA256] != NSOrderedSame) {
-                    valid = NO;
-                    LCUpdaterLog(@"Archive verification failed (SHA mismatch): %@", path.lastPathComponent);
-                }
-            }
+        NSError *verifyError = nil;
+        BOOL valid = [self.archiveStore verifyExplicitArchiveAtPath:path
+                                                       expectedSize:expectedSize
+                                                     expectedSHA256:expectedSHA256
+                                                              error:&verifyError];
+        if (!valid) {
+            LCUpdaterLog(@"Archive verification failed: %@ (%@)",
+                         path.lastPathComponent,
+                         verifyError.localizedDescription ?: @"unsupported content");
         }
         if (completion) {
             dispatch_async(dispatch_get_main_queue(), ^{
@@ -1964,21 +2099,81 @@ didCompleteWithError:(nullable NSError *)error {
     });
 }
 
-/// YES while the exact URL is queued in, or being downloaded by, a
-/// serial batch (S4). Runs on _queue.
-- (BOOL)isURLInBatch:(NSString *)urlString {
-    if (!urlString.length) {
+- (void)lookupReusableArchiveForRequest:(LCUpdaterAppDownloadRequest *)request
+                             completion:(void (^)(NSURL * _Nullable, BOOL, NSError * _Nullable))completion {
+    dispatch_async(_queue, ^{
+        LCUpdaterArchiveIdentity *identity = [self identityForRequest:request];
+        if (!identity.isValid) {
+            if (completion) {
+                dispatch_async(dispatch_get_main_queue(), ^{
+                    completion(nil, NO, LCUpdaterDownloadError(LCLocalized(@"下载不可用")));
+                });
+            }
+            return;
+        }
+        LCUpdaterArchiveLookupResult *lookup =
+            [self.archiveStore lookupReusableArchiveForIdentity:identity
+                                                   expectedSize:request.expectedSize
+                                                 expectedSHA256:request.expectedSHA256];
+        NSURL *url = lookup.status == LCUpdaterArchiveStoreLookupReusable ? lookup.fileURL : nil;
+        BOOL conflict = lookup.status == LCUpdaterArchiveStoreLookupContentConflict;
+        if (completion) {
+            dispatch_async(dispatch_get_main_queue(), ^{
+                completion(url, conflict, nil);
+            });
+        }
+    });
+}
+
+- (void)verifyArchiveForRequest:(LCUpdaterAppDownloadRequest *)request
+                       filePath:(NSString *)filePath
+                     completion:(void (^)(BOOL, BOOL))completion {
+    dispatch_async(_queue, ^{
+        LCUpdaterArchiveIdentity *identity = [self identityForRequest:request];
+        BOOL provenanceMiss = YES;
+        BOOL valid = NO;
+        if (identity.isValid) {
+            LCUpdaterArchiveLookupResult *lookup =
+                [self.archiveStore lookupReusableArchiveForIdentity:identity
+                                                       expectedSize:request.expectedSize
+                                                     expectedSHA256:request.expectedSHA256];
+            provenanceMiss = lookup.provenanceMiss;
+            if (!provenanceMiss) {
+                NSError *verifyError = nil;
+                valid = [self.archiveStore verifyQueuedArchiveForIdentity:identity
+                                                              expectedSize:request.expectedSize
+                                                            expectedSHA256:request.expectedSHA256
+                                                                  fileURL:NULL
+                                                                    error:&verifyError] &&
+                    [filePath isEqualToString:lookup.fileURL.path];
+            }
+        }
+        if (completion) {
+            dispatch_async(dispatch_get_main_queue(), ^{
+                completion(valid, provenanceMiss);
+            });
+        }
+    });
+}
+
+/// YES while the exact tuple plus canonical source/download identity is
+/// queued in, or being downloaded by, a serial batch (S4). Runs on _queue.
+- (BOOL)isRequestInBatch:(LCUpdaterAppDownloadRequest *)request {
+    NSString *key = [self provenanceKeyForIdentity:[self identityForRequest:request]];
+    if (key.length == 0) {
         return NO;
     }
     __block BOOL found = NO;
     dispatch_sync(_queue, ^{
-        if ([self->_batchCurrent.remoteURL.absoluteString isEqualToString:urlString]) {
+        NSString *currentKey = [self provenanceKeyForIdentity:[self identityForDownload:self->_batchCurrent]];
+        if ([currentKey isEqualToString:key]) {
             found = YES;
             return;
         }
         for (NSDictionary *item in self->_batchQueue) {
-            LCUpdaterAppDownloadRequest *request = item[@"request"];
-            if ([request.remoteURL.absoluteString isEqualToString:urlString]) {
+            LCUpdaterAppDownloadRequest *queued = item[@"request"];
+            NSString *queuedKey = [self provenanceKeyForIdentity:[self identityForRequest:queued]];
+            if ([queuedKey isEqualToString:key]) {
                 found = YES;
                 return;
             }

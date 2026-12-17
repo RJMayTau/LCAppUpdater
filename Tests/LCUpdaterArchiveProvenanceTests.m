@@ -1,0 +1,959 @@
+// LCAppUpdater — macOS tests for archive provenance, reuse and storage.
+// Copyright (c) 2026 LCAppUpdater contributors. MIT License.
+
+#import <Foundation/Foundation.h>
+#import "LCUpdaterArchivePolicy.h"
+#import "LCUpdaterArchiveProvenance.h"
+#import "LCUpdaterArchiveStore.h"
+#import "LCUpdaterDownloadURLPolicy.h"
+#import <CommonCrypto/CommonDigest.h>
+#import <limits.h>
+
+@interface LCMemoryStorage : NSObject <LCUpdaterPreferenceStorage>
+@property (nonatomic, strong) NSMutableDictionary *values;
+@end
+
+@implementation LCMemoryStorage
+- (instancetype)init {
+    self = [super init];
+    if (self) {
+        _values = [NSMutableDictionary dictionary];
+    }
+    return self;
+}
+- (id)objectForKey:(NSString *)key {
+    return self.values[key];
+}
+- (void)setObject:(id)value forKey:(NSString *)key {
+    if (value) {
+        self.values[key] = value;
+    } else {
+        [self.values removeObjectForKey:key];
+    }
+}
+- (void)removeObjectForKey:(NSString *)key {
+    [self.values removeObjectForKey:key];
+}
+@end
+
+static int LCFail(NSString *name) {
+    fprintf(stderr, "FAIL: %s\n", name.UTF8String);
+    return 1;
+}
+
+static int LCPass(NSString *name) {
+    printf("PASS: %s\n", name.UTF8String);
+    return 0;
+}
+
+static int LCCheck(BOOL condition, NSString *name) {
+    return condition ? LCPass(name) : LCFail(name);
+}
+
+static NSString *LCSHA256(NSData *data) {
+    unsigned char digest[CC_SHA256_DIGEST_LENGTH];
+    CC_SHA256(data.bytes, (CC_LONG)data.length, digest);
+    NSMutableString *hex = [NSMutableString stringWithCapacity:CC_SHA256_DIGEST_LENGTH * 2];
+    for (NSUInteger i = 0; i < CC_SHA256_DIGEST_LENGTH; i++) {
+        [hex appendFormat:@"%02x", digest[i]];
+    }
+    return hex;
+}
+
+static BOOL LCWriteData(NSString *path, NSString *text) {
+    NSFileManager *fm = [NSFileManager defaultManager];
+    [fm createDirectoryAtPath:path.stringByDeletingLastPathComponent
+  withIntermediateDirectories:YES
+                   attributes:nil
+                        error:nil];
+    return [[text dataUsingEncoding:NSUTF8StringEncoding] writeToFile:path atomically:YES];
+}
+
+static NSString *LCReadText(NSString *path) {
+    NSData *data = [NSData dataWithContentsOfFile:path];
+    return data ? [[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding] : nil;
+}
+
+static LCUpdaterArchiveIdentity *LCIdentity(NSString *app,
+                                            NSString *bundle,
+                                            NSString *version,
+                                            NSString *source,
+                                            NSString *download,
+                                            NSString *scheme) {
+    return [LCUpdaterArchiveIdentity identityWithAppName:app
+                                        bundleIdentifier:bundle
+                                                 version:version
+                                               sourceURL:[NSURL URLWithString:source]
+                                             downloadURL:[NSURL URLWithString:download]
+                                          downloadScheme:scheme];
+}
+
+static NSDictionary *LCPersistedRecord(LCMemoryStorage *storage, NSString *key, NSString *file) {
+    for (NSDictionary *entry in [storage objectForKey:key] ?: @[]) {
+        if ([entry[@"file"] isEqualToString:file]) {
+            return entry;
+        }
+    }
+    return nil;
+}
+
+static void LCSetIndexEntry(LCMemoryStorage *storage, NSString *key, NSDictionary *entry) {
+    NSString *file = entry[@"file"];
+    NSMutableArray *entries = [[storage objectForKey:key] mutableCopy] ?: [NSMutableArray array];
+    NSMutableArray *kept = [NSMutableArray array];
+    for (NSDictionary *old in entries) {
+        if (![old[@"file"] isEqualToString:file]) {
+            [kept addObject:old];
+        }
+    }
+    [kept addObject:entry];
+    [storage setObject:kept forKey:key];
+}
+
+int main(void) {
+    int failures = 0;
+
+    // Canonical identity distinguishes query/userinfo by hash only.
+    NSURL *complex = [NSURL URLWithString:
+        @"HTTPS://Example.COM:443/a/./b/../Case?Z=1&a=2&a=3&empty=&plus=a+b&sep=%2F#fragment"];
+    NSString *canonical = LCUpdaterCanonicalArchiveURLString(complex);
+    failures += LCCheck([canonical hasPrefix:@"https://example.com/a/Case?__lc_query_sha256="] &&
+                        ![canonical containsString:@"Z=1"] &&
+                        [LCUpdaterCanonicalArchiveURLStringFromString(canonical)
+                            isEqualToString:canonical],
+                        @"canonicalizer hashes the query and is idempotent");
+    NSString *credentialA = LCUpdaterCanonicalArchiveURLString(
+        [NSURL URLWithString:@"https://user:pass-a@example.com/apps.json?token=secret-a"]);
+    NSString *credentialB = LCUpdaterCanonicalArchiveURLString(
+        [NSURL URLWithString:@"https://user:pass-b@example.com/apps.json?token=secret-a"]);
+    NSString *credentialC = LCUpdaterCanonicalArchiveURLString(
+        [NSURL URLWithString:@"https://user:pass-a@example.com/apps.json?token=secret-b"]);
+    failures += LCCheck(credentialA.length && credentialB.length && credentialC.length &&
+                        ![credentialA isEqualToString:credentialB] &&
+                        ![credentialA isEqualToString:credentialC] &&
+                        ![credentialA containsString:@"pass-a"] &&
+                        ![credentialA containsString:@"secret-a"] &&
+                        [LCUpdaterCanonicalArchiveURLStringFromString(credentialA)
+                            isEqualToString:credentialA],
+                        @"userinfo/query distinguish identity only as hashes, never plaintext");
+    failures += LCCheck([LCUpdaterCanonicalArchiveURLString(
+                            [NSURL URLWithString:@"file://LOCALHOST/tmp/app.ipa"])
+                            isEqualToString:@"file:///tmp/app.ipa"] &&
+                        LCUpdaterCanonicalArchiveURLString(
+                            [NSURL URLWithString:@"file://evil.example/tmp/app.ipa"]) == nil,
+                        @"file localhost normalizes to empty host; other file hosts reject");
+    failures += LCCheck([LCUpdaterGitHubSourceKey(@"Owner/Repo")
+                            isEqualToString:@"gh:owner/repo"] &&
+                        [LCUpdaterNormalizedSourceKey(@"gh:Owner/Repo")
+                            isEqualToString:@"gh:owner/repo"] &&
+                        ![LCUpdaterNormalizedSourceKey(
+                            @"https://user:pass@example.com/apps.json?token=secret")
+                            containsString:@"secret"],
+                        @"source keys normalize GitHub case and redact JSON credentials");
+    failures += LCCheck(LCUpdaterBindingMatchesSource(
+                            @{@"kind": @"github", @"repo": @"Owner/Repo"},
+                            YES, @"owner/repo", nil, @"App") &&
+                        LCUpdaterBindingMatchesSource(
+                            @{@"kind": @"json",
+                              @"url": @"https://EXAMPLE.com:443/apps.json?token=a",
+                              @"appName": @"App"},
+                            NO, nil,
+                            [NSURL URLWithString:@"https://example.com/apps.json?token=a"],
+                            @"app") &&
+                        !LCUpdaterBindingMatchesSource(
+                            @{@"kind": @"json",
+                              @"url": @"https://example.com/apps.json?token=a"},
+                            NO, nil,
+                            [NSURL URLWithString:@"https://example.com/apps.json?token=b"],
+                            @"App"),
+                        @"binding identity matches GitHub case and canonical JSON query");
+    NSDictionary *namedBinding = @{
+        @"kind": @"json",
+        @"url": @"https://example.com/apps.json",
+        @"appName": @"App",
+    };
+    NSDictionary *unnamedBinding = @{
+        @"kind": @"json",
+        @"url": @"https://example.com/apps.json",
+    };
+    failures += LCCheck(!LCUpdaterBindingMatchesSource(
+                            namedBinding, NO, nil,
+                            [NSURL URLWithString:@"https://example.com/apps.json"],
+                            nil) &&
+                        !LCUpdaterBindingMatchesSource(
+                            namedBinding, NO, nil,
+                            [NSURL URLWithString:@"https://example.com/apps.json"],
+                            @"") &&
+                        LCUpdaterBindingMatchesSource(
+                            unnamedBinding, NO, nil,
+                            [NSURL URLWithString:@"https://example.com/apps.json"],
+                            nil),
+                        @"named binding never matches a nil or empty app name");
+    NSDictionary *legacyBindings = @{
+        @"Com.Example.One": @{
+            @"kind": @"json",
+            @"url": @"https://user:pass-one@example.com/apps.json?token=secret-one",
+            @"sourceName": @"https://user:pass-one@example.com/apps.json?token=secret-one",
+            @"appName": @"App",
+            @"nested": @{@"mirror": @"https://user:pass-two@example.net/a.json?token=secret-two"},
+        },
+        @"com.example.two": @{
+            @"kind": @"github",
+            @"repo": @"https://user:pass-three@github.com/Owner/Repo.git?token=secret-three",
+            @"sourceName": @"GitHub · Owner/Repo",
+            @"appName": @"Other",
+        },
+        @"com.example.malformed": @"not-a-binding",
+    };
+    NSDictionary *sanitizedBindings = LCUpdaterSanitizedAppBindings(legacyBindings);
+    NSString *sanitizedText = [sanitizedBindings description];
+    failures += LCCheck(sanitizedBindings.count == 2 &&
+                        sanitizedBindings[@"com.example.one"] != nil &&
+                        ![sanitizedText containsString:@"pass-one"] &&
+                        ![sanitizedText containsString:@"secret-one"] &&
+                        ![sanitizedText containsString:@"pass-two"] &&
+                        ![sanitizedText containsString:@"secret-two"] &&
+                        ![sanitizedText containsString:@"pass-three"] &&
+                        ![sanitizedText containsString:@"secret-three"] &&
+                        [sanitizedBindings[@"com.example.one"][@"sourceName"]
+                            isEqualToString:@"example.com"] &&
+                        [sanitizedBindings[@"com.example.two"][@"repo"]
+                            isEqualToString:@"Owner/Repo"] &&
+                        [LCUpdaterSanitizedAppBindings(sanitizedBindings)
+                            isEqualToDictionary:sanitizedBindings] &&
+                        LCUpdaterBindingMatchesSource(
+                            sanitizedBindings[@"com.example.one"], NO, nil,
+                            [NSURL URLWithString:
+                                @"https://user:pass-one@example.com/apps.json?token=secret-one"],
+                            @"app") &&
+                        LCUpdaterBindingMatchesSource(
+                            sanitizedBindings[@"com.example.two"], YES,
+                            @"owner/repo", nil, @"Other"),
+                        @"all legacy bindings migrate without plaintext credentials");
+    failures += LCCheck(LCUpdaterNormalizedDeclaredSize(@0) == nil &&
+                        LCUpdaterNormalizedDeclaredSize(@2.5) == nil &&
+                        [LCUpdaterNormalizedDeclaredSize(@123.0) isEqualToNumber:@123] &&
+                        [LCUpdaterNormalizedDeclaredSize(@"123") isEqualToNumber:@123] &&
+                        LCUpdaterNormalizedDeclaredSize(@"12.5") == nil &&
+                        LCUpdaterNormalizedDeclaredSize(@YES) == nil &&
+                        [LCUpdaterNormalizedDeclaredSize(@(LLONG_MAX))
+                            isEqualToNumber:@(LLONG_MAX)] &&
+                        LCUpdaterNormalizedDeclaredSize(@9223372036854775808.0) == nil &&
+                        [LCUpdaterNormalizedDeclaredSize(@"9223372036854775807")
+                            isEqualToNumber:@(LLONG_MAX)] &&
+                        LCUpdaterNormalizedDeclaredSize(@"9223372036854775808") == nil &&
+                        LCUpdaterNormalizedDeclaredSHA256(@"not-hex") == nil &&
+                        LCUpdaterNormalizedDeclaredSHA256(
+                            @"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA").length == 64,
+                        @"declared size/SHA normalization drops invalid advisory facts");
+    failures += LCCheck([LCUpdaterCanonicalArchiveURLString(
+                            [NSURL URLWithString:@"http://Example.com:8080/a//b/%2E%2E/c"]) isEqualToString:
+                            @"http://example.com:8080/a//b/%2E%2E/c"],
+                        @"canonicalizer keeps nondefault ports, repeated slashes and encoded dot segments");
+    failures += LCCheck([LCUpdaterCanonicalArchiveURLString(
+                            [NSURL URLWithString:@"https://example.com/a#frag#tail"]) isEqualToString:
+                            @"https://example.com/a"],
+                        @"canonicalizer ignores the fragment");
+    failures += LCCheck(LCUpdaterCanonicalArchiveURLString(nil) == nil &&
+                        LCUpdaterCanonicalArchiveURLString([NSURL URLWithString:@"/relative"]) == nil &&
+                        LCUpdaterCanonicalArchiveURLString([NSURL URLWithString:@"https:///missing"]) == nil,
+                        @"canonicalizer rejects missing, relative and hostless HTTP identities");
+
+    NSString *archiveDir = [NSTemporaryDirectory() stringByAppendingPathComponent:
+        [@"LCUpdaterArchiveTests-" stringByAppendingString:NSUUID.UUID.UUIDString]];
+    [[NSFileManager defaultManager] createDirectoryAtPath:archiveDir
+                              withIntermediateDirectories:YES attributes:nil error:nil];
+    LCMemoryStorage *storage = [[LCMemoryStorage alloc] init];
+    NSString *indexKey = @"LCAppUpdaterDownloadedIPAs";
+    LCUpdaterArchiveStore *store =
+        [[LCUpdaterArchiveStore alloc] initWithArchiveDirectory:archiveDir
+                                                         storage:storage
+                                                indexDefaultsKey:indexKey];
+
+    LCUpdaterArchiveIdentity *identityA =
+        LCIdentity(@"Community", @"com.example.community", @"1.0",
+                   @"https://alpha.example/apps.json",
+                   @"https://cdn.example/app.ipa?channel=stable",
+                   @"https");
+    LCUpdaterArchiveIdentity *identityAEquivalent =
+        LCIdentity(@"Community", @"com.example.community", @"1.0",
+                   @"HTTPS://ALPHA.EXAMPLE:443/x/../apps.json#frag",
+                   @"HTTPS://CDN.EXAMPLE:443/app.ipa?channel=stable",
+                   @"HTTPS");
+    failures += LCCheck(identityA.isValid &&
+                        [identityA.slotFileName isEqualToString:identityAEquivalent.slotFileName],
+                        @"canonical URL variants resolve to the same provenance slot");
+    failures += LCCheck([identityA.slotFileName hasPrefix:@"origin_"] &&
+                        ![identityA.slotFileName containsString:@"/"],
+                        @"provenance slot has a new prefix and is contained");
+
+    NSString *dataA = @"ALPHA_DATA_1234";
+    NSString *shaA = LCSHA256([dataA dataUsingEncoding:NSUTF8StringEncoding]);
+    NSString *stagedA = [archiveDir stringByAppendingPathComponent:@"a.part"];
+    LCWriteData(stagedA, dataA);
+    NSURL *finalA = nil;
+    NSError *commitError = nil;
+    BOOL committedA =
+        [store commitStagedFileAtPath:stagedA identity:identityA
+                          declaredSize:@(dataA.length)
+                         declaredSHA256:shaA
+                              finalURL:&finalA
+                                 error:&commitError];
+    NSDictionary *recordA = LCPersistedRecord(storage, indexKey, identityA.slotFileName);
+    failures += LCCheck(committedA && finalA.isFileURL &&
+                        [LCReadText(finalA.path) isEqualToString:dataA],
+                        @"verified staging file publishes to the identity slot");
+    failures += LCCheck([recordA[LCUpdaterArchiveIndexSchemaKey] integerValue] ==
+                            LCUpdaterArchiveProvenanceSchemaVersion &&
+                        [recordA[@"actualSHA256"] isEqualToString:shaA] &&
+                        [recordA[@"declaredSHA256"] isEqualToString:shaA] &&
+                        [recordA[@"actualSize"] integerValue] == dataA.length &&
+                        [recordA[@"canonicalSourceURL"] isEqualToString:identityA.canonicalSourceURL] &&
+                        [recordA[@"canonicalDownloadURL"] isEqualToString:identityA.canonicalDownloadURL],
+                        @"commit records versioned origin identity and actual content digest");
+
+    LCUpdaterArchiveLookupResult *lookupA =
+        [store lookupReusableArchiveForIdentity:identityA
+                                   expectedSize:@(dataA.length)
+                                 expectedSHA256:shaA];
+    failures += LCCheck(lookupA.status == LCUpdaterArchiveStoreLookupReusable &&
+                        [lookupA.fileURL.path isEqualToString:finalA.path],
+                        @"exact provenance and compatible declared facts reuse the archive");
+    failures += LCCheck([store lookupReusableArchiveForIdentity:identityA
+                                                  expectedSize:@(dataA.length + 1)
+                                                expectedSHA256:nil].status ==
+                            LCUpdaterArchiveStoreLookupContentConflict &&
+                        [store lookupReusableArchiveForIdentity:identityA
+                                                  expectedSize:nil
+                                                expectedSHA256:@"0000000000000000000000000000000000000000000000000000000000000000"].status ==
+                            LCUpdaterArchiveStoreLookupContentConflict,
+                        @"conflicting current size or trusted digest rejects reuse without deleting");
+
+    LCUpdaterArchiveIdentity *identityB =
+        LCIdentity(@"Community", @"com.example.community", @"1.0",
+                   @"https://beta.example/apps.json",
+                   @"https://cdn.example/app.ipa?channel=stable",
+                   @"https");
+    failures += LCCheck(![identityA.slotFileName isEqualToString:identityB.slotFileName] &&
+                        [store lookupReusableArchiveForIdentity:identityB
+                                                   expectedSize:nil
+                                                 expectedSHA256:nil].status ==
+                            LCUpdaterArchiveStoreLookupMiss,
+                        @"different source with the same download URL is a cache miss");
+    NSString *dataB = @"BRAVO_DATA_9999";
+    NSString *shaB = LCSHA256([dataB dataUsingEncoding:NSUTF8StringEncoding]);
+    NSString *stagedB = [archiveDir stringByAppendingPathComponent:@"b.part"];
+    LCWriteData(stagedB, dataB);
+    NSURL *finalB = nil;
+    BOOL committedB =
+        [store commitStagedFileAtPath:stagedB identity:identityB
+                          declaredSize:@(dataB.length)
+                         declaredSHA256:shaB
+                              finalURL:&finalB
+                                 error:nil];
+    failures += LCCheck(committedB &&
+                        ![finalA.path isEqualToString:finalB.path] &&
+                        [LCReadText(finalA.path) isEqualToString:dataA] &&
+                        [LCReadText(finalB.path) isEqualToString:dataB],
+                        @"publishing origin B coexists with origin A and leaves A unchanged");
+    failures += LCCheck([LCPersistedRecord(storage, indexKey, identityB.slotFileName)[@"actualSHA256"]
+                            isEqualToString:shaB],
+                        @"origin B records its own actual digest");
+
+    LCUpdaterArchiveIdentity *identitySameSourceDownloadA =
+        LCIdentity(@"Community", @"com.example.community", @"1.0",
+                   @"https://gamma.example/apps.json",
+                   @"https://cdn.example/app-a.ipa", @"https");
+    LCUpdaterArchiveIdentity *identitySameSourceDownloadB =
+        LCIdentity(@"Community", @"com.example.community", @"1.0",
+                   @"https://gamma.example/apps.json",
+                   @"https://cdn.example/app-b.ipa", @"https");
+    failures += LCCheck(![identitySameSourceDownloadA.slotFileName
+                            isEqualToString:identitySameSourceDownloadB.slotFileName],
+                        @"changing only the download URL changes the provenance slot");
+    NSString *dataDownloadA = @"DOWNLOAD_A_BYTES";
+    NSString *shaDownloadA = LCSHA256([dataDownloadA dataUsingEncoding:NSUTF8StringEncoding]);
+    NSString *stagedDownloadA = [archiveDir stringByAppendingPathComponent:@"download-a.part"];
+    LCWriteData(stagedDownloadA, dataDownloadA);
+    NSURL *finalDownloadA = nil;
+    BOOL committedDownloadA =
+        [store commitStagedFileAtPath:stagedDownloadA identity:identitySameSourceDownloadA
+                         declaredSize:@(dataDownloadA.length)
+                       declaredSHA256:shaDownloadA
+                            finalURL:&finalDownloadA
+                               error:nil];
+    NSDictionary *recordDownloadA =
+        LCPersistedRecord(storage, indexKey, identitySameSourceDownloadA.slotFileName);
+    failures += LCCheck(committedDownloadA &&
+                        [recordDownloadA[@"canonicalDownloadURL"]
+                            isEqualToString:identitySameSourceDownloadA.canonicalDownloadURL] &&
+                        [LCReadText(finalDownloadA.path) isEqualToString:dataDownloadA],
+                        @"same-source A publishes its download-bound archive");
+    failures += LCCheck([store lookupReusableArchiveForIdentity:identitySameSourceDownloadB
+                                                  expectedSize:nil
+                                                expectedSHA256:nil].status ==
+                            LCUpdaterArchiveStoreLookupMiss &&
+                        [LCReadText(finalDownloadA.path) isEqualToString:dataDownloadA] &&
+                        [[store indexEntryForFileName:identitySameSourceDownloadA.slotFileName]
+                            isEqualToDictionary:recordDownloadA],
+                        @"same-source B is a miss before publication and preserves A");
+    NSString *dataDownloadB = @"DOWNLOAD_B_BYTES";
+    NSString *shaDownloadB = LCSHA256([dataDownloadB dataUsingEncoding:NSUTF8StringEncoding]);
+    NSString *stagedDownloadB = [archiveDir stringByAppendingPathComponent:@"download-b.part"];
+    LCWriteData(stagedDownloadB, dataDownloadB);
+    NSURL *finalDownloadB = nil;
+    BOOL committedDownloadB =
+        [store commitStagedFileAtPath:stagedDownloadB identity:identitySameSourceDownloadB
+                         declaredSize:@(dataDownloadB.length)
+                       declaredSHA256:shaDownloadB
+                            finalURL:&finalDownloadB
+                               error:nil];
+    failures += LCCheck(committedDownloadB &&
+                        ![finalDownloadA.path isEqualToString:finalDownloadB.path] &&
+                        [LCReadText(finalDownloadA.path) isEqualToString:dataDownloadA] &&
+                        [LCReadText(finalDownloadB.path) isEqualToString:dataDownloadB] &&
+                        [[store indexEntryForFileName:identitySameSourceDownloadA.slotFileName]
+                            isEqualToDictionary:recordDownloadA] &&
+                        [store lookupReusableArchiveForIdentity:identitySameSourceDownloadA
+                                                  expectedSize:nil
+                                                expectedSHA256:nil].status ==
+                            LCUpdaterArchiveStoreLookupReusable,
+                        @"same-source A/B download URLs publish independently and preserve A reuse");
+
+    LCUpdaterArchiveIdentity *identityDifferentSourceDownload =
+        LCIdentity(@"Community", @"com.example.community", @"1.0",
+                   @"https://delta.example/apps.json",
+                   @"https://cdn.example/delta.ipa", @"https");
+    NSString *dataDelta = @"DELTA_DATA_4321";
+    NSString *shaDelta = LCSHA256([dataDelta dataUsingEncoding:NSUTF8StringEncoding]);
+    NSString *stagedDelta = [archiveDir stringByAppendingPathComponent:@"delta.part"];
+    LCWriteData(stagedDelta, dataDelta);
+    NSURL *finalDelta = nil;
+    BOOL committedDelta =
+        [store commitStagedFileAtPath:stagedDelta identity:identityDifferentSourceDownload
+                         declaredSize:@(dataDelta.length)
+                       declaredSHA256:shaDelta
+                            finalURL:&finalDelta
+                               error:nil];
+    failures += LCCheck(committedDelta &&
+                        ![identityDifferentSourceDownload.slotFileName
+                            isEqualToString:identityA.slotFileName] &&
+                        ![finalDelta.path isEqualToString:finalA.path] &&
+                        [LCReadText(finalA.path) isEqualToString:dataA] &&
+                        [LCReadText(finalDelta.path) isEqualToString:dataDelta],
+                        @"different source and download URL reproduce the A/B origin isolation");
+
+    NSString *dataANew = @"ALPHA_NEW__5678";
+    NSString *shaANew = LCSHA256([dataANew dataUsingEncoding:NSUTF8StringEncoding]);
+    NSString *stagedANew = [archiveDir stringByAppendingPathComponent:@"anew.part"];
+    LCWriteData(stagedANew, dataANew);
+    NSURL *finalANew = nil;
+    BOOL committedANew =
+        [store commitStagedFileAtPath:stagedANew identity:identityA
+                          declaredSize:@(dataANew.length)
+                         declaredSHA256:shaANew
+                              finalURL:&finalANew
+                                 error:nil];
+    failures += LCCheck(committedANew &&
+                        [finalANew.path isEqualToString:finalA.path] &&
+                        [LCReadText(finalB.path) isEqualToString:dataB] &&
+                        [LCPersistedRecord(storage, indexKey, identityA.slotFileName)[@"actualSHA256"]
+                            isEqualToString:shaANew],
+                        @"same-origin replacement updates only that origin slot");
+
+    NSString *badStaged = [archiveDir stringByAppendingPathComponent:@"bad.part"];
+    LCWriteData(badStaged, @"INVALID_REPLACEMENT");
+    NSError *badCommitError = nil;
+    NSURL *badFinal = nil;
+    BOOL badCommit =
+        [store commitStagedFileAtPath:badStaged identity:identityA
+                          declaredSize:nil
+                         declaredSHA256:shaANew
+                              finalURL:&badFinal
+                                 error:&badCommitError];
+    failures += LCCheck(!badCommit && badCommitError != nil &&
+                        [LCReadText(finalA.path) isEqualToString:dataANew],
+                        @"declared SHA conflict fails publication and preserves the owned slot");
+    LCUpdaterArchiveRecord *badRecord = [[LCUpdaterArchiveRecord alloc] init];
+    badRecord.schemaVersion = LCUpdaterArchiveProvenanceSchemaVersion;
+    badRecord.file = identityA.slotFileName;
+    badRecord.appName = identityA.appName;
+    badRecord.bundleIdentifier = identityA.bundleIdentifier;
+    badRecord.version = identityA.version;
+    badRecord.canonicalSourceURL = identityA.canonicalSourceURL;
+    badRecord.canonicalDownloadURL = identityA.canonicalDownloadURL;
+    badRecord.downloadScheme = identityA.downloadScheme;
+    badRecord.actualSize = @(dataANew.length);
+    badRecord.actualSHA256 = shaANew;
+    NSMutableDictionary *mutated = [badRecord.dictionaryValue mutableCopy];
+    NSString *slotA = identityA.slotFileName;
+
+    NSMutableDictionary *legacyRecord = [mutated mutableCopy];
+    [legacyRecord removeObjectForKey:LCUpdaterArchiveIndexSchemaKey];
+    failures += LCCheck(LCUpdaterCompareArchiveRecord(legacyRecord, identityA, slotA) ==
+                            LCUpdaterArchiveProvenanceMatchLegacy,
+                        @"legacy index record is classified separately");
+    NSMutableDictionary *unknownSchema = [mutated mutableCopy];
+    unknownSchema[LCUpdaterArchiveIndexSchemaKey] = @99;
+    failures += LCCheck(LCUpdaterCompareArchiveRecord(unknownSchema, identityA, slotA) ==
+                            LCUpdaterArchiveProvenanceMatchUnknownSchema,
+                        @"unknown schema is a miss rather than migration");
+    NSMutableDictionary *tupleMismatch = [mutated mutableCopy];
+    tupleMismatch[@"appName"] = @"Other";
+    failures += LCCheck(LCUpdaterCompareArchiveRecord(tupleMismatch, identityA, slotA) ==
+                            LCUpdaterArchiveProvenanceMatchTupleMismatch,
+                        @"tuple mismatch is rejected");
+    NSMutableDictionary *originMismatch = [mutated mutableCopy];
+    originMismatch[@"canonicalSourceURL"] = @"https://other.example/apps.json";
+    failures += LCCheck(LCUpdaterCompareArchiveRecord(originMismatch, identityA, slotA) ==
+                            LCUpdaterArchiveProvenanceMatchOriginMismatch,
+                        @"source/download mismatch is rejected");
+    NSMutableDictionary *slotMismatch = [mutated mutableCopy];
+    slotMismatch[@"file"] = @"origin_other.ipa";
+    failures += LCCheck(LCUpdaterCompareArchiveRecord(slotMismatch, identityA, slotA) ==
+                            LCUpdaterArchiveProvenanceMatchSlotMismatch,
+                        @"index/slot filename mismatch is rejected");
+    NSMutableDictionary *malformedRecord = [mutated mutableCopy];
+    malformedRecord[@"canonicalDownloadURL"] = @"";
+    failures += LCCheck(LCUpdaterCompareArchiveRecord(malformedRecord, identityA, slotA) ==
+                            LCUpdaterArchiveProvenanceMatchMalformed,
+                        @"malformed provenance record is rejected");
+
+    // Malformed schema-2 records with invalid digests or fractional
+    // schema/size values are cache misses. The manager's provenance-miss
+    // signal must stay YES so the existing file is never classified as
+    // provenance-matched corruption and deleted before re-download.
+    LCUpdaterArchiveIdentity *identityMalformed =
+        LCIdentity(@"Malformed", @"com.example.malformed", @"1.0",
+                   @"https://malformed.example/apps.json",
+                   @"https://cdn.example/malformed.ipa", @"https");
+    NSString *malformedData = @"MALFORMED_KEEP_ME";
+    NSString *malformedSHA = LCSHA256([malformedData dataUsingEncoding:NSUTF8StringEncoding]);
+    NSString *malformedPath =
+        [archiveDir stringByAppendingPathComponent:identityMalformed.slotFileName];
+    LCWriteData(malformedPath, malformedData);
+    NSDictionary *validMalformedRecord = @{
+        LCUpdaterArchiveIndexSchemaKey: @(LCUpdaterArchiveProvenanceSchemaVersion),
+        @"file": identityMalformed.slotFileName,
+        @"appName": identityMalformed.appName,
+        @"bundleIdentifier": identityMalformed.bundleIdentifier,
+        @"version": identityMalformed.version,
+        @"canonicalSourceURL": identityMalformed.canonicalSourceURL,
+        @"canonicalDownloadURL": identityMalformed.canonicalDownloadURL,
+        @"downloadScheme": identityMalformed.downloadScheme,
+        @"actualSize": @(malformedData.length),
+        @"actualSHA256": malformedSHA
+    };
+    NSString *invalidDigest = [@"" stringByPaddingToLength:64
+                                                withString:@"Z"
+                                           startingAtIndex:0];
+
+    NSMutableDictionary *badDigestRecord = [validMalformedRecord mutableCopy];
+    badDigestRecord[@"actualSHA256"] = invalidDigest;
+    LCSetIndexEntry(storage, indexKey, badDigestRecord);
+    LCUpdaterArchiveLookupResult *badDigestLookup =
+        [store lookupReusableArchiveForIdentity:identityMalformed
+                                   expectedSize:nil expectedSHA256:nil];
+    failures += LCCheck(badDigestLookup.status == LCUpdaterArchiveStoreLookupMiss &&
+                        badDigestLookup.provenanceMatch == LCUpdaterArchiveProvenanceMatchMalformed &&
+                        badDigestLookup.provenanceMiss &&
+                        [LCReadText(malformedPath) isEqualToString:malformedData] &&
+                        [[store indexEntryForFileName:identityMalformed.slotFileName]
+                            isEqualToDictionary:badDigestRecord],
+                        @"non-hex actual digest is a safe miss and preserves the archive");
+
+    NSMutableDictionary *fractionalSchemaRecord = [validMalformedRecord mutableCopy];
+    fractionalSchemaRecord[LCUpdaterArchiveIndexSchemaKey] = @2.5;
+    LCSetIndexEntry(storage, indexKey, fractionalSchemaRecord);
+    LCUpdaterArchiveLookupResult *fractionalSchemaLookup =
+        [store lookupReusableArchiveForIdentity:identityMalformed
+                                   expectedSize:nil expectedSHA256:nil];
+    failures += LCCheck(fractionalSchemaLookup.status == LCUpdaterArchiveStoreLookupMiss &&
+                        fractionalSchemaLookup.provenanceMiss &&
+                        [LCReadText(malformedPath) isEqualToString:malformedData],
+                        @"fractional schema value is a safe miss and preserves the archive");
+
+    NSMutableDictionary *fractionalSizeRecord = [validMalformedRecord mutableCopy];
+    fractionalSizeRecord[@"actualSize"] = @(malformedData.length + 0.5);
+    LCSetIndexEntry(storage, indexKey, fractionalSizeRecord);
+    LCUpdaterArchiveLookupResult *fractionalSizeLookup =
+        [store lookupReusableArchiveForIdentity:identityMalformed
+                                   expectedSize:nil expectedSHA256:nil];
+    failures += LCCheck(fractionalSizeLookup.status == LCUpdaterArchiveStoreLookupMiss &&
+                        fractionalSizeLookup.provenanceMiss &&
+                        [LCReadText(malformedPath) isEqualToString:malformedData],
+                        @"fractional actual size is a safe miss and preserves the archive");
+
+    NSMutableDictionary *fractionalDeclaredSizeRecord = [validMalformedRecord mutableCopy];
+    fractionalDeclaredSizeRecord[@"declaredSize"] = @(malformedData.length + 0.5);
+    LCSetIndexEntry(storage, indexKey, fractionalDeclaredSizeRecord);
+    LCUpdaterArchiveLookupResult *fractionalDeclaredSizeLookup =
+        [store lookupReusableArchiveForIdentity:identityMalformed
+                                   expectedSize:nil expectedSHA256:nil];
+    failures += LCCheck(fractionalDeclaredSizeLookup.status == LCUpdaterArchiveStoreLookupReusable &&
+                        [LCReadText(malformedPath) isEqualToString:malformedData],
+                        @"fractional declared size is dropped; sound actual facts still reuse");
+
+    LCSetIndexEntry(storage, indexKey, validMalformedRecord);
+    failures += LCCheck([store lookupReusableArchiveForIdentity:identityMalformed
+                                                  expectedSize:nil expectedSHA256:nil].status ==
+                            LCUpdaterArchiveStoreLookupReusable,
+                        @"valid schema-2 record with hex digest and integral size still reuses");
+
+    // Legacy tuple files and their old index records stay byte-for-byte intact.
+    NSString *legacyName = @"Community_12345678_1.0.ipa";
+    NSString *legacyPath = [archiveDir stringByAppendingPathComponent:legacyName];
+    NSString *legacyData = @"LEGACY_KEEP_ME";
+    LCWriteData(legacyPath, legacyData);
+    NSDictionary *legacyEntry = @{@"file": legacyName,
+                                  @"bundleIdentifier": @"com.example.community",
+                                  @"appName": @"Community",
+                                  @"version": @"1.0",
+                                  @"size": @(legacyData.length),
+                                  @"sha256": LCSHA256([legacyData dataUsingEncoding:NSUTF8StringEncoding])};
+    NSMutableArray *entries = [[storage objectForKey:indexKey] mutableCopy] ?: [NSMutableArray array];
+    [entries addObject:legacyEntry];
+    [storage setObject:entries forKey:indexKey];
+    LCUpdaterArchiveIdentity *identityLegacy =
+        LCIdentity(@"Community", @"com.example.community", @"2.0",
+                   @"https://legacy.example/apps.json",
+                   @"https://cdn.example/legacy.ipa", @"https");
+    LCUpdaterArchiveLookupResult *legacyLookup =
+        [store lookupReusableArchiveForIdentity:identityLegacy
+                                   expectedSize:nil expectedSHA256:nil];
+    failures += LCCheck(legacyLookup.status == LCUpdaterArchiveStoreLookupMiss &&
+                        [LCReadText(legacyPath) isEqualToString:legacyData] &&
+                        [[store indexEntryForFileName:legacyName] isEqualToDictionary:legacyEntry],
+                        @"missing legacy provenance is a miss and preserves file and record");
+    failures += LCCheck([store verifyExplicitArchiveAtPath:legacyPath
+                                             expectedSize:@(legacyData.length)
+                                           expectedSHA256:legacyEntry[@"sha256"]
+                                                    error:nil] &&
+                        [LCReadText(legacyPath) isEqualToString:legacyData],
+                        @"explicit selection verifies its own facts without creating provenance");
+
+    // An unindexed file whose name looks like a provenance slot is not cache.
+    LCUpdaterArchiveIdentity *identityUnindexed =
+        LCIdentity(@"Unindexed", @"com.example.unindexed", @"1.0",
+                   @"https://unindexed.example/apps.json",
+                   @"https://cdn.example/unindexed.ipa", @"https");
+    NSString *unindexedPath =
+        [archiveDir stringByAppendingPathComponent:identityUnindexed.slotFileName];
+    LCWriteData(unindexedPath, @"UNINDEXED_BYTES");
+    failures += LCCheck([store lookupReusableArchiveForIdentity:identityUnindexed
+                                                  expectedSize:nil expectedSHA256:nil].status ==
+                            LCUpdaterArchiveStoreLookupMiss &&
+                        [LCReadText(unindexedPath) isEqualToString:@"UNINDEXED_BYTES"],
+                        @"unindexed provenance-looking filename is never automatic cache");
+
+    // Unknown-schema entries are not rewritten or treated as content failures.
+    LCUpdaterArchiveIdentity *identitySchema =
+        LCIdentity(@"Schema", @"com.example.schema", @"1.0",
+                   @"https://schema.example/apps.json",
+                   @"https://cdn.example/schema.ipa", @"https");
+    NSString *schemaPath =
+        [archiveDir stringByAppendingPathComponent:identitySchema.slotFileName];
+    LCWriteData(schemaPath, @"SCHEMA_BYTES");
+    NSDictionary *schemaEntry = @{LCUpdaterArchiveIndexSchemaKey: @99,
+                                  @"file": identitySchema.slotFileName,
+                                  @"appName": @"Schema",
+                                  @"version": @"1.0",
+                                  @"canonicalSourceURL": identitySchema.canonicalSourceURL,
+                                  @"canonicalDownloadURL": identitySchema.canonicalDownloadURL,
+                                  @"downloadScheme": @"https",
+                                  @"actualSize": @12,
+                                  @"actualSHA256": LCSHA256([@"SCHEMA_BYTES" dataUsingEncoding:NSUTF8StringEncoding])};
+    entries = [[storage objectForKey:indexKey] mutableCopy];
+    [entries addObject:schemaEntry];
+    [storage setObject:entries forKey:indexKey];
+    failures += LCCheck([store lookupReusableArchiveForIdentity:identitySchema
+                                                  expectedSize:nil expectedSHA256:nil].status ==
+                            LCUpdaterArchiveStoreLookupMiss &&
+                        [[store indexEntryForFileName:identitySchema.slotFileName]
+                            isEqualToDictionary:schemaEntry],
+                        @"unknown schema remains untouched and unusable");
+
+    // Current digest verification re-hashes queued content even when URLs and
+    // size are unchanged; the documented unchanged-URL/no-digest boundary is
+    // only that lookup alone cannot detect the byte change.
+    LCUpdaterArchiveIdentity *identityRehash =
+        LCIdentity(@"Rehash", @"com.example.rehash", @"1.0",
+                   @"https://rehash.example/apps.json",
+                   @"https://cdn.example/rehash.ipa", @"https");
+    NSString *rehashStage = [archiveDir stringByAppendingPathComponent:@"rehash.part"];
+    LCWriteData(rehashStage, @"HASH_ONE_123456");
+    NSURL *rehashFinal = nil;
+    [store commitStagedFileAtPath:rehashStage identity:identityRehash
+                     declaredSize:nil declaredSHA256:nil
+                          finalURL:&rehashFinal error:nil];
+    LCWriteData(rehashFinal.path, @"HASH_TWO_654321");
+    NSURL *verifiedURL = nil;
+    NSError *verifyError = nil;
+    BOOL rehashed = [store verifyQueuedArchiveForIdentity:identityRehash
+                                             expectedSize:nil expectedSHA256:nil
+                                                  fileURL:&verifiedURL error:&verifyError];
+    failures += LCCheck(!rehashed && verifyError != nil && verifiedURL == nil &&
+                        [LCReadText(rehashFinal.path) isEqualToString:@"HASH_TWO_654321"],
+                        @"queued verification recomputes the actual digest without deleting changed bytes");
+
+    // Symlink and traversal checks fail closed and never touch outside files.
+    NSString *outsidePath = [archiveDir.stringByDeletingLastPathComponent
+        stringByAppendingPathComponent:[@"outside-" stringByAppendingString:NSUUID.UUID.UUIDString]];
+    LCWriteData(outsidePath, @"OUTSIDE_SECRET");
+    LCUpdaterArchiveIdentity *identityLink =
+        LCIdentity(@"Link", @"com.example.link", @"1.0",
+                   @"https://link.example/apps.json",
+                   @"https://cdn.example/link.ipa", @"https");
+    NSString *linkStage = [archiveDir stringByAppendingPathComponent:@"link.part"];
+    LCWriteData(linkStage, @"LINK_OWNED_DATA");
+    NSURL *linkFinal = nil;
+    [store commitStagedFileAtPath:linkStage identity:identityLink
+                     declaredSize:nil declaredSHA256:nil
+                          finalURL:&linkFinal error:nil];
+    [[NSFileManager defaultManager] removeItemAtPath:linkFinal.path error:nil];
+    [[NSFileManager defaultManager] createSymbolicLinkAtPath:linkFinal.path
+                                         withDestinationPath:outsidePath error:nil];
+    LCUpdaterArchiveLookupResult *unsafe =
+        [store lookupReusableArchiveForIdentity:identityLink expectedSize:nil expectedSHA256:nil];
+    failures += LCCheck(unsafe.status == LCUpdaterArchiveStoreLookupUnsafePath &&
+                        [LCReadText(outsidePath) isEqualToString:@"OUTSIDE_SECRET"],
+                        @"symlinked provenance slot is unsafe and outside content is untouched");
+    failures += LCCheck(![store verifyExplicitArchiveAtPath:
+                            [archiveDir stringByAppendingPathComponent:@"../outside.ipa"]
+                                                       expectedSize:nil expectedSHA256:nil error:nil] &&
+                        ![store verifyExplicitArchiveAtPath:linkFinal.path
+                                               expectedSize:nil expectedSHA256:nil error:nil],
+                        @"explicit file verification rejects traversal and symlink paths");
+
+    // Altered signed query changes origin identity even with the same tuple/download.
+    LCUpdaterArchiveIdentity *identityQueryB =
+        LCIdentity(@"Community", @"com.example.community", @"1.0",
+                   @"https://alpha.example/apps.json?token=b",
+                   @"https://cdn.example/app.ipa?channel=stable", @"https");
+    failures += LCCheck(![identityA.slotFileName isEqualToString:identityQueryB.slotFileName] &&
+                        [store lookupReusableArchiveForIdentity:identityQueryB
+                                                   expectedSize:nil expectedSHA256:nil].status ==
+                            LCUpdaterArchiveStoreLookupMiss,
+                        @"different raw query identity cannot reuse another origin");
+
+    // Legacy-only identity lookup is a miss and leaves the manually supplied file.
+    LCWriteData(legacyPath, legacyData);
+    failures += LCCheck([store lookupReusableArchiveForIdentity:identityLegacy
+                                                  expectedSize:nil expectedSHA256:nil].status ==
+                            LCUpdaterArchiveStoreLookupMiss &&
+                        [LCReadText(legacyPath) isEqualToString:legacyData],
+                        @"a different identity cannot fall back to a legacy tuple filename");
+
+
+    // B2 regression: declared size 0 / fractional / invalid SHA must not
+    // poison the archive. Commit drops them; lookup stays reusable even
+    // when the source keeps declaring the same invalid facts.
+    NSArray<NSDictionary *> *declaredVariants = @[
+        @{@"name": @"zero", @"size": @0, @"sha": @""},
+        @{@"name": @"float", @"size": @12.5, @"sha": @""},
+        @{@"name": @"badsha", @"size": @0, @"sha": @"not-a-sha"},
+    ];
+    for (NSDictionary *variant in declaredVariants) {
+        NSString *variantName = variant[@"name"];
+        LCUpdaterArchiveIdentity *identity =
+            LCIdentity([@"Declared" stringByAppendingString:variantName],
+                       [@"com.example.declared." stringByAppendingString:variantName],
+                       @"1.0",
+                       [NSString stringWithFormat:@"https://%@.example/apps.json", variantName],
+                       @"https://cdn.example/declared.ipa", @"https");
+        NSString *data = [@"DECLARED_" stringByAppendingString:variantName];
+        NSString *staged = [archiveDir stringByAppendingPathComponent:
+            [variantName stringByAppendingString:@".part"]];
+        LCWriteData(staged, data);
+        NSURL *finalURL = nil;
+        BOOL committed = [store commitStagedFileAtPath:staged identity:identity
+                                          declaredSize:variant[@"size"]
+                                        declaredSHA256:variant[@"sha"]
+                                              finalURL:&finalURL error:nil];
+        NSDictionary *record = LCPersistedRecord(storage, indexKey, identity.slotFileName);
+        failures += LCCheck(committed && finalURL &&
+                            record[@"declaredSize"] == nil &&
+                            record[@"declaredSHA256"] == nil &&
+                            [store lookupReusableArchiveForIdentity:identity
+                                                       expectedSize:variant[@"size"]
+                                                     expectedSHA256:variant[@"sha"]].status ==
+                                LCUpdaterArchiveStoreLookupReusable,
+                            [@"invalid declared facts dropped and archive reusable: "
+                                stringByAppendingString:variantName]);
+    }
+    failures += LCCheck([LCUpdaterNormalizedDeclaredSize(@"12345")
+                            isEqualToNumber:@12345],
+                        @"string declared size normalizes to an integer");
+
+    // B3 regression: a handoff-protected destination refuses commit with a
+    // distinguishable error and keeps old bytes + index record.
+    LCUpdaterArchiveIdentity *identityProtected =
+        LCIdentity(@"Protected", @"com.example.protected", @"1.0",
+                   @"https://protected.example/apps.json",
+                   @"https://cdn.example/protected.ipa", @"https");
+    NSString *protectedStage1 = [archiveDir stringByAppendingPathComponent:@"protected1.part"];
+    LCWriteData(protectedStage1, @"PROTECTED_OLD");
+    NSURL *protectedFinal = nil;
+    [store commitStagedFileAtPath:protectedStage1 identity:identityProtected
+                     declaredSize:nil declaredSHA256:nil
+                          finalURL:&protectedFinal error:nil];
+    NSDictionary *protectedRecord =
+        LCPersistedRecord(storage, indexKey, identityProtected.slotFileName);
+    store.destinationProtectionChecker = ^BOOL(NSString *destinationPath) {
+        return [destinationPath isEqualToString:protectedFinal.path];
+    };
+    NSString *protectedStage2 = [archiveDir stringByAppendingPathComponent:@"protected2.part"];
+    LCWriteData(protectedStage2, @"PROTECTED_NEW_BYTES");
+    NSError *protectedError = nil;
+    NSURL *protectedFinal2 = nil;
+    BOOL protectedCommit = [store commitStagedFileAtPath:protectedStage2
+                                                identity:identityProtected
+                                            declaredSize:nil declaredSHA256:nil
+                                                finalURL:&protectedFinal2
+                                                   error:&protectedError];
+    failures += LCCheck(!protectedCommit && protectedFinal2 == nil &&
+                        [protectedError.domain isEqualToString:LCUpdaterArchiveStoreErrorDomain] &&
+                        protectedError.code == LCUpdaterArchiveStoreErrorDestinationProtected &&
+                        [LCReadText(protectedFinal.path) isEqualToString:@"PROTECTED_OLD"] &&
+                        [LCPersistedRecord(storage, indexKey, identityProtected.slotFileName)
+                            isEqualToDictionary:protectedRecord],
+                        @"protected destination refuses commit and preserves archive/record");
+    store.destinationProtectionChecker = nil;
+
+    // Persisted-index migration: credential-bearing canonical fields are
+    // rewritten redacted; the archive file itself is untouched.
+    NSString *migrationName = @"origin_Migration_1.0_0123456789abcdef0123456789abcdef.ipa";
+    NSString *migrationPath = [archiveDir stringByAppendingPathComponent:migrationName];
+    LCWriteData(migrationPath, @"MIGRATION_KEEP");
+    LCSetIndexEntry(storage, indexKey, @{
+        LCUpdaterArchiveIndexSchemaKey: @(LCUpdaterArchiveProvenanceSchemaVersion),
+        @"file": migrationName,
+        @"appName": @"Migration",
+        @"version": @"1.0",
+        @"canonicalSourceURL": @"https://user:pass@example.com/apps.json?token=secret",
+        @"canonicalDownloadURL": @"https://cdn.example/app.ipa?signature=signed",
+        @"downloadScheme": @"https",
+        @"sourceKey": @"gh:Owner/Repo",
+        @"declaredSize": @0,
+        @"declaredSHA256": @"bad",
+        @"actualSize": @14,
+        @"actualSHA256": LCSHA256([@"MIGRATION_KEEP" dataUsingEncoding:NSUTF8StringEncoding])
+    });
+    [store sanitizePersistedIndexEntries];
+    NSDictionary *migrated = LCPersistedRecord(storage, indexKey, migrationName);
+    NSString *migratedText = migrated.description;
+    failures += LCCheck(![migratedText containsString:@"pass"] &&
+                        ![migratedText containsString:@"secret"] &&
+                        ![migratedText containsString:@"signed"] &&
+                        [migrated[@"sourceKey"] isEqualToString:@"gh:owner/repo"] &&
+                        migrated[@"declaredSize"] == nil &&
+                        migrated[@"declaredSHA256"] == nil &&
+                        [LCReadText(migrationPath) isEqualToString:@"MIGRATION_KEEP"],
+                        @"index migration redacts credentials without touching archives");
+
+    // Integration-style wiring: keep-0 auto-delete selects only its own
+    // provenance archive; prune across sources honors protection; legacy
+    // archives coexist until prune explicitly selects them.
+    NSString *integrationDir = [NSTemporaryDirectory() stringByAppendingPathComponent:
+        [@"LCUpdaterIntegrationTests-" stringByAppendingString:NSUUID.UUID.UUIDString]];
+    [[NSFileManager defaultManager] createDirectoryAtPath:integrationDir
+                              withIntermediateDirectories:YES attributes:nil error:nil];
+    LCMemoryStorage *integrationStorage = [[LCMemoryStorage alloc] init];
+    LCUpdaterArchiveStore *integrationStore =
+        [[LCUpdaterArchiveStore alloc] initWithArchiveDirectory:integrationDir
+                                                         storage:integrationStorage
+                                                indexDefaultsKey:indexKey];
+    LCUpdaterArchiveIdentity *integrationA =
+        LCIdentity(@"Integration", @"com.example.integration", @"1.0",
+                   @"https://a.integration.example/apps.json",
+                   @"https://cdn.example/integration.ipa", @"https");
+    LCUpdaterArchiveIdentity *integrationB =
+        LCIdentity(@"Integration", @"com.example.integration", @"1.0",
+                   @"https://b.integration.example/apps.json",
+                   @"https://cdn.example/integration.ipa", @"https");
+    NSString *integrationStageA = [integrationDir stringByAppendingPathComponent:@"ia.part"];
+    NSString *integrationStageB = [integrationDir stringByAppendingPathComponent:@"ib.part"];
+    LCWriteData(integrationStageA, @"INTEGRATION_A");
+    LCWriteData(integrationStageB, @"INTEGRATION_B");
+    NSURL *integrationFinalA = nil;
+    NSURL *integrationFinalB = nil;
+    [integrationStore commitStagedFileAtPath:integrationStageA identity:integrationA
+                               declaredSize:nil declaredSHA256:nil
+                                    finalURL:&integrationFinalA error:nil];
+    [integrationStore commitStagedFileAtPath:integrationStageB identity:integrationB
+                               declaredSize:nil declaredSHA256:nil
+                                    finalURL:&integrationFinalB error:nil];
+    NSString *integrationLegacyName = @"Integration_87654321_0.9.ipa";
+    NSString *integrationLegacyPath =
+        [integrationDir stringByAppendingPathComponent:integrationLegacyName];
+    LCWriteData(integrationLegacyPath, @"INTEGRATION_LEGACY");
+    LCSetIndexEntry(integrationStorage, indexKey, @{
+        @"file": integrationLegacyName,
+        @"bundleIdentifier": @"com.example.integration",
+        @"appName": @"Integration",
+        @"version": @"0.9"
+    });
+    NSDate *handoffDate = [NSDate dateWithTimeIntervalSince1970:1704067200];
+    LCUpdaterPendingHandoffSummary *summaryA =
+        [LCUpdaterPendingHandoffSummary summaryWithPath:integrationFinalA.path
+                                       bundleIdentifier:@"com.example.integration"
+                                            handoffDate:handoffDate];
+    LCUpdaterInstalledAppMarker *marker =
+        [LCUpdaterInstalledAppMarker markerWithBundleIdentifier:@"com.example.integration"
+                                               installationDate:[handoffDate dateByAddingTimeInterval:60]
+                                                     bundlePath:@"/tmp/Integration.app"
+                                          installationSucceeded:YES];
+    NSSet<NSString *> *autoDelete =
+        LCUpdaterAutoDeleteHandoffPaths(@[summaryA], @[marker]);
+    failures += LCCheck([autoDelete isEqualToSet:[NSSet setWithObject:integrationFinalA.path]] &&
+                        LCUpdaterShouldAutoDeleteAfterInstall(0, YES, NO),
+                        @"keep-0 auto-delete selects only the handed-off provenance archive");
+    for (NSString *path in autoDelete) {
+        LCUpdaterRemoveContainedRegularFile(path, integrationDir, nil);
+        [integrationStore removeIndexEntryForFileName:path.lastPathComponent];
+    }
+    failures += LCCheck(![[NSFileManager defaultManager] fileExistsAtPath:integrationFinalA.path] &&
+                        [LCReadText(integrationFinalB.path) isEqualToString:@"INTEGRATION_B"] &&
+                        [LCReadText(integrationLegacyPath) isEqualToString:@"INTEGRATION_LEGACY"] &&
+                        [integrationStore lookupReusableArchiveForIdentity:integrationB
+                                                              expectedSize:nil
+                                                            expectedSHA256:nil].status ==
+                            LCUpdaterArchiveStoreLookupReusable,
+                        @"keep-0 deletion leaves other-source and legacy archives reusable/intact");
+
+    NSString *integrationStageA2 = [integrationDir stringByAppendingPathComponent:@"ia2.part"];
+    LCWriteData(integrationStageA2, @"INTEGRATION_A2");
+    NSURL *integrationFinalA2 = nil;
+    [integrationStore commitStagedFileAtPath:integrationStageA2 identity:integrationA
+                               declaredSize:nil declaredSHA256:nil
+                                    finalURL:&integrationFinalA2 error:nil];
+    NSArray<LCUpdaterArchivePlanEntry *> *pruneEntries = @[
+        [LCUpdaterArchivePlanEntry entryWithPath:integrationFinalB.path
+                                        groupKey:@"com.example.integration" size:13],
+        [LCUpdaterArchivePlanEntry entryWithPath:integrationFinalA2.path
+                                        groupKey:@"com.example.integration" size:14],
+        [LCUpdaterArchivePlanEntry entryWithPath:integrationLegacyPath
+                                        groupKey:@"com.example.integration" size:18],
+    ];
+    NSArray<LCUpdaterArchivePlanEntry *> *prunePlan =
+        LCUpdaterPlanArchivePruning(pruneEntries, 1, INT64_MAX,
+                                    [NSSet setWithObject:integrationFinalB.path], nil);
+    NSMutableSet<NSString *> *prunePaths = [NSMutableSet set];
+    for (LCUpdaterArchivePlanEntry *entry in prunePlan) {
+        [prunePaths addObject:entry.path];
+        LCUpdaterRemoveContainedRegularFile(entry.path, integrationDir, nil);
+        [integrationStore removeIndexEntryForFileName:entry.path.lastPathComponent];
+    }
+    failures += LCCheck([prunePaths isEqualToSet:[NSSet setWithObjects:
+                            integrationFinalA2.path, integrationLegacyPath, nil]] &&
+                        [LCReadText(integrationFinalB.path) isEqualToString:@"INTEGRATION_B"] &&
+                        [integrationStore indexEntryForFileName:integrationB.slotFileName] != nil &&
+                        [integrationStore indexEntryForFileName:integrationA.slotFileName] == nil &&
+                        [integrationStore indexEntryForFileName:integrationLegacyName] == nil,
+                        @"prune across sources deletes overflow + legacy, keeps protected provenance");
+    [[NSFileManager defaultManager] removeItemAtPath:integrationDir error:nil];
+
+    [[NSFileManager defaultManager] removeItemAtPath:archiveDir error:nil];
+    [[NSFileManager defaultManager] removeItemAtPath:outsidePath error:nil];
+    return failures == 0 ? 0 : 1;
+}

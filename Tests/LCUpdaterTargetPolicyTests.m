@@ -1,0 +1,355 @@
+// LCAppUpdater — macOS tests for canonical target and metadata resolution.
+// Copyright (c) 2026 LCAppUpdater contributors. MIT License.
+
+#import <Foundation/Foundation.h>
+#import "LCUpdaterTargetPolicy.h"
+
+static int LCFail(NSString *name) {
+    fprintf(stderr, "FAIL: %s\n", name.UTF8String);
+    return 1;
+}
+
+static int LCPass(NSString *name) {
+    printf("PASS: %s\n", name.UTF8String);
+    return 0;
+}
+
+static int LCCheck(BOOL condition, NSString *name) {
+    return condition ? LCPass(name) : LCFail(name);
+}
+
+static NSDate *LCDate(NSInteger day) {
+    return [NSDate dateWithTimeIntervalSince1970:(NSTimeInterval)(1704067200 + day * 86400)];
+}
+
+static LCUpdaterTargetCandidate *LCCandidate(NSString *version,
+                                             NSString *build,
+                                             NSDate *date,
+                                             NSString *download,
+                                             BOOL rejected) {
+    LCUpdaterTargetCandidate *candidate = [[LCUpdaterTargetCandidate alloc] init];
+    candidate.version = version;
+    candidate.buildVersion = build;
+    candidate.releaseDate = date;
+    candidate.downloadURL = download.length ? [NSURL URLWithString:download] : nil;
+    candidate.downloadRejected = rejected;
+    return candidate;
+}
+
+static LCUpdaterTargetSource *LCSource(NSString *key,
+                                       NSString *sourceURL,
+                                       NSArray<LCUpdaterTargetCandidate *> *candidates) {
+    LCUpdaterTargetSource *source = [[LCUpdaterTargetSource alloc] init];
+    source.sourceKey = key;
+    source.sourceName = key;
+    source.appName = key;
+    source.bundleIdentifier = @"com.example.app";
+    source.sourceURL = sourceURL.length ? [NSURL URLWithString:sourceURL] : nil;
+    source.candidates = candidates ?: @[];
+    return source;
+}
+
+static LCUpdaterTargetResolution *LCAggregate(NSArray<LCUpdaterTargetSource *> *sources,
+                                              NSString *installed,
+                                              NSString *installedBuild) {
+    return LCUpdaterResolveAggregateTarget(sources, installed, installedBuild);
+}
+
+int main(void) {
+    int failures = 0;
+
+    LCUpdaterTargetSource *sourceA =
+        LCSource(@"https://a.example/apps.json", @"https://a.example/apps.json",
+                 @[LCCandidate(@"1.0", nil, LCDate(1),
+                               @"https://cdn.example/a-1.0.ipa", NO)]);
+    LCUpdaterTargetSource *sourceB =
+        LCSource(@"https://b.example/apps.json", @"https://b.example/apps.json",
+                 @[LCCandidate(@"2.0", nil, LCDate(2),
+                               @"https://cdn.example/b-2.0.ipa", NO)]);
+
+    LCUpdaterTargetResolution *directA =
+        LCUpdaterResolveSourceTarget(sourceA, @"1.0", nil);
+    LCUpdaterTargetResolution *aggregateAB = LCAggregate(@[sourceA, sourceB], @"1.0", nil);
+    LCUpdaterTargetResolution *aggregateBA = LCAggregate(@[sourceB, sourceA], @"1.0", nil);
+    failures += LCCheck(directA.state == LCUpdaterTargetStateCurrent &&
+                        [directA.targetSourceKey isEqualToString:sourceA.sourceKey],
+                        @"direct source resolves only its own current version");
+    failures += LCCheck(aggregateAB.state == LCUpdaterTargetStateUpdate &&
+                        aggregateBA.state == LCUpdaterTargetStateUpdate &&
+                        [aggregateAB.targetSourceKey isEqualToString:sourceB.sourceKey] &&
+                        [aggregateBA.targetSourceKey isEqualToString:sourceB.sourceKey] &&
+                        [aggregateAB.targetCandidate.version isEqualToString:@"2.0"],
+                        @"aggregate resolves source B 2.0 update independently of input order");
+
+    // Date cannot outrank numeric version, including the B-then-A fixture.
+    LCUpdaterTargetSource *bDatedJan3 =
+        LCSource(@"https://b.example/releases.json", @"https://b.example/releases.json",
+                 @[LCCandidate(@"1.0", nil, LCDate(3),
+                               @"https://cdn.example/b-1.0.ipa", NO)]);
+    LCUpdaterTargetSource *aDatedJan1 =
+        LCSource(@"https://a.example/releases.json", @"https://a.example/releases.json",
+                 @[LCCandidate(@"2.0", nil, LCDate(1),
+                               @"https://cdn.example/a-2.0.ipa", NO)]);
+    LCUpdaterTargetResolution *datedBA = LCAggregate(@[bDatedJan3, aDatedJan1], @"1.0", nil);
+    LCUpdaterTargetResolution *datedAB = LCAggregate(@[aDatedJan1, bDatedJan3], @"1.0", nil);
+    failures += LCCheck(datedBA.state == LCUpdaterTargetStateUpdate &&
+                        datedAB.state == LCUpdaterTargetStateUpdate &&
+                        [datedBA.targetCandidate.version isEqualToString:@"2.0"] &&
+                        [datedAB.targetCandidate.version isEqualToString:@"2.0"] &&
+                        [datedBA.targetSourceKey isEqualToString:aDatedJan1.sourceKey] &&
+                        [datedAB.targetSourceKey isEqualToString:aDatedJan1.sourceKey],
+                        @"B 1.0 dated later cannot displace A 2.0 in either input order");
+
+    LCUpdaterTargetSource *tieA =
+        LCSource(@"https://z.example/apps.json", @"https://z.example/apps.json",
+                 @[LCCandidate(@"3.0", @"7", LCDate(5),
+                               @"https://cdn.example/z.ipa", NO)]);
+    LCUpdaterTargetSource *tieB =
+        LCSource(@"https://a.example/apps.json", @"https://a.example/apps.json",
+                 @[LCCandidate(@"3.0", @"7", LCDate(5),
+                               @"https://cdn.example/a.ipa", NO)]);
+    LCUpdaterTargetResolution *tieForward = LCAggregate(@[tieA, tieB], @"2.0", nil);
+    LCUpdaterTargetResolution *tieReverse = LCAggregate(@[tieB, tieA], @"2.0", nil);
+    failures += LCCheck([tieForward.targetSourceKey isEqualToString:tieB.sourceKey] &&
+                        [tieReverse.targetSourceKey isEqualToString:tieB.sourceKey],
+                        @"fully tied candidates break by lexical stable source key");
+
+    LCUpdaterTargetSource *builds =
+        LCSource(@"https://build.example/apps.json", @"https://build.example/apps.json",
+                 @[LCCandidate(@"4.0", @"9", LCDate(1),
+                               @"https://cdn.example/build9.ipa", NO),
+                   LCCandidate(@"4.0", @"10", LCDate(1),
+                               @"https://cdn.example/build10.ipa", NO)]);
+    failures += LCCheck([LCUpdaterResolveSourceTarget(builds, @"3.0", nil).targetCandidate.buildVersion
+                            isEqualToString:@"10"],
+                        @"same version compares build numbers numerically");
+
+    LCUpdaterTargetSource *numericVsTag =
+        LCSource(@"https://rank.example/apps.json", @"https://rank.example/apps.json",
+                 @[LCCandidate(@"nightly", nil, LCDate(100),
+                               @"https://cdn.example/nightly.ipa", NO),
+                   LCCandidate(@"1.0", nil, LCDate(1),
+                               @"https://cdn.example/1.0.ipa", NO)]);
+    failures += LCCheck([LCUpdaterResolveSourceTarget(numericVsTag, nil, nil).targetCandidate.version
+                            isEqualToString:@"1.0"],
+                        @"parseable numeric version ranks before nonnumeric tags");
+    LCUpdaterTargetSource *tagsOnly =
+        LCSource(@"https://tags.example/apps.json", @"https://tags.example/apps.json",
+                 @[LCCandidate(@"alpha", nil, nil,
+                               @"https://cdn.example/alpha.ipa", NO),
+                   LCCandidate(@"nightly", nil, LCDate(1),
+                               @"https://cdn.example/nightly.ipa", NO),
+                   LCCandidate(@"beta", nil, LCDate(2),
+                               @"https://cdn.example/beta.ipa", NO)]);
+    failures += LCCheck([LCUpdaterResolveSourceTarget(tagsOnly, nil, nil).targetCandidate.version
+                            isEqualToString:@"beta"],
+                        @"nonnumeric tags rank by newest valid date with undated last");
+
+    LCUpdaterTargetSource *rejectedAndValid =
+        LCSource(@"https://scheme.example/apps.json", @"https://scheme.example/apps.json",
+                 @[LCCandidate(@"9.0", nil, LCDate(9),
+                               @"file:///tmp/rejected.ipa", NO),
+                   LCCandidate(@"1.0", nil, LCDate(1),
+                               @"https://cdn.example/valid.ipa", NO)]);
+    LCUpdaterTargetResolution *ranked =
+        LCUpdaterResolveSourceTarget(rejectedAndValid, nil, nil);
+    failures += LCCheck(ranked.state == LCUpdaterTargetStateInstall &&
+                        [ranked.targetCandidate.version isEqualToString:@"1.0"],
+                        @"allowed downloadable target ranks ahead of higher rejected target");
+    LCUpdaterTargetSource *rejectedOnly =
+        LCSource(@"https://rejected.example/apps.json", @"https://rejected.example/apps.json",
+                 @[LCCandidate(@"9.0", nil, LCDate(9), nil, YES)]);
+    LCUpdaterTargetResolution *unavailable =
+        LCUpdaterResolveSourceTarget(rejectedOnly, nil, nil);
+    failures += LCCheck(unavailable.state == LCUpdaterTargetStateDownloadUnavailable &&
+                        unavailable.targetCandidate != nil && unavailable.hasAllowedDownload == NO,
+                        @"scheme-rejected declared target remains available as unavailable explanation");
+    LCUpdaterTargetSource *missingOnly =
+        LCSource(@"https://missing.example/apps.json", @"https://missing.example/apps.json",
+                 @[LCCandidate(@"1.0", nil, LCDate(1), nil, NO)]);
+    LCUpdaterTargetResolution *noLink =
+        LCUpdaterResolveSourceTarget(missingOnly, nil, nil);
+    failures += LCCheck(noLink.state == LCUpdaterTargetStateNoInstallableVersion &&
+                        noLink.targetCandidate == nil,
+                        @"missing download link is no installable target rather than unavailable");
+    LCUpdaterTargetSource *emptyVersions =
+        LCSource(@"https://empty.example/apps.json", @"https://empty.example/apps.json", @[]);
+    LCUpdaterTargetResolution *none =
+        LCUpdaterResolveSourceTarget(emptyVersions, nil, nil);
+    failures += LCCheck(none.state == LCUpdaterTargetStateNoInstallableVersion &&
+                        none.targetCandidate == nil &&
+                        [none.metadataSourceKey isEqualToString:emptyVersions.sourceKey],
+                        @"source with no versions keeps metadata but has no target");
+
+    LCUpdaterTargetResolution *unmatched =
+        LCUpdaterResolveSourceTarget(nil, @"1.0", nil);
+    failures += LCCheck(unmatched.state == LCUpdaterTargetStateNoMatchedSource &&
+                        unmatched.metadataSource == nil && unmatched.targetCandidate == nil,
+                        @"no matched source is represented explicitly");
+
+    // State matrix uses shared installed identity/order.
+    LCUpdaterTargetSource *matrix =
+        LCSource(@"https://matrix.example/apps.json", @"https://matrix.example/apps.json",
+                 @[LCCandidate(@"2.0", @"3", LCDate(2),
+                               @"https://cdn.example/matrix.ipa", NO)]);
+    failures += LCCheck(LCUpdaterResolveSourceTarget(matrix, nil, nil).state ==
+                            LCUpdaterTargetStateInstall,
+                        @"not installed yields install");
+    failures += LCCheck(LCUpdaterResolveSourceTarget(matrix, @"1.9", nil).state ==
+                            LCUpdaterTargetStateUpdate,
+                        @"older installed version yields update");
+    failures += LCCheck(LCUpdaterResolveSourceTarget(matrix, @"2.0", @"3").state ==
+                            LCUpdaterTargetStateCurrent,
+                        @"equal installed identity yields current/reinstall");
+    failures += LCCheck(LCUpdaterResolveSourceTarget(matrix, @"3.0", nil).state ==
+                            LCUpdaterTargetStateInstall,
+                        @"installed newer/different version is an install, not update or reinstall");
+    failures += LCCheck(LCUpdaterResolveSourceTarget(matrix, @"2.0", @"2").state ==
+                            LCUpdaterTargetStateUpdate,
+                        @"same display version with a newer build is an update");
+
+    LCUpdaterTargetIdentityForCandidate(matrix, matrix.candidates.firstObject);
+    LCUpdaterTargetSource *identityOther =
+        LCSource(@"https://other.example/apps.json", @"https://other.example/apps.json",
+                 @[LCCandidate(@"2.0", @"3", LCDate(2),
+                               @"https://cdn.example/matrix.ipa", NO)]);
+    failures += LCCheck([LCUpdaterTargetIdentityForCandidate(matrix, matrix.candidates.firstObject)
+                            isEqualToString:LCUpdaterResolveSourceTarget(matrix, nil, nil).targetIdentity] &&
+                        ![LCUpdaterTargetIdentityForCandidate(matrix, matrix.candidates.firstObject)
+                            isEqualToString:LCUpdaterTargetIdentityForCandidate(
+                                identityOther, identityOther.candidates.firstObject)],
+                        @"target identity includes source/version/build/download, not only version");
+
+    // Metadata source selection is independent from the target and coherent.
+    LCUpdaterTargetSource *targetNoMeta =
+        LCSource(@"https://target.example/apps.json", @"https://target.example/apps.json",
+                 @[LCCandidate(@"5.0", nil, LCDate(5),
+                               @"https://cdn.example/target.ipa", NO)]);
+    targetNoMeta.appName = @"Target App";
+    targetNoMeta.developerName = @"Target Dev";
+    targetNoMeta.iconURL = [NSURL URLWithString:@"https://target.example/icon.png"];
+    LCUpdaterTargetSource *richMeta =
+        LCSource(@"https://meta.example/apps.json", @"https://meta.example/apps.json",
+                 @[LCCandidate(@"1.0", nil, LCDate(1),
+                               @"https://cdn.example/meta.ipa", NO)]);
+    richMeta.appName = @"Metadata App";
+    richMeta.sourceName = @"Metadata Source";
+    richMeta.developerName = @"Metadata Dev";
+    richMeta.iconURL = [NSURL URLWithString:@"https://meta.example/icon.png"];
+    richMeta.subtitle = @"Metadata subtitle";
+    richMeta.appDescription = @"Metadata description";
+    LCUpdaterTargetResolution *split = LCAggregate(@[targetNoMeta, richMeta], @"1.0", nil);
+    failures += LCCheck(split.state == LCUpdaterTargetStateUpdate &&
+                        [split.targetSourceKey isEqualToString:targetNoMeta.sourceKey] &&
+                        [split.metadataSourceKey isEqualToString:richMeta.sourceKey] &&
+                        [split.metadataName isEqualToString:@"Metadata App"] &&
+                        [split.metadataDeveloperName isEqualToString:@"Metadata Dev"] &&
+                        [split.metadataSubtitle isEqualToString:@"Metadata subtitle"] &&
+                        [split.metadataAppDescription isEqualToString:@"Metadata description"] &&
+                        [split.metadataIconURL isEqual:richMeta.iconURL],
+                        @"metadata and target source can split while copying all metadata coherently");
+    LCUpdaterAggregateDisplay *splitDisplay =
+        LCUpdaterSynthesizeAggregateDisplay(split, @"Installed Fallback", @"com.installed.app");
+    failures += LCCheck([splitDisplay.name isEqualToString:@"Metadata App"] &&
+                        [splitDisplay.bundleIdentifier isEqualToString:@"com.installed.app"] &&
+                        [splitDisplay.developerName isEqualToString:@"Metadata Dev"] &&
+                        [splitDisplay.iconURL isEqual:richMeta.iconURL] &&
+                        [splitDisplay.subtitle isEqualToString:@"Metadata subtitle"] &&
+                        [splitDisplay.appDescription isEqualToString:@"Metadata description"] &&
+                        [splitDisplay.sourceName isEqualToString:@"Metadata Source"] &&
+                        [splitDisplay.sourceURL isEqual:richMeta.sourceURL] &&
+                        splitDisplay.isGitHub == NO,
+                        @"synthesized aggregate display carries coherent primary metadata for detail consumers");
+
+    LCUpdaterTargetResolution *noMatch = LCAggregate(@[], @"2.0", nil);
+    LCUpdaterAggregateDisplay *fallbackDisplay =
+        LCUpdaterSynthesizeAggregateDisplay(noMatch, @"Installed Name", @"com.installed.app");
+    failures += LCCheck([fallbackDisplay.name isEqualToString:@"Installed Name"] &&
+                        [fallbackDisplay.bundleIdentifier isEqualToString:@"com.installed.app"] &&
+                        fallbackDisplay.subtitle == nil &&
+                        fallbackDisplay.appDescription == nil &&
+                        fallbackDisplay.sourceName == nil,
+                        @"aggregate display falls back to installed identity without inventing metadata");
+
+    LCUpdaterTargetSource *noDescTarget =
+        LCSource(@"https://a-target.example/apps.json", @"https://a-target.example/apps.json",
+                 @[LCCandidate(@"5.0", nil, LCDate(5),
+                               @"https://cdn.example/a-target.ipa", NO)]);
+    noDescTarget.appName = @"Target";
+    noDescTarget.developerName = @"Target only";
+    LCUpdaterTargetSource *noDescOther =
+        LCSource(@"https://z-other.example/apps.json", @"https://z-other.example/apps.json",
+                 @[LCCandidate(@"1.0", nil, LCDate(1),
+                               @"https://cdn.example/z-other.ipa", NO)]);
+    noDescOther.appName = @"Other";
+    noDescOther.developerName = @"Other Dev";
+    noDescOther.iconURL = [NSURL URLWithString:@"https://z-other.example/icon.png"];
+    LCUpdaterTargetResolution *noDescriptions =
+        LCAggregate(@[noDescOther, noDescTarget], @"1.0", nil);
+    failures += LCCheck([noDescriptions.metadataSourceKey isEqualToString:noDescTarget.sourceKey],
+                        @"without any description metadata prefers the target source");
+
+    LCUpdaterTargetSource *noTargetLexZ =
+        LCSource(@"https://z.example/no-versions.json", @"https://z.example/no-versions.json", @[]);
+    LCUpdaterTargetSource *noTargetLexA =
+        LCSource(@"https://a.example/no-versions.json", @"https://a.example/no-versions.json", @[]);
+    LCUpdaterTargetResolution *lexicalMetadata =
+        LCAggregate(@[noTargetLexZ, noTargetLexA], nil, nil);
+    failures += LCCheck(lexicalMetadata.state == LCUpdaterTargetStateNoInstallableVersion &&
+                        [lexicalMetadata.metadataSourceKey isEqualToString:noTargetLexA.sourceKey],
+                        @"without target or descriptions metadata uses lexical source key");
+
+    LCUpdaterTargetSource *tieMetaTarget =
+        LCSource(@"https://z-meta.example/apps.json", @"https://z-meta.example/apps.json",
+                 @[LCCandidate(@"5.0", nil, LCDate(5),
+                               @"https://cdn.example/z-meta.ipa", NO)]);
+    tieMetaTarget.subtitle = @"Subtitle";
+    LCUpdaterTargetSource *tieMetaOther =
+        LCSource(@"https://a-meta.example/apps.json", @"https://a-meta.example/apps.json",
+                 @[LCCandidate(@"1.0", nil, LCDate(1),
+                               @"https://cdn.example/a-meta.ipa", NO)]);
+    tieMetaOther.subtitle = @"Subtitle";
+    LCUpdaterTargetResolution *metadataTie =
+        LCAggregate(@[tieMetaOther, tieMetaTarget], @"1.0", nil);
+    failures += LCCheck([metadataTie.metadataSourceKey isEqualToString:tieMetaTarget.sourceKey],
+                        @"equal populated metadata ties prefer the target source");
+
+    LCUpdaterTargetSource *fileRejected =
+        LCSource(@"https://file-reject.example/apps.json", @"https://file-reject.example/apps.json",
+                 @[LCCandidate(@"1.0", nil, LCDate(1),
+                               @"file:///tmp/local.ipa", NO)]);
+    failures += LCCheck(LCUpdaterResolveSourceTarget(fileRejected, nil, nil).state ==
+                            LCUpdaterTargetStateDownloadUnavailable,
+                        @"scheme policy rejection is carried through target resolution");
+
+    LCUpdaterTargetSource *signedSource =
+        LCSource(@"https://user:pass@source.example/apps.json?token=secret",
+                 @"https://user:pass@source.example/apps.json?token=secret",
+                 @[LCCandidate(@"1.0", nil, LCDate(1),
+                               @"https://cdn.example/app.ipa?signature=signed-secret", NO)]);
+    NSString *signedIdentity =
+        LCUpdaterTargetIdentityForCandidate(signedSource, signedSource.candidates.firstObject);
+    LCUpdaterTargetResolution *signedResolution =
+        LCUpdaterResolveSourceTarget(signedSource, nil, nil);
+    failures += LCCheck([signedIdentity hasPrefix:@"target-sha256:"] &&
+                        signedIdentity.length == @"target-sha256:".length + 64 &&
+                        ![signedIdentity containsString:@"secret"] &&
+                        ![signedIdentity containsString:@"pass"] &&
+                        ![signedResolution.targetSourceKey containsString:@"secret"] &&
+                        ![signedResolution.targetSourceKey containsString:@"pass"],
+                        @"target identity/source key embed no credentials");
+
+    LCUpdaterTargetSource *ghSource =
+        LCSource(@"gh:Owner/Repo", @"https://github.com/Owner/Repo",
+                 @[LCCandidate(@"1.0", nil, LCDate(1),
+                               @"https://cdn.example/gh.ipa", NO)]);
+    ghSource.isGitHub = YES;
+    ghSource.gitHubFullName = @"Owner/Repo";
+    LCUpdaterTargetResolution *ghResolution =
+        LCUpdaterResolveSourceTarget(ghSource, nil, nil);
+    failures += LCCheck([ghResolution.targetSourceKey isEqualToString:@"gh:owner/repo"] &&
+                        [ghResolution.metadataSourceKey isEqualToString:@"gh:owner/repo"],
+                        @"GitHub source keys normalize to lowercase");
+
+    return failures == 0 ? 0 : 1;
+}

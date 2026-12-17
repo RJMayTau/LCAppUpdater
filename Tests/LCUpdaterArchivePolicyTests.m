@@ -525,6 +525,48 @@ int main(void) {
                          !LCUpdaterParseInstallHandoffRecord(@"not-a-dictionary", archiveRoot, NULL, NULL, NULL),
                          @"restored handoffs reject outside/symlink paths, nonregular targets, and tampered fields");
 
+    NSString *parsedApp = nil;
+    NSString *parsedVersion = nil;
+    LCUpdaterParseArchiveFileName(
+        @"origin_My_App_1.2.3_0123456789abcdef0123456789abcdef.ipa",
+        &parsedApp, &parsedVersion);
+    failures += LCExpect([parsedApp isEqualToString:@"My_App"] &&
+                         [parsedVersion isEqualToString:@"1.2.3"],
+                         @"origin slot filename parses app/version without the digest");
+    LCUpdaterParseArchiveFileName(
+        @"origin_App_2.0_123_0123456789abcdef0123456789abcdef.tipa",
+        &parsedApp, &parsedVersion);
+    failures += LCExpect([parsedApp isEqualToString:@"App"] &&
+                         [parsedVersion isEqualToString:@"2.0_123"],
+                         @"origin slot filename keeps underscored version suffix");
+    LCUpdaterParseArchiveFileName(
+        @"origin_My_App_2.0_beta_123_0123456789abcdef0123456789abcdef.ipa",
+        &parsedApp, &parsedVersion);
+    failures += LCExpect([parsedApp isEqualToString:@"My_App"] &&
+                         [parsedVersion isEqualToString:@"2.0_beta_123"],
+                         @"origin slot filename keeps app and version underscores");
+    LCUpdaterParseArchiveFileName(
+        @"origin_App_1.0_deadbeef_0123456789abcdef0123456789abcdef.ipa",
+        &parsedApp, &parsedVersion);
+    failures += LCExpect([parsedApp isEqualToString:@"App"] &&
+                         [parsedVersion isEqualToString:@"1.0_deadbeef"],
+                         @"origin slot filename keeps hex-like version suffix");
+    LCUpdaterParseArchiveFileName(
+        @"origin_App_1.2_3.4_0123456789abcdef0123456789abcdef.ipa",
+        &parsedApp, &parsedVersion);
+    failures += LCExpect([parsedApp isEqualToString:@"App"] &&
+                         [parsedVersion isEqualToString:@"1.2_3.4"],
+                         @"origin slot filename keeps repeated dotted version suffix");
+    LCUpdaterParseArchiveFileName(@"Legacy_12345678_8.0.60_123.ipa",
+                                  &parsedApp, &parsedVersion);
+    failures += LCExpect([parsedApp isEqualToString:@"Legacy"] &&
+                         [parsedVersion isEqualToString:@"8.0.60_123"],
+                         @"legacy hash filename still parses");
+    LCUpdaterParseArchiveFileName(@"Plain_1.0.ipa", &parsedApp, &parsedVersion);
+    failures += LCExpect([parsedApp isEqualToString:@"Plain"] &&
+                         [parsedVersion isEqualToString:@"1.0"],
+                         @"plain legacy filename still parses");
+
     [fm removeItemAtPath:tempRoot error:nil];
 
     return failures == 0 ? 0 : 1;

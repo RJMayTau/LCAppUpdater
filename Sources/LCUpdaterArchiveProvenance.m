@@ -1,0 +1,846 @@
+// LCAppUpdater — canonical archive provenance and origin-bound slot identity.
+// Copyright (c) 2026 LCAppUpdater contributors. MIT License.
+
+#import "LCUpdaterArchiveProvenance.h"
+#import "LCUpdaterArchivePolicy.h"
+#import <CommonCrypto/CommonDigest.h>
+#import <CoreFoundation/CoreFoundation.h>
+#import <errno.h>
+#import <limits.h>
+#import <math.h>
+#import <stdlib.h>
+#import <string.h>
+
+NSString * const LCUpdaterArchiveIndexSchemaKey = @"schemaVersion";
+const NSInteger LCUpdaterArchiveProvenanceSchemaVersion = 2;
+
+static NSString *LCUpdaterArchiveHexDigest(NSString *text) {
+    NSData *data = [text dataUsingEncoding:NSUTF8StringEncoding];
+    if (!data.length) {
+        return nil;
+    }
+    unsigned char digest[CC_SHA256_DIGEST_LENGTH];
+    CC_SHA256(data.bytes, (CC_LONG)data.length, digest);
+    NSMutableString *hex = [NSMutableString stringWithCapacity:CC_SHA256_DIGEST_LENGTH * 2];
+    for (NSUInteger i = 0; i < CC_SHA256_DIGEST_LENGTH; i++) {
+        [hex appendFormat:@"%02x", digest[i]];
+    }
+    return hex;
+}
+
+static NSString *LCUpdaterCanonicalizePath(NSString *path) {
+    if (path.length == 0) {
+        return @"";
+    }
+    BOOL absolute = [path hasPrefix:@"/"];
+    NSMutableArray<NSString *> *segments = [[path componentsSeparatedByString:@"/"] mutableCopy];
+    NSMutableArray<NSString *> *out = [NSMutableArray array];
+    BOOL removedTrailingDotSegment = NO;
+    for (NSUInteger i = 0; i < segments.count; i++) {
+        NSString *segment = segments[i];
+        BOOL last = i + 1 == segments.count;
+        if ([segment isEqualToString:@"."]) {
+            if (last) {
+                removedTrailingDotSegment = YES;
+            }
+            continue;
+        }
+        if ([segment isEqualToString:@".."]) {
+            if (out.count > (absolute ? 1 : 0)) {
+                [out removeLastObject];
+            }
+            if (last) {
+                removedTrailingDotSegment = YES;
+            }
+            continue;
+        }
+        [out addObject:segment];
+    }
+    NSString *joined = [out componentsJoinedByString:@"/"];
+    if (absolute && joined.length == 0) {
+        joined = @"/";
+    }
+    if (removedTrailingDotSegment && ![joined hasSuffix:@"/"]) {
+        joined = [joined stringByAppendingString:@"/"];
+    }
+    return joined.length ? joined : (absolute ? @"/" : @"");
+}
+
+NSString *LCUpdaterCanonicalArchiveURLString(NSURL *url) {
+    if (![url isKindOfClass:[NSURL class]]) {
+        return nil;
+    }
+    NSString *raw = url.absoluteString;
+    if (raw.length == 0) {
+        return nil;
+    }
+    NSRange fragment = [raw rangeOfString:@"#"];
+    if (fragment.location != NSNotFound) {
+        raw = [raw substringToIndex:fragment.location];
+    }
+    NSRange schemeSeparator = [raw rangeOfString:@"://"];
+    if (schemeSeparator.location == NSNotFound || schemeSeparator.location == 0) {
+        return nil;
+    }
+    NSString *scheme = [[raw substringToIndex:schemeSeparator.location] lowercaseString];
+    NSCharacterSet *schemeChars = [NSCharacterSet characterSetWithCharactersInString:
+        @"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789+-."];
+    if (scheme.length == 0 ||
+        [scheme rangeOfCharacterFromSet:[schemeChars invertedSet]].location != NSNotFound) {
+        return nil;
+    }
+    NSString *rest = [raw substringFromIndex:NSMaxRange(schemeSeparator)];
+    NSRange authorityEnd = [rest rangeOfCharacterFromSet:[NSCharacterSet characterSetWithCharactersInString:@"/?"]];
+    NSString *authority = authorityEnd.location == NSNotFound ? rest : [rest substringToIndex:authorityEnd.location];
+    NSString *pathAndQuery = authorityEnd.location == NSNotFound ? @"" : [rest substringFromIndex:authorityEnd.location];
+    NSRange queryMark = [pathAndQuery rangeOfString:@"?"];
+    NSString *path = queryMark.location == NSNotFound ? pathAndQuery : [pathAndQuery substringToIndex:queryMark.location];
+    NSString *query = queryMark.location == NSNotFound ? nil : [pathAndQuery substringFromIndex:queryMark.location + 1];
+
+    if ([scheme isEqualToString:@"http"] || [scheme isEqualToString:@"https"]) {
+        if (authority.length == 0) {
+            return nil;
+        }
+    }
+    if ([scheme isEqualToString:@"file"]) {
+        NSString *fileHost = authority.lowercaseString;
+        while ([fileHost hasSuffix:@"."]) {
+            fileHost = [fileHost substringToIndex:fileHost.length - 1];
+        }
+        if (fileHost.length != 0 && ![fileHost isEqualToString:@"localhost"]) {
+            // file://host/path is not a local source/download. Empty host
+            // and localhost are the same local file and normalize alike.
+            return nil;
+        }
+        if (![path hasPrefix:@"/"]) {
+            return nil;
+        }
+        authority = @"";
+    }
+
+    NSString *userinfo = nil;
+    NSString *hostPort = authority;
+    NSRange at = [authority rangeOfString:@"@" options:NSBackwardsSearch];
+    if (at.location != NSNotFound) {
+        userinfo = [authority substringToIndex:at.location];
+        hostPort = [authority substringFromIndex:at.location + 1];
+    }
+    NSString *host = hostPort;
+    NSString *port = nil;
+    if ([hostPort hasPrefix:@"["]) {
+        NSRange close = [hostPort rangeOfString:@"]"];
+        if (close.location == NSNotFound) {
+            return nil;
+        }
+        host = [hostPort substringToIndex:close.location + 1];
+        if (NSMaxRange(close) + 1 < hostPort.length) {
+            if ([hostPort characterAtIndex:NSMaxRange(close)] != ':') {
+                return nil;
+            }
+            port = [hostPort substringFromIndex:NSMaxRange(close) + 1];
+        }
+    } else {
+        NSRange colon = [hostPort rangeOfString:@":" options:NSBackwardsSearch];
+        if (colon.location != NSNotFound) {
+            host = [hostPort substringToIndex:colon.location];
+            port = [hostPort substringFromIndex:colon.location + 1];
+        }
+    }
+    host = host.lowercaseString;
+    while (host.length > 1 && [host hasSuffix:@"."] && ![host hasSuffix:@"]"]) {
+        host = [host substringToIndex:host.length - 1];
+    }
+    if (([scheme isEqualToString:@"http"] || [scheme isEqualToString:@"https"]) &&
+        host.length == 0) {
+        return nil;
+    }
+    if (port != nil && port.length == 0) {
+        port = nil;
+    }
+    if (port.length) {
+        NSCharacterSet *digits = [NSCharacterSet decimalDigitCharacterSet];
+        if ([port rangeOfCharacterFromSet:[digits invertedSet]].location != NSNotFound) {
+            return nil;
+        }
+        long long portValue = port.longLongValue;
+        if (portValue < 0 || portValue > 65535) {
+            return nil;
+        }
+        if (([scheme isEqualToString:@"http"] && portValue == 80) ||
+            ([scheme isEqualToString:@"https"] && portValue == 443)) {
+            port = nil;
+        } else {
+            port = [NSString stringWithFormat:@"%lld", portValue];
+        }
+    }
+
+    NSString *normalizedPath = LCUpdaterCanonicalizePath(path);
+    NSMutableString *out = [NSMutableString stringWithFormat:@"%@://", scheme];
+    if (userinfo.length) {
+        // Preserve identity distinction without persisting credentials.
+        // The marker form is recognized on re-canonicalization so restored
+        // canonical strings keep the same identity (idempotent).
+        NSString *markerPrefix = @"__lc_userinfo_sha256=";
+        NSString *digest = nil;
+        if ([userinfo hasPrefix:markerPrefix]) {
+            NSString *candidate = [userinfo substringFromIndex:markerPrefix.length];
+            NSCharacterSet *hex = [NSCharacterSet characterSetWithCharactersInString:
+                @"0123456789abcdef"];
+            if (candidate.length == 64 &&
+                [candidate rangeOfCharacterFromSet:[hex invertedSet]].location == NSNotFound) {
+                digest = candidate;
+            }
+        }
+        if (!digest) {
+            digest = LCUpdaterArchiveHexDigest(userinfo);
+        }
+        if (!digest.length) {
+            return nil;
+        }
+        [out appendFormat:@"%@%@@", markerPrefix, digest];
+    }
+    [out appendString:host];
+    if (port.length) {
+        [out appendFormat:@":%@", port];
+    }
+    [out appendString:normalizedPath];
+    if (query != nil) {
+        NSString *markerPrefix = @"__lc_query_sha256=";
+        NSString *digest = nil;
+        if ([query hasPrefix:markerPrefix]) {
+            NSString *candidate = [query substringFromIndex:markerPrefix.length];
+            NSCharacterSet *hex = [NSCharacterSet characterSetWithCharactersInString:
+                @"0123456789abcdef"];
+            if (candidate.length == 64 &&
+                [candidate rangeOfCharacterFromSet:[hex invertedSet]].location == NSNotFound) {
+                digest = candidate;
+            }
+        }
+        if (!digest) {
+            // An empty query is still distinct from no query; hash a
+            // sentinel because the digest helper rejects empty input.
+            digest = LCUpdaterArchiveHexDigest(query.length ? query : @"\0empty-query");
+        }
+        if (!digest.length) {
+            return nil;
+        }
+        [out appendFormat:@"?%@%@", markerPrefix, digest];
+    }
+    return out;
+}
+
+NSString *LCUpdaterCanonicalArchiveURLStringFromString(NSString *string) {
+    if (![string isKindOfClass:[NSString class]] || string.length == 0) {
+        return nil;
+    }
+    NSURL *url = [NSURL URLWithString:string];
+    return url ? LCUpdaterCanonicalArchiveURLString(url) : nil;
+}
+
+NSString *LCUpdaterGitHubSourceKey(NSString *fullName) {
+    if (![fullName isKindOfClass:[NSString class]]) {
+        return nil;
+    }
+    NSString *trimmed = [fullName stringByTrimmingCharactersInSet:
+        [NSCharacterSet whitespaceAndNewlineCharacterSet]];
+    while ([trimmed hasPrefix:@"/"]) {
+        trimmed = [trimmed substringFromIndex:1];
+    }
+    while ([trimmed hasSuffix:@"/"]) {
+        trimmed = [trimmed substringToIndex:trimmed.length - 1];
+    }
+    NSArray<NSString *> *parts = [trimmed componentsSeparatedByString:@"/"];
+    if (parts.count != 2 || parts[0].length == 0 || parts[1].length == 0) {
+        return nil;
+    }
+    return [NSString stringWithFormat:@"gh:%@/%@",
+            parts[0].lowercaseString, parts[1].lowercaseString];
+}
+
+NSString *LCUpdaterNormalizedSourceKey(NSString *sourceKey) {
+    if (![sourceKey isKindOfClass:[NSString class]]) {
+        return nil;
+    }
+    NSString *trimmed = [sourceKey stringByTrimmingCharactersInSet:
+        [NSCharacterSet whitespaceAndNewlineCharacterSet]];
+    if (trimmed.length == 0) {
+        return nil;
+    }
+    if ([[trimmed lowercaseString] hasPrefix:@"gh:"]) {
+        return LCUpdaterGitHubSourceKey([trimmed substringFromIndex:3]);
+    }
+    NSString *canonical = LCUpdaterCanonicalArchiveURLStringFromString(trimmed);
+    if (canonical.length) {
+        return canonical;
+    }
+    if ([trimmed rangeOfString:@"://"].location != NSNotFound) {
+        // Never let an unparseable credential-bearing URL become a
+        // persisted identity verbatim.
+        NSString *digest = LCUpdaterArchiveHexDigest(trimmed);
+        return digest.length ? [@"invalid-url-sha256:" stringByAppendingString:digest] : nil;
+    }
+    return trimmed;
+}
+
+NSNumber *LCUpdaterNormalizedDeclaredSize(id value) {
+    if ([value isKindOfClass:[NSNumber class]]) {
+        NSNumber *number = (NSNumber *)value;
+        if (CFGetTypeID((CFTypeRef)number) == CFBooleanGetTypeID()) {
+            return nil;
+        }
+        if (!CFNumberIsFloatType((CFNumberRef)number)) {
+            const char *type = number.objCType;
+            if (type && (strcmp(type, @encode(unsigned char)) == 0 ||
+                         strcmp(type, @encode(unsigned short)) == 0 ||
+                         strcmp(type, @encode(unsigned int)) == 0 ||
+                         strcmp(type, @encode(unsigned long)) == 0 ||
+                         strcmp(type, @encode(unsigned long long)) == 0)) {
+                unsigned long long unsignedSize = number.unsignedLongLongValue;
+                if (unsignedSize == 0 ||
+                    unsignedSize > (unsigned long long)LLONG_MAX) {
+                    return nil;
+                }
+                return @((long long)unsignedSize);
+            }
+            long long size = number.longLongValue;
+            return size > 0 ? @(size) : nil;
+        }
+        double size = number.doubleValue;
+        // (double)LLONG_MAX rounds up to exactly 2^63, so the bound must
+        // be strict: converting 2^63 to long long would be undefined.
+        if (!(size > 0) || size != floor(size) || size >= 9223372036854775808.0) {
+            return nil;
+        }
+        return @((long long)size);
+    }
+    if ([value isKindOfClass:[NSString class]]) {
+        NSString *text = [(NSString *)value stringByTrimmingCharactersInSet:
+            [NSCharacterSet whitespaceAndNewlineCharacterSet]];
+        if (text.length == 0) {
+            return nil;
+        }
+        // Plain integer strings parse exactly (LLONG_MAX included);
+        // decimal/exponent spellings fall through to the double path.
+        const char *utf8 = text.UTF8String;
+        BOOL plainInteger = utf8 && utf8[0] != '\0';
+        for (NSUInteger i = (utf8 && utf8[0] == '+') ? 1 : 0;
+             plainInteger && utf8[i] != '\0'; i++) {
+            plainInteger = utf8[i] >= '0' && utf8[i] <= '9';
+        }
+        if (plainInteger && (utf8[0] != '+' || text.length > 1)) {
+            errno = 0;
+            char *end = NULL;
+            long long parsed = strtoll(utf8, &end, 10);
+            if (errno == ERANGE || !end || *end != '\0' || parsed <= 0) {
+                return nil;
+            }
+            return @(parsed);
+        }
+        NSScanner *scanner = [NSScanner scannerWithString:text];
+        scanner.locale = [NSLocale localeWithLocaleIdentifier:@"en_US_POSIX"];
+        double parsed = 0;
+        if (![scanner scanDouble:&parsed] || !scanner.isAtEnd) {
+            return nil;
+        }
+        if (!(parsed > 0) || parsed != floor(parsed) ||
+            parsed >= 9223372036854775808.0) {
+            return nil;
+        }
+        return @((long long)parsed);
+    }
+    return nil;
+}
+
+NSString *LCUpdaterNormalizedDeclaredSHA256(id value) {
+    if (![value isKindOfClass:[NSString class]]) {
+        return nil;
+    }
+    NSString *text = [(NSString *)value stringByTrimmingCharactersInSet:
+        [NSCharacterSet whitespaceAndNewlineCharacterSet]].lowercaseString;
+    if (text.length != 64) {
+        return nil;
+    }
+    NSCharacterSet *hex = [NSCharacterSet characterSetWithCharactersInString:
+        @"0123456789abcdef"];
+    if ([text rangeOfCharacterFromSet:[hex invertedSet]].location != NSNotFound) {
+        return nil;
+    }
+    return text;
+}
+
+BOOL LCUpdaterBindingMatchesSource(NSDictionary *binding,
+                                   BOOL isGitHub,
+                                   NSString *gitHubFullName,
+                                   NSURL *sourceURL,
+                                   NSString *appName) {
+    if (![binding isKindOfClass:[NSDictionary class]]) {
+        return NO;
+    }
+    id kindValue = binding[@"kind"];
+    NSString *kind = [kindValue isKindOfClass:[NSString class]] ? kindValue : @"";
+    if ([kind isEqualToString:@"github"]) {
+        if (!isGitHub) {
+            return NO;
+        }
+        id repoValue = binding[@"repo"];
+        NSString *boundKey = [repoValue isKindOfClass:[NSString class]]
+            ? LCUpdaterGitHubSourceKey(repoValue) : nil;
+        NSString *sourceKey = LCUpdaterGitHubSourceKey(gitHubFullName);
+        return boundKey.length && [boundKey isEqualToString:sourceKey];
+    }
+    if ([kind isEqualToString:@"json"]) {
+        if (isGitHub) {
+            return NO;
+        }
+        id urlValue = binding[@"url"];
+        NSString *bound = [urlValue isKindOfClass:[NSString class]]
+            ? LCUpdaterCanonicalArchiveURLStringFromString(urlValue) : nil;
+        NSString *source = LCUpdaterCanonicalArchiveURLString(sourceURL);
+        if (!bound.length || ![bound isEqualToString:source]) {
+            return NO;
+        }
+        id nameValue = binding[@"appName"];
+        NSString *boundName = [nameValue isKindOfClass:[NSString class]] ? nameValue : @"";
+        if (boundName.length == 0) {
+            return YES;
+        }
+        // Messaging nil returns NSOrderedSame (0), which would match any
+        // bound name; a missing candidate name must never match a named
+        // binding.
+        if (appName.length == 0) {
+            return NO;
+        }
+        return [appName caseInsensitiveCompare:boundName] == NSOrderedSame;
+    }
+    return NO;
+}
+
+static NSString *LCUpdaterSanitizedBindingString(NSString *text) {
+    if ([text rangeOfString:@"://"].location == NSNotFound) {
+        return text;
+    }
+    NSString *canonical = LCUpdaterCanonicalArchiveURLStringFromString(text);
+    if (canonical.length) {
+        return canonical;
+    }
+    NSString *digest = LCUpdaterArchiveHexDigest(text);
+    return digest.length ? [@"invalid-url-sha256:" stringByAppendingString:digest] : @"";
+}
+
+static id LCUpdaterSanitizedBindingValue(id value) {
+    if ([value isKindOfClass:[NSString class]]) {
+        return LCUpdaterSanitizedBindingString((NSString *)value);
+    }
+    if ([value isKindOfClass:[NSDictionary class]]) {
+        NSMutableDictionary *out = [NSMutableDictionary dictionary];
+        for (id key in (NSDictionary *)value) {
+            if (![key isKindOfClass:[NSString class]]) {
+                continue;
+            }
+            id sanitized = LCUpdaterSanitizedBindingValue(((NSDictionary *)value)[key]);
+            if (sanitized) {
+                out[LCUpdaterSanitizedBindingString((NSString *)key)] = sanitized;
+            }
+        }
+        return out;
+    }
+    if ([value isKindOfClass:[NSArray class]]) {
+        NSMutableArray *out = [NSMutableArray array];
+        for (id item in (NSArray *)value) {
+            id sanitized = LCUpdaterSanitizedBindingValue(item);
+            [out addObject:sanitized ?: [NSNull null]];
+        }
+        return out;
+    }
+    if ([value isKindOfClass:[NSNumber class]] ||
+        [value isKindOfClass:[NSDate class]] ||
+        [value isKindOfClass:[NSData class]] ||
+        [value isKindOfClass:[NSNull class]]) {
+        return value;
+    }
+    return nil;
+}
+
+static NSString *LCUpdaterSanitizedBindingSourceName(NSString *sourceName) {
+    if ([sourceName rangeOfString:@"://"].location == NSNotFound) {
+        return sourceName;
+    }
+    NSString *canonical = LCUpdaterCanonicalArchiveURLStringFromString(sourceName);
+    NSString *host = canonical.length ? [NSURL URLWithString:canonical].host : nil;
+    return host.length ? host : @"";
+}
+
+static NSString *LCUpdaterSanitizedBindingRepo(NSString *repo) {
+    NSString *text = [repo stringByTrimmingCharactersInSet:
+        [NSCharacterSet whitespaceAndNewlineCharacterSet]];
+    if ([text rangeOfString:@"://"].location != NSNotFound) {
+        NSURL *url = [NSURL URLWithString:text];
+        NSMutableArray<NSString *> *parts = [NSMutableArray array];
+        for (NSString *part in [url.path componentsSeparatedByString:@"/"]) {
+            if (part.length) {
+                [parts addObject:part];
+            }
+        }
+        if (parts.count < 2) {
+            return nil;
+        }
+        NSString *owner = parts[parts.count - 2];
+        NSString *name = parts.lastObject;
+        if ([name.lowercaseString hasSuffix:@".git"]) {
+            name = [name substringToIndex:name.length - 4];
+        }
+        return owner.length && name.length
+            ? [NSString stringWithFormat:@"%@/%@", owner, name] : nil;
+    }
+    NSRange query = [text rangeOfCharacterFromSet:
+        [NSCharacterSet characterSetWithCharactersInString:@"?#"]];
+    if (query.location != NSNotFound) {
+        text = [text substringToIndex:query.location];
+    }
+    NSRange at = [text rangeOfString:@"@" options:NSBackwardsSearch];
+    if (at.location != NSNotFound) {
+        text = [text substringFromIndex:at.location + 1];
+        NSRange colon = [text rangeOfString:@":"];
+        NSRange slash = [text rangeOfString:@"/"];
+        if (colon.location != NSNotFound && slash.location != NSNotFound &&
+            slash.location > colon.location) {
+            text = [text substringFromIndex:colon.location + 1];
+        }
+    }
+    if ([text.lowercaseString hasSuffix:@".git"]) {
+        text = [text substringToIndex:text.length - 4];
+    }
+    return text.length ? text : nil;
+}
+
+NSDictionary *LCUpdaterSanitizedAppBinding(NSDictionary *binding) {
+    if (![binding isKindOfClass:[NSDictionary class]]) {
+        return nil;
+    }
+    NSMutableDictionary *out = [NSMutableDictionary dictionary];
+    for (id key in binding) {
+        if (![key isKindOfClass:[NSString class]]) {
+            continue;
+        }
+        NSString *field = (NSString *)key;
+        id value = binding[field];
+        if ([field isEqualToString:@"url"]) {
+            NSString *canonical = [value isKindOfClass:[NSString class]]
+                ? LCUpdaterCanonicalArchiveURLStringFromString((NSString *)value) : nil;
+            if (canonical.length) {
+                out[field] = canonical;
+            }
+        } else if ([field isEqualToString:@"sourceName"]) {
+            if ([value isKindOfClass:[NSString class]]) {
+                out[field] = LCUpdaterSanitizedBindingSourceName((NSString *)value);
+            }
+        } else if ([field isEqualToString:@"repo"]) {
+            NSString *repo = [value isKindOfClass:[NSString class]]
+                ? LCUpdaterSanitizedBindingRepo((NSString *)value) : nil;
+            if (repo.length) {
+                out[field] = repo;
+            }
+        } else {
+            id sanitized = LCUpdaterSanitizedBindingValue(value);
+            if (sanitized) {
+                out[LCUpdaterSanitizedBindingString(field)] = sanitized;
+            }
+        }
+    }
+    return out;
+}
+
+NSDictionary *LCUpdaterSanitizedAppBindings(NSDictionary *bindings) {
+    NSMutableDictionary *out = [NSMutableDictionary dictionary];
+    if (![bindings isKindOfClass:[NSDictionary class]]) {
+        return out;
+    }
+    for (id key in bindings) {
+        if (![key isKindOfClass:[NSString class]]) {
+            continue;
+        }
+        NSDictionary *sanitized = LCUpdaterSanitizedAppBinding(bindings[key]);
+        if (sanitized) {
+            NSString *bundleKey =
+                LCUpdaterSanitizedBindingString((NSString *)key).lowercaseString;
+            out[bundleKey] = sanitized;
+        }
+    }
+    return out;
+}
+
+static NSString *LCUpdaterArchiveSanitizedComponent(NSString *value) {
+    NSString *text = value.length ? value : @"App";
+    NSCharacterSet *keep = [NSCharacterSet characterSetWithCharactersInString:
+        @"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-."];
+    NSMutableString *out = [NSMutableString stringWithCapacity:text.length];
+    BOOL lastUnderscore = NO;
+    for (NSUInteger i = 0; i < text.length; i++) {
+        unichar c = [text characterAtIndex:i];
+        if ([keep characterIsMember:c]) {
+            [out appendFormat:@"%C", c];
+            lastUnderscore = NO;
+        } else if (!lastUnderscore) {
+            [out appendString:@"_"];
+            lastUnderscore = YES;
+        }
+    }
+    while (out.length && ([out characterAtIndex:0] == '.' || [out characterAtIndex:0] == '_')) {
+        [out deleteCharactersInRange:NSMakeRange(0, 1)];
+    }
+    while (out.length && [out characterAtIndex:out.length - 1] == '_') {
+        [out deleteCharactersInRange:NSMakeRange(out.length - 1, 1)];
+    }
+    if (out.length > 64) {
+        out = [[out substringToIndex:64] mutableCopy];
+    }
+    return out.length ? out : @"App";
+}
+
+@interface LCUpdaterArchiveIdentity ()
+@property (nonatomic, assign, readwrite) BOOL valid;
+@end
+
+@implementation LCUpdaterArchiveIdentity
++ (instancetype)identityWithAppName:(NSString *)appName
+                   bundleIdentifier:(NSString *)bundleIdentifier
+                            version:(NSString *)version
+                         sourceURL:(NSURL *)sourceURL
+                       downloadURL:(NSURL *)downloadURL
+                    downloadScheme:(NSString *)downloadScheme {
+    LCUpdaterArchiveIdentity *identity = [[LCUpdaterArchiveIdentity alloc] init];
+    identity.appName = appName ?: @"";
+    identity.bundleIdentifier = bundleIdentifier;
+    identity.version = version ?: @"";
+    identity.canonicalSourceURL = LCUpdaterCanonicalArchiveURLString(sourceURL) ?: @"";
+    identity.canonicalDownloadURL = LCUpdaterCanonicalArchiveURLString(downloadURL) ?: @"";
+    NSString *scheme = downloadScheme.lowercaseString ?: @"";
+    if ([scheme isEqualToString:@"http"] || [scheme isEqualToString:@"https"] ||
+        [scheme isEqualToString:@"file"]) {
+        identity.downloadScheme = [scheme copy];
+    } else {
+        identity.downloadScheme = @"";
+    }
+    identity.valid = identity.appName.length > 0 && identity.version.length > 0 &&
+        identity.canonicalSourceURL.length > 0 && identity.canonicalDownloadURL.length > 0 &&
+        identity.downloadScheme.length > 0;
+    return identity.valid ? identity : nil;
+}
+
+- (id)copyWithZone:(NSZone *)zone {
+    LCUpdaterArchiveIdentity *copy = [[[self class] allocWithZone:zone] init];
+    copy.appName = self.appName;
+    copy.bundleIdentifier = self.bundleIdentifier;
+    copy.version = self.version;
+    copy.canonicalSourceURL = self.canonicalSourceURL;
+    copy.canonicalDownloadURL = self.canonicalDownloadURL;
+    copy.downloadScheme = self.downloadScheme;
+    copy.valid = self.valid;
+    return copy;
+}
+
+- (NSString *)provenanceDigest {
+    if (!self.valid) {
+        return nil;
+    }
+    NSArray<NSString *> *parts = @[self.appName, self.bundleIdentifier ?: @"", self.version,
+                                   self.canonicalSourceURL, self.canonicalDownloadURL,
+                                   self.downloadScheme];
+    NSMutableData *data = [NSMutableData data];
+    for (NSString *part in parts) {
+        NSData *bytes = [part dataUsingEncoding:NSUTF8StringEncoding];
+        uint32_t length = (uint32_t)bytes.length;
+        unsigned char bigEndian[4] = {
+            (unsigned char)((length >> 24) & 0xff),
+            (unsigned char)((length >> 16) & 0xff),
+            (unsigned char)((length >> 8) & 0xff),
+            (unsigned char)(length & 0xff)
+        };
+        [data appendBytes:bigEndian length:sizeof(bigEndian)];
+        [data appendData:bytes];
+    }
+    unsigned char digest[CC_SHA256_DIGEST_LENGTH];
+    CC_SHA256(data.bytes, (CC_LONG)data.length, digest);
+    NSMutableString *hex = [NSMutableString stringWithCapacity:32];
+    for (NSUInteger i = 0; i < 16; i++) {
+        [hex appendFormat:@"%02x", digest[i]];
+    }
+    return hex;
+}
+
+- (NSString *)slotFileName {
+    NSString *digest = self.provenanceDigest;
+    if (!digest.length) {
+        return nil;
+    }
+    NSString *app = LCUpdaterArchiveSanitizedComponent(self.appName);
+    NSString *version = LCUpdaterArchiveSanitizedComponent(self.version);
+    return [NSString stringWithFormat:@"origin_%@_%@_%@.ipa", app, version, digest];
+}
+- (BOOL)isValid {
+    return _valid;
+}
+@end
+
+@implementation LCUpdaterArchiveRecord
+- (NSDictionary *)dictionaryValue {
+    NSMutableDictionary *dict = [@{LCUpdaterArchiveIndexSchemaKey: @(self.schemaVersion),
+                                   @"file": self.file ?: @"",
+                                   @"appName": self.appName ?: @"",
+                                   @"version": self.version ?: @"",
+                                   @"canonicalSourceURL":
+                                       LCUpdaterCanonicalArchiveURLStringFromString(self.canonicalSourceURL) ?: @"",
+                                   @"canonicalDownloadURL":
+                                       LCUpdaterCanonicalArchiveURLStringFromString(self.canonicalDownloadURL) ?: @"",
+                                   @"downloadScheme": self.downloadScheme ?: @""} mutableCopy];
+    if (self.bundleIdentifier.length) {
+        dict[@"bundleIdentifier"] = self.bundleIdentifier;
+    }
+    NSNumber *declaredSize = LCUpdaterNormalizedDeclaredSize(self.declaredSize);
+    if (declaredSize) {
+        dict[@"declaredSize"] = declaredSize;
+        // Compatibility projection for older directory-listing consumers.
+        dict[@"size"] = declaredSize;
+    }
+    NSString *declaredSHA256 = LCUpdaterNormalizedDeclaredSHA256(self.declaredSHA256);
+    if (declaredSHA256.length) {
+        dict[@"declaredSHA256"] = declaredSHA256;
+        dict[@"sha256"] = declaredSHA256;
+    }
+    if (self.actualSize) {
+        dict[@"actualSize"] = self.actualSize;
+    }
+    if (self.actualSHA256.length) {
+        dict[@"actualSHA256"] = self.actualSHA256;
+    }
+    return dict;
+}
+@end
+
+static NSString *LCUpdaterRecordString(NSDictionary *dict, NSString *key) {
+    id value = dict[key];
+    return [value isKindOfClass:[NSString class]] ? (NSString *)value : nil;
+}
+
+/// NSNumber-backed integer fields are trusted only when their CF number type
+/// is integral. Fractional values such as @2.5 must not truncate to an
+/// otherwise valid schema/size through integerValue.
+static BOOL LCUpdaterRecordStrictInteger(NSDictionary *dict,
+                                         NSString *key,
+                                         BOOL required,
+                                         NSNumber **outNumber) {
+    if (outNumber) {
+        *outNumber = nil;
+    }
+    id value = dict[key];
+    if (!value) {
+        return !required;
+    }
+    if (![value isKindOfClass:[NSNumber class]]) {
+        return NO;
+    }
+    NSNumber *number = (NSNumber *)value;
+    if (CFNumberIsFloatType((CFNumberRef)number)) {
+        return NO;
+    }
+    if (outNumber) {
+        *outNumber = number;
+    }
+    return YES;
+}
+
+static BOOL LCUpdaterRecordIsHexSHA256(NSString *text) {
+    if (![text isKindOfClass:[NSString class]] || text.length != CC_SHA256_DIGEST_LENGTH * 2) {
+        return NO;
+    }
+    NSCharacterSet *hex = [NSCharacterSet characterSetWithCharactersInString:
+        @"0123456789abcdefABCDEF"];
+    return [text rangeOfCharacterFromSet:[hex invertedSet]].location == NSNotFound;
+}
+
+LCUpdaterArchiveRecord *LCUpdaterArchiveRecordFromDictionary(id value) {
+    NSDictionary *dict = [value isKindOfClass:[NSDictionary class]] ? (NSDictionary *)value : nil;
+    if (!dict) {
+        return nil;
+    }
+    NSNumber *schema = nil;
+    if (!LCUpdaterRecordStrictInteger(dict, LCUpdaterArchiveIndexSchemaKey, YES, &schema) ||
+        !schema || schema.integerValue != LCUpdaterArchiveProvenanceSchemaVersion) {
+        return nil;
+    }
+    LCUpdaterArchiveRecord *record = [[LCUpdaterArchiveRecord alloc] init];
+    record.schemaVersion = schema.integerValue;
+    record.file = LCUpdaterRecordString(dict, @"file") ?: @"";
+    record.appName = LCUpdaterRecordString(dict, @"appName") ?: @"";
+    record.bundleIdentifier = LCUpdaterRecordString(dict, @"bundleIdentifier");
+    record.version = LCUpdaterRecordString(dict, @"version") ?: @"";
+    record.canonicalSourceURL = LCUpdaterRecordString(dict, @"canonicalSourceURL") ?: @"";
+    record.canonicalDownloadURL = LCUpdaterRecordString(dict, @"canonicalDownloadURL") ?: @"";
+    record.downloadScheme = LCUpdaterRecordString(dict, @"downloadScheme") ?: @"";
+    // Declared facts are advisory: an old record written before commit-time
+    // normalization may carry size 0 / a float / an invalid digest. Drop
+    // only that fact; identity and actual facts still decide reuse.
+    record.declaredSize = LCUpdaterNormalizedDeclaredSize(dict[@"declaredSize"]);
+    record.declaredSHA256 = LCUpdaterNormalizedDeclaredSHA256(dict[@"declaredSHA256"]);
+    NSNumber *actualSize = nil;
+    if (!LCUpdaterRecordStrictInteger(dict, @"actualSize", YES, &actualSize)) {
+        return nil;
+    }
+    record.actualSize = actualSize;
+    record.actualSHA256 = LCUpdaterRecordString(dict, @"actualSHA256");
+    if (record.file.length == 0 || record.appName.length == 0 || record.version.length == 0 ||
+        record.canonicalSourceURL.length == 0 || record.canonicalDownloadURL.length == 0 ||
+        record.downloadScheme.length == 0 || !record.actualSize ||
+        record.actualSize.longLongValue <= 0 ||
+        !LCUpdaterRecordIsHexSHA256(record.actualSHA256)) {
+        return nil;
+    }
+    return record;
+}
+
+LCUpdaterArchiveProvenanceMatch
+LCUpdaterCompareArchiveRecord(id rawRecord,
+                              LCUpdaterArchiveIdentity *expectedIdentity,
+                              NSString *expectedSlot) {
+    if (!expectedIdentity.isValid || expectedSlot.length == 0) {
+        return LCUpdaterArchiveProvenanceMatchMalformed;
+    }
+    NSDictionary *dict = [rawRecord isKindOfClass:[NSDictionary class]] ? (NSDictionary *)rawRecord : nil;
+    if (!dict) {
+        return LCUpdaterArchiveProvenanceMatchMalformed;
+    }
+    id schemaValue = dict[LCUpdaterArchiveIndexSchemaKey];
+    if (!schemaValue) {
+        return LCUpdaterArchiveProvenanceMatchLegacy;
+    }
+    NSNumber *schema = nil;
+    if (!LCUpdaterRecordStrictInteger(dict, LCUpdaterArchiveIndexSchemaKey, YES, &schema) ||
+        !schema) {
+        return LCUpdaterArchiveProvenanceMatchMalformed;
+    }
+    if (schema.integerValue != LCUpdaterArchiveProvenanceSchemaVersion) {
+        return LCUpdaterArchiveProvenanceMatchUnknownSchema;
+    }
+    LCUpdaterArchiveRecord *record = LCUpdaterArchiveRecordFromDictionary(dict);
+    if (!record) {
+        return LCUpdaterArchiveProvenanceMatchMalformed;
+    }
+    if (![record.appName isEqualToString:expectedIdentity.appName] ||
+        ![record.version isEqualToString:expectedIdentity.version] ||
+        ![(record.bundleIdentifier ?: @"") isEqualToString:(expectedIdentity.bundleIdentifier ?: @"")]) {
+        return LCUpdaterArchiveProvenanceMatchTupleMismatch;
+    }
+    if (![record.canonicalSourceURL isEqualToString:expectedIdentity.canonicalSourceURL] ||
+        ![record.canonicalDownloadURL isEqualToString:expectedIdentity.canonicalDownloadURL] ||
+        ![record.downloadScheme isEqualToString:expectedIdentity.downloadScheme]) {
+        return LCUpdaterArchiveProvenanceMatchOriginMismatch;
+    }
+    if (![record.file isEqualToString:expectedSlot]) {
+        return LCUpdaterArchiveProvenanceMatchSlotMismatch;
+    }
+    return LCUpdaterArchiveProvenanceMatchExact;
+}
+
+NSString *LCUpdaterArchiveSlotFileName(LCUpdaterArchiveIdentity *identity) {
+    return identity.isValid ? [identity slotFileName] : nil;
+}

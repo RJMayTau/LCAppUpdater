@@ -1,0 +1,332 @@
+// LCAppUpdater — canonical selected-source and aggregate target resolution.
+// Copyright (c) 2026 LCAppUpdater contributors. MIT License.
+
+#import "LCUpdaterTargetPolicy.h"
+#import "LCUpdaterArchiveProvenance.h"
+#import "LCUpdaterVersionOrder.h"
+#import <CommonCrypto/CommonDigest.h>
+
+@implementation LCUpdaterTargetCandidate
+@end
+
+@implementation LCUpdaterTargetSource
+- (instancetype)init {
+    self = [super init];
+    if (self) {
+        _candidates = @[];
+    }
+    return self;
+}
+@end
+
+@interface LCUpdaterTargetResolution ()
+@property (nonatomic, assign, readwrite) BOOL hasAllowedDownload;
+@end
+
+@implementation LCUpdaterTargetResolution
+- (BOOL)hasUpdate {
+    return self.state == LCUpdaterTargetStateUpdate;
+}
+@end
+
+static NSString *LCUpdaterNormalizedTargetSourceKey(LCUpdaterTargetSource *source) {
+    if (!source) {
+        return @"";
+    }
+    if (source.isGitHub) {
+        NSString *key = LCUpdaterGitHubSourceKey(source.gitHubFullName);
+        if (key.length) {
+            return key;
+        }
+    }
+    NSString *key = LCUpdaterNormalizedSourceKey(source.sourceKey);
+    if (key.length) {
+        return key;
+    }
+    return LCUpdaterCanonicalArchiveURLString(source.sourceURL) ?: @"";
+}
+
+static LCUpdaterDownloadURLPolicyResult *
+LCUpdaterCandidateDownloadPolicy(LCUpdaterTargetCandidate *candidate,
+                                 LCUpdaterTargetSource *source) {
+    if (candidate.downloadPolicy) {
+        return candidate.downloadPolicy;
+    }
+    if (!candidate.downloadURL && !candidate.downloadRejected) {
+        return nil;
+    }
+    return LCUpdaterEvaluateArchiveDownloadURL(candidate.downloadURL,
+                                               source.sourceURL,
+                                               source.isGitHub);
+}
+
+static NSInteger LCUpdaterDownloadRank(LCUpdaterTargetCandidate *candidate,
+                                       LCUpdaterTargetSource *source) {
+    if (candidate.downloadRejected && !candidate.downloadURL) {
+        return 1;
+    }
+    LCUpdaterDownloadURLPolicyResult *policy =
+        LCUpdaterCandidateDownloadPolicy(candidate, source);
+    if (!policy || policy.decision == LCUpdaterDownloadURLDecisionMissing) {
+        return candidate.downloadRejected ? 1 : 0;
+    }
+    return policy.allowed ? 2 : 1;
+}
+
+static NSComparisonResult LCUpdaterCompareTargetCandidates(
+    LCUpdaterTargetCandidate *a,
+    LCUpdaterTargetCandidate *b,
+    LCUpdaterTargetSource *sourceA,
+    LCUpdaterTargetSource *sourceB) {
+    NSInteger ar = LCUpdaterDownloadRank(a, sourceA);
+    NSInteger br = LCUpdaterDownloadRank(b, sourceB);
+    if (ar != br) {
+        return ar > br ? NSOrderedAscending : NSOrderedDescending; // higher rank first
+    }
+    BOOL an = LCUpdaterVersionIsNumeric(a.version);
+    BOOL bn = LCUpdaterVersionIsNumeric(b.version);
+    if (an != bn) {
+        return an ? NSOrderedAscending : NSOrderedDescending;
+    }
+    if (an) {
+        NSComparisonResult version = LCUpdaterVersionCompare(b.version, b.buildVersion,
+                                                            a.version, a.buildVersion);
+        if (version != NSOrderedSame) {
+            return version; // higher version first
+        }
+    }
+    if (a.releaseDate && b.releaseDate) {
+        NSComparisonResult date = [b.releaseDate compare:a.releaseDate];
+        if (date != NSOrderedSame) {
+            return date;
+        }
+    } else if (a.releaseDate) {
+        return NSOrderedAscending;
+    } else if (b.releaseDate) {
+        return NSOrderedDescending;
+    }
+    NSComparisonResult key = [LCUpdaterNormalizedTargetSourceKey(sourceA)
+        compare:LCUpdaterNormalizedTargetSourceKey(sourceB)];
+    if (key != NSOrderedSame) {
+        return key;
+    }
+    NSString *ad = LCUpdaterCanonicalArchiveURLString(a.downloadURL) ?: @"";
+    NSString *bd = LCUpdaterCanonicalArchiveURLString(b.downloadURL) ?: @"";
+    return [ad compare:bd];
+}
+
+static NSUInteger LCUpdaterMetadataPopulation(LCUpdaterTargetSource *source) {
+    NSUInteger count = 0;
+    count += source.appName.length > 0;
+    count += source.developerName.length > 0;
+    count += source.iconURL != nil;
+    count += source.subtitle.length > 0;
+    count += source.appDescription.length > 0;
+    return count;
+}
+
+static LCUpdaterTargetSource *LCUpdaterSelectMetadataSource(
+    NSArray<LCUpdaterTargetSource *> *sources,
+    LCUpdaterTargetSource *targetSource) {
+    if (sources.count == 0) {
+        return nil;
+    }
+    NSMutableArray<LCUpdaterTargetSource *> *described = [NSMutableArray array];
+    for (LCUpdaterTargetSource *source in sources) {
+        if (source.subtitle.length > 0 || source.appDescription.length > 0) {
+            [described addObject:source];
+        }
+    }
+    if (described.count == 0) {
+        if (targetSource) {
+            return targetSource;
+        }
+        LCUpdaterTargetSource *lexical = sources.firstObject;
+        for (LCUpdaterTargetSource *source in sources) {
+            if ([LCUpdaterNormalizedTargetSourceKey(source) compare:LCUpdaterNormalizedTargetSourceKey(lexical)] == NSOrderedAscending) {
+                lexical = source;
+            }
+        }
+        return lexical;
+    }
+    NSArray<LCUpdaterTargetSource *> *pool = described;
+    LCUpdaterTargetSource *best = nil;
+    NSUInteger bestPopulation = 0;
+    for (LCUpdaterTargetSource *source in pool) {
+        NSUInteger population = LCUpdaterMetadataPopulation(source);
+        if (!best) {
+            best = source;
+            bestPopulation = population;
+            continue;
+        }
+        if (population != bestPopulation) {
+            if (population > bestPopulation) {
+                best = source;
+                bestPopulation = population;
+            }
+            continue;
+        }
+        BOOL sourceIsTarget = source == targetSource;
+        BOOL bestIsTarget = best == targetSource;
+        if (sourceIsTarget != bestIsTarget) {
+            if (sourceIsTarget) {
+                best = source;
+                bestPopulation = population;
+            }
+            continue;
+        }
+        if ([LCUpdaterNormalizedTargetSourceKey(source) compare:LCUpdaterNormalizedTargetSourceKey(best)] == NSOrderedAscending) {
+            best = source;
+            bestPopulation = population;
+        }
+    }
+    return best;
+}
+
+static void LCUpdaterApplyMetadata(LCUpdaterTargetResolution *resolution,
+                                   LCUpdaterTargetSource *source) {
+    resolution.metadataSource = source;
+    resolution.metadataSourceKey = LCUpdaterNormalizedTargetSourceKey(source);
+    resolution.metadataName = source.appName;
+    resolution.metadataBundleIdentifier = source.bundleIdentifier;
+    resolution.metadataDeveloperName = source.developerName;
+    resolution.metadataIconURL = source.iconURL;
+    resolution.metadataSubtitle = source.subtitle;
+    resolution.metadataAppDescription = source.appDescription;
+    resolution.metadataSourceName = source.sourceName;
+    resolution.metadataSourceURL = source.sourceURL;
+    resolution.metadataIsGitHub = source.isGitHub;
+    resolution.metadataGitHubFullName = source.gitHubFullName;
+}
+
+NSString *LCUpdaterTargetIdentityForCandidate(LCUpdaterTargetSource *source,
+                                               LCUpdaterTargetCandidate *candidate) {
+    if (!source || !candidate) {
+        return nil;
+    }
+    LCUpdaterDownloadURLPolicyResult *policy =
+        LCUpdaterCandidateDownloadPolicy(candidate, source);
+    NSURL *resolved = policy.resolvedURL ?: candidate.downloadURL;
+    NSString *download = LCUpdaterCanonicalArchiveURLString(resolved) ?: @"";
+    NSArray<NSString *> *parts = @[
+        LCUpdaterNormalizedTargetSourceKey(source),
+        candidate.version ?: @"",
+        candidate.buildVersion ?: @"",
+        download
+    ];
+    NSMutableData *data = [NSMutableData data];
+    for (NSString *part in parts) {
+        NSData *bytes = [part dataUsingEncoding:NSUTF8StringEncoding];
+        uint32_t length = (uint32_t)bytes.length;
+        unsigned char bigEndian[4] = {
+            (unsigned char)((length >> 24) & 0xff),
+            (unsigned char)((length >> 16) & 0xff),
+            (unsigned char)((length >> 8) & 0xff),
+            (unsigned char)(length & 0xff)
+        };
+        [data appendBytes:bigEndian length:sizeof(bigEndian)];
+        [data appendData:bytes];
+    }
+    unsigned char digest[CC_SHA256_DIGEST_LENGTH];
+    CC_SHA256(data.bytes, (CC_LONG)data.length, digest);
+    NSMutableString *hex = [NSMutableString stringWithCapacity:64];
+    for (NSUInteger i = 0; i < CC_SHA256_DIGEST_LENGTH; i++) {
+        [hex appendFormat:@"%02x", digest[i]];
+    }
+    return [@"target-sha256:" stringByAppendingString:hex];
+}
+
+static LCUpdaterTargetResolution *
+LCUpdaterResolveTargets(NSArray<LCUpdaterTargetSource *> *sources,
+                        NSString *installedVersion,
+                        NSString *installedBuildVersion) {
+    LCUpdaterTargetResolution *resolution = [[LCUpdaterTargetResolution alloc] init];
+    resolution.state = LCUpdaterTargetStateNoMatchedSource;
+    if (sources.count == 0) {
+        return resolution;
+    }
+
+    LCUpdaterTargetSource *bestSource = nil;
+    LCUpdaterTargetCandidate *bestCandidate = nil;
+    for (LCUpdaterTargetSource *source in sources) {
+        for (LCUpdaterTargetCandidate *candidate in source.candidates) {
+            if (!bestCandidate ||
+                LCUpdaterCompareTargetCandidates(candidate, bestCandidate, source, bestSource) == NSOrderedAscending) {
+                bestCandidate = candidate;
+                bestSource = source;
+            }
+        }
+    }
+
+    LCUpdaterTargetSource *metadata = LCUpdaterSelectMetadataSource(sources, bestSource);
+    LCUpdaterApplyMetadata(resolution, metadata);
+    if (!bestCandidate) {
+        resolution.state = LCUpdaterTargetStateNoInstallableVersion;
+        return resolution;
+    }
+
+    NSInteger rank = LCUpdaterDownloadRank(bestCandidate, bestSource);
+    if (rank == 0) {
+        resolution.state = LCUpdaterTargetStateNoInstallableVersion;
+        return resolution;
+    }
+    resolution.targetCandidate = bestCandidate;
+    resolution.targetSource = bestSource;
+    resolution.targetSourceKey = LCUpdaterNormalizedTargetSourceKey(bestSource);
+    resolution.targetIdentity =
+        LCUpdaterTargetIdentityForCandidate(bestSource, bestCandidate);
+    if (rank < 2) {
+        resolution.state = LCUpdaterTargetStateDownloadUnavailable;
+        return resolution;
+    }
+    resolution.hasAllowedDownload = YES;
+    if (LCUpdaterVersionMatchesInstalled(bestCandidate.version, bestCandidate.buildVersion,
+                                         installedVersion, installedBuildVersion)) {
+        resolution.state = LCUpdaterTargetStateCurrent;
+    } else if (installedVersion.length > 0 &&
+               LCUpdaterVersionIsOlder(installedVersion, installedBuildVersion,
+                                       bestCandidate.version, bestCandidate.buildVersion)) {
+        resolution.state = LCUpdaterTargetStateUpdate;
+    } else {
+        resolution.state = LCUpdaterTargetStateInstall;
+    }
+    return resolution;
+}
+
+LCUpdaterTargetResolution *
+LCUpdaterResolveSourceTarget(LCUpdaterTargetSource *source,
+                             NSString *installedVersion,
+                             NSString *installedBuildVersion) {
+    return LCUpdaterResolveTargets(source ? @[source] : @[], installedVersion, installedBuildVersion);
+}
+
+LCUpdaterTargetResolution *
+LCUpdaterResolveAggregateTarget(NSArray<LCUpdaterTargetSource *> *sources,
+                                NSString *installedVersion,
+                                NSString *installedBuildVersion) {
+    return LCUpdaterResolveTargets(sources ?: @[], installedVersion, installedBuildVersion);
+}
+
+@implementation LCUpdaterAggregateDisplay
+@end
+
+LCUpdaterAggregateDisplay *
+LCUpdaterSynthesizeAggregateDisplay(LCUpdaterTargetResolution *resolution,
+                                    NSString *installedDisplayName,
+                                    NSString *installedBundleIdentifier) {
+    LCUpdaterAggregateDisplay *display = [[LCUpdaterAggregateDisplay alloc] init];
+    display.name = resolution.metadataName.length
+        ? resolution.metadataName
+        : (installedDisplayName.length ? installedDisplayName : @"");
+    display.bundleIdentifier = installedBundleIdentifier.length
+        ? installedBundleIdentifier : resolution.metadataBundleIdentifier;
+    display.developerName = resolution.metadataDeveloperName;
+    display.iconURL = resolution.metadataIconURL;
+    display.subtitle = resolution.metadataSubtitle;
+    display.appDescription = resolution.metadataAppDescription;
+    display.sourceName = resolution.metadataSourceName;
+    display.sourceURL = resolution.metadataSourceURL;
+    display.isGitHub = resolution.metadataIsGitHub;
+    display.gitHubFullName = resolution.metadataGitHubFullName;
+    return display;
+}

@@ -33,6 +33,16 @@ FOUNDATION_EXPORT BOOL LCUpdaterRemoveContainedRegularFile(
     NSString * _Nullable rootDirectory,
     NSError * _Nullable * _Nullable error);
 
+/// Split an archive file name into lossy display app/version strings.
+/// Recognizes origin slots (`origin_<app>_<version>_<32 hex>.ipa`), the
+/// legacy `<name>_<8 hex>_<version>.ipa` / `_unknown_` forms, and plain
+/// `<name>_<version>.ipa`. The digest is never reported as the version, so
+/// index loss cannot strand origin archives outside list/prune grouping.
+/// Bundle identity still comes from the index, never the file name.
+FOUNDATION_EXPORT void LCUpdaterParseArchiveFileName(NSString * _Nullable fileName,
+                                                     NSString * _Nullable * _Nullable outAppName,
+                                                     NSString * _Nullable * _Nullable outVersion);
+
 /// One archive entry, newest-first, fed to the pruning planner.
 @interface LCUpdaterArchivePlanEntry : NSObject
 @property (nonatomic, copy) NSString *path;

@@ -212,8 +212,8 @@ static NSDictionary<NSString *, NSString *> *LCUpdaterEnglishStrings(void) {
             @"最新 Release 中没有 LCAppUpdater.dylib。请确认 GitHub Actions 已把产物挂到 Release 上。": @"The latest Release does not contain LCAppUpdater.dylib. Make sure GitHub Actions attached the artifact to the Release.",
             @"有 %lu 个更新": @"%lu update(s) available",
             @"有 %lu 个更新，插件有新版本": @"%lu update(s) available; a new plugin version is available",
-            @"未匹配软件源 · %lu": @"No Matching Source · %lu",
-            @"未匹配软件源": @"No Matching Source",
+            @"未匹配软件源 · %lu": @"No matching source · %lu",
+            @"未匹配软件源": @"No matching source",
             @"未命名源": @"Unnamed Source",
             @"未在 Documents/Tweaks 中找到 LCAppUpdater.dylib。请先通过 Tweaks 页面导入一次。": @"LCAppUpdater.dylib was not found in Documents/Tweaks. Import it once from the Tweaks page first.",
             @"未找到插件更新（私有仓库未登录时会返回 404）。请到设置中填写 GitHub Token，或将仓库设为公开并发布 Release。": @"Tweak update not found (a private repository returns 404 when unauthenticated). Add a GitHub token in Settings, or make the repository public and publish a Release.",
@@ -227,7 +227,7 @@ static NSDictionary<NSString *, NSString *> *LCUpdaterEnglishStrings(void) {
             @"来源中没有可安装的 IPA。": @"This source contains no installable IPA.",
             @"来源信息": @"Source Information",
             @"来源详情": @"Source Details",
-            @"来源：%@": @"Sources: %@",
+            @"来源：%@": @"Source: %@",
             @"查看源管理": @"Open Source Management",
             @"检查插件更新": @"Check for Tweak Update",
             @"检查更新失败": @"Update Check Failed",
@@ -235,7 +235,7 @@ static NSDictionary<NSString *, NSString *> *LCUpdaterEnglishStrings(void) {
             @"正在下载 LCAppUpdater.dylib… %.0f%%": @"Downloading LCAppUpdater.dylib… %.0f%%",
             @"正在下载 LCAppUpdater.dylib… %@": @"Downloading LCAppUpdater.dylib… %@",
             @"正在下载、校验并重新签名 LCAppUpdater.dylib…": @"Downloading, validating, and re-signing LCAppUpdater.dylib…",
-            @"正在加载软件源": @"Loading Sources",
+            @"正在加载软件源": @"Loading sources",
             @"正在扫描 LiveContainer 中已安装的应用…": @"Scanning apps installed in LiveContainer…",
             @"正在更新插件": @"Updating Tweak",
             @"正在校验并签名…": @"Verifying and signing…",
@@ -246,12 +246,12 @@ static NSDictionary<NSString *, NSString *> *LCUpdaterEnglishStrings(void) {
             @"正在读取应用": @"Reading Installed Apps",
             @"正在读取所有 JSON 源和 GitHub Releases…": @"Reading all JSON sources and GitHub Releases…",
             @"正常": @"OK",
-            @"此源加载失败": @"This Source Failed to Load",
-            @"此源没有应用": @"This Source Has No Apps",
-            @"没有匹配的应用": @"No Matching Apps",
+            @"此源加载失败": @"This source failed to load",
+            @"此源没有应用": @"No apps in this source",
+            @"没有匹配的应用": @"No matching apps",
             @"没有可安装的新版本。请先检查更新。": @"No installable update is available. Check for an update first.",
-            @"没有可安装的版本": @"No Installable Version",
-            @"没有可浏览的应用": @"No Apps to Browse",
+            @"没有可安装的版本": @"No installable version",
+            @"没有可浏览的应用": @"No apps to browse",
             @"没有已安装的应用": @"No Installed Apps",
             @"没有应用需要更新，或还没有匹配到软件源。": @"No apps need updates, or no matching sources were found.",
             @"没有找到该仓库的 Release，或 Token 无权访问。请先推送 v* 标签以发布 LCAppUpdater.dylib，或检查仓库名。": @"No matching Release was found, or the token cannot access it. Push a v* tag to publish LCAppUpdater.dylib, or check the repository name.",
@@ -325,7 +325,7 @@ static NSDictionary<NSString *, NSString *> *LCUpdaterEnglishStrings(void) {
             @"软件源": @"Sources",
             @"软件源没有返回应用，请检查源状态。": @"The sources did not return any apps. Check their status.",
             @"软件源状态有异常": @"Source Status Warning",
-            @"软件源还是空的": @"No Sources Yet",
+            @"软件源还是空的": @"Sources are empty",
             @"输入后将自动判断源类型。": @"The source type will be detected automatically.",
             @"还没有 GitHub 仓库": @"No GitHub Repositories",
             @"还没有 JSON 软件源": @"No JSON Sources",
@@ -579,7 +579,6 @@ static NSDictionary<NSString *, NSString *> *LCUpdaterEnglishStrings(void) {
             @"下载失败": @"Download Failed",
             @"下载失败：%@": @"Download failed: %@",
             @"下载大小与软件源声明的不一致，已取消保存。": @"The download size does not match what the source declared. Not saved.",
-            @"下载内容与软件源声明的 SHA-256 不一致，已取消保存。": @"The download does not match the source's SHA-256. Not saved.",
             @"下载内容不是有效的 IPA 文件（可能是登录页或错误页），已取消保存。": @"The download is not a valid IPA file (it may be a login or error page). Not saved.",
             @"下载完成但没有收到文件。": @"The download finished but no file was received.",
             @"无法创建下载目录。": @"Could not create the download directory.",
@@ -652,6 +651,57 @@ static NSDictionary<NSString *, NSString *> *LCUpdaterEnglishStrings(void) {
             @"仅「源」页": @"Sources Page Only",
             @"「App」和「源」页": @"Apps and Sources Pages",
             @"选择悬浮按钮在 LiveContainer 的哪些页面显示。长按底部标签栏仍可作为备用入口；由于该入口在部分机型或版本上不可靠，不提供完全隐藏。": @"Choose which LiveContainer pages show the floating button. Long-pressing the tab bar remains a backup entry point; because it is unreliable on some devices or versions, a fully hidden option is not offered.",
+            // 1.5.20: browse-page layouts, source pills, sort, detail extras.
+            @"全部": @"All",
+            @"布局": @"Layout",
+            @"布局：%@": @"Layout: %@",
+            @"列表": @"List",
+            @"3 列网格": @"3-Column Grid",
+            @"4 列网格": @"4-Column Grid",
+            @"横排卡片": @"Cards",
+            @"排序": @"Sort",
+            @"排序：%@": @"Sort: %@",
+            @"默认排序": @"Default Order",
+            @"最近更新": @"Recently Updated",
+            @"名称 A–Z": @"Name A–Z",
+            @"简介": @"About",
+            @"包名与链接": @"Bundle ID & Links",
+            @"复制 IPA 直链": @"Copy IPA Link",
+            @"复制最新版 IPA 直链": @"Copy Latest IPA Link",
+            @"来源": @"Source",
+            @"已选择": @"Selected",
+            @"当前：%@": @"Current: %@",
+            @"打开排序选项": @"Opens sort options",
+            @"打开布局选项": @"Opens layout options",
+            @"来源已移除，显示全部来源。": @"Source removed. Showing all sources.",
+            @"重新加载 %@": @"Retry loading %@",
+            @"正在重试…": @"Retrying…",
+            @"显示版本历史与应用详情": @"Shows version history and app details",
+            @"会先确认，再下载并交给 LiveContainer": @"Confirms before downloading and handing off to LiveContainer",
+            @"元数据来源：%@": @"Metadata source: %@",
+            @"更新来源：%@": @"Update source: %@",
+            @"重装来源：%@": @"Reinstall source: %@",
+            @"安装来源：%@": @"Install source: %@",
+            @"可安装 %@": @"Install available: %@",
+            @"已安装 %@ · 可安装 %@": @"Installed %@ · available: %@",
+            @"重装 %@": @"Reinstall %@",
+            @"安装 %@": @"Install %@",
+            @"更新 %@ 到 %@，来源 %@": @"Update %@ to %@ from %@",
+            @"重装 %@ %@，来源 %@": @"Reinstall %@ %@ from %@",
+            @"安装 %@ %@，来源 %@": @"Install %@ %@ from %@",
+            @"%@，%@，来源 %@": @"%@, %@ from %@",
+            @"复制最新版本 %@，来源 %@": @"Copy latest version %@ from %@",
+            @"目标版本": @"Target",
+            @"无下载链接": @"No download link",
+            @"下载不可用": @"Download unavailable",
+            @"缺少归档来源信息。": @"Archive source information is missing.",
+            @"下载内容与软件源声明的校验不一致，已取消保存。": @"The download does not match the source's declared size or SHA-256. Not saved.",
+            @"该 IPA 仍处于安装保护期，新的下载未覆盖它。请等安装完成后重试。": @"This IPA is still install-protected, so the new download did not overwrite it. Try again after installation finishes.",
+            @"下载链接已失效，请从软件源重新开始下载。": @"The download link is no longer usable. Start the download again from its source.",
+            @"该下载链接不受支持，下载未开始。请检查软件源后重试。": @"This download link is not supported, so the download did not start. Check the source and try again.",
+            @"已是最新": @"Up to date",
+            @"下载内容与来源校验不一致，未交给 LiveContainer。": @"The downloaded content does not match its source. It was not handed to LiveContainer.",
+            @"%@，%lu 个应用": @"%@, %lu apps",
         };
     });
     return strings;
@@ -669,6 +719,18 @@ NSString *LCLocalizedFormat(NSString *format, ...) {
     va_list args;
     va_start(args, format);
     NSString *result = [[NSString alloc] initWithFormat:localized arguments:args];
+    va_end(args);
+    return result;
+}
+
+NSString *LCUpdaterLocalizedPairFormat(NSString *chineseFormat,
+                                       NSString *englishFormat,
+                                       ...) {
+    NSString *format = LCUpdaterUsesEnglish() ? (englishFormat ?: @"")
+                                               : (chineseFormat ?: @"");
+    va_list args;
+    va_start(args, englishFormat);
+    NSString *result = [[NSString alloc] initWithFormat:format arguments:args];
     va_end(args);
     return result;
 }
