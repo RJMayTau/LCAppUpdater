@@ -237,9 +237,9 @@ static UIView *LCUpdaterPillRowWithControl(UIScrollView *pillScrollView,
 /// NEVER changes layout height, so pull-to-refresh, rubber-banding
 /// and deceleration cannot fight it. Scrolling up slides the stack
 /// up 1:1; scrolling down anywhere slides it back; on release it
-/// snaps to the nearest state with a spring. Coordinated with
-/// navigationItem.hidesSearchBarWhenScrolling + setContentScrollView:,
-/// which collapse the search bar and large title natively.
+/// snaps to the nearest state with a spring. The search bar and
+/// inline title stay fixed (native large-title/search collapse
+/// ghosted a double header on pull-down refresh).
 @interface LCUpdaterTopBarCollapser : NSObject
 - (instancetype)initWithStack:(UIView *)stack hostView:(UIView *)hostView;
 /// Content scroll views (table + collection): both get the top
@@ -5233,7 +5233,12 @@ typedef NS_ENUM(NSInteger, LCUpdaterInstalledFilter) {
     _search.searchBar.placeholder = LCLocalized(@"搜索应用、包名或来源");
     _search.searchBar.searchBarStyle = UISearchBarStyleMinimal;
     self.navigationItem.searchController = _search;
-    self.navigationItem.hidesSearchBarWhenScrolling = YES;
+    // Search bar and inline title stay fixed: the native large-title/
+    // search collapse (hidesSearchBarWhenScrolling + content scroll
+    // view) reappeared over content on pull-down refresh, ghosting
+    // a double header. Only the pill-row overlay collapses.
+    self.navigationItem.hidesSearchBarWhenScrolling = NO;
+    self.navigationItem.largeTitleDisplayMode = UINavigationItemLargeTitleDisplayModeNever;
     self.definesPresentationContext = YES;
     _preferenceStorage =
         [[LCUpdaterUserDefaultsStorage alloc] initWithUserDefaults:[NSUserDefaults standardUserDefaults]];
@@ -5490,9 +5495,6 @@ typedef NS_ENUM(NSInteger, LCUpdaterInstalledFilter) {
     BOOL showTable = _layout == LCUpdaterBrowseLayoutList || _items.count == 0;
     _tableView.hidden = !showTable;
     _collectionView.hidden = showTable;
-    if (@available(iOS 15.0, *)) {
-        if (@available(iOS 15.0, *)) { [self setContentScrollView:showTable ? _tableView : _collectionView forEdge:NSDirectionalRectEdgeTop]; }
-    }
     [_tableView reloadData];
     [_collectionView reloadData];
 }
@@ -7058,7 +7060,12 @@ static NSString *LCUpdaterBrowseEntryStableKey(LCSourceApp *app) {
     _search.searchBar.placeholder = LCLocalized(@"搜索应用、包名或源名称");
     _search.searchBar.searchBarStyle = UISearchBarStyleMinimal;
     self.navigationItem.searchController = _search;
-    self.navigationItem.hidesSearchBarWhenScrolling = YES;
+    // Search bar and inline title stay fixed: the native large-title/
+    // search collapse (hidesSearchBarWhenScrolling + content scroll
+    // view) reappeared over content on pull-down refresh, ghosting
+    // a double header. Only the pill-row overlay collapses.
+    self.navigationItem.hidesSearchBarWhenScrolling = NO;
+    self.navigationItem.largeTitleDisplayMode = UINavigationItemLargeTitleDisplayModeNever;
     self.definesPresentationContext = YES;
 
     _preferenceStorage =
@@ -8012,9 +8019,6 @@ measuredSourceHeadsForCurrentSurfacesWithViewport:(CGFloat)viewport {
     BOOL showTable = _layout == LCUpdaterBrowseLayoutList || _entries.count == 0;
     _tableView.hidden = !showTable;
     _collectionView.hidden = showTable;
-    if (@available(iOS 15.0, *)) {
-        if (@available(iOS 15.0, *)) { [self setContentScrollView:showTable ? _tableView : _collectionView forEdge:NSDirectionalRectEdgeTop]; }
-    }
 }
 
 - (void)updateSearchResultsForSearchController:(UISearchController *)searchController {
