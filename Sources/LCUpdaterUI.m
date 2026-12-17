@@ -2838,6 +2838,8 @@ static CGFloat LCUpdaterGridCellHeight(void) {
         _nameLabel.textColor = [UIColor labelColor];
         _nameLabel.textAlignment = NSTextAlignmentCenter;
         _nameLabel.numberOfLines = 1;
+        _nameLabel.adjustsFontSizeToFitWidth = YES;
+        _nameLabel.minimumScaleFactor = 0.72;
         _nameLabel.lineBreakMode = NSLineBreakByTruncatingTail;
         _nameLabel.adjustsFontForContentSizeCategory = YES;
         _nameLabel.translatesAutoresizingMaskIntoConstraints = NO;
