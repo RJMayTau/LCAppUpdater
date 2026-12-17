@@ -42,4 +42,14 @@ NSUInteger LCUpdaterBadgeTweakUpdateCount(
 NSArray<NSString *> *LCUpdaterBadgeStaleKeys(
     NSArray<LCUpdaterBadgePolicyEntry *> *entries);
 
+/// Keys from a finished background check whose results may be stored.
+/// A tweak deleted, renamed, or re-sourced while the check ran is
+/// stale by merge time and must not be stored (ghost badge).
+NSArray<NSString *> *LCUpdaterBadgeMergeStoreKeys(
+    NSArray<LCUpdaterBadgePolicyEntry *> *freshEntries);
+
+/// Badge observers are notified after pruning only when something
+/// was actually removed.
+BOOL LCUpdaterBadgeShouldNotifyAfterPrune(NSArray<NSString *> *staleKeys);
+
 NS_ASSUME_NONNULL_END

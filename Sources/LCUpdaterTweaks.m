@@ -1087,9 +1087,14 @@ static NSString *LCUpdaterVersionFromFileName(NSString *fileName) {
 /// Cached results reduced to badge-policy entries (counting and
 /// stale-pruning decisions live in LCUpdaterBadgePolicy, tested).
 - (NSArray<LCUpdaterBadgePolicyEntry *> *)badgePolicyEntries {
+    return [self badgePolicyEntriesForResults:self.sharedUpdateResults];
+}
+
+- (NSArray<LCUpdaterBadgePolicyEntry *> *)badgePolicyEntriesForResults:
+    (NSDictionary<NSString *, LCUpdaterTweakUpdateInfo *> *)results {
     NSMutableArray<LCUpdaterBadgePolicyEntry *> *entries = [NSMutableArray array];
-    for (NSString *key in self.sharedUpdateResults) {
-        LCUpdaterTweakUpdateInfo *info = self.sharedUpdateResults[key];
+    for (NSString *key in results) {
+        LCUpdaterTweakUpdateInfo *info = results[key];
         LCUpdaterBadgePolicyEntry *entry = [[LCUpdaterBadgePolicyEntry alloc] init];
         entry.relativePath = key;
         entry.available = info.available;
@@ -1108,7 +1113,7 @@ static NSString *LCUpdaterVersionFromFileName(NSString *fileName) {
     for (NSString *key in staleKeys) {
         [self discardCachedUpdateResultsForRelativePath:key notify:NO];
     }
-    if (staleKeys.count) {
+    if (LCUpdaterBadgeShouldNotifyAfterPrune(staleKeys)) {
         [[NSNotificationCenter defaultCenter]
             postNotificationName:LCUpdaterTweakUpdatesDidChangeNotification object:nil];
     }
@@ -1157,21 +1162,14 @@ static NSString *LCUpdaterVersionFromFileName(NSString *fileName) {
             return;
         }
         manager->_backgroundTweakCheckRunning = NO;
-        for (NSString *key in results) {
-            // The tweak may have been deleted, renamed, or re-sourced
-            // while the check ran; storing its result would leave a
-            // ghost badge count with no row to act on.
-            LCUpdaterTweakSource *current = [manager sourceForRelativePath:key];
-            if (!current) {
-                continue;
-            }
-            LCUpdaterTweakUpdateInfo *info = results[key];
-            if (info.sourceFingerprint.length &&
-                ![info.sourceFingerprint isEqualToString:
-                    [LCUpdaterTweakManager fingerprintForSource:current]]) {
-                continue;
-            }
-            [manager storeUpdateResult:info forRelativePath:key];
+        // The tweak may have been deleted, renamed, or re-sourced
+        // while the check ran; storing its result would leave a
+        // ghost badge count with no row to act on. The store/drop
+        // decision is policy (tested); this only applies it.
+        NSArray<NSString *> *storeKeys = LCUpdaterBadgeMergeStoreKeys(
+            [manager badgePolicyEntriesForResults:results]);
+        for (NSString *key in storeKeys) {
+            [manager storeUpdateResult:results[key] forRelativePath:key];
         }
         // Sources deleted/renamed/re-identified since their result was
         // cached must not keep contributing to the badge.

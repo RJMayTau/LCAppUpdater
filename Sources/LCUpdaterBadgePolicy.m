@@ -53,3 +53,18 @@ NSArray<NSString *> *LCUpdaterBadgeStaleKeys(
     }
     return keys;
 }
+
+NSArray<NSString *> *LCUpdaterBadgeMergeStoreKeys(
+    NSArray<LCUpdaterBadgePolicyEntry *> *freshEntries) {
+    NSMutableArray<NSString *> *keys = [NSMutableArray array];
+    for (LCUpdaterBadgePolicyEntry *entry in freshEntries) {
+        if (!LCUpdaterBadgeEntryIsStale(entry)) {
+            [keys addObject:entry.relativePath];
+        }
+    }
+    return keys;
+}
+
+BOOL LCUpdaterBadgeShouldNotifyAfterPrune(NSArray<NSString *> *staleKeys) {
+    return staleKeys.count > 0;
+}

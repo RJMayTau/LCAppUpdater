@@ -136,3 +136,15 @@ xcrun clang \
   -o "$BADGE_POLICY_OUT"
 
 "$BADGE_POLICY_OUT"
+
+HIT_POLICY_OUT="${TMPDIR:-/tmp}/lcappupdater-hit-policy-tests"
+
+xcrun clang \
+  -fobjc-arc \
+  -framework Foundation \
+  -I "$ROOT/Sources" \
+  "$ROOT/Sources/LCUpdaterHitPolicy.m" \
+  "$ROOT/Tests/LCUpdaterHitPolicyTests.m" \
+  -o "$HIT_POLICY_OUT"
+
+"$HIT_POLICY_OUT"

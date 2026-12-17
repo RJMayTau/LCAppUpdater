@@ -116,6 +116,22 @@ int main(void) {
                   LCEntry(@"C.dylib", YES, @"old", @"new")]).count == 2,
             @"stale keys collect delete and re-identify");
 
+        // Background merge: results for tweaks deleted or re-sourced
+        // while the check ran are dropped, fresh ones stored.
+        failures += LCExpect(
+            [LCUpdaterBadgeMergeStoreKeys(
+                @[LCEntry(@"A.dylib", YES, @"fp", @"fp"),
+                  LCEntry(@"B.dylib", YES, @"fp", nil),
+                  LCEntry(@"C.dylib", NO, @"old", @"new")])
+                isEqual:@[@"A.dylib"]],
+            @"merge stores only still-valid results");
+
+        // Prune notification only when something was removed.
+        failures += LCExpect(LCUpdaterBadgeShouldNotifyAfterPrune(@[@"A.dylib"]),
+                             @"notify after real prune");
+        failures += LCExpect(!LCUpdaterBadgeShouldNotifyAfterPrune(@[]),
+                             @"no notify after empty prune");
+
         if (failures) {
             fprintf(stderr, "%d badge policy test(s) failed\n", failures);
             return 1;

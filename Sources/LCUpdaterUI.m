@@ -3,6 +3,7 @@
 
 #import "LCUpdaterUI.h"
 #import "LCUpdaterBrowsePolicy.h"
+#import "LCUpdaterHitPolicy.h"
 #import "LCUpdaterEntry.h"
 #import "LCUpdaterAppDownloads.h"
 #import "LCUpdaterArchiveProvenance.h"
@@ -52,8 +53,7 @@ static NSString * const kPillYKey = @"LCAppUpdater.pillY";
 
 @implementation LCUpdaterExpandedHitButton
 - (BOOL)pointInside:(CGPoint)point withEvent:(UIEvent *)event {
-    CGFloat extraY = MAX(0.0, (44.0 - CGRectGetHeight(self.bounds)) / 2.0);
-    return CGRectContainsPoint(CGRectInset(self.bounds, 0, -extraY), point);
+    return CGRectContainsPoint(LCUpdaterExpandedHitFrame(self.bounds), point);
 }
 @end
 
@@ -62,22 +62,28 @@ static NSString * const kPillYKey = @"LCAppUpdater.pillY";
 /// pill scroll view 40pt). The browse page's root view re-checks its
 /// expanded buttons when the touch landed on a non-interactive area,
 /// so the 44pt region is real with zero layout change.
-static UIView *LCUpdaterExpandedButtonHit(UIView *root, CGPoint point, UIEvent *event) {
+static void LCUpdaterCollectExpandedButtons(UIView *root, UIView *space,
+                                            NSMutableArray<UIView *> *buttons,
+                                            NSMutableArray<NSValue *> *frames) {
     for (UIView *subview in root.subviews) {
         if (subview.hidden || subview.alpha < 0.01 || !subview.userInteractionEnabled) {
             continue;
         }
-        CGPoint local = [root convertPoint:point toView:subview];
-        if ([subview isKindOfClass:[LCUpdaterExpandedHitButton class]] &&
-            [subview pointInside:local withEvent:event]) {
-            return subview;
+        if ([subview isKindOfClass:[LCUpdaterExpandedHitButton class]]) {
+            [buttons addObject:subview];
+            [frames addObject:[NSValue valueWithCGRect:
+                [subview convertRect:subview.bounds toView:space]]];
         }
-        UIView *hit = LCUpdaterExpandedButtonHit(subview, local, event);
-        if (hit) {
-            return hit;
-        }
+        LCUpdaterCollectExpandedButtons(subview, space, buttons, frames);
     }
-    return nil;
+}
+
+static UIView *LCUpdaterExpandedButtonHit(UIView *root, CGPoint point) {
+    NSMutableArray<UIView *> *buttons = [NSMutableArray array];
+    NSMutableArray<NSValue *> *frames = [NSMutableArray array];
+    LCUpdaterCollectExpandedButtons(root, root, buttons, frames);
+    NSInteger index = LCUpdaterExpandedHitTargetIndex(frames, point);
+    return index == NSNotFound ? nil : buttons[(NSUInteger)index];
 }
 
 @interface LCUpdaterExpandedHitRootView : UIView
@@ -88,14 +94,22 @@ static UIView *LCUpdaterExpandedButtonHit(UIView *root, CGPoint point, UIEvent *
     UIView *hit = [super hitTest:point withEvent:event];
     // Never steal a touch that landed on a real control, cell, or
     // scrollable content; only plain container/label areas reroute.
+    LCUpdaterHitKind kind = LCUpdaterHitKindPlainArea;
     for (UIView *view = hit; view && view != self; view = view.superview) {
-        if ([view isKindOfClass:[UIControl class]] ||
-            [view isKindOfClass:[UITableView class]] ||
+        if ([view isKindOfClass:[UIControl class]]) {
+            kind = LCUpdaterHitKindControl;
+            break;
+        }
+        if ([view isKindOfClass:[UITableView class]] ||
             [view isKindOfClass:[UICollectionView class]]) {
-            return hit;
+            kind = LCUpdaterHitKindScrollableList;
+            break;
         }
     }
-    return LCUpdaterExpandedButtonHit(self, point, event) ?: hit;
+    if (!LCUpdaterHitShouldReroute(kind)) {
+        return hit;
+    }
+    return LCUpdaterExpandedButtonHit(self, point) ?: hit;
 }
 @end
 
