@@ -227,20 +227,28 @@ static UIView *LCUpdaterPillRowWithControl(UIScrollView *pillScrollView,
 }
 
 
-/// Scroll-linked collapsing top stack (Hui 2026-12-17): as the user
-/// scrolls up past ~60pt the auxiliary rows (refresh-status line,
-/// pill row / Downloads row, sort-layout control) shrink 1:1 with
-/// the scroll delta and fade, like the iOS large title; scrolling
-/// down regrows them. Content offset is compensated by the height
-/// change so content stays finger-locked (no jump). On release the
-/// stack snaps to the nearest state with a spring. Coordinated with
+/// Scroll-linked collapsing top stack, overlay design (Hui
+/// 2026-12-17, replacing the height-constraint design whose
+/// contentOffset compensation ghosted on pull-down). The stack
+/// floats above the content: content scroll views extend under it
+/// with contentInset.top = expanded header height + padding, and
+/// collapse is purely a transform translation + alpha tied to the
+/// scroll delta. Scroll handling NEVER modifies contentOffset and
+/// NEVER changes layout height, so pull-to-refresh, rubber-banding
+/// and deceleration cannot fight it. Scrolling up slides the stack
+/// up 1:1; scrolling down anywhere slides it back; on release it
+/// snaps to the nearest state with a spring. Coordinated with
 /// navigationItem.hidesSearchBarWhenScrolling + setContentScrollView:,
 /// which collapse the search bar and large title natively.
-/// Pull-to-refresh (negative offset) freezes the header; expansion
-/// near the top happens only via snap on reaching the top, never
-/// progressively, and offset compensation never runs there.
 @interface LCUpdaterTopBarCollapser : NSObject
 - (instancetype)initWithStack:(UIView *)stack hostView:(UIView *)hostView;
+/// Content scroll views (table + collection): both get the top
+/// content inset so content rests below the expanded header and
+/// scrolls under it when collapsed.
+- (void)registerScrollView:(UIScrollView *)scrollView;
+/// Re-measure the expanded height after layout (header rows appear
+/// and disappear) and refresh content insets if it changed.
+- (void)refreshMetrics;
 - (void)handleScrollView:(UIScrollView *)scrollView;
 - (void)scrollViewDidEndDragging:(UIScrollView *)scrollView
                     willDecelerate:(BOOL)decelerate
@@ -252,117 +260,129 @@ static UIView *LCUpdaterPillRowWithControl(UIScrollView *pillScrollView,
 @implementation LCUpdaterTopBarCollapser {
     __weak UIView *_stack;
     __weak UIView *_hostView;
-    NSLayoutConstraint *_heightConstraint;
+    NSHashTable<UIScrollView *> *_scrollViews;
     __weak UIScrollView *_trackedScrollView;
     CGFloat _lastOffset;
     CGFloat _expandedHeight;
-    CGFloat _currentHeight;
-    BOOL _heightKnown;
-    BOOL _adjustingOffset;
+    CGFloat _amount; // 0 = expanded, _expandedHeight = fully hidden
     BOOL _snapping;
+    BOOL _snapTargetExpanded;
 }
 - (instancetype)initWithStack:(UIView *)stack hostView:(UIView *)hostView {
     self = [super init];
     if (self) {
         _stack = stack;
         _hostView = hostView;
-        stack.clipsToBounds = YES;
-        _heightConstraint = [stack.heightAnchor constraintEqualToConstant:0];
+        _scrollViews = [NSHashTable weakObjectsHashTable];
+        // Transparent: pills/control are opaque capsules, and an
+        // opaque header would cover the pull-to-refresh spinner,
+        // which renders inside the top content-inset region.
+        stack.backgroundColor = [UIColor clearColor];
     }
     return self;
 }
-- (CGFloat)measureExpandedHeight {
-    CGFloat width = _stack.bounds.size.width;
-    if (width < 1) {
-        width = _hostView.bounds.size.width;
-    }
-    CGSize fitting = [_stack systemLayoutSizeFittingSize:CGSizeMake(width, 0)
-        withHorizontalFittingPriority:UILayoutPriorityRequired
-        verticalFittingPriority:UILayoutPriorityFittingSizeLevel];
-    return MAX(fitting.height, 0);
-}
 - (CGFloat)progress {
-    return _expandedHeight > 0
-        ? 1 - _currentHeight / _expandedHeight : 0;
+    return _expandedHeight > 0 ? _amount / _expandedHeight : 0;
 }
-/// Applies a height change, compensating the scroll offset by the
-/// same amount so on-screen content does not jump.
-- (void)applyHeight:(CGFloat)height
-         scrollView:(UIScrollView *)scrollView
-         compensate:(BOOL)compensate {
-    height = MIN(MAX(height, 0), _expandedHeight);
-    CGFloat change = height - _currentHeight;
-    if (fabs(change) < 0.01) {
+- (void)registerScrollView:(UIScrollView *)scrollView {
+    [_scrollViews addObject:scrollView];
+    [self refreshMetrics];
+}
+/// Header top padding (4) + gap below header (4); must match the
+/// topStack top constraint in the owning view controllers.
+- (CGFloat)topInset {
+    return _expandedHeight > 0 ? _expandedHeight + 8 : 0;
+}
+- (void)applyInsets {
+    CGFloat inset = [self topInset];
+    if (inset <= 0) {
         return;
     }
-    _currentHeight = height;
-    _heightConstraint.constant = height;
-    _heightConstraint.active = YES;
-    _stack.alpha = 1 - [self progress];
-    _stack.userInteractionEnabled = [self progress] < 0.5;
-    if (scrollView && compensate) {
-        CGFloat minOffset = -scrollView.adjustedContentInset.top;
-        CGFloat target = MAX(scrollView.contentOffset.y + change, minOffset);
-        if (fabs(target - scrollView.contentOffset.y) > 0.01) {
-            _adjustingOffset = YES;
-            scrollView.contentOffset =
-                CGPointMake(scrollView.contentOffset.x, target);
-            _adjustingOffset = NO;
+    for (UIScrollView *scrollView in _scrollViews) {
+        // UIRefreshControl temporarily inflates contentInset.top
+        // while refreshing; never clobber it mid-refresh. The next
+        // layout pass re-applies.
+        if (scrollView.refreshControl.isRefreshing) {
+            continue;
+        }
+        if (fabs(scrollView.contentInset.top - inset) > 0.5) {
+            UIEdgeInsets contentInset = scrollView.contentInset;
+            contentInset.top = inset;
+            scrollView.contentInset = contentInset;
+        }
+        if (fabs(scrollView.scrollIndicatorInsets.top - inset) > 0.5) {
+            UIEdgeInsets indicatorInsets = scrollView.scrollIndicatorInsets;
+            indicatorInsets.top = inset;
+            scrollView.scrollIndicatorInsets = indicatorInsets;
         }
     }
-    if (scrollView) {
-        _lastOffset = scrollView.contentOffset.y +
-            scrollView.adjustedContentInset.top;
-    }
-    [_hostView layoutIfNeeded];
-    if (height >= _expandedHeight - 0.01) {
-        _heightConstraint.active = NO;
-        _stack.alpha = 1;
-        _stack.userInteractionEnabled = YES;
-        [_hostView layoutIfNeeded];
-    }
 }
-- (void)snapToHeight:(CGFloat)target scrollView:(UIScrollView *)scrollView {
-    if (!_heightKnown || fabs(_currentHeight - target) < 0.01) {
+- (void)refreshMetrics {
+    CGFloat height = _stack.bounds.size.height;
+    if (height < 1) {
+        // Pre-layout (registration in viewDidLoad): fit at host width
+        // so the content inset is set before first display.
+        CGFloat width = _hostView.bounds.size.width;
+        if (width < 1) {
+            return;
+        }
+        height = [_stack systemLayoutSizeFittingSize:CGSizeMake(width, 0)
+            withHorizontalFittingPriority:UILayoutPriorityRequired
+            verticalFittingPriority:UILayoutPriorityFittingSizeLevel].height;
+        if (height < 1) {
+            return;
+        }
+    }
+    if (fabs(height - _expandedHeight) > 0.5) {
+        _expandedHeight = height;
+        _amount = MIN(_amount, _expandedHeight);
+        [self applyAmount];
+    }
+    [self applyInsets];
+}
+/// Applies the current collapse amount as transform + alpha only.
+- (void)applyAmount {
+    CGFloat progress = [self progress];
+    _stack.transform = CGAffineTransformMakeTranslation(0, -_amount);
+    _stack.alpha = 1 - progress;
+    _stack.hidden = progress >= 0.999;
+    _stack.userInteractionEnabled = progress < 0.5;
+}
+- (void)setAmount:(CGFloat)amount {
+    amount = MIN(MAX(amount, 0), _expandedHeight);
+    if (fabs(amount - _amount) < 0.01) {
+        return;
+    }
+    _amount = amount;
+    [self applyAmount];
+}
+- (void)snapToAmount:(CGFloat)target {
+    if (_expandedHeight <= 0 || fabs(_amount - target) < 0.01) {
+        return;
+    }
+    if (_snapping && _snapTargetExpanded == (target <= 0.01)) {
         return;
     }
     _snapping = YES;
-    CGFloat change = target - _currentHeight;
-    // Compensating near the top fights pull-to-refresh and the
-    // scroll view's own rubber-banding (ghosting on pull-down);
-    // only compensate when snapped mid-scroll.
-    CGFloat snapOffset = scrollView
-        ? scrollView.contentOffset.y + scrollView.adjustedContentInset.top
-        : 0;
-    BOOL compensate = scrollView && snapOffset > 60 &&
-        !scrollView.refreshControl.isRefreshing;
-    _currentHeight = target;
-    _heightConstraint.constant = target;
-    _heightConstraint.active = YES;
+    _snapTargetExpanded = target <= 0.01;
+    _amount = target;
+    _stack.hidden = NO;
     void (^animations)(void) = ^{
-        self->_stack.alpha = target <= 0.01 ? 0 : 1;
-        if (compensate) {
-            CGFloat minOffset = -scrollView.adjustedContentInset.top;
-            CGFloat offset = MAX(scrollView.contentOffset.y + change,
-                                 minOffset);
-            self->_adjustingOffset = YES;
-            scrollView.contentOffset =
-                CGPointMake(scrollView.contentOffset.x, offset);
-            self->_adjustingOffset = NO;
-        }
-        [self->_hostView layoutIfNeeded];
+        // Transform/alpha only: hidden is not animatable and would
+        // apply instantly, killing the collapse animation. The
+        // completion applies the final state incl. hidden.
+        self->_stack.transform =
+            CGAffineTransformMakeTranslation(0, -target);
+        self->_stack.alpha = 1 - [self progress];
+        self->_stack.userInteractionEnabled = [self progress] < 0.5;
     };
-    void (^completion)(BOOL) = ^(__unused BOOL finished) {
-        self->_snapping = NO;
-        self->_stack.userInteractionEnabled = target > 0.01;
-        if (target >= self->_expandedHeight - 0.01) {
-            self->_heightConstraint.active = NO;
-            self->_stack.alpha = 1;
-            [self->_hostView layoutIfNeeded];
+    void (^completion)(BOOL) = ^(BOOL finished) {
+        if (finished) {
+            self->_snapping = NO;
         }
-        if (scrollView) {
-            self->_lastOffset = scrollView.contentOffset.y +
-                scrollView.adjustedContentInset.top;
+        [self applyAmount];
+        if (self->_trackedScrollView) {
+            self->_lastOffset = [self offsetOf:self->_trackedScrollView];
         }
     };
     if (@available(iOS 15.0, *)) {
@@ -379,89 +399,77 @@ static UIView *LCUpdaterPillRowWithControl(UIScrollView *pillScrollView,
     }
 }
 - (void)expandAnimated:(BOOL)animated {
-    if (!_heightKnown) {
-        return;
-    }
     if (_trackedScrollView) {
-        _lastOffset = _trackedScrollView.contentOffset.y +
-            _trackedScrollView.adjustedContentInset.top;
+        _lastOffset = [self offsetOf:_trackedScrollView];
     }
     if (animated) {
-        [self snapToHeight:_expandedHeight scrollView:_trackedScrollView];
+        [self snapToAmount:0];
     } else {
-        [self applyHeight:_expandedHeight scrollView:nil compensate:NO];
+        [_stack.layer removeAllAnimations];
+        _snapping = NO;
+        [self setAmount:0];
+        [self applyAmount];
     }
 }
+/// Scroll offset relative to the resting top (0 at top, negative
+/// while pulling down). Invariant under contentInset changes.
+- (CGFloat)offsetOf:(UIScrollView *)scrollView {
+    return scrollView.contentOffset.y + scrollView.adjustedContentInset.top;
+}
 - (void)handleScrollView:(UIScrollView *)scrollView {
-    if (_adjustingOffset || _snapping) {
-        _lastOffset = scrollView.contentOffset.y +
-            scrollView.adjustedContentInset.top;
-        return;
-    }
-    CGFloat offset = scrollView.contentOffset.y +
-        scrollView.adjustedContentInset.top;
-    if (scrollView.refreshControl.isRefreshing || offset < 0) {
-        // Pull-to-refresh territory: freeze header state. Progressive
-        // expansion + offset compensation here fights the refresh
-        // control and rubber-banding, causing ghosting on pull-down.
-        _trackedScrollView = scrollView;
-        _lastOffset = offset;
-        return;
+    CGFloat offset = [self offsetOf:scrollView];
+    if (_snapping) {
+        if (scrollView.isDragging) {
+            // User grabbed mid-snap: cancel and resume from the
+            // on-screen (presentation) position.
+            CALayer *presentation = _stack.layer.presentationLayer;
+            CGFloat shown = presentation
+                ? -presentation.affineTransform.ty : _amount;
+            [_stack.layer removeAllAnimations];
+            _snapping = NO;
+            _amount = MIN(MAX(shown, 0), _expandedHeight);
+            [self applyAmount];
+        } else {
+            _lastOffset = offset;
+            return;
+        }
     }
     if (scrollView != _trackedScrollView) {
+        // Layout switch (table <-> collection): resync baseline so
+        // the other scroll view's offset is not read as a delta.
         _trackedScrollView = scrollView;
         _lastOffset = offset;
         if (offset <= 8) {
-            [self expandAnimated:YES];
+            [self snapToAmount:0];
         }
         return;
     }
-    if ([self progress] <= 0.001) {
-        _expandedHeight = [self measureExpandedHeight];
-        _currentHeight = _expandedHeight;
-        _heightKnown = _expandedHeight > 0;
-    }
-    if (!_heightKnown) {
+    if (_expandedHeight <= 0) {
         _lastOffset = offset;
         return;
     }
     CGFloat maxOffset = scrollView.contentSize.height +
         scrollView.adjustedContentInset.bottom - scrollView.bounds.size.height;
-    CGFloat delta = offset - _lastOffset;
+    // Only the portion of travel above the resting top counts, so
+    // pull-to-refresh overscroll and its bounce-back never move
+    // the header.
+    CGFloat delta = MAX(offset, 0) - MAX(_lastOffset, 0);
     _lastOffset = offset;
-    if (offset <= 8 || maxOffset <= 60) {
-        if ([self progress] > 0.001) {
-            [self snapToHeight:_expandedHeight scrollView:scrollView];
-        }
+    if (offset <= 8 || maxOffset <= 8) {
+        [self snapToAmount:0];
         return;
     }
-    if (delta > 0 && offset > 60 && _currentHeight > 0) {
-        // Actively collapsing mid-scroll: compensate so content
-        // stays finger-locked.
-        [self applyHeight:_currentHeight - delta
-               scrollView:scrollView compensate:YES];
-    } else if (delta < 0 && offset > 60 &&
-               _currentHeight < _expandedHeight) {
-        // Progressive expansion only mid-scroll. At/near the top
-        // (offset <= 60) expansion happens solely via the snap
-        // above when the top is reached, with no compensation.
-        [self applyHeight:_currentHeight - delta
-               scrollView:scrollView compensate:YES];
+    if (delta != 0) {
+        [self setAmount:_amount + delta];
     }
 }
 - (void)snapScrollView:(UIScrollView *)scrollView velocity:(CGPoint)velocity {
-    if (!_heightKnown || scrollView.refreshControl.isRefreshing) {
+    if (_expandedHeight <= 0) {
         return;
     }
-    CGFloat offset = scrollView.contentOffset.y +
-        scrollView.adjustedContentInset.top;
-    if (offset < 0) {
-        return;
-    }
+    CGFloat offset = [self offsetOf:scrollView];
     if (offset <= 8) {
-        if ([self progress] > 0.001) {
-            [self snapToHeight:_expandedHeight scrollView:scrollView];
-        }
+        [self snapToAmount:0];
         return;
     }
     CGFloat progress = [self progress];
@@ -474,8 +482,7 @@ static UIView *LCUpdaterPillRowWithControl(UIScrollView *pillScrollView,
     } else if (velocity.y > 500) {
         collapse = NO;
     }
-    [self snapToHeight:collapse ? 0 : _expandedHeight
-            scrollView:scrollView];
+    [self snapToAmount:collapse ? _expandedHeight : 0];
 }
 - (void)scrollViewDidEndDragging:(UIScrollView *)scrollView
                     willDecelerate:(BOOL)decelerate
@@ -5276,17 +5283,23 @@ typedef NS_ENUM(NSInteger, LCUpdaterInstalledFilter) {
         [topStack.topAnchor constraintEqualToAnchor:safe.topAnchor constant:4],
         [topStack.leadingAnchor constraintEqualToAnchor:self.view.leadingAnchor],
         [topStack.trailingAnchor constraintEqualToAnchor:self.view.trailingAnchor],
-        [_tableView.topAnchor constraintEqualToAnchor:topStack.bottomAnchor constant:4],
+        [_tableView.topAnchor constraintEqualToAnchor:safe.topAnchor],
         [_tableView.leadingAnchor constraintEqualToAnchor:self.view.leadingAnchor],
         [_tableView.trailingAnchor constraintEqualToAnchor:self.view.trailingAnchor],
         [_tableView.bottomAnchor constraintEqualToAnchor:self.view.bottomAnchor],
-        [_collectionView.topAnchor constraintEqualToAnchor:topStack.bottomAnchor constant:4],
+        [_collectionView.topAnchor constraintEqualToAnchor:safe.topAnchor],
         [_collectionView.leadingAnchor constraintEqualToAnchor:self.view.leadingAnchor],
         [_collectionView.trailingAnchor constraintEqualToAnchor:self.view.trailingAnchor],
         [_collectionView.bottomAnchor constraintEqualToAnchor:self.view.bottomAnchor]
     ]];
     [self refreshControlMenus];
     [self applySnapshot:[LCUpdaterService sharedService].latestSnapshot];
+    // Overlay header: floats above content, which scrolls under it.
+    // Registered after applySnapshot so the header height (and thus
+    // the content inset) is known before first layout/display.
+    [self.view bringSubviewToFront:topStack];
+    [_topCollapser registerScrollView:_tableView];
+    [_topCollapser registerScrollView:_collectionView];
     if (!_snapshot) {
         [self manualRefresh];
     }
@@ -5308,6 +5321,7 @@ typedef NS_ENUM(NSInteger, LCUpdaterInstalledFilter) {
 }
 - (void)viewDidLayoutSubviews {
     [super viewDidLayoutSubviews];
+    [_topCollapser refreshMetrics];
     CGFloat width = self.view.bounds.size.width;
     if (width >= 1.0 && fabs(width - _lastLayoutWidth) > 0.5) {
         _lastLayoutWidth = width;
@@ -7136,18 +7150,23 @@ static NSString *LCUpdaterBrowseEntryStableKey(LCSourceApp *app) {
         [topStack.topAnchor constraintEqualToAnchor:safe.topAnchor constant:4],
         [topStack.leadingAnchor constraintEqualToAnchor:self.view.leadingAnchor],
         [topStack.trailingAnchor constraintEqualToAnchor:self.view.trailingAnchor],
-        [_tableView.topAnchor constraintEqualToAnchor:topStack.bottomAnchor constant:4],
+        [_tableView.topAnchor constraintEqualToAnchor:safe.topAnchor],
         [_tableView.leadingAnchor constraintEqualToAnchor:self.view.leadingAnchor],
         [_tableView.trailingAnchor constraintEqualToAnchor:self.view.trailingAnchor],
         [_tableView.bottomAnchor constraintEqualToAnchor:self.view.bottomAnchor],
-        [_collectionView.topAnchor constraintEqualToAnchor:topStack.bottomAnchor constant:4],
+        [_collectionView.topAnchor constraintEqualToAnchor:safe.topAnchor],
         [_collectionView.leadingAnchor constraintEqualToAnchor:self.view.leadingAnchor],
         [_collectionView.trailingAnchor constraintEqualToAnchor:self.view.trailingAnchor],
         [_collectionView.bottomAnchor constraintEqualToAnchor:self.view.bottomAnchor]
     ]];
-
     [self refreshControlMenus];
     [self applySnapshot:[LCUpdaterService sharedService].latestSnapshot];
+    // Overlay header: floats above content, which scrolls under it.
+    // Registered after applySnapshot so the header height (and thus
+    // the content inset) is known before first layout/display.
+    [self.view bringSubviewToFront:topStack];
+    [_topCollapser registerScrollView:_tableView];
+    [_topCollapser registerScrollView:_collectionView];
     [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(snapshotArrived:) name:LCUpdaterSnapshotDidRefreshNotification object:nil];
     [[NSNotificationCenter defaultCenter] addObserver:self
                                              selector:@selector(contentSizeCategoryDidChange:)
@@ -7183,6 +7202,7 @@ static NSString *LCUpdaterBrowseEntryStableKey(LCSourceApp *app) {
 
 - (void)viewDidLayoutSubviews {
     [super viewDidLayoutSubviews];
+    [_topCollapser refreshMetrics];
     CGFloat width = self.view.bounds.size.width;
     if (width >= 1.0 && fabs(width - _lastLayoutWidth) > 0.5) {
         _lastLayoutWidth = width;
