@@ -1503,7 +1503,7 @@ static void LCUpdaterConfirmInstall(UIViewController *host,
         NSString *date = LCFormatDate(version.releaseDate);
         if (date.length) { [meta addObject:date]; }
         if (meta.count) {
-            [infoLines addObject:[meta componentsJoinedByString:" · "]];
+            [infoLines addObject:[meta componentsJoinedByString:@" · "]];
         }
         if (sourceIdentity.wideDisplayName.length) {
             [infoLines addObject:LCLocalizedFormat(@"来源：%@",
@@ -2808,6 +2808,10 @@ typedef NS_ENUM(NSInteger, LCUpdaterSourceHealth) {
     [_installedContent removeFromSuperview];
     _installedContent = content;
     content.translatesAutoresizingMaskIntoConstraints = NO;
+    // The content covers the whole control; without this it swallows
+    // every touch and TouchUpInside never fires (grid/card tap dead,
+    // only the Install pill worked).
+    content.userInteractionEnabled = NO;
     content.accessibilityElementsHidden = YES;
     [self addSubview:content];
     [NSLayoutConstraint activateConstraints:@[
@@ -3530,10 +3534,11 @@ static NSString *LCUpdaterResolutionGridStatus(LCUpdaterTargetResolution *resolu
             return LCLocalized(@"已是最新");
         case LCUpdaterTargetStateInstall:
         default:
-            if (installed.version.length) {
-                return LCUpdaterLocalizedPairFormat(@"可安装 %@", @"Available: %@", version);
-            }
-            return LCLocalizedFormat(@"安装 %@", version);
+            // Plain install: the version line above already says it;
+            // repeating "Install X" under it was noise.
+            return installed.version.length
+                ? LCUpdaterLocalizedPairFormat(@"可安装 %@", @"Available: %@", version)
+                : nil;
     }
 }
 
