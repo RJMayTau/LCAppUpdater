@@ -16,6 +16,9 @@
 NS_ASSUME_NONNULL_BEGIN
 
 FOUNDATION_EXPORT NSString * const LCUpdaterTweakSourcesDefaultsKey; // LCAppUpdaterTweakSources
+/// Posted (main queue) whenever cached tweak update results change, so
+/// the floating-button badge can recount (1.5.21, Issue #26).
+FOUNDATION_EXPORT NSString * const LCUpdaterTweakUpdatesDidChangeNotification;
 
 @interface LCUpdaterTweakItem : NSObject
 @property (nonatomic, copy) NSString *relativePath; // "Foo.dylib" or "Folder/Bar.dylib"
@@ -121,6 +124,17 @@ FOUNDATION_EXPORT NSString * const LCUpdaterTweakSourcesDefaultsKey; // LCAppUpd
 /// without a registered source). Results keyed by relativePath.
 - (void)checkAllUpdatesForItems:(NSArray<LCUpdaterTweakItem *> *)items
                      completion:(void (^)(NSDictionary<NSString *, LCUpdaterTweakUpdateInfo *> *results))completion;
+
+/// Number of managed tweaks whose cached check says an update is
+/// available, excluding LCAppUpdater itself (its update is counted
+/// separately by the self-update check). Main queue only (1.5.21).
+- (NSUInteger)availableTweakUpdateCount;
+/// Background check of every registered tweak (root + folders) for the
+/// floating-button badge (1.5.21, Issue #26). Throttled to one run per
+/// 60 minutes and never overlapping; results land in sharedUpdateResults
+/// exactly like a manual "check all", so the Tweaks tab shows them too.
+/// Call on the main queue.
+- (void)checkAllTweakUpdatesInBackgroundIfNeeded;
 
 /// Installs an available update (github/direct/deb, incl. multi-dylib debs).
 /// On success the registry is updated. `needsRestart` in the completion is

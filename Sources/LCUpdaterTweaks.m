@@ -18,6 +18,7 @@
 #import <unistd.h>
 
 NSString * const LCUpdaterTweakSourcesDefaultsKey = @"LCAppUpdaterTweakSources";
+NSString * const LCUpdaterTweakUpdatesDidChangeNotification = @"LCUpdaterTweakUpdatesDidChange";
 
 typedef id (*LCTweakIdImp)(id, SEL);
 typedef id (*LCTweakSignFilesImp)(id, SEL, NSArray *, void (^)(BOOL, NSError *));
@@ -76,12 +77,26 @@ static void LCTweakTryPatchRPath(NSString *path) {
 // LCUpdaterTweakManager
 // ---------------------------------------------------------------------------
 
+@interface LCUpdaterTweakManager ()
+- (void)discardCachedUpdateResultsForRelativePath:(NSString *)relativePath
+                                           notify:(BOOL)notify;
+- (void)checkUpdateForItem:(LCUpdaterTweakItem *)item
+    preserveCachedResultOnFailure:(BOOL)preserve
+                completion:(void (^)(LCUpdaterTweakUpdateInfo *, NSError *))completion;
+- (void)checkAllUpdatesForItems:(NSArray<LCUpdaterTweakItem *> *)items
+    preserveCachedResultsOnFailure:(BOOL)preserve
+                     completion:(void (^)(NSDictionary<NSString *, LCUpdaterTweakUpdateInfo *> *))completion;
+@end
+
 @implementation LCUpdaterTweakManager {
     NSMutableDictionary<NSString *, LCUpdaterTweakUpdateInfo *> *_sharedUpdateResults;
     // Results held by an open confirm dialog or a running install (#7).
     // A recheck may replace the cache entry, but a pinned result's
     // extraction dir must survive until the confirm/install releases it.
     NSMutableSet<LCUpdaterTweakUpdateInfo *> *_pinnedUpdateResults;
+    // 1.5.21: background badge check throttle / re-entry guard.
+    NSDate *_lastBackgroundTweakCheck;
+    BOOL _backgroundTweakCheckRunning;
 }
 
 + (instancetype)sharedManager {
@@ -124,6 +139,11 @@ static void LCTweakTryPatchRPath(NSString *path) {
 /// is pinned by an in-flight confirm/install (#6, #7). All cache removal
 /// must go through here (or the UI's discard helper, which delegates).
 - (void)discardCachedUpdateResultsForRelativePath:(NSString *)relativePath {
+    [self discardCachedUpdateResultsForRelativePath:relativePath notify:YES];
+}
+
+- (void)discardCachedUpdateResultsForRelativePath:(NSString *)relativePath
+                                           notify:(BOOL)notify {
     if (!relativePath.length) {
         return;
     }
@@ -141,6 +161,10 @@ static void LCTweakTryPatchRPath(NSString *path) {
         }
         [self.sharedUpdateResults removeObjectForKey:key];
     }
+    if (notify && keys.count) {
+        [[NSNotificationCenter defaultCenter]
+            postNotificationName:LCUpdaterTweakUpdatesDidChangeNotification object:nil];
+    }
 }
 
 /// Stores a fresh check result, discarding (pin-aware) whatever it
@@ -150,8 +174,10 @@ static void LCTweakTryPatchRPath(NSString *path) {
     if (!info || !relativePath.length) {
         return;
     }
-    [self discardCachedUpdateResultsForRelativePath:relativePath];
+    [self discardCachedUpdateResultsForRelativePath:relativePath notify:NO];
     self.sharedUpdateResults[relativePath] = info;
+    [[NSNotificationCenter defaultCenter]
+        postNotificationName:LCUpdaterTweakUpdatesDidChangeNotification object:nil];
 }
 
 + (NSString *)fingerprintForSource:(LCUpdaterTweakSource *)source {
@@ -823,6 +849,16 @@ static NSString *LCUpdaterVersionFromFileName(NSString *fileName) {
 
 - (void)checkUpdateForItem:(LCUpdaterTweakItem *)item
                 completion:(void (^)(LCUpdaterTweakUpdateInfo *, NSError *))completion {
+    [self checkUpdateForItem:item preserveCachedResultOnFailure:NO completion:completion];
+}
+
+/// preserveCachedResultOnFailure (background badge checks, 1.5.21): a
+/// failed recheck (offline, rate limit, 5xx) must not erase a previously
+/// confirmed update from the badge. Manual checks keep the old
+/// clear-on-failure behaviour.
+- (void)checkUpdateForItem:(LCUpdaterTweakItem *)item
+    preserveCachedResultOnFailure:(BOOL)preserve
+                completion:(void (^)(LCUpdaterTweakUpdateInfo *, NSError *))completion {
     // Stamp every result with the source it was checked against, so an
     // install can refuse a result that predates a source change.
     __block LCUpdaterTweakSource *source = nil;
@@ -831,7 +867,7 @@ static NSString *LCUpdaterVersionFromFileName(NSString *fileName) {
             info.sourceFingerprint = [LCUpdaterTweakManager fingerprintForSource:source];
         }
         dispatch_async(dispatch_get_main_queue(), ^{
-            if (!info || error) {
+            if ((!info || error) && !preserve) {
                 [self discardCachedUpdateResultsForRelativePath:item.relativePath];
             }
             if (completion) {
@@ -916,7 +952,7 @@ static NSString *LCUpdaterVersionFromFileName(NSString *fileName) {
                 result.sha256 = sha;
                 result.size = @(data.length);
                 result.downloadURL = url;
-                result.downloadedData = data;
+                result.downloadedData = result.available ? data : nil;
                 result.version = LCUpdaterVersionFromFileName(url.lastPathComponent);
                 // 1.5.16 review: only record the HEAD baseline when there
                 // is NO update pending. Recording it while an update is
@@ -967,7 +1003,7 @@ static NSString *LCUpdaterVersionFromFileName(NSString *fileName) {
             result.sha256 = sha;
             result.size = @(dylibData.length);
             result.downloadURL = url;
-            result.downloadedData = data;
+            result.downloadedData = result.available ? data : nil;
             result.extractedDylibPaths = extracted;
             NSString *tempDir = [[extracted.firstObject stringByDeletingLastPathComponent] copy];
             if (result.available) {
@@ -998,6 +1034,12 @@ static NSString *LCUpdaterVersionFromFileName(NSString *fileName) {
 
 - (void)checkAllUpdatesForItems:(NSArray<LCUpdaterTweakItem *> *)items
                      completion:(void (^)(NSDictionary<NSString *, LCUpdaterTweakUpdateInfo *> *))completion {
+    [self checkAllUpdatesForItems:items preserveCachedResultsOnFailure:NO completion:completion];
+}
+
+- (void)checkAllUpdatesForItems:(NSArray<LCUpdaterTweakItem *> *)items
+    preserveCachedResultsOnFailure:(BOOL)preserve
+                     completion:(void (^)(NSDictionary<NSString *, LCUpdaterTweakUpdateInfo *> *))completion {
     dispatch_group_t group = dispatch_group_create();
     NSMutableDictionary<NSString *, LCUpdaterTweakUpdateInfo *> *results = [NSMutableDictionary dictionary];
     for (LCUpdaterTweakItem *item in items) {
@@ -1008,7 +1050,7 @@ static NSString *LCUpdaterVersionFromFileName(NSString *fileName) {
             continue;
         }
         dispatch_group_enter(group);
-        [self checkUpdateForItem:item completion:^(LCUpdaterTweakUpdateInfo *info, NSError *error) {
+        [self checkUpdateForItem:item preserveCachedResultOnFailure:preserve completion:^(LCUpdaterTweakUpdateInfo *info, NSError *error) {
             if (info) {
                 @synchronized (results) {
                     results[item.relativePath] = info;
@@ -1022,6 +1064,103 @@ static NSString *LCUpdaterVersionFromFileName(NSString *fileName) {
             completion(results);
         }
     });
+}
+
+/// LCAppUpdater's own path relative to the Tweaks root, or nil when the
+/// loaded dylib is not under it. The badge excludes it: the self-update
+/// check already counts the plugin itself (1.5.21, Issue #26).
+- (nullable NSString *)ownRelativePath {
+    NSString *root = [self tweaksRootPath];
+    NSString *own = [LCUpdaterSelfUpdate sharedUpdater].installedDylibPath;
+    if (!root.length || !own.length) {
+        return nil;
+    }
+    NSString *prefix = [root stringByAppendingString:@"/"];
+    if (![own hasPrefix:prefix]) {
+        return nil;
+    }
+    NSString *relative = [own substringFromIndex:prefix.length];
+    return relative.length ? relative : nil;
+}
+
+- (NSUInteger)availableTweakUpdateCount {
+    NSString *own = [self ownRelativePath];
+    NSUInteger count = 0;
+    for (NSString *key in self.sharedUpdateResults) {
+        if (own.length && [key isEqualToString:own]) {
+            continue;
+        }
+        // Path forms can disagree (home vs App Group, /var vs
+        // /private/var); the plugin's own file name is unambiguous.
+        NSString *base = key.lastPathComponent.lowercaseString;
+        if ([base isEqualToString:@"lcappupdater.dylib"] ||
+            [base isEqualToString:@"lcappupdater.dylib.disabled"]) {
+            continue;
+        }
+        if (self.sharedUpdateResults[key].available) {
+            count++;
+        }
+    }
+    return count;
+}
+
+- (void)checkAllTweakUpdatesInBackgroundIfNeeded {
+    if (_backgroundTweakCheckRunning) {
+        return;
+    }
+    if (_lastBackgroundTweakCheck &&
+        [[NSDate date] timeIntervalSinceDate:_lastBackgroundTweakCheck] < 60 * 60) {
+        return;
+    }
+    NSMutableArray<LCUpdaterTweakItem *> *all = [NSMutableArray array];
+    for (LCUpdaterTweakItem *item in [self scanRootItems]) {
+        if (item.isFolder) {
+            [all addObjectsFromArray:[self scanFolderItems:item.relativePath]];
+        } else {
+            [all addObject:item];
+        }
+    }
+    // Nothing registered: do not burn the throttle window, a source may
+    // be bound a minute later.
+    BOOL anyCheckable = NO;
+    for (LCUpdaterTweakItem *item in all) {
+        if (!item.isFramework && !item.isTweakLoader &&
+            [self sourceForRelativePath:item.relativePath]) {
+            anyCheckable = YES;
+            break;
+        }
+    }
+    if (!anyCheckable) {
+        return;
+    }
+    _backgroundTweakCheckRunning = YES;
+    _lastBackgroundTweakCheck = [NSDate date];
+    __weak typeof(self) weakSelf = self;
+    [self checkAllUpdatesForItems:all preserveCachedResultsOnFailure:YES completion:^(NSDictionary<NSString *, LCUpdaterTweakUpdateInfo *> *results) {
+        LCUpdaterTweakManager *manager = weakSelf;
+        if (!manager) {
+            return;
+        }
+        manager->_backgroundTweakCheckRunning = NO;
+        for (NSString *key in results) {
+            // The tweak may have been deleted, renamed, or re-sourced
+            // while the check ran; storing its result would leave a
+            // ghost badge count with no row to act on.
+            LCUpdaterTweakSource *current = [manager sourceForRelativePath:key];
+            if (!current) {
+                continue;
+            }
+            LCUpdaterTweakUpdateInfo *info = results[key];
+            if (info.sourceFingerprint.length &&
+                ![info.sourceFingerprint isEqualToString:
+                    [LCUpdaterTweakManager fingerprintForSource:current]]) {
+                continue;
+            }
+            [manager storeUpdateResult:info forRelativePath:key];
+        }
+        LCUpdaterLog(@"Background tweak update check: %lu available",
+                     (unsigned long)[manager availableTweakUpdateCount]);
+    }];
 }
 
 // ---------------------------------------------------------------------------

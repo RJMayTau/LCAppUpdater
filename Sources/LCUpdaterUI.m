@@ -425,16 +425,46 @@ static void LCUpdaterNotifyHaptic(BOOL success) {
     }
 }
 
+// Release notes often open with a bare language/section label
+// ("简体中文", "English", "## Changelog") that says nothing in an
+// excerpt or at the top of a preview cell. Skip such leading lines.
+static BOOL LCUpdaterNotesLineIsBareLabel(NSString *trimmed) {
+    if (trimmed.length == 0) {
+        return YES;
+    }
+    static NSSet<NSString *> *labels;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        labels = [NSSet setWithArray:@[
+            @"简体中文", @"繁體中文", @"繁体中文", @"中文", @"English",
+            @"更新日志", @"更新日誌", @"Changelog", @"Change Log",
+            @"Release Notes", @"What's New", @"Whats New", @"更新内容"
+        ]];
+    });
+    NSString *bare = trimmed;
+    while ([bare hasPrefix:@"#"]) {
+        bare = [bare substringFromIndex:1];
+    }
+    bare = [bare stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceCharacterSet]];
+    bare = [bare stringByTrimmingCharactersInSet:
+        [NSCharacterSet characterSetWithCharactersInString:@":："]];
+    return [labels containsObject:bare];
+}
+
 // First line of release notes, for list rows: no newlines, truncated.
 static NSString *LCUpdaterFirstLineOfNotes(NSString *notes) {
     BOOL truncated = NO;
     NSString *text = LCUpdaterBoundedTextPrefix(notes, 1024, 80, @"…", &truncated);
     text = [text stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
     if (text.length == 0) { return nil; }
-    NSRange nl = [text rangeOfCharacterFromSet:[NSCharacterSet newlineCharacterSet]];
-    if (nl.location != NSNotFound) { text = [text substringToIndex:nl.location]; }
-    text = [text stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceCharacterSet]];
-    return text.length ? text : nil;
+    for (NSString *line in [text componentsSeparatedByCharactersInSet:
+             [NSCharacterSet newlineCharacterSet]]) {
+        NSString *trimmed = [line stringByTrimmingCharactersInSet:
+            [NSCharacterSet whitespaceCharacterSet]];
+        if (LCUpdaterNotesLineIsBareLabel(trimmed)) { continue; }
+        return trimmed.length ? trimmed : nil;
+    }
+    return nil;
 }
 
 // First few non-empty lines of release notes, for alert excerpts: the
@@ -450,6 +480,7 @@ static NSString *LCUpdaterFirstLinesOfNotes(NSString *notes, NSUInteger maxLines
     for (NSString *line in lines) {
         NSString *trimmed = [line stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceCharacterSet]];
         if (trimmed.length == 0) { continue; }
+        if (kept.count == 0 && LCUpdaterNotesLineIsBareLabel(trimmed)) { continue; }
         [kept addObject:trimmed];
         if (kept.count >= maxLines) { break; }
     }
@@ -757,8 +788,25 @@ static NSAttributedString *LCMarkdownAttributedString(NSString *notes, CGFloat m
     NSMutableAttributedString *out = [[NSMutableAttributedString alloc] init];
     NSArray<NSString *> *lines = [text componentsSeparatedByString:@"\n"];
     BOOL firstLine = YES;
+    BOOL previousBlank = NO;
     for (NSString *rawLine in lines) {
         NSString *line = rawLine;
+        NSString *trimmedLine = [line stringByTrimmingCharactersInSet:
+            [NSCharacterSet whitespaceCharacterSet]];
+        // Preview cells: drop a leading bare language/section label
+        // ("简体中文") and collapse runs of blank lines (1.5.21).
+        if (firstLine && maxFontSize > 0 &&
+            LCUpdaterNotesLineIsBareLabel(trimmedLine)) {
+            continue;
+        }
+        if (trimmedLine.length == 0) {
+            if (firstLine || (maxFontSize > 0 && previousBlank)) {
+                continue;
+            }
+            previousBlank = YES;
+        } else {
+            previousBlank = NO;
+        }
         CGFloat headingSize = 0;
         UIFontTextStyle headingStyle = UIFontTextStyleHeadline;
         BOOL isListItem = NO;
@@ -804,38 +852,51 @@ static NSAttributedString *LCMarkdownAttributedString(NSString *notes, CGFloat m
             continue;
         }
         if (headingSize > 0) {
-            UIFont *headingFont = [[UIFontMetrics metricsForTextStyle:headingStyle] scaledFontForFont:[UIFont boldSystemFontOfSize:headingSize]];
+            // Preview: headings one step above body and bold, instead
+            // of being capped down to body size (1.5.21).
+            CGFloat size = maxFontSize > 0 ? maxFontSize + 1 : headingSize;
+            UIFont *headingFont = [[UIFontMetrics metricsForTextStyle:headingStyle] scaledFontForFont:[UIFont boldSystemFontOfSize:size]];
             [out addAttribute:NSFontAttributeName value:headingFont range:lineRange];
+        } else if (maxFontSize > 0) {
+            // Resize each inline run to the preview size, preserving
+            // bold/italic/code traits from the Markdown parser; runs
+            // without a font get the regular preview font.
+            CGFloat target = LCScaledFont(maxFontSize, UIFontWeightRegular).pointSize;
+            NSMutableArray<NSDictionary *> *runs = [NSMutableArray array];
+            [out enumerateAttribute:NSFontAttributeName inRange:lineRange options:0
+                         usingBlock:^(id value, NSRange range, BOOL *stop) {
+                [runs addObject:@{ @"range": [NSValue valueWithRange:range],
+                                   @"font": value ?: [NSNull null] }];
+            }];
+            for (NSDictionary *run in runs) {
+                NSRange range = [run[@"range"] rangeValue];
+                id value = run[@"font"];
+                UIFont *font = nil;
+                if ([value isKindOfClass:[UIFont class]]) {
+                    font = [UIFont fontWithDescriptor:
+                        [((UIFont *)value).fontDescriptor fontDescriptorWithSize:target]
+                                                 size:target];
+                }
+                [out addAttribute:NSFontAttributeName
+                            value:font ?: LCScaledFont(maxFontSize, UIFontWeightRegular)
+                            range:range];
+            }
         }
+        NSMutableParagraphStyle *paragraphStyle = [[NSMutableParagraphStyle alloc] init];
+        paragraphStyle.lineSpacing = 2.0;
+        paragraphStyle.paragraphSpacing = 4.0;
         if (isListItem) {
-            NSMutableParagraphStyle *listStyle = [[NSMutableParagraphStyle alloc] init];
-            listStyle.firstLineHeadIndent = 0;
-            listStyle.headIndent = 16;
-            listStyle.lineSpacing = 3.0;
-            [out addAttribute:NSParagraphStyleAttributeName value:listStyle range:lineRange];
+            paragraphStyle.firstLineHeadIndent = 0;
+            paragraphStyle.headIndent = 16;
         }
+        [out addAttribute:NSParagraphStyleAttributeName value:paragraphStyle range:lineRange];
     }
     NSRange full = NSMakeRange(0, out.length);
     if (full.length == 0) {
         return nil;
     }
-    if (maxFontSize > 0) {
-        NSMutableArray *oversized = [NSMutableArray array];
-        [out enumerateAttribute:NSFontAttributeName inRange:full options:0 usingBlock:^(id value, NSRange range, BOOL *stop) {
-            UIFont *font = (UIFont *)value;
-            if ([font isKindOfClass:[UIFont class]] && font.pointSize > maxFontSize) {
-                [oversized addObject:@{ @"range": [NSValue valueWithRange:range], @"font": font }];
-            }
-        }];
-        for (NSDictionary *entry in oversized) {
-            NSRange range = [entry[@"range"] rangeValue];
-            UIFont *font = entry[@"font"];
-            UIFont *capped = [UIFont fontWithDescriptor:[font.fontDescriptor fontDescriptorWithSize:maxFontSize] size:maxFontSize];
-            if (capped) {
-                [out addAttribute:NSFontAttributeName value:capped range:range];
-            }
-        }
-    }
+    // No post-hoc size cap: preview body/heading sizes are set
+    // explicitly above (scaled, so Dynamic Type still applies).
     if (textColor) {
         [out addAttribute:NSForegroundColorAttributeName value:textColor range:full];
     }
@@ -1001,10 +1062,23 @@ static void LCStyleCurrentBadge(UILabel *badge) {
 
 static UIBarButtonItem *LCSymbolBarItem(NSString *symbol, NSString *fallbackTitle, id target, SEL action) {
     UIImage *image = [UIImage systemImageNamed:symbol];
-    if (image) {
-        return [[UIBarButtonItem alloc] initWithImage:image style:UIBarButtonItemStylePlain target:target action:action];
+    UIBarButtonItem *item = image
+        ? [[UIBarButtonItem alloc] initWithImage:image style:UIBarButtonItemStylePlain target:target action:action]
+        : [[UIBarButtonItem alloc] initWithTitle:fallbackTitle style:UIBarButtonItemStylePlain target:target action:action];
+    item.accessibilityLabel = fallbackTitle;
+    return item;
+}
+
+// Alert name lists: cap at 5 lines so a long failure list cannot push
+// the buttons off screen under iOS 26's oversized alert buttons.
+static NSString *LCUpdaterTruncatedNameList(NSArray<NSString *> *names) {
+    if (names.count <= 5) {
+        return [names componentsJoinedByString:@"\n"];
     }
-    return [[UIBarButtonItem alloc] initWithTitle:fallbackTitle style:UIBarButtonItemStylePlain target:target action:action];
+    NSMutableArray<NSString *> *lines =
+        [[names subarrayWithRange:NSMakeRange(0, 5)] mutableCopy];
+    [lines addObject:LCLocalizedFormat(@"等 %lu 个…", (unsigned long)(names.count - 5))];
+    return [lines componentsJoinedByString:@"\n"];
 }
 
 static UIImage *LCFallbackAppIcon(void) {
@@ -2770,28 +2844,28 @@ installAccessibilityLabel:(NSString * _Nullable)installLabel
         _nameLabel = [[UILabel alloc] init];
         _nameLabel.font = LCScaledFont(16, UIFontWeightSemibold);
         _nameLabel.textColor = [UIColor labelColor];
-        _nameLabel.numberOfLines = 0;
+        _nameLabel.numberOfLines = 2;
         _nameLabel.lineBreakMode = NSLineBreakByWordWrapping;
         _nameLabel.adjustsFontForContentSizeCategory = YES;
         _nameLabel.translatesAutoresizingMaskIntoConstraints = NO;
         _versionLabel = [[UILabel alloc] init];
         _versionLabel.font = LCScaledMono(13, UIFontWeightMedium);
         _versionLabel.textColor = [UIColor secondaryLabelColor];
-        _versionLabel.numberOfLines = 0;
+        _versionLabel.numberOfLines = 1;
         _versionLabel.lineBreakMode = NSLineBreakByWordWrapping;
         _versionLabel.adjustsFontForContentSizeCategory = YES;
         _versionLabel.translatesAutoresizingMaskIntoConstraints = NO;
         _subtitleLabel = [[UILabel alloc] init];
         _subtitleLabel.font = LCScaledFont(12, UIFontWeightRegular);
         _subtitleLabel.textColor = [UIColor secondaryLabelColor];
-        _subtitleLabel.numberOfLines = 0;
+        _subtitleLabel.numberOfLines = 2;
         _subtitleLabel.lineBreakMode = NSLineBreakByWordWrapping;
         _subtitleLabel.adjustsFontForContentSizeCategory = YES;
         _subtitleLabel.translatesAutoresizingMaskIntoConstraints = NO;
         _sourceLabel = [[UILabel alloc] init];
         _sourceLabel.font = LCScaledFont(12, UIFontWeightRegular);
         _sourceLabel.textColor = [UIColor tertiaryLabelColor];
-        _sourceLabel.numberOfLines = 0;
+        _sourceLabel.numberOfLines = 1;
         _sourceLabel.lineBreakMode = NSLineBreakByWordWrapping;
         _sourceLabel.adjustsFontForContentSizeCategory = YES;
         _sourceLabel.translatesAutoresizingMaskIntoConstraints = NO;
@@ -3369,6 +3443,18 @@ static NSString *LCUpdaterInstallAccessibilityLabel(LCUpdaterTargetResolution *r
 @interface LCUpdaterTokenViewController : UITableViewController <UIDocumentPickerDelegate>
 @end
 
+/// 1.5.21: Settings-style single-choice list (checkmark on the current
+/// value, explanation as the section footer). Replaces action sheets
+/// whose long message iOS 26 renders as oversized capsules that clip
+/// the explanation and the last option.
+@interface LCUpdaterChoiceViewController : UITableViewController
+- (instancetype)initWithTitle:(NSString *)title
+                       footer:(nullable NSString *)footer
+                      options:(NSArray<NSString *> *)options
+                selectedIndex:(NSInteger)selectedIndex
+                     onSelect:(void (^)(NSInteger index))onSelect;
+@end
+
 @interface LCUpdaterBindViewController : UITableViewController
 - (instancetype)initWithRepo:(LCGitHubRepo *)repo installed:(NSArray<LCInstalledApp *> *)installed;
 @end
@@ -3843,10 +3929,12 @@ typedef NS_ENUM(NSInteger, LCUpdaterVersionsSectionKind) {
         return;
     }
     [UIPasteboard generalPasteboard].string = text;
+    NSString *shown = text.length > 60
+        ? [[text substringToIndex:60] stringByAppendingString:@"…"] : text;
     UIAlertController *done = [UIAlertController alertControllerWithTitle:LCLocalized(@"已复制")
                                                                   message:context.length
-                                                                      ? [NSString stringWithFormat:@"%@\n%@", context, text]
-                                                                      : text
+                                                                      ? [NSString stringWithFormat:@"%@\n%@", context, shown]
+                                                                      : shown
                                                            preferredStyle:UIAlertControllerStyleAlert];
     [done addAction:[UIAlertAction actionWithTitle:LCLocalized(@"好") style:UIAlertActionStyleDefault handler:nil]];
     [self presentViewController:done animated:YES completion:nil];
@@ -3966,6 +4054,7 @@ static NSString *LCUpdaterDownloadsSummary(void) {
 @property (nonatomic, strong) UILabel *titleLabel;
 @property (nonatomic, strong) UILabel *statusLabel;
 @property (nonatomic, strong) UIProgressView *progressView;
+@property (nonatomic, strong) NSLayoutConstraint *progressHeight;
 @property (nonatomic, strong) UIButton *primaryButton;
 @property (nonatomic, strong) UIButton *secondaryButton;
 @property (nonatomic, copy) void (^primaryHandler)(void);
@@ -4001,6 +4090,10 @@ static NSString *LCUpdaterDownloadsSummary(void) {
         [_secondaryButton setTitleColor:[UIColor systemRedColor] forState:UIControlStateNormal];
         _secondaryButton.translatesAutoresizingMaskIntoConstraints = NO;
         [_secondaryButton addTarget:self action:@selector(handleSecondary) forControlEvents:UIControlEventTouchUpInside];
+        [_primaryButton.heightAnchor constraintGreaterThanOrEqualToConstant:32].active = YES;
+        [_secondaryButton.heightAnchor constraintGreaterThanOrEqualToConstant:32].active = YES;
+        _progressHeight = [_progressView.heightAnchor constraintEqualToConstant:4];
+        _progressHeight.active = YES;
         UIStackView *buttons = [[UIStackView alloc] initWithArrangedSubviews:@[_primaryButton, _secondaryButton]];
         buttons.axis = UILayoutConstraintAxisHorizontal;
         buttons.spacing = 16;
@@ -4046,6 +4139,7 @@ static NSString *LCUpdaterDownloadsSummary(void) {
         case LCUpdaterAppDownloadStateDownloading: {
             self.statusLabel.text = LCUpdaterDownloadProgressText(download);
             self.progressView.hidden = download.progress < 0;
+            self.progressHeight.constant = download.progress < 0 ? 0 : 4;
             self.progressView.progress = (float)MAX(0, download.progress);
             [self.primaryButton setTitle:LCLocalized(@"暂停") forState:UIControlStateNormal];
             [self.secondaryButton setTitle:LCLocalized(@"取消") forState:UIControlStateNormal];
@@ -4058,6 +4152,7 @@ static NSString *LCUpdaterDownloadsSummary(void) {
                 ? LCLocalizedFormat(@"已暂停 · %@ / %@", received, expected)
                 : LCLocalized(@"已暂停");
             self.progressView.hidden = download.progress < 0;
+            self.progressHeight.constant = download.progress < 0 ? 0 : 4;
             self.progressView.progress = (float)MAX(0, download.progress);
             [self.primaryButton setTitle:LCLocalized(@"继续") forState:UIControlStateNormal];
             [self.secondaryButton setTitle:LCLocalized(@"取消") forState:UIControlStateNormal];
@@ -4068,6 +4163,7 @@ static NSString *LCUpdaterDownloadsSummary(void) {
                 ? LCLocalizedFormat(@"下载失败：%@", download.errorMessage)
                 : LCLocalized(@"下载失败");
             self.progressView.hidden = YES;
+            self.progressHeight.constant = 0;
             [self.primaryButton setTitle:LCLocalized(@"重试") forState:UIControlStateNormal];
             [self.secondaryButton setTitle:LCLocalized(@"取消") forState:UIControlStateNormal];
             break;
@@ -4075,6 +4171,7 @@ static NSString *LCUpdaterDownloadsSummary(void) {
         default: {
             self.statusLabel.text = nil;
             self.progressView.hidden = YES;
+            self.progressHeight.constant = 0;
             [self.primaryButton setTitle:@"" forState:UIControlStateNormal];
             [self.secondaryButton setTitle:@"" forState:UIControlStateNormal];
             break;
@@ -4431,7 +4528,7 @@ static void LCUpdaterPresentAlertFromController(UIViewController *preferred, UIA
             }
             [strongController reloadFromManager];
             if (skippedMessages.count > 0) {
-                NSString *details = [skippedMessages componentsJoinedByString:@"\n"];
+                NSString *details = LCUpdaterTruncatedNameList(skippedMessages);
                 NSString *message = deletedCount > 0
                     ? LCLocalizedFormat(@"已删除 %lu 个文件，以下文件未删除：\n%@", (unsigned long)deletedCount, details)
                     : LCLocalizedFormat(@"以下文件未删除：\n%@", details);
@@ -4608,9 +4705,10 @@ static void LCUpdaterPresentAlertFromController(UIViewController *preferred, UIA
                           match.installed.version ?: @"?",
                           target.displayVersion ?: @"?"]];
     }
-    if (lines.count > 8) {
-        lines = [[lines subarrayWithRange:NSMakeRange(0, 8)] mutableCopy];
-        [lines addObject:LCLocalizedFormat(@"等 %lu 个应用…", (unsigned long)items.count)];
+    if (lines.count > 5) {
+        NSUInteger remaining = lines.count - 5;
+        lines = [[lines subarrayWithRange:NSMakeRange(0, 5)] mutableCopy];
+        [lines addObject:LCLocalizedFormat(@"等 %lu 个应用…", (unsigned long)remaining)];
     }
     NSString *handoff = LCLocalized(@"先逐个下载 IPA（可在“下载”里查看进度），下完再逐个确认安装；每次安装后请回到本插件继续下一个。");
     // 1.5.6: blank line before the handoff note — same fix as the
@@ -4721,33 +4819,33 @@ static void LCUpdaterPresentAlertFromController(UIViewController *preferred, UIA
                     message = LCLocalizedFormat(@"已下载 %lu 个，可继续安装；以下 %lu 个已取消：\n%@",
                                                 (unsigned long)queue.count,
                                                 (unsigned long)cancelled.count,
-                                                [cancelledNames componentsJoinedByString:@"\n"]);
+                                                LCUpdaterTruncatedNameList(cancelledNames));
                 } else {
                     message = LCLocalizedFormat(@"已取消 %lu 个下载：\n%@",
                                                 (unsigned long)cancelled.count,
-                                                [cancelledNames componentsJoinedByString:@"\n"]);
+                                                LCUpdaterTruncatedNameList(cancelledNames));
                 }
             } else if (queue.count == 0 && cancelled.count == 0) {
                 title = LCLocalized(@"全部下载失败");
                 message = LCLocalizedFormat(@"全部 %lu 个下载都失败了，稍后可在更新页重试：\n%@",
                                             (unsigned long)failures.count,
-                                            [failedNames componentsJoinedByString:@"\n"]);
+                                            LCUpdaterTruncatedNameList(failedNames));
             } else {
                 title = LCLocalized(@"部分下载失败");
                 if (queue.count > 0) {
                     message = LCLocalizedFormat(@"已下载 %lu 个，可继续安装；以下 %lu 个下载失败，稍后可在更新页重试：\n%@",
                                                 (unsigned long)queue.count,
                                                 (unsigned long)failures.count,
-                                                [failedNames componentsJoinedByString:@"\n"]);
+                                                LCUpdaterTruncatedNameList(failedNames));
                 } else {
                     message = LCLocalizedFormat(@"以下 %lu 个下载失败，稍后可在更新页重试：\n%@",
                                                 (unsigned long)failures.count,
-                                                [failedNames componentsJoinedByString:@"\n"]);
+                                                LCUpdaterTruncatedNameList(failedNames));
                 }
                 if (cancelled.count > 0) {
                     message = [message stringByAppendingFormat:@"\n%@", LCLocalizedFormat(@"以下 %lu 个已取消：\n%@",
                                                                                           (unsigned long)cancelled.count,
-                                                                                          [cancelledNames componentsJoinedByString:@"\n"])];
+                                                                                          LCUpdaterTruncatedNameList(cancelledNames))];
                 }
             }
             LCUpdaterLog(@"Batch download finished: %lu ok, %lu failed, %lu cancelled", (unsigned long)queue.count, (unsigned long)failures.count, (unsigned long)cancelled.count);
@@ -4970,7 +5068,7 @@ static void LCUpdaterPresentAlertFromController(UIViewController *preferred, UIA
         return;
     }
     LCAppUpdateMatch *match = items[indexPath.row];
-    LCUpdaterVersionsViewController *page = [[LCUpdaterVersionsViewController alloc] initWithTitle:LCLocalized(@"历史版本")
+    LCUpdaterVersionsViewController *page = [[LCUpdaterVersionsViewController alloc] initWithTitle:match.installed.displayName.length ? match.installed.displayName : LCLocalized(@"历史版本")
                                                                                         installed:match.installed
                                                                                          versions:match.allVersions
                                                                                             match:match
@@ -6364,14 +6462,14 @@ static NSString *LCBrowseCardSubtitleText(NSString *subtitle, NSString *appDescr
 // titleLabel.font directly is overwritten whenever the configuration is
 // reassigned (pill selection restyle, menu title refresh), silently
 // falling back to the configuration's default font. Route the font
-// through the configuration's text-attributes transformer instead; the
-// block re-evaluates the scaled font each time UIKit reapplies the
-// configuration, including Dynamic Type changes.
+// through the configuration's text-attributes transformer instead.
+// 1.5.21: fixed 13pt semibold, matching the reference pill spec
+// (32pt height, 16pt radius, single line) the user asked to follow.
 static void LCApplyBrowseButtonFont(UIButtonConfiguration *config) {
     config.titleTextAttributesTransformer =
         ^NSDictionary<NSAttributedStringKey, id> *(NSDictionary<NSAttributedStringKey, id> *attributes) {
             NSMutableDictionary<NSAttributedStringKey, id> *updated = [attributes mutableCopy];
-            updated[NSFontAttributeName] = LCScaledFont(13, UIFontWeightSemibold);
+            updated[NSFontAttributeName] = [UIFont systemFontOfSize:13 weight:UIFontWeightSemibold];
             return updated;
         };
 }
@@ -6406,10 +6504,10 @@ static CGFloat LCUpdaterMenuButtonNaturalWidth(UIButton *button) {
 
 static CGFloat LCUpdaterMenuButtonHeight(UIButton *button, CGFloat width) {
     if (width > 0) {
-        button.titleLabel.preferredMaxLayoutWidth = MAX(20.0, width - 39.0);
+        button.titleLabel.preferredMaxLayoutWidth = MAX(20.0, width - 43.0);
     }
     CGSize fitted = [button sizeThatFits:CGSizeMake(MAX(width, 44.0), CGFLOAT_MAX)];
-    return MAX(44.0, ceil(fitted.height));
+    return MAX(32.0, ceil(fitted.height));
 }
 
 static CGFloat LCUpdaterCountLabelWidthAtMost(UILabel *label, CGFloat maximumWidth) {
@@ -6523,12 +6621,12 @@ static NSString *LCUpdaterBrowseEntryStableKey(LCSourceApp *app) {
     _pillStack.alignment = UIStackViewAlignmentCenter;
     _pillStack.translatesAutoresizingMaskIntoConstraints = NO;
     [_pillScrollView addSubview:_pillStack];
-    _pillScrollHeight = [_pillScrollView.heightAnchor constraintEqualToConstant:52];
+    _pillScrollHeight = [_pillScrollView.heightAnchor constraintEqualToConstant:40];
     _pillScrollHeight.priority = UILayoutPriorityRequired;
     [NSLayoutConstraint activateConstraints:@[
         _pillScrollHeight,
-        [_pillStack.leadingAnchor constraintEqualToAnchor:_pillScrollView.contentLayoutGuide.leadingAnchor constant:16],
-        [_pillStack.trailingAnchor constraintEqualToAnchor:_pillScrollView.contentLayoutGuide.trailingAnchor constant:-16],
+        [_pillStack.leadingAnchor constraintEqualToAnchor:_pillScrollView.contentLayoutGuide.leadingAnchor constant:14],
+        [_pillStack.trailingAnchor constraintEqualToAnchor:_pillScrollView.contentLayoutGuide.trailingAnchor constant:-14],
         [_pillStack.topAnchor constraintEqualToAnchor:_pillScrollView.contentLayoutGuide.topAnchor constant:4],
         [_pillStack.bottomAnchor constraintEqualToAnchor:_pillScrollView.contentLayoutGuide.bottomAnchor constant:-4]
     ]];
@@ -6728,28 +6826,30 @@ static NSString *LCUpdaterBrowseEntryStableKey(LCSourceApp *app) {
     UIButton *button = [UIButton buttonWithType:UIButtonTypeSystem];
     button.translatesAutoresizingMaskIntoConstraints = NO;
     button.showsMenuAsPrimaryAction = YES;
-    UIButtonConfiguration *config = [UIButtonConfiguration grayButtonConfiguration];
+    UIButtonConfiguration *config = [UIButtonConfiguration plainButtonConfiguration];
+    config.background.backgroundColor = [UIColor secondarySystemBackgroundColor];
+    config.baseForegroundColor = [UIColor labelColor];
     config.cornerStyle = UIButtonConfigurationCornerStyleCapsule;
-    config.contentInsets = NSDirectionalEdgeInsetsMake(6, 12, 6, 12);
+    config.contentInsets = NSDirectionalEdgeInsetsMake(6, 14, 6, 14);
     config.image = [UIImage systemImageNamed:@"chevron.down"];
     config.imagePlacement = NSDirectionalRectEdgeTrailing;
     config.imagePadding = 4;
     config.preferredSymbolConfigurationForImage =
         [UIImageSymbolConfiguration configurationWithPointSize:11 weight:UIImageSymbolWeightSemibold];
-    config.titleLineBreakMode = NSLineBreakByWordWrapping;
+    config.titleLineBreakMode = NSLineBreakByTruncatingTail;
     config.titleAlignment = UIButtonConfigurationTitleAlignmentCenter;
     LCApplyBrowseButtonFont(config);
     button.configuration = config;
-    button.titleLabel.numberOfLines = 0;
-    button.titleLabel.lineBreakMode = NSLineBreakByWordWrapping;
-    button.titleLabel.adjustsFontForContentSizeCategory = YES;
+    button.titleLabel.numberOfLines = 1;
+    button.titleLabel.lineBreakMode = NSLineBreakByTruncatingTail;
+    button.titleLabel.adjustsFontForContentSizeCategory = NO;
     [button setContentCompressionResistancePriority:UILayoutPriorityDefaultHigh
                                              forAxis:UILayoutConstraintAxisHorizontal];
     [button setContentCompressionResistancePriority:UILayoutPriorityRequired
                                              forAxis:UILayoutConstraintAxisVertical];
     [NSLayoutConstraint activateConstraints:@[
         [button.widthAnchor constraintGreaterThanOrEqualToConstant:44],
-        [button.heightAnchor constraintGreaterThanOrEqualToConstant:44]
+        [button.heightAnchor constraintGreaterThanOrEqualToConstant:32]
     ]];
     return button;
 }
@@ -7233,7 +7333,7 @@ measuredSourceHeadsForCurrentSurfacesWithViewport:(CGFloat)viewport {
     for (UIView *view in [_pillStack.arrangedSubviews copy]) {
         [_pillStack removeArrangedSubview:view];
     }
-    CGFloat tallest = 44.0;
+    CGFloat tallest = 32.0;
     for (NSString *key in orderedKeys) {
         UIButton *button = nil;
         NSString *baseTitle = nil;
@@ -7268,7 +7368,7 @@ measuredSourceHeadsForCurrentSurfacesWithViewport:(CGFloat)viewport {
                 _pillButtons[key] = button;
             }
         }
-        NSString *visibleTitle = LCLocalizedFormat(@"%@ · %lu 个应用", baseTitle, (unsigned long)count);
+        NSString *visibleTitle = LCLocalizedFormat(@"%@ (%lu)", baseTitle, (unsigned long)count);
         NSString *accessible = LCLocalizedFormat(@"%@，%lu 个应用", accessibleBase, (unsigned long)count);
         objc_setAssociatedObject(button, &kLCUpdaterPillTitleAssociation, visibleTitle,
                                  OBJC_ASSOCIATION_COPY_NONATOMIC);
@@ -7279,7 +7379,7 @@ measuredSourceHeadsForCurrentSurfacesWithViewport:(CGFloat)viewport {
             button, &kLCUpdaterPillHeightConstraintAssociation);
         tallest = MAX(tallest, ceil(height.constant));
     }
-    _pillScrollHeight.constant = MAX(52.0, tallest + 8.0);
+    _pillScrollHeight.constant = MAX(40.0, tallest + 8.0);
     [self refreshPillSelection];
     [_pillScrollView layoutIfNeeded];
     BOOL fits = _pillScrollView.contentSize.width <= _pillScrollView.bounds.size.width + 0.5;
@@ -7299,13 +7399,13 @@ measuredSourceHeadsForCurrentSurfacesWithViewport:(CGFloat)viewport {
 - (UIButton *)pillButtonWithKey:(NSString *)key {
     UIButton *button = [UIButton buttonWithType:UIButtonTypeSystem];
     button.translatesAutoresizingMaskIntoConstraints = NO;
-    button.titleLabel.numberOfLines = 0;
-    button.titleLabel.lineBreakMode = NSLineBreakByWordWrapping;
-    button.titleLabel.adjustsFontForContentSizeCategory = YES;
+    button.titleLabel.numberOfLines = 1;
+    button.titleLabel.lineBreakMode = NSLineBreakByTruncatingTail;
+    button.titleLabel.adjustsFontForContentSizeCategory = NO;
     [button setContentCompressionResistancePriority:UILayoutPriorityRequired
                                              forAxis:UILayoutConstraintAxisVertical];
     NSLayoutConstraint *width = [button.widthAnchor constraintEqualToConstant:44];
-    NSLayoutConstraint *height = [button.heightAnchor constraintEqualToConstant:44];
+    NSLayoutConstraint *height = [button.heightAnchor constraintEqualToConstant:32];
     [NSLayoutConstraint activateConstraints:@[width, height]];
     objc_setAssociatedObject(button, &kLCUpdaterPillWidthConstraintAssociation, width,
                              OBJC_ASSOCIATION_RETAIN_NONATOMIC);
@@ -7328,33 +7428,27 @@ measuredSourceHeadsForCurrentSurfacesWithViewport:(CGFloat)viewport {
     if (viewport < 1.0) {
         viewport = UIScreen.mainScreen.bounds.size.width;
     }
-    BOOL accessibilitySize =
-        UIContentSizeCategoryIsAccessibilityCategory(
-            self.traitCollection.preferredContentSizeCategory);
-    CGFloat maxWidth = accessibilitySize ? MAX(44.0, viewport - 32.0) : CGFLOAT_MAX;
     NSString *title = objc_getAssociatedObject(button, &kLCUpdaterPillTitleAssociation);
-    UIButtonConfiguration *config = button.configuration ?: [UIButtonConfiguration grayButtonConfiguration];
+    UIButtonConfiguration *config = button.configuration ?: [UIButtonConfiguration plainButtonConfiguration];
     config.title = title;
-    config.titleLineBreakMode = NSLineBreakByWordWrapping;
+    config.titleLineBreakMode = NSLineBreakByTruncatingTail;
     config.titleAlignment = UIButtonConfigurationTitleAlignmentCenter;
     config.cornerStyle = UIButtonConfigurationCornerStyleCapsule;
-    config.contentInsets = NSDirectionalEdgeInsetsMake(10, 14, 10, 14);
+    config.contentInsets = NSDirectionalEdgeInsetsMake(6, 14, 6, 14);
     LCApplyBrowseButtonFont(config);
     button.configuration = config;
-    button.titleLabel.numberOfLines = 0;
-    button.titleLabel.lineBreakMode = NSLineBreakByWordWrapping;
-    button.titleLabel.preferredMaxLayoutWidth = 0;
-    CGSize natural = [button sizeThatFits:CGSizeMake(CGFLOAT_MAX, CGFLOAT_MAX)];
-    CGFloat width = MIN(MAX(44.0, ceil(natural.width)), maxWidth);
-    button.titleLabel.preferredMaxLayoutWidth = MAX(20.0, width - 28.0);
-    CGSize fitted = [button sizeThatFits:CGSizeMake(width, CGFLOAT_MAX)];
-    CGFloat height = MAX(44.0, ceil(fitted.height));
+    button.titleLabel.numberOfLines = 1;
+    button.titleLabel.lineBreakMode = NSLineBreakByTruncatingTail;
+    button.titleLabel.adjustsFontForContentSizeCategory = NO;
+    CGSize textSize = [title sizeWithAttributes:
+        @{NSFontAttributeName: [UIFont systemFontOfSize:13 weight:UIFontWeightSemibold]}];
+    CGFloat width = MIN(ceil(textSize.width) + 28.0, MAX(44.0, viewport - 28.0));
     NSLayoutConstraint *widthConstraint = objc_getAssociatedObject(
         button, &kLCUpdaterPillWidthConstraintAssociation);
     NSLayoutConstraint *heightConstraint = objc_getAssociatedObject(
         button, &kLCUpdaterPillHeightConstraintAssociation);
     widthConstraint.constant = width;
-    heightConstraint.constant = height;
+    heightConstraint.constant = 32.0;
 }
 
 - (void)refreshPillSelection {
@@ -7369,16 +7463,20 @@ measuredSourceHeadsForCurrentSurfacesWithViewport:(CGFloat)viewport {
         NSString *title = objc_getAssociatedObject(button, &kLCUpdaterPillTitleAssociation);
         UIButtonConfiguration *config = selected
             ? [UIButtonConfiguration filledButtonConfiguration]
-            : [UIButtonConfiguration grayButtonConfiguration];
+            : [UIButtonConfiguration plainButtonConfiguration];
+        if (!selected) {
+            config.background.backgroundColor = [UIColor secondarySystemBackgroundColor];
+            config.baseForegroundColor = [UIColor labelColor];
+        }
         config.cornerStyle = UIButtonConfigurationCornerStyleCapsule;
-        config.contentInsets = NSDirectionalEdgeInsetsMake(10, 14, 10, 14);
+        config.contentInsets = NSDirectionalEdgeInsetsMake(6, 14, 6, 14);
         config.title = title;
-        config.titleLineBreakMode = NSLineBreakByWordWrapping;
+        config.titleLineBreakMode = NSLineBreakByTruncatingTail;
         config.titleAlignment = UIButtonConfigurationTitleAlignmentCenter;
         LCApplyBrowseButtonFont(config);
         button.configuration = config;
-        button.titleLabel.numberOfLines = 0;
-        button.titleLabel.lineBreakMode = NSLineBreakByWordWrapping;
+        button.titleLabel.numberOfLines = 1;
+        button.titleLabel.lineBreakMode = NSLineBreakByTruncatingTail;
         button.accessibilityTraits = selected
             ? (UIAccessibilityTraitButton | UIAccessibilityTraitSelected)
             : UIAccessibilityTraitButton;
@@ -7922,11 +8020,12 @@ measuredSourceHeadsForCurrentSurfacesWithViewport:(CGFloat)viewport {
         ];
         CGFloat textHeight = 0;
         NSUInteger visibleLines = 0;
+        const NSUInteger lineCaps[4] = {2, 1, 2, 1};
         for (NSUInteger i = 0; i < lines.count; i++) {
             if (lines[i].length == 0) {
                 continue;
             }
-            textHeight += LCUpdaterMeasuredTextHeight(lines[i], fonts[i], textWidth, 0);
+            textHeight += LCUpdaterMeasuredTextHeight(lines[i], fonts[i], textWidth, lineCaps[i]);
             visibleLines++;
         }
         if (visibleLines > 1) {
@@ -7947,7 +8046,7 @@ measuredSourceHeadsForCurrentSurfacesWithViewport:(CGFloat)viewport {
     CGFloat nameHeight = LCUpdaterMeasuredTextHeight(
         app.name, LCScaledFont(13, UIFontWeightSemibold), textWidth, 2);
     CGFloat versionHeight = LCUpdaterMeasuredTextHeight(
-        version, LCScaledMono(12, UIFontWeightMedium), textWidth, 0);
+        version, LCScaledMono(12, UIFontWeightMedium), textWidth, 1);
     CGFloat statusHeight = LCUpdaterMeasuredTextHeight(
         status, LCScaledFont(11, UIFontWeightSemibold), textWidth, 2);
     CGFloat sourceHeight = showSource
@@ -8081,11 +8180,14 @@ measuredSourceHeadsForCurrentSurfacesWithViewport:(CGFloat)viewport {
         _field.keyboardType = UIKeyboardTypeURL;
         _field.clearButtonMode = UITextFieldViewModeWhileEditing;
         _field.returnKeyType = UIReturnKeyDone;
+        _field.font = LCScaledFont(15, UIFontWeightRegular);
+        _field.adjustsFontForContentSizeCategory = YES;
         [_field addTarget:self action:@selector(textChanged) forControlEvents:UIControlEventEditingChanged];
         [_field addTarget:self action:@selector(confirm) forControlEvents:UIControlEventEditingDidEndOnExit];
         _hint = [[UILabel alloc] init];
         _hint.translatesAutoresizingMaskIntoConstraints = NO;
-        _hint.font = [UIFont systemFontOfSize:12];
+        _hint.font = LCScaledFont(12, UIFontWeightRegular);
+        _hint.adjustsFontForContentSizeCategory = YES;
         _hint.textColor = [UIColor secondaryLabelColor];
         _hint.numberOfLines = 0;
         _hint.text = LCLocalized(@"输入后将自动判断源类型。");
@@ -8425,7 +8527,8 @@ static NSDictionary<NSString *, Class> *LCConfigBackupWhitelist(void) {
     _textView = [[UITextView alloc] init];
     _textView.editable = NO;
     _textView.selectable = YES;
-    _textView.font = [UIFont monospacedSystemFontOfSize:12 weight:UIFontWeightRegular];
+    _textView.font = [[UIFontMetrics metricsForTextStyle:UIFontTextStyleFootnote] scaledFontForFont:[UIFont monospacedSystemFontOfSize:12 weight:UIFontWeightRegular]];
+    _textView.adjustsFontForContentSizeCategory = YES;
     _textView.textColor = [UIColor labelColor];
     _textView.backgroundColor = [UIColor systemGroupedBackgroundColor];
     _textView.textContainerInset = UIEdgeInsetsMake(12, 12, 12, 12);
@@ -8473,6 +8576,68 @@ static NSDictionary<NSString *, Class> *LCConfigBackupWhitelist(void) {
     }]];
     [self presentViewController:alert animated:YES completion:nil];
 }
+@end
+
+@implementation LCUpdaterChoiceViewController {
+    NSString *_footer;
+    NSArray<NSString *> *_options;
+    NSInteger _selectedIndex;
+    void (^_onSelect)(NSInteger index);
+}
+
+- (instancetype)initWithTitle:(NSString *)title
+                       footer:(nullable NSString *)footer
+                      options:(NSArray<NSString *> *)options
+                selectedIndex:(NSInteger)selectedIndex
+                     onSelect:(void (^)(NSInteger index))onSelect {
+    self = [super initWithStyle:UITableViewStyleInsetGrouped];
+    if (self) {
+        self.title = title;
+        _footer = [footer copy];
+        _options = [options copy];
+        _selectedIndex = selectedIndex;
+        _onSelect = [onSelect copy];
+    }
+    return self;
+}
+
+- (NSInteger)tableView:(UITableView *)tableView numberOfRowsInSection:(NSInteger)section {
+    return (NSInteger)_options.count;
+}
+
+- (NSString *)tableView:(UITableView *)tableView titleForFooterInSection:(NSInteger)section {
+    return _footer;
+}
+
+- (UITableViewCell *)tableView:(UITableView *)tableView cellForRowAtIndexPath:(NSIndexPath *)indexPath {
+    static NSString *reuseID = @"LCUpdaterChoiceCell";
+    UITableViewCell *cell = [tableView dequeueReusableCellWithIdentifier:reuseID];
+    if (!cell) {
+        cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleDefault reuseIdentifier:reuseID];
+    }
+    cell.textLabel.text = _options[(NSUInteger)indexPath.row];
+    cell.textLabel.numberOfLines = 0;
+    BOOL selected = indexPath.row == _selectedIndex;
+    cell.accessoryType = selected ? UITableViewCellAccessoryCheckmark : UITableViewCellAccessoryNone;
+    cell.accessibilityTraits = selected
+        ? (UIAccessibilityTraitButton | UIAccessibilityTraitSelected)
+        : UIAccessibilityTraitButton;
+    return cell;
+}
+
+- (void)tableView:(UITableView *)tableView didSelectRowAtIndexPath:(NSIndexPath *)indexPath {
+    [tableView deselectRowAtIndexPath:indexPath animated:YES];
+    if (indexPath.row == _selectedIndex) {
+        return;
+    }
+    _selectedIndex = indexPath.row;
+    LCUpdaterLightHaptic();
+    [tableView reloadData];
+    if (_onSelect) {
+        _onSelect(indexPath.row);
+    }
+}
+
 @end
 
 @implementation LCUpdaterTokenViewController {
@@ -9036,79 +9201,85 @@ static NSDictionary<NSString *, Class> *LCConfigBackupWhitelist(void) {
 /// the next check; nothing already cached is thrown away.
 - (void)pickRefreshInterval {
     NSTimeInterval current = LCUpdaterSourceCacheTTL();
-    UIAlertController *sheet = [UIAlertController alertControllerWithTitle:LCLocalized(@"源刷新间隔")
-                                                                   message:LCLocalized(@"超过间隔的源才会在下次打开时重新下载；下拉刷新和刷新按钮总会强制刷新。")
-                                                            preferredStyle:UIAlertControllerStyleActionSheet];
-    NSArray<NSNumber *> *options = @[@(900), @(3600), @(28800), @(0)];
-    __weak typeof(self) weakSelf = self;
-    for (NSNumber *option in options) {
-        NSTimeInterval value = option.doubleValue;
-        NSString *label = value == 3600 ? LCLocalized(@"1 小时")
+    NSArray<NSNumber *> *values = @[@(900), @(3600), @(28800), @(0)];
+    NSMutableArray<NSString *> *labels = [NSMutableArray array];
+    NSInteger selected = 0;
+    for (NSUInteger i = 0; i < values.count; i++) {
+        NSTimeInterval value = values[i].doubleValue;
+        [labels addObject:value == 3600 ? LCLocalized(@"1 小时")
             : value == 28800 ? LCLocalized(@"8 小时")
             : value == 0 ? LCLocalized(@"每次都刷新")
-            : LCLocalized(@"15 分钟");
-        // A checkmark on the current choice, like a radio group.
-        NSString *title = value == current ? [@"✓ " stringByAppendingString:label] : label;
-        [sheet addAction:[UIAlertAction actionWithTitle:title style:UIAlertActionStyleDefault handler:^(__unused UIAlertAction *action) {
-            [[NSUserDefaults standardUserDefaults] setObject:option forKey:LCUpdaterSourceRefreshIntervalDefaultsKey];
-            [weakSelf.tableView reloadData];
-        }]];
+            : LCLocalized(@"15 分钟")];
+        if (value == current) {
+            selected = (NSInteger)i;
+        }
     }
-    [sheet addAction:[UIAlertAction actionWithTitle:LCLocalized(@"取消") style:UIAlertActionStyleCancel handler:nil]];
-    sheet.popoverPresentationController.sourceView = self.tableView;
-    sheet.popoverPresentationController.sourceRect = CGRectMake(CGRectGetMidX(self.tableView.bounds), CGRectGetMidY(self.tableView.bounds), 1, 1);
-    [self presentViewController:sheet animated:YES completion:nil];
+    __weak typeof(self) weakSelf = self;
+    LCUpdaterChoiceViewController *choice = [[LCUpdaterChoiceViewController alloc]
+        initWithTitle:LCLocalized(@"源刷新间隔")
+               footer:LCLocalized(@"超过间隔的源才会在下次打开时重新下载；下拉刷新和刷新按钮总会强制刷新。")
+              options:labels
+        selectedIndex:selected
+             onSelect:^(NSInteger index) {
+                 [[NSUserDefaults standardUserDefaults] setObject:values[(NSUInteger)index]
+                                                           forKey:LCUpdaterSourceRefreshIntervalDefaultsKey];
+                 [weakSelf.tableView reloadData];
+             }];
+    [self.navigationController pushViewController:choice animated:YES];
 }
 /// 1.5.17: how many archived IPAs to keep per app (0-3 since 1.5.18, default 2).
 /// Takes effect at once: lowering it prunes the extras right away.
 /// The 2 GB global cap still applies on top.
 - (void)pickArchiveKeepCount {
     NSUInteger current = LCUpdaterAppArchiveKeepCount();
-    UIAlertController *sheet = [UIAlertController alertControllerWithTitle:LCLocalized(@"每个应用保留份数")
-                                                                   message:LCLocalized(@"每个应用最多保留几个已下载的 IPA 版本；超过 2 GB 时仍会自动删除最旧的文件。选择 0 份时，仅在确认安装成功且文件不再被使用后自动删除对应 IPA；安装失败、取消或暂时无法确认时会保留文件。")
-                                                            preferredStyle:UIAlertControllerStyleActionSheet];
-    __weak typeof(self) weakSelf = self;
+    NSMutableArray<NSString *> *labels = [NSMutableArray array];
     for (NSUInteger value = 0; value <= 3; value++) {
-        NSString *label = value == 0
+        [labels addObject:value == 0
             ? LCLocalized(@"0 份（安装成功后删除）")
-            : LCLocalizedFormat(@"%lu 份", (unsigned long)value);
-        NSString *title = value == current ? [@"✓ " stringByAppendingString:label] : label;
-        [sheet addAction:[UIAlertAction actionWithTitle:title style:UIAlertActionStyleDefault handler:^(__unused UIAlertAction *action) {
-            [[NSUserDefaults standardUserDefaults] setObject:@(value) forKey:LCUpdaterAppArchiveKeepCountDefaultsKey];
-            [[LCUpdaterAppDownloadManager sharedManager] pruneArchivesNow];
-            [weakSelf.tableView reloadData];
-        }]];
+            : LCLocalizedFormat(@"%lu 份", (unsigned long)value)];
     }
-    [sheet addAction:[UIAlertAction actionWithTitle:LCLocalized(@"取消") style:UIAlertActionStyleCancel handler:nil]];
-    sheet.popoverPresentationController.sourceView = self.tableView;
-    sheet.popoverPresentationController.sourceRect = CGRectMake(CGRectGetMidX(self.tableView.bounds), CGRectGetMidY(self.tableView.bounds), 1, 1);
-    [self presentViewController:sheet animated:YES completion:nil];
+    __weak typeof(self) weakSelf = self;
+    LCUpdaterChoiceViewController *choice = [[LCUpdaterChoiceViewController alloc]
+        initWithTitle:LCLocalized(@"每个应用保留份数")
+               footer:LCLocalized(@"每个应用最多保留几个已下载的 IPA 版本；超过 2 GB 时仍会自动删除最旧的文件。选择 0 份时，仅在确认安装成功且文件不再被使用后自动删除对应 IPA；安装失败、取消或暂时无法确认时会保留文件。")
+              options:labels
+        selectedIndex:(NSInteger)MIN(current, 3)
+             onSelect:^(NSInteger index) {
+                 [[NSUserDefaults standardUserDefaults] setObject:@(index)
+                                                           forKey:LCUpdaterAppArchiveKeepCountDefaultsKey];
+                 [[LCUpdaterAppDownloadManager sharedManager] pruneArchivesNow];
+                 [weakSelf.tableView reloadData];
+             }];
+    [self.navigationController pushViewController:choice animated:YES];
 }
 - (void)pickFloatingPageMode {
     LCUpdaterFloatingPageMode current = LCUpdaterFloatingPageModeGet();
-    UIAlertController *sheet = [UIAlertController alertControllerWithTitle:LCLocalized(@"悬浮按钮显示页面")
-                                                                   message:LCLocalized(@"选择悬浮按钮在 LiveContainer 的哪些页面显示。长按底部标签栏仍可作为备用入口；由于该入口在部分机型或版本上不可靠，不提供完全隐藏。")
-                                                            preferredStyle:UIAlertControllerStyleActionSheet];
     NSArray<NSNumber *> *modes = @[
         @(LCUpdaterFloatingPageModeAppsOnly),
         @(LCUpdaterFloatingPageModeSourcesOnly),
         @(LCUpdaterFloatingPageModeBoth)
     ];
-    __weak typeof(self) weakSelf = self;
-    for (NSNumber *number in modes) {
-        LCUpdaterFloatingPageMode mode = (LCUpdaterFloatingPageMode)number.integerValue;
-        NSString *label = LCUpdaterFloatingPageModeLabel(mode);
-        NSString *title = mode == current ? [@"✓ " stringByAppendingString:label] : label;
-        [sheet addAction:[UIAlertAction actionWithTitle:title style:UIAlertActionStyleDefault handler:^(__unused UIAlertAction *action) {
-            LCUpdaterFloatingPageModeSet(mode);
-            [[LCUpdaterUI sharedUI] reloadOverlayPreference];
-            [weakSelf.tableView reloadData];
-        }]];
+    NSMutableArray<NSString *> *labels = [NSMutableArray array];
+    NSInteger selected = 0;
+    for (NSUInteger i = 0; i < modes.count; i++) {
+        LCUpdaterFloatingPageMode mode = (LCUpdaterFloatingPageMode)modes[i].integerValue;
+        [labels addObject:LCUpdaterFloatingPageModeLabel(mode)];
+        if (mode == current) {
+            selected = (NSInteger)i;
+        }
     }
-    [sheet addAction:[UIAlertAction actionWithTitle:LCLocalized(@"取消") style:UIAlertActionStyleCancel handler:nil]];
-    sheet.popoverPresentationController.sourceView = self.tableView;
-    sheet.popoverPresentationController.sourceRect = CGRectMake(CGRectGetMidX(self.tableView.bounds), CGRectGetMidY(self.tableView.bounds), 1, 1);
-    [self presentViewController:sheet animated:YES completion:nil];
+    __weak typeof(self) weakSelf = self;
+    LCUpdaterChoiceViewController *choice = [[LCUpdaterChoiceViewController alloc]
+        initWithTitle:LCLocalized(@"悬浮按钮显示页面")
+               footer:LCLocalized(@"选择悬浮按钮在 LiveContainer 的哪些页面显示。长按底部标签栏仍可作为备用入口；由于该入口在部分机型或版本上不可靠，不提供完全隐藏。")
+              options:labels
+        selectedIndex:selected
+             onSelect:^(NSInteger index) {
+                 LCUpdaterFloatingPageModeSet((LCUpdaterFloatingPageMode)modes[(NSUInteger)index].integerValue);
+                 [[LCUpdaterUI sharedUI] reloadOverlayPreference];
+                 [weakSelf.tableView reloadData];
+             }];
+    [self.navigationController pushViewController:choice animated:YES];
 }
 - (void)installPluginUpdate {
     LCUpdaterPresentPluginUpdate(self);
@@ -10064,7 +10235,11 @@ static void LCUpdaterOpenSourceManagement(UITabBarController *tabs) {
     if (_status.apps.count == 0) {
         LCUpdaterEmptyCell *empty = [tableView dequeueReusableCellWithIdentifier:@"empty" forIndexPath:indexPath];
         if (_status.errorMessage.length) {
-            [empty configureSymbol:@"exclamationmark.triangle" title:LCLocalized(@"此源加载失败") detail:_status.errorMessage actionTitle:nil];
+            [empty configureSymbol:@"exclamationmark.triangle" title:LCLocalized(@"此源加载失败") detail:_status.errorMessage actionTitle:LCLocalized(@"重试此源")];
+            __weak typeof(self) weakSelf = self;
+            empty.actionHandler = ^{
+                [weakSelf retrySingleSource];
+            };
         } else {
             [empty configureSymbol:@"tray" title:LCLocalized(@"此源没有应用") detail:LCLocalized(@"来源中没有可安装的 IPA。") actionTitle:nil];
         }
@@ -10136,12 +10311,10 @@ static void LCUpdaterOpenSourceManagement(UITabBarController *tabs) {
 @interface LCUpdaterUI ()
 @property (nonatomic, strong) UIView *pill;
 @property (nonatomic, strong) UILabel *badge;
-/// 1.5.1: small red dot at the pill's top-leading corner, shown when a
-/// plugin update is available. The count badge keeps meaning app updates.
-@property (nonatomic, strong) UIView *updateDot;
 @property (nonatomic, strong) NSTimer *visibilityTimer;
 @property (nonatomic, assign) BOOL overlayVisible;
 @property (nonatomic, assign) NSUInteger badgeCount;
+@property (nonatomic, weak, nullable) UITabBarItem *tweaksTabItem;
 @property (nonatomic, weak, nullable) UIView *overlayHostView;
 @property (nonatomic, assign) CGSize overlayHostBoundsSize;
 @end
@@ -10153,12 +10326,18 @@ static void LCUpdaterOpenSourceManagement(UITabBarController *tabs) {
     static dispatch_once_t once;
     dispatch_once(&once, ^{
         instance = [[LCUpdaterUI alloc] init];
-        // 1.5.1: refresh the floating-button dot when a plugin update
+        // 1.5.1: refresh the floating-button badge when a plugin update
         // check finishes (the singleton never deallocates, so no
         // removal is needed).
         [[NSNotificationCenter defaultCenter] addObserver:instance
                                                  selector:@selector(selfUpdateDidChange)
                                                      name:LCUpdaterSelfUpdateDidChangeNotification
+                                                   object:nil];
+        // 1.5.21 (Issue #26): recount the badge when tweak update
+        // results change (background check, manual check, install).
+        [[NSNotificationCenter defaultCenter] addObserver:instance
+                                                 selector:@selector(selfUpdateDidChange)
+                                                     name:LCUpdaterTweakUpdatesDidChangeNotification
                                                    object:nil];
     });
     return instance;
@@ -10223,18 +10402,6 @@ static void LCUpdaterOpenSourceManagement(UITabBarController *tabs) {
     badge.translatesAutoresizingMaskIntoConstraints = NO;
     [pill addSubview:badge];
 
-    // 1.5.1: plugin-update dot — top-leading corner, opposite the count
-    // badge. 10pt; the pill's own size/shape/icon/drag are untouched.
-    UIView *updateDot = [[UIView alloc] init];
-    updateDot.backgroundColor = [UIColor systemRedColor];
-    updateDot.layer.cornerRadius = 5;
-    updateDot.layer.borderWidth = 1.0 / UIScreen.mainScreen.scale;
-    updateDot.layer.borderColor = [[UIColor whiteColor] colorWithAlphaComponent:0.72].CGColor;
-    updateDot.clipsToBounds = YES;
-    updateDot.hidden = YES;
-    updateDot.translatesAutoresizingMaskIntoConstraints = NO;
-    [pill addSubview:updateDot];
-
     [NSLayoutConstraint activateConstraints:@[
         [icon.centerXAnchor constraintEqualToAnchor:pill.centerXAnchor],
         [icon.centerYAnchor constraintEqualToAnchor:pill.centerYAnchor],
@@ -10242,12 +10409,8 @@ static void LCUpdaterOpenSourceManagement(UITabBarController *tabs) {
         [icon.heightAnchor constraintEqualToConstant:19],
         [badge.topAnchor constraintEqualToAnchor:pill.topAnchor constant:-3],
         [badge.trailingAnchor constraintEqualToAnchor:pill.trailingAnchor constant:3],
-        [badge.widthAnchor constraintEqualToConstant:18],
+        [badge.widthAnchor constraintGreaterThanOrEqualToConstant:18],
         [badge.heightAnchor constraintEqualToConstant:18],
-        [updateDot.topAnchor constraintEqualToAnchor:pill.topAnchor constant:-3],
-        [updateDot.leadingAnchor constraintEqualToAnchor:pill.leadingAnchor constant:-3],
-        [updateDot.widthAnchor constraintEqualToConstant:10],
-        [updateDot.heightAnchor constraintEqualToConstant:10],
     ]];
 
     UITapGestureRecognizer *tap = [[UITapGestureRecognizer alloc] initWithTarget:self action:@selector(presentManager)];
@@ -10259,7 +10422,6 @@ static void LCUpdaterOpenSourceManagement(UITabBarController *tabs) {
     [view addSubview:pill];
     _pill = pill;
     _badge = badge;
-    _updateDot = updateDot;
     [self updateBadgeLabel];
     [self layoutPillInBounds:view.bounds animated:NO];
 }
@@ -10327,7 +10489,6 @@ static void LCUpdaterOpenSourceManagement(UITabBarController *tabs) {
     [_pill removeFromSuperview];
     _pill = nil;
     _badge = nil;
-    _updateDot = nil;
     _overlayVisible = NO;
     _overlayHostView = nil;
     _overlayHostBoundsSize = CGSizeZero;
@@ -10450,32 +10611,47 @@ static void LCUpdaterOpenSourceManagement(UITabBarController *tabs) {
 }
 
 - (void)updateBadgeLabel {
+    if (![NSThread isMainThread]) {
+        dispatch_async(dispatch_get_main_queue(), ^{
+            [self updateBadgeLabel];
+        });
+        return;
+    }
+    NSUInteger tweakCount = [LCUpdaterTweakManager sharedManager].availableTweakUpdateCount;
+    // 1.5.21: keep an already-presented Tweaks tab badge in sync too.
+    if (_tweaksTabItem) {
+        _tweaksTabItem.badgeValue = tweakCount > 0
+            ? [NSString stringWithFormat:@"%lu", (unsigned long)tweakCount] : nil;
+    }
     if (!_badge) {
         return;
     }
-    if (_badgeCount == 0) {
+    // 1.5.21 (Issue #26): the badge counts guest-app updates, managed
+    // tweak updates, and a plugin self-update (+1). The old 10pt corner
+    // dot for the plugin itself was too easy to miss, so it is gone;
+    // the accessibility label below says which kinds are pending.
+    BOOL pluginUpdate = [LCUpdaterSelfUpdate sharedUpdater].latestInfo.isNewer;
+    NSUInteger total = _badgeCount + tweakCount + (pluginUpdate ? 1 : 0);
+    if (total == 0) {
         _badge.hidden = YES;
         _badge.text = nil;
     } else {
         _badge.hidden = NO;
-        _badge.text = _badgeCount > 99 ? @"99+" : [NSString stringWithFormat:@"%lu", (unsigned long)_badgeCount];
+        _badge.text = total > 99 ? @"99+" : [NSString stringWithFormat:@"%lu", (unsigned long)total];
     }
-    // 1.5.1: plugin-update dot — shown when the self-update check found
-    // a newer plugin version; hidden otherwise. It is a separate view
-    // from the app-update count badge above.
-    BOOL pluginUpdate = [LCUpdaterSelfUpdate sharedUpdater].latestInfo.isNewer;
-    if (_updateDot) {
-        _updateDot.hidden = !pluginUpdate;
+    NSMutableArray<NSString *> *parts = [NSMutableArray array];
+    if (_badgeCount > 0) {
+        [parts addObject:LCLocalizedFormat(@"有 %lu 个应用更新", (unsigned long)_badgeCount)];
     }
-    if (_badgeCount == 0 && !pluginUpdate) {
-        _pill.accessibilityLabel = LCLocalized(@"更新");
-    } else if (pluginUpdate) {
-        _pill.accessibilityLabel = _badgeCount == 0
-            ? LCLocalized(@"插件有新版本")
-            : LCLocalizedFormat(@"有 %lu 个更新，插件有新版本", _badgeCount);
-    } else {
-        _pill.accessibilityLabel = LCLocalizedFormat(@"有 %lu 个更新", _badgeCount);
+    if (tweakCount > 0) {
+        [parts addObject:LCLocalizedFormat(@"有 %lu 个插件更新", (unsigned long)tweakCount)];
     }
+    if (pluginUpdate) {
+        [parts addObject:LCLocalized(@"插件有新版本")];
+    }
+    _pill.accessibilityLabel = parts.count
+        ? [parts componentsJoinedByString:@"，"]
+        : LCLocalized(@"更新");
     _pill.accessibilityHint = LCLocalized(@"轻触打开更新界面，拖动调整位置");
 }
 
@@ -10530,7 +10706,7 @@ static void LCUpdaterOpenSourceManagement(UITabBarController *tabs) {
     // launch (not on every tap / tab switch). checkForUpdateForced:NO
     // already throttles to one network check per 30 minutes and posts
     // LCUpdaterSelfUpdateDidChangeNotification, which drives the
-    // floating-button dot; no alert is shown here.
+    // floating-button badge; no alert is shown here.
     static BOOL autoCheckedPluginUpdate = NO;
     if (!autoCheckedPluginUpdate) {
         autoCheckedPluginUpdate = YES;
@@ -10572,6 +10748,11 @@ static void LCUpdaterOpenSourceManagement(UITabBarController *tabs) {
     tabs.delegate = self;
     if (_badgeCount > 0) {
         updates.tabBarItem.badgeValue = [NSString stringWithFormat:@"%lu", (unsigned long)_badgeCount];
+    }
+    _tweaksTabItem = tweaks.tabBarItem;
+    NSUInteger tweakBadge = [LCUpdaterTweakManager sharedManager].availableTweakUpdateCount;
+    if (tweakBadge > 0) {
+        tweaks.tabBarItem.badgeValue = [NSString stringWithFormat:@"%lu", (unsigned long)tweakBadge];
     }
     return tabs;
 }
