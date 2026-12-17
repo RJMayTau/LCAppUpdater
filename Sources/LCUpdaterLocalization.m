@@ -387,6 +387,7 @@ static NSDictionary<NSString *, NSString *> *LCUpdaterEnglishStrings(void) {
             @"未知": @"Unknown",
             @"查看完整更新说明": @"View Full Release Notes",
             @"查看完整说明": @"View Full Notes",
+            @"说明已截断，完整版见设置页。": @"Notes truncated; see Settings for the full text.",
             @"正在预览来源…": @"Previewing source…",
             @"添加这个源？": @"Add this source?",
             @"点按后会先确认，再交给 LiveContainer 安装": @"Tap to confirm first, then hand over to LiveContainer to install",

@@ -628,30 +628,6 @@ static NSString *LCUpdaterFirstLineOfNotes(NSString *notes) {
     return nil;
 }
 
-// First few non-empty lines of release notes, for alert excerpts: the
-// full text lives behind "View Full Notes", so the alert only needs a
-// taste — 3 lines max, 300 chars max. Returns nil when nothing remains.
-static NSString *LCUpdaterFirstLinesOfNotes(NSString *notes, NSUInteger maxLines) {
-    BOOL truncated = NO;
-    NSString *text = LCUpdaterBoundedTextPrefix(notes, 4096, 300, @"…", &truncated);
-    text = [text stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
-    if (text.length == 0 || maxLines == 0) { return nil; }
-    NSArray<NSString *> *lines = [text componentsSeparatedByCharactersInSet:[NSCharacterSet newlineCharacterSet]];
-    NSMutableArray<NSString *> *kept = [NSMutableArray array];
-    for (NSString *line in lines) {
-        NSString *trimmed = [line stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceCharacterSet]];
-        if (trimmed.length == 0) { continue; }
-        if (kept.count == 0 && LCUpdaterNotesLineIsBareLabel(trimmed)) { continue; }
-        [kept addObject:trimmed];
-        if (kept.count >= maxLines) { break; }
-    }
-    NSString *out = [kept componentsJoinedByString:@"\n"];
-    if (out.length > 300) {
-        out = LCUpdaterBoundedTextPrefix(out, 4096, 300, @"…", NULL);
-    }
-    return out.length ? out : nil;
-}
-
 typedef NS_ENUM(NSInteger, LCPillStyle) {
     LCPillStylePrimary = 0,
     LCPillStyleSecondary,
@@ -1282,31 +1258,9 @@ static void LCDismissAndInstall(UIViewController *from, NSURL *url) {
     }];
 }
 
-// 1.5.7: a UIAlertController message is one plain string — the handoff
-// note ("this closes the plugin…") used to render at the same size as
-// the version/size/notes, so it read like part of the release notes.
-// attributedMessage (KVC) lets the note sit in smaller grey text below
-// the main lines. The alert is still created with the plain message
-// (main lines + blank line + note), so if the key ever disappears the
-// plain text stays and nothing is lost — the @try is belt and braces.
-static void LCUpdaterSetAlertFootnote(UIAlertController *alert, NSArray<NSString *> *mainLines, NSString *footnote) {
-    if (!alert || !footnote.length) { return; }
-    NSMutableAttributedString *message = [[NSMutableAttributedString alloc] initWithString:[mainLines componentsJoinedByString:@"\n"]
-                                                                                 attributes:@{NSFontAttributeName: [UIFont preferredFontForTextStyle:UIFontTextStyleFootnote],
-                                                                                              NSForegroundColorAttributeName: [UIColor labelColor]}];
-    NSAttributedString *note = [[NSAttributedString alloc] initWithString:[@"\n\n" stringByAppendingString:footnote]
-                                                                 attributes:@{NSFontAttributeName: [UIFont preferredFontForTextStyle:UIFontTextStyleCaption1],
-                                                                              NSForegroundColorAttributeName: [UIColor secondaryLabelColor]}];
-    [message appendAttributedString:note];
-    @try {
-        [alert setValue:message forKey:@"attributedMessage"];
-    } @catch (__unused NSException *exception) {
-        // Plain message stays as created.
-    }
-}
-
-/// Redesigned install-confirmation sheet shared by app installs and
-/// tweak updates: icon + name/source header, old -> new version chips,
+/// Redesigned install-confirmation sheet shared by app installs,
+/// tweak updates and plugin self-update: icon + name/source header,
+/// old -> new version chips,
 /// meta line, notes card, footnote, Cancel/Confirm buttons. Medium
 /// detent with grabber. onCancel fires on Cancel tap and on swipe-down
 /// dismissal (tweak pin release depends on it); onConfirm fires after
@@ -8782,38 +8736,35 @@ static void LCUpdaterPresentPluginUpdate(UIViewController *host) {
     if (!presenter || !info.isNewer) {
         return;
     }
-    NSString *notes = info.notes.length ? info.notes : LCLocalized(@"该版本没有提供更新说明。");
-    // 1.5.2: the alert is plain text, so strip the Markdown markers
-    // (same parser as the full notes page; falls back to raw on failure).
-    NSAttributedString *parsedNotes = LCMarkdownAttributedString(notes, 0, nil);
-    if (parsedNotes.length) {
-        notes = parsedNotes.string;
-    }
-    // 1.5.13: the alert used to dump up to 1500 chars of notes at body
-    // size — most of the screen for a prompt whose job is just "update?".
-    // Now it shows one version line plus a 3-line excerpt in small grey
-    // text; the full notes are still one tap away ("查看完整说明").
-    NSString *versionLine = [NSString stringWithFormat:@"%@  →  %@", LCUpdaterVersion, info.version ?: @"?"];
-    NSString *excerpt = LCUpdaterFirstLinesOfNotes(notes, 3);
-    NSMutableArray<NSString *> *plainLines = [NSMutableArray arrayWithObject:versionLine];
-    if (excerpt.length) { [plainLines addObject:@""]; [plainLines addObject:excerpt]; }
-    UIAlertController *alert = [UIAlertController alertControllerWithTitle:LCLocalized(@"发现插件更新")
-                                                                   message:[plainLines componentsJoinedByString:@"\n"]
-                                                            preferredStyle:UIAlertControllerStyleAlert];
-    if (excerpt.length) { LCUpdaterSetAlertFootnote(alert, @[versionLine], excerpt); }
-    [alert addAction:[UIAlertAction actionWithTitle:LCLocalized(@"稍后") style:UIAlertActionStyleCancel handler:nil]];
-    // The alert body is an excerpt; the full notes open scrollable, untruncated.
+    // Same confirm sheet as app/tweak updates (Hui 2026-12-17: every
+    // update prompt uses the new sheet, plugin self-update included).
+    // Notes render in the sheet's scrollable card; only when the
+    // excerpt cap truncates them does a footnote point at the full
+    // text (Settings "查看完整更新说明"). Cancel/swipe-down just
+    // closes; onConfirm fires after dismissal so the install wait
+    // alert can present from the host.
+    BOOL notesTruncated = NO;
     if (info.notes.length) {
-        NSString *fullNotes = info.notes;
-        NSString *notesTitle = LCLocalizedFormat(@"更新说明 · %@", info.version ?: @"");
-        [alert addAction:[UIAlertAction actionWithTitle:LCLocalized(@"查看完整说明") style:UIAlertActionStyleDefault handler:^(__unused UIAlertAction *action) {
-            LCUpdaterPresentFullNotes(presenter, notesTitle, fullNotes, YES);
-        }]];
+        (void)LCUpdaterBoundedTextPrefix(info.notes, 8192, 2000, @"…", &notesTruncated);
     }
-    [alert addAction:[UIAlertAction actionWithTitle:LCLocalized(@"立即更新") style:UIAlertActionStyleDefault handler:^(__unused UIAlertAction *action) {
+    LCUpdaterConfirmInstallViewController *sheet =
+        [[LCUpdaterConfirmInstallViewController alloc] init];
+    sheet.appName = @"LCAppUpdater";
+    sheet.subtitle = LCLocalized(@"发现插件更新");
+    sheet.fromVersion = LCUpdaterVersion;
+    sheet.toVersion = info.version.length ? info.version : @"?";
+    sheet.metaLine = info.size
+        ? LCLocalizedFormat(@"大小：%@", LCFormatSize(info.size)) : nil;
+    sheet.notesText = LCUpdaterConfirmNotesText(info.notes)
+        ?: LCUpdaterConfirmNotesText(LCLocalized(@"该版本没有提供更新说明。"));
+    sheet.footnote = notesTruncated
+        ? LCLocalized(@"说明已截断，完整版见设置页。") : nil;
+    sheet.confirmTitle = LCLocalized(@"立即更新");
+    sheet.placeholderSymbol = @"arrow.down.app";
+    sheet.onConfirm = ^{
         LCUpdaterStartPluginInstall(presenter);
-    }]];
-    [presenter presentViewController:alert animated:YES completion:nil];
+    };
+    LCUpdaterPresentConfirmSheet(presenter, sheet);
 }
 
 static UIView *LCUpdaterMakeSelfUpdateBanner(UIViewController *host, CGFloat width) {
