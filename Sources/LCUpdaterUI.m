@@ -2846,6 +2846,18 @@ typedef NS_ENUM(NSInteger, LCUpdaterSourceHealth) {
 }
 @end
 
+/// Fixed grid cell height (Hui 2026-12-17): every cell reserves name
+/// 2 lines + version/status/source 1 line each, so rows align instead
+/// of varying with text length. Scales with Dynamic Type fonts.
+static CGFloat LCUpdaterGridCellHeight(void) {
+    CGFloat height = 10 + 56 + 4 + 8;
+    height += ceil(LCScaledFont(13, UIFontWeightSemibold).lineHeight) * 2;
+    height += 2 + ceil(LCScaledMono(12, UIFontWeightMedium).lineHeight);
+    height += 2 + ceil(LCScaledFont(11, UIFontWeightSemibold).lineHeight);
+    height += 2 + ceil(LCScaledFont(11, UIFontWeightRegular).lineHeight);
+    return height;
+}
+
 /// Grid cell for the browse page: icon, name, version, and (in all-sources
 /// mode) the source name. No install pill — 68x30 does not fit a grid cell;
 /// tapping opens the version-history page like a list row does.
@@ -2898,16 +2910,16 @@ typedef NS_ENUM(NSInteger, LCUpdaterSourceHealth) {
         _statusLabel.font = LCScaledFont(11, UIFontWeightSemibold);
         _statusLabel.textColor = [UIColor secondaryLabelColor];
         _statusLabel.textAlignment = NSTextAlignmentCenter;
-        _statusLabel.numberOfLines = 2;
-        _statusLabel.lineBreakMode = NSLineBreakByWordWrapping;
+        _statusLabel.numberOfLines = 1;
+        _statusLabel.lineBreakMode = NSLineBreakByTruncatingTail;
         _statusLabel.adjustsFontForContentSizeCategory = YES;
         _statusLabel.translatesAutoresizingMaskIntoConstraints = NO;
         _sourceLabel = [[UILabel alloc] init];
         _sourceLabel.font = LCScaledFont(11, UIFontWeightRegular);
         _sourceLabel.textColor = [UIColor tertiaryLabelColor];
         _sourceLabel.textAlignment = NSTextAlignmentCenter;
-        _sourceLabel.numberOfLines = 2;
-        _sourceLabel.lineBreakMode = NSLineBreakByWordWrapping;
+        _sourceLabel.numberOfLines = 1;
+        _sourceLabel.lineBreakMode = NSLineBreakByTruncatingTail;
         _sourceLabel.adjustsFontForContentSizeCategory = YES;
         _sourceLabel.translatesAutoresizingMaskIntoConstraints = NO;
         UIStackView *text = [[UIStackView alloc] initWithArrangedSubviews:@[_nameLabel, _versionLabel, _statusLabel, _sourceLabel]];
@@ -6025,15 +6037,7 @@ typedef NS_ENUM(NSInteger, LCUpdaterInstalledFilter) {
     NSUInteger columns = LCUpdaterBrowseColumnCount(_layout);
     CGFloat spacing = 12 * (CGFloat)(columns - 1);
     CGFloat width = floor((available - spacing) / (CGFloat)columns);
-    id item = indexPath.item < (NSInteger)_items.count ? _items[indexPath.item] : nil;
-    CGFloat textWidth = MAX(width - 8.0, 1.0);
-    CGFloat height = 10 + 56 + 4 + 8;
-    height += LCUpdaterMeasuredTextHeight([self nameOfItem:item],
-                                          LCScaledFont(13, UIFontWeightSemibold), textWidth, 2);
-    height += 2 + LCUpdaterMeasuredTextHeight(@"1.0", LCScaledMono(12, UIFontWeightMedium), textWidth, 1);
-    height += 2 + LCUpdaterMeasuredTextHeight([self statusTextOfItem:item],
-                                              LCScaledFont(11, UIFontWeightSemibold), textWidth, 2);
-    return CGSizeMake(MAX(width, 1), ceil(height));
+    return CGSizeMake(MAX(width, 1), LCUpdaterGridCellHeight());
 }
 @end
 
@@ -8714,31 +8718,7 @@ measuredSourceHeadsForCurrentSurfacesWithViewport:(CGFloat)viewport {
     NSUInteger columns = LCUpdaterBrowseColumnCount(_layout);
     CGFloat spacing = 12 * (CGFloat)(columns - 1);
     CGFloat width = floor((available - spacing) / (CGFloat)columns);
-    CGFloat textWidth = MAX(width - 8.0, 1.0);
-    LCInstalledApp *installed = LCUpdaterInstalledAppForBundleIdentifier(_snapshot, app.bundleIdentifier);
-    NSString *status = LCUpdaterResolutionGridStatus(resolution, installed);
-    CGFloat nameHeight = LCUpdaterMeasuredTextHeight(
-        app.name, LCScaledFont(13, UIFontWeightSemibold), textWidth, 2);
-    CGFloat versionHeight = LCUpdaterMeasuredTextHeight(
-        version, LCScaledMono(12, UIFontWeightMedium), textWidth, 1);
-    CGFloat statusHeight = LCUpdaterMeasuredTextHeight(
-        status, LCScaledFont(11, UIFontWeightSemibold), textWidth, 2);
-    CGFloat sourceHeight = showSource
-        ? LCUpdaterMeasuredTextHeight(LCUpdaterGridSourceLabel(identity),
-                                      LCScaledFont(11, UIFontWeightRegular), textWidth, 2)
-        : 0;
-    NSMutableArray<NSNumber *> *visible = [NSMutableArray array];
-    for (NSNumber *height in @[@(nameHeight), @(versionHeight), @(statusHeight), @(sourceHeight)]) {
-        if (height.doubleValue > 0) { [visible addObject:height]; }
-    }
-    CGFloat height = 10 + 56 + 4 + 8;
-    for (NSNumber *part in visible) {
-        height += ceil(part.doubleValue);
-    }
-    if (visible.count > 1) {
-        height += 2.0 * (CGFloat)(visible.count - 1);
-    }
-    CGSize size = CGSizeMake(MAX(width, 1), ceil(height));
+    CGSize size = CGSizeMake(MAX(width, 1), LCUpdaterGridCellHeight());
     _sizeCache[sizeKey] = [NSValue valueWithCGSize:size];
     return size;
 }
