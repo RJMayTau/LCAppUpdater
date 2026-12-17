@@ -3537,7 +3537,8 @@ static NSString *LCUpdaterResolutionHeaderStatus(LCUpdaterTargetResolution *reso
         case LCUpdaterTargetStateInstall:
         default:
             if (installed.version.length) {
-                return LCLocalizedFormat(@"已安装 %@ · 可安装 %@", installed.version, version);
+                // Header already shows the installed version above.
+                return LCLocalizedFormat(@"可安装 %@", version);
             }
             return LCLocalizedFormat(@"可安装 %@", version);
     }
