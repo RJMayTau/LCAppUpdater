@@ -785,6 +785,7 @@ static NSAttributedString *LCMarkdownAttributedString(NSString *notes, CGFloat m
     NSArray<NSString *> *lines = [text componentsSeparatedByString:@"\n"];
     BOOL firstLine = YES;
     BOOL previousBlank = NO;
+    NSMutableArray<NSValue *> *headingRanges = [NSMutableArray array];
     for (NSString *rawLine in lines) {
         NSString *line = rawLine;
         NSString *trimmedLine = [line stringByTrimmingCharactersInSet:
@@ -796,13 +797,14 @@ static NSAttributedString *LCMarkdownAttributedString(NSString *notes, CGFloat m
             continue;
         }
         if (trimmedLine.length == 0) {
-            if (firstLine || (maxFontSize > 0 && previousBlank)) {
-                continue;
-            }
+            // Blank lines never render as empty paragraphs (they caused
+            // the huge gaps in expanded notes); paragraphSpacing and
+            // heading spacingBefore below provide the separation.
             previousBlank = YES;
-        } else {
-            previousBlank = NO;
+            continue;
         }
+        BOOL afterBlank = previousBlank;
+        previousBlank = NO;
         CGFloat headingSize = 0;
         UIFontTextStyle headingStyle = UIFontTextStyleHeadline;
         BOOL isListItem = NO;
@@ -810,10 +812,9 @@ static NSAttributedString *LCMarkdownAttributedString(NSString *notes, CGFloat m
         NSUInteger hashes = 0;
         while (hashes < line.length && [line characterAtIndex:hashes] == '#') { hashes++; }
         if (hashes >= 1 && hashes <= 6 && hashes < line.length && [line characterAtIndex:hashes] == ' ') {
-            if (hashes == 1) { headingSize = 24; headingStyle = UIFontTextStyleTitle1; }
-            else if (hashes == 2) { headingSize = 20; headingStyle = UIFontTextStyleTitle2; }
-            else if (hashes == 3) { headingSize = 18; headingStyle = UIFontTextStyleHeadline; }
-            else { headingSize = 17; headingStyle = UIFontTextStyleHeadline; }
+            if (hashes == 1) { headingSize = 17; headingStyle = UIFontTextStyleHeadline; }
+            else if (hashes == 2) { headingSize = 16; headingStyle = UIFontTextStyleHeadline; }
+            else { headingSize = 15; headingStyle = UIFontTextStyleHeadline; }
             line = [line substringFromIndex:hashes + 1];
         } else if ([line hasPrefix:@"- "] || [line hasPrefix:@"* "]) {
             // Unordered list: literal bullet; wrapped lines align under
@@ -851,13 +852,15 @@ static NSAttributedString *LCMarkdownAttributedString(NSString *notes, CGFloat m
             // Preview: headings one step above body and bold, instead
             // of being capped down to body size (1.5.21).
             CGFloat size = maxFontSize > 0 ? maxFontSize + 1 : headingSize;
-            UIFont *headingFont = [[UIFontMetrics metricsForTextStyle:headingStyle] scaledFontForFont:[UIFont boldSystemFontOfSize:size]];
+            UIFont *headingFont = [[UIFontMetrics metricsForTextStyle:headingStyle] scaledFontForFont:[UIFont systemFontOfSize:size weight:UIFontWeightSemibold]];
             [out addAttribute:NSFontAttributeName value:headingFont range:lineRange];
-        } else if (maxFontSize > 0) {
+            [headingRanges addObject:[NSValue valueWithRange:lineRange]];
+        } else {
             // Resize each inline run to the preview size, preserving
             // bold/italic/code traits from the Markdown parser; runs
             // without a font get the regular preview font.
-            CGFloat target = LCScaledFont(maxFontSize, UIFontWeightRegular).pointSize;
+            CGFloat bodySize = maxFontSize > 0 ? maxFontSize : 14.0;
+            CGFloat target = LCScaledFont(bodySize, UIFontWeightRegular).pointSize;
             NSMutableArray<NSDictionary *> *runs = [NSMutableArray array];
             [out enumerateAttribute:NSFontAttributeName inRange:lineRange options:0
                          usingBlock:^(id value, NSRange range, BOOL *stop) {
@@ -874,13 +877,16 @@ static NSAttributedString *LCMarkdownAttributedString(NSString *notes, CGFloat m
                                                  size:target];
                 }
                 [out addAttribute:NSFontAttributeName
-                            value:font ?: LCScaledFont(maxFontSize, UIFontWeightRegular)
+                            value:font ?: LCScaledFont(bodySize, UIFontWeightRegular)
                             range:range];
             }
         }
         NSMutableParagraphStyle *paragraphStyle = [[NSMutableParagraphStyle alloc] init];
-        paragraphStyle.lineSpacing = 2.0;
-        paragraphStyle.paragraphSpacing = 4.0;
+        paragraphStyle.lineSpacing = 3.0;
+        paragraphStyle.paragraphSpacing = headingSize > 0 ? 4.0 : 6.0;
+        if (headingSize > 0 && afterBlank) {
+            paragraphStyle.paragraphSpacingBefore = 12.0;
+        }
         if (isListItem) {
             paragraphStyle.firstLineHeadIndent = 0;
             paragraphStyle.headIndent = 16;
@@ -896,6 +902,10 @@ static NSAttributedString *LCMarkdownAttributedString(NSString *notes, CGFloat m
     if (textColor) {
         [out addAttribute:NSForegroundColorAttributeName value:textColor range:full];
     }
+    for (NSValue *value in headingRanges) {
+        [out addAttribute:NSForegroundColorAttributeName
+                    value:[UIColor labelColor] range:value.rangeValue];
+    }
     return out;
 }
 
@@ -905,7 +915,7 @@ static NSAttributedString *LCNotesAttributedString(NSString *notes) {
     if (text.length == 0) {
         return nil;
     }
-    NSAttributedString *parsed = LCMarkdownAttributedString(text, 13.0, [UIColor secondaryLabelColor]);
+    NSAttributedString *parsed = LCMarkdownAttributedString(text, 14.0, [UIColor labelColor]);
     if (parsed) {
         return parsed;
     }
@@ -913,8 +923,8 @@ static NSAttributedString *LCNotesAttributedString(NSString *notes) {
     style.lineSpacing = 3.0;
     style.lineBreakMode = NSLineBreakByWordWrapping;
     return [[NSAttributedString alloc] initWithString:text attributes:@{
-        NSFontAttributeName: LCScaledFont(13, UIFontWeightRegular),
-        NSForegroundColorAttributeName: [UIColor secondaryLabelColor],
+        NSFontAttributeName: LCScaledFont(14, UIFontWeightRegular),
+        NSForegroundColorAttributeName: [UIColor labelColor],
         NSParagraphStyleAttributeName: style
     }];
 }
@@ -1283,6 +1293,8 @@ static void LCDismissAndInstall(UIViewController *from, NSURL *url) {
 
 @implementation LCUpdaterConfirmInstallViewController {
     BOOL _resolved;
+    UITextView *_notesView;
+    NSLayoutConstraint *_notesHeight;
 }
 - (UIView *)versionChip:(NSString *)text highlighted:(BOOL)highlighted {
     UIView *chip = [[UIView alloc] init];
@@ -1375,9 +1387,8 @@ static void LCDismissAndInstall(UIViewController *from, NSURL *url) {
         [icon.bottomAnchor constraintLessThanOrEqualToAnchor:header.bottomAnchor],
         [titleStack.leadingAnchor constraintEqualToAnchor:icon.trailingAnchor constant:12],
         [titleStack.trailingAnchor constraintEqualToAnchor:header.trailingAnchor],
-        [titleStack.centerYAnchor constraintEqualToAnchor:header.centerYAnchor],
-        [titleStack.topAnchor constraintGreaterThanOrEqualToAnchor:header.topAnchor],
-        [titleStack.bottomAnchor constraintLessThanOrEqualToAnchor:header.bottomAnchor],
+        [titleStack.topAnchor constraintEqualToAnchor:header.topAnchor],
+        [titleStack.bottomAnchor constraintEqualToAnchor:header.bottomAnchor],
         [header.heightAnchor constraintGreaterThanOrEqualToConstant:48]
     ]];
 
@@ -1407,15 +1418,35 @@ static void LCDismissAndInstall(UIViewController *from, NSURL *url) {
         UIView *chipRow = [[UIView alloc] init];
         chipRow.translatesAutoresizingMaskIntoConstraints = NO;
         [chipRow addSubview:chips];
-        [NSLayoutConstraint activateConstraints:@[
+        NSMutableArray<NSLayoutConstraint *> *chipConstraints = [NSMutableArray arrayWithArray:@[
             [chips.leadingAnchor constraintEqualToAnchor:chipRow.leadingAnchor],
-            [chips.trailingAnchor constraintLessThanOrEqualToAnchor:chipRow.trailingAnchor],
             [chips.topAnchor constraintEqualToAnchor:chipRow.topAnchor],
             [chips.bottomAnchor constraintEqualToAnchor:chipRow.bottomAnchor]
         ]];
+        if (self.metaLine.length) {
+            UILabel *meta = [[UILabel alloc] init];
+            meta.translatesAutoresizingMaskIntoConstraints = NO;
+            meta.font = LCScaledFont(13, UIFontWeightRegular);
+            meta.textColor = [UIColor secondaryLabelColor];
+            meta.numberOfLines = 1;
+            meta.lineBreakMode = NSLineBreakByTruncatingTail;
+            meta.adjustsFontForContentSizeCategory = YES;
+            meta.text = self.metaLine;
+            [meta setContentCompressionResistancePriority:UILayoutPriorityDefaultLow
+                                                  forAxis:UILayoutConstraintAxisHorizontal];
+            [chipRow addSubview:meta];
+            [chipConstraints addObjectsFromArray:@[
+                [meta.leadingAnchor constraintGreaterThanOrEqualToAnchor:chips.trailingAnchor constant:12],
+                [meta.trailingAnchor constraintEqualToAnchor:chipRow.trailingAnchor],
+                [meta.centerYAnchor constraintEqualToAnchor:chipRow.centerYAnchor]
+            ]];
+        } else {
+            [chipConstraints addObject:
+                [chips.trailingAnchor constraintLessThanOrEqualToAnchor:chipRow.trailingAnchor]];
+        }
+        [NSLayoutConstraint activateConstraints:chipConstraints];
         [rows addObject:chipRow];
-    }
-    if (self.metaLine.length) {
+    } else if (self.metaLine.length) {
         UILabel *meta = [[UILabel alloc] init];
         meta.translatesAutoresizingMaskIntoConstraints = NO;
         meta.font = LCScaledFont(13, UIFontWeightRegular);
@@ -1437,6 +1468,7 @@ static void LCDismissAndInstall(UIViewController *from, NSURL *url) {
         notes.textContainerInset = UIEdgeInsetsMake(12, 12, 12, 12);
         notes.attributedText = self.notesText;
         notes.accessibilityLabel = LCLocalized(@"更新说明");
+        _notesView = notes;
         [rows addObject:notes];
     }
     if (self.footnote.length) {
@@ -1451,8 +1483,21 @@ static void LCDismissAndInstall(UIViewController *from, NSURL *url) {
     }
     UIStackView *stack = [[UIStackView alloc] initWithArrangedSubviews:rows];
     stack.axis = UILayoutConstraintAxisVertical;
-    stack.spacing = 14;
+    stack.spacing = 12;
     stack.translatesAutoresizingMaskIntoConstraints = NO;
+    // Only the notes card may stretch if the detent is taller than the
+    // content; every other row hugs its intrinsic height (the header
+    // stretching was the huge empty gap in beta.6).
+    for (UIView *row in rows) {
+        [row setContentHuggingPriority:UILayoutPriorityRequired
+                               forAxis:UILayoutConstraintAxisVertical];
+    }
+    if (_notesView) {
+        [_notesView setContentHuggingPriority:UILayoutPriorityDefaultLow
+                                      forAxis:UILayoutConstraintAxisVertical];
+        [_notesView setContentCompressionResistancePriority:UILayoutPriorityDefaultLow
+                                                    forAxis:UILayoutConstraintAxisVertical];
+    }
     [self.view addSubview:stack];
 
     UIButton *cancel = [UIButton buttonWithType:UIButtonTypeSystem];
@@ -1491,13 +1536,39 @@ static void LCDismissAndInstall(UIViewController *from, NSURL *url) {
         [buttons.trailingAnchor constraintEqualToAnchor:safe.trailingAnchor constant:-20],
         [buttons.bottomAnchor constraintEqualToAnchor:safe.bottomAnchor constant:-16],
         [buttons.heightAnchor constraintEqualToConstant:50],
-        [stack.bottomAnchor constraintLessThanOrEqualToAnchor:buttons.topAnchor constant:-16]
+        [stack.bottomAnchor constraintEqualToAnchor:buttons.topAnchor constant:-14]
     ]];
     if (notes) {
-        [constraints addObject:[notes.heightAnchor constraintLessThanOrEqualToConstant:180]];
-        [constraints addObject:[notes.heightAnchor constraintGreaterThanOrEqualToConstant:64]];
+        _notesHeight = [notes.heightAnchor constraintEqualToConstant:64];
+        [constraints addObject:_notesHeight];
     }
     [NSLayoutConstraint activateConstraints:constraints];
+}
+- (void)viewDidLayoutSubviews {
+    [super viewDidLayoutSubviews];
+    CGFloat width = CGRectGetWidth(self.view.bounds);
+    if (width <= 0) {
+        return;
+    }
+    if (_notesView && _notesHeight) {
+        CGFloat fitting = [_notesView sizeThatFits:
+            CGSizeMake(width - 40, CGFLOAT_MAX)].height;
+        CGFloat height = MIN(MAX(ceil(fitting), 44), 180);
+        _notesView.scrollEnabled = fitting > 180;
+        if (fabs(_notesHeight.constant - height) > 0.5) {
+            _notesHeight.constant = height;
+            [self.view layoutIfNeeded];
+        }
+    }
+    CGSize fitting = [self.view systemLayoutSizeFittingSize:
+        CGSizeMake(width, UILayoutFittingCompressedSize.height)
+        withHorizontalFittingPriority:UILayoutPriorityRequired
+        verticalFittingPriority:UILayoutPriorityFittingSizeLevel];
+    // +12 for the grabber/safe-area the unpresented view doesn't have.
+    CGFloat total = ceil(fitting.height) + 12;
+    if (fabs(self.preferredContentSize.height - total) > 1) {
+        self.preferredContentSize = CGSizeMake(width, total);
+    }
 }
 - (void)resolveWithConfirm:(BOOL)confirm {
     if (_resolved) {
@@ -1564,9 +1635,27 @@ static void LCUpdaterPresentConfirmSheet(UIViewController *host,
         return;
     }
     sheet.modalPresentationStyle = UIModalPresentationPageSheet;
+    // Content-sized sheet: measure at host width, then a custom detent
+    // of exactly that height (capped by the system maximum).
+    CGFloat width = CGRectGetWidth(host.view.bounds);
+    if (width > 0) {
+        sheet.view.frame = CGRectMake(0, 0, width, 600);
+        [sheet.view layoutIfNeeded];
+    }
     if (sheet.sheetPresentationController) {
-        sheet.sheetPresentationController.detents = @[
-            UISheetPresentationControllerDetent.mediumDetent];
+        CGFloat height = sheet.preferredContentSize.height;
+        if (@available(iOS 16.0, *) && height > 0) {
+            UISheetPresentationControllerDetent *detent =
+                [UISheetPresentationControllerDetent
+                    customDetentWithIdentifier:@"LCUpdaterConfirmFit"
+                    resolver:^CGFloat(id<UISheetPresentationControllerDetentResolutionContext> context) {
+                        return MIN(height, context.maximumDetentValue);
+                    }];
+            sheet.sheetPresentationController.detents = @[detent];
+        } else {
+            sheet.sheetPresentationController.detents = @[
+                UISheetPresentationControllerDetent.mediumDetent];
+        }
         sheet.sheetPresentationController.prefersGrabberVisible = YES;
     }
     [host presentViewController:sheet animated:YES completion:nil];
@@ -1582,6 +1671,8 @@ static void LCUpdaterConfirmInstall(UIViewController *host,
                                     LCSourceVersion *version,
                                     LCUpdaterSourceDisplayIdentity * _Nullable sourceIdentity,
                                     NSString *confirmTitle,
+                                    NSURL * _Nullable iconURL,
+                                    UIImage * _Nullable iconImage,
                                     void (^onConfirm)(void)) {
     NSMutableArray<NSString *> *meta = [NSMutableArray array];
     NSString *size = LCFormatSize(version.size);
@@ -1599,7 +1690,8 @@ static void LCUpdaterConfirmInstall(UIViewController *host,
     sheet.notesText = version ? LCUpdaterConfirmNotesText(version.localizedDescription) : nil;
     sheet.footnote = LCLocalized(@"将关闭本界面并交给 LiveContainer 安装；安装结果以 LiveContainer 为准。");
     sheet.confirmTitle = confirmTitle.length ? confirmTitle : LCLocalized(@"更新");
-    sheet.iconURL = nil;
+    sheet.iconURL = iconURL;
+    sheet.iconImage = iconImage;
     sheet.onConfirm = onConfirm;
     LCUpdaterPresentConfirmSheet(host, sheet);
 }
@@ -1616,6 +1708,7 @@ static void LCUpdaterDownloadThenInstallWithOptions(
     NSString *toVersion, LCSourceVersion *version,
     NSString *bundleIdentifier, NSString *confirmTitle,
     LCUpdaterSourceDisplayIdentity *sourceIdentity,
+    NSURL * _Nullable iconURL, UIImage * _Nullable iconImage,
     BOOL requiresConfirmation);
 static void LCUpdaterDownloadThenInstallWithSourceIdentity(
     UIViewController *host,
@@ -1625,7 +1718,8 @@ static void LCUpdaterDownloadThenInstallWithSourceIdentity(
     LCSourceVersion *version,
     NSString *bundleIdentifier,
     NSString *confirmTitle,
-    LCUpdaterSourceDisplayIdentity * _Nullable sourceIdentity);
+    LCUpdaterSourceDisplayIdentity * _Nullable sourceIdentity,
+    NSURL * _Nullable iconURL, UIImage * _Nullable iconImage);
 
 // 1.5.17: download-then-install. Every install entry point (Updates row,
 // Versions page, Installed Manage) goes through here instead of handing
@@ -1750,7 +1844,7 @@ static void LCUpdaterDownloadThenInstall(UIViewController *host,
         LCUpdaterDisplayIdentityForVersionWithCurrentSources(version);
     LCUpdaterDownloadThenInstallWithSourceIdentity(host, appName, fromVersion, toVersion,
                                                    version, bundleIdentifier, confirmTitle,
-                                                   sourceIdentity);
+                                                   sourceIdentity, nil, nil);
 }
 
 static void LCUpdaterDownloadThenInstallWithSourceIdentity(
@@ -1761,10 +1855,11 @@ static void LCUpdaterDownloadThenInstallWithSourceIdentity(
     LCSourceVersion *version,
     NSString *bundleIdentifier,
     NSString *confirmTitle,
-    LCUpdaterSourceDisplayIdentity *sourceIdentity) {
+    LCUpdaterSourceDisplayIdentity *sourceIdentity,
+    NSURL *iconURL, UIImage *iconImage) {
     LCUpdaterDownloadThenInstallWithOptions(host, appName, fromVersion, toVersion,
                                             version, bundleIdentifier, confirmTitle,
-                                            sourceIdentity, YES);
+                                            sourceIdentity, iconURL, iconImage, YES);
 }
 
 static void LCUpdaterDownloadThenInstallWithOptions(UIViewController *host,
@@ -1775,6 +1870,8 @@ static void LCUpdaterDownloadThenInstallWithOptions(UIViewController *host,
                                                     NSString *bundleIdentifier,
                                                     NSString *confirmTitle,
                                                     LCUpdaterSourceDisplayIdentity *sourceIdentity,
+                                                    NSURL *iconURL,
+                                                    UIImage *iconImage,
                                                     BOOL requiresConfirmation) {
     LCUpdaterDownloadURLPolicyResult *policy = version.downloadURL
         ? LCUpdaterEvaluateArchiveDownloadURL(version.downloadURL, version.sourceURL, version.isGitHub)
@@ -1877,7 +1974,7 @@ static void LCUpdaterDownloadThenInstallWithOptions(UIViewController *host,
                     }
                     LCUpdaterConfirmInstall(presenter, appName, fromVersion,
                                             toVersion, version, sourceIdentity,
-                                            confirmTitle, handoff);
+                                            confirmTitle, iconURL, iconImage, handoff);
                 }];
             }];
         }];
@@ -1906,7 +2003,7 @@ static void LCUpdaterDownloadThenInstallWithOptions(UIViewController *host,
                         if (presenter) {
                             LCUpdaterConfirmInstall(presenter, appName, fromVersion,
                                                     toVersion, version, sourceIdentity,
-                                                    confirmTitle, installArchived);
+                                                    confirmTitle, iconURL, iconImage, installArchived);
                         }
                     } else {
                         installArchived();
@@ -4075,6 +4172,7 @@ typedef NS_ENUM(NSInteger, LCUpdaterVersionsSectionKind) {
     NSString *capturedTitle = _pageTitle;
     NSString *capturedBundle = _bundleIdentifier;
     LCUpdaterSourceDisplayIdentity *capturedIdentity = sourceIdentity;
+    NSURL *capturedIconURL = _iconURL;
     cell.actionHandler = ^{
         LCUpdaterVersionsViewController *controller = weakSelf;
         if (!controller || !capturedResolution.hasAllowedDownload) {
@@ -4088,7 +4186,7 @@ typedef NS_ENUM(NSInteger, LCUpdaterVersionsSectionKind) {
             picked,
             capturedBundle,
             capturedAction,
-            capturedIdentity);
+            capturedIdentity, capturedIconURL, capturedInstalled.icon);
     };
     return cell;
 }
@@ -4640,17 +4738,19 @@ static void LCUpdaterPresentAlertFromController(UIViewController *preferred, UIA
     }
     NSURL *fileURL = [NSURL fileURLWithPath:archived.filePath];
     NSString *installedVersion = nil;
+    UIImage *installedIcon = nil;
     LCUpdaterSnapshot *snapshot = [LCUpdaterService sharedService].latestSnapshot;
     if (archived.bundleIdentifier.length) {
         for (LCInstalledApp *app in snapshot.installedApps ?: @[]) {
             if ([app.bundleIdentifier isEqualToString:archived.bundleIdentifier]) {
                 installedVersion = app.version;
+                installedIcon = app.icon;
                 break;
             }
         }
     }
     __weak typeof(self) weakSelf = self;
-    LCUpdaterConfirmInstall(self, archived.appName, installedVersion, archived.version, nil, nil, LCLocalized(@"安装"), ^{
+    LCUpdaterConfirmInstall(self, archived.appName, installedVersion, archived.version, nil, nil, LCLocalized(@"安装"), nil, installedIcon, ^{
         LCUpdaterDownloadsViewController *controller = weakSelf;
         if (!controller) {
             return;
@@ -5159,7 +5259,9 @@ static void LCApplyBrowseButtonFont(UIButtonConfiguration *config);
                                                    target,
                                                    match.installed.bundleIdentifier,
                                                    title,
-                                                   identity);
+                                                   identity,
+                                                   match.sourceApp.iconURL,
+                                                   match.installed.icon);
 }
 #pragma mark - Table
 - (NSInteger)tableView:(UITableView *)tableView numberOfRowsInSection:(NSInteger)section {
@@ -6660,7 +6762,9 @@ static BOOL LCManageHasDescription(LCAppUpdateMatch *match) {
                                                            version,
                                                            _app.bundleIdentifier,
                                                            action,
-                                                           identity);
+                                                           identity,
+                                                           _match.sourceApp.iconURL,
+                                                           _app.icon);
             return;
         }
         case LCUpdaterManageSectionSource: {
@@ -6997,6 +7101,8 @@ static void LCUpdaterConfigureSourceAppCell(LCUpdaterAppCell *cell,
     LCUpdaterTargetResolution *capturedResolution = resolution;
     LCSourceVersion *capturedTarget = target;
     LCUpdaterSourceDisplayIdentity *capturedIdentity = identity;
+    NSURL *capturedIconURL = app.iconURL;
+    UIImage *capturedIcon = installed.icon;
     __weak UIViewController *weakController = controller;
     cell.actionHandler = capturedResolution.hasAllowedDownload
         ? ^{
@@ -7010,7 +7116,7 @@ static void LCUpdaterConfigureSourceAppCell(LCUpdaterAppCell *cell,
                 capturedTarget,
                 capturedBundle,
                 LCUpdaterResolutionActionTitle(capturedResolution),
-                capturedIdentity);
+                capturedIdentity, capturedIconURL, capturedIcon);
         } : nil;
     cell.accessibilityLabel = LCUpdaterDetailsAccessibilityLabel(
         app.name, versionTo, resolution, installed, nil,
@@ -8341,6 +8447,8 @@ measuredSourceHeadsForCurrentSurfacesWithViewport:(CGFloat)viewport {
         NSString *capturedVersion = version;
         NSString *capturedInstalledVersion = installed.version;
         NSString *capturedActionTitle = LCUpdaterResolutionActionTitle(resolution);
+        NSURL *capturedIconURL = app.iconURL;
+        UIImage *capturedIcon = installed.icon;
         cell.actionHandler = capturedResolution.hasAllowedDownload
             ? ^{
                 LCUpdaterBrowseViewController *controller = weakSelf;
@@ -8348,7 +8456,7 @@ measuredSourceHeadsForCurrentSurfacesWithViewport:(CGFloat)viewport {
                 LCUpdaterDownloadThenInstallWithSourceIdentity(
                     controller, capturedName, capturedInstalledVersion,
                     capturedVersion, capturedTarget, capturedBundle,
-                    capturedActionTitle, capturedIdentity);
+                    capturedActionTitle, capturedIdentity, capturedIconURL, capturedIcon);
             } : nil;
         return cell;
     }
