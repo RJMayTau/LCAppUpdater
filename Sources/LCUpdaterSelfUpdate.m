@@ -1143,6 +1143,14 @@ static NSArray<NSDictionary *> *LCUpdaterDylibAssetsInReleaseJSON(NSDictionary *
         NSString *successMessage = LCLocalizedFormat(@"已更新到 %@ 并完成签名。请重启 LiveContainer 后生效。", installedVersion.length ? installedVersion : LCLocalized(@"新版本"));
         [strongSelf replaceAndSign:data destination:destination signer:utils signSelector:signSel successMessage:successMessage needsRestart:YES completion:^(BOOL ok, NSString *message, BOOL restart) {
             if (ok) {
+                // Offer consumed: clear it and notify so badge/banner/
+                // Settings stop showing the just-installed update.
+                strongSelf->_latestInfo = nil;
+                dispatch_async(dispatch_get_main_queue(), ^{
+                    [[NSNotificationCenter defaultCenter]
+                        postNotificationName:LCUpdaterSelfUpdateDidChangeNotification
+                        object:nil];
+                });
                 // 1.5.10: tell the Tweaks tab the plugin is now the new
                 // version. The self-update replaces the dylib directly,
                 // bypassing the Tweaks tab's installs, so without this the

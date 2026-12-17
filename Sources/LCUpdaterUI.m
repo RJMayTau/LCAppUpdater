@@ -347,6 +347,7 @@ static UIView *LCUpdaterPillRowWithControl(UIScrollView *pillScrollView,
     _stack.alpha = 1 - progress;
     _stack.hidden = progress >= 0.999;
     _stack.userInteractionEnabled = progress < 0.5;
+    _stack.accessibilityElementsHidden = progress > 0.5;
 }
 - (void)setAmount:(CGFloat)amount {
     amount = MIN(MAX(amount, 0), _expandedHeight);
@@ -375,6 +376,7 @@ static UIView *LCUpdaterPillRowWithControl(UIScrollView *pillScrollView,
             CGAffineTransformMakeTranslation(0, -target);
         self->_stack.alpha = 1 - [self progress];
         self->_stack.userInteractionEnabled = [self progress] < 0.5;
+        self->_stack.accessibilityElementsHidden = [self progress] > 0.5;
     };
     void (^completion)(BOOL) = ^(BOOL finished) {
         if (finished) {
@@ -1628,7 +1630,10 @@ static void LCDismissAndInstall(UIViewController *from, NSURL *url) {
 
     UIImageView *icon = LCMakeAppIconView();
     icon.layer.cornerRadius = 12;
-    if (self.placeholderSymbol.length) {
+    if (self.iconImage) {
+        // Real icon (e.g. tweak symbol image) wins over placeholder.
+        LCApplyIcon(icon, self.iconImage);
+    } else if (self.placeholderSymbol.length) {
         icon.image = [UIImage systemImageNamed:self.placeholderSymbol
                              withConfiguration:[UIImageSymbolConfiguration
                                  configurationWithPointSize:22 weight:UIImageSymbolWeightRegular]];
@@ -1636,8 +1641,6 @@ static void LCDismissAndInstall(UIViewController *from, NSURL *url) {
         icon.contentMode = UIViewContentModeCenter;
         icon.backgroundColor = [UIColor tertiarySystemFillColor];
         LCApplyIconBorder(icon);
-    } else if (self.iconImage) {
-        LCApplyIcon(icon, self.iconImage);
     } else {
         LCApplyIcon(icon, nil);
         if (self.iconURL.absoluteString.length) {
@@ -1939,7 +1942,15 @@ static NSAttributedString *LCUpdaterConfirmNotesText(NSString *rawNotes) {
 
 static void LCUpdaterPresentConfirmSheet(UIViewController *host,
                                          LCUpdaterConfirmInstallViewController *sheet) {
-    if (!host || !sheet) {
+    if (!sheet) {
+        return;
+    }
+    if (!host || host.presentedViewController ||
+        host.isBeingDismissed) {
+        // Host busy (incl. double-tap: first sheet already up):
+        // presentation would silently fail and onCancel would never
+        // fire, leaking e.g. the tweak update pin. Resolve as cancel.
+        if (sheet.onCancel) { sheet.onCancel(); }
         return;
     }
     sheet.modalPresentationStyle = UIModalPresentationPageSheet;
@@ -1966,7 +1977,12 @@ static void LCUpdaterPresentConfirmSheet(UIViewController *host,
         }
         sheet.sheetPresentationController.prefersGrabberVisible = YES;
     }
-    [host presentViewController:sheet animated:YES completion:nil];
+    __weak UIViewController *weakHost = host;
+    [host presentViewController:sheet animated:YES completion:^{
+        if (weakHost.presentedViewController != sheet && sheet.onCancel) {
+            sheet.onCancel();
+        }
+    }];
 }
 
 // Pre-install confirmation for apps: name/source header, version
@@ -5468,6 +5484,9 @@ typedef NS_ENUM(NSInteger, LCUpdaterInstalledFilter) {
     [_topCollapser scrollViewDidEndDecelerating:scrollView];
 }
 - (void)reloadContent {
+    if (_items.count == 0) {
+        [_topCollapser expandAnimated:YES];
+    }
     BOOL showTable = _layout == LCUpdaterBrowseLayoutList || _items.count == 0;
     _tableView.hidden = !showTable;
     _collectionView.hidden = showTable;
@@ -5624,6 +5643,7 @@ typedef NS_ENUM(NSInteger, LCUpdaterInstalledFilter) {
                 controller->_layout = layout;
                 LCUpdaterSaveBrowseLayout(controller->_preferenceStorage, layout);
                 LCUpdaterLightHaptic();
+                [controller->_topCollapser expandAnimated:YES];
                 [controller refreshControlMenus];
                 [controller reloadContent];
             }
@@ -7331,6 +7351,7 @@ static NSString *LCUpdaterBrowseEntryStableKey(LCSourceApp *app) {
     _layout = layout;
     LCUpdaterSaveBrowseLayout(_preferenceStorage, layout);
     LCUpdaterLightHaptic();
+    [_topCollapser expandAnimated:YES];
     [self refreshControlMenus];
     [self rebuildPills];
     [self applyFilter];
@@ -7936,6 +7957,9 @@ measuredSourceHeadsForCurrentSurfacesWithViewport:(CGFloat)viewport {
     _errorRetryButton.configuration = retryConfig;
     _errorRetryButton.enabled = !retryingSelected;
     _errorRetryButton.accessibilityLabel = [self retryControlTitleForSelectedSource:selected];
+    if (_entries.count == 0) {
+        [_topCollapser expandAnimated:YES];
+    }
     [self refreshPillSelection];
     [self updateContentVisibility];
     [_tableView reloadData];
@@ -8658,7 +8682,33 @@ static void LCUpdaterPresentPluginUpdate(UIViewController *host) {
         ? LCLocalized(@"说明已截断，完整版见设置页。") : nil;
     sheet.confirmTitle = LCLocalized(@"立即更新");
     sheet.placeholderSymbol = @"arrow.down.app";
+    NSString *shownVersion = [info.version copy];
+    NSString *shownTag = [info.tagName copy];
     sheet.onConfirm = ^{
+        LCUpdaterSelfUpdateInfo *current =
+            [LCUpdaterSelfUpdate sharedUpdater].latestInfo;
+        BOOL same = current.isNewer &&
+            ((shownVersion.length == 0 && current.version.length == 0) ||
+             [shownVersion isEqualToString:current.version]) &&
+            ((shownTag.length == 0 && current.tagName.length == 0) ||
+             [shownTag isEqualToString:current.tagName]);
+        if (!same) {
+            // Offer changed while sheet was up: never install a
+            // version different from the one shown. Recheck + tell.
+            [[LCUpdaterSelfUpdate sharedUpdater]
+                checkForUpdateForced:YES completion:nil];
+            UIViewController *top = LCUpdaterHostTopViewController() ?: presenter;
+            UIAlertController *alert = [UIAlertController
+                alertControllerWithTitle:LCLocalized(@"发现插件更新")
+                message:LCLocalized(@"插件更新已变化，已重新检查，请确认后再更新。")
+                preferredStyle:UIAlertControllerStyleAlert];
+            [alert addAction:[UIAlertAction actionWithTitle:LCLocalized(@"好")
+                style:UIAlertActionStyleDefault handler:nil]];
+            if (top && !top.presentedViewController) {
+                [top presentViewController:alert animated:YES completion:nil];
+            }
+            return;
+        }
         LCUpdaterStartPluginInstall(presenter);
     };
     LCUpdaterPresentConfirmSheet(presenter, sheet);
