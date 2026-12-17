@@ -661,13 +661,11 @@ static NSDictionary<NSString *, NSString *> *LCUpdaterEnglishStrings(void) {
             // 1.5.20: browse-page layouts, source pills, sort, detail extras.
             @"全部": @"All",
             @"布局": @"Layout",
-            @"布局：%@": @"Layout: %@",
             @"列表": @"List",
             @"3 列网格": @"3-Column Grid",
             @"4 列网格": @"4-Column Grid",
             @"横排卡片": @"Cards",
             @"排序": @"Sort",
-            @"排序：%@": @"Sort: %@",
             @"默认排序": @"Default Order",
             @"最近更新": @"Recently Updated",
             @"名称 A–Z": @"Name A–Z",

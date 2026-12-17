@@ -6969,13 +6969,18 @@ static NSString *LCUpdaterBrowseEntryStableKey(LCSourceApp *app) {
     _layoutButton.menu = [UIMenu menuWithTitle:LCLocalized(@"布局") children:layoutActions];
     NSString *layoutOption = [self layoutTitle:_layout];
     UIButtonConfiguration *layoutConfig = _layoutButton.configuration;
-    layoutConfig.title = LCLocalizedFormat(@"布局：%@", layoutOption);
-    layoutConfig.titleLineBreakMode = NSLineBreakByWordWrapping;
+    // Compact toolbar (beta feedback): icon + value only, one line, so
+    // sort/layout/count share a single row instead of stacking.
+    layoutConfig.title = layoutOption;
+    layoutConfig.image = [UIImage systemImageNamed:layoutSymbols[(NSUInteger)_layout]];
+    layoutConfig.imagePlacement = NSDirectionalRectEdgeLeading;
+    layoutConfig.imagePadding = 5;
+    layoutConfig.titleLineBreakMode = NSLineBreakByTruncatingTail;
     layoutConfig.titleAlignment = UIButtonConfigurationTitleAlignmentCenter;
     LCApplyBrowseButtonFont(layoutConfig);
     _layoutButton.configuration = layoutConfig;
-    _layoutButton.titleLabel.numberOfLines = 0;
-    _layoutButton.titleLabel.lineBreakMode = NSLineBreakByWordWrapping;
+    _layoutButton.titleLabel.numberOfLines = 1;
+    _layoutButton.titleLabel.lineBreakMode = NSLineBreakByTruncatingTail;
     _layoutButton.accessibilityLabel = LCLocalized(@"布局");
     _layoutButton.accessibilityValue = LCLocalizedFormat(@"当前：%@", layoutOption);
     _layoutButton.accessibilityHint = LCLocalized(@"打开布局选项");
@@ -6999,13 +7004,16 @@ static NSString *LCUpdaterBrowseEntryStableKey(LCSourceApp *app) {
     _sortButton.menu = [UIMenu menuWithTitle:LCLocalized(@"排序") children:sortActions];
     NSString *sortOption = [self sortTitle:_sort];
     UIButtonConfiguration *sortConfig = _sortButton.configuration;
-    sortConfig.title = LCLocalizedFormat(@"排序：%@", sortOption);
-    sortConfig.titleLineBreakMode = NSLineBreakByWordWrapping;
+    sortConfig.title = sortOption;
+    sortConfig.image = [UIImage systemImageNamed:@"arrow.up.arrow.down"];
+    sortConfig.imagePlacement = NSDirectionalRectEdgeLeading;
+    sortConfig.imagePadding = 5;
+    sortConfig.titleLineBreakMode = NSLineBreakByTruncatingTail;
     sortConfig.titleAlignment = UIButtonConfigurationTitleAlignmentCenter;
     LCApplyBrowseButtonFont(sortConfig);
     _sortButton.configuration = sortConfig;
-    _sortButton.titleLabel.numberOfLines = 0;
-    _sortButton.titleLabel.lineBreakMode = NSLineBreakByWordWrapping;
+    _sortButton.titleLabel.numberOfLines = 1;
+    _sortButton.titleLabel.lineBreakMode = NSLineBreakByTruncatingTail;
     _sortButton.accessibilityLabel = LCLocalized(@"排序");
     _sortButton.accessibilityValue = LCLocalizedFormat(@"当前：%@", sortOption);
     _sortButton.accessibilityHint = LCLocalized(@"打开排序选项");
@@ -7585,11 +7593,13 @@ measuredSourceHeadsForCurrentSurfacesWithViewport:(CGFloat)viewport {
     [_pillScrollView layoutIfNeeded];
     CGRect frame = [button convertRect:button.bounds toView:_pillScrollView];
     // convertRect:toView: yields bounds coordinates (origin = contentOffset);
-    // scrollRectToVisible: expects content coordinates.
+    // convert to content coordinates, then clamp via policy so a
+    // long-name pill is never scrolled into the hidden left area.
     frame.origin.x += _pillScrollView.contentOffset.x;
-    frame.origin.y += _pillScrollView.contentOffset.y;
-    frame = CGRectInset(frame, -16, 0);
-    [_pillScrollView scrollRectToVisible:frame animated:animated];
+    CGFloat offset = LCUpdaterPillScrollOffset(frame.origin.x, frame.size.width,
+                                               _pillScrollView.bounds.size.width,
+                                               _pillScrollView.contentSize.width, 14.0);
+    [_pillScrollView setContentOffset:CGPointMake(offset, 0) animated:animated];
 }
 
 - (LCSourceStatus *)selectedSourceStatus {

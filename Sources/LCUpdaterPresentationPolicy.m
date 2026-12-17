@@ -623,3 +623,21 @@ LCUpdaterToolbarArrangement LCUpdaterToolbarFit(CGFloat availableWidth,
     }
     return LCUpdaterToolbarArrangementStacked;
 }
+
+CGFloat LCUpdaterPillScrollOffset(CGFloat pillX,
+                                  CGFloat pillWidth,
+                                  CGFloat viewportWidth,
+                                  CGFloat contentWidth,
+                                  CGFloat margin) {
+    if (viewportWidth <= 0 || contentWidth <= viewportWidth) {
+        return 0;
+    }
+    CGFloat target;
+    if (pillWidth + margin * 2.0 <= viewportWidth) {
+        target = pillX + pillWidth / 2.0 - viewportWidth / 2.0;
+    } else {
+        target = pillX - margin;
+    }
+    CGFloat maxOffset = contentWidth - viewportWidth;
+    return MIN(MAX(target, 0.0), maxOffset);
+}
