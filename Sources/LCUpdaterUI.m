@@ -71,8 +71,8 @@ static void LCUpdaterCollectExpandedButtons(UIView *root, UIView *space,
         }
         if ([subview isKindOfClass:[LCUpdaterExpandedHitButton class]]) {
             [buttons addObject:subview];
-            [frames addObject:[NSValue valueWithCGRect:
-                [subview convertRect:subview.bounds toView:space]]];
+            [frames addObject:LCUpdaterHitValueWithFrame(
+                [subview convertRect:subview.bounds toView:space])];
         }
         LCUpdaterCollectExpandedButtons(subview, space, buttons, frames);
     }

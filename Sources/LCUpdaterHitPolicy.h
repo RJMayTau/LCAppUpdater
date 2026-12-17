@@ -17,6 +17,11 @@ extern const CGFloat LCUpdaterMinimumHitHeight; // 44
 /// height. Already-tall frames are returned unchanged.
 CGRect LCUpdaterExpandedHitFrame(CGRect frame);
 
+/// Frame boxing that works on both iOS and macOS (the NSValue
+/// CGRect conveniences are iOS-only; host tests compile on macOS).
+NSValue *LCUpdaterHitValueWithFrame(CGRect frame);
+CGRect LCUpdaterHitFrameFromValue(NSValue *value);
+
 /// Index of the expanded button whose grown frame contains the point,
 /// or NSNotFound. Frames are in a common coordinate space, in
 /// traversal (subview) order; the first match wins, matching the

@@ -38,7 +38,7 @@ int main(void) {
                              @"tall frame unchanged");
 
         // Touch in the expansion strip hits; outside misses.
-        NSArray<NSValue *> *frames = @[[NSValue valueWithCGRect:pill]];
+        NSArray<NSValue *> *frames = @[LCUpdaterHitValueWithFrame(pill)];
         failures += LCExpect(
             LCUpdaterExpandedHitTargetIndex(frames, CGPointMake(50, 0)) == 0,
             @"expansion strip above pill hits");
@@ -57,8 +57,8 @@ int main(void) {
         // still hits its own button.
         CGRect sort = CGRectMake(16, 0, 200, 32);
         CGRect layout = CGRectMake(16, 40, 200, 32);
-        NSArray<NSValue *> *stacked = @[[NSValue valueWithCGRect:sort],
-                                        [NSValue valueWithCGRect:layout]];
+        NSArray<NSValue *> *stacked = @[LCUpdaterHitValueWithFrame(sort),
+                                        LCUpdaterHitValueWithFrame(layout)];
         failures += LCExpect(
             LCUpdaterExpandedHitTargetIndex(stacked, CGPointMake(100, 16)) == 0,
             @"sort center hits sort");
