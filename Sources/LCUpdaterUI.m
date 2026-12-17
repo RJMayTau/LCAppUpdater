@@ -5136,6 +5136,7 @@ static void LCApplyBrowseButtonFont(UIButtonConfiguration *config);
     LCUpdaterSortLayoutControl *_sortLayoutControl;
     UIButton *_downloadsButton;
     UILabel *_downloadsSummaryLabel;
+    UILabel *_updatesCountLabel;
     UITableView *_tableView;
     UICollectionView *_collectionView;
     UIRefreshControl *_tableRefresh;
@@ -5173,7 +5174,19 @@ static void LCApplyBrowseButtonFont(UIButtonConfiguration *config);
     UIView *toolbar = [[UIView alloc] init];
     toolbar.translatesAutoresizingMaskIntoConstraints = NO;
     [toolbar addSubview:_sortLayoutControl];
+    // Section-header row: count label left (aligned with the Downloads
+    // card margin), sort/layout control right — without a pill row the
+    // control alone floating right looked orphaned.
+    _updatesCountLabel = [[UILabel alloc] init];
+    _updatesCountLabel.font = LCScaledFont(13, UIFontWeightSemibold);
+    _updatesCountLabel.textColor = [UIColor secondaryLabelColor];
+    _updatesCountLabel.adjustsFontForContentSizeCategory = YES;
+    _updatesCountLabel.translatesAutoresizingMaskIntoConstraints = NO;
+    [toolbar addSubview:_updatesCountLabel];
     [NSLayoutConstraint activateConstraints:@[
+        [_updatesCountLabel.leadingAnchor constraintEqualToAnchor:toolbar.leadingAnchor constant:16],
+        [_updatesCountLabel.centerYAnchor constraintEqualToAnchor:toolbar.centerYAnchor],
+        [_updatesCountLabel.trailingAnchor constraintLessThanOrEqualToAnchor:_sortLayoutControl.leadingAnchor constant:-8],
         [_sortLayoutControl.trailingAnchor constraintEqualToAnchor:toolbar.trailingAnchor constant:-16],
         [_sortLayoutControl.centerYAnchor constraintEqualToAnchor:toolbar.centerYAnchor],
         [toolbar.heightAnchor constraintEqualToConstant:32]
@@ -5425,6 +5438,7 @@ static void LCApplyBrowseButtonFont(UIButtonConfiguration *config);
         }];
     }
     _items = items;
+    _updatesCountLabel.text = LCLocalizedFormat(@"可更新 · %lu", (unsigned long)_items.count);
 }
 - (void)scrollViewDidScroll:(UIScrollView *)scrollView {
     if (scrollView != _tableView && scrollView != _collectionView) {

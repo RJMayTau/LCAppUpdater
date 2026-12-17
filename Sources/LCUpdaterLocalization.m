@@ -192,6 +192,7 @@ static NSDictionary<NSString *, NSString *> *LCUpdaterEnglishStrings(void) {
             @"当前": @"Current",
             @"最新": @"Latest",
             @"可更新": @"Updates",
+            @"可更新 · %lu": @"Updates · %lu",
             @"版本 %@ · 测试版": @"Version %@ · Beta",
             @"当前未安装此应用": @"This app is not installed",
             @"当前版本": @"Current Version",
