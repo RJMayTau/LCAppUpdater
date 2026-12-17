@@ -1600,7 +1600,13 @@ static void LCDismissAndInstall(UIViewController *from, NSURL *url) {
     label.font = LCScaledMono(13, UIFontWeightSemibold);
     label.textColor = highlighted ? [UIColor systemBlueColor] : [UIColor secondaryLabelColor];
     label.numberOfLines = 1;
-    label.lineBreakMode = NSLineBreakByTruncatingTail;
+    label.lineBreakMode = NSLineBreakByTruncatingMiddle;
+    label.adjustsFontSizeToFitWidth = YES;
+    label.minimumScaleFactor = 0.8;
+    [label setContentCompressionResistancePriority:UILayoutPriorityDefaultLow
+                                           forAxis:UILayoutConstraintAxisHorizontal];
+    [label setContentHuggingPriority:UILayoutPriorityDefaultLow
+                             forAxis:UILayoutConstraintAxisHorizontal];
     label.adjustsFontForContentSizeCategory = YES;
     label.text = text;
     [chip addSubview:label];
@@ -1723,8 +1729,10 @@ static void LCDismissAndInstall(UIViewController *from, NSURL *url) {
             meta.lineBreakMode = NSLineBreakByTruncatingTail;
             meta.adjustsFontForContentSizeCategory = YES;
             meta.text = self.metaLine;
-            [meta setContentCompressionResistancePriority:UILayoutPriorityDefaultLow
+            [meta setContentCompressionResistancePriority:UILayoutPriorityRequired
                                                   forAxis:UILayoutConstraintAxisHorizontal];
+            [meta setContentHuggingPriority:UILayoutPriorityRequired
+                                    forAxis:UILayoutConstraintAxisHorizontal];
             [chipRow addSubview:meta];
             [chipConstraints addObjectsFromArray:@[
                 [meta.leadingAnchor constraintGreaterThanOrEqualToAnchor:chips.trailingAnchor constant:12],
@@ -1735,6 +1743,15 @@ static void LCDismissAndInstall(UIViewController *from, NSURL *url) {
             [chipConstraints addObject:
                 [chips.trailingAnchor constraintLessThanOrEqualToAnchor:chipRow.trailingAnchor]];
         }
+        for (UIView *chipView in chipViews) {
+            if (!self.metaLine.length) break;
+            if ([chipView isKindOfClass:[UIImageView class]]) continue;
+            [chipConstraints addObject:
+                [chipView.widthAnchor constraintLessThanOrEqualToAnchor:chipRow.widthAnchor
+                                                              multiplier:0.38]];
+        }
+        [chips setContentCompressionResistancePriority:UILayoutPriorityDefaultLow
+                                               forAxis:UILayoutConstraintAxisHorizontal];
         [NSLayoutConstraint activateConstraints:chipConstraints];
         [rows addObject:chipRow];
     } else if (self.metaLine.length) {
