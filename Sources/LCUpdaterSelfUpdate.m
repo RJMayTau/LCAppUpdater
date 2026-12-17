@@ -352,6 +352,41 @@ static NSString *LCStripTag(NSString *tag) {
             return path;
         }
     }
+    // Imported into a Tweaks subfolder or renamed on import
+    // (LCAppUpdater (1).dylib): search both Tweaks roots recursively,
+    // exact name first, then the LCAppUpdater prefix.
+    NSMutableArray<NSString *> *roots = [NSMutableArray arrayWithObject:
+        [LCUpdaterHomePath() stringByAppendingPathComponent:@"Documents/Tweaks"]];
+    if (group.length) {
+        [roots addObject:[group stringByAppendingPathComponent:@"LiveContainer/Tweaks"]];
+    }
+    NSString *prefixMatch = nil;
+    for (NSString *root in roots) {
+        NSDirectoryEnumerator<NSString *> *walk =
+            [fm enumeratorAtPath:root];
+        for (NSString *relative in walk) {
+            NSString *name = relative.lastPathComponent;
+            if (![name.pathExtension.lowercaseString isEqualToString:@"dylib"]) {
+                continue;
+            }
+            if ([name isEqualToString:@"LCAppUpdater.dylib"]) {
+                return [root stringByAppendingPathComponent:relative];
+            }
+            if (!prefixMatch && [name hasPrefix:@"LCAppUpdater"]) {
+                prefixMatch = [root stringByAppendingPathComponent:relative];
+            }
+        }
+    }
+    if (prefixMatch) {
+        return prefixMatch;
+    }
+    // Last resort: the loaded image itself when it lives under Tweaks
+    // under any name.
+    if (loaded.length &&
+        [loaded.lowercaseString containsString:@"/tweaks/"] &&
+        [fm fileExistsAtPath:loaded]) {
+        return loaded;
+    }
     return nil;
 }
 
