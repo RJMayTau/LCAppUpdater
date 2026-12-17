@@ -11099,7 +11099,7 @@ static void LCUpdaterOpenSourceManagement(UITabBarController *tabs) {
 - (UITabBarController *)makeTabBar {
     UITabBarController *tabs = [[UITabBarController alloc] init];
     tabs.restorationIdentifier = @"LCUpdaterRoot";
-    LCUpdaterUpdatesViewController *updates = [[LCUpdaterUpdatesViewController alloc] initWithStyle:UITableViewStyleInsetGrouped];
+    LCUpdaterUpdatesViewController *updates = [[LCUpdaterUpdatesViewController alloc] init];
     LCUpdaterInstalledViewController *installed = [[LCUpdaterInstalledViewController alloc] init];
     LCUpdaterBrowseViewController *browse = [[LCUpdaterBrowseViewController alloc] init];
     LCUpdaterTweaksViewController *tweaks = [[LCUpdaterTweaksViewController alloc] initWithFolder:nil];
