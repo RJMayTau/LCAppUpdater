@@ -3753,8 +3753,8 @@ static UIView *LCMakeAppSummaryHeader(CGFloat width,
     }
     UILabel *version = [[UILabel alloc] init];
     version.translatesAutoresizingMaskIntoConstraints = NO;
-    version.font = LCScaledMono(13, UIFontWeightMedium);
-    version.textColor = [UIColor secondaryLabelColor];
+    version.font = LCScaledFont(14, UIFontWeightSemibold);
+    version.textColor = [UIColor labelColor];
     version.adjustsFontForContentSizeCategory = YES;
     version.numberOfLines = 0;
     [version setContentCompressionResistancePriority:UILayoutPriorityRequired forAxis:UILayoutConstraintAxisVertical];
