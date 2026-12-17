@@ -75,6 +75,13 @@ NSTimeInterval LCUpdaterSourceCacheTTL(void);
 /// plugin or LiveContainer no longer re-downloads every source.
 - (void)refreshAllIfNeededWithCompletion:(void (^)(LCUpdaterSnapshot *snapshot))completion;
 
+/// Cache-only refresh: rescans installed apps and rebuilds matches from
+/// the previous snapshot / on-disk source caches, with NO network fetch
+/// regardless of TTL (including TTL=0) or a source's previous error.
+/// Used by the post-install badge poll, which must never refetch
+/// sources every tick.
+- (void)refreshCacheOnlyWithCompletion:(void (^)(LCUpdaterSnapshot *snapshot))completion;
+
 /// 1.5.16: builds a snapshot from the caches already on disk (no network)
 /// and installs it when nothing is loaded yet — instant first paint after a
 /// relaunch, offline included. Runs off the main thread; completion is on

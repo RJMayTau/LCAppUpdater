@@ -19,6 +19,7 @@
 #import "LCUpdaterTargetAdapter.h"
 #import "LCUpdaterTweaks.h"
 #import "LCUpdaterUserDefaultsStorage.h"
+#import "LCUpdaterVersionOrder.h"
 #import <objc/runtime.h>
 #import <objc/message.h>
 #import <QuartzCore/QuartzCore.h>
@@ -1540,7 +1541,10 @@ static void LCApplyIcon(UIImageView *view, UIImage *icon) {
 
 @end
 
-static void LCDismissAndInstall(UIViewController *from, NSURL *url) {
+static void LCDismissAndInstall(UIViewController *from, NSURL *url,
+                                NSString *bundleIdentifier,
+                                NSString *targetVersion,
+                                NSString *targetBuildVersion) {
     if (!url) {
         return;
     }
@@ -1553,7 +1557,9 @@ static void LCDismissAndInstall(UIViewController *from, NSURL *url) {
         modal = presenter;
     }
     UIViewController *toDismiss = modal.presentingViewController ? modal : from;
-    [[LCUpdaterUI sharedUI] noteInstallHandoff];
+    [[LCUpdaterUI sharedUI] noteInstallHandoffForBundleIdentifier:bundleIdentifier
+                                                    targetVersion:targetVersion
+                                               targetBuildVersion:targetBuildVersion];
     [toDismiss dismissViewControllerAnimated:YES completion:^{
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.4 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
             [[LCUpdaterService sharedService] triggerInstallOfURL:url preferURLScheme:YES];
@@ -2284,7 +2290,9 @@ static void LCUpdaterDownloadThenInstallWithOptions(UIViewController *host,
                     LCUpdaterLog(@"Install handoff (downloaded): %@ %@ -> %@", finished.appName, finished.version, fileURL.lastPathComponent);
                     UIViewController *strongHost = weakHost;
                     if (strongHost) {
-                        LCDismissAndInstall(strongHost, fileURL);
+                        LCDismissAndInstall(strongHost, fileURL,
+                                            LCSafeString(finished.bundleIdentifier) ?: bundleIdentifier,
+                                            version.version, version.buildVersion);
                     }
                 };
                 [alert dismissViewControllerAnimated:YES completion:^{
@@ -2310,7 +2318,8 @@ static void LCUpdaterDownloadThenInstallWithOptions(UIViewController *host,
             LCUpdaterLog(@"Install handoff (archived): %@ %@ -> %@", appName, toVersion, archived.lastPathComponent);
             UIViewController *controller = weakHost;
             if (controller) {
-                LCDismissAndInstall(controller, archived);
+                LCDismissAndInstall(controller, archived, bundleIdentifier,
+                                    version.version, version.buildVersion);
             }
         };
         void (^proceed)(void) = ^{
@@ -5090,7 +5099,8 @@ static void LCUpdaterPresentAlertFromController(UIViewController *preferred, UIA
             if (valid) {
                 [manager beginInstallHandoffForPath:archived.filePath bundleIdentifier:handoffBundle];
                 LCUpdaterLog(@"Install handoff (archived, Downloads page): %@ %@ -> %@", archived.appName, archived.version, archived.filePath);
-                LCDismissAndInstall(strongController, fileURL);
+                LCDismissAndInstall(strongController, fileURL, handoffBundle,
+                                    archived.version, nil);
                 return;
             }
             // S1: the archived file no longer matches its download
@@ -8608,7 +8618,8 @@ static BOOL LCUpdaterShowRestartPrompt(UIViewController *host, NSString *message
     return YES;
 }
 
-static void LCUpdaterStartPluginInstall(UIViewController *host) {
+static void LCUpdaterStartPluginInstall(UIViewController *host,
+                                        LCUpdaterSelfUpdateInfo *info) {
     UIViewController *presenter = LCUpdaterHostTopViewController() ?: host;
     if (!presenter) {
         return;
@@ -8624,7 +8635,7 @@ static void LCUpdaterStartPluginInstall(UIViewController *host) {
         // reports real progress since 1.5.7 switched it to a download
         // task; the 100% call marks the end of the download, after which
         // validation and ZSign run with no finer progress to report).
-        [[LCUpdaterSelfUpdate sharedUpdater] installLatestWithProgress:^(int64_t received, int64_t expected) {
+        [[LCUpdaterSelfUpdate sharedUpdater] installInfo:info progress:^(int64_t received, int64_t expected) {
             UIAlertController *alert = weakWait;
             if (!alert) { return; }
             if (expected > 0 && received < expected) {
@@ -8657,10 +8668,23 @@ static void LCUpdaterStartPluginInstall(UIViewController *host) {
 
 static void LCUpdaterPresentPluginUpdate(UIViewController *host) {
     UIViewController *presenter = LCUpdaterHostTopViewController() ?: host;
-    LCUpdaterSelfUpdateInfo *info = [LCUpdaterSelfUpdate sharedUpdater].latestInfo;
-    if (!presenter || !info.isNewer) {
+    LCUpdaterSelfUpdateInfo *latest = [LCUpdaterSelfUpdate sharedUpdater].latestInfo;
+    if (!presenter || !latest.isNewer) {
         return;
     }
+    // Capture the shown offer field-by-field: confirming installs
+    // exactly this, even if a background check replaces latestInfo
+    // while the sheet is up.
+    LCUpdaterSelfUpdateInfo *info = [[LCUpdaterSelfUpdateInfo alloc] init];
+    info.version = latest.version;
+    info.tagName = latest.tagName;
+    info.notes = latest.notes;
+    info.browserDownloadURL = latest.browserDownloadURL;
+    info.apiAssetURL = latest.apiAssetURL;
+    info.size = latest.size;
+    info.isNewer = latest.isNewer;
+    info.isPrerelease = latest.isPrerelease;
+    info.assetSHA256 = latest.assetSHA256;
     // Same confirm sheet as app/tweak updates (Hui 2026-12-17: every
     // update prompt uses the new sheet, plugin self-update included).
     // Notes render in the sheet's scrollable card; only when the
@@ -8686,34 +8710,8 @@ static void LCUpdaterPresentPluginUpdate(UIViewController *host) {
         ? LCLocalized(@"说明已截断，完整版见设置页。") : nil;
     sheet.confirmTitle = LCLocalized(@"立即更新");
     sheet.placeholderSymbol = @"arrow.down.app";
-    NSString *shownVersion = [info.version copy];
-    NSString *shownTag = [info.tagName copy];
     sheet.onConfirm = ^{
-        LCUpdaterSelfUpdateInfo *current =
-            [LCUpdaterSelfUpdate sharedUpdater].latestInfo;
-        BOOL same = current.isNewer &&
-            ((shownVersion.length == 0 && current.version.length == 0) ||
-             [shownVersion isEqualToString:current.version]) &&
-            ((shownTag.length == 0 && current.tagName.length == 0) ||
-             [shownTag isEqualToString:current.tagName]);
-        if (!same) {
-            // Offer changed while sheet was up: never install a
-            // version different from the one shown. Recheck + tell.
-            [[LCUpdaterSelfUpdate sharedUpdater]
-                checkForUpdateForced:YES completion:nil];
-            UIViewController *top = LCUpdaterHostTopViewController() ?: presenter;
-            UIAlertController *alert = [UIAlertController
-                alertControllerWithTitle:LCLocalized(@"发现插件更新")
-                message:LCLocalized(@"插件更新已变化，已重新检查，请确认后再更新。")
-                preferredStyle:UIAlertControllerStyleAlert];
-            [alert addAction:[UIAlertAction actionWithTitle:LCLocalized(@"好")
-                style:UIAlertActionStyleDefault handler:nil]];
-            if (top && !top.presentedViewController) {
-                [top presentViewController:alert animated:YES completion:nil];
-            }
-            return;
-        }
-        LCUpdaterStartPluginInstall(presenter);
+        LCUpdaterStartPluginInstall(presenter, info);
     };
     LCUpdaterPresentConfirmSheet(presenter, sheet);
 }
@@ -10697,6 +10695,11 @@ static void LCUpdaterOpenSourceManagement(UITabBarController *tabs) {
 @property (nonatomic, assign) NSUInteger preHandoffBadgeCount;
 @property (nonatomic, assign) NSTimeInterval badgePollDeadline;
 @property (nonatomic, assign) BOOL badgePollInFlight;
+@property (nonatomic, assign) NSUInteger badgePollGeneration;
+@property (nonatomic, copy, nullable) NSString *badgePollTargetBundleIdentifier;
+@property (nonatomic, copy, nullable) NSString *badgePollTargetVersion;
+@property (nonatomic, copy, nullable) NSString *badgePollTargetBuildVersion;
+@property (nonatomic, assign) NSUInteger badgePollPresentForcedGeneration;
 @property (nonatomic, weak, nullable) UIView *overlayHostView;
 @property (nonatomic, assign) CGSize overlayHostBoundsSize;
 @end
@@ -10737,15 +10740,45 @@ static void LCUpdaterOpenSourceManagement(UITabBarController *tabs) {
 }
 
 - (void)noteInstallHandoff {
+    [self noteInstallHandoffForBundleIdentifier:nil
+                                  targetVersion:nil
+                             targetBuildVersion:nil];
+}
+
+- (void)noteInstallHandoffForBundleIdentifier:(NSString *)bundleIdentifier
+                                targetVersion:(NSString *)targetVersion
+                           targetBuildVersion:(NSString *)targetBuildVersion {
     if (![NSThread isMainThread]) {
-        dispatch_async(dispatch_get_main_queue(), ^{ [self noteInstallHandoff]; });
+        dispatch_async(dispatch_get_main_queue(), ^{
+            [self noteInstallHandoffForBundleIdentifier:bundleIdentifier
+                                         targetVersion:targetVersion
+                                    targetBuildVersion:targetBuildVersion];
+        });
         return;
+    }
+    // Archived-IPAs carry the archive version string "8.0.60 (123)";
+    // split it back into version + build for the landed check.
+    if (!targetBuildVersion.length && [targetVersion hasSuffix:@")"]) {
+        NSRange open = [targetVersion rangeOfString:@" (" options:NSBackwardsSearch];
+        if (open.location != NSNotFound && open.location > 0) {
+            NSString *build = [targetVersion substringWithRange:
+                NSMakeRange(open.location + 2,
+                            targetVersion.length - open.location - 3)];
+            if (build.length) {
+                targetBuildVersion = build;
+                targetVersion = [targetVersion substringToIndex:open.location];
+            }
+        }
     }
     // Returning from LiveContainer's in-process install flow does not
     // reliably fire DidBecomeActive (confirmed on device), so poll:
-    // rescan installed apps every 4s for up to ~3min until the update
-    // count changes from its pre-handoff value.
+    // cache-only rescans every 4s for up to ~3min until the installed
+    // version matches the target, or the update count changes.
+    _badgePollGeneration++;
     _badgeRefreshPending = YES;
+    _badgePollTargetBundleIdentifier = bundleIdentifier.length ? bundleIdentifier : nil;
+    _badgePollTargetVersion = targetVersion.length ? targetVersion : nil;
+    _badgePollTargetBuildVersion = targetBuildVersion.length ? targetBuildVersion : nil;
     _preHandoffBadgeCount = _badgeCount;
     _badgePollDeadline = [NSDate timeIntervalSinceReferenceDate] + 180.0;
     [self stopBadgePollTimer];
@@ -10764,36 +10797,68 @@ static void LCUpdaterOpenSourceManagement(UITabBarController *tabs) {
     _badgePollInFlight = NO;
 }
 
+/// Ends the poll: bumps the generation so any tick completion still in
+/// flight is ignored instead of acting on a superseded handoff.
+- (void)finishBadgePoll {
+    _badgePollGeneration++;
+    _badgeRefreshPending = NO;
+    _badgePollTargetBundleIdentifier = nil;
+    _badgePollTargetVersion = nil;
+    _badgePollTargetBuildVersion = nil;
+    [self stopBadgePollTimer];
+}
+
+- (BOOL)badgePollTargetLandedInSnapshot:(LCUpdaterSnapshot *)snapshot {
+    if (!_badgePollTargetBundleIdentifier.length ||
+        !_badgePollTargetVersion.length) {
+        return NO;
+    }
+    for (LCInstalledApp *app in snapshot.installedApps ?: @[]) {
+        if ([app.bundleIdentifier caseInsensitiveCompare:
+                _badgePollTargetBundleIdentifier] == NSOrderedSame) {
+            return LCUpdaterVersionMatchesInstalled(_badgePollTargetVersion,
+                                                    _badgePollTargetBuildVersion,
+                                                    app.version,
+                                                    app.buildVersion);
+        }
+    }
+    return NO;
+}
+
 - (void)badgePollTick {
     if (!_badgeRefreshPending) {
         [self stopBadgePollTimer];
         return;
     }
     if ([NSDate timeIntervalSinceReferenceDate] > _badgePollDeadline) {
-        _badgeRefreshPending = NO;
-        [self stopBadgePollTimer];
+        // One final (full) refresh before stopping, so an install that
+        // landed just past the deadline still clears the badge.
+        [self finishBadgePoll];
+        [self refreshBadgeAfterInstall];
         return;
     }
     if (_badgePollInFlight) {
         return;
     }
     _badgePollInFlight = YES;
+    NSUInteger generation = _badgePollGeneration;
     __weak typeof(self) weakSelf = self;
-    // Cache-respecting refresh: installed apps are rescanned every
-    // build, source data comes from cache — cheap enough to poll and
-    // exactly what changes after an install.
-    [[LCUpdaterService sharedService] refreshAllIfNeededWithCompletion:^(LCUpdaterSnapshot *snapshot) {
+    // Cache-only refresh: installed apps are rescanned, source data
+    // comes from cache/previous snapshot — no network per tick,
+    // whatever the TTL (0 included) or previous source errors.
+    [[LCUpdaterService sharedService] refreshCacheOnlyWithCompletion:^(LCUpdaterSnapshot *snapshot) {
         LCUpdaterUI *strongSelf = weakSelf;
-        if (!strongSelf) {
-            return;
+        if (!strongSelf || generation != strongSelf->_badgePollGeneration ||
+            !strongSelf->_badgeRefreshPending) {
+            return; // superseded handoff; do not touch its state
         }
         strongSelf->_badgePollInFlight = NO;
         [strongSelf updateBadgeWithSnapshot:snapshot];
         [[NSNotificationCenter defaultCenter]
             postNotificationName:LCUpdaterSnapshotDidRefreshNotification object:snapshot];
-        if (snapshot.updateCount != strongSelf->_preHandoffBadgeCount) {
-            strongSelf->_badgeRefreshPending = NO;
-            [strongSelf stopBadgePollTimer];
+        if ([strongSelf badgePollTargetLandedInSnapshot:snapshot] ||
+            snapshot.updateCount != strongSelf->_preHandoffBadgeCount) {
+            [strongSelf finishBadgePoll];
             // Full forced pass once the install landed (tweak + plugin).
             [strongSelf refreshBadgeAfterInstall];
         }
@@ -11184,7 +11249,13 @@ static void LCUpdaterOpenSourceManagement(UITabBarController *tabs) {
         }
     }
     [host presentViewController:tabs animated:YES completion:nil];
-    if (_badgeRefreshPending) {
+    if (_badgeRefreshPending &&
+        _badgePollPresentForcedGeneration != _badgePollGeneration) {
+        // Opening the manager right after an install: one full forced
+        // refresh (the poll keeps running until the target lands).
+        _badgePollPresentForcedGeneration = _badgePollGeneration;
+        [self refreshBadgeAfterInstall];
+    } else if (_badgeRefreshPending) {
         [self badgePollTick];
     }
     if (![LCUpdaterService sharedService].latestSnapshot) {

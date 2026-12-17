@@ -144,7 +144,6 @@ static NSDictionary<NSString *, NSString *> *LCUpdaterEnglishStrings(void) {
             @"历史版本 · %lu": @"Version History · %lu",
             @"历史版本": @"Version History",
             @"发现插件更新": @"Update Available",
-            @"插件更新已变化，已重新检查，请确认后再更新。": @"The plugin update changed. It has been rechecked; please confirm before updating.",
             @"发现新版本 %@": @"Version %@ Available",
             @"发现新版本 %@。": @"Version %@ is available.",
             @"发现新版本": @"New Version Available",

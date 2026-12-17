@@ -1054,6 +1054,14 @@ static NSArray<NSDictionary *> *LCUpdaterDylibAssetsInReleaseJSON(NSDictionary *
 
 - (void)installLatestWithProgress:(void (^)(int64_t, int64_t))progress
                        completion:(void (^)(BOOL, NSString *, BOOL))completion {
+    [self installInfo:self.latestInfo progress:progress completion:completion];
+}
+
+/// Installs exactly the captured offer; latestInfo is never re-read, so
+/// a background check replacing the offer cannot change what installs.
+- (void)installInfo:(LCUpdaterSelfUpdateInfo *)info
+           progress:(void (^)(int64_t, int64_t))progress
+         completion:(void (^)(BOOL, NSString *, BOOL))completion {
     void (^done)(BOOL, NSString *, BOOL) = ^(BOOL ok, NSString *message, BOOL restart) {
         dispatch_async(dispatch_get_main_queue(), ^{
             if (completion) {
@@ -1065,7 +1073,6 @@ static NSArray<NSDictionary *> *LCUpdaterDylibAssetsInReleaseJSON(NSDictionary *
         done(NO, LCLocalized(@"请在 LiveContainer 主界面中更新插件。"), NO);
         return;
     }
-    LCUpdaterSelfUpdateInfo *info = self.latestInfo;
     if (!info.isNewer || (!info.apiAssetURL && !info.browserDownloadURL)) {
         done(NO, LCLocalized(@"没有可安装的新版本。请先检查更新。"), NO);
         return;
@@ -1145,7 +1152,12 @@ static NSArray<NSDictionary *> *LCUpdaterDylibAssetsInReleaseJSON(NSDictionary *
             if (ok) {
                 // Offer consumed: clear it and notify so badge/banner/
                 // Settings stop showing the just-installed update.
-                strongSelf->_latestInfo = nil;
+                LCUpdaterSelfUpdateInfo *cached = strongSelf->_latestInfo;
+                if (cached == info ||
+                    ([cached.version isEqualToString:info.version ?: @""] &&
+                     [cached.tagName isEqualToString:info.tagName ?: @""])) {
+                    strongSelf->_latestInfo = nil;
+                }
                 dispatch_async(dispatch_get_main_queue(), ^{
                     [[NSNotificationCenter defaultCenter]
                         postNotificationName:LCUpdaterSelfUpdateDidChangeNotification

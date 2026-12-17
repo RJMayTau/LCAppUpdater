@@ -111,6 +111,13 @@ BOOL LCUpdaterBetaChannelEnabled(void);
 - (void)installLatestWithProgress:(nullable void (^)(int64_t received, int64_t expected))progress
                        completion:(void (^)(BOOL success, NSString *message, BOOL needsRestart))completion;
 
+/// Install exactly this captured offer (the one shown to the user),
+/// without re-reading latestInfo, which a background check may have
+/// replaced while the confirm sheet was up.
+- (void)installInfo:(LCUpdaterSelfUpdateInfo *)info
+           progress:(nullable void (^)(int64_t received, int64_t expected))progress
+         completion:(void (^)(BOOL success, NSString *message, BOOL needsRestart))completion;
+
 - (BOOL)restartLiveContainer:(NSError * _Nullable * _Nullable)error;
 @end
 
