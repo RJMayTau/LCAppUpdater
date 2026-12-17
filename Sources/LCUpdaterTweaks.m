@@ -3,6 +3,7 @@
 // Copyright (c) 2026 LCAppUpdater contributors. MIT License.
 
 #import "LCUpdaterTweaks.h"
+#import "LCUpdaterBadgePolicy.h"
 #import "LCUpdaterCore.h"
 #import "LCUpdaterDownloadURLPolicy.h"
 #import "LCUpdaterDeb.h"
@@ -1083,59 +1084,39 @@ static NSString *LCUpdaterVersionFromFileName(NSString *fileName) {
     return relative.length ? relative : nil;
 }
 
-- (BOOL)cachedResultIsStale:(LCUpdaterTweakUpdateInfo *)info
-           forRelativePath:(NSString *)relativePath {
-    LCUpdaterTweakSource *current = [self sourceForRelativePath:relativePath];
-    if (!current) {
-        return YES;
+/// Cached results reduced to badge-policy entries (counting and
+/// stale-pruning decisions live in LCUpdaterBadgePolicy, tested).
+- (NSArray<LCUpdaterBadgePolicyEntry *> *)badgePolicyEntries {
+    NSMutableArray<LCUpdaterBadgePolicyEntry *> *entries = [NSMutableArray array];
+    for (NSString *key in self.sharedUpdateResults) {
+        LCUpdaterTweakUpdateInfo *info = self.sharedUpdateResults[key];
+        LCUpdaterBadgePolicyEntry *entry = [[LCUpdaterBadgePolicyEntry alloc] init];
+        entry.relativePath = key;
+        entry.available = info.available;
+        entry.resultFingerprint = info.sourceFingerprint ?: @"";
+        LCUpdaterTweakSource *current = [self sourceForRelativePath:key];
+        entry.currentFingerprint = current
+            ? [LCUpdaterTweakManager fingerprintForSource:current] : nil;
+        [entries addObject:entry];
     }
-    return info.sourceFingerprint.length &&
-        ![info.sourceFingerprint isEqualToString:
-            [LCUpdaterTweakManager fingerprintForSource:current]];
+    return entries;
 }
 
 - (void)pruneStaleUpdateResults {
-    BOOL pruned = NO;
-    for (NSString *key in [self.sharedUpdateResults.allKeys copy]) {
-        if ([self cachedResultIsStale:self.sharedUpdateResults[key]
-                      forRelativePath:key]) {
-            [self discardCachedUpdateResultsForRelativePath:key notify:NO];
-            pruned = YES;
-        }
+    NSArray<NSString *> *staleKeys =
+        LCUpdaterBadgeStaleKeys([self badgePolicyEntries]);
+    for (NSString *key in staleKeys) {
+        [self discardCachedUpdateResultsForRelativePath:key notify:NO];
     }
-    if (pruned) {
+    if (staleKeys.count) {
         [[NSNotificationCenter defaultCenter]
             postNotificationName:LCUpdaterTweakUpdatesDidChangeNotification object:nil];
     }
 }
 
 - (NSUInteger)availableTweakUpdateCount {
-    NSString *own = [self ownRelativePath];
-    NSUInteger count = 0;
-    for (NSString *key in self.sharedUpdateResults) {
-        if (own.length && ([key isEqualToString:own] ||
-                           [key isEqualToString:[own stringByAppendingString:@".disabled"]])) {
-            continue;
-        }
-        // Own path unresolved (path forms can disagree: home vs App
-        // Group, /var vs /private/var): only a TOP-LEVEL file with the
-        // plugin's name can be the plugin itself. A nested managed
-        // tweak that happens to share the name still counts.
-        if (!own.length && ![key containsString:@"/"]) {
-            NSString *base = key.lowercaseString;
-            if ([base isEqualToString:@"lcappupdater.dylib"] ||
-                [base isEqualToString:@"lcappupdater.dylib.disabled"]) {
-                continue;
-            }
-        }
-        LCUpdaterTweakUpdateInfo *info = self.sharedUpdateResults[key];
-        if (!info.available ||
-            [self cachedResultIsStale:info forRelativePath:key]) {
-            continue;
-        }
-        count++;
-    }
-    return count;
+    return LCUpdaterBadgeTweakUpdateCount([self badgePolicyEntries],
+                                          [self ownRelativePath]);
 }
 
 - (void)checkAllTweakUpdatesInBackgroundIfNeeded {

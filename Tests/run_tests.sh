@@ -124,3 +124,15 @@ xcrun clang \
   -o "$PRESENTATION_POLICY_OUT"
 
 "$PRESENTATION_POLICY_OUT"
+
+BADGE_POLICY_OUT="${TMPDIR:-/tmp}/lcappupdater-badge-policy-tests"
+
+xcrun clang \
+  -fobjc-arc \
+  -framework Foundation \
+  -I "$ROOT/Sources" \
+  "$ROOT/Sources/LCUpdaterBadgePolicy.m" \
+  "$ROOT/Tests/LCUpdaterBadgePolicyTests.m" \
+  -o "$BADGE_POLICY_OUT"
+
+"$BADGE_POLICY_OUT"
