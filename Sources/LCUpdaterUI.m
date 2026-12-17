@@ -226,6 +226,228 @@ static UIView *LCUpdaterPillRowWithControl(UIScrollView *pillScrollView,
     return row;
 }
 
+
+/// Scroll-linked collapsing top stack (Hui 2026-12-17): as the user
+/// scrolls up past ~60pt the auxiliary rows (refresh-status line,
+/// pill row / Downloads row, sort-layout control) shrink 1:1 with
+/// the scroll delta and fade, like the iOS large title; scrolling
+/// down regrows them. Content offset is compensated by the height
+/// change so content stays finger-locked (no jump). On release the
+/// stack snaps to the nearest state with a spring. Coordinated with
+/// navigationItem.hidesSearchBarWhenScrolling + setContentScrollView:,
+/// which collapse the search bar and large title natively.
+/// Pull-to-refresh (negative offset) always restores.
+@interface LCUpdaterTopBarCollapser : NSObject
+- (instancetype)initWithStack:(UIView *)stack hostView:(UIView *)hostView;
+- (void)handleScrollView:(UIScrollView *)scrollView;
+- (void)scrollViewDidEndDragging:(UIScrollView *)scrollView
+                    willDecelerate:(BOOL)decelerate
+                         velocity:(CGPoint)velocity;
+- (void)scrollViewDidEndDecelerating:(UIScrollView *)scrollView;
+- (void)expandAnimated:(BOOL)animated;
+@end
+
+@implementation LCUpdaterTopBarCollapser {
+    __weak UIView *_stack;
+    __weak UIView *_hostView;
+    NSLayoutConstraint *_heightConstraint;
+    __weak UIScrollView *_trackedScrollView;
+    CGFloat _lastOffset;
+    CGFloat _expandedHeight;
+    CGFloat _currentHeight;
+    BOOL _heightKnown;
+    BOOL _adjustingOffset;
+    BOOL _snapping;
+}
+- (instancetype)initWithStack:(UIView *)stack hostView:(UIView *)hostView {
+    self = [super init];
+    if (self) {
+        _stack = stack;
+        _hostView = hostView;
+        stack.clipsToBounds = YES;
+        _heightConstraint = [stack.heightAnchor constraintEqualToConstant:0];
+    }
+    return self;
+}
+- (CGFloat)measureExpandedHeight {
+    CGFloat width = _stack.bounds.size.width;
+    if (width < 1) {
+        width = _hostView.bounds.size.width;
+    }
+    CGSize fitting = [_stack systemLayoutSizeFittingSize:CGSizeMake(width, 0)
+        withHorizontalFittingPriority:UILayoutPriorityRequired
+        verticalFittingPriority:UILayoutPriorityFittingSizeLevel];
+    return MAX(fitting.height, 0);
+}
+- (CGFloat)progress {
+    return _expandedHeight > 0
+        ? 1 - _currentHeight / _expandedHeight : 0;
+}
+/// Applies a height change, compensating the scroll offset by the
+/// same amount so on-screen content does not jump.
+- (void)applyHeight:(CGFloat)height scrollView:(UIScrollView *)scrollView {
+    height = MIN(MAX(height, 0), _expandedHeight);
+    CGFloat change = height - _currentHeight;
+    if (fabs(change) < 0.01) {
+        return;
+    }
+    _currentHeight = height;
+    _heightConstraint.constant = height;
+    _heightConstraint.active = YES;
+    _stack.alpha = 1 - [self progress];
+    _stack.userInteractionEnabled = [self progress] < 0.5;
+    if (scrollView) {
+        CGFloat minOffset = -scrollView.adjustedContentInset.top;
+        CGFloat target = MAX(scrollView.contentOffset.y + change, minOffset);
+        if (fabs(target - scrollView.contentOffset.y) > 0.01) {
+            _adjustingOffset = YES;
+            scrollView.contentOffset =
+                CGPointMake(scrollView.contentOffset.x, target);
+            _adjustingOffset = NO;
+        }
+        _lastOffset = scrollView.contentOffset.y +
+            scrollView.adjustedContentInset.top;
+    }
+    [_hostView layoutIfNeeded];
+    if (height >= _expandedHeight - 0.01) {
+        _heightConstraint.active = NO;
+        _stack.alpha = 1;
+        _stack.userInteractionEnabled = YES;
+        [_hostView layoutIfNeeded];
+    }
+}
+- (void)snapToHeight:(CGFloat)target scrollView:(UIScrollView *)scrollView {
+    if (!_heightKnown || fabs(_currentHeight - target) < 0.01) {
+        return;
+    }
+    _snapping = YES;
+    CGFloat change = target - _currentHeight;
+    _currentHeight = target;
+    _heightConstraint.constant = target;
+    _heightConstraint.active = YES;
+    void (^animations)(void) = ^{
+        self->_stack.alpha = target <= 0.01 ? 0 : 1;
+        if (scrollView) {
+            CGFloat minOffset = -scrollView.adjustedContentInset.top;
+            CGFloat offset = MAX(scrollView.contentOffset.y + change,
+                                 minOffset);
+            self->_adjustingOffset = YES;
+            scrollView.contentOffset =
+                CGPointMake(scrollView.contentOffset.x, offset);
+            self->_adjustingOffset = NO;
+        }
+        [self->_hostView layoutIfNeeded];
+    };
+    void (^completion)(BOOL) = ^(__unused BOOL finished) {
+        self->_snapping = NO;
+        self->_stack.userInteractionEnabled = target > 0.01;
+        if (target >= self->_expandedHeight - 0.01) {
+            self->_heightConstraint.active = NO;
+            self->_stack.alpha = 1;
+            [self->_hostView layoutIfNeeded];
+        }
+        if (scrollView) {
+            self->_lastOffset = scrollView.contentOffset.y +
+                scrollView.adjustedContentInset.top;
+        }
+    };
+    if (@available(iOS 15.0, *)) {
+        [UIView animateWithDuration:0.35 delay:0
+            usingSpringWithDamping:0.9 initialSpringVelocity:0
+            options:UIViewAnimationOptionCurveEaseOut |
+                    UIViewAnimationOptionBeginFromCurrentState
+            animations:animations completion:completion];
+    } else {
+        [UIView animateWithDuration:0.35 delay:0
+            options:UIViewAnimationOptionCurveEaseOut |
+                    UIViewAnimationOptionBeginFromCurrentState
+            animations:animations completion:completion];
+    }
+}
+- (void)expandAnimated:(BOOL)animated {
+    if (!_heightKnown) {
+        return;
+    }
+    if (_trackedScrollView) {
+        _lastOffset = _trackedScrollView.contentOffset.y +
+            _trackedScrollView.adjustedContentInset.top;
+    }
+    if (animated) {
+        [self snapToHeight:_expandedHeight scrollView:_trackedScrollView];
+    } else {
+        [self applyHeight:_expandedHeight scrollView:nil];
+    }
+}
+- (void)handleScrollView:(UIScrollView *)scrollView {
+    if (_adjustingOffset || _snapping) {
+        _lastOffset = scrollView.contentOffset.y +
+            scrollView.adjustedContentInset.top;
+        return;
+    }
+    CGFloat offset = scrollView.contentOffset.y +
+        scrollView.adjustedContentInset.top;
+    if (scrollView != _trackedScrollView) {
+        _trackedScrollView = scrollView;
+        _lastOffset = offset;
+        if (offset <= 8) {
+            [self expandAnimated:YES];
+        }
+        return;
+    }
+    if ([self progress] <= 0.001) {
+        _expandedHeight = [self measureExpandedHeight];
+        _currentHeight = _expandedHeight;
+        _heightKnown = _expandedHeight > 0;
+    }
+    if (!_heightKnown) {
+        _lastOffset = offset;
+        return;
+    }
+    CGFloat maxOffset = scrollView.contentSize.height +
+        scrollView.adjustedContentInset.bottom - scrollView.bounds.size.height;
+    CGFloat delta = offset - _lastOffset;
+    _lastOffset = offset;
+    if (offset <= 8 || maxOffset <= 60) {
+        if ([self progress] > 0.001) {
+            [self snapToHeight:_expandedHeight scrollView:scrollView];
+        }
+        return;
+    }
+    if (delta > 0 && offset > 60 && _currentHeight > 0) {
+        [self applyHeight:_currentHeight - delta scrollView:scrollView];
+    } else if (delta < 0 && _currentHeight < _expandedHeight) {
+        [self applyHeight:_currentHeight - delta scrollView:scrollView];
+    }
+}
+- (void)snapScrollView:(UIScrollView *)scrollView velocity:(CGPoint)velocity {
+    if (!_heightKnown) {
+        return;
+    }
+    CGFloat progress = [self progress];
+    if (progress <= 0.001 || progress >= 0.999) {
+        return;
+    }
+    BOOL collapse = progress > 0.5;
+    if (velocity.y < -500) {
+        collapse = YES;
+    } else if (velocity.y > 500) {
+        collapse = NO;
+    }
+    [self snapToHeight:collapse ? 0 : _expandedHeight
+            scrollView:scrollView];
+}
+- (void)scrollViewDidEndDragging:(UIScrollView *)scrollView
+                    willDecelerate:(BOOL)decelerate
+                         velocity:(CGPoint)velocity {
+    if (!decelerate) {
+        [self snapScrollView:scrollView velocity:velocity];
+    }
+}
+- (void)scrollViewDidEndDecelerating:(UIScrollView *)scrollView {
+    [self snapScrollView:scrollView velocity:CGPointZero];
+}
+@end
+
 static NSString *LCUpdaterHostLocalizedString(NSString *key, NSString *fallback) {
     Class defaults = [NSUserDefaults class];
     SEL selector = NSSelectorFromString(@"lcMainBundle");
@@ -4919,6 +5141,7 @@ static void LCApplyBrowseButtonFont(UIButtonConfiguration *config);
     UIRefreshControl *_tableRefresh;
     UIRefreshControl *_collectionRefresh;
     CGFloat _lastLayoutWidth;
+    LCUpdaterTopBarCollapser *_topCollapser;
 }
 - (void)loadView {
     self.view = [[LCUpdaterExpandedHitRootView alloc] initWithFrame:UIScreen.mainScreen.bounds];
@@ -4937,7 +5160,7 @@ static void LCApplyBrowseButtonFont(UIButtonConfiguration *config);
     _search.searchBar.placeholder = LCLocalized(@"搜索应用、包名或来源");
     _search.searchBar.searchBarStyle = UISearchBarStyleMinimal;
     self.navigationItem.searchController = _search;
-    self.navigationItem.hidesSearchBarWhenScrolling = NO;
+    self.navigationItem.hidesSearchBarWhenScrolling = YES;
     self.definesPresentationContext = YES;
     _preferenceStorage =
         [[LCUpdaterUserDefaultsStorage alloc] initWithUserDefaults:[NSUserDefaults standardUserDefaults]];
@@ -5009,6 +5232,7 @@ static void LCApplyBrowseButtonFont(UIButtonConfiguration *config);
     topStack.spacing = 6;
     topStack.translatesAutoresizingMaskIntoConstraints = NO;
     [self.view addSubview:topStack];
+    _topCollapser = [[LCUpdaterTopBarCollapser alloc] initWithStack:topStack hostView:self.view];
 
     _tableView = [[UITableView alloc] initWithFrame:CGRectZero style:UITableViewStyleInsetGrouped];
     _tableView.translatesAutoresizingMaskIntoConstraints = NO;
@@ -5104,6 +5328,7 @@ static void LCApplyBrowseButtonFont(UIButtonConfiguration *config);
 }
 - (void)viewWillAppear:(BOOL)animated {
     [super viewWillAppear:animated];
+    [_topCollapser expandAnimated:NO];
     LCUpdaterBrowseLayout layout = LCUpdaterLoadBrowseLayout(_preferenceStorage);
     if (layout != _layout) {
         _layout = layout;
@@ -5201,10 +5426,39 @@ static void LCApplyBrowseButtonFont(UIButtonConfiguration *config);
     }
     _items = items;
 }
+- (void)scrollViewDidScroll:(UIScrollView *)scrollView {
+    if (scrollView != _tableView && scrollView != _collectionView) {
+        return;
+    }
+    if (_search.isActive) {
+        [_topCollapser expandAnimated:YES];
+        return;
+    }
+    [_topCollapser handleScrollView:scrollView];
+}
+- (void)scrollViewDidEndDragging:(UIScrollView *)scrollView
+                  willDecelerate:(BOOL)decelerate {
+    if (scrollView != _tableView && scrollView != _collectionView) {
+        return;
+    }
+    [_topCollapser scrollViewDidEndDragging:scrollView
+                             willDecelerate:decelerate
+                                   velocity:[scrollView.panGestureRecognizer
+                                       velocityInView:scrollView]];
+}
+- (void)scrollViewDidEndDecelerating:(UIScrollView *)scrollView {
+    if (scrollView != _tableView && scrollView != _collectionView) {
+        return;
+    }
+    [_topCollapser scrollViewDidEndDecelerating:scrollView];
+}
 - (void)reloadContent {
     BOOL showTable = _layout == LCUpdaterBrowseLayoutList || _items.count == 0;
     _tableView.hidden = !showTable;
     _collectionView.hidden = showTable;
+    if (@available(iOS 15.0, *)) {
+        [self setContentScrollView:showTable ? _tableView : _collectionView];
+    }
     [_tableView reloadData];
     [_collectionView reloadData];
 }
@@ -5529,6 +5783,7 @@ typedef NS_ENUM(NSInteger, LCUpdaterInstalledFilter) {
     UIRefreshControl *_tableRefresh;
     UIRefreshControl *_collectionRefresh;
     CGFloat _lastLayoutWidth;
+    LCUpdaterTopBarCollapser *_topCollapser;
 }
 - (void)loadView {
     self.view = [[LCUpdaterExpandedHitRootView alloc] initWithFrame:UIScreen.mainScreen.bounds];
@@ -5546,7 +5801,7 @@ typedef NS_ENUM(NSInteger, LCUpdaterInstalledFilter) {
     _search.searchBar.placeholder = LCLocalized(@"搜索应用、包名或来源");
     _search.searchBar.searchBarStyle = UISearchBarStyleMinimal;
     self.navigationItem.searchController = _search;
-    self.navigationItem.hidesSearchBarWhenScrolling = NO;
+    self.navigationItem.hidesSearchBarWhenScrolling = YES;
     self.definesPresentationContext = YES;
     _preferenceStorage =
         [[LCUpdaterUserDefaultsStorage alloc] initWithUserDefaults:[NSUserDefaults standardUserDefaults]];
@@ -5591,6 +5846,7 @@ typedef NS_ENUM(NSInteger, LCUpdaterInstalledFilter) {
     topStack.spacing = 6;
     topStack.translatesAutoresizingMaskIntoConstraints = NO;
     [self.view addSubview:topStack];
+    _topCollapser = [[LCUpdaterTopBarCollapser alloc] initWithStack:topStack hostView:self.view];
 
     _tableView = [[UITableView alloc] initWithFrame:CGRectZero style:UITableViewStyleInsetGrouped];
     _tableView.translatesAutoresizingMaskIntoConstraints = NO;
@@ -5650,6 +5906,7 @@ typedef NS_ENUM(NSInteger, LCUpdaterInstalledFilter) {
 }
 - (void)viewWillAppear:(BOOL)animated {
     [super viewWillAppear:animated];
+    [_topCollapser expandAnimated:NO];
     LCUpdaterBrowseLayout layout = LCUpdaterLoadBrowseLayout(_preferenceStorage);
     if (layout != _layout) {
         _layout = layout;
@@ -5761,10 +6018,39 @@ typedef NS_ENUM(NSInteger, LCUpdaterInstalledFilter) {
     _items = items;
     [self refreshPills];
 }
+- (void)scrollViewDidScroll:(UIScrollView *)scrollView {
+    if (scrollView != _tableView && scrollView != _collectionView) {
+        return;
+    }
+    if (_search.isActive) {
+        [_topCollapser expandAnimated:YES];
+        return;
+    }
+    [_topCollapser handleScrollView:scrollView];
+}
+- (void)scrollViewDidEndDragging:(UIScrollView *)scrollView
+                  willDecelerate:(BOOL)decelerate {
+    if (scrollView != _tableView && scrollView != _collectionView) {
+        return;
+    }
+    [_topCollapser scrollViewDidEndDragging:scrollView
+                             willDecelerate:decelerate
+                                   velocity:[scrollView.panGestureRecognizer
+                                       velocityInView:scrollView]];
+}
+- (void)scrollViewDidEndDecelerating:(UIScrollView *)scrollView {
+    if (scrollView != _tableView && scrollView != _collectionView) {
+        return;
+    }
+    [_topCollapser scrollViewDidEndDecelerating:scrollView];
+}
 - (void)reloadContent {
     BOOL showTable = _layout == LCUpdaterBrowseLayoutList || _items.count == 0;
     _tableView.hidden = !showTable;
     _collectionView.hidden = showTable;
+    if (@available(iOS 15.0, *)) {
+        [self setContentScrollView:showTable ? _tableView : _collectionView];
+    }
     [_tableView reloadData];
     [_collectionView reloadData];
 }
@@ -7286,6 +7572,7 @@ static NSString *LCUpdaterBrowseEntryStableKey(LCSourceApp *app) {
     UIRefreshControl *_collectionRefresh;
     NSUInteger _searchGeneration;
     CGFloat _lastLayoutWidth;
+    LCUpdaterTopBarCollapser *_topCollapser;
     LCUpdaterBrowseStateResolution *_browseState;
     NSDictionary<NSString *, LCUpdaterSourceDisplayIdentity *> *_displayMap;
     NSString *_displayMapSignature;
@@ -7321,7 +7608,7 @@ static NSString *LCUpdaterBrowseEntryStableKey(LCSourceApp *app) {
     _search.searchBar.placeholder = LCLocalized(@"搜索应用、包名或源名称");
     _search.searchBar.searchBarStyle = UISearchBarStyleMinimal;
     self.navigationItem.searchController = _search;
-    self.navigationItem.hidesSearchBarWhenScrolling = NO;
+    self.navigationItem.hidesSearchBarWhenScrolling = YES;
     self.definesPresentationContext = YES;
 
     _preferenceStorage =
@@ -7412,6 +7699,7 @@ static NSString *LCUpdaterBrowseEntryStableKey(LCSourceApp *app) {
     topStack.spacing = 6;
     topStack.translatesAutoresizingMaskIntoConstraints = NO;
     [self.view addSubview:topStack];
+    _topCollapser = [[LCUpdaterTopBarCollapser alloc] initWithStack:topStack hostView:self.view];
 
     _tableView = [[UITableView alloc] initWithFrame:CGRectZero style:UITableViewStyleInsetGrouped];
     _tableView.translatesAutoresizingMaskIntoConstraints = NO;
@@ -7474,6 +7762,7 @@ static NSString *LCUpdaterBrowseEntryStableKey(LCSourceApp *app) {
 
 - (void)viewWillAppear:(BOOL)animated {
     [super viewWillAppear:animated];
+    [_topCollapser expandAnimated:NO];
     // Pick up layout/sort restored from a config backup while this page
     // already existed.
     LCUpdaterBrowseLayout layout = LCUpdaterLoadBrowseLayout(_preferenceStorage);
@@ -8231,12 +8520,41 @@ measuredSourceHeadsForCurrentSurfacesWithViewport:(CGFloat)viewport {
     }
 }
 
+- (void)scrollViewDidScroll:(UIScrollView *)scrollView {
+    if (scrollView != _tableView && scrollView != _collectionView) {
+        return;
+    }
+    if (_search.isActive) {
+        [_topCollapser expandAnimated:YES];
+        return;
+    }
+    [_topCollapser handleScrollView:scrollView];
+}
+- (void)scrollViewDidEndDragging:(UIScrollView *)scrollView
+                  willDecelerate:(BOOL)decelerate {
+    if (scrollView != _tableView && scrollView != _collectionView) {
+        return;
+    }
+    [_topCollapser scrollViewDidEndDragging:scrollView
+                             willDecelerate:decelerate
+                                   velocity:[scrollView.panGestureRecognizer
+                                       velocityInView:scrollView]];
+}
+- (void)scrollViewDidEndDecelerating:(UIScrollView *)scrollView {
+    if (scrollView != _tableView && scrollView != _collectionView) {
+        return;
+    }
+    [_topCollapser scrollViewDidEndDecelerating:scrollView];
+}
 - (void)updateContentVisibility {
     // Empty states always render in the table so the existing empty cell
     // (with its add-source / retry actions) covers every layout.
     BOOL showTable = _layout == LCUpdaterBrowseLayoutList || _entries.count == 0;
     _tableView.hidden = !showTable;
     _collectionView.hidden = showTable;
+    if (@available(iOS 15.0, *)) {
+        [self setContentScrollView:showTable ? _tableView : _collectionView];
+    }
 }
 
 - (void)updateSearchResultsForSearchController:(UISearchController *)searchController {
