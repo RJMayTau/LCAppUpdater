@@ -236,7 +236,9 @@ static UIView *LCUpdaterPillRowWithControl(UIScrollView *pillScrollView,
 /// stack snaps to the nearest state with a spring. Coordinated with
 /// navigationItem.hidesSearchBarWhenScrolling + setContentScrollView:,
 /// which collapse the search bar and large title natively.
-/// Pull-to-refresh (negative offset) always restores.
+/// Pull-to-refresh (negative offset) freezes the header; expansion
+/// near the top happens only via snap on reaching the top, never
+/// progressively, and offset compensation never runs there.
 @interface LCUpdaterTopBarCollapser : NSObject
 - (instancetype)initWithStack:(UIView *)stack hostView:(UIView *)hostView;
 - (void)handleScrollView:(UIScrollView *)scrollView;
@@ -285,7 +287,9 @@ static UIView *LCUpdaterPillRowWithControl(UIScrollView *pillScrollView,
 }
 /// Applies a height change, compensating the scroll offset by the
 /// same amount so on-screen content does not jump.
-- (void)applyHeight:(CGFloat)height scrollView:(UIScrollView *)scrollView {
+- (void)applyHeight:(CGFloat)height
+         scrollView:(UIScrollView *)scrollView
+         compensate:(BOOL)compensate {
     height = MIN(MAX(height, 0), _expandedHeight);
     CGFloat change = height - _currentHeight;
     if (fabs(change) < 0.01) {
@@ -296,7 +300,7 @@ static UIView *LCUpdaterPillRowWithControl(UIScrollView *pillScrollView,
     _heightConstraint.active = YES;
     _stack.alpha = 1 - [self progress];
     _stack.userInteractionEnabled = [self progress] < 0.5;
-    if (scrollView) {
+    if (scrollView && compensate) {
         CGFloat minOffset = -scrollView.adjustedContentInset.top;
         CGFloat target = MAX(scrollView.contentOffset.y + change, minOffset);
         if (fabs(target - scrollView.contentOffset.y) > 0.01) {
@@ -305,6 +309,8 @@ static UIView *LCUpdaterPillRowWithControl(UIScrollView *pillScrollView,
                 CGPointMake(scrollView.contentOffset.x, target);
             _adjustingOffset = NO;
         }
+    }
+    if (scrollView) {
         _lastOffset = scrollView.contentOffset.y +
             scrollView.adjustedContentInset.top;
     }
@@ -322,12 +328,20 @@ static UIView *LCUpdaterPillRowWithControl(UIScrollView *pillScrollView,
     }
     _snapping = YES;
     CGFloat change = target - _currentHeight;
+    // Compensating near the top fights pull-to-refresh and the
+    // scroll view's own rubber-banding (ghosting on pull-down);
+    // only compensate when snapped mid-scroll.
+    CGFloat snapOffset = scrollView
+        ? scrollView.contentOffset.y + scrollView.adjustedContentInset.top
+        : 0;
+    BOOL compensate = scrollView && snapOffset > 60 &&
+        !scrollView.refreshControl.isRefreshing;
     _currentHeight = target;
     _heightConstraint.constant = target;
     _heightConstraint.active = YES;
     void (^animations)(void) = ^{
         self->_stack.alpha = target <= 0.01 ? 0 : 1;
-        if (scrollView) {
+        if (compensate) {
             CGFloat minOffset = -scrollView.adjustedContentInset.top;
             CGFloat offset = MAX(scrollView.contentOffset.y + change,
                                  minOffset);
@@ -375,7 +389,7 @@ static UIView *LCUpdaterPillRowWithControl(UIScrollView *pillScrollView,
     if (animated) {
         [self snapToHeight:_expandedHeight scrollView:_trackedScrollView];
     } else {
-        [self applyHeight:_expandedHeight scrollView:nil];
+        [self applyHeight:_expandedHeight scrollView:nil compensate:NO];
     }
 }
 - (void)handleScrollView:(UIScrollView *)scrollView {
@@ -386,6 +400,14 @@ static UIView *LCUpdaterPillRowWithControl(UIScrollView *pillScrollView,
     }
     CGFloat offset = scrollView.contentOffset.y +
         scrollView.adjustedContentInset.top;
+    if (scrollView.refreshControl.isRefreshing || offset < 0) {
+        // Pull-to-refresh territory: freeze header state. Progressive
+        // expansion + offset compensation here fights the refresh
+        // control and rubber-banding, causing ghosting on pull-down.
+        _trackedScrollView = scrollView;
+        _lastOffset = offset;
+        return;
+    }
     if (scrollView != _trackedScrollView) {
         _trackedScrollView = scrollView;
         _lastOffset = offset;
@@ -414,13 +436,32 @@ static UIView *LCUpdaterPillRowWithControl(UIScrollView *pillScrollView,
         return;
     }
     if (delta > 0 && offset > 60 && _currentHeight > 0) {
-        [self applyHeight:_currentHeight - delta scrollView:scrollView];
-    } else if (delta < 0 && _currentHeight < _expandedHeight) {
-        [self applyHeight:_currentHeight - delta scrollView:scrollView];
+        // Actively collapsing mid-scroll: compensate so content
+        // stays finger-locked.
+        [self applyHeight:_currentHeight - delta
+               scrollView:scrollView compensate:YES];
+    } else if (delta < 0 && offset > 60 &&
+               _currentHeight < _expandedHeight) {
+        // Progressive expansion only mid-scroll. At/near the top
+        // (offset <= 60) expansion happens solely via the snap
+        // above when the top is reached, with no compensation.
+        [self applyHeight:_currentHeight - delta
+               scrollView:scrollView compensate:YES];
     }
 }
 - (void)snapScrollView:(UIScrollView *)scrollView velocity:(CGPoint)velocity {
-    if (!_heightKnown) {
+    if (!_heightKnown || scrollView.refreshControl.isRefreshing) {
+        return;
+    }
+    CGFloat offset = scrollView.contentOffset.y +
+        scrollView.adjustedContentInset.top;
+    if (offset < 0) {
+        return;
+    }
+    if (offset <= 8) {
+        if ([self progress] > 0.001) {
+            [self snapToHeight:_expandedHeight scrollView:scrollView];
+        }
         return;
     }
     CGFloat progress = [self progress];
