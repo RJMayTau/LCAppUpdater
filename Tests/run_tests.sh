@@ -142,6 +142,7 @@ HIT_POLICY_OUT="${TMPDIR:-/tmp}/lcappupdater-hit-policy-tests"
 xcrun clang \
   -fobjc-arc \
   -framework Foundation \
+  -framework CoreGraphics \
   -I "$ROOT/Sources" \
   "$ROOT/Sources/LCUpdaterHitPolicy.m" \
   "$ROOT/Tests/LCUpdaterHitPolicyTests.m" \
