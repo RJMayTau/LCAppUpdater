@@ -2796,7 +2796,7 @@ typedef NS_ENUM(NSInteger, LCUpdaterSourceHealth) {
 /// length. Scales with Dynamic Type fonts.
 static CGFloat LCUpdaterGridCellHeight(void) {
     CGFloat height = 8 + 48 + 4 + 8;
-    height += ceil(LCScaledFont(13, UIFontWeightSemibold).lineHeight) * 2;
+    height += ceil(LCScaledFont(13, UIFontWeightSemibold).lineHeight);
     height += 2 + ceil(LCScaledMono(12, UIFontWeightMedium).lineHeight);
     height += 2 + ceil(LCScaledFont(11, UIFontWeightSemibold).lineHeight);
     return height;
@@ -2837,7 +2837,7 @@ static CGFloat LCUpdaterGridCellHeight(void) {
         _nameLabel.font = LCScaledFont(13, UIFontWeightSemibold);
         _nameLabel.textColor = [UIColor labelColor];
         _nameLabel.textAlignment = NSTextAlignmentCenter;
-        _nameLabel.numberOfLines = 2;
+        _nameLabel.numberOfLines = 1;
         _nameLabel.lineBreakMode = NSLineBreakByTruncatingTail;
         _nameLabel.adjustsFontForContentSizeCategory = YES;
         _nameLabel.translatesAutoresizingMaskIntoConstraints = NO;
