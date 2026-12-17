@@ -4331,6 +4331,39 @@ static NSString *LCUpdaterDownloadsSummary(void) {
     return LCLocalized(@"暂无下载");
 }
 
+/// Compact right-side text for the Updates tab Downloads row: just the
+/// stored size ("5 MB"), prefixed by active counts when present
+/// ("下载中 1 · 5 MB"); "暂无下载" when empty. The full summary above
+/// stays for Settings and VoiceOver.
+static NSString *LCUpdaterDownloadsCompactSummary(void) {
+    LCUpdaterAppDownloadManager *manager = [LCUpdaterAppDownloadManager sharedManager];
+    NSUInteger downloading = 0;
+    NSUInteger paused = 0;
+    for (LCUpdaterAppDownload *download in [manager allDownloads]) {
+        if (download.state == LCUpdaterAppDownloadStateDownloading) {
+            downloading++;
+        } else if (download.state == LCUpdaterAppDownloadStatePaused) {
+            paused++;
+        }
+    }
+    NSMutableArray<NSString *> *parts = [NSMutableArray array];
+    if (downloading > 0) {
+        [parts addObject:LCLocalizedFormat(@"下载中 %lu", (unsigned long)downloading)];
+    }
+    if (paused > 0) {
+        [parts addObject:LCLocalizedFormat(@"已暂停 %lu", (unsigned long)paused)];
+    }
+    int64_t total = [manager totalArchivedBytes];
+    NSString *stored = LCFormatSize(@(total));
+    if (stored.length && total > 0) {
+        [parts addObject:stored];
+    }
+    if (parts.count == 0) {
+        return LCLocalized(@"暂无下载");
+    }
+    return [parts componentsJoinedByString:@" · "];
+}
+
 /// In-progress download row: name + version, status line, progress bar,
 /// and two small text buttons (pause/resume + cancel/retry). These are
 /// not the 68x30 install/update pills — those stay on install rows only.
@@ -4860,6 +4893,7 @@ static void LCApplyBrowseButtonFont(UIButtonConfiguration *config);
     LCUpdaterSortLayoutControl *_sortLayoutControl;
     UILabel *_countLabel;
     UIButton *_downloadsButton;
+    UILabel *_downloadsSummaryLabel;
     UITableView *_tableView;
     UICollectionView *_collectionView;
     UIRefreshControl *_tableRefresh;
@@ -4935,6 +4969,19 @@ static void LCApplyBrowseButtonFont(UIButtonConfiguration *config);
         [downloadsChevron.widthAnchor constraintEqualToConstant:12],
         [downloadsChevron.heightAnchor constraintEqualToConstant:16]
     ]];
+    _downloadsSummaryLabel = [[UILabel alloc] init];
+    _downloadsSummaryLabel.font = [UIFont systemFontOfSize:13];
+    _downloadsSummaryLabel.textColor = [UIColor secondaryLabelColor];
+    _downloadsSummaryLabel.textAlignment = NSTextAlignmentRight;
+    _downloadsSummaryLabel.adjustsFontForContentSizeCategory = YES;
+    _downloadsSummaryLabel.userInteractionEnabled = NO;
+    _downloadsSummaryLabel.translatesAutoresizingMaskIntoConstraints = NO;
+    [_downloadsButton addSubview:_downloadsSummaryLabel];
+    [NSLayoutConstraint activateConstraints:@[
+        [_downloadsSummaryLabel.trailingAnchor constraintEqualToAnchor:downloadsChevron.leadingAnchor constant:-6],
+        [_downloadsSummaryLabel.centerYAnchor constraintEqualToAnchor:_downloadsButton.centerYAnchor],
+        [_downloadsSummaryLabel.leadingAnchor constraintGreaterThanOrEqualToAnchor:_downloadsButton.leadingAnchor constant:140]
+    ]];
     UIView *downloadsWrap = [[UIView alloc] init];
     downloadsWrap.translatesAutoresizingMaskIntoConstraints = NO;
     [downloadsWrap addSubview:_downloadsButton];
@@ -4943,7 +4990,7 @@ static void LCApplyBrowseButtonFont(UIButtonConfiguration *config);
         [_downloadsButton.trailingAnchor constraintEqualToAnchor:downloadsWrap.trailingAnchor constant:-16],
         [_downloadsButton.topAnchor constraintEqualToAnchor:downloadsWrap.topAnchor],
         [_downloadsButton.bottomAnchor constraintEqualToAnchor:downloadsWrap.bottomAnchor],
-        [_downloadsButton.heightAnchor constraintGreaterThanOrEqualToConstant:44]
+        [_downloadsButton.heightAnchor constraintEqualToConstant:52]
     ]];
     [self refreshDownloadsButton];
     UIStackView *topStack = [[UIStackView alloc] initWithArrangedSubviews:@[
@@ -5015,7 +5062,7 @@ static void LCApplyBrowseButtonFont(UIButtonConfiguration *config);
     config.background.backgroundColor = [UIColor secondarySystemGroupedBackgroundColor];
     config.baseForegroundColor = [UIColor labelColor];
     config.cornerStyle = UIButtonConfigurationCornerStyleLarge;
-    config.contentInsets = NSDirectionalEdgeInsetsMake(10, 16, 10, 36);
+    config.contentInsets = NSDirectionalEdgeInsetsMake(0, 16, 0, 36);
     config.image = [UIImage systemImageNamed:@"arrow.down.circle"];
     config.imagePlacement = NSDirectionalRectEdgeLeading;
     config.imagePadding = 10;
@@ -5023,9 +5070,15 @@ static void LCApplyBrowseButtonFont(UIButtonConfiguration *config);
         [UIImageSymbolConfiguration configurationWithPointSize:16 weight:UIImageSymbolWeightRegular];
     NSString *summary = LCUpdaterDownloadsSummary();
     config.title = LCLocalized(@"下载");
-    config.subtitle = summary;
     config.titleAlignment = UIButtonConfigurationTitleAlignmentLeading;
+    config.titleTextAttributesTransformer =
+        ^NSDictionary<NSAttributedStringKey, id> *(NSDictionary<NSAttributedStringKey, id> *attributes) {
+            NSMutableDictionary<NSAttributedStringKey, id> *updated = [attributes mutableCopy];
+            updated[NSFontAttributeName] = [UIFont systemFontOfSize:17];
+            return updated;
+        };
     _downloadsButton.configuration = config;
+    _downloadsSummaryLabel.text = LCUpdaterDownloadsCompactSummary();
     _downloadsButton.accessibilityLabel = summary.length
         ? [NSString stringWithFormat:@"%@，%@", LCLocalized(@"下载"), summary]
         : LCLocalized(@"下载");
