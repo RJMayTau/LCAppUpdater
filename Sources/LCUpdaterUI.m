@@ -10693,6 +10693,10 @@ static void LCUpdaterOpenSourceManagement(UITabBarController *tabs) {
 @property (nonatomic, weak, nullable) UITabBarItem *tweaksTabItem;
 @property (nonatomic, weak, nullable) UITabBarItem *installedTabItem;
 @property (nonatomic, assign) BOOL badgeRefreshPending;
+@property (nonatomic, strong, nullable) NSTimer *badgePollTimer;
+@property (nonatomic, assign) NSUInteger preHandoffBadgeCount;
+@property (nonatomic, assign) NSTimeInterval badgePollDeadline;
+@property (nonatomic, assign) BOOL badgePollInFlight;
 @property (nonatomic, weak, nullable) UIView *overlayHostView;
 @property (nonatomic, assign) CGSize overlayHostBoundsSize;
 @end
@@ -10733,14 +10737,78 @@ static void LCUpdaterOpenSourceManagement(UITabBarController *tabs) {
 }
 
 - (void)noteInstallHandoff {
+    if (![NSThread isMainThread]) {
+        dispatch_async(dispatch_get_main_queue(), ^{ [self noteInstallHandoff]; });
+        return;
+    }
+    // Returning from LiveContainer's in-process install flow does not
+    // reliably fire DidBecomeActive (confirmed on device), so poll:
+    // rescan installed apps every 4s for up to ~3min until the update
+    // count changes from its pre-handoff value.
     _badgeRefreshPending = YES;
+    _preHandoffBadgeCount = _badgeCount;
+    _badgePollDeadline = [NSDate timeIntervalSinceReferenceDate] + 180.0;
+    [self stopBadgePollTimer];
+    __weak typeof(self) weakSelf = self;
+    NSTimer *timer = [NSTimer timerWithTimeInterval:4.0 repeats:YES block:^(__unused NSTimer *t) {
+        [weakSelf badgePollTick];
+    }];
+    timer.tolerance = 0.5;
+    [[NSRunLoop mainRunLoop] addTimer:timer forMode:NSRunLoopCommonModes];
+    _badgePollTimer = timer;
+}
+
+- (void)stopBadgePollTimer {
+    [_badgePollTimer invalidate];
+    _badgePollTimer = nil;
+    _badgePollInFlight = NO;
+}
+
+- (void)badgePollTick {
+    if (!_badgeRefreshPending) {
+        [self stopBadgePollTimer];
+        return;
+    }
+    if ([NSDate timeIntervalSinceReferenceDate] > _badgePollDeadline) {
+        _badgeRefreshPending = NO;
+        [self stopBadgePollTimer];
+        return;
+    }
+    if (_badgePollInFlight) {
+        return;
+    }
+    _badgePollInFlight = YES;
+    __weak typeof(self) weakSelf = self;
+    // Cache-respecting refresh: installed apps are rescanned every
+    // build, source data comes from cache — cheap enough to poll and
+    // exactly what changes after an install.
+    [[LCUpdaterService sharedService] refreshAllIfNeededWithCompletion:^(LCUpdaterSnapshot *snapshot) {
+        LCUpdaterUI *strongSelf = weakSelf;
+        if (!strongSelf) {
+            return;
+        }
+        strongSelf->_badgePollInFlight = NO;
+        [strongSelf updateBadgeWithSnapshot:snapshot];
+        [[NSNotificationCenter defaultCenter]
+            postNotificationName:LCUpdaterSnapshotDidRefreshNotification object:snapshot];
+        if (snapshot.updateCount != strongSelf->_preHandoffBadgeCount) {
+            strongSelf->_badgeRefreshPending = NO;
+            [strongSelf stopBadgePollTimer];
+            // Full forced pass once the install landed (tweak + plugin).
+            [strongSelf refreshBadgeAfterInstall];
+        }
+    }];
 }
 
 - (void)applicationDidBecomeActive {
     if (_badgeRefreshPending) {
-        _badgeRefreshPending = NO;
-        [self refreshBadgeAfterInstall];
+        [self badgePollTick];
     }
+}
+
+- (void)dealloc {
+    [_badgePollTimer invalidate];
+    [_visibilityTimer invalidate];
 }
 
 - (void)refreshBadgeAfterInstall {
@@ -10993,6 +11061,9 @@ static void LCUpdaterOpenSourceManagement(UITabBarController *tabs) {
     }
     _pill.hidden = !visible;
     _overlayVisible = visible;
+    if (visible && visibilityChanged && _badgeRefreshPending) {
+        [self badgePollTick];
+    }
 }
 
 - (void)reloadOverlayPreference {
@@ -11113,6 +11184,9 @@ static void LCUpdaterOpenSourceManagement(UITabBarController *tabs) {
         }
     }
     [host presentViewController:tabs animated:YES completion:nil];
+    if (_badgeRefreshPending) {
+        [self badgePollTick];
+    }
     if (![LCUpdaterService sharedService].latestSnapshot) {
         [[LCUpdaterService sharedService] refreshAllWithCompletion:^(LCUpdaterSnapshot *snapshot) {
             [[LCUpdaterUI sharedUI] updateBadgeWithSnapshot:snapshot];
