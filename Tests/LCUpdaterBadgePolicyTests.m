@@ -1,0 +1,142 @@
+// LCAppUpdater — macOS tests for badge aggregation policy.
+//
+// Covers the PR #27 review cases: stale results after source
+// delete/rename/restore (CR-1) and nested same-name tweaks (QA-3).
+
+#import <Foundation/Foundation.h>
+#import "LCUpdaterBadgePolicy.h"
+
+static int LCFail(NSString *name) {
+    fprintf(stderr, "FAIL: %s\n", name.UTF8String);
+    return 1;
+}
+
+static int LCPass(NSString *name) {
+    printf("PASS: %s\n", name.UTF8String);
+    return 0;
+}
+
+static int LCExpect(BOOL condition, NSString *name) {
+    return condition ? LCPass(name) : LCFail(name);
+}
+
+static LCUpdaterBadgePolicyEntry *LCEntry(NSString *path, BOOL available,
+                                          NSString *resultFingerprint,
+                                          NSString *currentFingerprint) {
+    LCUpdaterBadgePolicyEntry *entry = [[LCUpdaterBadgePolicyEntry alloc] init];
+    entry.relativePath = path;
+    entry.available = available;
+    entry.resultFingerprint = resultFingerprint ?: @"";
+    entry.currentFingerprint = currentFingerprint;
+    return entry;
+}
+
+int main(void) {
+    @autoreleasepool {
+        int failures = 0;
+
+        // Fresh available result counts; unavailable does not.
+        failures += LCExpect(
+            LCUpdaterBadgeTweakUpdateCount(
+                @[LCEntry(@"A.dylib", YES, @"fp1", @"fp1"),
+                  LCEntry(@"B.dylib", NO, @"fp1", @"fp1")], nil) == 1,
+            @"available fresh result counts once");
+
+        // CR-1 delete: source gone (currentFingerprint nil) → stale,
+        // not counted, and pruned.
+        LCUpdaterBadgePolicyEntry *deleted =
+            LCEntry(@"Gone.dylib", YES, @"fp1", nil);
+        failures += LCExpect(LCUpdaterBadgeEntryIsStale(deleted),
+                             @"deleted source is stale");
+        failures += LCExpect(
+            LCUpdaterBadgeTweakUpdateCount(@[deleted], nil) == 0,
+            @"deleted source not counted");
+        failures += LCExpect(
+            [LCUpdaterBadgeStaleKeys(@[deleted]) isEqual:@[@"Gone.dylib"]],
+            @"deleted source key pruned");
+
+        // CR-1 rename/restore: fingerprint changed → stale.
+        LCUpdaterBadgePolicyEntry *reidentified =
+            LCEntry(@"A.dylib", YES, @"fp-old", @"fp-new");
+        failures += LCExpect(LCUpdaterBadgeEntryIsStale(reidentified),
+                             @"re-identified source is stale");
+        failures += LCExpect(
+            LCUpdaterBadgeTweakUpdateCount(@[reidentified], nil) == 0,
+            @"re-identified source not counted");
+
+        // Unstamped result with a live source is not stale.
+        failures += LCExpect(
+            !LCUpdaterBadgeEntryIsStale(LCEntry(@"A.dylib", YES, @"", @"fp1")),
+            @"unstamped result with live source kept");
+
+        // Self plugin excluded by resolved own path and .disabled form.
+        failures += LCExpect(
+            LCUpdaterBadgeTweakUpdateCount(
+                @[LCEntry(@"LCAppUpdater.dylib", YES, @"fp", @"fp"),
+                  LCEntry(@"LCAppUpdater.dylib.disabled", YES, @"fp", @"fp"),
+                  LCEntry(@"Other.dylib", YES, @"fp", @"fp")],
+                @"LCAppUpdater.dylib") == 1,
+            @"own path and disabled form excluded");
+
+        // QA-3: nested same-name managed tweak counts, both when the
+        // own path is resolved and when it is not.
+        failures += LCExpect(
+            LCUpdaterBadgeTweakUpdateCount(
+                @[LCEntry(@"SomeApp/LCAppUpdater.dylib", YES, @"fp", @"fp")],
+                @"LCAppUpdater.dylib") == 1,
+            @"nested same-name counts (own resolved)");
+        failures += LCExpect(
+            LCUpdaterBadgeTweakUpdateCount(
+                @[LCEntry(@"SomeApp/LCAppUpdater.dylib", YES, @"fp", @"fp")],
+                nil) == 1,
+            @"nested same-name counts (own unresolved)");
+
+        // Own unresolved: top-level plugin name still excluded.
+        failures += LCExpect(
+            LCUpdaterBadgeTweakUpdateCount(
+                @[LCEntry(@"LCAppUpdater.dylib", YES, @"fp", @"fp"),
+                  LCEntry(@"lcappupdater.dylib.disabled", YES, @"fp", @"fp")],
+                nil) == 0,
+            @"top-level plugin name excluded when own unresolved");
+
+        // Aggregation across a mixed cache.
+        failures += LCExpect(
+            LCUpdaterBadgeTweakUpdateCount(
+                @[LCEntry(@"A.dylib", YES, @"fp", @"fp"),
+                  LCEntry(@"B.dylib", YES, @"fp", nil),
+                  LCEntry(@"C.dylib", YES, @"old", @"new"),
+                  LCEntry(@"D.dylib", NO, @"fp", @"fp"),
+                  LCEntry(@"E/F.dylib", YES, @"fp", @"fp")],
+                @"LCAppUpdater.dylib") == 2,
+            @"mixed cache aggregates fresh available only");
+        failures += LCExpect(
+            LCUpdaterBadgeStaleKeys(
+                @[LCEntry(@"A.dylib", YES, @"fp", @"fp"),
+                  LCEntry(@"B.dylib", YES, @"fp", nil),
+                  LCEntry(@"C.dylib", YES, @"old", @"new")]).count == 2,
+            @"stale keys collect delete and re-identify");
+
+        // Background merge: results for tweaks deleted or re-sourced
+        // while the check ran are dropped, fresh ones stored.
+        failures += LCExpect(
+            [LCUpdaterBadgeMergeStoreKeys(
+                @[LCEntry(@"A.dylib", YES, @"fp", @"fp"),
+                  LCEntry(@"B.dylib", YES, @"fp", nil),
+                  LCEntry(@"C.dylib", NO, @"old", @"new")])
+                isEqual:@[@"A.dylib"]],
+            @"merge stores only still-valid results");
+
+        // Prune notification only when something was removed.
+        failures += LCExpect(LCUpdaterBadgeShouldNotifyAfterPrune(@[@"A.dylib"]),
+                             @"notify after real prune");
+        failures += LCExpect(!LCUpdaterBadgeShouldNotifyAfterPrune(@[]),
+                             @"no notify after empty prune");
+
+        if (failures) {
+            fprintf(stderr, "%d badge policy test(s) failed\n", failures);
+            return 1;
+        }
+        printf("All badge policy tests passed\n");
+        return 0;
+    }
+}

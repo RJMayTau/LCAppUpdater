@@ -1,0 +1,70 @@
+// LCAppUpdater — badge aggregation policy. See the header.
+
+#import "LCUpdaterBadgePolicy.h"
+
+@implementation LCUpdaterBadgePolicyEntry
+@end
+
+BOOL LCUpdaterBadgeEntryIsStale(LCUpdaterBadgePolicyEntry *entry) {
+    if (!entry.currentFingerprint) {
+        return YES;
+    }
+    return entry.resultFingerprint.length &&
+        ![entry.resultFingerprint isEqualToString:entry.currentFingerprint];
+}
+
+BOOL LCUpdaterBadgeKeyIsSelfPlugin(NSString *relativePath,
+                                   NSString *ownRelativePath) {
+    if (ownRelativePath.length) {
+        return [relativePath isEqualToString:ownRelativePath] ||
+            [relativePath isEqualToString:
+                [ownRelativePath stringByAppendingString:@".disabled"]];
+    }
+    if ([relativePath containsString:@"/"]) {
+        return NO;
+    }
+    NSString *base = relativePath.lowercaseString;
+    return [base isEqualToString:@"lcappupdater.dylib"] ||
+        [base isEqualToString:@"lcappupdater.dylib.disabled"];
+}
+
+NSUInteger LCUpdaterBadgeTweakUpdateCount(
+    NSArray<LCUpdaterBadgePolicyEntry *> *entries,
+    NSString *ownRelativePath) {
+    NSUInteger count = 0;
+    for (LCUpdaterBadgePolicyEntry *entry in entries) {
+        if (!entry.available ||
+            LCUpdaterBadgeKeyIsSelfPlugin(entry.relativePath, ownRelativePath) ||
+            LCUpdaterBadgeEntryIsStale(entry)) {
+            continue;
+        }
+        count++;
+    }
+    return count;
+}
+
+NSArray<NSString *> *LCUpdaterBadgeStaleKeys(
+    NSArray<LCUpdaterBadgePolicyEntry *> *entries) {
+    NSMutableArray<NSString *> *keys = [NSMutableArray array];
+    for (LCUpdaterBadgePolicyEntry *entry in entries) {
+        if (LCUpdaterBadgeEntryIsStale(entry)) {
+            [keys addObject:entry.relativePath];
+        }
+    }
+    return keys;
+}
+
+NSArray<NSString *> *LCUpdaterBadgeMergeStoreKeys(
+    NSArray<LCUpdaterBadgePolicyEntry *> *freshEntries) {
+    NSMutableArray<NSString *> *keys = [NSMutableArray array];
+    for (LCUpdaterBadgePolicyEntry *entry in freshEntries) {
+        if (!LCUpdaterBadgeEntryIsStale(entry)) {
+            [keys addObject:entry.relativePath];
+        }
+    }
+    return keys;
+}
+
+BOOL LCUpdaterBadgeShouldNotifyAfterPrune(NSArray<NSString *> *staleKeys) {
+    return staleKeys.count > 0;
+}

@@ -7,6 +7,7 @@
 #import "LCUpdaterService.h"
 #import "LCUpdaterUI.h"
 #import "LCUpdaterSelfUpdate.h"
+#import "LCUpdaterTweaks.h"
 #import "LCUpdaterEntry.h"
 #import <objc/message.h>
 #import <objc/runtime.h>
@@ -236,6 +237,10 @@ NSString *LCUpdaterHomePath(void) {
             return;
         }
         [[LCUpdaterSelfUpdate sharedUpdater] checkForUpdateForced:NO completion:nil];
+        // 1.5.21 (Issue #26): managed tweak updates feed the same
+        // badge; check them in the background too (60-min throttle
+        // inside, results shared with the Tweaks tab).
+        [[LCUpdaterTweakManager sharedManager] checkAllTweakUpdatesInBackgroundIfNeeded];
     });
     NSNotificationCenter *center = [NSNotificationCenter defaultCenter];
     NSArray<NSNotificationName> *names = @[
@@ -257,6 +262,13 @@ NSString *LCUpdaterHomePath(void) {
             [[LCUpdaterAppDownloadManager sharedManager] reconcileInstallHandoffs];
             if (![name isEqualToString:UIWindowDidBecomeVisibleNotification]) {
                 [core refreshInBackground];
+                // 1.5.21 (Issue #26): re-check for a plugin update on
+                // foreground too, not only at cold launch, so a
+                // long-lived LiveContainer still badges a new release.
+                // checkForUpdateForced:NO throttles to one network
+                // check per 30 minutes.
+                [[LCUpdaterSelfUpdate sharedUpdater] checkForUpdateForced:NO completion:nil];
+                [[LCUpdaterTweakManager sharedManager] checkAllTweakUpdatesInBackgroundIfNeeded];
             }
         }];
         if (token) {

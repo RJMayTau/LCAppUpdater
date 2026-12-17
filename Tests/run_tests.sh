@@ -124,3 +124,28 @@ xcrun clang \
   -o "$PRESENTATION_POLICY_OUT"
 
 "$PRESENTATION_POLICY_OUT"
+
+BADGE_POLICY_OUT="${TMPDIR:-/tmp}/lcappupdater-badge-policy-tests"
+
+xcrun clang \
+  -fobjc-arc \
+  -framework Foundation \
+  -I "$ROOT/Sources" \
+  "$ROOT/Sources/LCUpdaterBadgePolicy.m" \
+  "$ROOT/Tests/LCUpdaterBadgePolicyTests.m" \
+  -o "$BADGE_POLICY_OUT"
+
+"$BADGE_POLICY_OUT"
+
+HIT_POLICY_OUT="${TMPDIR:-/tmp}/lcappupdater-hit-policy-tests"
+
+xcrun clang \
+  -fobjc-arc \
+  -framework Foundation \
+  -framework CoreGraphics \
+  -I "$ROOT/Sources" \
+  "$ROOT/Sources/LCUpdaterHitPolicy.m" \
+  "$ROOT/Tests/LCUpdaterHitPolicyTests.m" \
+  -o "$HIT_POLICY_OUT"
+
+"$HIT_POLICY_OUT"
