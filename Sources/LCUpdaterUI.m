@@ -1414,6 +1414,12 @@ static void LCUpdaterDownloadThenInstall(UIViewController *host,
                                          LCSourceVersion *version,
                                          NSString *bundleIdentifier,
                                          NSString *confirmTitle);
+static void LCUpdaterDownloadThenInstallWithOptions(
+    UIViewController *host, NSString *appName, NSString *fromVersion,
+    NSString *toVersion, LCSourceVersion *version,
+    NSString *bundleIdentifier, NSString *confirmTitle,
+    LCUpdaterSourceDisplayIdentity *sourceIdentity,
+    BOOL requiresConfirmation);
 static void LCUpdaterDownloadThenInstallWithSourceIdentity(
     UIViewController *host,
     NSString *appName,
