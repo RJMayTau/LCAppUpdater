@@ -5457,7 +5457,7 @@ static void LCApplyBrowseButtonFont(UIButtonConfiguration *config);
     _tableView.hidden = !showTable;
     _collectionView.hidden = showTable;
     if (@available(iOS 15.0, *)) {
-        [self setContentScrollView:showTable ? _tableView : _collectionView];
+        if (@available(iOS 15.0, *)) { [self setContentScrollView:showTable ? _tableView : _collectionView forEdge:NSDirectionalRectEdgeTop]; }
     }
     [_tableView reloadData];
     [_collectionView reloadData];
@@ -6049,7 +6049,7 @@ typedef NS_ENUM(NSInteger, LCUpdaterInstalledFilter) {
     _tableView.hidden = !showTable;
     _collectionView.hidden = showTable;
     if (@available(iOS 15.0, *)) {
-        [self setContentScrollView:showTable ? _tableView : _collectionView];
+        if (@available(iOS 15.0, *)) { [self setContentScrollView:showTable ? _tableView : _collectionView forEdge:NSDirectionalRectEdgeTop]; }
     }
     [_tableView reloadData];
     [_collectionView reloadData];
@@ -8553,7 +8553,7 @@ measuredSourceHeadsForCurrentSurfacesWithViewport:(CGFloat)viewport {
     _tableView.hidden = !showTable;
     _collectionView.hidden = showTable;
     if (@available(iOS 15.0, *)) {
-        [self setContentScrollView:showTable ? _tableView : _collectionView];
+        if (@available(iOS 15.0, *)) { [self setContentScrollView:showTable ? _tableView : _collectionView forEdge:NSDirectionalRectEdgeTop]; }
     }
 }
 
