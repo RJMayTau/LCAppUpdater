@@ -560,149 +560,6 @@ static NSString *LCUpdaterFirstLinesOfNotes(NSString *notes, NSUInteger maxLines
     return out.length ? out : nil;
 }
 
-// Pending install queue (Update All). LiveContainer owns the install UI once
-// we hand a URL over, so installs cannot be chained automatically after the
-// plugin dismisses: the queue is the honest version. Each entry is
-// @{name, from, to, url}. The next plugin open shows a resume banner.
-static NSString * const kPendingInstallQueueKey = @"LCAppUpdaterPendingInstallQueue";
-/// Persisted queue entries never carry credential-bearing URLs: download
-/// and source URLs are stored only in canonical (redacted) form. The local
-/// archive is the primary queued path; a redacted remote fallback that can
-/// no longer fetch fails visibly instead of leaking a signed URL to disk.
-static NSDictionary *LCUpdaterSanitizedPendingInstall(NSDictionary *entry) {
-    if (![entry isKindOfClass:[NSDictionary class]]) {
-        return nil;
-    }
-    NSString *canonicalURL = LCUpdaterCanonicalArchiveURLStringFromString(
-        LCSafeString(entry[@"canonicalDownloadURL"]) ?: LCSafeString(entry[@"url"]));
-    if (!canonicalURL.length) {
-        canonicalURL = LCUpdaterCanonicalArchiveURLStringFromString(LCSafeString(entry[@"url"]));
-    }
-    if (!canonicalURL.length) {
-        return nil;
-    }
-    NSMutableDictionary *dict = [entry mutableCopy];
-    dict[@"url"] = canonicalURL;
-    dict[@"canonicalDownloadURL"] = canonicalURL;
-    NSString *canonicalSource = LCUpdaterCanonicalArchiveURLStringFromString(
-        LCSafeString(entry[@"canonicalSourceURL"]) ?: LCSafeString(entry[@"sourceURL"]));
-    if (!canonicalSource.length) {
-        canonicalSource = LCUpdaterCanonicalArchiveURLStringFromString(LCSafeString(entry[@"sourceURL"]));
-    }
-    if (canonicalSource.length) {
-        dict[@"sourceURL"] = canonicalSource;
-        dict[@"canonicalSourceURL"] = canonicalSource;
-    } else {
-        [dict removeObjectForKey:@"sourceURL"];
-        [dict removeObjectForKey:@"canonicalSourceURL"];
-    }
-    NSString *local = LCSafeString(entry[@"local"]);
-    NSString *canonicalLocal = LCUpdaterCanonicalArchiveURLStringFromString(local);
-    if (canonicalLocal.length) {
-        dict[@"local"] = canonicalLocal;
-    } else {
-        [dict removeObjectForKey:@"local"];
-    }
-    NSString *sourceKey = LCUpdaterNormalizedSourceKey(LCSafeString(entry[@"sourceKey"]));
-    if (sourceKey.length) {
-        dict[@"sourceKey"] = sourceKey;
-    } else {
-        [dict removeObjectForKey:@"sourceKey"];
-    }
-    NSNumber *expectedSize = LCUpdaterNormalizedDeclaredSize(entry[@"expectedSize"]);
-    if (expectedSize) {
-        dict[@"expectedSize"] = expectedSize;
-    } else {
-        [dict removeObjectForKey:@"expectedSize"];
-    }
-    NSString *expectedSHA = LCUpdaterNormalizedDeclaredSHA256(entry[@"expectedSHA256"]);
-    if (expectedSHA.length) {
-        dict[@"expectedSHA256"] = expectedSHA;
-    } else {
-        [dict removeObjectForKey:@"expectedSHA256"];
-    }
-    return dict;
-}
-static NSArray<NSDictionary *> *LCUpdaterPendingInstallQueue(void) {
-    NSArray *stored = [[NSUserDefaults standardUserDefaults] arrayForKey:kPendingInstallQueueKey];
-    NSMutableArray *out = [NSMutableArray array];
-    BOOL changed = NO;
-    for (id item in stored ?: @[]) {
-        NSDictionary *d = LCSafeDictionary(item);
-        NSDictionary *sanitized = d ? LCUpdaterSanitizedPendingInstall(d) : nil;
-        if (sanitized) {
-            [out addObject:sanitized];
-            if (![sanitized isEqualToDictionary:d]) {
-                changed = YES;
-            }
-        } else {
-            changed = YES;
-        }
-    }
-    if (changed) {
-        [[NSUserDefaults standardUserDefaults] setObject:out forKey:kPendingInstallQueueKey];
-    }
-    return out;
-}
-static void LCUpdaterSavePendingInstallQueue(NSArray<NSDictionary *> *queue) {
-    NSMutableArray *sanitized = [NSMutableArray array];
-    for (NSDictionary *entry in queue ?: @[]) {
-        NSDictionary *clean = LCUpdaterSanitizedPendingInstall(entry);
-        if (clean) {
-            [sanitized addObject:clean];
-        }
-    }
-    [[NSUserDefaults standardUserDefaults] setObject:sanitized forKey:kPendingInstallQueueKey];
-}
-static void LCUpdaterEnqueuePendingInstalls(NSArray<NSDictionary *> *items) {
-    if (items.count == 0) { return; }
-    LCUpdaterSavePendingInstallQueue([LCUpdaterPendingInstallQueue() arrayByAddingObjectsFromArray:items]);
-}
-static NSDictionary *LCUpdaterPopNextPendingInstall(void) {
-    NSMutableArray *queue = [LCUpdaterPendingInstallQueue() mutableCopy];
-    if (queue.count == 0) { return nil; }
-    NSDictionary *next = queue.firstObject;
-    [queue removeObjectAtIndex:0];
-    LCUpdaterSavePendingInstallQueue(queue);
-    return next;
-}
-static NSString *LCUpdaterArchiveVersionForSourceVersion(LCSourceVersion *version);
-static NSDictionary *LCUpdaterPendingInstallDictWithLocal(NSString *name,
-                                                          NSString *from,
-                                                          NSString *to,
-                                                          NSString *bundleIdentifier,
-                                                          NSURL *url,
-                                                          NSURL *localURL,
-                                                          LCSourceVersion * _Nullable sourceVersion) {
-    NSString *canonicalURL = LCUpdaterCanonicalArchiveURLString(url);
-    if (!canonicalURL.length) { return nil; }
-    NSMutableDictionary *dict = [NSMutableDictionary dictionaryWithDictionary:
-        @{@"name": name ?: @"", @"from": from ?: @"", @"to": to ?: @"",
-          @"url": canonicalURL, @"canonicalDownloadURL": canonicalURL}];
-    if (bundleIdentifier.length) { dict[@"bundleIdentifier"] = bundleIdentifier; }
-    // 1.5.17: the downloaded archive, when the batch already fetched it.
-    // Install prefers it (instant, works offline); "url" stays as the
-    // credential-free fallback identity when the file was pruned since.
-    NSString *canonicalLocal = LCUpdaterCanonicalArchiveURLString(localURL);
-    if (canonicalLocal.length) { dict[@"local"] = canonicalLocal; }
-    if (sourceVersion) {
-        NSString *canonicalSource = LCUpdaterCanonicalArchiveURLString(sourceVersion.sourceURL);
-        if (canonicalSource.length) {
-            dict[@"sourceURL"] = canonicalSource;
-            dict[@"canonicalSourceURL"] = canonicalSource;
-        }
-        dict[@"sourceName"] = sourceVersion.sourceName ?: @"";
-        dict[@"sourceKey"] = LCUpdaterNormalizedSourceKey(sourceVersion.sourceKey) ?: @"";
-        dict[@"sourceIsGitHub"] = @(sourceVersion.isGitHub);
-        dict[@"archiveVersion"] = LCUpdaterArchiveVersionForSourceVersion(sourceVersion);
-        NSNumber *expectedSize = LCUpdaterNormalizedDeclaredSize(sourceVersion.size);
-        if (expectedSize) { dict[@"expectedSize"] = expectedSize; }
-        NSString *expectedSHA = LCUpdaterNormalizedDeclaredSHA256(sourceVersion.assetSHA256);
-        if (expectedSHA.length) { dict[@"expectedSHA256"] = expectedSHA; }
-    }
-    return LCUpdaterSanitizedPendingInstall(dict);
-}
-
 typedef NS_ENUM(NSInteger, LCPillStyle) {
     LCPillStylePrimary = 0,
     LCPillStyleSecondary,
@@ -1550,9 +1407,6 @@ static void LCUpdaterConfirmInstall(UIViewController *host,
     [host presentViewController:sheet animated:YES completion:nil];
 }
 
-// Install the next queued Update-All item (queue already holds it: the user
-// confirmed the whole batch once). Pops before dismissing, so an interrupted
-// handoff never re-installs the same item twice.
 static void LCUpdaterDownloadThenInstall(UIViewController *host,
                                          NSString *appName,
                                          NSString *fromVersion,
@@ -1569,111 +1423,6 @@ static void LCUpdaterDownloadThenInstallWithSourceIdentity(
     NSString *bundleIdentifier,
     NSString *confirmTitle,
     LCUpdaterSourceDisplayIdentity * _Nullable sourceIdentity);
-
-static LCSourceVersion *LCUpdaterVersionFromPendingInstall(NSDictionary *entry) {
-    if (![entry isKindOfClass:[NSDictionary class]]) {
-        return nil;
-    }
-    NSURL *downloadURL = [NSURL URLWithString:LCSafeString(entry[@"url"]) ?: @""];
-    if (!downloadURL) {
-        return nil;
-    }
-    LCSourceVersion *version = [[LCSourceVersion alloc] init];
-    NSString *archiveVersion = LCSafeString(entry[@"archiveVersion"]);
-    version.version = archiveVersion.length
-        ? archiveVersion : (LCSafeString(entry[@"to"]) ?: @"");
-    version.downloadURL = downloadURL;
-    NSString *sourceString = LCSafeString(entry[@"sourceURL"]);
-    version.sourceURL = sourceString.length ? [NSURL URLWithString:sourceString] : nil;
-    version.sourceName = LCSafeString(entry[@"sourceName"]);
-    version.sourceKey = LCUpdaterNormalizedSourceKey(LCSafeString(entry[@"sourceKey"]));
-    version.isGitHub = [LCSafeNumber(entry[@"sourceIsGitHub"]) boolValue];
-    version.size = LCUpdaterNormalizedDeclaredSize(entry[@"expectedSize"]);
-    version.assetSHA256 = LCUpdaterNormalizedDeclaredSHA256(entry[@"expectedSHA256"]);
-    return version;
-}
-
-static void LCUpdaterDownloadThenInstallWithOptions(UIViewController *host,
-                                                    NSString *appName,
-                                                    NSString *fromVersion,
-                                                    NSString *toVersion,
-                                                    LCSourceVersion *version,
-                                                    NSString *bundleIdentifier,
-                                                    NSString *confirmTitle,
-                                                    LCUpdaterSourceDisplayIdentity *sourceIdentity,
-                                                    BOOL requiresConfirmation);
-
-// 1.5.17: when the batch already downloaded the IPA, the queue entry
-// carries its local file URL — install from the archive (instant, works
-// offline). The remote URL stays as the fallback when the file was
-// pruned since it was queued.
-static BOOL LCUpdaterInstallNextPendingFromController(UIViewController *controller) {
-    NSDictionary *next = LCUpdaterPopNextPendingInstall();
-    if (!next) { return NO; }
-    LCSourceVersion *capturedVersion = LCUpdaterVersionFromPendingInstall(next);
-    if (!capturedVersion) {
-        LCUpdaterLog(@"Install handoff (queued): invalid queue entry skipped");
-        return LCUpdaterInstallNextPendingFromController(controller);
-    }
-    LCUpdaterSourceDisplayIdentity *sourceIdentity =
-        LCUpdaterDisplayIdentityForVersionWithCurrentSources(capturedVersion);
-    NSString *localString = LCSafeString(next[@"local"]);
-    if (localString.length) {
-        NSURL *localURL = [NSURL URLWithString:localString];
-        if (localURL.isFileURL && [[NSFileManager defaultManager] fileExistsAtPath:localURL.path]) {
-            LCUpdaterAppDownloadManager *manager = [LCUpdaterAppDownloadManager sharedManager];
-            NSString *sourceString = LCSafeString(next[@"sourceURL"]);
-            LCUpdaterAppDownloadRequest *request =
-                [LCUpdaterAppDownloadRequest requestWithAppName:LCSafeString(next[@"name"]) ?: @""
-                                              bundleIdentifier:LCSafeString(next[@"bundleIdentifier"])
-                                                       version:LCSafeString(next[@"archiveVersion"]) ?: @""
-                                                     remoteURL:capturedVersion.downloadURL
-                                                     sourceURL:sourceString.length ? [NSURL URLWithString:sourceString] : nil
-                                                sourceIsGitHub:[LCSafeNumber(next[@"sourceIsGitHub"]) boolValue]
-                                                  expectedSize:LCSafeNumber(next[@"expectedSize"])
-                                                expectedSHA256:LCSafeString(next[@"expectedSHA256"])];
-            NSString *handoffBundle = LCSafeString(next[@"bundleIdentifier"]);
-            void (^fallback)(void) = ^{
-                LCUpdaterDownloadThenInstallWithOptions(controller,
-                                                        LCSafeString(next[@"name"]),
-                                                        LCSafeString(next[@"from"]),
-                                                        LCSafeString(next[@"to"]),
-                                                        capturedVersion,
-                                                        handoffBundle,
-                                                        LCLocalized(@"安装"),
-                                                        sourceIdentity,
-                                                        NO);
-            };
-            [manager verifyArchiveForRequest:request filePath:localURL.path
-                                   completion:^(BOOL valid, BOOL provenanceMiss) {
-                if (valid) {
-                    [manager beginInstallHandoffForPath:localURL.path bundleIdentifier:handoffBundle];
-                    LCUpdaterLog(@"Install handoff (queued, local file): %@ -> %@", LCSafeString(next[@"name"]), localURL.lastPathComponent);
-                    LCDismissAndInstall(controller, localURL);
-                } else {
-                    LCUpdaterLog(@"Install handoff (queued): local provenance %@, using bound download: %@",
-                                 provenanceMiss ? @"miss" : @"content mismatch",
-                                 LCSafeString(next[@"name"]));
-                    // Provenance misses and content conflicts never delete the
-                    // old local file; a fresh request uses its own slot.
-                    fallback();
-                }
-            }];
-            return YES;
-        }
-        LCUpdaterLog(@"Install handoff (queued): local archive gone, falling back to remote URL: %@", LCSafeString(next[@"name"]));
-    }
-    LCUpdaterDownloadThenInstallWithOptions(controller,
-                                            LCSafeString(next[@"name"]),
-                                            LCSafeString(next[@"from"]),
-                                            LCSafeString(next[@"to"]),
-                                            capturedVersion,
-                                            LCSafeString(next[@"bundleIdentifier"]),
-                                            LCLocalized(@"安装"),
-                                            sourceIdentity,
-                                            NO);
-    return YES;
-}
 
 // 1.5.17: download-then-install. Every install entry point (Updates row,
 // Versions page, Installed Manage) goes through here instead of handing
@@ -1842,32 +1591,13 @@ static void LCUpdaterDownloadThenInstallWithOptions(UIViewController *host,
             alertControllerWithTitle:LCLocalized(@"下载不可用")
                              message:LCLocalized(@"该下载链接不受支持，下载未开始。请检查软件源后重试。")
                       preferredStyle:UIAlertControllerStyleAlert];
-        __weak typeof(host) weakRejectedHost = host;
         [rejected addAction:[UIAlertAction actionWithTitle:LCLocalized(@"好")
                                                      style:UIAlertActionStyleDefault
-                                                   handler:^(__unused UIAlertAction *action) {
-            if (!requiresConfirmation) {
-                UIViewController *controller = weakRejectedHost;
-                if (controller) {
-                    LCUpdaterInstallNextPendingFromController(controller);
-                }
-            }
-        }]];
+                                                   handler:nil]];
         [host presentViewController:rejected animated:YES completion:nil];
         return;
     }
     LCUpdaterAppDownloadManager *manager = [LCUpdaterAppDownloadManager sharedManager];
-    // S4: this exact provenance identity is owned by a running batch (Update All phase
-    // 1) — attaching a single install here would race phase 2's
-    // install of the same app. Tell the user to wait for the batch.
-    if ([manager isRequestInBatch:request]) {
-        UIAlertController *busy = [UIAlertController alertControllerWithTitle:LCLocalized(@"批量下载进行中")
-                                                                      message:LCLocalized(@"该应用正在批量下载中，请等待下载完成后再安装。")
-                                                               preferredStyle:UIAlertControllerStyleAlert];
-        [busy addAction:[UIAlertAction actionWithTitle:LCLocalized(@"好") style:UIAlertActionStyleDefault handler:nil]];
-        [host presentViewController:busy animated:YES completion:nil];
-        return;
-    }
     __weak typeof(host) weakHost = host;
     // The download-then-install flow, shared by the fresh-download path
     // and the archived-verify-failure path (S1: a corrupt archive is
@@ -2176,15 +1906,14 @@ static NSString * const kReopenHintShownKey = @"LCAppUpdaterReopenHintShown";
 
 // Combined table header for the main tabs: always the refresh status line;
 // a warning button naming the failing/cached source(s) when there is one
-// (tapping it opens THAT source's detail page, not just the list); a resume
-// banner while an Update-All queue is pending; and, the first time the
+// (tapping it opens THAT source's detail page, not just the list); and,
+// the first time the
 // plugin is ever opened, a one-line hint that long-pressing LC's bottom tab
 // bar reopens it (shown once, then the flag is set).
 static UIView *LCMakeTabHeader(CGFloat width,
                                LCUpdaterSnapshot *snapshot,
                                NSDictionary<NSString *, LCUpdaterSourceDisplayIdentity *> * _Nullable displayMap,
                                void (^warningHandler)(LCSourceStatus *status),
-                               void (^pendingHandler)(void),
                                BOOL showReopenHint) {
     NSMutableArray<UIView *> *rows = [NSMutableArray array];
     if (snapshot) {
@@ -2249,33 +1978,6 @@ static UIView *LCMakeTabHeader(CGFloat width,
             if (warningHandler) { warningHandler(LCUpdaterFirstWarningStatus(snapshot)); }
         }] forControlEvents:UIControlEventTouchUpInside];
         [rows addObject:button];
-    }
-    NSArray *pending = LCUpdaterPendingInstallQueue();
-    if (pending.count > 0) {
-        UIButton *banner = [UIButton buttonWithType:UIButtonTypeSystem];
-        banner.translatesAutoresizingMaskIntoConstraints = NO;
-        UIButtonConfiguration *config = [UIButtonConfiguration plainButtonConfiguration];
-        config.image = [UIImage systemImageNamed:@"arrow.down.circle.fill"];
-        config.title = LCLocalizedFormat(@"还有 %lu 个安装待继续（已交给 LiveContainer 的会逐个安装），点按继续下一个",
-                                         (unsigned long)pending.count);
-        config.titleLineBreakMode = NSLineBreakByWordWrapping;
-        config.imagePadding = 8;
-        config.contentInsets = NSDirectionalEdgeInsetsMake(10, 12, 10, 12);
-        config.baseForegroundColor = [UIColor labelColor];
-        banner.configuration = config;
-        banner.contentHorizontalAlignment = UIControlContentHorizontalAlignmentLeading;
-        banner.titleLabel.font = LCScaledFont(13, UIFontWeightMedium);
-        banner.titleLabel.numberOfLines = 0;
-        [banner setContentCompressionResistancePriority:UILayoutPriorityRequired
-                                                 forAxis:UILayoutConstraintAxisVertical];
-        [banner.heightAnchor constraintGreaterThanOrEqualToConstant:44.0].active = YES;
-        banner.backgroundColor = [[UIColor systemBlueColor] colorWithAlphaComponent:0.14];
-        banner.layer.cornerRadius = 10;
-        banner.layer.cornerCurve = kCACornerCurveContinuous;
-        [banner addAction:[UIAction actionWithHandler:^(__unused UIAction *action) {
-            if (pendingHandler) { pendingHandler(); }
-        }] forControlEvents:UIControlEventTouchUpInside];
-        [rows addObject:banner];
     }
     if (showReopenHint && ![[NSUserDefaults standardUserDefaults] boolForKey:kReopenHintShownKey]) {
         UILabel *hint = [[UILabel alloc] init];
@@ -2449,10 +2151,6 @@ static UIView *LCMakeTabHeader(CGFloat width,
     self.actionButton.layer.cornerRadius = kActionPillRadius;
 }
 - (void)setActionEnabled:(BOOL)enabled {
-    // S4: row pills stay disabled while a batch is downloading, like
-    // the "全部更新" button. The central isURLInBatch guard in
-    // LCUpdaterDownloadThenInstall still covers every other entry
-    // point (Versions page, Installed Manage).
     self.actionButton.enabled = enabled;
     self.actionButton.alpha = enabled ? 1.0 : 0.5;
 }
@@ -4574,7 +4272,7 @@ static void LCUpdaterPresentAlertFromController(UIViewController *preferred, UIA
     if (indexPath.section == 0) {
         if (_downloads.count == 0) {
             LCUpdaterEmptyCell *empty = [tableView dequeueReusableCellWithIdentifier:@"empty" forIndexPath:indexPath];
-            [empty configureSymbol:@"arrow.down.circle" title:LCLocalized(@"暂无进行中的下载") detail:LCLocalized(@"在更新页点“更新”或“全部更新”后，下载会在这里显示进度。") actionTitle:nil];
+            [empty configureSymbol:@"arrow.down.circle" title:LCLocalized(@"暂无进行中的下载") detail:LCLocalized(@"在更新页点“更新”后，下载会在这里显示进度。") actionTitle:nil];
             return empty;
         }
         LCUpdaterDownloadCell *cell = [tableView dequeueReusableCellWithIdentifier:@"download" forIndexPath:indexPath];
@@ -4820,24 +4518,14 @@ static void LCUpdaterPresentAlertFromController(UIViewController *preferred, UIA
     NSDictionary<NSString *, LCUpdaterSourceDisplayIdentity *> *_displayMap;
     UIRefreshControl *_refresh;
     UISearchController *_search;
-    UIBarButtonItem *_updateAllItem;
-    // S4: last observed batch state — row pills are reloaded only when
-    // it flips, not on every progress notification.
-    BOOL _batchRunning;
 }
 - (void)viewDidLoad {
     [super viewDidLoad];
     self.title = LCLocalized(@"更新");
     self.view.backgroundColor = [UIColor systemGroupedBackgroundColor];
     self.navigationItem.leftBarButtonItem = LCSymbolBarItem(@"xmark", LCLocalized(@"关闭"), self, @selector(close));
-    _updateAllItem = [[UIBarButtonItem alloc] initWithTitle:LCLocalized(@"全部更新")
-                                                      style:UIBarButtonItemStylePlain
-                                                     target:self
-                                                     action:@selector(updateAllTapped)];
-    self.navigationItem.rightBarButtonItems = @[
-        LCSymbolBarItem(@"arrow.clockwise", LCLocalized(@"刷新"), self, @selector(manualRefresh)),
-        _updateAllItem
-    ];
+    self.navigationItem.rightBarButtonItem =
+        LCSymbolBarItem(@"arrow.clockwise", LCLocalized(@"刷新"), self, @selector(manualRefresh));
     _search = [[UISearchController alloc] initWithSearchResultsController:nil];
     _search.searchResultsUpdater = self;
     _search.obscuresBackgroundDuringPresentation = NO;
@@ -4863,8 +4551,8 @@ static void LCUpdaterPresentAlertFromController(UIViewController *preferred, UIA
                                              selector:@selector(contentSizeCategoryDidChange:)
                                                  name:UIContentSizeCategoryDidChangeNotification
                                                object:nil];
-    // 1.5.17: keep the Downloads row (and the Update All button) live
-    // while downloads run, pause, or finish.
+    // 1.5.17: keep the Downloads row live while downloads run, pause,
+    // or finish.
     [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(downloadsDidChange:) name:LCUpdaterAppDownloadsDidChangeNotification object:nil];
 }
 - (void)downloadsDidChange:(__unused NSNotification *)note {
@@ -4872,14 +4560,6 @@ static void LCUpdaterPresentAlertFromController(UIViewController *preferred, UIA
         return;
     }
     [self.tableView reloadSections:[NSIndexSet indexSetWithIndex:0] withRowAnimation:UITableViewRowAnimationNone];
-    BOOL batchRunning = [[LCUpdaterAppDownloadManager sharedManager] isBatchDownloading];
-    _updateAllItem.enabled = (_snapshot.updateCount > 0) && !batchRunning;
-    if (batchRunning != _batchRunning) {
-        // S4: batch started/finished — refresh the row pills (only on
-        // the flip, not on every progress tick).
-        _batchRunning = batchRunning;
-        [self.tableView reloadSections:[NSIndexSet indexSetWithIndex:1] withRowAnimation:UITableViewRowAnimationNone];
-    }
 }
 - (void)viewDidLayoutSubviews {
     [super viewDidLayoutSubviews];
@@ -4925,15 +4605,12 @@ static void LCUpdaterPresentAlertFromController(UIViewController *preferred, UIA
     [self.tableView reloadData];
     NSUInteger count = snapshot.updateCount;
     self.tabBarItem.badgeValue = count > 0 ? [NSString stringWithFormat:@"%lu", (unsigned long)count] : nil;
-    // 1.5.17: no second batch while one is downloading.
-    _updateAllItem.enabled = count > 0 && ![[LCUpdaterAppDownloadManager sharedManager] isBatchDownloading];
 }
 - (void)refreshWarningHeader {
     CGFloat width = self.tableView.bounds.size.width ?: self.view.bounds.size.width;
     __weak typeof(self) weakSelf = self;
     UIView *header = LCMakeTabHeader(width, _snapshot, nil,
         ^(LCSourceStatus *status) { LCUpdaterOpenSourceDetail(weakSelf.tabBarController, status); },
-        ^{ [weakSelf resumePendingInstalls]; },
         YES);
     LCSizeTableHeader(self.tableView, header);
 }
@@ -4951,237 +4628,6 @@ static void LCUpdaterPresentAlertFromController(UIViewController *preferred, UIA
 }
 - (void)updateSearchResultsForSearchController:(UISearchController *)searchController {
     [self.tableView reloadData];
-}
-// Update All: one confirmation listing every update, then the whole batch is
-// queued and the FIRST install is handed to LiveContainer. LC owns its install
-// UI, so the rest cannot auto-chain after we dismiss — they stay queued and
-// the header banner above resumes them one by one on the next open.
-- (void)updateAllTapped {
-    NSArray<LCAppUpdateMatch *> *items = _snapshot.updates ?: @[];
-    if (items.count == 0) { return; }
-    NSMutableArray<NSString *> *lines = [NSMutableArray array];
-    for (LCAppUpdateMatch *match in items) {
-        LCUpdaterTargetResolution *resolution = LCUpdaterResolutionForMatch(match);
-        LCSourceVersion *target = LCUpdaterTargetVersionForResolution(resolution);
-        [lines addObject:[NSString stringWithFormat:@"%@  %@ → %@",
-                          match.installed.displayName,
-                          match.installed.version ?: @"?",
-                          target.displayVersion ?: @"?"]];
-    }
-    if (lines.count > 5) {
-        NSUInteger remaining = lines.count - 5;
-        lines = [[lines subarrayWithRange:NSMakeRange(0, 5)] mutableCopy];
-        [lines addObject:LCLocalizedFormat(@"等 %lu 个应用…", (unsigned long)remaining)];
-    }
-    NSString *handoff = LCLocalized(@"先逐个下载 IPA（可在“下载”里查看进度），下完再逐个确认安装；每次安装后请回到本插件继续下一个。");
-    // 1.5.6: blank line before the handoff note — same fix as the
-    // single-install alert: it is a footnote, not another app line.
-    NSMutableArray<NSString *> *plainLines = [lines mutableCopy];
-    [plainLines addObject:@""];
-    [plainLines addObject:handoff];
-    UIAlertController *alert = [UIAlertController alertControllerWithTitle:LCLocalizedFormat(@"全部更新（%lu）", (unsigned long)items.count)
-                                                                   message:[plainLines componentsJoinedByString:@"\n"]
-                                                            preferredStyle:UIAlertControllerStyleAlert];
-    // 1.5.7: the handoff note in smaller grey text, like the single-install alert.
-    LCUpdaterSetAlertFootnote(alert, lines, handoff);
-    [alert addAction:[UIAlertAction actionWithTitle:LCLocalized(@"取消") style:UIAlertActionStyleCancel handler:nil]];
-    __weak typeof(self) weakSelf = self;
-    UIAlertAction *updateAll = [UIAlertAction actionWithTitle:LCLocalized(@"全部更新") style:UIAlertActionStyleDefault handler:^(__unused UIAlertAction *action) {
-        // 1.5.17: two phases. Phase 1 serially downloads the queued
-        // IPAs (one at a time, no per-item confirmation — downloads are
-        // not installs); a single failure is skipped and summarized at
-        // the end, never stalls the queue. Phase 2 is the existing
-        // per-item confirm-install flow, now installing from the local
-        // files. The queue is enqueued in the batch completion, so a
-        // batch that outlives this screen still resumes on next open.
-        NSMutableArray<LCUpdaterAppDownloadRequest *> *requests = [NSMutableArray array];
-        // N5: keyed by the request object, not the URL string — two
-        // updates sharing one download URL are different items.
-        NSMutableDictionary<NSValue *, LCAppUpdateMatch *> *matchByRequest = [NSMutableDictionary dictionary];
-        for (LCAppUpdateMatch *match in items) {
-            LCUpdaterTargetResolution *resolution = LCUpdaterResolutionForMatch(match);
-            LCSourceVersion *latest = LCUpdaterTargetVersionForResolution(resolution);
-            if (resolution.state != LCUpdaterTargetStateUpdate || !resolution.hasAllowedDownload ||
-                !latest.downloadURL) {
-                continue;
-            }
-            LCUpdaterAppDownloadRequest *request = LCUpdaterDownloadRequestForVersion(match.installed.displayName,
-                                                                                     match.installed.bundleIdentifier,
-                                                                                     latest);
-            if (!request) {
-                continue;
-            }
-            [requests addObject:request];
-            matchByRequest[[NSValue valueWithNonretainedObject:request]] = match;
-        }
-        if (requests.count == 0) {
-            return;
-        }
-        LCUpdaterLightHaptic();
-        [[LCUpdaterAppDownloadManager sharedManager] downloadBatch:requests completion:^(NSArray<NSDictionary *> *finished, NSArray<NSDictionary *> *failures, NSArray<NSDictionary *> *cancelled) {
-            NSMutableArray *queue = [NSMutableArray array];
-            for (NSDictionary *entry in finished) {
-                LCUpdaterAppDownload *download = entry[@"download"];
-                LCUpdaterAppDownloadRequest *request = entry[@"request"];
-                LCAppUpdateMatch *match = matchByRequest[[NSValue valueWithNonretainedObject:request]];
-                if (!match || !download.archivedFileURL) {
-                    continue;
-                }
-                LCUpdaterTargetResolution *resolution = LCUpdaterResolutionForMatch(match);
-                LCSourceVersion *latest = LCUpdaterTargetVersionForResolution(resolution);
-                NSDictionary *pending = LCUpdaterPendingInstallDictWithLocal(match.installed.displayName,
-                                                                             match.installed.version,
-                                                                             latest.displayVersion,
-                                                                             match.installed.bundleIdentifier,
-                                                                             latest.downloadURL,
-                                                                             download.archivedFileURL,
-                                                                             latest);
-                if (pending) {
-                    NSMutableDictionary *bound = [pending mutableCopy];
-                    bound[@"sourceURL"] = request.canonicalSourceURL ?: @"";
-                    bound[@"sourceIsGitHub"] = @(request.sourceIsGitHub);
-                    bound[@"canonicalSourceURL"] = request.canonicalSourceURL ?: @"";
-                    bound[@"canonicalDownloadURL"] = request.canonicalDownloadURL ?: @"";
-                    bound[@"downloadScheme"] = request.downloadScheme ?: @"";
-                    bound[@"archiveVersion"] = request.version ?: @"";
-                    bound[@"expectedSize"] = request.expectedSize ?: [NSNull null];
-                    bound[@"expectedSHA256"] = request.expectedSHA256 ?: @"";
-                    pending = bound;
-                    [queue addObject:pending];
-                }
-            }
-            LCUpdaterEnqueuePendingInstalls(queue);
-            LCUpdaterUpdatesViewController *strongController = weakSelf;
-            if (failures.count == 0 && cancelled.count == 0) {
-                if (strongController) {
-                    [strongController resumePendingInstalls];
-                }
-                return;
-            }
-            NSMutableArray<NSString *> *failedNames = [NSMutableArray array];
-            for (NSDictionary *failure in failures) {
-                LCUpdaterAppDownloadRequest *request = failure[@"request"];
-                if (request.appName.length) {
-                    [failedNames addObject:request.appName];
-                }
-            }
-            NSMutableArray<NSString *> *cancelledNames = [NSMutableArray array];
-            for (NSDictionary *entry in cancelled) {
-                LCUpdaterAppDownloadRequest *request = entry[@"request"];
-                if (request.appName.length) {
-                    [cancelledNames addObject:request.appName];
-                }
-            }
-            // S3: cancelled is not failed — it gets its own lines.
-            // S5: the title says what actually happened.
-            NSString *title = nil;
-            NSString *message = nil;
-            if (failures.count == 0) {
-                title = LCLocalized(@"下载已取消");
-                if (queue.count > 0) {
-                    message = LCLocalizedFormat(@"已下载 %lu 个，可继续安装；以下 %lu 个已取消：\n%@",
-                                                (unsigned long)queue.count,
-                                                (unsigned long)cancelled.count,
-                                                LCUpdaterTruncatedNameList(cancelledNames));
-                } else {
-                    message = LCLocalizedFormat(@"已取消 %lu 个下载：\n%@",
-                                                (unsigned long)cancelled.count,
-                                                LCUpdaterTruncatedNameList(cancelledNames));
-                }
-            } else if (queue.count == 0 && cancelled.count == 0) {
-                title = LCLocalized(@"全部下载失败");
-                message = LCLocalizedFormat(@"全部 %lu 个下载都失败了，稍后可在更新页重试：\n%@",
-                                            (unsigned long)failures.count,
-                                            LCUpdaterTruncatedNameList(failedNames));
-            } else {
-                title = LCLocalized(@"部分下载失败");
-                if (queue.count > 0) {
-                    message = LCLocalizedFormat(@"已下载 %lu 个，可继续安装；以下 %lu 个下载失败，稍后可在更新页重试：\n%@",
-                                                (unsigned long)queue.count,
-                                                (unsigned long)failures.count,
-                                                LCUpdaterTruncatedNameList(failedNames));
-                } else {
-                    message = LCLocalizedFormat(@"以下 %lu 个下载失败，稍后可在更新页重试：\n%@",
-                                                (unsigned long)failures.count,
-                                                LCUpdaterTruncatedNameList(failedNames));
-                }
-                if (cancelled.count > 0) {
-                    message = [message stringByAppendingFormat:@"\n%@", LCLocalizedFormat(@"以下 %lu 个已取消：\n%@",
-                                                                                          (unsigned long)cancelled.count,
-                                                                                          LCUpdaterTruncatedNameList(cancelledNames))];
-                }
-            }
-            LCUpdaterLog(@"Batch download finished: %lu ok, %lu failed, %lu cancelled", (unsigned long)queue.count, (unsigned long)failures.count, (unsigned long)cancelled.count);
-            UIViewController *presenter = strongController ?: LCUpdaterHostTopViewController();
-            if (!presenter) {
-                return;
-            }
-            UIAlertController *summary = [UIAlertController alertControllerWithTitle:title
-                                                                             message:message
-                                                                      preferredStyle:UIAlertControllerStyleAlert];
-            [summary addAction:[UIAlertAction actionWithTitle:LCLocalized(@"好") style:UIAlertActionStyleDefault handler:^(__unused UIAlertAction *action) {
-                LCUpdaterUpdatesViewController *resumeController = weakSelf;
-                if (resumeController) {
-                    [resumeController resumePendingInstalls];
-                    return;
-                }
-                // S6: the Updates page is gone (the plugin was closed
-                // while the batch ran) — reopen it, then resume the
-                // queued installs once the sheet has landed.
-                // Deferred one runloop turn so the summary alert
-                // finishes dismissing before a new sheet is presented
-                // from the host; the 0.7s delay clears the sheet
-                // animation, so the confirm is not dropped by UIKit.
-                dispatch_async(dispatch_get_main_queue(), ^{
-                    [[LCUpdaterUI sharedUI] presentManager];
-                    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.7 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-                        UIViewController *top = LCUpdaterHostTopViewController();
-                        if (![top isKindOfClass:[UITabBarController class]]) {
-                            return;
-                        }
-                        UIViewController *selected = ((UITabBarController *)top).selectedViewController;
-                        if (![selected isKindOfClass:[UINavigationController class]]) {
-                            return;
-                        }
-                        UIViewController *root = ((UINavigationController *)selected).topViewController;
-                        if ([root isKindOfClass:[LCUpdaterUpdatesViewController class]]) {
-                            [(LCUpdaterUpdatesViewController *)root resumePendingInstalls];
-                        }
-                    });
-                });
-            }]];
-            [presenter presentViewController:summary animated:YES completion:nil];
-        }];
-    }];
-    [alert addAction:updateAll];
-    // 1.5.6: preferred action, so iOS bolds it like the single-install alert.
-    alert.preferredAction = updateAll;
-    [self presentViewController:alert animated:YES completion:nil];
-}
-// Resume: confirm just the next queued item, then hand it to LiveContainer.
-- (void)resumePendingInstalls {
-    NSDictionary *next = LCUpdaterPendingInstallQueue().firstObject;
-    if (!next) { return; }
-    LCSourceVersion *capturedVersion = LCUpdaterVersionFromPendingInstall(next);
-    LCUpdaterSourceDisplayIdentity *sourceIdentity =
-        LCUpdaterDisplayIdentityForVersionWithCurrentSources(capturedVersion);
-    __weak typeof(self) weakSelf = self;
-    LCUpdaterConfirmInstall(self,
-                            LCSafeString(next[@"name"]),
-                            LCSafeString(next[@"from"]),
-                            LCSafeString(next[@"to"]),
-                            capturedVersion,
-                            sourceIdentity,
-                            LCLocalized(@"安装"),
-                            ^{
-        LCUpdaterUpdatesViewController *controller = weakSelf;
-        if (!controller) { return; }
-        [controller refreshWarningHeader];
-        LCUpdaterInstallNextPendingFromController(controller);
-    });
-    // The confirm dialog is the resume step: refresh the banner count now so
-    // a cancelled resume still shows the queue until the user continues.
-    [self refreshWarningHeader];
 }
 - (void)manualRefresh {
     [_refresh beginRefreshing];
@@ -5279,9 +4725,7 @@ static void LCUpdaterPresentAlertFromController(UIViewController *preferred, UIA
                  source:nil
             actionTitle:actionTitle
             actionStyle:LCUpdaterResolutionActionStyle(resolution)];
-    // S4: no single install while a batch is downloading (the central
-    // isURLInBatch guard in LCUpdaterDownloadThenInstall is the backstop).
-    [cell setActionEnabled:![[LCUpdaterAppDownloadManager sharedManager] isBatchDownloading]];
+    [cell setActionEnabled:YES];
     // Row meta: size · date only (notes first line moved to the Versions
     // detail page, 1.5.0).
     NSMutableArray<NSString *> *meta = [NSMutableArray array];
@@ -5676,7 +5120,7 @@ typedef NS_ENUM(NSInteger, LCUpdaterInstalledFilter) {
     __weak typeof(self) weakSelf = self;
     UIView *header = LCMakeTabHeader(self.view.bounds.size.width, _snapshot, nil,
         ^(LCSourceStatus *status) { LCUpdaterOpenSourceDetail(weakSelf.tabBarController, status); },
-        nil, NO);
+        NO);
     if (!header) {
         _headerContainer.hidden = YES;
         return;
@@ -7812,7 +7256,7 @@ static NSString *LCUpdaterBrowseEntryStableKey(LCSourceApp *app) {
     __weak typeof(self) weakSelf = self;
     UIView *header = LCMakeTabHeader(width, _snapshot, _displayMap,
         ^(LCSourceStatus *status) { LCUpdaterOpenSourceDetail(weakSelf.tabBarController, status); },
-        nil, NO);
+        NO);
     if (!header) {
         _headerContainer.hidden = YES;
         return;
@@ -11402,7 +10846,7 @@ static void LCUpdaterOpenSourceManagement(UITabBarController *tabs) {
     _overlayVisible = NO;
     UITabBarController *tabs = [self makeTabBar];
     // 1.5.2: the sheet's grabber sits on the same row as the navigation
-    // bar's buttons and overlaps the Update All button (reported on
+    // bar's buttons and overlaps the nav-bar buttons (reported on
     // device 2026-12-01): the nav bar is laid out flush with the sheet's
     // top edge, with no room reserved for the grabber. Push the whole
     // tab bar controller's content down so the nav bar clears the
