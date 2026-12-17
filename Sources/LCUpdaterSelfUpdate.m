@@ -665,6 +665,12 @@ static NSArray<NSDictionary *> *LCUpdaterDylibAssetsInReleaseJSON(NSDictionary *
                 self->_latestInfoBetaChannel != LCUpdaterBetaChannelEnabled()) {
                 self->_latestInfo = nil;
             }
+            // The cached offer may just have been cleared; notify
+            // now so badge/banner drop it instead of waiting for
+            // the re-run under the new channel to finish.
+            dispatch_async(dispatch_get_main_queue(), ^{
+                [[NSNotificationCenter defaultCenter] postNotificationName:LCUpdaterSelfUpdateDidChangeNotification object:nil];
+            });
             [self checkForUpdateForced:YES completion:nil];
             return;
         }
@@ -681,9 +687,13 @@ static NSArray<NSDictionary *> *LCUpdaterDylibAssetsInReleaseJSON(NSDictionary *
         NSArray *blocks = [self->_pending copy];
         [self->_pending removeAllObjects];
         dispatch_async(dispatch_get_main_queue(), ^{
-            if (info) {
-                [[NSNotificationCenter defaultCenter] postNotificationName:LCUpdaterSelfUpdateDidChangeNotification object:info];
-            }
+            // Always notify, success or failure: a failed check
+            // clears the cached offer above, and observers (badge,
+            // banner, Settings header) must drop the stale +1 /
+            // update row instead of showing it until the next
+            // successful check.
+            [[NSNotificationCenter defaultCenter] postNotificationName:LCUpdaterSelfUpdateDidChangeNotification object:info];
+
             for (void (^block)(LCUpdaterSelfUpdateInfo *, NSError *) in blocks) {
                 block(info, err);
             }

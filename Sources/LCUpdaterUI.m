@@ -299,6 +299,7 @@ static UIView *LCUpdaterPillRowWithControl(UIScrollView *pillScrollView,
     if (inset <= 0) {
         return;
     }
+    BOOL insetChanged = NO;
     for (UIScrollView *scrollView in _scrollViews) {
         // UIRefreshControl temporarily inflates contentInset.top
         // while refreshing; never clobber it mid-refresh. The next
@@ -310,12 +311,20 @@ static UIView *LCUpdaterPillRowWithControl(UIScrollView *pillScrollView,
             UIEdgeInsets contentInset = scrollView.contentInset;
             contentInset.top = inset;
             scrollView.contentInset = contentInset;
+            insetChanged = YES;
         }
         if (fabs(scrollView.scrollIndicatorInsets.top - inset) > 0.5) {
             UIEdgeInsets indicatorInsets = scrollView.scrollIndicatorInsets;
             indicatorInsets.top = inset;
             scrollView.scrollIndicatorInsets = indicatorInsets;
         }
+    }
+    if (insetChanged && _trackedScrollView) {
+        // Changing contentInset.top shifts offsetOf: (contentOffset
+        // is invariant, adjustedContentInset is not). Resync the
+        // baseline so the inset delta is not read as a scroll delta
+        // on the next handleScrollView:.
+        _lastOffset = [self offsetOf:_trackedScrollView];
     }
 }
 - (void)refreshMetrics {
@@ -335,8 +344,14 @@ static UIView *LCUpdaterPillRowWithControl(UIScrollView *pillScrollView,
         }
     }
     if (fabs(height - _expandedHeight) > 0.5) {
+        // Scale by the old progress, not clamp: a header that grows
+        // (warning row appears) while fully collapsed must stay
+        // fully collapsed (amount pinned to the new height), and a
+        // half-collapsed header keeps its proportion. Clamping left
+        // the grown portion peeking over the content.
+        CGFloat oldProgress = [self progress];
         _expandedHeight = height;
-        _amount = MIN(_amount, _expandedHeight);
+        _amount = oldProgress * _expandedHeight;
         [self applyAmount];
     }
     [self applyInsets];
@@ -420,6 +435,16 @@ static UIView *LCUpdaterPillRowWithControl(UIScrollView *pillScrollView,
     return scrollView.contentOffset.y + scrollView.adjustedContentInset.top;
 }
 - (void)handleScrollView:(UIScrollView *)scrollView {
+    if (scrollView.hidden) {
+        // The off-layout scroll view (table vs collection) still
+        // fires scroll events on reload/content-size changes; it
+        // must not drive the header. Keep its baseline current so
+        // unhiding does not read as a delta.
+        if (scrollView == _trackedScrollView) {
+            _lastOffset = [self offsetOf:scrollView];
+        }
+        return;
+    }
     CGFloat offset = [self offsetOf:scrollView];
     if (_snapping) {
         if (scrollView.isDragging) {
