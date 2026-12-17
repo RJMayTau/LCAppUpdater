@@ -9398,10 +9398,7 @@ static NSDictionary<NSString *, Class> *LCConfigBackupWhitelist(void) {
     version.font = LCScaledMono(13, UIFontWeightMedium);
     version.textColor = [UIColor secondaryLabelColor];
     version.adjustsFontForContentSizeCategory = YES;
-    BOOL betaBuild = [LCUpdaterVersion containsString:@"-beta"];
-    version.text = betaBuild
-        ? LCLocalizedFormat(@"版本 %@ · 测试版", LCUpdaterVersion)
-        : LCLocalizedFormat(@"版本 %@", LCUpdaterVersion);
+    version.text = LCLocalizedFormat(@"版本 %@", LCUpdaterVersion);
     UILabel *state = [[UILabel alloc] init];
     state.translatesAutoresizingMaskIntoConstraints = NO;
     state.font = LCScaledFont(13, UIFontWeightRegular);
@@ -9600,7 +9597,6 @@ static NSDictionary<NSString *, Class> *LCConfigBackupWhitelist(void) {
             [self styleSettingsCell:cell];
             [self setSettingsRowIcon:cell symbol:@"testtube.2" tint:[UIColor systemOrangeColor]];
             cell.textLabel.text = LCLocalized(@"接收测试版更新");
-            cell.detailTextLabel.text = LCLocalized(@"开启后，插件更新检查会包含预发布测试版。");
             UISwitch *toggle = [[UISwitch alloc] init];
             toggle.on = LCUpdaterBetaChannelEnabled();
             toggle.accessibilityLabel = LCLocalized(@"接收测试版更新");
