@@ -1514,7 +1514,22 @@ static void LCUpdaterConfirmInstall(UIViewController *host,
     if (version) {
         NSString *notes = LCUpdaterBoundedTextPrefix(version.localizedDescription,
                                                      8192, 2000, @"…", NULL);
-        NSAttributedString *rendered = LCMarkdownAttributedString(notes, 0, nil);
+        // Drop leading bare labels ("简体中文" heading) and cap font
+        // size: the sheet is an excerpt, not the full notes page.
+        NSMutableArray<NSString *> *keptLines = [NSMutableArray array];
+        for (NSString *line in [notes componentsSeparatedByCharactersInSet:
+                 [NSCharacterSet newlineCharacterSet]]) {
+            NSString *trimmed = [line stringByTrimmingCharactersInSet:
+                [NSCharacterSet whitespaceCharacterSet]];
+            if (keptLines.count == 0 &&
+                LCUpdaterNotesLineIsBareLabel(trimmed)) {
+                continue;
+            }
+            [keptLines addObject:line];
+        }
+        notes = [keptLines componentsJoinedByString:@"\n"];
+        NSAttributedString *rendered =
+            LCMarkdownAttributedString(notes, 14.0, [UIColor labelColor]);
         if (rendered.length > 3) { notesText = rendered; }
     }
     LCUpdaterConfirmInstallViewController *sheet =
@@ -1529,8 +1544,7 @@ static void LCUpdaterConfirmInstall(UIViewController *host,
     sheet.modalPresentationStyle = UIModalPresentationPageSheet;
     if (sheet.sheetPresentationController) {
         sheet.sheetPresentationController.detents = @[
-            UISheetPresentationControllerDetent.mediumDetent,
-            UISheetPresentationControllerDetent.largeDetent];
+            UISheetPresentationControllerDetent.mediumDetent];
         sheet.sheetPresentationController.prefersGrabberVisible = YES;
     }
     [host presentViewController:sheet animated:YES completion:nil];
