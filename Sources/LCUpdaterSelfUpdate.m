@@ -230,6 +230,8 @@ static NSString *LCStripTag(NSString *tag) {
     // Channel the cached _latestInfo was fetched under. An offer from
     // the other channel must never be shown or installed.
     BOOL _latestInfoBetaChannel;
+    // Explicit: the custom latestInfo getter stops ivar synthesis.
+    LCUpdaterSelfUpdateInfo *_latestInfo;
     // 1.5.7: the download session for an in-flight self-update install,
     // kept until the download finishes (the delegate reports progress).
     NSURLSession *_installSession;
