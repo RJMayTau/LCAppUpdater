@@ -3456,10 +3456,19 @@ static NSString *LCUpdaterResolutionHeaderStatus(LCUpdaterTargetResolution *reso
     }
 }
 
+// Grid cells are narrow: plain version only (no build/asset/prerelease
+// suffixes from displayVersion) and arrow-compact status.
+static NSString *LCUpdaterGridPlainVersion(LCUpdaterTargetResolution *resolution,
+                                           NSString * _Nullable fallback) {
+    LCSourceVersion *target = LCUpdaterTargetVersionForResolution(resolution);
+    NSString *version = target.version.length ? target.version
+        : resolution.targetCandidate.version;
+    if (version.length == 0) { version = fallback; }
+    return version.length ? version : @"?";
+}
 static NSString *LCUpdaterResolutionGridStatus(LCUpdaterTargetResolution *resolution,
                                                LCInstalledApp *installed) {
-    LCSourceVersion *target = LCUpdaterTargetVersionForResolution(resolution);
-    NSString *version = target.displayVersion ?: resolution.targetCandidate.version ?: @"?";
+    NSString *version = LCUpdaterGridPlainVersion(resolution, nil);
     switch (resolution.state) {
         case LCUpdaterTargetStateNoMatchedSource:
             return LCLocalized(@"未匹配软件源");
@@ -3468,7 +3477,7 @@ static NSString *LCUpdaterResolutionGridStatus(LCUpdaterTargetResolution *resolu
         case LCUpdaterTargetStateDownloadUnavailable:
             return LCLocalized(@"下载不可用");
         case LCUpdaterTargetStateUpdate:
-            return LCLocalizedFormat(@"更新到 %@", version);
+            return [NSString stringWithFormat:@"→ %@", version];
         case LCUpdaterTargetStateCurrent:
             return LCLocalized(@"已是最新");
         case LCUpdaterTargetStateInstall:
@@ -3476,7 +3485,7 @@ static NSString *LCUpdaterResolutionGridStatus(LCUpdaterTargetResolution *resolu
             // Plain install: the version line above already says it;
             // repeating "Install X" under it was noise.
             return installed.version.length
-                ? LCUpdaterLocalizedPairFormat(@"可安装 %@", @"Available: %@", version)
+                ? [NSString stringWithFormat:@"→ %@", version]
                 : nil;
     }
 }
@@ -5264,8 +5273,9 @@ static void LCApplyBrowseButtonFont(UIButtonConfiguration *config);
     }
     LCUpdaterBrowseGridCell *cell = [collectionView dequeueReusableCellWithReuseIdentifier:@"grid" forIndexPath:indexPath];
     [cell configureName:match.installed.displayName
-                version:targetVersion
-                 status:status
+                version:match.installed.version ?: @"?"
+                 status:[NSString stringWithFormat:@"→ %@",
+                         LCUpdaterGridPlainVersion(resolution, targetVersion)]
                 iconURL:match.installed.icon ? nil : match.sourceApp.iconURL
                    icon:match.installed.icon];
     [cell setDetailsAccessibilityLabel:LCLocalizedFormat(@"%@，%@", match.installed.displayName, status)];
@@ -5925,10 +5935,16 @@ typedef NS_ENUM(NSInteger, LCUpdaterInstalledFilter) {
         cell.actionHandler = ^{ [weakSelf showManagePageForApp:installed match:match]; };
         return cell;
     }
+    NSString *gridStatus = status;
+    if ([self statusOfItem:item] == LCUpdaterInstalledFilterUpdates && match) {
+        gridStatus = [NSString stringWithFormat:@"→ %@",
+            LCUpdaterGridPlainVersion(LCUpdaterResolutionForMatch(match),
+                                      installed.version)];
+    }
     LCUpdaterBrowseGridCell *cell = [collectionView dequeueReusableCellWithReuseIdentifier:@"grid" forIndexPath:indexPath];
     [cell configureName:installed.displayName
                 version:installed.version ?: @"?"
-                 status:status
+                 status:gridStatus
                 iconURL:installed.icon ? nil : match.sourceApp.iconURL
                    icon:installed.icon];
     [cell setDetailsAccessibilityLabel:LCLocalizedFormat(@"%@，%@", installed.displayName, status)];
@@ -8337,7 +8353,7 @@ measuredSourceHeadsForCurrentSurfacesWithViewport:(CGFloat)viewport {
     LCUpdaterBrowseGridCell *cell = [collectionView dequeueReusableCellWithReuseIdentifier:@"grid"
                                                                               forIndexPath:indexPath];
     [cell configureName:app.name
-                version:version
+                version:LCUpdaterGridPlainVersion(resolution, version)
                  status:LCUpdaterResolutionGridStatus(resolution, installed)
                 iconURL:app.iconURL
                    icon:installed.icon];
