@@ -9318,7 +9318,7 @@ static NSDictionary<NSString *, Class> *LCConfigBackupWhitelist(void) {
 @implementation LCUpdaterTokenViewController {
     NSString *_statusMessage;
     BOOL _checkingUpdate;
-    BOOL _pendingChannelRecheck;
+    BOOL _lastCheckFailed;
     // Last GitHub verify result (in-memory only; the token itself stays in
     // UserDefaults exactly as before — never moved to the Keychain silently).
     NSString *_githubVerifyMessage;
@@ -9421,6 +9421,9 @@ static NSDictionary<NSString *, Class> *LCConfigBackupWhitelist(void) {
             ? LCLocalizedFormat(@"发现测试版 %@", info.version)
             : LCLocalizedFormat(@"发现新版本 %@", info.version);
         state.textColor = [UIColor systemBlueColor];
+    } else if (_lastCheckFailed) {
+        state.text = LCLocalized(@"检查更新失败");
+        state.textColor = [UIColor systemRedColor];
     } else {
         state.text = LCLocalizedFormat(@"已是最新版本 %@", LCUpdaterVersion);
         state.textColor = [UIColor systemGreenColor];
@@ -10000,13 +10003,11 @@ static NSDictionary<NSString *, Class> *LCConfigBackupWhitelist(void) {
     // Re-check immediately so the offered build matches the channel.
     // Mid-check toggles queue one follow-up check instead of letting
     // the in-flight (old-channel) result present.
-    if (_checkingUpdate) {
-        _pendingChannelRecheck = YES;
-        [self refreshHeaderCard];
-        [self.tableView reloadData];
-    } else {
+    if (!_checkingUpdate) {
         [self checkPluginUpdate];
     }
+    // Mid-check: the updater discards the old-channel result and
+    // re-runs itself; this completion then carries the new result.
 }
 - (void)checkPluginUpdate {
     _checkingUpdate = YES;
@@ -10020,12 +10021,8 @@ static NSDictionary<NSString *, Class> *LCConfigBackupWhitelist(void) {
             return;
         }
         controller->_checkingUpdate = NO;
-        if (controller->_pendingChannelRecheck) {
-            controller->_pendingChannelRecheck = NO;
-            [controller checkPluginUpdate];
-            return;
-        }
         if (error) {
+            controller->_lastCheckFailed = YES;
             LCUpdaterNotifyHaptic(NO);
             controller->_statusMessage = error.localizedDescription;
             [controller refreshHeaderCard];
@@ -10037,6 +10034,7 @@ static NSDictionary<NSString *, Class> *LCConfigBackupWhitelist(void) {
             [controller presentViewController:alert animated:YES completion:nil];
             return;
         }
+        controller->_lastCheckFailed = NO;
         if (info.isNewer) {
             LCUpdaterNotifyHaptic(YES);
             controller->_statusMessage = info.isPrerelease

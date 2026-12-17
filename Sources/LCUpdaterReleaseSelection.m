@@ -186,3 +186,25 @@ LCUpdaterReleaseSelection * _Nullable LCUpdaterSelectNewestRelease(
     }
     return best;
 }
+
+LCUpdaterPageAction LCUpdaterReleasePageAction(NSInteger status,
+                                               BOOL isArray,
+                                               NSUInteger pageCount,
+                                               NSInteger page,
+                                               NSInteger maxPages) {
+    if (status >= 400 || !isArray) {
+        return LCUpdaterPageActionFail;
+    }
+    if (pageCount == 100 && page < maxPages) {
+        return LCUpdaterPageActionContinue;
+    }
+    return LCUpdaterPageActionComplete;
+}
+
+BOOL LCUpdaterOfferIsActionable(BOOL hasOffer,
+                                BOOL offerBetaChannel,
+                                BOOL currentBetaChannel,
+                                BOOL lastCheckSucceeded) {
+    return hasOffer && lastCheckSucceeded &&
+        offerBetaChannel == currentBetaChannel;
+}

@@ -37,4 +37,25 @@ LCUpdaterReleaseSelection * _Nullable LCUpdaterSelectNewestRelease(
     NSString *assetName,
     BOOL includePrereleases);
 
+/// Pagination decision for the beta-channel release scan. Fail-closed:
+/// any page error fails the whole scan (a partial list must never be
+/// presented as complete). Continue only on a full page within bound.
+typedef NS_ENUM(NSInteger, LCUpdaterPageAction) {
+    LCUpdaterPageActionFail,
+    LCUpdaterPageActionContinue,
+    LCUpdaterPageActionComplete,
+};
+LCUpdaterPageAction LCUpdaterReleasePageAction(NSInteger status,
+                                               BOOL isArray,
+                                               NSUInteger pageCount,
+                                               NSInteger page,
+                                               NSInteger maxPages);
+
+/// Whether a cached update offer may be shown/installed: only when it
+/// was fetched under the current channel and the last check succeeded.
+BOOL LCUpdaterOfferIsActionable(BOOL hasOffer,
+                                BOOL offerBetaChannel,
+                                BOOL currentBetaChannel,
+                                BOOL lastCheckSucceeded);
+
 NS_ASSUME_NONNULL_END

@@ -230,6 +230,7 @@ static NSString *LCStripTag(NSString *tag) {
     // Channel the cached _latestInfo was fetched under. An offer from
     // the other channel must never be shown or installed.
     BOOL _latestInfoBetaChannel;
+    BOOL _lastCheckSucceeded;
     // Explicit: the custom latestInfo getter stops ivar synthesis.
     LCUpdaterSelfUpdateInfo *_latestInfo;
     // 1.5.7: the download session for an in-flight self-update install,
@@ -306,7 +307,9 @@ static NSString *LCStripTag(NSString *tag) {
 
 - (LCUpdaterSelfUpdateInfo *)latestInfo {
     LCUpdaterSelfUpdateInfo *info = _latestInfo;
-    if (info && _latestInfoBetaChannel != LCUpdaterBetaChannelEnabled()) {
+    if (!LCUpdaterOfferIsActionable(info != nil, _latestInfoBetaChannel,
+                                     LCUpdaterBetaChannelEnabled(),
+                                     _lastCheckSucceeded)) {
         return nil;
     }
     return info;
@@ -492,7 +495,7 @@ static NSArray<NSDictionary *> *LCUpdaterDylibAssetsInReleaseJSON(NSDictionary *
             return;
         }
         if (!force && self->_lastAttempt && [[NSDate date] timeIntervalSinceDate:self->_lastAttempt] < 30 * 60) {
-            LCUpdaterSelfUpdateInfo *cached = self->_latestInfo;
+            LCUpdaterSelfUpdateInfo *cached = self.latestInfo;
             NSArray *blocks = [self->_pending copy];
             [self->_pending removeAllObjects];
             dispatch_async(dispatch_get_main_queue(), ^{
@@ -633,9 +636,12 @@ static NSArray<NSDictionary *> *LCUpdaterDylibAssetsInReleaseJSON(NSDictionary *
         if (info) {
             self->_latestInfo = info;
             self->_latestInfoBetaChannel = channelAtStart;
-        } else if (self->_latestInfo &&
-                   self->_latestInfoBetaChannel != channelAtStart) {
+            self->_lastCheckSucceeded = YES;
+        } else {
+            // Any failed refresh invalidates the cached offer, even
+            // on the same channel: it was not revalidated.
             self->_latestInfo = nil;
+            self->_lastCheckSucceeded = NO;
         }
         NSArray *blocks = [self->_pending copy];
         [self->_pending removeAllObjects];
@@ -658,17 +664,17 @@ static NSArray<NSDictionary *> *LCUpdaterDylibAssetsInReleaseJSON(NSDictionary *
         @"https://api.github.com/repos/%@/releases?per_page=100&page=%ld",
         repo, (long)page]];
     [self fetchJSON:url completion:^(id list, NSInteger status, NSError *error) {
-        if (status >= 400 || ![list isKindOfClass:[NSArray class]]) {
-            // A later page failing still leaves earlier pages usable.
-            if (accumulated.count) {
-                completion([accumulated copy], 200, nil);
-            } else {
-                completion(list, status, error);
-            }
+        // Fail-closed: a partial scan must never look complete.
+        LCUpdaterPageAction action = LCUpdaterReleasePageAction(
+            status, [list isKindOfClass:[NSArray class]],
+            [list isKindOfClass:[NSArray class]] ? ((NSArray *)list).count : 0,
+            page, 5);
+        if (action == LCUpdaterPageActionFail) {
+            completion(list, status, error);
             return;
         }
         [accumulated addObjectsFromArray:(NSArray *)list];
-        if (((NSArray *)list).count == 100 && page < 5) {
+        if (action == LCUpdaterPageActionContinue) {
             [self fetchAllReleasesForRepo:repo page:page + 1
                               accumulated:accumulated completion:completion];
             return;
