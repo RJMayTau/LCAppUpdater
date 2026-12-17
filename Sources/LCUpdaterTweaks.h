@@ -78,6 +78,9 @@ FOUNDATION_EXPORT NSString * const LCUpdaterTweakUpdatesDidChangeNotification;
 /// Stores a fresh check result in the shared cache, discarding (pin-aware)
 /// whatever it replaces (#8).
 - (void)storeUpdateResult:(LCUpdaterTweakUpdateInfo *)info forRelativePath:(NSString *)relativePath;
+/// Drops cached results whose source was removed or re-identified
+/// (delete/rename/restore), so badges never count a ghost update.
+- (void)pruneStaleUpdateResults;
 
 /// Documents/Tweaks (or the App Group LiveContainer/Tweaks fallback).
 - (nullable NSString *)tweaksRootPath;

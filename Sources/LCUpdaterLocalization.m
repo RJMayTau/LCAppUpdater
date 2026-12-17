@@ -42,6 +42,7 @@ static NSDictionary<NSString *, NSString *> *LCUpdaterEnglishStrings(void) {
             @"有 %lu 个应用更新": @"%lu app update(s)",
             @"有 %lu 个插件更新": @"%lu tweak update(s)",
             @"等 %lu 个…": @"and %lu more…",
+            @"，": @", ",
             @"%@ · 尚未安装": @"%@ · Not installed",
             @"%@\nGitHub Token：%@": @"%@\nGitHub Token: %@",
             @"%lu 个 JSON 源 · %lu 个 GitHub 仓库": @"%lu JSON sources · %lu GitHub repos",

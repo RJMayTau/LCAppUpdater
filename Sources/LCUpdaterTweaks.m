@@ -1083,23 +1083,57 @@ static NSString *LCUpdaterVersionFromFileName(NSString *fileName) {
     return relative.length ? relative : nil;
 }
 
+- (BOOL)cachedResultIsStale:(LCUpdaterTweakUpdateInfo *)info
+           forRelativePath:(NSString *)relativePath {
+    LCUpdaterTweakSource *current = [self sourceForRelativePath:relativePath];
+    if (!current) {
+        return YES;
+    }
+    return info.sourceFingerprint.length &&
+        ![info.sourceFingerprint isEqualToString:
+            [LCUpdaterTweakManager fingerprintForSource:current]];
+}
+
+- (void)pruneStaleUpdateResults {
+    BOOL pruned = NO;
+    for (NSString *key in [self.sharedUpdateResults.allKeys copy]) {
+        if ([self cachedResultIsStale:self.sharedUpdateResults[key]
+                      forRelativePath:key]) {
+            [self discardCachedUpdateResultsForRelativePath:key notify:NO];
+            pruned = YES;
+        }
+    }
+    if (pruned) {
+        [[NSNotificationCenter defaultCenter]
+            postNotificationName:LCUpdaterTweakUpdatesDidChangeNotification object:nil];
+    }
+}
+
 - (NSUInteger)availableTweakUpdateCount {
     NSString *own = [self ownRelativePath];
     NSUInteger count = 0;
     for (NSString *key in self.sharedUpdateResults) {
-        if (own.length && [key isEqualToString:own]) {
+        if (own.length && ([key isEqualToString:own] ||
+                           [key isEqualToString:[own stringByAppendingString:@".disabled"]])) {
             continue;
         }
-        // Path forms can disagree (home vs App Group, /var vs
-        // /private/var); the plugin's own file name is unambiguous.
-        NSString *base = key.lastPathComponent.lowercaseString;
-        if ([base isEqualToString:@"lcappupdater.dylib"] ||
-            [base isEqualToString:@"lcappupdater.dylib.disabled"]) {
+        // Own path unresolved (path forms can disagree: home vs App
+        // Group, /var vs /private/var): only a TOP-LEVEL file with the
+        // plugin's name can be the plugin itself. A nested managed
+        // tweak that happens to share the name still counts.
+        if (!own.length && ![key containsString:@"/"]) {
+            NSString *base = key.lowercaseString;
+            if ([base isEqualToString:@"lcappupdater.dylib"] ||
+                [base isEqualToString:@"lcappupdater.dylib.disabled"]) {
+                continue;
+            }
+        }
+        LCUpdaterTweakUpdateInfo *info = self.sharedUpdateResults[key];
+        if (!info.available ||
+            [self cachedResultIsStale:info forRelativePath:key]) {
             continue;
         }
-        if (self.sharedUpdateResults[key].available) {
-            count++;
-        }
+        count++;
     }
     return count;
 }
@@ -1158,6 +1192,9 @@ static NSString *LCUpdaterVersionFromFileName(NSString *fileName) {
             }
             [manager storeUpdateResult:info forRelativePath:key];
         }
+        // Sources deleted/renamed/re-identified since their result was
+        // cached must not keep contributing to the badge.
+        [manager pruneStaleUpdateResults];
         LCUpdaterLog(@"Background tweak update check: %lu available",
                      (unsigned long)[manager availableTweakUpdateCount]);
     }];

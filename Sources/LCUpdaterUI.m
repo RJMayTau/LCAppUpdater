@@ -44,6 +44,61 @@ static NSString * const kPillYKey = @"LCAppUpdater.pillY";
 }
 @end
 
+/// Compact 32pt-high controls (source pills, Sort/Layout menus,
+/// download actions) keep their visual size but accept touches in a
+/// 44pt-tall region, matching the floating button's hit expansion.
+@interface LCUpdaterExpandedHitButton : UIButton
+@end
+
+@implementation LCUpdaterExpandedHitButton
+- (BOOL)pointInside:(CGPoint)point withEvent:(UIEvent *)event {
+    CGFloat extraY = MAX(0.0, (44.0 - CGRectGetHeight(self.bounds)) / 2.0);
+    return CGRectContainsPoint(CGRectInset(self.bounds, 0, -extraY), point);
+}
+@end
+
+/// Ancestor bounds clip hit testing before a button's expanded
+/// pointInside ever runs (toolbar container is exactly one row tall,
+/// pill scroll view 40pt). The browse page's root view re-checks its
+/// expanded buttons when the touch landed on a non-interactive area,
+/// so the 44pt region is real with zero layout change.
+static UIView *LCUpdaterExpandedButtonHit(UIView *root, CGPoint point, UIEvent *event) {
+    for (UIView *subview in root.subviews) {
+        if (subview.hidden || subview.alpha < 0.01 || !subview.userInteractionEnabled) {
+            continue;
+        }
+        CGPoint local = [root convertPoint:point toView:subview];
+        if ([subview isKindOfClass:[LCUpdaterExpandedHitButton class]] &&
+            [subview pointInside:local withEvent:event]) {
+            return subview;
+        }
+        UIView *hit = LCUpdaterExpandedButtonHit(subview, local, event);
+        if (hit) {
+            return hit;
+        }
+    }
+    return nil;
+}
+
+@interface LCUpdaterExpandedHitRootView : UIView
+@end
+
+@implementation LCUpdaterExpandedHitRootView
+- (UIView *)hitTest:(CGPoint)point withEvent:(UIEvent *)event {
+    UIView *hit = [super hitTest:point withEvent:event];
+    // Never steal a touch that landed on a real control, cell, or
+    // scrollable content; only plain container/label areas reroute.
+    for (UIView *view = hit; view && view != self; view = view.superview) {
+        if ([view isKindOfClass:[UIControl class]] ||
+            [view isKindOfClass:[UITableView class]] ||
+            [view isKindOfClass:[UICollectionView class]]) {
+            return hit;
+        }
+    }
+    return LCUpdaterExpandedButtonHit(self, point, event) ?: hit;
+}
+@end
+
 static NSString *LCUpdaterHostLocalizedString(NSString *key, NSString *fallback) {
     Class defaults = [NSUserDefaults class];
     SEL selector = NSSelectorFromString(@"lcMainBundle");
@@ -3929,8 +3984,11 @@ typedef NS_ENUM(NSInteger, LCUpdaterVersionsSectionKind) {
         return;
     }
     [UIPasteboard generalPasteboard].string = text;
-    NSString *shown = text.length > 60
-        ? [[text substringToIndex:60] stringByAppendingString:@"…"] : text;
+    NSString *shown = text;
+    if (text.length > 60) {
+        NSRange cut = [text rangeOfComposedCharacterSequencesForRange:NSMakeRange(0, 60)];
+        shown = [[text substringToIndex:cut.length] stringByAppendingString:@"…"];
+    }
     UIAlertController *done = [UIAlertController alertControllerWithTitle:LCLocalized(@"已复制")
                                                                   message:context.length
                                                                       ? [NSString stringWithFormat:@"%@\n%@", context, shown]
@@ -4081,11 +4139,11 @@ static NSString *LCUpdaterDownloadsSummary(void) {
         _statusLabel.translatesAutoresizingMaskIntoConstraints = NO;
         _progressView = [[UIProgressView alloc] initWithProgressViewStyle:UIProgressViewStyleDefault];
         _progressView.translatesAutoresizingMaskIntoConstraints = NO;
-        _primaryButton = [UIButton buttonWithType:UIButtonTypeSystem];
+        _primaryButton = [LCUpdaterExpandedHitButton buttonWithType:UIButtonTypeSystem];
         _primaryButton.titleLabel.font = LCScaledFont(14, UIFontWeightSemibold);
         _primaryButton.translatesAutoresizingMaskIntoConstraints = NO;
         [_primaryButton addTarget:self action:@selector(handlePrimary) forControlEvents:UIControlEventTouchUpInside];
-        _secondaryButton = [UIButton buttonWithType:UIButtonTypeSystem];
+        _secondaryButton = [LCUpdaterExpandedHitButton buttonWithType:UIButtonTypeSystem];
         _secondaryButton.titleLabel.font = LCScaledFont(14, UIFontWeightRegular);
         [_secondaryButton setTitleColor:[UIColor systemRedColor] forState:UIControlStateNormal];
         _secondaryButton.translatesAutoresizingMaskIntoConstraints = NO;
@@ -6573,6 +6631,9 @@ static NSString *LCUpdaterBrowseEntryStableKey(LCSourceApp *app) {
     NSString *_retrySourceKey;
     NSUInteger _retryGeneration;
 }
+- (void)loadView {
+    self.view = [[LCUpdaterExpandedHitRootView alloc] initWithFrame:UIScreen.mainScreen.bounds];
+}
 
 - (void)viewDidLoad {
     [super viewDidLoad];
@@ -6823,7 +6884,7 @@ static NSString *LCUpdaterBrowseEntryStableKey(LCSourceApp *app) {
 }
 
 - (UIButton *)menuButton {
-    UIButton *button = [UIButton buttonWithType:UIButtonTypeSystem];
+    UIButton *button = [LCUpdaterExpandedHitButton buttonWithType:UIButtonTypeSystem];
     button.translatesAutoresizingMaskIntoConstraints = NO;
     button.showsMenuAsPrimaryAction = YES;
     UIButtonConfiguration *config = [UIButtonConfiguration plainButtonConfiguration];
@@ -7397,7 +7458,7 @@ measuredSourceHeadsForCurrentSurfacesWithViewport:(CGFloat)viewport {
 }
 
 - (UIButton *)pillButtonWithKey:(NSString *)key {
-    UIButton *button = [UIButton buttonWithType:UIButtonTypeSystem];
+    UIButton *button = [LCUpdaterExpandedHitButton buttonWithType:UIButtonTypeSystem];
     button.translatesAutoresizingMaskIntoConstraints = NO;
     button.titleLabel.numberOfLines = 1;
     button.titleLabel.lineBreakMode = NSLineBreakByTruncatingTail;
@@ -9474,6 +9535,8 @@ static NSDictionary<NSString *, Class> *LCConfigBackupWhitelist(void) {
     // Floating-button page mode applies now; language and the saved pill
     // position apply on next launch.
     [[LCUpdaterUI sharedUI] reloadOverlayPreference];
+    // Restored tweak sources may re-identify cached check results.
+    [[LCUpdaterTweakManager sharedManager] pruneStaleUpdateResults];
     if (archiveKeepChanged) {
         [[LCUpdaterAppDownloadManager sharedManager] pruneArchivesNow];
     }
@@ -10650,7 +10713,7 @@ static void LCUpdaterOpenSourceManagement(UITabBarController *tabs) {
         [parts addObject:LCLocalized(@"插件有新版本")];
     }
     _pill.accessibilityLabel = parts.count
-        ? [parts componentsJoinedByString:@"，"]
+        ? [parts componentsJoinedByString:LCLocalized(@"，")]
         : LCLocalized(@"更新");
     _pill.accessibilityHint = LCLocalized(@"轻触打开更新界面，拖动调整位置");
 }
