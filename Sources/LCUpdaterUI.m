@@ -139,12 +139,12 @@ static UIView *LCUpdaterExpandedButtonHit(UIView *root, CGPoint point) {
     config.baseForegroundColor = [UIColor labelColor];
     config.contentInsets = NSDirectionalEdgeInsetsMake(0, 0, 0, 0);
     config.preferredSymbolConfigurationForImage =
-        [UIImageSymbolConfiguration configurationWithPointSize:15
+        [UIImageSymbolConfiguration configurationWithPointSize:14
                                                          weight:UIImageSymbolWeightSemibold];
     button.configuration = config;
     button.accessibilityTraits = UIAccessibilityTraitButton;
     [NSLayoutConstraint activateConstraints:@[
-        [button.widthAnchor constraintEqualToConstant:44],
+        [button.widthAnchor constraintEqualToConstant:36],
         [button.heightAnchor constraintEqualToConstant:32]
     ]];
     return button;
