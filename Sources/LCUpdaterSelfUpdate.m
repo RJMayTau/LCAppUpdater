@@ -21,6 +21,12 @@
 NSString * const LCUpdaterSelfUpdateRepoDefaultsKey = @"LCAppUpdaterSelfUpdateRepo";
 NSString * const LCUpdaterSelfUpdateDefaultRepo = @"RainHuih/LCAppUpdater";
 NSString * const LCUpdaterSelfUpdateDidChangeNotification = @"LCUpdaterSelfUpdateDidChange";
+NSString * const LCUpdaterBetaChannelDefaultsKey = @"LCAppUpdaterBetaChannel";
+
+BOOL LCUpdaterBetaChannelEnabled(void) {
+    return [[NSUserDefaults standardUserDefaults]
+        boolForKey:LCUpdaterBetaChannelDefaultsKey];
+}
 
 typedef id (*LCIdImp)(id, SEL);
 typedef id (*LCSignFilesImp)(id, SEL, NSArray *, void (^)(BOOL, NSError *));
@@ -454,6 +460,8 @@ static NSArray<NSDictionary *> *LCUpdaterDylibAssetsInReleaseJSON(NSDictionary *
     info.isNewer = installedVersion.length == 0
         ? YES
         : LCVersionIsOlder(installedVersion, nil, info.version, nil);
+    info.isPrerelease = [json[@"prerelease"] respondsToSelector:@selector(boolValue)]
+        && [json[@"prerelease"] boolValue];
     return info;
 }
 
@@ -500,6 +508,52 @@ static NSArray<NSDictionary *> *LCUpdaterDylibAssetsInReleaseJSON(NSDictionary *
         self->_checking = YES;
         self->_lastAttempt = [NSDate date];
         NSString *repo = self.repositoryFullName;
+        if (LCUpdaterBetaChannelEnabled()) {
+            // Beta channel: newest by version across stable +
+            // prerelease. /releases/latest never returns prereleases.
+            NSURL *listURL = [NSURL URLWithString:[NSString stringWithFormat:@"https://api.github.com/repos/%@/releases?per_page=8", repo]];
+            [self fetchJSON:listURL completion:^(id list, NSInteger listStatus, NSError *listError) {
+                BOOL token = [[LCUpdaterService sharedService] gitHubToken].length > 0;
+                LCUpdaterSelfUpdateInfo *info = nil;
+                NSError *err = nil;
+                if (listStatus >= 400 || ![list isKindOfClass:[NSArray class]]) {
+                    err = listError ?: LCUpdateError([self messageForStatus:listStatus tokenPresent:token]);
+                } else {
+                    LCUpdaterReleaseSelection *selection =
+                        LCUpdaterSelectNewestRelease((NSArray *)list,
+                                                     @"LCAppUpdater.dylib", YES);
+                    info = selection
+                        ? [self infoFromSelection:selection
+                                 installedVersion:self.installedVersion] : nil;
+                    if (!info) {
+                        err = LCUpdateError(LCLocalized(@"最新 Release 中没有 LCAppUpdater.dylib。请确认 GitHub Actions 已把产物挂到 Release 上。"));
+                    }
+                }
+                if (info) {
+                    LCUpdaterLog(@"Plugin update check (beta): %@",
+                                 info.isNewer ? [NSString stringWithFormat:@"newer version %@", info.version] : @"up to date");
+                } else if (err) {
+                    LCUpdaterLog(@"Plugin update check (beta) failed: %@", err.localizedDescription);
+                }
+                dispatch_async(self->_queue, ^{
+                    self->_checking = NO;
+                    if (info) {
+                        self->_latestInfo = info;
+                    }
+                    NSArray *blocks = [self->_pending copy];
+                    [self->_pending removeAllObjects];
+                    dispatch_async(dispatch_get_main_queue(), ^{
+                        if (info) {
+                            [[NSNotificationCenter defaultCenter] postNotificationName:LCUpdaterSelfUpdateDidChangeNotification object:info];
+                        }
+                        for (void (^block)(LCUpdaterSelfUpdateInfo *, NSError *) in blocks) {
+                            block(info, err);
+                        }
+                    });
+                });
+            }];
+            return;
+        }
         NSURL *url = [NSURL URLWithString:[NSString stringWithFormat:@"https://api.github.com/repos/%@/releases/latest", repo]];
         [self fetchJSON:url completion:^(id json, NSInteger status, NSError *error) {
             void (^finish)(LCUpdaterSelfUpdateInfo *, NSError *) = ^(LCUpdaterSelfUpdateInfo *info, NSError *err) {
@@ -540,6 +594,9 @@ static NSArray<NSDictionary *> *LCUpdaterDylibAssetsInReleaseJSON(NSDictionary *
                     LCUpdaterSelfUpdateInfo *found = nil;
                     for (NSDictionary *item in (NSArray *)list) {
                         if ([item[@"draft"] respondsToSelector:@selector(boolValue)] && [item[@"draft"] boolValue]) {
+                            continue;
+                        }
+                        if ([item[@"prerelease"] respondsToSelector:@selector(boolValue)] && [item[@"prerelease"] boolValue]) {
                             continue;
                         }
                         found = [self infoFromReleaseJSON:item assetName:nil preferredAssetName:nil installedVersion:self.installedVersion];
@@ -646,6 +703,7 @@ static NSArray<NSDictionary *> *LCUpdaterDylibAssetsInReleaseJSON(NSDictionary *
     info.isNewer = installedVersion.length == 0
         ? YES
         : LCVersionIsOlder(installedVersion, nil, info.version, nil);
+    info.isPrerelease = selection.isPrerelease;
     return info;
 }
 

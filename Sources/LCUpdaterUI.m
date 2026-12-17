@@ -8578,6 +8578,7 @@ static NSDictionary<NSString *, Class> *LCConfigBackupWhitelist(void) {
             // 1.5.20: browse-page layout and sort preferences.
             LCUpdaterBrowseLayoutDefaultsKey: [NSString class],
             LCUpdaterBrowseSortDefaultsKey: [NSString class],
+            LCUpdaterBetaChannelDefaultsKey: [NSNumber class],
             kPillSideKey: [NSNumber class],
             kPillYKey: [NSNumber class],
         };
@@ -8810,7 +8811,9 @@ static NSDictionary<NSString *, Class> *LCConfigBackupWhitelist(void) {
         state.text = LCLocalized(@"正在检查更新…");
         state.textColor = [UIColor secondaryLabelColor];
     } else if (info.isNewer) {
-        state.text = LCLocalizedFormat(@"发现新版本 %@", info.version);
+        state.text = info.isPrerelease
+            ? LCLocalizedFormat(@"发现测试版 %@", info.version)
+            : LCLocalizedFormat(@"发现新版本 %@", info.version);
         state.textColor = [UIColor systemBlueColor];
     } else {
         state.text = LCLocalizedFormat(@"已是最新版本 %@", LCUpdaterVersion);
@@ -8875,7 +8878,7 @@ static NSDictionary<NSString *, Class> *LCConfigBackupWhitelist(void) {
         // are notes to show). The repo is fixed to the default and is
         // neither displayed nor editable here; version and install live
         // in the header card.
-        return (info.isNewer && info.notes.length) ? 2 : 1;
+        return ((info.isNewer && info.notes.length) ? 2 : 1) + 1; // + beta toggle
     }
     if (section == 3) {
         // 1.5.17: 下载管理 + 每个应用保留份数 (0-3 since 1.5.18).
@@ -8983,6 +8986,26 @@ static NSDictionary<NSString *, Class> *LCConfigBackupWhitelist(void) {
         return cell;
     }
     if (indexPath.section == 1) {
+        LCUpdaterSelfUpdateInfo *sectionInfo = [LCUpdaterSelfUpdate sharedUpdater].latestInfo;
+        NSInteger betaRow = (sectionInfo.isNewer && sectionInfo.notes.length) ? 2 : 1;
+        if (indexPath.row == betaRow) {
+            UITableViewCell *cell = [tableView dequeueReusableCellWithIdentifier:@"beta"];
+            if (!cell) {
+                cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleSubtitle reuseIdentifier:@"beta"];
+            }
+            [self styleSettingsCell:cell];
+            [self setSettingsRowIcon:cell symbol:@"testtube.2" tint:[UIColor systemOrangeColor]];
+            cell.textLabel.text = LCLocalized(@"接收测试版更新");
+            cell.detailTextLabel.text = LCLocalized(@"开启后，插件更新检查会包含预发布测试版。");
+            UISwitch *toggle = [[UISwitch alloc] init];
+            toggle.on = LCUpdaterBetaChannelEnabled();
+            toggle.accessibilityLabel = LCLocalized(@"接收测试版更新");
+            [toggle addTarget:self action:@selector(betaChannelToggled:)
+             forControlEvents:UIControlEventValueChanged];
+            cell.accessoryView = toggle;
+            cell.selectionStyle = UITableViewCellSelectionStyleNone;
+            return cell;
+        }
         if (indexPath.row == 0) {
             UITableViewCell *cell = [tableView dequeueReusableCellWithIdentifier:@"chk"];
             if (!cell) {
@@ -8996,7 +9019,9 @@ static NSDictionary<NSString *, Class> *LCConfigBackupWhitelist(void) {
             if (info && !info.isNewer) {
                 cell.detailTextLabel.text = LCLocalizedFormat(@"已是最新版本 %@", info.version);
             } else if (info.isNewer) {
-                cell.detailTextLabel.text = LCLocalizedFormat(@"发现新版本 %@", info.version);
+                cell.detailTextLabel.text = info.isPrerelease
+                    ? LCLocalizedFormat(@"发现测试版 %@", info.version)
+                    : LCLocalizedFormat(@"发现新版本 %@", info.version);
             } else {
                 // 1.5.1: no repo shown here — the repo is fixed, and the
                 // check row shows only the check state.
@@ -9225,7 +9250,9 @@ static NSDictionary<NSString *, Class> *LCConfigBackupWhitelist(void) {
     }
     if (indexPath.section == 1 && indexPath.row == 1) {
         LCUpdaterSelfUpdateInfo *info = [LCUpdaterSelfUpdate sharedUpdater].latestInfo;
-        LCUpdaterPresentFullNotes(self, LCLocalizedFormat(@"更新说明 · %@", info.version ?: @""), info.notes, YES);
+        if (info.isNewer && info.notes.length) {
+            LCUpdaterPresentFullNotes(self, LCLocalizedFormat(@"更新说明 · %@", info.version ?: @""), info.notes, YES);
+        }
         return;
     }
     if (indexPath.section == 2 && indexPath.row == 2) {
@@ -9359,6 +9386,18 @@ static NSDictionary<NSString *, Class> *LCConfigBackupWhitelist(void) {
 - (void)installPluginUpdate {
     LCUpdaterPresentPluginUpdate(self);
 }
+- (void)betaChannelToggled:(UISwitch *)toggle {
+    [[NSUserDefaults standardUserDefaults] setBool:toggle.on
+                                            forKey:LCUpdaterBetaChannelDefaultsKey];
+    LCUpdaterLightHaptic();
+    // Re-check immediately so the offered build matches the channel —
+    // unless a check is already in flight: its completion would race
+    // this one (double alerts, stale-channel result). The next check
+    // picks the new channel up.
+    if (!_checkingUpdate) {
+        [self checkPluginUpdate];
+    }
+}
 - (void)checkPluginUpdate {
     _checkingUpdate = YES;
     _statusMessage = LCLocalized(@"正在检查更新…");
@@ -9385,7 +9424,9 @@ static NSDictionary<NSString *, Class> *LCConfigBackupWhitelist(void) {
         }
         if (info.isNewer) {
             LCUpdaterNotifyHaptic(YES);
-            controller->_statusMessage = LCLocalizedFormat(@"发现新版本 %@。", info.version);
+            controller->_statusMessage = info.isPrerelease
+                ? LCLocalizedFormat(@"发现测试版 %@。", info.version)
+                : LCLocalizedFormat(@"发现新版本 %@。", info.version);
             [controller refreshHeaderCard];
             [controller.tableView reloadData];
             LCUpdaterPresentPluginUpdate(controller);

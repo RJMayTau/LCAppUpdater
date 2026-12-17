@@ -91,7 +91,7 @@ NSComparisonResult LCUpdaterVersionCompare(NSString *a,
         return aPre ? NSOrderedAscending : NSOrderedDescending;
     }
     if (aPre && bPre) {
-        NSComparisonResult suffix = [as compare:bs];
+        NSComparisonResult suffix = [as compare:bs options:NSNumericSearch];
         if (suffix != NSOrderedSame) {
             return suffix;
         }

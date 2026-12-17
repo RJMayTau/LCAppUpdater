@@ -2,6 +2,7 @@
 // Copyright (c) 2026 LCAppUpdater contributors. MIT License.
 
 #import "LCUpdaterReleaseSelection.h"
+#import "LCUpdaterVersionOrder.h"
 
 @interface LCUpdaterReleaseSelection ()
 @property (nonatomic, strong) NSDictionary<NSString *, id> *releaseJSON;
@@ -144,4 +145,44 @@ LCUpdaterReleaseSelection * _Nullable LCUpdaterSelectReleaseForDylib(
         }
     }
     return newestPrerelease;
+}
+
+LCUpdaterReleaseSelection * _Nullable LCUpdaterSelectNewestRelease(
+    NSArray<NSDictionary *> *releases,
+    NSString *assetName,
+    BOOL includePrereleases) {
+    LCUpdaterReleaseSelection *best = nil;
+    NSString *bestTag = nil;
+    for (id item in releases) {
+        if (![item isKindOfClass:[NSDictionary class]]) {
+            continue;
+        }
+        NSDictionary *release = (NSDictionary *)item;
+        if (!LCRSIsRelease(release)) {
+            continue;
+        }
+        BOOL prerelease = LCRSBool(release[@"prerelease"]);
+        if (prerelease && !includePrereleases) {
+            continue;
+        }
+        NSString *tag = LCRSString(release[@"tag_name"]);
+        if (!tag.length) {
+            continue;
+        }
+        NSDictionary *asset = LCRSAssetNamed(release, assetName, NO);
+        if (!asset) {
+            continue;
+        }
+        if (bestTag && LCUpdaterVersionCompare(tag, nil, bestTag, nil) != NSOrderedDescending) {
+            continue;
+        }
+        LCUpdaterReleaseSelection *selection = [[LCUpdaterReleaseSelection alloc] init];
+        selection.releaseJSON = release;
+        selection.asset = asset;
+        selection.assetName = LCRSString(asset[@"name"]) ?: assetName;
+        selection.prerelease = prerelease;
+        best = selection;
+        bestTag = tag;
+    }
+    return best;
 }

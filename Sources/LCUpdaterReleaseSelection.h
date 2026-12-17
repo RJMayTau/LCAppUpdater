@@ -28,4 +28,13 @@ LCUpdaterReleaseSelection * _Nullable LCUpdaterSelectReleaseForDylib(
     NSString * _Nullable preferredAssetName,
     BOOL allowSingleAssetFallback);
 
+/// Newest Release by tag version carrying `assetName` (exact match).
+/// Drafts are skipped; pre-releases only when `includePrereleases`.
+/// Version order decides, not list order: 1.5.22-beta.1 beats 1.5.21,
+/// and the formal 1.5.22 beats its betas. Self-update beta channel.
+LCUpdaterReleaseSelection * _Nullable LCUpdaterSelectNewestRelease(
+    NSArray<NSDictionary *> *releases,
+    NSString *assetName,
+    BOOL includePrereleases);
+
 NS_ASSUME_NONNULL_END
