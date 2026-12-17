@@ -8993,7 +8993,7 @@ static NSDictionary<NSString *, Class> *LCConfigBackupWhitelist(void) {
     self.tableView.rowHeight = UITableViewAutomaticDimension;
     self.tableView.estimatedRowHeight = 52;
     if (@available(iOS 15.0, *)) {
-        self.tableView.sectionHeaderTopPadding = 18;
+        self.tableView.sectionHeaderTopPadding = 6;
     }
     [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(selfUpdateChanged) name:LCUpdaterSelfUpdateDidChangeNotification object:nil];
     [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(selfUpdateChanged) name:LCUpdaterSourcesDidChangeNotification object:nil];
@@ -9197,6 +9197,12 @@ static NSDictionary<NSString *, Class> *LCConfigBackupWhitelist(void) {
         return _rateLimitText;
     }
     return nil;
+}
+- (CGFloat)tableView:(UITableView *)tableView heightForHeaderInSection:(NSInteger)section {
+    return 28;
+}
+- (CGFloat)tableView:(UITableView *)tableView heightForFooterInSection:(NSInteger)section {
+    return [self tableView:tableView titleForFooterInSection:section].length ? UITableViewAutomaticDimension : 8;
 }
 - (void)styleSettingsCell:(UITableViewCell *)cell {
     cell.textLabel.font = LCScaledFont(16, UIFontWeightRegular);
