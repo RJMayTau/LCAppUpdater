@@ -153,7 +153,7 @@ static UIView *LCUpdaterExpandedButtonHit(UIView *root, CGPoint point) {
     self = [super initWithFrame:frame];
     if (self) {
         self.translatesAutoresizingMaskIntoConstraints = NO;
-        self.backgroundColor = [UIColor secondarySystemBackgroundColor];
+        self.backgroundColor = [UIColor tertiarySystemFillColor];
         self.layer.cornerRadius = 16;
         self.layer.cornerCurve = kCACornerCurveContinuous;
         _sortButton = [self segmentButton];
@@ -204,6 +204,27 @@ static UIView *LCUpdaterExpandedButtonHit(UIView *root, CGPoint point) {
                 label:LCLocalized(@"布局") hint:LCLocalized(@"打开布局选项")];
 }
 @end
+
+/// Pill row with the sort/layout control pinned at the trailing end
+/// (fixed, outside the scrolling pills) — replaces the separate
+/// count + toolbar row on Installed/Sources (Hui 2026-12-17).
+static UIView *LCUpdaterPillRowWithControl(UIScrollView *pillScrollView,
+                                           LCUpdaterSortLayoutControl *control) {
+    UIView *row = [[UIView alloc] init];
+    row.translatesAutoresizingMaskIntoConstraints = NO;
+    [row addSubview:pillScrollView];
+    [row addSubview:control];
+    [NSLayoutConstraint activateConstraints:@[
+        [row.heightAnchor constraintEqualToConstant:40],
+        [pillScrollView.leadingAnchor constraintEqualToAnchor:row.leadingAnchor],
+        [pillScrollView.topAnchor constraintEqualToAnchor:row.topAnchor],
+        [pillScrollView.bottomAnchor constraintEqualToAnchor:row.bottomAnchor],
+        [pillScrollView.trailingAnchor constraintEqualToAnchor:control.leadingAnchor constant:-8],
+        [control.trailingAnchor constraintEqualToAnchor:row.trailingAnchor constant:-14],
+        [control.centerYAnchor constraintEqualToAnchor:row.centerYAnchor]
+    ]];
+    return row;
+}
 
 static NSString *LCUpdaterHostLocalizedString(NSString *key, NSString *fallback) {
     Class defaults = [NSUserDefaults class];
@@ -4891,7 +4912,6 @@ static void LCApplyBrowseButtonFont(UIButtonConfiguration *config);
     NSArray<LCAppUpdateMatch *> *_items;
     UIView *_headerContainer;
     LCUpdaterSortLayoutControl *_sortLayoutControl;
-    UILabel *_countLabel;
     UIButton *_downloadsButton;
     UILabel *_downloadsSummaryLabel;
     UITableView *_tableView;
@@ -4927,22 +4947,12 @@ static void LCApplyBrowseButtonFont(UIButtonConfiguration *config);
     _headerContainer = [[UIView alloc] init];
     _headerContainer.translatesAutoresizingMaskIntoConstraints = NO;
     _sortLayoutControl = [[LCUpdaterSortLayoutControl alloc] init];
-    _countLabel = [[UILabel alloc] init];
-    _countLabel.font = LCScaledFont(12, UIFontWeightRegular);
-    _countLabel.textColor = [UIColor secondaryLabelColor];
-    _countLabel.adjustsFontForContentSizeCategory = YES;
-    _countLabel.accessibilityTraits = UIAccessibilityTraitStaticText;
-    _countLabel.translatesAutoresizingMaskIntoConstraints = NO;
     UIView *toolbar = [[UIView alloc] init];
     toolbar.translatesAutoresizingMaskIntoConstraints = NO;
-    [toolbar addSubview:_countLabel];
     [toolbar addSubview:_sortLayoutControl];
     [NSLayoutConstraint activateConstraints:@[
-        [_countLabel.leadingAnchor constraintEqualToAnchor:toolbar.leadingAnchor constant:16],
-        [_countLabel.centerYAnchor constraintEqualToAnchor:toolbar.centerYAnchor],
         [_sortLayoutControl.trailingAnchor constraintEqualToAnchor:toolbar.trailingAnchor constant:-16],
         [_sortLayoutControl.centerYAnchor constraintEqualToAnchor:toolbar.centerYAnchor],
-        [_countLabel.trailingAnchor constraintLessThanOrEqualToAnchor:_sortLayoutControl.leadingAnchor constant:-8],
         [toolbar.heightAnchor constraintEqualToConstant:32]
     ]];
     // Downloads entry (1.5.17), kept in the top stack so every layout
@@ -5190,7 +5200,6 @@ static void LCApplyBrowseButtonFont(UIButtonConfiguration *config);
         }];
     }
     _items = items;
-    _countLabel.text = LCLocalizedFormat(@"可更新 · %lu", (unsigned long)_items.count);
 }
 - (void)reloadContent {
     BOOL showTable = _layout == LCUpdaterBrowseLayoutList || _items.count == 0;
@@ -5515,7 +5524,6 @@ typedef NS_ENUM(NSInteger, LCUpdaterInstalledFilter) {
     NSMutableArray<UIButton *> *_pillButtons;
     NSMutableArray<NSLayoutConstraint *> *_pillWidths;
     LCUpdaterSortLayoutControl *_sortLayoutControl;
-    UILabel *_countLabel;
     UITableView *_tableView;
     UICollectionView *_collectionView;
     UIRefreshControl *_tableRefresh;
@@ -5576,26 +5584,9 @@ typedef NS_ENUM(NSInteger, LCUpdaterInstalledFilter) {
         [_pillStack addArrangedSubview:pill];
     }
     _sortLayoutControl = [[LCUpdaterSortLayoutControl alloc] init];
-    _countLabel = [[UILabel alloc] init];
-    _countLabel.font = LCScaledFont(12, UIFontWeightRegular);
-    _countLabel.textColor = [UIColor secondaryLabelColor];
-    _countLabel.adjustsFontForContentSizeCategory = YES;
-    _countLabel.accessibilityTraits = UIAccessibilityTraitStaticText;
-    _countLabel.translatesAutoresizingMaskIntoConstraints = NO;
-    UIView *toolbar = [[UIView alloc] init];
-    toolbar.translatesAutoresizingMaskIntoConstraints = NO;
-    [toolbar addSubview:_countLabel];
-    [toolbar addSubview:_sortLayoutControl];
-    [NSLayoutConstraint activateConstraints:@[
-        [_countLabel.leadingAnchor constraintEqualToAnchor:toolbar.leadingAnchor constant:16],
-        [_countLabel.centerYAnchor constraintEqualToAnchor:toolbar.centerYAnchor],
-        [_sortLayoutControl.trailingAnchor constraintEqualToAnchor:toolbar.trailingAnchor constant:-16],
-        [_sortLayoutControl.centerYAnchor constraintEqualToAnchor:toolbar.centerYAnchor],
-        [_countLabel.trailingAnchor constraintLessThanOrEqualToAnchor:_sortLayoutControl.leadingAnchor constant:-8],
-        [toolbar.heightAnchor constraintEqualToConstant:32]
-    ]];
+    UIView *pillRow = LCUpdaterPillRowWithControl(_pillScrollView, _sortLayoutControl);
     UIStackView *topStack = [[UIStackView alloc] initWithArrangedSubviews:@[
-        _headerContainer, _pillScrollView, toolbar]];
+        _headerContainer, pillRow]];
     topStack.axis = UILayoutConstraintAxisVertical;
     topStack.spacing = 6;
     topStack.translatesAutoresizingMaskIntoConstraints = NO;
@@ -5768,7 +5759,6 @@ typedef NS_ENUM(NSInteger, LCUpdaterInstalledFilter) {
         }];
     }
     _items = items;
-    _countLabel.text = LCLocalizedFormat(@"%lu 个应用", (unsigned long)_items.count);
     [self refreshPills];
 }
 - (void)reloadContent {
@@ -7290,8 +7280,6 @@ static NSString *LCUpdaterBrowseEntryStableKey(LCSourceApp *app) {
     UILabel *_errorLabel;
     UIButton *_errorRetryButton;
     LCUpdaterSortLayoutControl *_sortLayoutControl;
-    UILabel *_countLabel;
-    UIView *_toolbarContainer;
     UITableView *_tableView;
     UICollectionView *_collectionView;
     UIRefreshControl *_tableRefresh;
@@ -7416,30 +7404,10 @@ static NSString *LCUpdaterBrowseEntryStableKey(LCSourceApp *app) {
     _errorContainer.hidden = YES;
 
     _sortLayoutControl = [[LCUpdaterSortLayoutControl alloc] init];
-    _countLabel = [[UILabel alloc] init];
-    _countLabel.font = LCScaledFont(12, UIFontWeightRegular);
-    _countLabel.textColor = [UIColor secondaryLabelColor];
-    _countLabel.numberOfLines = 1;
-    _countLabel.lineBreakMode = NSLineBreakByTruncatingTail;
-    _countLabel.adjustsFontForContentSizeCategory = YES;
-    _countLabel.accessibilityTraits = UIAccessibilityTraitStaticText;
-    _countLabel.hidden = YES;
-    _countLabel.translatesAutoresizingMaskIntoConstraints = NO;
-    _toolbarContainer = [[UIView alloc] init];
-    _toolbarContainer.translatesAutoresizingMaskIntoConstraints = NO;
-    [_toolbarContainer addSubview:_countLabel];
-    [_toolbarContainer addSubview:_sortLayoutControl];
-    [NSLayoutConstraint activateConstraints:@[
-        [_countLabel.leadingAnchor constraintEqualToAnchor:_toolbarContainer.leadingAnchor constant:16],
-        [_countLabel.centerYAnchor constraintEqualToAnchor:_toolbarContainer.centerYAnchor],
-        [_sortLayoutControl.trailingAnchor constraintEqualToAnchor:_toolbarContainer.trailingAnchor constant:-16],
-        [_sortLayoutControl.centerYAnchor constraintEqualToAnchor:_toolbarContainer.centerYAnchor],
-        [_countLabel.trailingAnchor constraintLessThanOrEqualToAnchor:_sortLayoutControl.leadingAnchor constant:-8],
-        [_toolbarContainer.heightAnchor constraintEqualToConstant:32]
-    ]];
+    UIView *pillRow = LCUpdaterPillRowWithControl(_pillScrollView, _sortLayoutControl);
 
     UIStackView *topStack = [[UIStackView alloc] initWithArrangedSubviews:@[
-        _headerContainer, _pillScrollView, _errorContainer, _toolbarContainer]];
+        _headerContainer, pillRow, _errorContainer]];
     topStack.axis = UILayoutConstraintAxisVertical;
     topStack.spacing = 6;
     topStack.translatesAutoresizingMaskIntoConstraints = NO;
@@ -8228,10 +8196,6 @@ measuredSourceHeadsForCurrentSurfacesWithViewport:(CGFloat)viewport {
         _sources.count,
         query,
         _entries.count);
-    _countLabel.hidden = _snapshot == nil;
-    _countLabel.text = _snapshot
-        ? LCLocalizedFormat(@"%lu 个应用", (unsigned long)_entries.count)
-        : nil;
     if (_browseState.showsTopErrorBar && selected.errorMessage.length) {
         _errorLabel.text = selected.errorMessage;
         _errorContainer.hidden = NO;
