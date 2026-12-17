@@ -8959,6 +8959,7 @@ static NSDictionary<NSString *, Class> *LCConfigBackupWhitelist(void) {
 - (void)viewDidLoad {
     [super viewDidLoad];
     self.title = LCLocalized(@"设置");
+    self.navigationItem.largeTitleDisplayMode = UINavigationItemLargeTitleDisplayModeNever;
     self.navigationItem.leftBarButtonItem = LCSymbolBarItem(@"xmark", LCLocalized(@"关闭"), self, @selector(close));
     // 1.3.0: no Save button. Settings save instantly, so closing with X
     // can never silently lose an edit.
