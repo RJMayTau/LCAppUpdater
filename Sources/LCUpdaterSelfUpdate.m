@@ -227,6 +227,9 @@ static NSString *LCStripTag(NSString *tag) {
     NSMutableArray *_pending;
     NSDate *_lastAttempt;
     BOOL _checking;
+    // Channel the cached _latestInfo was fetched under. An offer from
+    // the other channel must never be shown or installed.
+    BOOL _latestInfoBetaChannel;
     // 1.5.7: the download session for an in-flight self-update install,
     // kept until the download finishes (the delegate reports progress).
     NSURLSession *_installSession;
@@ -297,6 +300,14 @@ static NSString *LCStripTag(NSString *tag) {
 
 - (NSString *)installedVersion {
     return LCUpdaterVersion;
+}
+
+- (LCUpdaterSelfUpdateInfo *)latestInfo {
+    LCUpdaterSelfUpdateInfo *info = _latestInfo;
+    if (info && _latestInfoBetaChannel != LCUpdaterBetaChannelEnabled()) {
+        return nil;
+    }
+    return info;
 }
 
 /// 1.5.1 product decision: the self-update repo is FIXED to the default
@@ -508,11 +519,14 @@ static NSArray<NSDictionary *> *LCUpdaterDylibAssetsInReleaseJSON(NSDictionary *
         self->_checking = YES;
         self->_lastAttempt = [NSDate date];
         NSString *repo = self.repositoryFullName;
-        if (LCUpdaterBetaChannelEnabled()) {
+        BOOL channelAtStart = LCUpdaterBetaChannelEnabled();
+        if (channelAtStart) {
             // Beta channel: newest by version across stable +
             // prerelease. /releases/latest never returns prereleases.
-            NSURL *listURL = [NSURL URLWithString:[NSString stringWithFormat:@"https://api.github.com/repos/%@/releases?per_page=8", repo]];
-            [self fetchJSON:listURL completion:^(id list, NSInteger listStatus, NSError *listError) {
+            // Paginate (100/page, max 5) so a newer beta beyond the
+            // first page is never missed.
+            [self fetchAllReleasesForRepo:repo page:1 accumulated:[NSMutableArray array]
+                               completion:^(id list, NSInteger listStatus, NSError *listError) {
                 BOOL token = [[LCUpdaterService sharedService] gitHubToken].length > 0;
                 LCUpdaterSelfUpdateInfo *info = nil;
                 NSError *err = nil;
@@ -535,22 +549,7 @@ static NSArray<NSDictionary *> *LCUpdaterDylibAssetsInReleaseJSON(NSDictionary *
                 } else if (err) {
                     LCUpdaterLog(@"Plugin update check (beta) failed: %@", err.localizedDescription);
                 }
-                dispatch_async(self->_queue, ^{
-                    self->_checking = NO;
-                    if (info) {
-                        self->_latestInfo = info;
-                    }
-                    NSArray *blocks = [self->_pending copy];
-                    [self->_pending removeAllObjects];
-                    dispatch_async(dispatch_get_main_queue(), ^{
-                        if (info) {
-                            [[NSNotificationCenter defaultCenter] postNotificationName:LCUpdaterSelfUpdateDidChangeNotification object:info];
-                        }
-                        for (void (^block)(LCUpdaterSelfUpdateInfo *, NSError *) in blocks) {
-                            block(info, err);
-                        }
-                    });
-                });
+                [self finishCheckWithInfo:info error:err channelAtStart:channelAtStart];
             }];
             return;
         }
@@ -562,22 +561,7 @@ static NSArray<NSDictionary *> *LCUpdaterDylibAssetsInReleaseJSON(NSDictionary *
                 } else if (err) {
                     LCUpdaterLog(@"Plugin update check failed: %@", err.localizedDescription);
                 }
-                dispatch_async(self->_queue, ^{
-                    self->_checking = NO;
-                    if (info) {
-                        self->_latestInfo = info;
-                    }
-                    NSArray *blocks = [self->_pending copy];
-                    [self->_pending removeAllObjects];
-                    dispatch_async(dispatch_get_main_queue(), ^{
-                        if (info) {
-                            [[NSNotificationCenter defaultCenter] postNotificationName:LCUpdaterSelfUpdateDidChangeNotification object:info];
-                        }
-                        for (void (^block)(LCUpdaterSelfUpdateInfo *, NSError *) in blocks) {
-                            block(info, err);
-                        }
-                    });
-                });
+                [self finishCheckWithInfo:info error:err channelAtStart:channelAtStart];
             };
             BOOL token = [[LCUpdaterService sharedService] gitHubToken].length > 0;
             if (error && !json) {
@@ -624,6 +608,71 @@ static NSArray<NSDictionary *> *LCUpdaterDylibAssetsInReleaseJSON(NSDictionary *
             finish(info, nil);
         }];
     });
+}
+
+/// Single exit for a self-update check. If the beta channel changed
+/// while the check was in flight, the result belongs to the old
+/// channel: discard it and re-run once under the new channel, keeping
+/// every waiter. A failed check also clears a cached offer fetched
+/// under a different channel so it cannot stay installable.
+- (void)finishCheckWithInfo:(LCUpdaterSelfUpdateInfo *)info
+                      error:(NSError *)err
+            channelAtStart:(BOOL)channelAtStart {
+    dispatch_async(_queue, ^{
+        self->_checking = NO;
+        if (channelAtStart != LCUpdaterBetaChannelEnabled()) {
+            if (self->_latestInfo &&
+                self->_latestInfoBetaChannel != LCUpdaterBetaChannelEnabled()) {
+                self->_latestInfo = nil;
+            }
+            [self checkForUpdateForced:YES completion:nil];
+            return;
+        }
+        if (info) {
+            self->_latestInfo = info;
+            self->_latestInfoBetaChannel = channelAtStart;
+        } else if (self->_latestInfo &&
+                   self->_latestInfoBetaChannel != channelAtStart) {
+            self->_latestInfo = nil;
+        }
+        NSArray *blocks = [self->_pending copy];
+        [self->_pending removeAllObjects];
+        dispatch_async(dispatch_get_main_queue(), ^{
+            if (info) {
+                [[NSNotificationCenter defaultCenter] postNotificationName:LCUpdaterSelfUpdateDidChangeNotification object:info];
+            }
+            for (void (^block)(LCUpdaterSelfUpdateInfo *, NSError *) in blocks) {
+                block(info, err);
+            }
+        });
+    });
+}
+
+- (void)fetchAllReleasesForRepo:(NSString *)repo
+                           page:(NSInteger)page
+                    accumulated:(NSMutableArray *)accumulated
+                     completion:(void (^)(id, NSInteger, NSError *))completion {
+    NSURL *url = [NSURL URLWithString:[NSString stringWithFormat:
+        @"https://api.github.com/repos/%@/releases?per_page=100&page=%ld",
+        repo, (long)page]];
+    [self fetchJSON:url completion:^(id list, NSInteger status, NSError *error) {
+        if (status >= 400 || ![list isKindOfClass:[NSArray class]]) {
+            // A later page failing still leaves earlier pages usable.
+            if (accumulated.count) {
+                completion([accumulated copy], 200, nil);
+            } else {
+                completion(list, status, error);
+            }
+            return;
+        }
+        [accumulated addObjectsFromArray:(NSArray *)list];
+        if (((NSArray *)list).count == 100 && page < 5) {
+            [self fetchAllReleasesForRepo:repo page:page + 1
+                              accumulated:accumulated completion:completion];
+            return;
+        }
+        completion([accumulated copy], status, nil);
+    }];
 }
 
 - (void)fetchJSON:(NSURL *)url completion:(void (^)(id json, NSInteger status, NSError *error))completion {

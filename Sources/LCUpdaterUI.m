@@ -9318,6 +9318,7 @@ static NSDictionary<NSString *, Class> *LCConfigBackupWhitelist(void) {
 @implementation LCUpdaterTokenViewController {
     NSString *_statusMessage;
     BOOL _checkingUpdate;
+    BOOL _pendingChannelRecheck;
     // Last GitHub verify result (in-memory only; the token itself stays in
     // UserDefaults exactly as before — never moved to the Keychain silently).
     NSString *_githubVerifyMessage;
@@ -9996,11 +9997,14 @@ static NSDictionary<NSString *, Class> *LCConfigBackupWhitelist(void) {
     [[NSUserDefaults standardUserDefaults] setBool:toggle.on
                                             forKey:LCUpdaterBetaChannelDefaultsKey];
     LCUpdaterLightHaptic();
-    // Re-check immediately so the offered build matches the channel —
-    // unless a check is already in flight: its completion would race
-    // this one (double alerts, stale-channel result). The next check
-    // picks the new channel up.
-    if (!_checkingUpdate) {
+    // Re-check immediately so the offered build matches the channel.
+    // Mid-check toggles queue one follow-up check instead of letting
+    // the in-flight (old-channel) result present.
+    if (_checkingUpdate) {
+        _pendingChannelRecheck = YES;
+        [self refreshHeaderCard];
+        [self.tableView reloadData];
+    } else {
         [self checkPluginUpdate];
     }
 }
@@ -10016,6 +10020,11 @@ static NSDictionary<NSString *, Class> *LCConfigBackupWhitelist(void) {
             return;
         }
         controller->_checkingUpdate = NO;
+        if (controller->_pendingChannelRecheck) {
+            controller->_pendingChannelRecheck = NO;
+            [controller checkPluginUpdate];
+            return;
+        }
         if (error) {
             LCUpdaterNotifyHaptic(NO);
             controller->_statusMessage = error.localizedDescription;
