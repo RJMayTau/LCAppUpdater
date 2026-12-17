@@ -188,7 +188,13 @@ BOOL LCVersionIsOlder(NSString *installed, NSString *installedBuild, NSString *l
     if (self.bundleIdentifier.length) {
         [parts addObject:self.bundleIdentifier];
     }
-    if (self.folderName.length) {
+    // Folder is usually "<bundle>.app" — repeating it next to the bundle
+    // ID reads as a duplicated line in headers.
+    BOOL folderRepeatsBundle = self.bundleIdentifier.length &&
+        ([self.folderName isEqualToString:self.bundleIdentifier] ||
+         [self.folderName isEqualToString:
+             [self.bundleIdentifier stringByAppendingString:@".app"]]);
+    if (self.folderName.length && !folderRepeatsBundle) {
         [parts addObject:self.folderName];
     }
     if (self.remark.length) {
