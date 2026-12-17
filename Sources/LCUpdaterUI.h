@@ -14,6 +14,13 @@ NS_ASSUME_NONNULL_BEGIN
 - (void)reloadOverlayPreference;
 - (void)updateBadgeWithSnapshot:(nullable LCUpdaterSnapshot *)snapshot;
 - (void)presentManager;
+/// Mark that an install was handed off (app IPA jump or tweak
+/// replace): on the next foreground return the snapshot and tweak
+/// updates are force-refreshed so badges do not stay stale.
+- (void)noteInstallHandoff;
+/// Force snapshot + tweak-update refresh and badge recompute now,
+/// bypassing the background throttles.
+- (void)refreshBadgeAfterInstall;
 @end
 
 NS_ASSUME_NONNULL_END

@@ -1645,7 +1645,7 @@ static void LCUpdaterConfirmInstall(UIViewController *host,
     sheet.notesText = version ? LCUpdaterConfirmNotesText(version.localizedDescription) : nil;
     sheet.footnote = LCLocalized(@"将关闭本界面并交给 LiveContainer 安装；安装结果以 LiveContainer 为准。");
     sheet.confirmTitle = confirmTitle.length ? confirmTitle : LCLocalized(@"更新");
-    sheet.iconURL = version.iconURL;
+    sheet.iconURL = nil;
     sheet.onConfirm = onConfirm;
     LCUpdaterPresentConfirmSheet(host, sheet);
 }
