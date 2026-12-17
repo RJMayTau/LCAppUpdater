@@ -451,15 +451,32 @@ static UIView *LCUpdaterPillRowWithControl(UIScrollView *pillScrollView,
         _lastOffset = offset;
         return;
     }
+    // Relative max offset must include the top inset (the header
+    // height): contentSize + both insets - bounds. The old formula
+    // omitted the top inset, and the maxOffset<=8 guard below it
+    // force-expanded on every scroll event whenever content was
+    // shorter than the viewport (e.g. Installed with 11 apps) —
+    // the pill row could never collapse there. The native
+    // search/large-title collapse masked this until it was removed
+    // for ghosting. Short content still collapses via overscroll
+    // delta; bounce-back must not reverse it (see below).
     CGFloat maxOffset = scrollView.contentSize.height +
+        scrollView.adjustedContentInset.top +
         scrollView.adjustedContentInset.bottom - scrollView.bounds.size.height;
     // Only the portion of travel above the resting top counts, so
     // pull-to-refresh overscroll and its bounce-back never move
     // the header.
     CGFloat delta = MAX(offset, 0) - MAX(_lastOffset, 0);
     _lastOffset = offset;
-    if (offset <= 8 || maxOffset <= 8) {
+    if (offset < -40) {
+        // Deliberate pull-down past the top restores the header
+        // (the way back when short content left it collapsed).
         [self snapToAmount:0];
+        return;
+    }
+    if (delta < 0 && !scrollView.isDragging && offset > maxOffset) {
+        // Bounce-back from bottom overscroll on short content:
+        // not a user scroll-down, do not re-expand.
         return;
     }
     if (delta != 0) {
@@ -471,11 +488,17 @@ static UIView *LCUpdaterPillRowWithControl(UIScrollView *pillScrollView,
         return;
     }
     CGFloat offset = [self offsetOf:scrollView];
-    if (offset <= 8) {
+    CGFloat progress = [self progress];
+    CGFloat maxOffset = scrollView.contentSize.height +
+        scrollView.adjustedContentInset.top +
+        scrollView.adjustedContentInset.bottom - scrollView.bounds.size.height;
+    if (offset <= 8 && (progress <= 0.5 || maxOffset > _expandedHeight)) {
+        // Resting at the top: settle expanded, unless short
+        // content was flicked mostly-collapsed (stays collapsed;
+        // pull-down past -40 restores it).
         [self snapToAmount:0];
         return;
     }
-    CGFloat progress = [self progress];
     if (progress <= 0.001 || progress >= 0.999) {
         return;
     }
@@ -2549,25 +2572,9 @@ static LCSourceStatus *LCUpdaterFirstWarningStatus(LCUpdaterSnapshot *snapshot) 
     return nil;
 }
 
-// "上次刷新：11月30日 · 2 个源用缓存" — shown on every main tab, not only in
-// Source Management. Cache age matters: a "no updates" result from a stale
-// cache is not the same as a fresh one.
-static NSString *LCUpdaterStatusLine(LCUpdaterSnapshot *snapshot) {
-    if (!snapshot || !snapshot.refreshedAt) { return LCLocalized(@"尚未刷新"); }
-    NSUInteger cached = 0;
-    for (LCSourceStatus *status in snapshot.jsonStatuses ?: @[]) { if (status.usedCache) { cached++; } }
-    for (LCSourceStatus *status in snapshot.gitHubStatuses ?: @[]) { if (status.usedCache) { cached++; } }
-    NSString *base = LCLocalizedFormat(@"上次刷新：%@", LCFormatRefreshText(snapshot.refreshedAt));
-    if (cached > 0) {
-        base = [base stringByAppendingFormat:@" · %@", LCLocalizedFormat(@"%lu 个源用缓存", (unsigned long)cached)];
-    }
-    return base;
-}
-
 static NSString * const kReopenHintShownKey = @"LCAppUpdaterReopenHintShown";
 
-// Combined table header for the main tabs: always the refresh status line;
-// a warning button naming the failing/cached source(s) when there is one
+// Combined table header for the main tabs: a warning button naming the failing/cached source(s) when there is one
 // (tapping it opens THAT source's detail page, not just the list); and,
 // the first time the
 // plugin is ever opened, a one-line hint that long-pressing LC's bottom tab
@@ -2578,17 +2585,6 @@ static UIView *LCMakeTabHeader(CGFloat width,
                                void (^warningHandler)(LCSourceStatus *status),
                                BOOL showReopenHint) {
     NSMutableArray<UIView *> *rows = [NSMutableArray array];
-    if (snapshot) {
-        UILabel *status = [[UILabel alloc] init];
-        status.translatesAutoresizingMaskIntoConstraints = NO;
-        status.font = LCScaledFont(12, UIFontWeightRegular);
-        status.textColor = [UIColor secondaryLabelColor];
-        status.numberOfLines = 0;
-        status.textAlignment = NSTextAlignmentCenter;
-        status.adjustsFontForContentSizeCategory = YES;
-        status.text = LCUpdaterStatusLine(snapshot);
-        [rows addObject:status];
-    }
     NSUInteger warningCount = LCUpdaterSourceWarningCount(snapshot);
     if (warningCount > 0) {
         LCSourceStatus *first = LCUpdaterFirstWarningStatus(snapshot);

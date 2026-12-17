@@ -361,7 +361,6 @@ static NSDictionary<NSString *, NSString *> *LCUpdaterEnglishStrings(void) {
             @"%@ %@": @"%@ %@",
             @"%@ %@ 到 %@": @"%@ %@ to %@",
             @"%@ 加载异常/使用缓存，结果可能不是最新": @"%@ failed to load or is using cache; results may be stale",
-            @"%lu 个源用缓存": @"%lu source(s) using cache",
             @"%lu 个软件源异常/缓存（%@ 等），结果可能不是最新": @"%lu source(s) failed or cached (%@ and others); results may be stale",
             @"GitHub API 剩余额度：%ld / %ld，重置于 %@": @"GitHub API quota remaining: %ld / %ld, resets %@",
             @"GitHub 仓库 · %lu 个可安装版本": @"GitHub repository · %lu installable versions",
