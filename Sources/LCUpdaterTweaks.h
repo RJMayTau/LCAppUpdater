@@ -138,6 +138,18 @@ FOUNDATION_EXPORT NSString * const LCUpdaterTweakUpdatesDidChangeNotification;
 /// exactly like a manual "check all", so the Tweaks tab shows them too.
 /// Call on the main queue.
 - (void)checkAllTweakUpdatesInBackgroundIfNeeded;
+/// Same background check, bypassing the 60-minute throttle (after an
+/// install handoff / foreground return, so the badge is not stale).
+/// Still never overlaps a running check. Main queue only.
+- (void)checkAllTweakUpdatesInBackgroundForced;
+/// Downloads + verifies a GitHub tweak update into info.downloadedData
+/// without installing, so the UI can confirm after the download and
+/// before replacing the file. No-op success for direct/deb (their
+/// payload already arrived with the update check) and when data is
+/// already present. Cancel keeps downloadedData for the next attempt.
+- (void)prepareUpdateForItem:(LCUpdaterTweakItem *)item
+                  updateInfo:(LCUpdaterTweakUpdateInfo *)info
+                  completion:(void (^)(BOOL success, NSString * _Nullable message))completion;
 
 /// Installs an available update (github/direct/deb, incl. multi-dylib debs).
 /// On success the registry is updated. `needsRestart` in the completion is

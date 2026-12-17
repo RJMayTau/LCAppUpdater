@@ -11,6 +11,14 @@
 #import "LCUpdaterTargetAdapter.h"
 #import <UIKit/UIKit.h>
 
+/// Refresh strength, weakest first: a stronger request arriving while a
+/// weaker build runs schedules one more build at the stronger mode.
+typedef NS_ENUM(NSInteger, LCUpdaterRefreshMode) {
+    LCUpdaterRefreshModeCacheOnly = 0,
+    LCUpdaterRefreshModeIfNeeded = 1,
+    LCUpdaterRefreshModeForced = 2,
+};
+
 @interface LCUpdaterService ()
 @property (atomic, strong, nullable, readwrite) LCUpdaterSnapshot *latestSnapshot;
 
@@ -25,7 +33,10 @@
                                       installed:(NSArray<LCInstalledApp *> *)installed
                                          status:(LCSourceStatus *)status;
 - (LCUpdaterSnapshot *)buildSnapshotForced:(BOOL)forced;
-- (void)runBuildForced:(BOOL)forced;
+- (LCUpdaterSnapshot *)buildCacheOnlySnapshot;
+- (void)refreshWithMode:(LCUpdaterRefreshMode)mode
+             completion:(void (^)(LCUpdaterSnapshot *snapshot))completion;
+- (void)runBuildMode:(LCUpdaterRefreshMode)mode;
 @end
 
 static NSString * const kUserAgent = @"LCAppUpdater/1.0 (LiveContainer; iOS)";
@@ -55,9 +66,9 @@ NSTimeInterval LCUpdaterSourceCacheTTL(void) {
     NSObject *_persistLock;
     dispatch_queue_t _refreshStateQueue;
     BOOL _refreshing;
-    // 1.5.16: a forced refresh requested while a cache-respecting build runs.
-    BOOL _refreshingForced;
-    BOOL _pendingForced;
+    LCUpdaterRefreshMode _refreshingMode;
+    LCUpdaterRefreshMode _pendingMode;
+    BOOL _hasPendingMode;
     NSMutableArray *_refreshWaiters;
 }
 
@@ -1267,47 +1278,57 @@ static UIImage *LCLoadAppIcon(NSString *bundlePath, NSDictionary *info) {
 #pragma mark - Matching
 
 - (void)refreshAllWithCompletion:(void (^)(LCUpdaterSnapshot *snapshot))completion {
-    [self refreshAllForced:YES completion:completion];
+    [self refreshWithMode:LCUpdaterRefreshModeForced completion:completion];
 }
 
 - (void)refreshAllIfNeededWithCompletion:(void (^)(LCUpdaterSnapshot *snapshot))completion {
-    [self refreshAllForced:NO completion:completion];
+    [self refreshWithMode:LCUpdaterRefreshModeIfNeeded completion:completion];
 }
 
-/// Single entry point for both policies. A forced request that arrives while
-/// a cache-respecting build is running schedules one more build instead of
-/// handing the caller the possibly-cached result.
-- (void)refreshAllForced:(BOOL)forced completion:(void (^)(LCUpdaterSnapshot *snapshot))completion {
+- (void)refreshCacheOnlyWithCompletion:(void (^)(LCUpdaterSnapshot *snapshot))completion {
+    [self refreshWithMode:LCUpdaterRefreshModeCacheOnly completion:completion];
+}
+
+/// Single entry point for all policies. A stronger request that arrives
+/// while a weaker build is running schedules one more build instead of
+/// handing the caller the weaker result; a weaker request simply joins
+/// the waiters of the build already running.
+- (void)refreshWithMode:(LCUpdaterRefreshMode)mode
+             completion:(void (^)(LCUpdaterSnapshot *snapshot))completion {
     dispatch_async(_refreshStateQueue, ^{
         if (completion) {
             [self->_refreshWaiters addObject:[completion copy]];
         }
         if (self->_refreshing) {
-            if (forced && !self->_refreshingForced) {
-                self->_pendingForced = YES;
+            if (mode > self->_refreshingMode &&
+                (!self->_hasPendingMode || mode > self->_pendingMode)) {
+                self->_pendingMode = mode;
+                self->_hasPendingMode = YES;
             }
             return;
         }
         self->_refreshing = YES;
-        self->_refreshingForced = forced;
-        self->_pendingForced = NO;
-        [self runBuildForced:forced];
+        self->_refreshingMode = mode;
+        self->_hasPendingMode = NO;
+        [self runBuildMode:mode];
     });
 }
 
-- (void)runBuildForced:(BOOL)forced {
+- (void)runBuildMode:(LCUpdaterRefreshMode)mode {
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
-        LCUpdaterSnapshot *snapshot = [self buildSnapshotForced:forced];
+        LCUpdaterSnapshot *snapshot = mode == LCUpdaterRefreshModeCacheOnly
+            ? [self buildCacheOnlySnapshot]
+            : [self buildSnapshotForced:mode == LCUpdaterRefreshModeForced];
         dispatch_async(dispatch_get_main_queue(), ^{
             self.latestSnapshot = snapshot;
             dispatch_async(self->_refreshStateQueue, ^{
                 self->_refreshing = NO;
-                self->_refreshingForced = NO;
-                if (self->_pendingForced) {
-                    self->_pendingForced = NO;
+                if (self->_hasPendingMode) {
+                    LCUpdaterRefreshMode pending = self->_pendingMode;
+                    self->_hasPendingMode = NO;
                     self->_refreshing = YES;
-                    self->_refreshingForced = YES;
-                    [self runBuildForced:YES];
+                    self->_refreshingMode = pending;
+                    [self runBuildMode:pending];
                     return;
                 }
                 NSArray *waiters = [self->_refreshWaiters copy];
@@ -1320,6 +1341,55 @@ static UIImage *LCLoadAppIcon(NSString *bundlePath, NSDictionary *info) {
             });
         });
     });
+}
+
+/// Cache-only snapshot: installed apps are rescanned (that is what an
+/// install changes), source data comes from the on-disk caches or, when
+/// a cache file is missing/unusable, the previous snapshot's status —
+/// retained even if it carries an error. No network, whatever the TTL
+/// (TTL=0 included) and however stale the cache is.
+- (LCUpdaterSnapshot *)buildCacheOnlySnapshot {
+    NSArray<LCInstalledApp *> *installed = [self scanInstalledApps];
+    NSDictionary<NSString *, LCSourceStatus *> *previous =
+        [self statusMapForSnapshot:self.latestSnapshot];
+    NSMutableArray<LCSourceApp *> *library = [NSMutableArray array];
+    NSMutableArray<LCSourceStatus *> *jsonStatuses = [NSMutableArray array];
+    NSMutableArray<LCSourceStatus *> *gitHubStatuses = [NSMutableArray array];
+    for (NSURL *url in [self jsonSourceURLs]) {
+        LCSourceStatus *status = [self cachedStatusForJSONSource:url]
+            ?: previous[LCUpdaterCanonicalArchiveURLString(url) ?: @""];
+        if (status) {
+            [jsonStatuses addObject:status];
+            [library addObjectsFromArray:status.apps];
+        }
+    }
+    for (LCGitHubRepo *repo in [self gitHubRepos]) {
+        LCSourceStatus *status = [self cachedStatusForGitHubRepo:repo installed:installed]
+            ?: previous[LCUpdaterGitHubSourceKey(repo.fullName) ?: @""];
+        if (status) {
+            [gitHubStatuses addObject:status];
+            [library addObjectsFromArray:status.apps];
+        }
+    }
+    [jsonStatuses sortUsingComparator:^NSComparisonResult(LCSourceStatus *a, LCSourceStatus *b) {
+        return [a.name localizedStandardCompare:b.name];
+    }];
+    [gitHubStatuses sortUsingComparator:^NSComparisonResult(LCSourceStatus *a, LCSourceStatus *b) {
+        return [a.name localizedStandardCompare:b.name];
+    }];
+    [library sortUsingComparator:^NSComparisonResult(LCSourceApp *a, LCSourceApp *b) {
+        return [a.name localizedStandardCompare:b.name];
+    }];
+    LCUpdaterSnapshot *snapshot = [[LCUpdaterSnapshot alloc] init];
+    snapshot.installedApps = installed;
+    snapshot.library = library;
+    snapshot.jsonStatuses = jsonStatuses;
+    snapshot.gitHubStatuses = gitHubStatuses;
+    // Source data did not refresh; keep the previous refresh time so
+    // "last refreshed" does not claim a fetch that never happened.
+    snapshot.refreshedAt = self.latestSnapshot.refreshedAt ?: [NSDate date];
+    [self fillMatchesForSnapshot:snapshot installed:installed library:library];
+    return snapshot;
 }
 
 

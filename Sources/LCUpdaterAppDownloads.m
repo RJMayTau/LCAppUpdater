@@ -551,13 +551,6 @@ static NSError *LCUpdaterDownloadCancelledError(void); // defined with the deleg
 @property (nonatomic, strong, nullable) NSDate *lastMarkerScanDate;
 /// Main-thread timer while any handoff is pending or awaiting retry.
 @property (nonatomic, strong, nullable) NSTimer *reconcileTimer;
-/// Serial batch state: pending requests (each @{request, batch}), the
-/// current download, and per-batch accumulated results + completions.
-@property (nonatomic, strong) NSMutableArray<NSDictionary *> *batchQueue;
-@property (nonatomic, strong, nullable) LCUpdaterAppDownload *batchCurrent;
-@property (nonatomic, strong) NSMutableDictionary<NSString *, NSMutableDictionary *> *batchResults;
-@property (nonatomic, strong) NSMutableDictionary<NSString *, void (^)(NSArray<NSDictionary *> *, NSArray<NSDictionary *> *, NSArray<NSDictionary *> *)> *batchCompletions;
-@property (nonatomic, assign) NSUInteger batchSerial;
 @property (nonatomic, strong) LCUpdaterArchiveStore *archiveStore;
 - (nullable LCUpdaterArchiveIdentity *)identityForRequest:(LCUpdaterAppDownloadRequest *)request;
 - (nullable LCUpdaterArchiveIdentity *)identityForDownload:(LCUpdaterAppDownload *)download;
@@ -589,9 +582,6 @@ static NSError *LCUpdaterDownloadCancelledError(void); // defined with the deleg
         _byTask = [NSMutableDictionary dictionary];
         _waitersByURL = [NSMutableDictionary dictionary];
         _handoffs = [NSMutableDictionary dictionary];
-        _batchQueue = [NSMutableArray array];
-        _batchResults = [NSMutableDictionary dictionary];
-        _batchCompletions = [NSMutableDictionary dictionary];
         LCUpdaterUserDefaultsStorage *storage =
             [[LCUpdaterUserDefaultsStorage alloc] initWithUserDefaults:[NSUserDefaults standardUserDefaults]];
         _archiveStore = [[LCUpdaterArchiveStore alloc]
@@ -1229,8 +1219,7 @@ willPerformHTTPRedirection:(NSHTTPURLResponse *)response
 }
 
 /// Queue-private core of downloadApp:. Must be called on _queue (the
-/// batch runner is already there; the public method wraps it in
-/// dispatch_sync).
+/// public method wraps it in dispatch_sync).
 - (LCUpdaterAppDownload *)downloadAppOnQueue:(LCUpdaterAppDownloadRequest *)request
                                   completion:(void (^)(LCUpdaterAppDownload *download, NSURL * _Nullable archivedFileURL, NSError * _Nullable error))completion {
     LCUpdaterDownloadURLPolicyResult *policy =
@@ -1456,7 +1445,7 @@ willPerformHTTPRedirection:(NSHTTPURLResponse *)response
                     // The download finished in the window between
                     // didFinishDownloadingToURL: and this callback —
                     // complete it as a success instead of leaving it
-                    // Paused forever with the batch never advancing (S2).
+                    // Paused forever (S2).
                     [self clearResumeDataForDownload:download];
                     download.resumeFileName = nil;
                     [self completeDownload:download archivedFileURL:[NSURL fileURLWithPath:download.verifiedArchivePath] error:nil];
@@ -2156,32 +2145,6 @@ didCompleteWithError:(nullable NSError *)error {
     });
 }
 
-/// YES while the exact tuple plus canonical source/download identity is
-/// queued in, or being downloaded by, a serial batch (S4). Runs on _queue.
-- (BOOL)isRequestInBatch:(LCUpdaterAppDownloadRequest *)request {
-    NSString *key = [self provenanceKeyForIdentity:[self identityForRequest:request]];
-    if (key.length == 0) {
-        return NO;
-    }
-    __block BOOL found = NO;
-    dispatch_sync(_queue, ^{
-        NSString *currentKey = [self provenanceKeyForIdentity:[self identityForDownload:self->_batchCurrent]];
-        if ([currentKey isEqualToString:key]) {
-            found = YES;
-            return;
-        }
-        for (NSDictionary *item in self->_batchQueue) {
-            LCUpdaterAppDownloadRequest *queued = item[@"request"];
-            NSString *queuedKey = [self provenanceKeyForIdentity:[self identityForRequest:queued]];
-            if ([queuedKey isEqualToString:key]) {
-                found = YES;
-                return;
-            }
-        }
-    });
-    return found;
-}
-
 - (void)clearAllArchivesWithCompletion:(nullable void (^)(NSUInteger deletedCount, NSArray<NSString *> *skippedMessages))completion {
     dispatch_async(_queue, ^{
         [self reconcileInstallHandoffsOnQueueForce:YES];
@@ -2227,107 +2190,6 @@ didCompleteWithError:(nullable NSError *)error {
             });
         }
     });
-}
-
-#pragma mark - Batch
-
-- (void)downloadBatch:(NSArray<LCUpdaterAppDownloadRequest *> *)requests
-           completion:(void (^)(NSArray<NSDictionary *> *finished, NSArray<NSDictionary *> *failures, NSArray<NSDictionary *> *cancelled))completion {
-    if (requests.count == 0) {
-        if (completion) {
-            dispatch_async(dispatch_get_main_queue(), ^{
-                completion(@[], @[], @[]);
-            });
-        }
-        return;
-    }
-    dispatch_async(_queue, ^{
-        self->_batchSerial++;
-        NSString *token = [NSString stringWithFormat:@"batch-%lu", (unsigned long)self->_batchSerial];
-        self->_batchResults[token] = [@{@"finished": [NSMutableArray array], @"failures": [NSMutableArray array], @"cancelled": [NSMutableArray array]} mutableCopy];
-        if (completion) {
-            self->_batchCompletions[token] = [completion copy];
-        }
-        for (LCUpdaterAppDownloadRequest *request in requests) {
-            [self->_batchQueue addObject:@{@"request": request, @"batch": token}];
-        }
-        [self advanceBatch];
-        [self postChangeNotification];
-    });
-}
-
-- (BOOL)isBatchDownloading {
-    __block BOOL running = NO;
-    dispatch_sync(_queue, ^{
-        running = self->_batchCurrent != nil || self->_batchQueue.count > 0;
-    });
-    return running;
-}
-
-/// Start the next queued batch item, or finish drained batches. Must be
-/// called on _queue.
-- (void)advanceBatch {
-    if (_batchCurrent) {
-        return;
-    }
-    if (_batchQueue.count == 0) {
-        for (NSString *token in [_batchCompletions allKeys]) {
-            NSDictionary *result = _batchResults[token];
-            void (^completion)(NSArray *, NSArray *, NSArray *) = _batchCompletions[token];
-            [_batchResults removeObjectForKey:token];
-            [_batchCompletions removeObjectForKey:token];
-            if (completion) {
-                NSArray *finished = [result[@"finished"] copy] ?: @[];
-                NSArray *failures = [result[@"failures"] copy] ?: @[];
-                NSArray *cancelled = [result[@"cancelled"] copy] ?: @[];
-                dispatch_async(dispatch_get_main_queue(), ^{
-                    completion(finished, failures, cancelled);
-                });
-            }
-        }
-        return;
-    }
-    NSDictionary *item = _batchQueue.firstObject;
-    [_batchQueue removeObjectAtIndex:0];
-    LCUpdaterAppDownloadRequest *request = item[@"request"];
-    NSString *token = item[@"batch"];
-    __weak typeof(self) weakSelf = self;
-    LCUpdaterAppDownload *download = [self downloadAppOnQueue:request completion:^(LCUpdaterAppDownload *d, __unused NSURL *fileURL, NSError *error) {
-        LCUpdaterAppDownloadManager *strongSelf = weakSelf;
-        if (!strongSelf) {
-            return;
-        }
-        dispatch_async(strongSelf->_queue, ^{
-            strongSelf->_batchCurrent = nil;
-            NSMutableDictionary *result = strongSelf->_batchResults[token];
-            if (error) {
-                if ([error.domain isEqualToString:@"LCAppUpdater.AppDownloads"] && error.code == -999) {
-                    // Cancelled, not failed (S3): stop queueing the
-                    // rest of this batch and settle what it has. Only
-                    // this batch's queued items are dropped — another
-                    // batch sharing the queue is untouched.
-                    NSMutableArray *cancelled = result[@"cancelled"];
-                    [cancelled addObject:@{@"request": request}];
-                    NSIndexSet *sameBatch = [strongSelf->_batchQueue indexesOfObjectsPassingTest:^BOOL(NSDictionary *obj, __unused NSUInteger idx, __unused BOOL *stop) {
-                        return [obj[@"batch"] isEqualToString:token];
-                    }];
-                    [strongSelf->_batchQueue removeObjectsAtIndexes:sameBatch];
-                    LCUpdaterLog(@"Batch download cancelled, stopping queue: %@ %@", request.appName, request.version);
-                } else {
-                    // A single failure is skipped and collected — it never
-                    // stalls the queue.
-                    NSMutableArray *failures = result[@"failures"];
-                    [failures addObject:@{@"request": request, @"error": error}];
-                    LCUpdaterLog(@"Batch download failed, skipping: %@ %@ (%@)", request.appName, request.version, error.localizedDescription);
-                }
-            } else {
-                NSMutableArray *finished = result[@"finished"];
-                [finished addObject:@{@"download": d, @"request": request}];
-            }
-            [strongSelf advanceBatch];
-        });
-    }];
-    _batchCurrent = download;
 }
 
 @end

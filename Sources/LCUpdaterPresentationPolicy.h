@@ -87,4 +87,16 @@ FOUNDATION_EXPORT LCUpdaterToolbarArrangement LCUpdaterToolbarFit(
     CGFloat minimumGap,
     BOOL hasCount);
 
+/// Content offset that reveals a pill without pushing it off-screen:
+/// center it when it fits the viewport, otherwise align its leading
+/// edge at the margin; always clamp to the scrollable range.
+/// (scrollRectToVisible: with a frame wider than the viewport scrolls
+/// the selected long-name pill into the hidden left area.)
+FOUNDATION_EXPORT CGFloat LCUpdaterPillScrollOffset(
+    CGFloat pillX,
+    CGFloat pillWidth,
+    CGFloat viewportWidth,
+    CGFloat contentWidth,
+    CGFloat margin);
+
 NS_ASSUME_NONNULL_END

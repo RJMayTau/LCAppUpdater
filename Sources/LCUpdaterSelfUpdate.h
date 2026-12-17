@@ -9,6 +9,12 @@ NS_ASSUME_NONNULL_BEGIN
 FOUNDATION_EXPORT NSString * const LCUpdaterSelfUpdateRepoDefaultsKey; // LCAppUpdaterSelfUpdateRepo
 FOUNDATION_EXPORT NSString * const LCUpdaterSelfUpdateDefaultRepo;     // RainHuih/LCAppUpdater
 FOUNDATION_EXPORT NSString * const LCUpdaterSelfUpdateDidChangeNotification;
+FOUNDATION_EXPORT NSString * const LCUpdaterBetaChannelDefaultsKey; // LCAppUpdaterBetaChannel
+
+/// Opt-in beta channel (Settings): self-update checks also consider
+/// prerelease builds (vX.Y.Z-beta.N). Default off; formal releases
+/// always win over their betas by version order.
+BOOL LCUpdaterBetaChannelEnabled(void);
 
 @interface LCUpdaterSelfUpdateInfo : NSObject
 @property (nonatomic, copy) NSString *version;
@@ -18,6 +24,8 @@ FOUNDATION_EXPORT NSString * const LCUpdaterSelfUpdateDidChangeNotification;
 @property (nonatomic, strong, nullable) NSURL *apiAssetURL;
 @property (nonatomic, strong, nullable) NSNumber *size;
 @property (nonatomic, assign) BOOL isNewer;
+/// YES when the offered build is a prerelease (beta channel).
+@property (nonatomic, assign) BOOL isPrerelease;
 /// SHA-256 of the chosen asset, from the release asset's `digest`
 /// ("sha256:<hex>") when GitHub provides it; nil otherwise. The Tweaks
 /// check uses it to tell a re-tagged identical asset from a real update
@@ -102,6 +110,13 @@ FOUNDATION_EXPORT NSString * const LCUpdaterSelfUpdateDidChangeNotification;
 
 - (void)installLatestWithProgress:(nullable void (^)(int64_t received, int64_t expected))progress
                        completion:(void (^)(BOOL success, NSString *message, BOOL needsRestart))completion;
+
+/// Install exactly this captured offer (the one shown to the user),
+/// without re-reading latestInfo, which a background check may have
+/// replaced while the confirm sheet was up.
+- (void)installInfo:(LCUpdaterSelfUpdateInfo *)info
+           progress:(nullable void (^)(int64_t received, int64_t expected))progress
+         completion:(void (^)(BOOL success, NSString *message, BOOL needsRestart))completion;
 
 - (BOOL)restartLiveContainer:(NSError * _Nullable * _Nullable)error;
 @end

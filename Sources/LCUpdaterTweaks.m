@@ -1125,10 +1125,16 @@ static NSString *LCUpdaterVersionFromFileName(NSString *fileName) {
 }
 
 - (void)checkAllTweakUpdatesInBackgroundIfNeeded {
+    [self checkAllTweakUpdatesInBackgroundForced:NO];
+}
+- (void)checkAllTweakUpdatesInBackgroundForced {
+    [self checkAllTweakUpdatesInBackgroundForced:YES];
+}
+- (void)checkAllTweakUpdatesInBackgroundForced:(BOOL)force {
     if (_backgroundTweakCheckRunning) {
         return;
     }
-    if (_lastBackgroundTweakCheck &&
+    if (!force && _lastBackgroundTweakCheck &&
         [[NSDate date] timeIntervalSinceDate:_lastBackgroundTweakCheck] < 60 * 60) {
         return;
     }
@@ -1458,6 +1464,58 @@ static NSString *LCUpdaterVersionFromFileName(NSString *fileName) {
     }];
 }
 
+- (void)prepareUpdateForItem:(LCUpdaterTweakItem *)item
+                  updateInfo:(LCUpdaterTweakUpdateInfo *)info
+                  completion:(void (^)(BOOL, NSString *))completion {
+    void (^done)(BOOL, NSString *) = ^(BOOL ok, NSString *message) {
+        dispatch_async(dispatch_get_main_queue(), ^{
+            if (completion) {
+                completion(ok, message);
+            }
+        });
+    };
+    if (!item || !info || !info.available) {
+        done(NO, LCLocalized(@"没有可安装的新版本。请先检查更新。"));
+        return;
+    }
+    LCUpdaterTweakSource *source = [self sourceForRelativePath:item.relativePath];
+    if (![source.kind isEqualToString:@"github"] || info.downloadedData.length) {
+        done(YES, nil);
+        return;
+    }
+    NSURL *assetURL = info.downloadURL;
+    if (!assetURL) {
+        done(NO, LCLocalized(@"无法获取 GitHub Releases。"));
+        return;
+    }
+    NSString *accept = info.releaseInfo.apiAssetURL ? @"application/octet-stream" : @"*/*";
+    [[LCUpdaterSelfUpdate sharedUpdater] downloadDataFromURL:assetURL accept:accept completion:^(NSData *data, NSInteger status, NSError *error) {
+        if (error || status >= 400 || !data.length) {
+            done(NO, error.localizedDescription ?: LCLocalizedFormat(@"下载失败（HTTP %ld）。", (long)status));
+            return;
+        }
+        if (!LCUpdaterDataIsMachODylib(data)) {
+            done(NO, LCLocalized(@"下载内容不是有效的 arm64 Mach-O 插件（可能是登录页或错误 JSON）。为避免损坏 LiveContainer，已取消替换。"));
+            return;
+        }
+        if (info.releaseInfo.size && info.releaseInfo.size.longLongValue > 0 &&
+            (int64_t)data.length != info.releaseInfo.size.longLongValue) {
+            done(NO, LCLocalized(@"下载大小与 GitHub Release 声明的不一致，已取消替换。"));
+            return;
+        }
+        NSString *sha = LCSHA256HexOfData(data);
+        if (info.releaseInfo.assetSHA256.length &&
+            [sha caseInsensitiveCompare:info.releaseInfo.assetSHA256] != NSOrderedSame) {
+            done(NO, LCLocalized(@"下载内容与 GitHub Release 声明的 SHA-256 不一致，已取消替换。"));
+            return;
+        }
+        // Keep the verified bytes on the (pinned) result: cancel at the
+        // confirm sheet keeps them, the next attempt reuses them.
+        info.downloadedData = data;
+        done(YES, nil);
+    }];
+}
+
 - (void)installUpdateForItem:(LCUpdaterTweakItem *)item
                   updateInfo:(LCUpdaterTweakUpdateInfo *)info
                   completion:(void (^)(BOOL, NSString *, BOOL))completion {
@@ -1478,42 +1536,29 @@ static NSString *LCUpdaterVersionFromFileName(NSString *fileName) {
     BOOL needsRestart = item.isGlobal;
     LCUpdaterTweakSource *source = [self sourceForRelativePath:item.relativePath];
     if ([source.kind isEqualToString:@"github"]) {
-        NSURL *assetURL = info.downloadURL;
-        if (!assetURL) {
-            done(NO, LCLocalized(@"无法获取 GitHub Releases。"), NO);
+        if (!info.downloadedData.length) {
+            // Back-compat path (no prepare step): download, then retry.
+            [self prepareUpdateForItem:item updateInfo:info
+                            completion:^(BOOL prepared, NSString *message) {
+                if (!prepared) {
+                    done(NO, message, NO);
+                    return;
+                }
+                [self installUpdateForItem:item updateInfo:info completion:completion];
+            }];
             return;
         }
-        NSString *accept = info.releaseInfo.apiAssetURL ? @"application/octet-stream" : @"*/*";
-        [[LCUpdaterSelfUpdate sharedUpdater] downloadDataFromURL:assetURL accept:accept completion:^(NSData *data, NSInteger status, NSError *error) {
-            if (error || status >= 400 || !data.length) {
-                done(NO, error.localizedDescription ?: LCLocalizedFormat(@"下载失败（HTTP %ld）。", (long)status), NO);
-                return;
+        NSData *data = info.downloadedData;
+        NSString *sha = LCSHA256HexOfData(data);
+        [[LCUpdaterSelfUpdate sharedUpdater] installDylibData:data
+                                                toDestination:item.fullPath
+                                                 versionLabel:info.version
+                                                 needsRestart:needsRestart
+                                                   completion:^(BOOL success, NSString *message, BOOL restart) {
+            if (success) {
+                [self recordInstalledSource:source relativePath:item.relativePath version:info.version sha256:sha];
             }
-            if (!LCUpdaterDataIsMachODylib(data)) {
-                done(NO, LCLocalized(@"下载内容不是有效的 arm64 Mach-O 插件（可能是登录页或错误 JSON）。为避免损坏 LiveContainer，已取消替换。"), NO);
-                return;
-            }
-            if (info.releaseInfo.size && info.releaseInfo.size.longLongValue > 0 &&
-                (int64_t)data.length != info.releaseInfo.size.longLongValue) {
-                done(NO, LCLocalized(@"下载大小与 GitHub Release 声明的不一致，已取消替换。"), NO);
-                return;
-            }
-            NSString *sha = LCSHA256HexOfData(data);
-            if (info.releaseInfo.assetSHA256.length &&
-                [sha caseInsensitiveCompare:info.releaseInfo.assetSHA256] != NSOrderedSame) {
-                done(NO, LCLocalized(@"下载内容与 GitHub Release 声明的 SHA-256 不一致，已取消替换。"), NO);
-                return;
-            }
-            [[LCUpdaterSelfUpdate sharedUpdater] installDylibData:data
-                                                    toDestination:item.fullPath
-                                                     versionLabel:info.version
-                                                     needsRestart:needsRestart
-                                                       completion:^(BOOL success, NSString *message, BOOL restart) {
-                if (success) {
-                    [self recordInstalledSource:source relativePath:item.relativePath version:info.version sha256:sha];
-                }
-                done(success, message, restart);
-            }];
+            done(success, message, restart);
         }];
         return;
     }

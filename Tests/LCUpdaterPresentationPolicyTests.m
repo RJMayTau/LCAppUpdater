@@ -380,6 +380,12 @@ int main(void) {
                         LCUpdaterToolbarFit(207, 100, 100, 80, 8, NO) ==
                             LCUpdaterToolbarArrangementStacked,
                         @"toolbar fit honors exact gap boundaries");
+    failures += LCCheck(LCUpdaterPillScrollOffset(14, 90, 393, 900, 14) == 0 &&
+                        LCUpdaterPillScrollOffset(500, 90, 393, 900, 14) == 348.5 &&
+                        LCUpdaterPillScrollOffset(800, 90, 393, 900, 14) == 507 &&
+                        LCUpdaterPillScrollOffset(400, 380, 393, 900, 14) == 386 &&
+                        LCUpdaterPillScrollOffset(100, 90, 393, 300, 14) == 0,
+                        @"pill scroll offset centers, aligns long pills, clamps range");
 
     NSString *ordinary = @"A👩🏽‍💻🇺🇸e\u0301B";
     BOOL truncated = YES;

@@ -3,6 +3,7 @@
 
 #import <Foundation/Foundation.h>
 #import "LCUpdaterTargetPolicy.h"
+#import "LCUpdaterVersionOrder.h"
 
 static int LCFail(NSString *name) {
     fprintf(stderr, "FAIL: %s\n", name.UTF8String);
@@ -350,6 +351,13 @@ int main(void) {
     failures += LCCheck([ghResolution.targetSourceKey isEqualToString:@"gh:owner/repo"] &&
                         [ghResolution.metadataSourceKey isEqualToString:@"gh:owner/repo"],
                         @"GitHub source keys normalize to lowercase");
+
+    failures += LCCheck(LCUpdaterVersionMatchesInstalled(@"v3.0.8", nil, @"3.0.8", @"3.0.8"),
+                        @"v-prefix equal version, unknown candidate build = current");
+    failures += LCCheck(LCUpdaterVersionMatchesInstalled(@"3.0.8", @"3.0.8", @"3.0.8", nil),
+                        @"equal version, unknown installed build = current");
+    failures += LCCheck(!LCUpdaterVersionMatchesInstalled(@"3.0.8", @"45", @"3.0.8", @"44"),
+                        @"known different builds differ");
 
     return failures == 0 ? 0 : 1;
 }

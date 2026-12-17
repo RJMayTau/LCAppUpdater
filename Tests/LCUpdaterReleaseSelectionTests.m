@@ -156,5 +156,59 @@ int main(void) {
     failures += LCExpectTag(@"newest pre-release wins when only pre-releases match",
                             prereleases, nil, @"PluginA.dylib", @"3.1.0-beta");
 
+    // Beta channel selection: newest by version, prereleases optional.
+    NSArray<NSDictionary *> *channel = @[
+        LCRelease(@"v1.5.22-beta.2", YES, NO, @[@"LCAppUpdater.dylib"]),
+        LCRelease(@"v1.5.21", NO, NO, @[@"LCAppUpdater.dylib"]),
+        LCRelease(@"v1.5.22-beta.10", YES, NO, @[@"LCAppUpdater.dylib"]),
+        LCRelease(@"v1.5.23-beta.1", YES, YES, @[@"LCAppUpdater.dylib"]),
+    ];
+    LCUpdaterReleaseSelection *betaPick =
+        LCUpdaterSelectNewestRelease(channel, @"LCAppUpdater.dylib", YES);
+    failures += [betaPick.releaseJSON[@"tag_name"] isEqual:@"v1.5.22-beta.10"] &&
+                    betaPick.isPrerelease
+        ? LCPass(@"beta channel picks newest beta (beta.10 > beta.2, draft skipped)")
+        : LCFail(@"beta channel picks newest beta (beta.10 > beta.2, draft skipped)");
+    LCUpdaterReleaseSelection *stablePick =
+        LCUpdaterSelectNewestRelease(channel, @"LCAppUpdater.dylib", NO);
+    failures += [stablePick.releaseJSON[@"tag_name"] isEqual:@"v1.5.21"] &&
+                    !stablePick.isPrerelease
+        ? LCPass(@"stable channel ignores prereleases")
+        : LCFail(@"stable channel ignores prereleases");
+    NSArray<NSDictionary *> *formal = @[
+        LCRelease(@"v1.5.22-beta.10", YES, NO, @[@"LCAppUpdater.dylib"]),
+        LCRelease(@"v1.5.22", NO, NO, @[@"LCAppUpdater.dylib"]),
+    ];
+    LCUpdaterReleaseSelection *formalPick =
+        LCUpdaterSelectNewestRelease(formal, @"LCAppUpdater.dylib", YES);
+    failures += [formalPick.releaseJSON[@"tag_name"] isEqual:@"v1.5.22"]
+        ? LCPass(@"formal release beats its betas")
+        : LCFail(@"formal release beats its betas");
+    failures += LCUpdaterSelectNewestRelease(channel, @"Other.dylib", YES) == nil
+        ? LCPass(@"missing asset yields no selection")
+        : LCFail(@"missing asset yields no selection");
+
+    // Pagination: fail-closed on any page error, even after page 1.
+    failures += LCUpdaterReleasePageAction(500, NO, 0, 2, 5) == LCUpdaterPageActionFail
+        ? LCPass(@"later page HTTP failure fails scan") : LCFail(@"later page HTTP failure fails scan");
+    failures += LCUpdaterReleasePageAction(200, NO, 0, 2, 5) == LCUpdaterPageActionFail
+        ? LCPass(@"later page invalid JSON fails scan") : LCFail(@"later page invalid JSON fails scan");
+    failures += LCUpdaterReleasePageAction(200, YES, 100, 1, 5) == LCUpdaterPageActionContinue
+        ? LCPass(@"full page continues") : LCFail(@"full page continues");
+    failures += LCUpdaterReleasePageAction(200, YES, 37, 2, 5) == LCUpdaterPageActionComplete
+        ? LCPass(@"short page completes") : LCFail(@"short page completes");
+    failures += LCUpdaterReleasePageAction(200, YES, 100, 5, 5) == LCUpdaterPageActionComplete
+        ? LCPass(@"page bound completes") : LCFail(@"page bound completes");
+
+    // Offer validity: channel match + last check success required.
+    failures += LCUpdaterOfferIsActionable(YES, YES, YES, YES)
+        ? LCPass(@"same-channel successful offer actionable") : LCFail(@"same-channel successful offer actionable");
+    failures += !LCUpdaterOfferIsActionable(YES, YES, YES, NO)
+        ? LCPass(@"failed refresh blocks offer") : LCFail(@"failed refresh blocks offer");
+    failures += !LCUpdaterOfferIsActionable(YES, YES, NO, YES)
+        ? LCPass(@"cross-channel offer blocked") : LCFail(@"cross-channel offer blocked");
+    failures += !LCUpdaterOfferIsActionable(NO, NO, NO, YES)
+        ? LCPass(@"no offer not actionable") : LCFail(@"no offer not actionable");
+
     return failures == 0 ? 0 : 1;
 }

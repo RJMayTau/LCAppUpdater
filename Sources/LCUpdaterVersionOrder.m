@@ -91,7 +91,7 @@ NSComparisonResult LCUpdaterVersionCompare(NSString *a,
         return aPre ? NSOrderedAscending : NSOrderedDescending;
     }
     if (aPre && bPre) {
-        NSComparisonResult suffix = [as compare:bs];
+        NSComparisonResult suffix = [as compare:bs options:NSNumericSearch];
         if (suffix != NSOrderedSame) {
             return suffix;
         }
@@ -190,9 +190,11 @@ BOOL LCUpdaterVersionMatchesInstalled(NSString *version,
     if ([sb hasPrefix:@"v"]) {
         sb = [sb substringFromIndex:1];
     }
+    // Equal version (ignoring a leading v) is current when either
+    // build is unknown; only two known, different builds differ.
     return [ia isEqualToString:sb] &&
-        ((LCUpdaterVersionSafeString(installedBuild).length == 0 &&
-          LCUpdaterVersionSafeString(buildVersion).length == 0) ||
+        (LCUpdaterVersionSafeString(installedBuild).length == 0 ||
+         LCUpdaterVersionSafeString(buildVersion).length == 0 ||
          [LCUpdaterVersionSafeString(installedBuild) isEqualToString:
           LCUpdaterVersionSafeString(buildVersion)]);
 }

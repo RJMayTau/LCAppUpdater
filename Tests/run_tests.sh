@@ -22,6 +22,7 @@ xcrun clang \
   -fobjc-arc \
   -framework Foundation \
   -I "$ROOT/Sources" \
+  "$ROOT/Sources/LCUpdaterVersionOrder.m" \
   "$ROOT/Sources/LCUpdaterReleaseSelection.m" \
   "$ROOT/Tests/LCUpdaterReleaseSelectionTests.m" \
   -o "$RELEASE_OUT"

@@ -21,6 +21,12 @@
 NSString * const LCUpdaterSelfUpdateRepoDefaultsKey = @"LCAppUpdaterSelfUpdateRepo";
 NSString * const LCUpdaterSelfUpdateDefaultRepo = @"RainHuih/LCAppUpdater";
 NSString * const LCUpdaterSelfUpdateDidChangeNotification = @"LCUpdaterSelfUpdateDidChange";
+NSString * const LCUpdaterBetaChannelDefaultsKey = @"LCAppUpdaterBetaChannel";
+
+BOOL LCUpdaterBetaChannelEnabled(void) {
+    return [[NSUserDefaults standardUserDefaults]
+        boolForKey:LCUpdaterBetaChannelDefaultsKey];
+}
 
 typedef id (*LCIdImp)(id, SEL);
 typedef id (*LCSignFilesImp)(id, SEL, NSArray *, void (^)(BOOL, NSError *));
@@ -221,6 +227,12 @@ static NSString *LCStripTag(NSString *tag) {
     NSMutableArray *_pending;
     NSDate *_lastAttempt;
     BOOL _checking;
+    // Channel the cached _latestInfo was fetched under. An offer from
+    // the other channel must never be shown or installed.
+    BOOL _latestInfoBetaChannel;
+    BOOL _lastCheckSucceeded;
+    // Explicit: the custom latestInfo getter stops ivar synthesis.
+    LCUpdaterSelfUpdateInfo *_latestInfo;
     // 1.5.7: the download session for an in-flight self-update install,
     // kept until the download finishes (the delegate reports progress).
     NSURLSession *_installSession;
@@ -293,6 +305,16 @@ static NSString *LCStripTag(NSString *tag) {
     return LCUpdaterVersion;
 }
 
+- (LCUpdaterSelfUpdateInfo *)latestInfo {
+    LCUpdaterSelfUpdateInfo *info = _latestInfo;
+    if (!LCUpdaterOfferIsActionable(info != nil, _latestInfoBetaChannel,
+                                     LCUpdaterBetaChannelEnabled(),
+                                     _lastCheckSucceeded)) {
+        return nil;
+    }
+    return info;
+}
+
 /// 1.5.1 product decision: the self-update repo is FIXED to the default
 /// RainHuih/LCAppUpdater and is not changeable in the UI. The getter
 /// always returns the default, so a stale custom value saved by an
@@ -329,6 +351,41 @@ static NSString *LCStripTag(NSString *tag) {
             [fm fileExistsAtPath:path]) {
             return path;
         }
+    }
+    // Imported into a Tweaks subfolder or renamed on import
+    // (LCAppUpdater (1).dylib): search both Tweaks roots recursively,
+    // exact name first, then the LCAppUpdater prefix.
+    NSMutableArray<NSString *> *roots = [NSMutableArray arrayWithObject:
+        [LCUpdaterHomePath() stringByAppendingPathComponent:@"Documents/Tweaks"]];
+    if (group.length) {
+        [roots addObject:[group stringByAppendingPathComponent:@"LiveContainer/Tweaks"]];
+    }
+    NSString *prefixMatch = nil;
+    for (NSString *root in roots) {
+        NSDirectoryEnumerator<NSString *> *walk =
+            [fm enumeratorAtPath:root];
+        for (NSString *relative in walk) {
+            NSString *name = relative.lastPathComponent;
+            if (![name.pathExtension.lowercaseString isEqualToString:@"dylib"]) {
+                continue;
+            }
+            if ([name isEqualToString:@"LCAppUpdater.dylib"]) {
+                return [root stringByAppendingPathComponent:relative];
+            }
+            if (!prefixMatch && [name hasPrefix:@"LCAppUpdater"]) {
+                prefixMatch = [root stringByAppendingPathComponent:relative];
+            }
+        }
+    }
+    if (prefixMatch) {
+        return prefixMatch;
+    }
+    // Last resort: the loaded image itself when it lives under Tweaks
+    // under any name.
+    if (loaded.length &&
+        [loaded.lowercaseString containsString:@"/tweaks/"] &&
+        [fm fileExistsAtPath:loaded]) {
+        return loaded;
     }
     return nil;
 }
@@ -454,6 +511,8 @@ static NSArray<NSDictionary *> *LCUpdaterDylibAssetsInReleaseJSON(NSDictionary *
     info.isNewer = installedVersion.length == 0
         ? YES
         : LCVersionIsOlder(installedVersion, nil, info.version, nil);
+    info.isPrerelease = [json[@"prerelease"] respondsToSelector:@selector(boolValue)]
+        && [json[@"prerelease"] boolValue];
     return info;
 }
 
@@ -471,7 +530,7 @@ static NSArray<NSDictionary *> *LCUpdaterDylibAssetsInReleaseJSON(NSDictionary *
             return;
         }
         if (!force && self->_lastAttempt && [[NSDate date] timeIntervalSinceDate:self->_lastAttempt] < 30 * 60) {
-            LCUpdaterSelfUpdateInfo *cached = self->_latestInfo;
+            LCUpdaterSelfUpdateInfo *cached = self.latestInfo;
             NSArray *blocks = [self->_pending copy];
             [self->_pending removeAllObjects];
             dispatch_async(dispatch_get_main_queue(), ^{
@@ -500,6 +559,40 @@ static NSArray<NSDictionary *> *LCUpdaterDylibAssetsInReleaseJSON(NSDictionary *
         self->_checking = YES;
         self->_lastAttempt = [NSDate date];
         NSString *repo = self.repositoryFullName;
+        BOOL channelAtStart = LCUpdaterBetaChannelEnabled();
+        if (channelAtStart) {
+            // Beta channel: newest by version across stable +
+            // prerelease. /releases/latest never returns prereleases.
+            // Paginate (100/page, max 5) so a newer beta beyond the
+            // first page is never missed.
+            [self fetchAllReleasesForRepo:repo page:1 accumulated:[NSMutableArray array]
+                               completion:^(id list, NSInteger listStatus, NSError *listError) {
+                BOOL token = [[LCUpdaterService sharedService] gitHubToken].length > 0;
+                LCUpdaterSelfUpdateInfo *info = nil;
+                NSError *err = nil;
+                if (listStatus >= 400 || ![list isKindOfClass:[NSArray class]]) {
+                    err = listError ?: LCUpdateError([self messageForStatus:listStatus tokenPresent:token]);
+                } else {
+                    LCUpdaterReleaseSelection *selection =
+                        LCUpdaterSelectNewestRelease((NSArray *)list,
+                                                     @"LCAppUpdater.dylib", YES);
+                    info = selection
+                        ? [self infoFromSelection:selection
+                                 installedVersion:self.installedVersion] : nil;
+                    if (!info) {
+                        err = LCUpdateError(LCLocalized(@"最新 Release 中没有 LCAppUpdater.dylib。请确认 GitHub Actions 已把产物挂到 Release 上。"));
+                    }
+                }
+                if (info) {
+                    LCUpdaterLog(@"Plugin update check (beta): %@",
+                                 info.isNewer ? [NSString stringWithFormat:@"newer version %@", info.version] : @"up to date");
+                } else if (err) {
+                    LCUpdaterLog(@"Plugin update check (beta) failed: %@", err.localizedDescription);
+                }
+                [self finishCheckWithInfo:info error:err channelAtStart:channelAtStart];
+            }];
+            return;
+        }
         NSURL *url = [NSURL URLWithString:[NSString stringWithFormat:@"https://api.github.com/repos/%@/releases/latest", repo]];
         [self fetchJSON:url completion:^(id json, NSInteger status, NSError *error) {
             void (^finish)(LCUpdaterSelfUpdateInfo *, NSError *) = ^(LCUpdaterSelfUpdateInfo *info, NSError *err) {
@@ -508,22 +601,7 @@ static NSArray<NSDictionary *> *LCUpdaterDylibAssetsInReleaseJSON(NSDictionary *
                 } else if (err) {
                     LCUpdaterLog(@"Plugin update check failed: %@", err.localizedDescription);
                 }
-                dispatch_async(self->_queue, ^{
-                    self->_checking = NO;
-                    if (info) {
-                        self->_latestInfo = info;
-                    }
-                    NSArray *blocks = [self->_pending copy];
-                    [self->_pending removeAllObjects];
-                    dispatch_async(dispatch_get_main_queue(), ^{
-                        if (info) {
-                            [[NSNotificationCenter defaultCenter] postNotificationName:LCUpdaterSelfUpdateDidChangeNotification object:info];
-                        }
-                        for (void (^block)(LCUpdaterSelfUpdateInfo *, NSError *) in blocks) {
-                            block(info, err);
-                        }
-                    });
-                });
+                [self finishCheckWithInfo:info error:err channelAtStart:channelAtStart];
             };
             BOOL token = [[LCUpdaterService sharedService] gitHubToken].length > 0;
             if (error && !json) {
@@ -540,6 +618,9 @@ static NSArray<NSDictionary *> *LCUpdaterDylibAssetsInReleaseJSON(NSDictionary *
                     LCUpdaterSelfUpdateInfo *found = nil;
                     for (NSDictionary *item in (NSArray *)list) {
                         if ([item[@"draft"] respondsToSelector:@selector(boolValue)] && [item[@"draft"] boolValue]) {
+                            continue;
+                        }
+                        if ([item[@"prerelease"] respondsToSelector:@selector(boolValue)] && [item[@"prerelease"] boolValue]) {
                             continue;
                         }
                         found = [self infoFromReleaseJSON:item assetName:nil preferredAssetName:nil installedVersion:self.installedVersion];
@@ -567,6 +648,84 @@ static NSArray<NSDictionary *> *LCUpdaterDylibAssetsInReleaseJSON(NSDictionary *
             finish(info, nil);
         }];
     });
+}
+
+/// Single exit for a self-update check. If the beta channel changed
+/// while the check was in flight, the result belongs to the old
+/// channel: discard it and re-run once under the new channel, keeping
+/// every waiter. A failed check also clears a cached offer fetched
+/// under a different channel so it cannot stay installable.
+- (void)finishCheckWithInfo:(LCUpdaterSelfUpdateInfo *)info
+                      error:(NSError *)err
+            channelAtStart:(BOOL)channelAtStart {
+    dispatch_async(_queue, ^{
+        self->_checking = NO;
+        if (channelAtStart != LCUpdaterBetaChannelEnabled()) {
+            if (self->_latestInfo &&
+                self->_latestInfoBetaChannel != LCUpdaterBetaChannelEnabled()) {
+                self->_latestInfo = nil;
+            }
+            // The cached offer may just have been cleared; notify
+            // now so badge/banner drop it instead of waiting for
+            // the re-run under the new channel to finish.
+            dispatch_async(dispatch_get_main_queue(), ^{
+                [[NSNotificationCenter defaultCenter] postNotificationName:LCUpdaterSelfUpdateDidChangeNotification object:nil];
+            });
+            [self checkForUpdateForced:YES completion:nil];
+            return;
+        }
+        if (info) {
+            self->_latestInfo = info;
+            self->_latestInfoBetaChannel = channelAtStart;
+            self->_lastCheckSucceeded = YES;
+        } else {
+            // Any failed refresh invalidates the cached offer, even
+            // on the same channel: it was not revalidated.
+            self->_latestInfo = nil;
+            self->_lastCheckSucceeded = NO;
+        }
+        NSArray *blocks = [self->_pending copy];
+        [self->_pending removeAllObjects];
+        dispatch_async(dispatch_get_main_queue(), ^{
+            // Always notify, success or failure: a failed check
+            // clears the cached offer above, and observers (badge,
+            // banner, Settings header) must drop the stale +1 /
+            // update row instead of showing it until the next
+            // successful check.
+            [[NSNotificationCenter defaultCenter] postNotificationName:LCUpdaterSelfUpdateDidChangeNotification object:info];
+
+            for (void (^block)(LCUpdaterSelfUpdateInfo *, NSError *) in blocks) {
+                block(info, err);
+            }
+        });
+    });
+}
+
+- (void)fetchAllReleasesForRepo:(NSString *)repo
+                           page:(NSInteger)page
+                    accumulated:(NSMutableArray *)accumulated
+                     completion:(void (^)(id, NSInteger, NSError *))completion {
+    NSURL *url = [NSURL URLWithString:[NSString stringWithFormat:
+        @"https://api.github.com/repos/%@/releases?per_page=100&page=%ld",
+        repo, (long)page]];
+    [self fetchJSON:url completion:^(id list, NSInteger status, NSError *error) {
+        // Fail-closed: a partial scan must never look complete.
+        LCUpdaterPageAction action = LCUpdaterReleasePageAction(
+            status, [list isKindOfClass:[NSArray class]],
+            [list isKindOfClass:[NSArray class]] ? ((NSArray *)list).count : 0,
+            page, 5);
+        if (action == LCUpdaterPageActionFail) {
+            completion(list, status, error);
+            return;
+        }
+        [accumulated addObjectsFromArray:(NSArray *)list];
+        if (action == LCUpdaterPageActionContinue) {
+            [self fetchAllReleasesForRepo:repo page:page + 1
+                              accumulated:accumulated completion:completion];
+            return;
+        }
+        completion([accumulated copy], status, nil);
+    }];
 }
 
 - (void)fetchJSON:(NSURL *)url completion:(void (^)(id json, NSInteger status, NSError *error))completion {
@@ -646,6 +805,7 @@ static NSArray<NSDictionary *> *LCUpdaterDylibAssetsInReleaseJSON(NSDictionary *
     info.isNewer = installedVersion.length == 0
         ? YES
         : LCVersionIsOlder(installedVersion, nil, info.version, nil);
+    info.isPrerelease = selection.isPrerelease;
     return info;
 }
 
@@ -904,6 +1064,14 @@ static NSArray<NSDictionary *> *LCUpdaterDylibAssetsInReleaseJSON(NSDictionary *
 
 - (void)installLatestWithProgress:(void (^)(int64_t, int64_t))progress
                        completion:(void (^)(BOOL, NSString *, BOOL))completion {
+    [self installInfo:self.latestInfo progress:progress completion:completion];
+}
+
+/// Installs exactly the captured offer; latestInfo is never re-read, so
+/// a background check replacing the offer cannot change what installs.
+- (void)installInfo:(LCUpdaterSelfUpdateInfo *)info
+           progress:(void (^)(int64_t, int64_t))progress
+         completion:(void (^)(BOOL, NSString *, BOOL))completion {
     void (^done)(BOOL, NSString *, BOOL) = ^(BOOL ok, NSString *message, BOOL restart) {
         dispatch_async(dispatch_get_main_queue(), ^{
             if (completion) {
@@ -915,7 +1083,6 @@ static NSArray<NSDictionary *> *LCUpdaterDylibAssetsInReleaseJSON(NSDictionary *
         done(NO, LCLocalized(@"请在 LiveContainer 主界面中更新插件。"), NO);
         return;
     }
-    LCUpdaterSelfUpdateInfo *info = self.latestInfo;
     if (!info.isNewer || (!info.apiAssetURL && !info.browserDownloadURL)) {
         done(NO, LCLocalized(@"没有可安装的新版本。请先检查更新。"), NO);
         return;
@@ -993,6 +1160,19 @@ static NSArray<NSDictionary *> *LCUpdaterDylibAssetsInReleaseJSON(NSDictionary *
         NSString *successMessage = LCLocalizedFormat(@"已更新到 %@ 并完成签名。请重启 LiveContainer 后生效。", installedVersion.length ? installedVersion : LCLocalized(@"新版本"));
         [strongSelf replaceAndSign:data destination:destination signer:utils signSelector:signSel successMessage:successMessage needsRestart:YES completion:^(BOOL ok, NSString *message, BOOL restart) {
             if (ok) {
+                // Offer consumed: clear it and notify so badge/banner/
+                // Settings stop showing the just-installed update.
+                LCUpdaterSelfUpdateInfo *cached = strongSelf->_latestInfo;
+                if (cached == info ||
+                    ([cached.version isEqualToString:info.version ?: @""] &&
+                     [cached.tagName isEqualToString:info.tagName ?: @""])) {
+                    strongSelf->_latestInfo = nil;
+                }
+                dispatch_async(dispatch_get_main_queue(), ^{
+                    [[NSNotificationCenter defaultCenter]
+                        postNotificationName:LCUpdaterSelfUpdateDidChangeNotification
+                        object:nil];
+                });
                 // 1.5.10: tell the Tweaks tab the plugin is now the new
                 // version. The self-update replaces the dylib directly,
                 // bypassing the Tweaks tab's installs, so without this the

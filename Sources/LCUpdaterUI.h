@@ -14,6 +14,19 @@ NS_ASSUME_NONNULL_BEGIN
 - (void)reloadOverlayPreference;
 - (void)updateBadgeWithSnapshot:(nullable LCUpdaterSnapshot *)snapshot;
 - (void)presentManager;
+/// Mark that an install was handed off (app IPA jump or tweak
+/// replace): on the next foreground return the snapshot and tweak
+/// updates are force-refreshed so badges do not stay stale.
+- (void)noteInstallHandoff;
+/// As above, carrying the install target when the caller knows it:
+/// the badge poll then stops as soon as the installed version matches
+/// the target (update-count change remains the fallback signal).
+- (void)noteInstallHandoffForBundleIdentifier:(nullable NSString *)bundleIdentifier
+                                targetVersion:(nullable NSString *)targetVersion
+                           targetBuildVersion:(nullable NSString *)targetBuildVersion;
+/// Force snapshot + tweak-update refresh and badge recompute now,
+/// bypassing the background throttles.
+- (void)refreshBadgeAfterInstall;
 @end
 
 NS_ASSUME_NONNULL_END

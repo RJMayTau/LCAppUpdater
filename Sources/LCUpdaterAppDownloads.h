@@ -81,7 +81,7 @@ typedef NS_ENUM(NSInteger, LCUpdaterAppDownloadState) {
 @property (nonatomic, assign, readonly) double progress; // 0..1, -1 when unknown
 @end
 
-/// One item of a serial batch download (Update All phase 1).
+/// One app download request.
 @interface LCUpdaterAppDownloadRequest : NSObject
 @property (nonatomic, copy) NSString *appName;
 @property (nonatomic, copy, nullable) NSString *bundleIdentifier;
@@ -156,21 +156,6 @@ typedef NS_ENUM(NSInteger, LCUpdaterAppDownloadState) {
 - (void)cancelDownload:(LCUpdaterAppDownload *)download;
 /// Retry a failed download from the start.
 - (void)retryDownload:(LCUpdaterAppDownload *)download;
-
-/// Serial batch: downloads one item at a time; a single failure is
-/// skipped and collected, never stalls the queue. Completion runs on
-/// the main queue with the finished downloads (in request order,
-/// @{download, request}), the failed requests + errors
-/// (@{request, error}), and the cancelled requests (@{request}).
-/// A cancelled item is not a failure, and cancelling stops the rest of
-/// that batch from queueing (S3).
-- (void)downloadBatch:(NSArray<LCUpdaterAppDownloadRequest *> *)requests
-           completion:(void (^)(NSArray<NSDictionary *> *finished, NSArray<NSDictionary *> *failures, NSArray<NSDictionary *> *cancelled))completion;
-- (BOOL)isBatchDownloading;
-/// YES while the exact URL is queued in, or being downloaded by, a
-/// serial batch (Update All phase 1). A single install of that URL
-/// must not race the batch (S4).
-- (BOOL)isRequestInBatch:(LCUpdaterAppDownloadRequest *)request;
 
 /// Verify an archived file against the expected size (when known) and
 /// SHA-256 (when the source declared one) before installing it (S1).
