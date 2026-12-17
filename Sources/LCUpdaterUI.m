@@ -11436,6 +11436,8 @@ static void LCUpdaterOpenSourceManagement(UITabBarController *tabs) {
     [super viewDidLoad];
     self.title = _folder.length ? [_folder lastPathComponent] : LCLocalized(@"插件");
     self.view.backgroundColor = [UIColor systemGroupedBackgroundColor];
+    // Unify with Installed/Sources (Hui 2026-12-17): inline title.
+    self.navigationItem.largeTitleDisplayMode = UINavigationItemLargeTitleDisplayModeNever;
     if (!_folder.length) {
         self.navigationItem.leftBarButtonItem = LCSymbolBarItem(@"xmark", LCLocalized(@"关闭"), self, @selector(close));
     }
@@ -11658,7 +11660,7 @@ static void LCUpdaterOpenSourceManagement(UITabBarController *tabs) {
         return;
     }
     NSIndexPath *indexPath = [self.tableView indexPathForRowAtPoint:[gesture locationInView:self.tableView]];
-    if (!indexPath || indexPath.section != 1 || indexPath.row >= _folders.count) {
+    if (!indexPath || indexPath.section != 1 || indexPath.row >= (NSInteger)_folders.count) {
         return;
     }
     __weak typeof(self) weakSelf = self;
