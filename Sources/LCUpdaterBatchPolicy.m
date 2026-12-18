@@ -959,8 +959,7 @@ LCUpdaterMergedIgnoredApps(NSDictionary *current, NSDictionary *legacy) {
         id entry = current[key];
         if (!bundleID.length ||
             (![entry isKindOfClass:[NSDictionary class]] &&
-             ![entry isKindOfClass:[NSString class]] &&
-             ![entry isKindOfClass:[NSNumber class]])) {
+             ![entry isKindOfClass:[NSString class]])) {
             continue;
         }
         NSString *name = LCBatchIgnoredAppName(entry);
