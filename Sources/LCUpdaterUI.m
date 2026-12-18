@@ -44,7 +44,7 @@ static void LCUpdaterPushChoice(UIViewController *host, NSString *title,
                                 void (^onSelect)(NSInteger index));
 static void LCUpdaterArmWaitingAlert(UIAlertController *alert);
 static BOOL LCUpdaterBeginWaitingOperation(NSString *key, UIAlertController *alert);
-static void LCUpdaterEndWaitingOperation(UIAlertController *alert);
+static void LCUpdaterEndWaitingOperation(UIViewController *alert);
 static void LCUpdaterPresentWaitingAlert(UIViewController *host,
                                          UIAlertController *alert,
                                          void (^start)(void),
@@ -132,7 +132,7 @@ static BOOL LCUpdaterBeginWaitingOperation(NSString *key, UIAlertController *ale
                              key, OBJC_ASSOCIATION_COPY_NONATOMIC);
     return YES;
 }
-static void LCUpdaterEndWaitingOperation(UIAlertController *alert) {
+static void LCUpdaterEndWaitingOperation(UIViewController *alert) {
     NSString *key = objc_getAssociatedObject(alert,
                                              &kLCUpdaterWaitingKeyAssociation);
     if (key.length) {
@@ -219,7 +219,7 @@ static void LCUpdaterArmWaitingAlert(UIAlertController *alert) {
 /// it), UIKit never calls a dismiss completion for a controller that
 /// is not presented — the result alert / next step would silently
 /// never happen. Run the completion immediately in that case.
-static void LCUpdaterDismissWaitingAlert(UIAlertController *alert,
+static void LCUpdaterDismissWaitingAlert(UIViewController *alert,
                                          void (^completion)(void)) {
     // The operation finished (this is its completion path): release
     // the in-flight guard even if the user already cancelled the
@@ -2530,9 +2530,12 @@ static LCUpdaterAppDownloadRequest *LCUpdaterDownloadRequestForVersion(NSString 
 - (void)viewDidLoad {
     [super viewDidLoad];
     self.view.backgroundColor = [UIColor systemGroupedBackgroundColor];
+    self.modalInPresentation = YES;
 
     UIView *ring = [[UIView alloc] init];
     ring.translatesAutoresizingMaskIntoConstraints = NO;
+    ring.isAccessibilityElement = YES;
+    ring.accessibilityLabel = LCLocalized(@"Downloading…");
     _ringTrackLayer = [CAShapeLayer layer];
     _ringTrackLayer.fillColor = [UIColor clearColor].CGColor;
     _ringTrackLayer.strokeColor =
@@ -2547,10 +2550,226 @@ static LCUpdaterAppDownloadRequest *LCUpdaterDownloadRequestForVersion(NSString 
     _ringLayer.lineCap = kCALineCapRound;
     _ringLayer.strokeEnd = 0;
     [ring.layer addSublayer:_ringLayer];
+    _percentLabel = [[UILabel alloc] init];
+    _percentLabel.translatesAutoresizingMaskIntoConstraints = NO;
+    _percentLabel.font = LCScaledFont(15, UIFontWeightSemibold);
+    _percentLabel.textColor = [UIColor labelColor];
+    _percentLabel.textAlignment = NSTextAlignmentCenter;
+    _percentLabel.adjustsFontSizeToFitWidth = YES;
+    _percentLabel.minimumScaleFactor = 0.7;
+    [ring addSubview:_percentLabel];
+    [NSLayoutConstraint activateConstraints:@[
+        [_percentLabel.centerXAnchor constraintEqualToAnchor:ring.centerXAnchor],
+        [_percentLabel.centerYAnchor constraintEqualToAnchor:ring.centerYAnchor],
+        [_percentLabel.leadingAnchor constraintGreaterThanOrEqualToAnchor:ring.leadingAnchor constant:8],
+        [_percentLabel.trailingAnchor constraintLessThanOrEqualToAnchor:ring.trailingAnchor constant:-8],
+        [ring.widthAnchor constraintEqualToConstant:64],
+        [ring.heightAnchor constraintEqualToConstant:64],
+    ]];
+
+    _titleLabel = [[UILabel alloc] init];
+    _titleLabel.translatesAutoresizingMaskIntoConstraints = NO;
+    _titleLabel.font = LCScaledFont(16, UIFontWeightSemibold);
+    _titleLabel.textColor = [UIColor labelColor];
+    _titleLabel.numberOfLines = 1;
+    _titleLabel.lineBreakMode = NSLineBreakByTruncatingTail;
+    _titleLabel.adjustsFontForContentSizeCategory = YES;
+    _titleLabel.text = self.download.appName.length
+        ? self.download.appName : LCLocalized(@"Download App");
+    _detailLabel = [[UILabel alloc] init];
+    _detailLabel.translatesAutoresizingMaskIntoConstraints = NO;
+    _detailLabel.font = LCScaledFont(13, UIFontWeightRegular);
+    _detailLabel.textColor = [UIColor secondaryLabelColor];
+    _detailLabel.numberOfLines = 1;
+    _detailLabel.lineBreakMode = NSLineBreakByTruncatingTail;
+    _detailLabel.adjustsFontForContentSizeCategory = YES;
+    UIStackView *textStack = [[UIStackView alloc]
+        initWithArrangedSubviews:@[_titleLabel, _detailLabel]];
+    textStack.axis = UILayoutConstraintAxisVertical;
+    textStack.spacing = 3;
+    textStack.translatesAutoresizingMaskIntoConstraints = NO;
+    UIStackView *header = [[UIStackView alloc]
+        initWithArrangedSubviews:@[ring, textStack]];
+    header.axis = UILayoutConstraintAxisHorizontal;
+    header.spacing = 14;
+    header.alignment = UIStackViewAlignmentCenter;
+    header.translatesAutoresizingMaskIntoConstraints = NO;
+
+    _bar = [[UIProgressView alloc] initWithProgressViewStyle:UIProgressViewStyleDefault];
+    _bar.translatesAutoresizingMaskIntoConstraints = NO;
+    _bar.progressTintColor = [UIColor systemBlueColor];
+    _bar.trackTintColor = [[UIColor systemBlueColor] colorWithAlphaComponent:0.15];
+    _bar.layer.cornerRadius = 3;
+    _bar.clipsToBounds = YES;
+    [_bar.heightAnchor constraintEqualToConstant:6].active = YES;
+
+    UIButton *pause = [UIButton buttonWithType:UIButtonTypeSystem];
+    pause.translatesAutoresizingMaskIntoConstraints = NO;
+    UIButtonConfiguration *pauseConfig = [UIButtonConfiguration grayButtonConfiguration];
+    pauseConfig.cornerStyle = UIButtonConfigurationCornerStyleFixed;
+    pauseConfig.background.cornerRadius = 12;
+    pauseConfig.title = LCLocalized(@"Pause");
+    pauseConfig.image = [UIImage systemImageNamed:@"pause.fill"];
+    pauseConfig.imagePadding = 6;
+    pause.configuration = pauseConfig;
+    pause.titleLabel.font = LCScaledFont(15, UIFontWeightSemibold);
+    pause.accessibilityLabel = LCLocalized(@"Pause");
+    [pause addTarget:self action:@selector(pauseTapped)
+        forControlEvents:UIControlEventTouchUpInside];
+    UIButton *cancel = [UIButton buttonWithType:UIButtonTypeSystem];
+    cancel.translatesAutoresizingMaskIntoConstraints = NO;
+    UIButtonConfiguration *cancelConfig = [UIButtonConfiguration grayButtonConfiguration];
+    cancelConfig.cornerStyle = UIButtonConfigurationCornerStyleFixed;
+    cancelConfig.background.cornerRadius = 12;
+    cancelConfig.title = LCLocalized(@"Cancel");
+    cancelConfig.baseForegroundColor = [UIColor systemRedColor];
+    cancel.configuration = cancelConfig;
+    cancel.titleLabel.font = LCScaledFont(15, UIFontWeightSemibold);
+    cancel.accessibilityLabel = LCLocalized(@"Cancel Download");
+    [cancel addTarget:self action:@selector(cancelTapped)
+        forControlEvents:UIControlEventTouchUpInside];
+    UIStackView *buttons = [[UIStackView alloc]
+        initWithArrangedSubviews:@[pause, cancel]];
+    buttons.axis = UILayoutConstraintAxisHorizontal;
+    buttons.spacing = 10;
+    buttons.distribution = UIStackViewDistributionFillEqually;
+    buttons.translatesAutoresizingMaskIntoConstraints = NO;
+    [buttons.heightAnchor constraintEqualToConstant:40].active = YES;
+
+    UIStackView *stack = [[UIStackView alloc]
+        initWithArrangedSubviews:@[header, _bar, buttons]];
+    stack.axis = UILayoutConstraintAxisVertical;
+    stack.spacing = 14;
+    stack.translatesAutoresizingMaskIntoConstraints = NO;
+    [self.view addSubview:stack];
+    UILayoutGuide *safe = self.view.safeAreaLayoutGuide;
+    [NSLayoutConstraint activateConstraints:@[
+        [stack.topAnchor constraintEqualToAnchor:safe.topAnchor constant:16],
+        [stack.leadingAnchor constraintEqualToAnchor:safe.leadingAnchor constant:20],
+        [stack.trailingAnchor constraintEqualToAnchor:safe.trailingAnchor constant:-20],
+        [stack.bottomAnchor constraintEqualToAnchor:safe.bottomAnchor constant:-16],
+    ]];
+    [self refreshProgress];
+    __weak typeof(self) weakSelf = self;
+    _timer = [NSTimer scheduledTimerWithTimeInterval:0.25 repeats:YES
+        block:^(__unused NSTimer *timer) {
+            LCUpdaterDownloadProgressViewController *controller = weakSelf;
+            if (!controller || controller.userDismissed) {
+                [timer invalidate];
+                return;
+            }
+            [controller refreshProgress];
+        }];
 }
-- (void)refreshProgress {}
-- (void)pauseTapped {}
-- (void)cancelTapped {}
+- (void)viewDidLayoutSubviews {
+    [super viewDidLayoutSubviews];
+    UIView *ring = _percentLabel.superview;
+    if (!ring) {
+        return;
+    }
+    CGFloat radius = (MIN(CGRectGetWidth(ring.bounds),
+                          CGRectGetHeight(ring.bounds)) - 6) / 2.0;
+    if (radius <= 0) {
+        return;
+    }
+    UIBezierPath *path = [UIBezierPath
+        bezierPathWithArcCenter:CGPointMake(CGRectGetMidX(ring.bounds),
+                                            CGRectGetMidY(ring.bounds))
+                         radius:radius
+                     startAngle:-M_PI_2
+                       endAngle:3 * M_PI_2
+                      clockwise:YES];
+    _ringTrackLayer.frame = ring.bounds;
+    _ringTrackLayer.path = path.CGPath;
+    _ringLayer.frame = ring.bounds;
+    _ringLayer.path = path.CGPath;
+    CGFloat width = CGRectGetWidth(self.view.bounds);
+    if (width > 0) {
+        CGSize fitting = [self.view systemLayoutSizeFittingSize:
+            CGSizeMake(width, UILayoutFittingCompressedSize.height)
+            withHorizontalFittingPriority:UILayoutPriorityRequired
+            verticalFittingPriority:UILayoutPriorityFittingSizeLevel];
+        CGFloat total = ceil(fitting.height) + 12;
+        if (fabs(self.preferredContentSize.height - total) > 1) {
+            self.preferredContentSize = CGSizeMake(width, total);
+            if (@available(iOS 16.0, *)) {
+                [self.sheetPresentationController invalidateDetents];
+            }
+        }
+    }
+}
+- (void)refreshProgress {
+    LCUpdaterAppDownload *download = self.download;
+    if (!download) {
+        return;
+    }
+    double progress = download.progress;
+    NSString *received = LCFormatSize(@(download.receivedBytes));
+    NSString *expected = LCFormatSize(@(download.expectedBytes));
+    NSMutableArray<NSString *> *parts = [NSMutableArray array];
+    if (download.version.length) {
+        [parts addObject:download.version];
+    }
+    if (progress >= 0 && received.length && expected.length) {
+        [parts addObject:[NSString stringWithFormat:@"%@ / %@", received, expected]];
+    } else if (received.length) {
+        [parts addObject:received];
+    }
+    _detailLabel.text = parts.count
+        ? [parts componentsJoinedByString:@" · "]
+        : LCLocalized(@"Downloading…");
+    if (progress >= 0) {
+        if (_indeterminate) {
+            _indeterminate = NO;
+            [_ringLayer removeAnimationForKey:@"spin"];
+        }
+        CGFloat value = (CGFloat)MIN(MAX(progress, 0), 1);
+        [CATransaction begin];
+        [CATransaction setAnimationDuration:0.3];
+        [CATransaction setAnimationTimingFunction:
+            [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionEaseOut]];
+        _ringLayer.strokeEnd = value;
+        [CATransaction commit];
+        [_bar setProgress:(float)value animated:YES];
+        _percentLabel.text = [NSString stringWithFormat:@"%ld%%",
+            (long)lround(progress * 100)];
+        _percentLabel.superview.accessibilityValue = _percentLabel.text;
+    } else {
+        _percentLabel.text = @"…";
+        _percentLabel.superview.accessibilityValue = received;
+        [_bar setProgress:0 animated:NO];
+        if (!_indeterminate) {
+            _indeterminate = YES;
+            _ringLayer.strokeEnd = 0.25;
+            CABasicAnimation *spin =
+                [CABasicAnimation animationWithKeyPath:@"transform.rotation.z"];
+            spin.fromValue = @0;
+            spin.toValue = @(2 * M_PI);
+            spin.duration = 1.0;
+            spin.repeatCount = HUGE_VALF;
+            [_ringLayer addAnimation:spin forKey:@"spin"];
+        }
+    }
+}
+- (void)dismissAsUserWithBlock:(void (^)(void))block {
+    if (_userDismissed) {
+        return;
+    }
+    _userDismissed = YES;
+    [_timer invalidate];
+    [self dismissViewControllerAnimated:YES completion:block];
+}
+- (void)pauseTapped {
+    void (^block)(void) = self.onPause;
+    [self dismissAsUserWithBlock:block];
+}
+- (void)cancelTapped {
+    void (^block)(void) = self.onCancel;
+    [self dismissAsUserWithBlock:block];
+}
+- (void)dealloc {
+    [_timer invalidate];
+}
 @end
 
 /// One-line progress text for the download alert ("正在下载… 42% ·
@@ -2569,27 +2788,20 @@ static NSString *LCUpdaterDownloadProgressText(LCUpdaterAppDownload *download) {
         : LCLocalized(@"Downloading…");
 }
 
-/// The progress alert shown while an install's IPA downloads. The alert
-/// stays up (message refreshed by a 0.5s timer) until the download
-/// finishes, fails, or the user pauses/cancels. Pause dismisses the
-/// alert and leaves the download paused on the Downloads page, where it
-/// can be resumed — the install then happens from the archive there.
-/// Returns the alert so the download completion can dismiss it first.
-static char kLCUpdaterProgressUserDismissedAssociation;
-/// YES only when the user tapped Pause/Cancel on the progress alert.
-/// The download completion must key off this, not off
-/// presentingViewController: an alert that failed to present (host
-/// covered / busy) is not a user cancellation, and treating it as
-/// one silently dropped the post-download confirm.
-static BOOL LCUpdaterDownloadProgressAlertUserDismissed(UIAlertController *alert) {
-    return [objc_getAssociatedObject(alert,
-        &kLCUpdaterProgressUserDismissedAssociation) boolValue];
+/// The progress card shown while an install's IPA downloads. It
+/// stays up until the download finishes, fails, or the user
+/// pauses/cancels. Pause leaves the download paused on the
+/// Downloads page, where it can be resumed — the install then
+/// happens from the archive there. Returns the card so the
+/// download completion can dismiss it first.
+static BOOL LCUpdaterDownloadProgressAlertUserDismissed(UIViewController *card) {
+    return [card isKindOfClass:[LCUpdaterDownloadProgressViewController class]] &&
+        [(LCUpdaterDownloadProgressViewController *)card userDismissed];
 }
 static void LCUpdaterPresentDownloadProgressAttempt(UIViewController *host,
-                                                    UIAlertController *alert,
+                                                    LCUpdaterDownloadProgressViewController *card,
                                                     NSUInteger attempt) {
-    if (LCUpdaterDownloadProgressAlertUserDismissed(alert) ||
-        alert.presentingViewController) {
+    if (card.userDismissed || card.presentingViewController) {
         return;
     }
     UIViewController *presenter = LCUpdaterPresentableHost(host);
@@ -2603,59 +2815,58 @@ static void LCUpdaterPresentDownloadProgressAttempt(UIViewController *host,
             dispatch_after(dispatch_time(DISPATCH_TIME_NOW,
                                          (int64_t)(0.2 * NSEC_PER_SEC)),
                            dispatch_get_main_queue(), ^{
-                LCUpdaterPresentDownloadProgressAttempt(host, alert,
+                LCUpdaterPresentDownloadProgressAttempt(host, card,
                                                         attempt + 1);
             });
         } else {
-            LCUpdaterLog(@"Download progress alert not presented (host busy): %@",
-                         alert.title);
+            LCUpdaterLog(@"Download progress card not presented (host busy): %@",
+                         card.download.appName);
         }
         return;
     }
-    [presenter presentViewController:alert animated:YES completion:nil];
+    card.modalPresentationStyle = UIModalPresentationPageSheet;
+    CGFloat width = CGRectGetWidth(presenter.view.bounds);
+    if (width > 0) {
+        card.view.frame = CGRectMake(0, 0, width, 220);
+        [card.view layoutIfNeeded];
+    }
+    if (card.sheetPresentationController) {
+        __weak LCUpdaterDownloadProgressViewController *weakCard = card;
+        if (@available(iOS 16.0, *)) {
+            UISheetPresentationControllerDetent *detent =
+                [UISheetPresentationControllerDetent
+                    customDetentWithIdentifier:@"LCUpdaterDownloadFit"
+                    resolver:^CGFloat(id<UISheetPresentationControllerDetentResolutionContext> context) {
+                        CGFloat height = weakCard.preferredContentSize.height;
+                        if (height <= 0) {
+                            return 200;
+                        }
+                        return MIN(height, context.maximumDetentValue);
+                    }];
+            card.sheetPresentationController.detents = @[detent];
+        } else {
+            card.sheetPresentationController.detents = @[
+                UISheetPresentationControllerDetent.mediumDetent];
+        }
+        card.sheetPresentationController.prefersGrabberVisible = NO;
+        card.sheetPresentationController.preferredCornerRadius = 28;
+    }
+    [presenter presentViewController:card animated:YES completion:nil];
 }
-static UIAlertController *LCUpdaterPresentDownloadProgressAlert(UIViewController *host,
-                                                               LCUpdaterAppDownload *download) {
-    NSString *title = download.appName.length ? download.appName : LCLocalized(@"Download App");
-    UIAlertController *alert = [UIAlertController alertControllerWithTitle:title
-                                                                   message:LCUpdaterDownloadProgressText(download)
-                                                            preferredStyle:UIAlertControllerStyleAlert];
-    __block NSTimer *timer = nil;
-    __weak UIAlertController *weakAlert = alert;
-    __weak typeof(download) weakDownload = download;
-    timer = [NSTimer scheduledTimerWithTimeInterval:0.5 repeats:YES block:^(__unused NSTimer *t) {
-        UIAlertController *strongAlert = weakAlert;
-        LCUpdaterAppDownload *strongDownload = weakDownload;
-        if (!strongAlert || !strongDownload ||
-            LCUpdaterDownloadProgressAlertUserDismissed(strongAlert)) {
-            [timer invalidate];
-            return;
-        }
-        if (!strongAlert.presentingViewController) {
-            // Not presented yet (host-busy retry) — keep the timer;
-            // the message is refreshed once it appears.
-            return;
-        }
-        @try {
-            [strongAlert setValue:LCUpdaterDownloadProgressText(strongDownload) forKey:@"message"];
-        } @catch (__unused NSException *exception) {
-            // The message stays at its last value.
-        }
-    }];
-    [alert addAction:[UIAlertAction actionWithTitle:LCLocalized(@"Pause") style:UIAlertActionStyleDefault handler:^(__unused UIAlertAction *action) {
-        objc_setAssociatedObject(alert, &kLCUpdaterProgressUserDismissedAssociation,
-                                 @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-        [timer invalidate];
+static LCUpdaterDownloadProgressViewController *
+LCUpdaterPresentDownloadProgressAlert(UIViewController *host,
+                                      LCUpdaterAppDownload *download) {
+    LCUpdaterDownloadProgressViewController *card =
+        [[LCUpdaterDownloadProgressViewController alloc] init];
+    card.download = download;
+    card.onPause = ^{
         [[LCUpdaterAppDownloadManager sharedManager] pauseDownload:download];
-    }]];
-    [alert addAction:[UIAlertAction actionWithTitle:LCLocalized(@"Cancel Download") style:UIAlertActionStyleCancel handler:^(__unused UIAlertAction *action) {
-        objc_setAssociatedObject(alert, &kLCUpdaterProgressUserDismissedAssociation,
-                                 @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-        [timer invalidate];
+    };
+    card.onCancel = ^{
         [[LCUpdaterAppDownloadManager sharedManager] cancelDownload:download];
-    }]];
-    LCUpdaterPresentDownloadProgressAttempt(host, alert, 0);
-    return alert;
+    };
+    LCUpdaterPresentDownloadProgressAttempt(host, card, 0);
+    return card;
 }
 
 /// Confirm, then download (unless archived), then install from the local
@@ -2737,13 +2948,13 @@ static void LCUpdaterDownloadThenInstallWithOptions(UIViewController *host,
         if (!controller) {
             return;
         }
-        __block UIAlertController *progressAlert = nil;
+        __block LCUpdaterDownloadProgressViewController *progressAlert = nil;
         LCUpdaterAppDownload *download = [manager downloadApp:request completion:^(LCUpdaterAppDownload *finished, NSURL *fileURL, NSError *error) {
             // The completion fires exactly once. Only a user Pause/
             // Cancel abandons the install step (the archive stays on
             // the Downloads page); an alert that never presented
             // (host was busy) must still reach the confirm below.
-            UIAlertController *alert = progressAlert;
+            LCUpdaterDownloadProgressViewController *alert = progressAlert;
             if (LCUpdaterDownloadProgressAlertUserDismissed(alert)) {
                 return;
             }
