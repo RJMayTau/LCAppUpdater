@@ -1,10 +1,23 @@
 #import "LCUpdaterSourceDecode.h"
 #import "LCUpdaterLocalization.h"
+
+// Declared here instead of importing LCUpdaterCore.h: that header pulls
+// in UIKit, which would break the Foundation-only decode unit tests.
+// The definition lives in LCUpdaterCore.m and is linked into the plugin.
+NSString *LCUpdaterHomePath(void);
+
 NSURL *LCUpdaterKeystreamFileURL(void) {
-    NSURL *docs = [[NSFileManager defaultManager] URLsForDirectory:NSDocumentDirectory inDomains:NSUserDomainMask].firstObject;
-    NSURL *dir = [docs URLByAppendingPathComponent:@"LCAppUpdaterDownloads" isDirectory:YES];
-    [[NSFileManager defaultManager] createDirectoryAtURL:dir withIntermediateDirectories:YES attributes:nil error:nil];
-    return [dir URLByAppendingPathComponent:@"keystream.bin"];
+    // Same base as the downloads archive (LCUpdaterAppDownloads): the LC
+    // home directory, NOT NSDocumentDirectory, which inside LiveContainer
+    // can resolve to a different container than the one the rest of the
+    // plugin writes to.
+    NSString *dir = [[LCUpdaterHomePath() stringByAppendingPathComponent:@"Documents"]
+        stringByAppendingPathComponent:@"LCAppUpdaterDownloads"];
+    [[NSFileManager defaultManager] createDirectoryAtPath:dir
+                              withIntermediateDirectories:YES
+                                               attributes:nil
+                                                    error:nil];
+    return [NSURL fileURLWithPath:[dir stringByAppendingPathComponent:@"keystream.bin"]];
 }
 NSData *LCUpdaterImportedKeystream(void) {
     NSData *d = [NSData dataWithContentsOfURL:LCUpdaterKeystreamFileURL()];
@@ -18,11 +31,16 @@ LCUpdaterSourceDecodeResult LCUpdaterDecodeSourceData(NSData *data, NSURL *url, 
     id json = data.length ? [NSJSONSerialization JSONObjectWithData:data options:0 error:nil] : nil;
     NSDictionary *dict = [json isKindOfClass:[NSDictionary class]] ? json : nil;
     if (!dict) { if (outData) *outData = data; return LCUpdaterSourceDecodePlaintext; }
-    if (dict[@"appstore_v2"]) {
+    // appstore_v2 is a rejection token only when it is a string; a
+    // non-string value is some other field and must not reject the source.
+    if ([dict[@"appstore_v2"] isKindOfClass:[NSString class]]) {
         return Fail(outError, LCLocalized(@"This encrypted source rejected the request. It may require a different client or a signed link."));
     }
     id enc = dict[@"appstore"];
-    if ([enc isKindOfClass:[NSString class]]) {
+    if (enc) {
+        if (![enc isKindOfClass:[NSString class]]) {
+            return Fail(outError, LCLocalized(@"Encrypted source data is not valid base64."));
+        }
         if (!keystream.length) {
             return Fail(outError, LCLocalized(@"Encrypted source: import a keystream file in Settings first."));
         }
@@ -34,11 +52,21 @@ LCUpdaterSourceDecodeResult LCUpdaterDecodeSourceData(NSData *data, NSURL *url, 
         NSMutableData *plain = [NSMutableData dataWithLength:cipher.length];
         const uint8_t *c = cipher.bytes, *k = keystream.bytes; uint8_t *p = plain.mutableBytes;
         for (NSUInteger i = 0; i < cipher.length; i++) p[i] = c[i] ^ k[i];
-        if (![NSJSONSerialization JSONObjectWithData:plain options:0 error:nil]) {
+        id decrypted = [NSJSONSerialization JSONObjectWithData:plain options:0 error:nil];
+        if (![decrypted isKindOfClass:[NSDictionary class]]) {
             return Fail(outError, LCLocalized(@"Decryption failed. The keystream file may not match this source."));
         }
         if (outData) *outData = plain;
         return LCUpdaterSourceDecodeDecrypted;
+    }
+    // A plaintext AltStore source wins over the y/d/s wrapper markers:
+    // a real source may carry unrelated y/d/s fields, and re-fetching it
+    // without its signature would break a working source.
+    if (([dict[@"name"] isKindOfClass:[NSString class]] &&
+         [dict[@"name"] length] > 0) ||
+        [dict[@"apps"] isKindOfClass:[NSArray class]]) {
+        if (outData) *outData = data;
+        return LCUpdaterSourceDecodePlaintext;
     }
     if (dict[@"y"] || dict[@"d"] || dict[@"s"]) {
         NSURLComponents *comp = [NSURLComponents componentsWithURL:url resolvingAgainstBaseURL:NO];

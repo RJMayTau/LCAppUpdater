@@ -1132,6 +1132,25 @@ static NSString * const kSourceHealthDefaultsKey =
     return apps;
 }
 
+/// Decodes cached source bytes for use as a fallback. Returns the
+/// plaintext/decrypted bytes, or nil when the cache is not usable:
+/// a decode error, or a ysign wrapper (a cached wrapper cannot be
+/// re-fetched from cache and must never be parsed as an empty source).
+- (NSData *)decodedCachedSourceData:(NSData *)cached url:(NSURL *)url {
+    if (!cached.length) {
+        return nil;
+    }
+    NSData *decoded = nil;
+    LCUpdaterSourceDecodeResult result =
+        LCUpdaterDecodeSourceData(cached, url, LCUpdaterImportedKeystream(),
+                                  &decoded, nil, nil);
+    if (result != LCUpdaterSourceDecodePlaintext &&
+        result != LCUpdaterSourceDecodeDecrypted) {
+        return nil;
+    }
+    return decoded.length ? decoded : cached;
+}
+
 - (NSArray<LCSourceApp *> *)loadJSONSource:(NSURL *)url status:(LCSourceStatus *)status {
     status.url = url;
     status.name = url.host.length ? url.host : LCLocalized(@"JSON Source");
@@ -1159,37 +1178,91 @@ static NSString * const kSourceHealthDefaultsKey =
         }
     }
     // Encrypted / wrapped sources: decode (or ysign refetch) before parse.
+    // currentURL tracks refetches so a second wrapper is stripped
+    // against the URL that actually produced the bytes, and relative
+    // download URLs resolve against it. rawDataForCache keeps the
+    // pre-decode bytes: decrypted plaintext is never written to cache.
+    NSURL *currentURL = url;
+    NSData *rawDataForCache = nil;
+    NSString *decodeFailure = nil;
+    BOOL decodedOK = NO;
+    BOOL usedCacheAfterDecodeFailure = NO;
     for (int attempt = 0; attempt < 3 && data.length; attempt++) {
         NSData *decoded = nil; NSURL *refetch = nil; NSString *decodeError = nil;
-        LCUpdaterSourceDecodeResult result = LCUpdaterDecodeSourceData(data, url, LCUpdaterImportedKeystream(), &decoded, &refetch, &decodeError);
-        if (result == LCUpdaterSourceDecodeYSignRefetch && refetch && !fromCache) {
+        LCUpdaterSourceDecodeResult result = LCUpdaterDecodeSourceData(data, currentURL, LCUpdaterImportedKeystream(), &decoded, &refetch, &decodeError);
+        if (result == LCUpdaterSourceDecodeYSignRefetch) {
+            if (fromCache || !refetch) {
+                // A cached wrapper is not usable: there is nothing to
+                // re-fetch from cache, and parsing it would report an
+                // empty source as a success.
+                decodeFailure = LCLocalized(@"This wrapped source could not be re-fetched without its signature.");
+                break;
+            }
             NSHTTPURLResponse *reResponse = nil; NSError *reError = nil;
             NSData *reData = [self fetchURL:refetch headers:nil response:&reResponse error:&reError];
             if (!reData.length || reError || reResponse.statusCode >= 400) {
-                status.errorMessage = decodeError ?: LCLocalized(@"This wrapped source could not be re-fetched without its signature.");
-                [self recordHealthForStatus:status success:NO date:[NSDate date]];
-                return @[];
+                decodeFailure = decodeError ?: LCLocalized(@"This wrapped source could not be re-fetched without its signature.");
+                break;
             }
-            data = reData; continue;
+            data = reData;
+            currentURL = refetch;
+            continue;
         }
         if (result == LCUpdaterSourceDecodeError) {
-            status.errorMessage = decodeError ?: LCLocalized(@"Unable to decode this source.");
+            decodeFailure = decodeError ?: LCLocalized(@"Unable to decode this source.");
+            break;
+        }
+        rawDataForCache = fromCache ? nil : data;
+        if (decoded.length) data = decoded;
+        decodedOK = YES;
+        break;
+    }
+    if (!decodedOK) {
+        if (!decodeFailure.length) {
+            // Still wrapped after every attempt (or empty): an error,
+            // never an empty success, and never written to cache.
+            decodeFailure = LCLocalized(@"This wrapped source could not be re-fetched without its signature.");
+        }
+        // Decode/refetch failure falls back to the cache, decoded the
+        // same way; an unusable cache (wrapper/error) does not count.
+        NSData *cachedDecoded = fromCache ? nil
+            : [self decodedCachedSourceData:(cacheURL ? [NSData dataWithContentsOfURL:cacheURL] : nil)
+                                        url:url];
+        NSDictionary *cachedDict = cachedDecoded.length
+            ? LCSafeDictionary([NSJSONSerialization JSONObjectWithData:cachedDecoded options:0 error:nil])
+            : nil;
+        if (cachedDict) {
+            data = cachedDecoded;
+            fromCache = YES;
+            usedCacheAfterDecodeFailure = YES;
+            rawDataForCache = nil;
+            error = [self errorWithCode:3 message:decodeFailure];
+        } else {
+            status.errorMessage = decodeFailure;
+            LCUpdaterLog(@"JSON source decode failed: %@", LCUpdaterDiagnosticSourceOrigin(url));
             [self recordHealthForStatus:status success:NO date:[NSDate date]];
             return @[];
         }
-        if (decoded.length) data = decoded;
-        break;
     }
-    id json = [NSJSONSerialization JSONObjectWithData:data options:0 error:&error];
+    // Parse into a separate error so a successful parse cannot clear
+    // the network/decode error the cache-fallback message relies on.
+    NSError *parseError = nil;
+    id json = [NSJSONSerialization JSONObjectWithData:data options:0 error:&parseError];
     NSDictionary *dict = LCSafeDictionary(json);
     if (!dict) {
         if (!fromCache) {
-            // Don't clobber a good cache with a malformed download; try cache.
-            NSData *cached = cacheURL ? [NSData dataWithContentsOfURL:cacheURL] : nil;
-            if (cached.length) {
-                json = [NSJSONSerialization JSONObjectWithData:cached options:0 error:nil];
+            // Don't clobber a good cache with a malformed download; try
+            // the cache, decoded (it may hold an encrypted wrapper).
+            NSData *cachedDecoded = [self decodedCachedSourceData:(cacheURL ? [NSData dataWithContentsOfURL:cacheURL] : nil)
+                                                               url:url];
+            if (cachedDecoded.length) {
+                json = [NSJSONSerialization JSONObjectWithData:cachedDecoded options:0 error:nil];
                 dict = LCSafeDictionary(json);
-                fromCache = YES;
+                if (dict) {
+                    fromCache = YES;
+                    rawDataForCache = nil;
+                    error = [self errorWithCode:4 message:LCLocalized(@"The source is not valid AltStore JSON.")];
+                }
             }
         }
         if (!dict) {
@@ -1199,14 +1272,18 @@ static NSString * const kSourceHealthDefaultsKey =
             return @[];
         }
     }
-    if (!fromCache && cacheURL && data.length) {
-        [data writeToURL:cacheURL atomically:YES];
+    if (!fromCache && cacheURL && rawDataForCache.length) {
+        // Cache the bytes as fetched (encrypted wrapper included), so
+        // the next load decodes again; plaintext never lands on disk.
+        [rawDataForCache writeToURL:cacheURL atomically:YES];
     }
     status.usedCache = fromCache;
     status.lastRefresh = [NSDate date];
     if (fromCache) {
         if (error) {
-            status.errorMessage = LCLocalizedFormat(@"Network request failed; using cache. %@", error.localizedDescription ?: @"");
+            status.errorMessage = usedCacheAfterDecodeFailure
+                ? LCLocalizedFormat(@"Unable to decode this source; using cache. %@", error.localizedDescription ?: @"")
+                : LCLocalizedFormat(@"Network request failed; using cache. %@", error.localizedDescription ?: @"");
             [self recordHealthForStatus:status success:NO date:[NSDate date]];
         }
         status.lastSuccessAt =
@@ -1215,7 +1292,7 @@ static NSString * const kSourceHealthDefaultsKey =
     } else {
         [self recordHealthForStatus:status success:YES date:status.lastRefresh];
     }
-    return [self appsFromSourceJSON:dict baseURL:url status:status];
+    return [self appsFromSourceJSON:dict baseURL:currentURL status:status];
 }
 
 /// Parses cached source bytes without touching the network (1.5.16).
@@ -1227,11 +1304,12 @@ static NSString * const kSourceHealthDefaultsKey =
     if (!data.length) {
         return nil;
     }
-    NSData *decoded = nil;
-    if (LCUpdaterDecodeSourceData(data, url, LCUpdaterImportedKeystream(), &decoded, nil, nil) == LCUpdaterSourceDecodeError) {
+    // Only plaintext/decrypted cache bytes are usable; a cached ysign
+    // wrapper or a decode error is not an (empty) source.
+    data = [self decodedCachedSourceData:data url:url];
+    if (!data.length) {
         return nil;
     }
-    if (decoded.length) data = decoded;
     id json = [NSJSONSerialization JSONObjectWithData:data options:0 error:nil];
     NSDictionary *dict = LCSafeDictionary(json);
     if (!dict) {

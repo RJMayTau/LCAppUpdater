@@ -1252,32 +1252,48 @@ static NSString *LCUpdaterVersionFromFileName(NSString *fileName) {
     return [self dateFromBackupFileName:path.lastPathComponent];
 }
 
-- (void)backupDylibAtDestination:(NSString *)destination {
+- (BOOL)backupDylibAtDestination:(NSString *)destination {
     if (!destination.length) {
-        return;
+        return NO;
     }
     NSString *root = [self tweaksRootPath];
     if (!root.length) {
-        return;
+        return NO;
     }
     NSString *prefix = [root stringByAppendingString:@"/"];
     if (![destination hasPrefix:prefix]) {
-        return;
+        return NO;
     }
     NSString *relativePath = [destination substringFromIndex:prefix.length];
     if (!relativePath.length) {
-        return;
+        return NO;
     }
     struct stat destinationStat;
     if (lstat(destination.fileSystemRepresentation, &destinationStat) != 0 ||
         !S_ISREG(destinationStat.st_mode)) {
-        return;
+        return NO;
+    }
+    // Dedupe: when the newest backup already holds exactly the current
+    // bytes, creating another copy only burns one of the 3 slots (and
+    // Back Up All would count the same tweak again). That is a success:
+    // a backup of the current bytes exists.
+    NSString *backupsRoot = [self tweakBackupsRootPath];
+    NSData *latestBackup = LCUpdaterTweakReadLatestBackupData(backupsRoot,
+                                                               relativePath, nil);
+    if (latestBackup.length &&
+        (int64_t)latestBackup.length == (int64_t)destinationStat.st_size) {
+        NSData *current = [NSData dataWithContentsOfFile:destination];
+        if (current.length && [current isEqualToData:latestBackup]) {
+            return YES;
+        }
     }
     NSString *createdName = nil;
-    if (!LCUpdaterTweakCreateBackup([self tweakBackupsRootPath], relativePath,
+    if (!LCUpdaterTweakCreateBackup(backupsRoot, relativePath,
                                     destination, [NSDate date], 3, &createdName)) {
         LCUpdaterLog(@"Backup failed for %@: unsafe backup path or copy failed", relativePath);
+        return NO;
     }
+    return YES;
 }
 
 - (void)rollbackItem:(LCUpdaterTweakItem *)item

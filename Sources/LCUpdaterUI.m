@@ -66,6 +66,33 @@ static void LCUpdaterArmWaitingAlert(UIAlertController *alert) {
     });
 }
 
+/// Dismiss a waiting alert and then run the chained completion. When
+/// the user already cancelled the alert (or the 120s timeout dismissed
+/// it), UIKit never calls a dismiss completion for a controller that
+/// is not presented — the result alert / next step would silently
+/// never happen. Run the completion immediately in that case.
+static void LCUpdaterDismissWaitingAlert(UIAlertController *alert,
+                                         void (^completion)(void)) {
+    if (!alert || !alert.presentingViewController) {
+        if (completion) {
+            completion();
+        }
+        return;
+    }
+    if (alert.isBeingDismissed) {
+        // Cancel/timeout dismissal is already animating; a second
+        // dismiss may never call its completion, and presenting the
+        // next step mid-dismissal can be dropped. Run it just after.
+        if (completion) {
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW,
+                                         (int64_t)(0.45 * NSEC_PER_SEC)),
+                           dispatch_get_main_queue(), completion);
+        }
+        return;
+    }
+    [alert dismissViewControllerAnimated:YES completion:completion];
+}
+
 @interface LCUpdaterFloatingButton : UIButton
 @end
 
@@ -1723,6 +1750,10 @@ static void LCDismissAndInstall(UIViewController *from, NSURL *url,
 @property (nonatomic, copy, nullable) NSString *placeholderSymbol;
 @property (nonatomic, copy, nullable) void (^onConfirm)(void);
 @property (nonatomic, copy, nullable) void (^onCancel)(void);
+/// Presentation never happened (host busy / failed): resolve as a
+/// cancel exactly once, clearing the handlers before onCancel runs so
+/// a re-entrant presentation attempt cannot fire it a second time.
+- (void)resolveAsCancelledWithoutPresentation;
 @end
 
 @implementation LCUpdaterConfirmInstallViewController {
@@ -2056,6 +2087,16 @@ static void LCDismissAndInstall(UIViewController *from, NSURL *url,
     self.onCancel = nil;
     if (block) { block(); }
 }
+- (void)resolveAsCancelledWithoutPresentation {
+    if (_resolved) {
+        return;
+    }
+    _resolved = YES;
+    void (^block)(void) = self.onCancel;
+    self.onConfirm = nil;
+    self.onCancel = nil;
+    if (block) { block(); }
+}
 @end
 
 /// Notes excerpt for the confirm sheet: drop leading bare labels
@@ -2090,8 +2131,9 @@ static void LCUpdaterPresentConfirmSheet(UIViewController *host,
         host.isBeingDismissed) {
         // Host busy (incl. double-tap: first sheet already up):
         // presentation would silently fail and onCancel would never
-        // fire, leaking e.g. the tweak update pin. Resolve as cancel.
-        if (sheet.onCancel) { sheet.onCancel(); }
+        // fire, leaking e.g. the tweak update pin. Resolve as cancel
+        // (resolved/cleared first, so onCancel cannot fire twice).
+        [sheet resolveAsCancelledWithoutPresentation];
         return;
     }
     sheet.modalPresentationStyle = UIModalPresentationPageSheet;
@@ -2121,8 +2163,8 @@ static void LCUpdaterPresentConfirmSheet(UIViewController *host,
     }
     __weak UIViewController *weakHost = host;
     [host presentViewController:sheet animated:YES completion:^{
-        if (weakHost.presentedViewController != sheet && sheet.onCancel) {
-            sheet.onCancel();
+        if (weakHost.presentedViewController != sheet) {
+            [sheet resolveAsCancelledWithoutPresentation];
         }
     }];
 }
@@ -4224,6 +4266,11 @@ static NSString *LCUpdaterInstallAccessibilityLabel(LCUpdaterTargetResolution *r
 /// whose long message iOS 26 renders as oversized capsules that clip
 /// the explanation and the last option.
 @interface LCUpdaterChoiceViewController : UITableViewController
+/// Modal fallback (no navigation controller to pop): show a Cancel
+/// button so the page is never a dead end.
+@property (nonatomic) BOOL showsCancelButton;
+/// Clears the selection (a cancelled pop must leave the page usable).
+- (void)resetSelection;
 - (instancetype)initWithTitle:(NSString *)title
                        footer:(nullable NSString *)footer
                       options:(NSArray<NSString *> *)options
@@ -4247,6 +4294,13 @@ static void LCUpdaterPushChoice(UIViewController *host, NSString *title,
     if (!host || options.count == 0 || !onSelect) {
         return;
     }
+    // Double-tap guard: a choice page is already on top (or a modal is
+    // already up and this presentation would silently fail).
+    if ([host.navigationController.topViewController
+            isKindOfClass:[LCUpdaterChoiceViewController class]] ||
+        (!host.navigationController && host.presentedViewController)) {
+        return;
+    }
     __block BOOL handled = NO;
     __block __weak LCUpdaterChoiceViewController *weakChoice = nil;
     LCUpdaterChoiceViewController *choice = [[LCUpdaterChoiceViewController alloc]
@@ -4268,7 +4322,16 @@ static void LCUpdaterPushChoice(UIViewController *host, NSString *title,
                          navigation.transitionCoordinator;
                      if (coordinator) {
                          [coordinator animateAlongsideTransition:nil
-                                                      completion:^(__unused id<UIViewControllerTransitionCoordinatorContext> context) {
+                                                      completion:^(id<UIViewControllerTransitionCoordinatorContext> context) {
+                             if (context.isCancelled) {
+                                 // Pop was cancelled: the choice page is
+                                 // still up. Reset so the user can pick
+                                 // again instead of a dead page whose
+                                 // handled/selected state blocks every row.
+                                 handled = NO;
+                                 [controller resetSelection];
+                                 return;
+                             }
                              onSelect(index);
                          }];
                          return;
@@ -4285,6 +4348,7 @@ static void LCUpdaterPushChoice(UIViewController *host, NSString *title,
     if (host.navigationController) {
         [host.navigationController pushViewController:choice animated:YES];
     } else {
+        choice.showsCancelButton = YES;
         UINavigationController *navigation =
             [[UINavigationController alloc] initWithRootViewController:choice];
         [host presentViewController:navigation animated:YES completion:nil];
@@ -5443,18 +5507,59 @@ static void LCUpdaterPresentAlertFromController(UIViewController *preferred, UIA
     [[LCUpdaterAppDownloadManager sharedManager] reconcileInstallHandoffs];
     [self reloadFromManager];
 }
+- (void)bindHandlersForDownloadCell:(LCUpdaterDownloadCell *)cell
+                           download:(LCUpdaterAppDownload *)download {
+    __weak typeof(self) weakSelf = self;
+    cell.primaryHandler = ^{
+        LCUpdaterDownloadsViewController *controller = weakSelf;
+        if (!controller) {
+            return;
+        }
+        LCUpdaterAppDownloadManager *manager = [LCUpdaterAppDownloadManager sharedManager];
+        if (download.state == LCUpdaterAppDownloadStateDownloading) {
+            [manager pauseDownload:download];
+        } else {
+            [manager resumeDownload:download];
+        }
+        [controller reloadFromManager];
+    };
+    cell.secondaryHandler = ^{
+        LCUpdaterDownloadsViewController *controller = weakSelf;
+        if (!controller) {
+            return;
+        }
+        [[LCUpdaterAppDownloadManager sharedManager] cancelDownload:download];
+        [controller reloadFromManager];
+    };
+}
 - (void)downloadsDidChange:(__unused NSNotification *)note {
     if (!self.isViewLoaded) return;
     LCUpdaterAppDownloadManager *manager = [LCUpdaterAppDownloadManager sharedManager];
-    NSArray *downloads = [manager allDownloads];
+    NSArray<LCUpdaterAppDownload *> *downloads = [manager allDownloads];
     // Progress ticks: update visible cells in place, no reload churn.
-    if (downloads.count == _downloads.count && downloads.count > 0) {
+    // Same count is not enough — a finished download replaced by a new
+    // one (or a reorder) keeps the count but changes which download a
+    // row shows; reconfiguring in place would leave the cell's button
+    // handlers capturing the old download. Reload then.
+    BOOL sameIdentityAndOrder = downloads.count == _downloads.count;
+    if (sameIdentityAndOrder) {
+        for (NSUInteger i = 0; i < downloads.count; i++) {
+            if (downloads[i] != _downloads[i]) {
+                sameIdentityAndOrder = NO;
+                break;
+            }
+        }
+    }
+    if (sameIdentityAndOrder && downloads.count > 0) {
         _downloads = downloads;
         for (UITableViewCell *cell in self.tableView.visibleCells) {
             NSIndexPath *ip = [self.tableView indexPathForCell:cell];
-            if (ip.section == 0 && ip.row < (NSInteger)_downloads.count &&
+            if (ip && ip.section == 0 && ip.row < (NSInteger)_downloads.count &&
                 [cell isKindOfClass:[LCUpdaterDownloadCell class]]) {
-                [(LCUpdaterDownloadCell *)cell configureWithDownload:_downloads[(NSUInteger)ip.row]];
+                LCUpdaterDownloadCell *downloadCell = (LCUpdaterDownloadCell *)cell;
+                LCUpdaterAppDownload *download = _downloads[(NSUInteger)ip.row];
+                [downloadCell configureWithDownload:download];
+                [self bindHandlersForDownloadCell:downloadCell download:download];
             }
         }
         return;
@@ -5513,28 +5618,7 @@ static void LCUpdaterPresentAlertFromController(UIViewController *preferred, UIA
         LCUpdaterDownloadCell *cell = [tableView dequeueReusableCellWithIdentifier:@"download" forIndexPath:indexPath];
         LCUpdaterAppDownload *download = _downloads[indexPath.row];
         [cell configureWithDownload:download];
-        __weak typeof(self) weakSelf = self;
-        cell.primaryHandler = ^{
-            LCUpdaterDownloadsViewController *controller = weakSelf;
-            if (!controller) {
-                return;
-            }
-            LCUpdaterAppDownloadManager *manager = [LCUpdaterAppDownloadManager sharedManager];
-            if (download.state == LCUpdaterAppDownloadStateDownloading) {
-                [manager pauseDownload:download];
-            } else {
-                [manager resumeDownload:download];
-            }
-            [controller reloadFromManager];
-        };
-        cell.secondaryHandler = ^{
-            LCUpdaterDownloadsViewController *controller = weakSelf;
-            if (!controller) {
-                return;
-            }
-            [[LCUpdaterAppDownloadManager sharedManager] cancelDownload:download];
-            [controller reloadFromManager];
-        };
+        [self bindHandlersForDownloadCell:cell download:download];
         return cell;
     }
     if (indexPath.section == 1) {
@@ -7754,9 +7838,11 @@ static BOOL LCManageHasDescription(LCAppUpdateMatch *match) {
     }];
 }
 
-/// Candidate source apps that plausibly ARE this app: same bundle ID, same
-/// normalized name, or no bundle ID at all. One candidate → confirm; several
-/// → pick; none → manual entry of a GitHub repo or JSON source URL.
+/// Candidate source apps that plausibly ARE this app: same bundle ID or
+/// same normalized name. Apps with no bundle ID are excluded — they can
+/// never match updates, so binding one would be a dead link. One
+/// candidate → confirm; several → pick; none → manual entry of a GitHub
+/// repo or JSON source URL.
 - (void)showBindPickerForApp:(LCInstalledApp *)app indexPath:(NSIndexPath *)indexPath {
     NSArray<LCSourceApp *> *library = _snapshot.library ?: @[];
     NSDictionary<NSString *, LCUpdaterSourceDisplayIdentity *> *displayMap =
@@ -7767,8 +7853,7 @@ static BOOL LCManageHasDescription(LCAppUpdateMatch *match) {
         BOOL sameID = sourceApp.bundleIdentifier.length &&
             [sourceApp.bundleIdentifier caseInsensitiveCompare:app.bundleIdentifier] == NSOrderedSame;
         BOOL sameName = wantedName.length && [LCBindNormalizedName(sourceApp.name) isEqualToString:wantedName];
-        BOOL noID = sourceApp.bundleIdentifier.length == 0;
-        if (sameID || sameName || noID) {
+        if (sourceApp.bundleIdentifier.length && (sameID || sameName)) {
             [candidates addObject:sourceApp];
         }
     }
@@ -10084,7 +10169,7 @@ static void LCUpdaterStartPluginInstall(UIViewController *host,
                 alert.message = LCLocalizedFormat(@"Downloading LCAppUpdater.dylib… %@", LCFormatSize(@(received)));
             }
         } completion:^(BOOL success, NSString *message, BOOL needsRestart) {
-            [wait dismissViewControllerAnimated:YES completion:^{
+            LCUpdaterDismissWaitingAlert(wait, ^{
                 UIViewController *top = LCUpdaterHostTopViewController() ?: presenter;
                 if (success && needsRestart) {
                     if (!LCUpdaterShowRestartPrompt(top, message)) {
@@ -10097,7 +10182,7 @@ static void LCUpdaterStartPluginInstall(UIViewController *host,
                                                                          preferredStyle:UIAlertControllerStyleAlert];
                 [result addAction:[UIAlertAction actionWithTitle:LCLocalized(@"OK") style:UIAlertActionStyleDefault handler:nil]];
                 [top presentViewController:result animated:YES completion:nil];
-            }];
+            });
         }];
     }];
 }
@@ -10346,6 +10431,33 @@ static NSDictionary<NSString *, Class> *LCConfigBackupWhitelist(void) {
         _onSelect = [onSelect copy];
     }
     return self;
+}
+
+- (void)viewDidLoad {
+    [super viewDidLoad];
+    [self applyCancelButton];
+}
+- (void)setShowsCancelButton:(BOOL)showsCancelButton {
+    _showsCancelButton = showsCancelButton;
+    if (self.isViewLoaded) {
+        [self applyCancelButton];
+    }
+}
+- (void)applyCancelButton {
+    self.navigationItem.leftBarButtonItem = _showsCancelButton
+        ? [[UIBarButtonItem alloc] initWithBarButtonSystemItem:UIBarButtonSystemItemCancel
+                                                        target:self
+                                                        action:@selector(cancelTapped)]
+        : nil;
+}
+- (void)cancelTapped {
+    [self dismissViewControllerAnimated:YES completion:nil];
+}
+- (void)resetSelection {
+    _selectedIndex = -1;
+    if (self.isViewLoaded) {
+        [self.tableView reloadData];
+    }
 }
 
 - (NSInteger)tableView:(UITableView *)tableView numberOfRowsInSection:(NSInteger)section {
@@ -11088,6 +11200,7 @@ static NSDictionary<NSString *, Class> *LCConfigBackupWhitelist(void) {
 /// 1.5.16 (item 9): four TTL choices in an action sheet. Takes effect on
 /// the next check; nothing already cached is thrown away.
 - (void)pickRefreshInterval {
+    if ([self.navigationController.topViewController isKindOfClass:[LCUpdaterChoiceViewController class]]) return;
     NSTimeInterval current = LCUpdaterSourceCacheTTL();
     NSArray<NSNumber *> *values = @[@(900), @(3600), @(28800), @(0)];
     NSMutableArray<NSString *> *labels = [NSMutableArray array];
@@ -11119,6 +11232,7 @@ static NSDictionary<NSString *, Class> *LCConfigBackupWhitelist(void) {
 /// Takes effect at once: lowering it prunes the extras right away.
 /// The 2 GB global cap still applies on top.
 - (void)pickArchiveKeepCount {
+    if ([self.navigationController.topViewController isKindOfClass:[LCUpdaterChoiceViewController class]]) return;
     NSUInteger current = LCUpdaterAppArchiveKeepCount();
     NSMutableArray<NSString *> *labels = [NSMutableArray array];
     for (NSUInteger value = 0; value <= 3; value++) {
@@ -11141,6 +11255,7 @@ static NSDictionary<NSString *, Class> *LCConfigBackupWhitelist(void) {
     [self.navigationController pushViewController:choice animated:YES];
 }
 - (void)pickFloatingPageMode {
+    if ([self.navigationController.topViewController isKindOfClass:[LCUpdaterChoiceViewController class]]) return;
     LCUpdaterFloatingPageMode current = LCUpdaterFloatingPageModeGet();
     NSArray<NSNumber *> *modes = @[
         @(LCUpdaterFloatingPageModeAppsOnly),
@@ -11450,7 +11565,7 @@ static NSDictionary<NSString *, Class> *LCConfigBackupWhitelist(void) {
                           : LCLocalized(@"Import a keystream file to decode encrypted (appstore XOR) sources. The file stays on this device.")
         preferredStyle:UIAlertControllerStyleAlert];
     __weak typeof(self) weakSelf = self;
-    [alert addAction:[UIAlertAction actionWithTitle:LCLocalized(ks.length ? @"Replace…" : @"Import…") style:UIAlertActionStyleDefault handler:^(__unused UIAlertAction *a) {
+    [alert addAction:[UIAlertAction actionWithTitle:(ks.length ? LCLocalized(@"Replace…") : LCLocalized(@"Import…")) style:UIAlertActionStyleDefault handler:^(__unused UIAlertAction *a) {
         LCUpdaterTokenViewController *c = weakSelf; if (!c) return;
         c->_configBackupMode = 3;
         UIDocumentPickerViewController *picker = [[UIDocumentPickerViewController alloc] initForOpeningContentTypes:@[UTTypeData] asCopy:YES];
@@ -11459,8 +11574,14 @@ static NSDictionary<NSString *, Class> *LCConfigBackupWhitelist(void) {
     }]];
     if (ks.length) {
         [alert addAction:[UIAlertAction actionWithTitle:LCLocalized(@"Remove") style:UIAlertActionStyleDestructive handler:^(__unused UIAlertAction *a) {
-            [[NSFileManager defaultManager] removeItemAtURL:LCUpdaterKeystreamFileURL() error:nil];
-            [weakSelf.tableView reloadData];
+            LCUpdaterTokenViewController *c = weakSelf; if (!c) return;
+            NSError *removeError = nil;
+            if (![[NSFileManager defaultManager] removeItemAtURL:LCUpdaterKeystreamFileURL() error:&removeError]) {
+                [c showConfigBackupAlertWithTitle:LCLocalized(@"Encrypted Source Keystream")
+                                          message:removeError.localizedDescription ?: LCLocalized(@"Could not remove the keystream file.")
+                                          success:NO];
+            }
+            [c.tableView reloadData];
         }]];
     }
     [alert addAction:[UIAlertAction actionWithTitle:LCLocalized(@"Cancel") style:UIAlertActionStyleCancel handler:nil]];
@@ -11471,12 +11592,46 @@ static NSDictionary<NSString *, Class> *LCConfigBackupWhitelist(void) {
 - (void)documentPicker:(UIDocumentPickerViewController *)controller didPickDocumentsAtURLs:(NSArray<NSURL *> *)urls {
     if (_configBackupMode == 3) {
         _configBackupMode = 0;
-        NSData *data = urls.firstObject ? [NSData dataWithContentsOfURL:urls.firstObject] : nil;
-        if (data.length) {
-            [data writeToURL:LCUpdaterKeystreamFileURL() atomically:YES];
-            [[LCUpdaterService sharedService] refreshAllWithCompletion:^(LCUpdaterSnapshot *snapshot) {}];
+        // Keystream import: every failure is reported, never silent.
+        // 4 MB cap — a real keystream is far smaller, and an oversized
+        // pick is almost certainly the wrong file.
+        static const NSUInteger kLCUpdaterKeystreamMaxBytes = 4 * 1024 * 1024;
+        NSURL *picked = urls.firstObject;
+        NSNumber *pickedSize = picked
+            ? [[NSFileManager defaultManager] attributesOfItemAtPath:picked.path error:nil][NSFileSize]
+            : nil;
+        NSString *failure = nil;
+        NSData *data = nil;
+        if (pickedSize.unsignedLongLongValue > kLCUpdaterKeystreamMaxBytes) {
+            failure = LCLocalizedFormat(@"Keystream file is too large (%@). The limit is 4 MB.",
+                                        LCFormatSize(pickedSize));
+        } else {
+            data = picked ? [NSData dataWithContentsOfURL:picked] : nil;
+        }
+        if (failure.length) {
+            // Already reported below; skip the read/write checks.
+        } else if (!data.length) {
+            failure = LCLocalized(@"Could not read the keystream file.");
+        } else if (data.length > kLCUpdaterKeystreamMaxBytes) {
+            failure = LCLocalizedFormat(@"Keystream file is too large (%@). The limit is 4 MB.",
+                                        LCFormatSize(@(data.length)));
+        } else {
+            NSError *writeError = nil;
+            if ([data writeToURL:LCUpdaterKeystreamFileURL()
+                         options:NSDataWritingAtomic
+                           error:&writeError]) {
+                [[LCUpdaterService sharedService] refreshAllWithCompletion:^(LCUpdaterSnapshot *snapshot) {}];
+            } else {
+                failure = writeError.localizedDescription
+                    ?: LCLocalized(@"Could not save the keystream file.");
+            }
         }
         [self.tableView reloadData];
+        if (failure.length) {
+            [self showConfigBackupAlertWithTitle:LCLocalized(@"Encrypted Source Keystream")
+                                         message:failure
+                                         success:NO];
+        }
         return;
     }
     if (_configBackupMode == 1) {
@@ -13281,10 +13436,25 @@ static void LCUpdaterOpenSourceManagement(UITabBarController *tabs) {
     // bulk check that finished elsewhere shows up on appear.
     [self reload];
 }
+- (void)viewWillDisappear:(BOOL)animated {
+    [super viewWillDisappear:animated];
+    // Leaving the page (drill-down, tab switch, close) ends batch
+    // selection: the toolbar belongs to this page's navigation
+    // controller and must not linger over the next page.
+    if (self.isEditing) {
+        [self setEditing:NO animated:NO];
+    }
+    self.navigationController.toolbarHidden = YES;
+}
 - (void)close {
     [self.tabBarController dismissViewControllerAnimated:YES completion:nil];
 }
 - (void)reload {
+    // A reload re-reads sources from disk; a stale dead-source warning
+    // from an earlier failed check must not survive it (e.g. after the
+    // source was fixed on the Manage page). A check that fails after
+    // this reload records its error again.
+    [_sourceErrors removeAllObjects];
     LCUpdaterTweakManager *manager = [LCUpdaterTweakManager sharedManager];
     if (_folder.length) {
         _tweaks = [manager scanFolderItems:_folder];
@@ -13514,26 +13684,65 @@ static void LCUpdaterOpenSourceManagement(UITabBarController *tabs) {
 }
 - (void)batchSetEnabled:(BOOL)enabled {
     NSUInteger changed = 0;
+    NSUInteger failed = 0;
     for (NSIndexPath *ip in self.tableView.indexPathsForSelectedRows ?: @[]) {
         if (ip.section != 0 || ip.row >= (NSInteger)_tweaks.count) continue;
         LCUpdaterTweakItem *item = _tweaks[(NSUInteger)ip.row];
         if (item.isTweakLoader || item.isEnabled == enabled) continue;
-        if ([[LCUpdaterTweakManager sharedManager] setItem:item enabled:enabled error:nil]) changed++;
+        if ([[LCUpdaterTweakManager sharedManager] setItem:item enabled:enabled error:nil]) {
+            changed++;
+        } else {
+            failed++;
+        }
     }
     [self endBatchSelect];
     [self reload];
     if (changed) LCUpdaterNotifyHaptic(YES);
+    if (failed) {
+        [self showErrorMessage:LCLocalizedFormat(@"Failed to update %lu tweak(s). %lu succeeded.",
+                                                 (unsigned long)failed,
+                                                 (unsigned long)changed)];
+    }
 }
 - (void)batchEnable { [self batchSetEnabled:YES]; }
 - (void)batchDisable { [self batchSetEnabled:NO]; }
 - (void)backupAllTweaks {
     LCUpdaterTweakManager *manager = [LCUpdaterTweakManager sharedManager];
     NSUInteger count = 0;
-    for (LCUpdaterTweakItem *item in _tweaks) {
-        if (item.fullPath.length && !item.isFramework) { [manager backupDylibAtDestination:item.fullPath]; count++; }
+    NSUInteger failed = 0;
+    // Same-name conflict pairs (Foo.dylib + Foo.dylib.disabled) share
+    // one backup key (relativePath with ".disabled" stripped): back up
+    // one per base, or the second copy just evicts the first.
+    NSMutableSet<NSString *> *seenBases = [NSMutableSet set];
+    // Enabled copy first, so a conflict pair backs up the live file.
+    NSArray<LCUpdaterTweakItem *> *ordered = [_tweaks sortedArrayUsingComparator:
+        ^NSComparisonResult(LCUpdaterTweakItem *a, LCUpdaterTweakItem *b) {
+            BOOL aDisabled = [a.relativePath.lowercaseString hasSuffix:@".disabled"];
+            BOOL bDisabled = [b.relativePath.lowercaseString hasSuffix:@".disabled"];
+            return aDisabled == bDisabled ? NSOrderedSame
+                                          : (aDisabled ? NSOrderedDescending : NSOrderedAscending);
+        }];
+    for (LCUpdaterTweakItem *item in ordered) {
+        if (!item.fullPath.length || item.isFramework) continue;
+        NSString *base = item.relativePath ?: @"";
+        if ([base.lowercaseString hasSuffix:@".disabled"]) {
+            base = [base substringToIndex:base.length - @".disabled".length];
+        }
+        NSString *baseKey = base.lowercaseString;
+        if ([seenBases containsObject:baseKey]) continue;
+        [seenBases addObject:baseKey];
+        if ([manager backupDylibAtDestination:item.fullPath]) {
+            count++;
+        } else {
+            failed++;
+        }
     }
+    NSString *message = failed
+        ? LCLocalizedFormat(@"Backed up tweaks: %lu. Failed: %lu",
+                            (unsigned long)count, (unsigned long)failed)
+        : LCLocalizedFormat(@"Backed up tweaks: %lu", (unsigned long)count);
     UIAlertController *alert = [UIAlertController alertControllerWithTitle:LCLocalized(@"Backup Complete")
-        message:LCLocalizedFormat(@"Backed up tweaks: %lu", (unsigned long)count)
+        message:message
         preferredStyle:UIAlertControllerStyleAlert];
     [alert addAction:[UIAlertAction actionWithTitle:LCLocalized(@"OK") style:UIAlertActionStyleDefault handler:nil]];
     [self presentViewController:alert animated:YES completion:nil];
@@ -13551,10 +13760,45 @@ static void LCUpdaterOpenSourceManagement(UITabBarController *tabs) {
     LCUpdaterPushChoice(self, LCLocalized(@"Restore from Backup"), titles, ^(NSInteger index) {
         LCUpdaterTweaksViewController *c = weakSelf; if (!c) return;
         LCUpdaterTweakItem *item = items[(NSUInteger)index];
-        [manager rollbackItem:item completion:^(BOOL success, NSString *message, BOOL needsRestart) {
-            if (!success) [c showErrorMessage:message ?: LCLocalized(@"Unknown Error")];
-            [c reload];
-        }];
+        // Confirm before replacing the current file (same wording as
+        // the Manage page rollback).
+        NSDate *date = [manager latestBackupDateForRelativePath:item.relativePath];
+        UIAlertController *confirm = [UIAlertController
+            alertControllerWithTitle:LCLocalized(@"Roll Back Tweak")
+                             message:LCLocalizedFormat(@"This will restore the backup from %@. The current version will be backed up first, so you can roll back again afterwards.",
+                                                       (LCFormatDateTime(date) ?: @""))
+                      preferredStyle:UIAlertControllerStyleAlert];
+        [confirm addAction:[UIAlertAction actionWithTitle:LCLocalized(@"Cancel")
+                                                    style:UIAlertActionStyleCancel
+                                                  handler:nil]];
+        [confirm addAction:[UIAlertAction actionWithTitle:LCLocalized(@"Roll Back")
+                                                    style:UIAlertActionStyleDefault
+                                                  handler:^(__unused UIAlertAction *action) {
+            [manager rollbackItem:item completion:^(BOOL success, NSString *message, BOOL needsRestart) {
+                LCUpdaterTweaksViewController *controller = weakSelf;
+                if (!controller) return;
+                [controller reload];
+                if (!success) {
+                    [controller showErrorMessage:message ?: LCLocalized(@"Unknown Error")];
+                    return;
+                }
+                // Success is reported too, with the restart / next-launch
+                // info the rollback message carries.
+                if (needsRestart &&
+                    LCUpdaterShowRestartPrompt(controller, message)) {
+                    return;
+                }
+                UIAlertController *done = [UIAlertController
+                    alertControllerWithTitle:LCLocalized(@"Rollback Complete")
+                                     message:message
+                              preferredStyle:UIAlertControllerStyleAlert];
+                [done addAction:[UIAlertAction actionWithTitle:LCLocalized(@"OK")
+                                                         style:UIAlertActionStyleDefault
+                                                       handler:nil]];
+                [controller presentViewController:done animated:YES completion:nil];
+            }];
+        }]];
+        [c presentViewController:confirm animated:YES completion:nil];
     });
 }
 - (void)toggleItem:(LCUpdaterTweakItem *)item enabled:(BOOL)enabled {
@@ -13645,11 +13889,17 @@ static void LCUpdaterOpenSourceManagement(UITabBarController *tabs) {
             return;
         }
         if (error || !info) {
-            if (error) controller->_sourceErrors[item.relativePath] = error.localizedDescription ?: @"";
-            [controller showError:error];
             [controller reloadVisibleTweaksController];
+            // Record after the reload (reload clears stale errors), so
+            // this failure's dead-source warning actually shows.
+            if (error) {
+                controller->_sourceErrors[item.relativePath] = error.localizedDescription ?: @"";
+                [controller.tableView reloadData];
+            }
+            [controller showError:error];
             return;
         }
+        [controller->_sourceErrors removeObjectForKey:item.relativePath];
         LCUpdaterNotifyHaptic(info.available);
         [controller reloadVisibleTweaksController];
     }];
@@ -13681,6 +13931,12 @@ static void LCUpdaterOpenSourceManagement(UITabBarController *tabs) {
         LCUpdaterTweaksViewController *controller = weakSelf;
         if (!controller) {
             return;
+        }
+        // Successful checks clear any stale dead-source warning.
+        for (NSString *key in results) {
+            if (results[key]) {
+                [controller->_sourceErrors removeObjectForKey:key];
+            }
         }
         controller->_checkingAll = NO;
         controller->_checkAllItem.enabled = YES;
@@ -13756,14 +14012,14 @@ static void LCUpdaterOpenSourceManagement(UITabBarController *tabs) {
         [self presentViewController:wait animated:YES completion:^{
             [[LCUpdaterTweakManager sharedManager] prepareUpdateForItem:item updateInfo:info
                                                              completion:^(BOOL prepared, NSString *message) {
-                [wait dismissViewControllerAnimated:YES completion:^{
+                LCUpdaterDismissWaitingAlert(wait, ^{
                     if (!prepared) {
                         [[LCUpdaterTweakManager sharedManager] unpinUpdateResult:info];
                         [weakSelf showErrorMessage:message ?: LCLocalized(@"Download Failed")];
                         return;
                     }
                     presentSheet();
-                }];
+                });
             }];
         }];
         return;
@@ -13783,7 +14039,7 @@ static void LCUpdaterOpenSourceManagement(UITabBarController *tabs) {
             [[LCUpdaterTweakManager sharedManager] unpinUpdateResult:info];
             [[LCUpdaterTweakManager sharedManager] discardCachedUpdateResultsForRelativePath:item.relativePath];
             [[LCUpdaterUI sharedUI] refreshBadgeAfterInstall];
-            [wait dismissViewControllerAnimated:YES completion:^{
+            LCUpdaterDismissWaitingAlert(wait, ^{
                 LCUpdaterTweaksViewController *controller = weakSelf;
                 if (!controller) {
                     return;
@@ -13800,7 +14056,7 @@ static void LCUpdaterOpenSourceManagement(UITabBarController *tabs) {
                                                                          preferredStyle:UIAlertControllerStyleAlert];
                 [result addAction:[UIAlertAction actionWithTitle:LCLocalized(@"OK") style:UIAlertActionStyleDefault handler:nil]];
                 [controller presentViewController:result animated:YES completion:nil];
-            }];
+            });
         }];
     }];
 }
@@ -13972,7 +14228,7 @@ static void LCUpdaterOpenSourceManagement(UITabBarController *tabs) {
             if (!controller) {
                 return;
             }
-            [wait dismissViewControllerAnimated:YES completion:^{
+            LCUpdaterDismissWaitingAlert(wait, ^{
                 if (error || !names) {
                     [controller showError:error];
                     return;
@@ -13986,7 +14242,7 @@ static void LCUpdaterOpenSourceManagement(UITabBarController *tabs) {
                     return;
                 }
                 [controller pickGitHubAsset:names repo:repo];
-            }];
+            });
         }];
     }];
 }
@@ -14016,16 +14272,16 @@ static void LCUpdaterOpenSourceManagement(UITabBarController *tabs) {
                 return;
             }
             if (error || !info) {
-                [wait dismissViewControllerAnimated:YES completion:^{
+                LCUpdaterDismissWaitingAlert(wait, ^{
                     [controller showError:error];
-                }];
+                });
                 return;
             }
             NSURL *assetURL = info.apiAssetURL ?: info.browserDownloadURL;
             if (!assetURL) {
-                [wait dismissViewControllerAnimated:YES completion:^{
+                LCUpdaterDismissWaitingAlert(wait, ^{
                     [controller showErrorMessage:LCLocalized(@"No usable .dylib Release was found.")];
-                }];
+                });
                 return;
             }
             // Same URL/Accept choice as the tweak-update install
@@ -14040,19 +14296,19 @@ static void LCUpdaterOpenSourceManagement(UITabBarController *tabs) {
                         return;
                     }
                     if (downloadError) {
-                        [wait dismissViewControllerAnimated:YES completion:^{
+                        LCUpdaterDismissWaitingAlert(wait, ^{
                             [controller showError:downloadError];
-                        }];
+                        });
                         return;
                     }
                     if (status >= 400 || !data.length) {
-                        [wait dismissViewControllerAnimated:YES completion:^{
+                        LCUpdaterDismissWaitingAlert(wait, ^{
                             [controller showErrorMessage:LCLocalizedFormat(@"Download failed (HTTP %ld).", (long)status)];
-                        }];
+                        });
                         return;
                     }
                     [[LCUpdaterTweakManager sharedManager] importDylibData:data fileName:assetName intoFolder:folder completion:^(LCUpdaterTweakItem *item, NSError *importError) {
-                        [wait dismissViewControllerAnimated:YES completion:^{
+                        LCUpdaterDismissWaitingAlert(wait, ^{
                             LCUpdaterTweaksViewController *controller = weakSelf;
                             if (!controller) {
                                 return;
@@ -14083,7 +14339,7 @@ static void LCUpdaterOpenSourceManagement(UITabBarController *tabs) {
                             [controller offerSaveGitHubSourceForItem:item repo:repo version:info.version completion:^{
                                 [weakController showImportFinishedForItems:@[item]];
                             }];
-                        }];
+                        });
                     }];
                 });
             }];
@@ -14123,7 +14379,7 @@ static void LCUpdaterOpenSourceManagement(UITabBarController *tabs) {
     __weak typeof(self) weakSelf = self;
     [self presentViewController:wait animated:YES completion:^{
         [[LCUpdaterTweakManager sharedManager] importFromURL:url intoFolder:folder completion:^(NSArray<LCUpdaterTweakItem *> *items, NSString *kind, NSError *error) {
-            [wait dismissViewControllerAnimated:YES completion:^{
+            LCUpdaterDismissWaitingAlert(wait, ^{
                 LCUpdaterTweaksViewController *controller = weakSelf;
                 if (!controller) {
                     return;
@@ -14156,7 +14412,7 @@ static void LCUpdaterOpenSourceManagement(UITabBarController *tabs) {
                 } else {
                     afterOffer();
                 }
-            }];
+            });
         }];
     }];
 }
@@ -14212,7 +14468,7 @@ static void LCUpdaterOpenSourceManagement(UITabBarController *tabs) {
     __weak typeof(self) weakSelf = self;
     [self presentViewController:wait animated:YES completion:^{
         [[LCUpdaterTweakManager sharedManager] signAllInFolder:folder completion:^(BOOL success, NSString *message) {
-            [wait dismissViewControllerAnimated:YES completion:^{
+            LCUpdaterDismissWaitingAlert(wait, ^{
                 LCUpdaterTweaksViewController *controller = weakSelf;
                 if (!controller) {
                     return;
@@ -14222,7 +14478,7 @@ static void LCUpdaterOpenSourceManagement(UITabBarController *tabs) {
                                                                          preferredStyle:UIAlertControllerStyleAlert];
                 [result addAction:[UIAlertAction actionWithTitle:LCLocalized(@"OK") style:UIAlertActionStyleDefault handler:nil]];
                 [controller presentViewController:result animated:YES completion:nil];
-            }];
+            });
         }];
     }];
 }
@@ -14981,7 +15237,7 @@ static UIView *LCMakeTweakSummaryHeader(CGFloat width,
         [[LCUpdaterTweakManager sharedManager] installUpdateForItem:item updateInfo:info completion:^(BOOL success, NSString *message, BOOL needsRestart) {
             [[LCUpdaterTweakManager sharedManager] unpinUpdateResult:info];
             [[LCUpdaterTweakManager sharedManager] discardCachedUpdateResultsForRelativePath:item.relativePath];
-            [wait dismissViewControllerAnimated:YES completion:^{
+            LCUpdaterDismissWaitingAlert(wait, ^{
                 LCUpdaterTweakManageViewController *controller = weakSelf;
                 if (!controller) {
                     if (onChange) {
@@ -14999,7 +15255,7 @@ static UIView *LCMakeTweakSummaryHeader(CGFloat width,
                 }
                 [controller showAlertWithTitle:success ? LCLocalized(@"Update Complete") : LCLocalized(@"Update Failed")
                                       message:message];
-            }];
+            });
         }];
     }];
 }
@@ -15038,7 +15294,7 @@ static UIView *LCMakeTweakSummaryHeader(CGFloat width,
     [self presentViewController:wait animated:YES completion:^{
         [[LCUpdaterTweakManager sharedManager] rollbackItem:item completion:^(BOOL success, NSString *message, BOOL needsRestart) {
             [[LCUpdaterTweakManager sharedManager] discardCachedUpdateResultsForRelativePath:item.relativePath];
-            [wait dismissViewControllerAnimated:YES completion:^{
+            LCUpdaterDismissWaitingAlert(wait, ^{
                 LCUpdaterTweakManageViewController *controller = weakSelf;
                 if (!controller) {
                     if (onChange) {
@@ -15056,7 +15312,7 @@ static UIView *LCMakeTweakSummaryHeader(CGFloat width,
                 }
                 [controller showAlertWithTitle:success ? LCLocalized(@"Rollback Complete") : LCLocalized(@"Rollback Failed")
                                       message:message];
-            }];
+            });
         }];
     }];
 }
