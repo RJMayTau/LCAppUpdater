@@ -7,11 +7,17 @@ kept in the language they were originally written in (Chinese).
 
 ## Unreleased (development)
 
-- Current development version: 1.5.23-beta.2. Latest stable release: 1.5.22.
+- Current development version: 1.5.23-beta.3. Latest stable release: 1.5.22.
 - Beta builds are published as GitHub prereleases and are only offered to
   users who enable the beta channel in Settings (see README).
 
 开发版变更（未发布，随 1.5.23 测试版迭代）：
+
+- **1.5.23-beta.3**：加密源解码（appstore XOR，keystream 用户自备文件在
+  设置导入，不内置；ysign 去签名重请求；无 Bundle ID 源仅浏览/安装并标注）；
+  三处 actionSheet 改选择列表页；等待弹窗加取消与 90 秒超时；下载进度动画
+  与可见行原地更新；确认弹窗圆角打磨；Tweaks 页脚文案删减，新增批量
+  启用/禁用多选、同名冲突与失效源红色提示、备份全部/从备份恢复入口。
 
 - **添加软件源改版**：「添加软件源」改为弹窗，分「输入」/「剪贴板」两段，
   多行文本框每行一个 JSON 软件源地址或 GitHub 仓库，可一次添加多个；

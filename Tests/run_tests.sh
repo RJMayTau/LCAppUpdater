@@ -176,3 +176,8 @@ xcrun clang \
   -o "$BATCH_POLICY_OUT"
 
 "$BATCH_POLICY_OUT"
+
+xcrun clang -fobjc-arc -framework Foundation -I "$ROOT/Sources" \
+  "$ROOT/Sources/LCUpdaterSourceDecode.m" "$ROOT/Sources/LCUpdaterLocalization.m" \
+  "$ROOT/Tests/LCUpdaterSourceDecodeTests.m" -o "${TMPDIR:-/tmp}/lcappupdater-decode-tests"
+"${TMPDIR:-/tmp}/lcappupdater-decode-tests"

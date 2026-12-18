@@ -9,6 +9,7 @@
 #import "LCUpdaterLocalization.h"
 #import "LCUpdaterLog.h"
 #import "LCUpdaterSelfUpdate.h"
+#import "LCUpdaterSourceDecode.h"
 #import "LCUpdaterTargetAdapter.h"
 #import <UIKit/UIKit.h>
 
@@ -226,7 +227,7 @@ static UIImage *LCLoadAppIcon(NSString *bundlePath, NSDictionary *info) {
             }
             LCInstalledApp *app = [[LCInstalledApp alloc] init];
             app.displayName = name;
-            app.bundleIdentifier = bundle;
+            app.bundleIdentifier = bundle ?: @"";
             app.version = version;
             app.buildVersion = LCSafeString(info[@"CFBundleVersion"]);
             app.folderName = entry;
@@ -1067,6 +1068,7 @@ static NSString * const kSourceHealthDefaultsKey =
                 desc = LCSafeString(response[@"localizedDescription"]);
             }
             entry.localizedDescription = desc;
+            entry.size = LCSafeNumber(response[@"size"]);
             entry.downloadURL = download;
             entry.downloadRejected = downloadPolicy.decision != LCUpdaterDownloadURLDecisionMissing &&
                                      !downloadPolicy.allowed;
@@ -1104,7 +1106,7 @@ static NSString * const kSourceHealthDefaultsKey =
         }
         NSString *appName = LCSafeString(dict[@"name"]);
         NSString *bundle = LCSafeString(dict[@"bundleIdentifier"]);
-        if (appName.length == 0 || bundle.length == 0) {
+        if (appName.length == 0) {
             continue;
         }
         NSArray<LCSourceVersion *> *versions = [self versionsFromAppResponse:dict baseURL:baseURL sourceName:name sourceURL:baseURL];
@@ -1113,11 +1115,11 @@ static NSString * const kSourceHealthDefaultsKey =
         }
         LCSourceApp *app = [[LCSourceApp alloc] init];
         app.name = appName;
-        app.bundleIdentifier = bundle;
+        app.bundleIdentifier = bundle ?: @"";
         app.developerName = LCSafeString(dict[@"developerName"]);
         app.subtitle = LCSafeString(dict[@"subtitle"]);
         app.appDescription = LCSafeString(dict[@"localizedDescription"]);
-        app.iconURL = LCSafeURL(dict[@"iconURL"], baseURL);
+        app.iconURL = LCSafeURL(dict[@"iconURL"], baseURL) ?: LCSafeURL(dict[@"sourceicon"], baseURL) ?: LCSafeURL(dict[@"sourceIcon"], baseURL);
         app.versions = versions;
         app.latestVersion = versions.firstObject;
         app.sourceName = name;
@@ -1155,6 +1157,28 @@ static NSString * const kSourceHealthDefaultsKey =
             [self recordHealthForStatus:status success:NO date:[NSDate date]];
             return @[];
         }
+    }
+    // Encrypted / wrapped sources: decode (or ysign refetch) before parse.
+    for (int attempt = 0; attempt < 3 && data.length; attempt++) {
+        NSData *decoded = nil; NSURL *refetch = nil; NSString *decodeError = nil;
+        LCUpdaterSourceDecodeResult result = LCUpdaterDecodeSourceData(data, url, LCUpdaterImportedKeystream(), &decoded, &refetch, &decodeError);
+        if (result == LCUpdaterSourceDecodeYSignRefetch && refetch && !fromCache) {
+            NSHTTPURLResponse *reResponse = nil; NSError *reError = nil;
+            NSData *reData = [self fetchURL:refetch headers:nil response:&reResponse error:&reError];
+            if (!reData.length || reError || reResponse.statusCode >= 400) {
+                status.errorMessage = decodeError ?: LCLocalized(@"This wrapped source could not be re-fetched without its signature.");
+                [self recordHealthForStatus:status success:NO date:[NSDate date]];
+                return @[];
+            }
+            data = reData; continue;
+        }
+        if (result == LCUpdaterSourceDecodeError) {
+            status.errorMessage = decodeError ?: LCLocalized(@"Unable to decode this source.");
+            [self recordHealthForStatus:status success:NO date:[NSDate date]];
+            return @[];
+        }
+        if (decoded.length) data = decoded;
+        break;
     }
     id json = [NSJSONSerialization JSONObjectWithData:data options:0 error:&error];
     NSDictionary *dict = LCSafeDictionary(json);
@@ -1203,6 +1227,11 @@ static NSString * const kSourceHealthDefaultsKey =
     if (!data.length) {
         return nil;
     }
+    NSData *decoded = nil;
+    if (LCUpdaterDecodeSourceData(data, url, LCUpdaterImportedKeystream(), &decoded, nil, nil) == LCUpdaterSourceDecodeError) {
+        return nil;
+    }
+    if (decoded.length) data = decoded;
     id json = [NSJSONSerialization JSONObjectWithData:data options:0 error:nil];
     NSDictionary *dict = LCSafeDictionary(json);
     if (!dict) {

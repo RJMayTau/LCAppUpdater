@@ -12,7 +12,7 @@ updates, browse app sources, manage JSON sources and GitHub repository
 sources, manage tweaks, and hand installs off to LiveContainer's native
 install flow.
 
-- Latest stable: **1.5.22** · Development: **1.5.23-beta.2**
+- Latest stable: **1.5.22** · Development: **1.5.23-beta.3**
 - Requires: iOS 15+, arm64 · License: MIT
 
 ## Features
@@ -172,7 +172,7 @@ repository (optional asset name), a direct `.dylib` link, or a `.deb` link.
 
 Settings → LCAppUpdater Update → **Receive Beta Updates** (off by default). When
 enabled, self-update also offers GitHub prerelease builds (e.g.
-`1.5.23-beta.2`); when disabled, only stable releases are offered. Beta
+`1.5.23-beta.3`); when disabled, only stable releases are offered. Beta
 builds are for testing and may be less stable.
 
 ## Build
