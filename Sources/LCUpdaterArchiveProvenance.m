@@ -28,6 +28,14 @@ static NSString *LCUpdaterArchiveHexDigest(NSString *text) {
     return hex;
 }
 
+static NSString *LCUpdaterTrimmedBundleID(NSString *bundleIdentifier) {
+    if (![bundleIdentifier isKindOfClass:[NSString class]]) {
+        return nil;
+    }
+    return [bundleIdentifier stringByTrimmingCharactersInSet:
+        [NSCharacterSet whitespaceAndNewlineCharacterSet]];
+}
+
 static NSString *LCUpdaterCanonicalizePath(NSString *path) {
     if (path.length == 0) {
         return @"";
@@ -561,8 +569,10 @@ NSDictionary *LCUpdaterSanitizedAppBindings(NSDictionary *bindings) {
         }
         NSDictionary *sanitized = LCUpdaterSanitizedAppBinding(bindings[key]);
         if (sanitized) {
-            NSString *bundleKey =
-                LCUpdaterSanitizedBindingString((NSString *)key).lowercaseString;
+            NSString *bundleKey = [LCUpdaterSanitizedBindingString(
+                (NSString *)key) stringByTrimmingCharactersInSet:
+                    [NSCharacterSet whitespaceAndNewlineCharacterSet]]
+                .lowercaseString;
             out[bundleKey] = sanitized;
         }
     }
@@ -610,7 +620,7 @@ static NSString *LCUpdaterArchiveSanitizedComponent(NSString *value) {
                     downloadScheme:(NSString *)downloadScheme {
     LCUpdaterArchiveIdentity *identity = [[LCUpdaterArchiveIdentity alloc] init];
     identity.appName = appName ?: @"";
-    identity.bundleIdentifier = bundleIdentifier;
+    identity.bundleIdentifier = LCUpdaterTrimmedBundleID(bundleIdentifier);
     identity.version = version ?: @"";
     identity.canonicalSourceURL = LCUpdaterCanonicalArchiveURLString(sourceURL) ?: @"";
     identity.canonicalDownloadURL = LCUpdaterCanonicalArchiveURLString(downloadURL) ?: @"";
@@ -772,7 +782,8 @@ LCUpdaterArchiveRecord *LCUpdaterArchiveRecordFromDictionary(id value) {
     record.schemaVersion = schema.integerValue;
     record.file = LCUpdaterRecordString(dict, @"file") ?: @"";
     record.appName = LCUpdaterRecordString(dict, @"appName") ?: @"";
-    record.bundleIdentifier = LCUpdaterRecordString(dict, @"bundleIdentifier");
+    record.bundleIdentifier = LCUpdaterTrimmedBundleID(
+        LCUpdaterRecordString(dict, @"bundleIdentifier"));
     record.version = LCUpdaterRecordString(dict, @"version") ?: @"";
     record.canonicalSourceURL = LCUpdaterRecordString(dict, @"canonicalSourceURL") ?: @"";
     record.canonicalDownloadURL = LCUpdaterRecordString(dict, @"canonicalDownloadURL") ?: @"";

@@ -641,3 +641,115 @@ CGFloat LCUpdaterPillScrollOffset(CGFloat pillX,
     CGFloat maxOffset = contentWidth - viewportWidth;
     return MIN(MAX(target, 0.0), maxOffset);
 }
+
+#pragma mark - Operation guards / onboarding heuristic
+
+static NSString *LCUpdaterNormalizedGuardPath(NSString *path) {
+    if (![path isKindOfClass:[NSString class]]) {
+        return @"";
+    }
+    NSString *normalized = [path stringByTrimmingCharactersInSet:
+        [NSCharacterSet whitespaceAndNewlineCharacterSet]].lowercaseString;
+    while ([normalized hasPrefix:@"/"]) {
+        normalized = [normalized substringFromIndex:1];
+    }
+    while ([normalized hasSuffix:@"/"]) {
+        normalized = [normalized substringToIndex:normalized.length - 1];
+    }
+    return normalized;
+}
+
+NSString *LCUpdaterFileGuardKey(NSString *relativePath) {
+    return [@"file:" stringByAppendingString:
+        LCUpdaterNormalizedGuardPath(relativePath)];
+}
+
+NSString *LCUpdaterFolderGuardKey(NSString *folder) {
+    return [@"folder:" stringByAppendingString:
+        LCUpdaterNormalizedGuardPath(folder)];
+}
+
+static BOOL LCUpdaterGuardPathContains(NSString *folder, NSString *path) {
+    if (folder.length == 0) {
+        return YES; // root folder contains every destination
+    }
+    return [path isEqualToString:folder] ||
+        [path hasPrefix:[folder stringByAppendingString:@"/"]];
+}
+
+BOOL LCUpdaterGuardKeysConflict(NSString *a, NSString *b) {
+    if (!a.length || !b.length) {
+        return NO;
+    }
+    BOOL aFile = [a hasPrefix:@"file:"];
+    BOOL bFile = [b hasPrefix:@"file:"];
+    BOOL aFolder = [a hasPrefix:@"folder:"];
+    BOOL bFolder = [b hasPrefix:@"folder:"];
+    if ((!aFile && !aFolder) || (!bFile && !bFolder)) {
+        return [a isEqualToString:b];
+    }
+    NSString *aPath = [a substringFromIndex:(aFile ? 5 : 7)];
+    NSString *bPath = [b substringFromIndex:(bFile ? 5 : 7)];
+    if (aFile && bFile) {
+        return [aPath isEqualToString:bPath];
+    }
+    if (aFolder && bFolder) {
+        return LCUpdaterGuardPathContains(aPath, bPath) ||
+            LCUpdaterGuardPathContains(bPath, aPath);
+    }
+    // One folder, one file.
+    return aFolder ? LCUpdaterGuardPathContains(aPath, bPath)
+                   : LCUpdaterGuardPathContains(bPath, aPath);
+}
+
+BOOL LCUpdaterGuardEntryExpired(NSString *key, NSDate *started, NSDate *now) {
+    if ([key hasPrefix:@"file:"] || [key hasPrefix:@"folder:"]) {
+        return NO; // file-replace guards serialize; never expire
+    }
+    if (!started || !now) {
+        return YES;
+    }
+    return [now timeIntervalSinceDate:started] > 180;
+}
+
+BOOL LCUpdaterDefaultsIndicateExistingUser(
+    NSDictionary<NSString *, id> *defaults) {
+    if (![defaults isKindOfClass:[NSDictionary class]]) {
+        return NO;
+    }
+    // Written automatically (launch auto-check, first header build,
+    // refresh bookkeeping) even for a brand-new user, so they prove
+    // nothing about prior use.
+    static NSSet<NSString *> *automaticKeys;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        automaticKeys = [NSSet setWithArray:@[
+            @"LCAppUpdaterOnboardingSeen",
+            @"LCAppUpdaterLastAutoCheckApps",
+            @"LCAppUpdaterLastAutoCheckSelfUpdate",
+            @"LCAppUpdaterLastAutoCheckTweaks",
+            @"LCAppUpdaterGitHubRateLimitedUntil",
+            @"LCAppUpdaterSourceHealth",
+            @"LCAppUpdaterLastNotifiedUpdateSet",
+            @"LCAppUpdaterReopenHintShown",
+        ]];
+    });
+    for (NSString *key in defaults) {
+        if (![key isKindOfClass:[NSString class]]) {
+            continue;
+        }
+        BOOL ours = [key hasPrefix:@"LCAppUpdater"] ||
+            [key isEqualToString:@"LCAltStoreSourceURLs"];
+        if (!ours || [automaticKeys containsObject:key]) {
+            continue;
+        }
+        id value = defaults[key];
+        if (([value isKindOfClass:[NSArray class]] ||
+             [value isKindOfClass:[NSDictionary class]]) &&
+            [value count] == 0) {
+            continue; // emptied collection left behind by a removal
+        }
+        return YES;
+    }
+    return NO;
+}

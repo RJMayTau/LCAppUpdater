@@ -1,0 +1,199 @@
+// LCAppUpdater — locked source unlock protocol tests.
+#import <Foundation/Foundation.h>
+#import "LCUpdaterUnlockPolicy.h"
+
+static int failures = 0;
+static void Check(BOOL condition, NSString *name) {
+    if (!condition) {
+        failures++;
+        NSLog(@"FAIL: %@", name);
+    }
+}
+static NSData *JSON(NSString *text) {
+    return [text dataUsingEncoding:NSUTF8StringEncoding];
+}
+
+int main(void) {
+    @autoreleasepool {
+        Check(LCUpdaterSourceAppIsLocked(@{@"lock": @"1"}), @"lock string 1");
+        Check(LCUpdaterSourceAppIsLocked(@{@"lock": @1}), @"lock number 1");
+        Check(LCUpdaterSourceAppIsLocked(@{@"locked": @"true"}), @"locked true");
+        Check(!LCUpdaterSourceAppIsLocked(@{@"lock": @"0"}), @"lock 0");
+        Check(!LCUpdaterSourceAppIsLocked(@{}), @"no lock key");
+        Check(!LCUpdaterSourceAppIsLocked(nil), @"nil dict");
+
+        NSURL *redeem = LCUpdaterUnlockRedeemURL(
+            [NSURL URLWithString:@"https://xt.example.com/unlock.php?udid="],
+            @"00008110-000A1B2C3D4E5F60", @"ABC 123");
+        Check([redeem.absoluteString isEqualToString:
+            @"https://xt.example.com/unlock.php?udid=00008110-000A1B2C3D4E5F60&code=ABC%20123"],
+            @"redeem fills udid= and appends code");
+
+        NSURL *bare = LCUpdaterUnlockRedeemURL(
+            [NSURL URLWithString:@"https://h.example.com/unlock"],
+            @"UDID1", @"CODE1");
+        Check([bare.absoluteString isEqualToString:
+            @"https://h.example.com/unlock?udid=UDID1&code=CODE1"],
+            @"redeem bare URL");
+
+        Check(LCUpdaterUnlockRedeemURL(nil, @"u", @"c") == nil, @"nil unlock URL");
+        Check(LCUpdaterUnlockRedeemURL(
+            [NSURL URLWithString:@"https://h/u"], @" ", @"c") == nil, @"blank udid");
+        Check(LCUpdaterUnlockRedeemURL(
+            [NSURL URLWithString:@"file:///etc/passwd"], @"u", @"c") == nil,
+            @"non-http rejected");
+        Check(LCUpdaterUnlockRedeemURL(
+            [NSURL URLWithString:@"http://h.example.com/unlock.php?udid="],
+            @"u", @"c") == nil,
+            @"http redeem rejected (UDID/code never in clear)");
+
+        // '+' and query delimiters are strict-encoded in both values,
+        // so a PHP backend cannot decode '+' as a space or split the
+        // value at '&'/'='/'#'.
+        NSURL *plus = LCUpdaterUnlockRedeemURL(
+            [NSURL URLWithString:@"https://h.example.com/unlock.php?udid=&x=1"],
+            @"UD+ID/1", @"A+B&C=D#E%F");
+        Check([plus.absoluteString isEqualToString:
+            @"https://h.example.com/unlock.php?udid=UD%2BID%2F1&x=1&code=A%2BB%26C%3DD%23E%25F"],
+            @"redeem strict-encodes + and delimiters");
+
+        NSURL *appended = LCUpdaterURLByAppendingUDID(
+            [NSURL URLWithString:@"https://h/appstore"], @"UDID1");
+        Check([appended.absoluteString isEqualToString:
+            @"https://h/appstore?udid=UDID1"], @"append udid");
+        NSURL *replaced = LCUpdaterURLByAppendingUDID(
+            [NSURL URLWithString:@"https://h/appstore?udid=OLD"], @"NEW");
+        Check([replaced.absoluteString isEqualToString:
+            @"https://h/appstore?udid=NEW"], @"stale udid replaced");
+        NSURL *filled = LCUpdaterURLByAppendingUDID(
+            [NSURL URLWithString:@"https://h/appstore?udid=&a=b"], @"NEW");
+        Check([filled.absoluteString isEqualToString:
+            @"https://h/appstore?udid=NEW&a=b"], @"empty udid replaced");
+        NSURL *dupes = LCUpdaterURLByAppendingUDID(
+            [NSURL URLWithString:@"https://h/appstore?UDID=OLD&udid=OLDER"],
+            @"N+EW");
+        Check([dupes.absoluteString isEqualToString:
+            @"https://h/appstore?udid=N%2BEW"],
+            @"duplicate udids collapse, + encoded");
+
+        // Exact authorization identity: variants never share a key.
+        NSString *exact = LCUpdaterUnlockAuthorizationKey(
+            [NSURL URLWithString:@"https://example.com/appstore"]);
+        Check([exact isEqualToString:@"unlock:v1:https://example.com/appstore"],
+            @"authorization key shape");
+        Check([exact isEqualToString:LCUpdaterUnlockAuthorizationKey(
+            [NSURL URLWithString:@"https://EXAMPLE.com:443/appstore"])],
+            @"host case and default port normalize");
+        Check(![exact isEqualToString:LCUpdaterUnlockAuthorizationKey(
+            [NSURL URLWithString:@"https://www.example.com/appstore"])],
+            @"www variant is a different authorization");
+        Check(![exact isEqualToString:LCUpdaterUnlockAuthorizationKey(
+            [NSURL URLWithString:@"https://proxy.example.com/https://example.com/appstore"])],
+            @"proxy variant is a different authorization");
+        Check(![exact isEqualToString:LCUpdaterUnlockAuthorizationKey(
+            [NSURL URLWithString:@"https://example.com:8443/appstore"])],
+            @"non-default port is a different authorization");
+        Check(![exact isEqualToString:LCUpdaterUnlockAuthorizationKey(
+            [NSURL URLWithString:@"https://example.com/appstore?token=1"])],
+            @"query is part of the exact identity");
+        Check(LCUpdaterUnlockAuthorizationKey(
+            [NSURL URLWithString:@"http://example.com/appstore"]) == nil,
+            @"http source can never be authorized");
+        Check(LCUpdaterUnlockAuthorizationKey(
+            [NSURL URLWithString:@"https://user:pass@example.com/appstore"]) == nil,
+            @"userinfo refused in authorization identity");
+
+        Check(LCUpdaterPayURLIsAllowed(
+            [NSURL URLWithString:@"https://pay.example.com/buy"]), @"https pay allowed");
+        Check(!LCUpdaterPayURLIsAllowed(
+            [NSURL URLWithString:@"http://pay.example.com/buy"]), @"http pay refused");
+        Check(!LCUpdaterPayURLIsAllowed(
+            [NSURL URLWithString:@"alipay://pay"]), @"app-scheme pay refused");
+        Check(!LCUpdaterPayURLIsAllowed(nil), @"nil pay refused");
+
+        Check(!LCUpdaterUnlockRedirectIsAllowed(
+            [NSURL URLWithString:@"https://h/unlock?udid=U&code=C"],
+            [NSURL URLWithString:@"http://h/unlock?udid=U&code=C"]),
+            @"redeem downgrade refused");
+        Check(!LCUpdaterUnlockRedirectIsAllowed(
+            [NSURL URLWithString:@"https://h/unlock?udid=U&code=C"],
+            [NSURL URLWithString:@"https://other.example/unlock?udid=U&code=C"]),
+            @"redeem cross-host refused");
+        Check(LCUpdaterUnlockRedirectIsAllowed(
+            [NSURL URLWithString:@"https://h/unlock?udid=U&code=C"],
+            [NSURL URLWithString:@"https://h/unlock2?udid=U&code=C"]),
+            @"redeem same-host https redirect allowed");
+        Check(!LCUpdaterUnlockRedirectIsAllowed(
+            [NSURL URLWithString:@"https://h/appstore?udid=U"],
+            [NSURL URLWithString:@"http://cdn.example/appstore?udid=U"]),
+            @"udid refresh downgrade refused");
+        Check(LCUpdaterUnlockRedirectIsAllowed(
+            [NSURL URLWithString:@"https://h/appstore"],
+            [NSURL URLWithString:@"http://cdn.example/appstore"]),
+            @"plain source redirect untouched");
+
+        NSString *message = nil;
+        NSData *ok = JSON(@"{\"code\":1,\"msg\":\"解锁成功\"}");
+        Check(LCUpdaterParseUnlockResponse(ok, &message), @"code 1 success");
+        Check([message isEqualToString:@"解锁成功"], @"success msg");
+        NSData *bad = JSON(@"{\"code\":0,\"msg\":\"解锁码不存在\"}");
+        Check(!LCUpdaterParseUnlockResponse(bad, &message), @"code 0 failure");
+        Check([message isEqualToString:@"解锁码不存在"], @"failure msg");
+        Check(!LCUpdaterParseUnlockResponse(nil, &message), @"nil data failure");
+        Check(message == nil, @"nil data no msg");
+
+        // HTTP status is part of success.
+        Check(!LCUpdaterParseUnlockResponseWithStatus(ok, 500, &message),
+              @"code 1 on HTTP 500 fails");
+        Check(!LCUpdaterParseUnlockResponseWithStatus(ok, 404, &message),
+              @"code 1 on HTTP 404 fails");
+        Check(!LCUpdaterParseUnlockResponseWithStatus(ok, 0, &message),
+              @"code 1 with no HTTP response fails");
+        Check(LCUpdaterParseUnlockResponseWithStatus(ok, 201, &message),
+              @"code 1 on HTTP 201 succeeds");
+
+        // Negated messages never count, with or without a code.
+        for (NSString *msg in @[@"不成功", @"未成功", @"解锁不成功",
+                                @"兑换未成功", @"unsuccessful",
+                                @"Unlock unsuccessful"]) {
+            NSString *body = [NSString stringWithFormat:
+                @"{\"msg\":\"%@\"}", msg];
+            Check(!LCUpdaterParseUnlockResponse(JSON(body), &message),
+                  [NSString stringWithFormat:@"negated msg-only fails: %@", msg]);
+            NSString *coded = [NSString stringWithFormat:
+                @"{\"code\":1,\"msg\":\"%@\"}", msg];
+            Check(!LCUpdaterParseUnlockResponse(JSON(coded), &message),
+                  [NSString stringWithFormat:@"code 1 with negated msg fails: %@", msg]);
+        }
+        // A non-1 code decides even when the msg says 成功.
+        Check(!LCUpdaterParseUnlockResponse(
+            JSON(@"{\"code\":0,\"msg\":\"解锁成功\"}"), &message),
+            @"code 0 with success msg fails");
+        Check(!LCUpdaterParseUnlockResponse(
+            JSON(@"{\"code\":\"0\",\"msg\":\"success\"}"), &message),
+            @"string code 0 fails");
+        Check(LCUpdaterParseUnlockResponse(
+            JSON(@"{\"code\":\"1\",\"msg\":\"ok\"}"), &message),
+            @"string code 1 succeeds");
+        // Msg-only servers: anchored exact success only.
+        Check(LCUpdaterParseUnlockResponse(
+            JSON(@"{\"msg\":\"解锁成功\"}"), &message), @"msg-only 解锁成功");
+        Check(LCUpdaterParseUnlockResponse(
+            JSON(@"{\"msg\":\"解锁成功！\"}"), &message), @"msg-only 解锁成功！");
+        Check(LCUpdaterParseUnlockResponse(
+            JSON(@"{\"msg\":\"Success\"}"), &message), @"msg-only Success");
+        Check(!LCUpdaterParseUnlockResponse(
+            JSON(@"{\"msg\":\"解锁码不存在，兑换成功后重试\"}"), &message),
+            @"success as substring fails");
+        Check(!LCUpdaterParseUnlockResponse(
+            JSON(@"{\"msg\":\"successful-ish\"}"), &message),
+            @"near-success fails");
+
+        if (failures) {
+            NSLog(@"%d unlock policy test(s) failed", failures);
+            return 1;
+        }
+        NSLog(@"All unlock policy tests passed.");
+        return 0;
+    }
+}

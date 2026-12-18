@@ -1,0 +1,83 @@
+// LCAppUpdater — automatic update-check interval policy.
+// Copyright (c) 2026 LCAppUpdater contributors. MIT License.
+//
+// One Settings choice (1/3/6/12/24 hours, or manual only) throttles
+// every background/badge check leg: app sources (Core foreground
+// refresh), the plugin self-update check, and the managed-tweak badge
+// check. Each leg persists its own last-check date, so the interval
+// survives relaunches — the previous in-memory throttles (120 s /
+// 30 min / 60 min) reset on every cold launch, which would have made
+// a 24-hour setting meaningless. Manual checks are never gated; a
+// manual self-update / forced tweak check still stamps its leg, so
+// the next automatic check is a full interval later.
+//
+// The pure decision (interval resolution + due check) is Foundation
+// only and covered by Tests/LCUpdaterAutoCheckPolicyTests.m; the
+// defaults-backed accessors below it are the wiring the legs call.
+
+#import <Foundation/Foundation.h>
+
+NS_ASSUME_NONNULL_BEGIN
+
+/// Stored as an NSNumber of seconds in UserDefaults. -1 = manual only
+/// (no automatic network checks at all). Missing/invalid = default.
+FOUNDATION_EXPORT NSString * const LCUpdaterAutoCheckIntervalDefaultsKey;
+
+/// Sentinel interval for "Manual only".
+FOUNDATION_EXTERN const NSTimeInterval LCUpdaterAutoCheckManualInterval;
+/// Interval used when nothing valid is stored: 1 hour, the shortest
+/// choice and the closest to the pre-setting tweak throttle.
+FOUNDATION_EXTERN const NSTimeInterval LCUpdaterAutoCheckDefaultInterval;
+
+/// The Settings choices, in display order (seconds; last is manual).
+NSArray<NSNumber *> *LCUpdaterAutoCheckIntervalChoices(void);
+
+/// Resolve a stored value to a valid interval. Anything that is not
+/// exactly one of the choices (wrong type, 0, arbitrary seconds from
+/// a hand-edited backup) resolves to the default.
+NSTimeInterval LCUpdaterAutoCheckIntervalFromStoredValue(id _Nullable stored);
+
+/// Whether an automatic check is due: never for manual, always when
+/// it has never run, otherwise once the interval has elapsed. A
+/// last-check date in the future (clock moved backwards) counts as
+/// due so a bad timestamp cannot suppress checks indefinitely.
+BOOL LCUpdaterAutoCheckIsDue(NSTimeInterval interval,
+                             NSDate * _Nullable lastCheck,
+                             NSDate *now);
+
+/// Stamp to persist after a check that failed outright (offline,
+/// every source errored): backdated so the leg is due again after a
+/// short retry delay (15 minutes, capped by the interval) instead of
+/// a full interval later — one offline foreground must not suppress
+/// a 24-hour setting's checks for a day. Manual (or invalid) stamps
+/// `now`: no automatic retry is ever scheduled under manual.
+NSDate *LCUpdaterAutoCheckFailureStampDate(NSTimeInterval interval,
+                                           NSDate *now);
+
+/// The three background-check legs, each with its own persisted
+/// last-check date.
+typedef NS_ENUM(NSInteger, LCUpdaterAutoCheckLeg) {
+    LCUpdaterAutoCheckLegApps = 0,
+    LCUpdaterAutoCheckLegSelfUpdate,
+    LCUpdaterAutoCheckLegTweaks,
+};
+
+/// Effective interval from UserDefaults.
+NSTimeInterval LCUpdaterAutoCheckInterval(void);
+/// Store a choice (normalized through the resolver above).
+void LCUpdaterSetAutoCheckInterval(NSTimeInterval interval);
+
+/// Persisted last-check date for a leg, or nil if it never ran.
+NSDate * _Nullable LCUpdaterAutoCheckLastCheckDate(LCUpdaterAutoCheckLeg leg);
+/// Stamp a leg as checked now (automatic or manual network check).
+void LCUpdaterAutoCheckMarkChecked(LCUpdaterAutoCheckLeg leg);
+/// Re-stamp a leg after its check failed outright, so the next
+/// automatic attempt is one retry delay later (see
+/// LCUpdaterAutoCheckFailureStampDate). Never moves an existing
+/// stamp forwards: a stamp already older than the failure stamp
+/// (already due sooner) is left alone.
+void LCUpdaterAutoCheckMarkFailed(LCUpdaterAutoCheckLeg leg);
+/// Whether a leg's automatic check is due right now.
+BOOL LCUpdaterAutoCheckDueForLeg(LCUpdaterAutoCheckLeg leg);
+
+NS_ASSUME_NONNULL_END

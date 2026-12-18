@@ -3,7 +3,9 @@
 
 #import "LCUpdaterCore.h"
 #import "LCUpdaterAppDownloads.h"
+#import "LCUpdaterAutoCheckPolicy.h"
 #import "LCUpdaterLog.h"
+#import "LCUpdaterNotifications.h"
 #import "LCUpdaterService.h"
 #import "LCUpdaterUI.h"
 #import "LCUpdaterSelfUpdate.h"
@@ -176,9 +178,22 @@ NSString *LCUpdaterAppGroupPath(void) {
 }
 
 NSString *LCUpdaterHomePath(void) {
+    // Host (LiveContainer's own) container, never a guest app's: every
+    // caller appends host-only paths (Documents/Applications,
+    // Documents/Tweaks, Documents/LCAppUpdaterDownloads, …). Prefer
+    // LC_HOME_PATH, which LC preserves for tweaks; do not substitute
+    // $HOME, which a guest launch can redirect to the guest's data
+    // container. The NSHomeDirectory fallback is only reached from
+    // host-gated entry points (see LCUpdaterIsHostUI), where it is the
+    // host home. Always returns a non-empty string: the header is
+    // NS_ASSUME_NONNULL and several callers insert the result (or a
+    // path derived from it) into arrays/dictionaries.
     const char *home = getenv("LC_HOME_PATH");
     if (home && home[0]) {
-        return [NSString stringWithUTF8String:home];
+        NSString *path = [NSString stringWithUTF8String:home];
+        if (path.length) {
+            return path;
+        }
     }
     NSString *nsHome = NSHomeDirectory();
     return nsHome.length ? nsHome : @"/";
@@ -213,6 +228,9 @@ NSString *LCUpdaterHomePath(void) {
         return;
     }
     _started = YES;
+    // Foreground update alerts need a presentation delegate;
+    // installing chains (never clobbers) any host delegate.
+    LCUpdaterInstallUpdateNotificationDelegate();
     // 1.3.0: the pill can no longer be hidden, so a stale OFF can never lock
     // the user out again. Delete the old key on every start (cheap, idempotent).
     LCUpdaterClearLegacyFloatingButtonPreference();
@@ -236,10 +254,14 @@ NSString *LCUpdaterHomePath(void) {
         if (!LCUpdaterIsHostUI()) {
             return;
         }
-        [[LCUpdaterSelfUpdate sharedUpdater] checkForUpdateForced:NO completion:nil];
+        [[LCUpdaterSelfUpdate sharedUpdater] checkForUpdateForced:NO
+            completion:^(__unused LCUpdaterSelfUpdateInfo *info,
+                         __unused NSError *error) {
+                LCUpdaterEvaluateUpdateNotification();
+            }];
         // 1.5.21 (Issue #26): managed tweak updates feed the same
-        // badge; check them in the background too (60-min throttle
-        // inside, results shared with the Tweaks tab).
+        // badge; check them in the background too (auto-check
+        // interval throttle inside, results shared with the Tweaks tab).
         [[LCUpdaterTweakManager sharedManager] checkAllTweakUpdatesInBackgroundIfNeeded];
     });
     NSNotificationCenter *center = [NSNotificationCenter defaultCenter];
@@ -265,9 +287,13 @@ NSString *LCUpdaterHomePath(void) {
                 // 1.5.21 (Issue #26): re-check for a plugin update on
                 // foreground too, not only at cold launch, so a
                 // long-lived LiveContainer still badges a new release.
-                // checkForUpdateForced:NO throttles to one network
-                // check per 30 minutes.
-                [[LCUpdaterSelfUpdate sharedUpdater] checkForUpdateForced:NO completion:nil];
+                // checkForUpdateForced:NO throttles to the Settings
+                // auto-check interval (manual = no automatic check).
+                [[LCUpdaterSelfUpdate sharedUpdater] checkForUpdateForced:NO
+                    completion:^(__unused LCUpdaterSelfUpdateInfo *info,
+                                 __unused NSError *error) {
+                        LCUpdaterEvaluateUpdateNotification();
+                    }];
                 [[LCUpdaterTweakManager sharedManager] checkAllTweakUpdatesInBackgroundIfNeeded];
             }
         }];
@@ -278,22 +304,70 @@ NSString *LCUpdaterHomePath(void) {
 }
 
 - (void)refreshInBackground {
+    [self refreshInBackgroundBypassingThrottle:NO];
+}
+
+/// Settings interval change: the user just shortened the interval (or
+/// left manual), so the apps leg must re-evaluate its gate now, not
+/// whenever the 120 s foreground throttle next lets a refresh
+/// through. The interval gate itself still applies.
+- (void)refreshInBackgroundAfterIntervalChange {
+    [self refreshInBackgroundBypassingThrottle:YES];
+}
+
+- (void)refreshInBackgroundBypassingThrottle:(BOOL)bypassThrottle {
     if (!LCUpdaterIsHostUI()) {
         return;
     }
     NSDate *last = _lastBackgroundRefresh;
-    if (last && [[NSDate date] timeIntervalSinceDate:last] < 120) {
+    if (!bypassThrottle && last &&
+        [[NSDate date] timeIntervalSinceDate:last] < 120) {
         return;
     }
     _lastBackgroundRefresh = [NSDate date];
+    // Auto-check interval: the network refresh runs at most once per
+    // interval (never, when set to manual). Between automatic checks
+    // a cache-only rebuild still rescans installed apps, so the badge
+    // stays correct after installs without touching the network. The
+    // per-source cache TTL still applies on top of the interval.
+    BOOL autoCheckDue = LCUpdaterAutoCheckDueForLeg(LCUpdaterAutoCheckLegApps);
+    if (autoCheckDue) {
+        LCUpdaterAutoCheckMarkChecked(LCUpdaterAutoCheckLegApps);
+    }
     __weak typeof(self) weakSelf = self;
-    [[LCUpdaterService sharedService] refreshAllIfNeededWithCompletion:^(__unused LCUpdaterSnapshot *snapshot) {
+    void (^completion)(LCUpdaterSnapshot *) = ^(LCUpdaterSnapshot *snapshot) {
         LCUpdaterCore *core = weakSelf;
         if (!core) {
             return;
         }
+        if (autoCheckDue) {
+            // Every configured source errored (offline at launch):
+            // backdate the attempt stamp so the next automatic
+            // attempt is one retry delay later, not a full interval.
+            // A partial success, a fresh-cache serve, or no sources
+            // at all keeps the attempt stamp.
+            NSArray<LCSourceStatus *> *statuses =
+                [(snapshot.jsonStatuses ?: @[])
+                    arrayByAddingObjectsFromArray:snapshot.gitHubStatuses ?: @[]];
+            BOOL allFailed = statuses.count > 0;
+            for (LCSourceStatus *status in statuses) {
+                if (!status.errorMessage.length) {
+                    allFailed = NO;
+                    break;
+                }
+            }
+            if (allFailed) {
+                LCUpdaterAutoCheckMarkFailed(LCUpdaterAutoCheckLegApps);
+            }
+        }
         [[LCUpdaterUI sharedUI] updateBadgeWithSnapshot:snapshot];
-    }];
+        LCUpdaterEvaluateUpdateNotification();
+    };
+    if (autoCheckDue) {
+        [[LCUpdaterService sharedService] refreshAllIfNeededWithCompletion:completion];
+    } else {
+        [[LCUpdaterService sharedService] refreshCacheOnlyWithCompletion:completion];
+    }
 }
 
 @end

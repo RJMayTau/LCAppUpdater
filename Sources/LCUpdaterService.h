@@ -2,6 +2,7 @@
 // Copyright (c) 2026 LCAppUpdater contributors. MIT License.
 
 #import <Foundation/Foundation.h>
+#import "LCUpdaterGitHubSearchPolicy.h"
 #import "LCUpdaterModel.h"
 
 NS_ASSUME_NONNULL_BEGIN
@@ -18,6 +19,10 @@ NSTimeInterval LCUpdaterSourceCacheTTL(void);
 + (instancetype)sharedService;
 
 @property (atomic, strong, nullable, readonly) LCUpdaterSnapshot *latestSnapshot;
+/// YES while a snapshot build (any refresh mode) is running.
+/// Notification coalescing waits on this leg like the tweak and
+/// plugin legs instead of announcing a partial set.
+@property (atomic, assign, readonly) BOOL refreshInFlight;
 
 - (NSArray<LCInstalledApp *> *)scanInstalledApps;
 
@@ -41,6 +46,29 @@ NSTimeInterval LCUpdaterSourceCacheTTL(void);
 - (void)removeGitHubRepo:(LCGitHubRepo *)repo;
 - (void)saveGitHubRepo:(LCGitHubRepo *)repo;
 
+/// Source enable/disable: a disabled source is not fetched and its
+/// apps are excluded from browse, matching and the badge; it stays
+/// in the status list (enabled=NO, no apps) so it can be re-enabled.
+- (BOOL)isSourceEnabled:(LCSourceStatus *)status;
+- (void)setSourceEnabled:(BOOL)enabled forStatus:(LCSourceStatus *)status;
+
+/// Locked (paid) sources: the device UDID the user entered for
+/// unlocking (stored locally; sent only over HTTPS, only to the
+/// exact configured source URL the user unlocked, as ?udid= on
+/// refresh, and to that source's unlockURL).
+- (nullable NSString *)deviceUDID;
+/// Redeem an unlock code: GET unlockURL + udid + &code= (HTTPS
+/// only). On success the UDID is stored and exactly sourceURL is
+/// authorized so its refreshes carry ?udid= (which is what makes
+/// downloadURLs appear); canonical variants (http/www/proxy) are
+/// not authorized, and removing the source revokes it. Completion
+/// on the main queue; message is the server's msg when present.
+- (void)redeemUnlockCode:(NSString *)code
+                    udid:(NSString *)udid
+               unlockURL:(NSURL *)unlockURL
+               sourceURL:(nullable NSURL *)sourceURL
+              completion:(void (^)(BOOL success, NSString * _Nullable message))completion;
+
 /// Manual app bindings (1.5.1): an installed app with no automatic
 /// bundle-ID match can be bound to a source. Stored in NSUserDefaults
 /// under LCAppUpdaterAppBindings, keyed by lowercase bundle ID; value
@@ -48,6 +76,18 @@ NSTimeInterval LCUpdaterSourceCacheTTL(void);
 /// sourceName, appName}. A binding only overrides matching — the bound
 /// source must still exist in the snapshot library, otherwise the app
 /// simply stays unmatched.
+/// Ignored apps, keyed by lowercase bundle ID; value {appName}.
+/// Ignore is per-app, not per-version: every update for the app is
+/// excluded from the badge, Updates filter and notifications until
+/// restored, however new. Records written by the old per-version
+/// ignore (LCAppUpdaterIgnoredVersions) migrate on first read.
+- (NSDictionary<NSString *, NSDictionary *> *)ignoredApps;
+- (nullable NSDictionary *)ignoredEntryForBundleIdentifier:(NSString *)bundleIdentifier;
+- (void)ignoreAppName:(nullable NSString *)appName
+    forBundleIdentifier:(NSString *)bundleIdentifier;
+- (void)removeIgnoredAppForBundleIdentifier:(NSString *)bundleIdentifier;
+- (void)removeAllIgnoredApps;
+
 - (nullable NSDictionary *)appBindingForBundleIdentifier:(NSString *)bundleIdentifier;
 - (void)saveAppBinding:(NSDictionary *)binding forBundleIdentifier:(NSString *)bundleIdentifier;
 - (void)removeAppBindingForBundleIdentifier:(NSString *)bundleIdentifier;
@@ -57,6 +97,8 @@ NSTimeInterval LCUpdaterSourceCacheTTL(void);
 - (nullable LCSourceApp *)boundSourceAppForInstalledApp:(LCInstalledApp *)app
                                               inLibrary:(NSArray<LCSourceApp *> *)library;
 
+/// Keychain-backed; a legacy UserDefaults token migrates on first
+/// read, with UserDefaults as fallback (see LCUpdaterTokenStore).
 - (nullable NSString *)gitHubToken;
 - (void)setGitHubToken:(nullable NSString *)token;
 /// Optional GitHub account name (1.5.9): only used to check that the token
@@ -103,6 +145,17 @@ NSTimeInterval LCUpdaterSourceCacheTTL(void);
 /// valid=NO with a 401 error means the token is invalid/revoked; remaining/limit
 /// come from /rate_limit (60/hour unauthenticated, 5000/hour with a token).
 - (void)checkGitHubTokenWithCompletion:(void (^)(BOOL valid, NSString * _Nullable login, NSInteger remaining, NSInteger limit, NSDate * _Nullable resetDate, NSError * _Nullable error))completion;
+
+/// GitHub-wide search for an unmatched app's update source: repository
+/// search by bundle ID first, then by app name, merged and scored
+/// (LCUpdaterGitHubSearchPolicy), with a Releases IPA check on the
+/// best candidates. Uses the stored token when present. Completion
+/// is on the main queue; a partial failure (one query or a release
+/// check) still returns the candidates that were found, with no
+/// error — the error is only set when nothing could be searched.
+- (void)searchGitHubCandidatesForAppName:(nullable NSString *)appName
+                        bundleIdentifier:(nullable NSString *)bundleIdentifier
+                              completion:(void (^)(NSArray<LCUpdaterGitHubCandidate *> *candidates, NSError * _Nullable error))completion;
 
 /// Dismiss-aware install is handled by the UI. This posts
 /// `InstallAppNotification` and/or opens `livecontainer://install?url=…`.

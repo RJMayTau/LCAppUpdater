@@ -72,7 +72,7 @@ FOUNDATION_EXPORT NSString * const LCUpdaterTweakUpdatesDidChangeNotification;
 /// recheck cannot delete its .deb extraction dir mid-flow (#7).
 - (void)pinUpdateResult:(LCUpdaterTweakUpdateInfo *)info;
 - (void)unpinUpdateResult:(LCUpdaterTweakUpdateInfo *)info;
-/// Removes cached result(s) for a path (and, for folders, everything
+/// Removes cached results for a path (and, for folders, everything
 /// underneath it), deleting extraction temp dirs unless pinned (#6).
 - (void)discardCachedUpdateResultsForRelativePath:(NSString *)relativePath;
 /// Stores a fresh check result in the shared cache, discarding (pin-aware)
@@ -124,21 +124,36 @@ FOUNDATION_EXPORT NSString * const LCUpdaterTweakUpdatesDidChangeNotification;
 - (void)checkUpdateForItem:(LCUpdaterTweakItem *)item
                 completion:(void (^)(LCUpdaterTweakUpdateInfo * _Nullable info, NSError * _Nullable error))completion;
 /// Checks every checkable item (skips frameworks, TweakLoader and tweaks
-/// without a registered source). Results keyed by relativePath.
+/// without a registered source). Results and per-tweak failures keyed by
+/// relativePath, so a dead source does not look like "up to date".
 - (void)checkAllUpdatesForItems:(NSArray<LCUpdaterTweakItem *> *)items
-                     completion:(void (^)(NSDictionary<NSString *, LCUpdaterTweakUpdateInfo *> *results))completion;
+                     completion:(void (^)(NSDictionary<NSString *, LCUpdaterTweakUpdateInfo *> *results,
+                                          NSDictionary<NSString *, NSError *> *errors))completion;
 
 /// Number of managed tweaks whose cached check says an update is
 /// available, excluding LCAppUpdater itself (its update is counted
 /// separately by the self-update check). Main queue only (1.5.21).
 - (NSUInteger)availableTweakUpdateCount;
+/// Stable identifiers ("tweak:<path>|<version>|<sha256>", path
+/// with ".disabled" stripped) for the same set
+/// availableTweakUpdateCount counts, for notification dedupe.
+/// Disabled tweaks are excluded from both.
+- (NSArray<NSString *> *)availableTweakUpdateIdentifiers;
+/// Advisory background-check state for notification coalescing:
+/// running now, and whether the last finished background check
+/// succeeded (no errors; "nothing checkable" is authoritatively
+/// empty; a persisted result restored after relaunch counts, an
+/// interval-skip without one does not). Main queue only.
+@property (nonatomic, readonly) BOOL backgroundUpdateCheckRunning;
+@property (nonatomic, readonly) BOOL backgroundUpdateCheckCompleted;
 /// Background check of every registered tweak (root + folders) for the
-/// floating-button badge (1.5.21, Issue #26). Throttled to one run per
-/// 60 minutes and never overlapping; results land in sharedUpdateResults
+/// floating-button badge (1.5.21, Issue #26). Throttled by the
+/// Settings auto-check interval (manual = no automatic run) and never
+/// overlapping; results land in sharedUpdateResults
 /// exactly like a manual "check all", so the Tweaks tab shows them too.
 /// Call on the main queue.
 - (void)checkAllTweakUpdatesInBackgroundIfNeeded;
-/// Same background check, bypassing the 60-minute throttle (after an
+/// Same background check, bypassing the auto-check interval (after an
 /// install handoff / foreground return, so the badge is not stale).
 /// Still never overlaps a running check. Main queue only.
 - (void)checkAllTweakUpdatesInBackgroundForced;
@@ -171,9 +186,11 @@ FOUNDATION_EXPORT NSString * const LCUpdaterTweakUpdatesDidChangeNotification;
 - (nullable NSDate *)latestBackupDateForRelativePath:(NSString *)relativePath;
 /// Copies the dylib at `destination` aside as a backup (keyed by its path
 /// relative to the Tweaks root, ".disabled" stripped), then prunes older
-/// backups to the last 3. No-op when the destination is not under the
-/// Tweaks root or the copy fails.
-- (void)backupDylibAtDestination:(NSString *)destination;
+/// backups to the last 3. Returns YES when a backup of the current bytes
+/// exists afterwards — including the dedupe case where the newest backup
+/// is already identical and no new copy is created. NO when the
+/// destination is not under the Tweaks root or the copy fails.
+- (BOOL)backupDylibAtDestination:(NSString *)destination;
 /// Reinstalls the newest backup for a tweak through the same sign flow as
 /// an update (which first backs up the current file, so a rollback is
 /// itself reversible). On success the registry's recorded version/SHA and

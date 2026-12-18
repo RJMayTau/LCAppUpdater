@@ -12,8 +12,7 @@ FOUNDATION_EXPORT NSString * const LCUpdaterBrowseSortDefaultsKey;
 typedef NS_ENUM(NSInteger, LCUpdaterBrowseLayout) {
     LCUpdaterBrowseLayoutList = 0,
     LCUpdaterBrowseLayoutGrid3,
-    LCUpdaterBrowseLayoutGrid4,
-    LCUpdaterBrowseLayoutCards
+    LCUpdaterBrowseLayoutGrid4
 };
 
 typedef NS_ENUM(NSInteger, LCUpdaterBrowseSort) {
@@ -25,21 +24,22 @@ typedef NS_ENUM(NSInteger, LCUpdaterBrowseSort) {
     LCUpdaterBrowseSortName
 };
 
-/// Parse stored preferences. Missing or unknown values fall back to the
-/// defaults (list layout, default sort) so existing users see no change.
+/// Parse stored preferences. Missing, unknown, or removed-layout values
+/// (legacy "cards") fall back to the defaults (list layout, default
+/// sort), so a saved Cards preference migrates to List on load.
 FOUNDATION_EXPORT LCUpdaterBrowseLayout LCUpdaterBrowseLayoutFromStoredValue(
     id _Nullable stored);
 FOUNDATION_EXPORT LCUpdaterBrowseSort LCUpdaterBrowseSortFromStoredValue(
     id _Nullable stored);
 
-/// Canonical stored values ("list"/"grid3"/"grid4"/"cards" and
+/// Canonical stored values ("list"/"grid3"/"grid4" and
 /// "default"/"recent"/"name"). Unknown enum values normalize to defaults.
 FOUNDATION_EXPORT NSString *LCUpdaterBrowseLayoutStoredValue(
     LCUpdaterBrowseLayout layout);
 FOUNDATION_EXPORT NSString *LCUpdaterBrowseSortStoredValue(
     LCUpdaterBrowseSort sort);
 
-/// Grid column count for a layout (list and cards are single-column).
+/// Grid column count for a layout (list is single-column).
 FOUNDATION_EXPORT NSUInteger LCUpdaterBrowseColumnCount(
     LCUpdaterBrowseLayout layout);
 
@@ -77,7 +77,7 @@ typedef NS_ENUM(NSInteger, LCUpdaterBrowsePresentationState) {
 @property (nonatomic, readonly) BOOL showsCommonEmptyState;
 @end
 
-/// Ordered state table shared by list, grid, and cards.
+/// Ordered state table shared by list and grid layouts.
 FOUNDATION_EXPORT LCUpdaterBrowseStateResolution *LCUpdaterResolveBrowseState(
     BOOL hasSnapshot,
     BOOL selectedSourceExists,

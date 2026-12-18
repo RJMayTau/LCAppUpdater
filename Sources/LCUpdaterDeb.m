@@ -2,6 +2,7 @@
 // Copyright (c) 2026 LCAppUpdater contributors. MIT License.
 
 #import "LCUpdaterDeb.h"
+#import "LCUpdaterLocalization.h"
 #import <zlib.h>
 #import <string.h>
 #import <stdlib.h>
@@ -10,9 +11,11 @@
 NSString * const LCUpdaterDebErrorDomain = @"LCAppUpdater.Deb";
 
 static NSError *LCDebError(LCUpdaterDebError code, NSString *message) {
+    // Callers pass the English key; localize here so every .deb error
+    // reaches the UI in the UI language, not raw English.
     return [NSError errorWithDomain:LCUpdaterDebErrorDomain
                                code:code
-                           userInfo:@{NSLocalizedDescriptionKey: message}];
+                           userInfo:@{NSLocalizedDescriptionKey: LCLocalized(message)}];
 }
 
 // ---------------------------------------------------------------------------

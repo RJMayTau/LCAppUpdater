@@ -11,6 +11,8 @@ FOUNDATION_EXPORT NSString * const LCUpdaterVersion;
 FOUNDATION_EXPORT NSString * const LCUpdaterJSONSourceDefaultsKey;   // LCAltStoreSourceURLs
 FOUNDATION_EXPORT NSString * const LCUpdaterGitHubReposDefaultsKey;  // LCAppUpdaterGitHubRepos
 FOUNDATION_EXPORT NSString * const LCUpdaterAppBindingsDefaultsKey;  // LCAppUpdaterAppBindings
+FOUNDATION_EXPORT NSString * const LCUpdaterIgnoredAppsDefaultsKey; // LCAppUpdaterIgnoredApps
+FOUNDATION_EXPORT NSString * const LCUpdaterLegacyIgnoredVersionsDefaultsKey; // LCAppUpdaterIgnoredVersions (pre per-app ignore, migrated on read)
 FOUNDATION_EXPORT NSString * const LCUpdaterGitHubTokenDefaultsKey;  // LCAppUpdaterGitHubToken
 FOUNDATION_EXPORT NSString * const LCUpdaterGitHubAccountDefaultsKey;  // LCAppUpdaterGitHubAccount (1.5.9: optional display name for the token owner)
 FOUNDATION_EXPORT NSString * const LCUpdaterInstallNotificationName; // InstallAppNotification
@@ -28,6 +30,14 @@ NSDate * _Nullable LCSafeDate(id _Nullable value);
 NSURL * _Nullable LCSafeURL(id _Nullable value, NSURL * _Nullable baseURL);
 NSString *LCSHA256Hex(NSString *string);
 NSString *LCSHA256HexOfData(NSData *data);
+
+/// Bundle ID with surrounding whitespace removed (nil stays nil,
+/// whitespace-only becomes @""). Sources and stored records pad
+/// bundle IDs in the wild; every grouping/matching path compares
+/// the trimmed form so a padded ID neither merges distinct apps
+/// under a whitespace key nor fails to match its installed app.
+/// Model bundleIdentifier setters apply this on assignment.
+NSString * _Nullable LCTrimmedBundleIdentifier(NSString * _Nullable bundleIdentifier);
 
 /// Semantic-ish comparison: strips a leading "v", compares numeric components
 /// (so 1.10.2 > 1.2.9), then an optional pre-release suffix (1.2.3-beta < 1.2.3),
@@ -66,7 +76,16 @@ BOOL LCVersionsAreComparable(NSString * _Nullable a, NSString * _Nullable b);
 @end
 
 @interface LCSourceVersion : NSObject
+/// Bundle version (`version`, matching CFBundleShortVersionString):
+/// the identity for installed comparison, target ranking, ignore and
+/// archive naming. Never replace it with `absoluteVersion` — sources
+/// use that for a tweak version (Emnity 2.2.6 on Discord 177.1) or
+/// version.build (Paperback 0.8.11.2 = 0.8.11 build 2), neither of
+/// which an installed bundle ever reports as its version.
 @property (nonatomic, copy) NSString *version;
+/// Source `absoluteVersion`, when present: display text (and a
+/// version-sort tiebreaker) only.
+@property (nonatomic, copy, nullable) NSString *absoluteVersion;
 @property (nonatomic, copy, nullable) NSString *buildVersion;
 @property (nonatomic, strong, nullable) NSDate *releaseDate;
 @property (nonatomic, copy, nullable) NSString *localizedDescription;
@@ -107,6 +126,12 @@ BOOL LCVersionsAreComparable(NSString * _Nullable a, NSString * _Nullable b);
 @property (nonatomic, strong, nullable) NSURL *sourceURL;
 @property (nonatomic, assign) BOOL isGitHub;
 @property (nonatomic, copy, nullable) NSString *gitHubFullName;
+/// Locked (paid) source app: `lock: 1` with an empty downloadURL
+/// until the source is unlocked for this device's UDID. The UI
+/// shows Unlock instead of Install while no download is available.
+@property (nonatomic, assign) BOOL locked;
+@property (nonatomic, strong, nullable) NSURL *unlockURL;
+@property (nonatomic, strong, nullable) NSURL *payURL;
 @end
 
 @interface LCAppUpdateMatch : NSObject
@@ -119,6 +144,18 @@ BOOL LCVersionsAreComparable(NSString * _Nullable a, NSString * _Nullable b);
 /// YES when this match comes from a manual app binding
 /// (LCAppUpdaterAppBindings) rather than a bundle-ID match.
 @property (nonatomic, assign) BOOL bound;
+/// YES when the user ignored updates for this app (per-app, any
+/// version). Excluded from the badge/Updates filter and update
+/// notifications until restored; still listed in All with an
+/// Ignored badge.
+@property (nonatomic, assign) BOOL ignored;
+/// Real library source app carrying the lock when the aggregate
+/// match has no downloadable version because a source is locked
+/// (paid). The aggregate `sourceApp` is synthesized display
+/// metadata; unlock must redeem against this app's exact source
+/// URL / unlockURL, so it is preserved separately. nil when no
+/// matched source is locked without a download.
+@property (nonatomic, strong, nullable) LCSourceApp *lockedSourceApp;
 @end
 
 @interface LCSourceStatus : NSObject
@@ -129,9 +166,23 @@ BOOL LCVersionsAreComparable(NSString * _Nullable a, NSString * _Nullable b);
 @property (nonatomic, copy, nullable) NSString *errorMessage;
 @property (nonatomic, assign) BOOL usedCache;
 @property (nonatomic, strong, nullable) NSDate *lastRefresh;
+/// Source health: last successful fetch (or cache write) and last
+/// failed fetch, persisted across launches by the service.
+@property (nonatomic, strong, nullable) NSDate *lastSuccessAt;
+@property (nonatomic, strong, nullable) NSDate *lastFailureAt;
 @property (nonatomic, assign) BOOL isGitHub;
 @property (nonatomic, copy, nullable) NSString *gitHubFullName;
 @property (nonatomic, copy, nullable) NSString *boundBundleIdentifier;
+/// User-disabled source: not fetched, its apps are excluded from
+/// browse/matching/badge. The status stays listed so it can be
+/// re-enabled from source detail. Defaults YES.
+@property (nonatomic, assign) BOOL enabled;
+@property (nonatomic, strong, nullable) NSURL *unlockURL;
+@property (nonatomic, strong, nullable) NSURL *payURL;
+/// YES when this status was fetched (or read from the unlocked
+/// disk cache) with the device UDID after a redeem. A pre-unlock
+/// status must never be reused as a post-unlock refresh result.
+@property (nonatomic, assign) BOOL unlockedFetch;
 @end
 
 @interface LCGitHubRepo : NSObject

@@ -6,10 +6,12 @@
 #import "LCUpdaterVersionOrder.h"
 #import <CommonCrypto/CommonDigest.h>
 
-NSString * const LCUpdaterVersion = @"1.5.22";
+NSString * const LCUpdaterVersion = @"1.5.23";
 NSString * const LCUpdaterJSONSourceDefaultsKey = @"LCAltStoreSourceURLs";
 NSString * const LCUpdaterGitHubReposDefaultsKey = @"LCAppUpdaterGitHubRepos";
 NSString * const LCUpdaterAppBindingsDefaultsKey = @"LCAppUpdaterAppBindings";
+NSString * const LCUpdaterIgnoredAppsDefaultsKey = @"LCAppUpdaterIgnoredApps";
+NSString * const LCUpdaterLegacyIgnoredVersionsDefaultsKey = @"LCAppUpdaterIgnoredVersions";
 NSString * const LCUpdaterGitHubTokenDefaultsKey = @"LCAppUpdaterGitHubToken";
 NSString * const LCUpdaterGitHubAccountDefaultsKey = @"LCAppUpdaterGitHubAccount";
 NSString * const LCUpdaterInstallNotificationName = @"InstallAppNotification";
@@ -92,6 +94,10 @@ NSURL *LCSafeURL(id value, NSURL *baseURL) {
     if (text.length == 0) {
         return nil;
     }
+    // Sources sometimes emit unencoded spaces (e.g. icon URLs);
+    // NSURL URLWithString: rejects them outright, so percent-encode
+    // literal spaces first (existing %20 sequences are untouched).
+    text = [text stringByReplacingOccurrencesOfString:@" " withString:@"%20"];
     NSURL *url = [NSURL URLWithString:text];
     if (url.scheme.length > 0) {
         return url;
@@ -113,6 +119,14 @@ NSString *LCSHA256HexOfData(NSData *data) {
         [hex appendFormat:@"%02x", digest[i]];
     }
     return hex;
+}
+
+NSString *LCTrimmedBundleIdentifier(NSString *bundleIdentifier) {
+    if (![bundleIdentifier isKindOfClass:[NSString class]]) {
+        return nil;
+    }
+    return [bundleIdentifier stringByTrimmingCharactersInSet:
+        [NSCharacterSet whitespaceAndNewlineCharacterSet]];
 }
 
 NSString *LCSHA256Hex(NSString *string) {
@@ -183,6 +197,9 @@ BOOL LCVersionIsOlder(NSString *installed, NSString *installedBuild, NSString *l
 }
 
 @implementation LCInstalledApp
+- (void)setBundleIdentifier:(NSString *)bundleIdentifier {
+    _bundleIdentifier = [LCTrimmedBundleIdentifier(bundleIdentifier) copy];
+}
 - (NSString *)secondaryLabel {
     NSMutableArray<NSString *> *parts = [NSMutableArray array];
     if (self.bundleIdentifier.length) {
@@ -201,13 +218,13 @@ BOOL LCVersionIsOlder(NSString *installed, NSString *installedBuild, NSString *l
         [parts addObject:self.remark];
     }
     if (self.isShared) {
-        [parts addObject:LCLocalized(@"共享")];
+        [parts addObject:LCLocalized(@"Shared")];
     }
     if (self.isHidden) {
-        [parts addObject:LCLocalized(@"已隐藏")];
+        [parts addObject:LCLocalized(@"Hidden")];
     }
     if (self.isLocked) {
-        [parts addObject:LCLocalized(@"已锁定")];
+        [parts addObject:LCLocalized(@"Locked")];
     }
     return [parts componentsJoinedByString:@" · "];
 }
@@ -215,15 +232,27 @@ BOOL LCVersionIsOlder(NSString *installed, NSString *installedBuild, NSString *l
 
 @implementation LCSourceVersion
 - (NSString *)displayVersion {
-    NSMutableString *text = [NSMutableString stringWithString:self.version.length ? self.version : @"?"];
-    if (self.buildVersion.length) {
+    NSString *base = self.absoluteVersion.length ? self.absoluteVersion
+        : (self.version.length ? self.version : @"?");
+    NSMutableString *text = [NSMutableString stringWithString:base];
+    // Absolute versions often already encode the build
+    // ("0.8.11.2" for 0.8.11 build 2, or build == version), so
+    // appending it again would read "0.8.11.2 (2)".
+    BOOL buildAlreadyShown = self.buildVersion.length &&
+        ([base isEqualToString:self.buildVersion] ||
+         (self.absoluteVersion.length &&
+          ![self.absoluteVersion isEqualToString:self.version] &&
+          ([base hasSuffix:[@"." stringByAppendingString:self.buildVersion]] ||
+           [base hasSuffix:[@"-" stringByAppendingString:self.buildVersion]] ||
+           [base hasSuffix:[@"_" stringByAppendingString:self.buildVersion]])));
+    if (self.buildVersion.length && !buildAlreadyShown) {
         [text appendFormat:@" (%@)", self.buildVersion];
     }
     if (self.assetName.length) {
         [text appendFormat:@" · %@", self.assetName];
     }
     if (self.prerelease) {
-        [text appendString:LCLocalized(@" · 预发布")];
+        [text appendString:LCLocalized(@" · Pre-release")];
     }
     return text;
 }
@@ -237,6 +266,9 @@ BOOL LCVersionIsOlder(NSString *installed, NSString *installedBuild, NSString *l
 @end
 
 @implementation LCSourceApp
+- (void)setBundleIdentifier:(NSString *)bundleIdentifier {
+    _bundleIdentifier = [LCTrimmedBundleIdentifier(bundleIdentifier) copy];
+}
 - (instancetype)init {
     self = [super init];
     if (self) {
@@ -250,16 +282,24 @@ BOOL LCVersionIsOlder(NSString *installed, NSString *installedBuild, NSString *l
 @end
 
 @implementation LCSourceStatus
+- (void)setBoundBundleIdentifier:(NSString *)boundBundleIdentifier {
+    _boundBundleIdentifier =
+        [LCTrimmedBundleIdentifier(boundBundleIdentifier) copy];
+}
 - (instancetype)init {
     self = [super init];
     if (self) {
         _apps = @[];
+        _enabled = YES;
     }
     return self;
 }
 @end
 
 @implementation LCGitHubRepo
+- (void)setBundleIdentifier:(NSString *)bundleIdentifier {
+    _bundleIdentifier = [LCTrimmedBundleIdentifier(bundleIdentifier) copy];
+}
 - (NSString *)fullName {
     return [NSString stringWithFormat:@"%@/%@", self.owner ?: @"", self.repo ?: @""];
 }

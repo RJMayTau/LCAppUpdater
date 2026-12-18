@@ -230,6 +230,14 @@ int main(void) {
                             sanitizedBindings[@"com.example.two"], YES,
                             @"owner/repo", nil, @"Other"),
                         @"all legacy bindings migrate without plaintext credentials");
+    failures += LCCheck(
+        LCUpdaterSanitizedAppBindings(@{
+            @" Com.Example.Padded ": @{
+                @"kind": @"json",
+                @"url": @"https://example.com/apps.json",
+            },
+        })[@"com.example.padded"] != nil,
+        @"sanitized binding keys are trimmed");
     failures += LCCheck(LCUpdaterNormalizedDeclaredSize(@0) == nil &&
                         LCUpdaterNormalizedDeclaredSize(@2.5) == nil &&
                         [LCUpdaterNormalizedDeclaredSize(@123.0) isEqualToNumber:@123] &&

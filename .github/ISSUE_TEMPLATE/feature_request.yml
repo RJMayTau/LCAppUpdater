@@ -1,0 +1,43 @@
+name: Feature request
+description: Suggest an improvement or a new capability（提出功能建议）
+title: "[Feature]: "
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for the suggestion. LCAppUpdater is a personal project, so requests are considered on a best-effort basis. Please check the [README](https://github.com/RainHuih/LCAppUpdater/blob/main/README.md) and existing issues first to see whether it already exists or was already discussed.
+        感谢建议。本项目为个人项目，功能请求会尽力考虑；请先确认 README 和已有 issue 中没有相同内容。
+
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem
+      description: What problem or limitation are you hitting today? Describe the situation, not just the missing feature（你目前遇到了什么问题或限制？请描述具体场景）.
+      placeholder: "e.g. When a source has many apps, I have to ... because ..."
+    validations:
+      required: true
+
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed solution
+      description: What would you like LCAppUpdater to do? Note which tab or page it belongs to (Installed / Sources / Tweaks / Settings) and how it should behave（你希望实现什么？请说明属于哪个标签页以及预期行为）.
+    validations:
+      required: true
+
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives considered
+      description: Other approaches or workarounds you have tried or considered, and why they fall short（你尝试或考虑过的替代方案，以及为什么不够用）.
+    validations:
+      required: false
+
+  - type: textarea
+    id: additional-context
+    attributes:
+      label: Additional context
+      description: Mockups, examples from other apps, links, or anything else that helps explain the request（原型图、其他应用的例子、链接等补充材料）.
+    validations:
+      required: false

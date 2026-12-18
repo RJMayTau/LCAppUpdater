@@ -1,0 +1,514 @@
+// LCAppUpdater — GitHub-wide candidate search policy (Foundation only).
+// See the header for the contract. Own implementation.
+
+#import "LCUpdaterGitHubSearchPolicy.h"
+#import <math.h>
+
+@implementation LCUpdaterGitHubCandidate
+- (NSString *)fullName {
+    return [NSString stringWithFormat:@"%@/%@", self.owner ?: @"", self.repo ?: @""];
+}
+@end
+
+#pragma mark - Defensive parsing helpers (local; Model imports UIKit)
+
+static NSString *LCGHSearchSafeString(id value) {
+    return [value isKindOfClass:[NSString class]] ? value : nil;
+}
+
+static NSArray *LCGHSearchSafeArray(id value) {
+    return [value isKindOfClass:[NSArray class]] ? value : nil;
+}
+
+static NSDictionary *LCGHSearchSafeDictionary(id value) {
+    return [value isKindOfClass:[NSDictionary class]] ? value : nil;
+}
+
+static NSDate *LCGHSearchSafeDate(id value) {
+    NSString *text = LCGHSearchSafeString(value);
+    if (!text.length) {
+        return nil;
+    }
+    static NSISO8601DateFormatter *formatter;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        formatter = [[NSISO8601DateFormatter alloc] init];
+        formatter.formatOptions = NSISO8601DateFormatWithInternetDateTime;
+    });
+    return [formatter dateFromString:text];
+}
+
+/// GitHub owner/repo charset (same rule LCGitHubRepo parseInput
+/// enforces at bind time). Validating at parse time keeps a crafted
+/// search item from smuggling path segments ("../", "a/b") into the
+/// token-bearing releases URL, and keeps the repo shown in the
+/// confirm dialog identical to the repo that gets bound.
+static BOOL LCGHSearchValidRepoComponent(NSString *value) {
+    if (!value.length || [value isEqualToString:@"."] ||
+        [value isEqualToString:@".."]) {
+        return NO;
+    }
+    NSCharacterSet *allowed = [NSCharacterSet characterSetWithCharactersInString:
+        @"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789._-"];
+    return [value rangeOfCharacterFromSet:allowed.invertedSet].location ==
+        NSNotFound;
+}
+
+static BOOL LCGHSearchIsASCIIAlphanumeric(unichar c) {
+    return (c >= '0' && c <= '9') || (c >= 'A' && c <= 'Z') ||
+        (c >= 'a' && c <= 'z');
+}
+
+static BOOL LCGHSearchIsIdentifierChar(unichar c) {
+    return LCGHSearchIsASCIIAlphanumeric(c) || c == '-' || c == '_';
+}
+
+/// YES when `needle` (a bundle ID) occurs in `haystack` as a whole
+/// identifier, not as a substring of a longer one: a description
+/// naming com.example.application or com.example.app.beta must not
+/// count as naming com.example.app — that is the strongest scoring
+/// signal, so a substring false positive can rank the wrong repo
+/// first. A trailing/leading dot only disqualifies when an
+/// identifier character sits beyond it, so "Bundle ID:
+/// com.example.app." (sentence punctuation) still counts.
+static BOOL LCGHSearchContainsIdentifier(NSString *haystack,
+                                         NSString *needle) {
+    if (!haystack.length || !needle.length) {
+        return NO;
+    }
+    NSRange search = NSMakeRange(0, haystack.length);
+    while (search.length) {
+        NSRange found = [haystack rangeOfString:needle
+                                        options:NSCaseInsensitiveSearch
+                                          range:search];
+        if (found.location == NSNotFound) {
+            return NO;
+        }
+        BOOL beforeOK = YES;
+        BOOL afterOK = YES;
+        if (found.location > 0) {
+            unichar c = [haystack characterAtIndex:found.location - 1];
+            if (LCGHSearchIsIdentifierChar(c) ||
+                (c == '.' && found.location >= 2 &&
+                 LCGHSearchIsIdentifierChar(
+                     [haystack characterAtIndex:found.location - 2]))) {
+                beforeOK = NO;
+            }
+        }
+        NSUInteger end = NSMaxRange(found);
+        if (end < haystack.length) {
+            unichar c = [haystack characterAtIndex:end];
+            if (LCGHSearchIsIdentifierChar(c) ||
+                (c == '.' && end + 1 < haystack.length &&
+                 LCGHSearchIsIdentifierChar(
+                     [haystack characterAtIndex:end + 1]))) {
+                afterOK = NO;
+            }
+        }
+        if (beforeOK && afterOK) {
+            return YES;
+        }
+        NSUInteger next = found.location + 1;
+        if (next >= haystack.length) {
+            return NO;
+        }
+        search = NSMakeRange(next, haystack.length - next);
+    }
+    return NO;
+}
+
+/// YES when the app name occurs in the description as a name, not
+/// inside a longer ASCII word ("Go" in "going", "My App" in
+/// "My Application"). The boundary check only applies where both
+/// edge characters are ASCII alphanumeric, so CJK names still match
+/// inside a longer CJK description, where containment is meaningful.
+static BOOL LCGHSearchContainsName(NSString *haystack, NSString *needle) {
+    if (!haystack.length || !needle.length) {
+        return NO;
+    }
+    BOOL firstASCII = LCGHSearchIsASCIIAlphanumeric(
+        [needle characterAtIndex:0]);
+    BOOL lastASCII = LCGHSearchIsASCIIAlphanumeric(
+        [needle characterAtIndex:needle.length - 1]);
+    NSRange search = NSMakeRange(0, haystack.length);
+    while (search.length) {
+        NSRange found = [haystack rangeOfString:needle
+                                        options:NSCaseInsensitiveSearch
+                                          range:search];
+        if (found.location == NSNotFound) {
+            return NO;
+        }
+        BOOL beforeOK = !(firstASCII && found.location > 0 &&
+            LCGHSearchIsASCIIAlphanumeric(
+                [haystack characterAtIndex:found.location - 1]));
+        NSUInteger end = NSMaxRange(found);
+        BOOL afterOK = !(lastASCII && end < haystack.length &&
+            LCGHSearchIsASCIIAlphanumeric(
+                [haystack characterAtIndex:end]));
+        if (beforeOK && afterOK) {
+            return YES;
+        }
+        NSUInteger next = found.location + 1;
+        if (next >= haystack.length) {
+            return NO;
+        }
+        search = NSMakeRange(next, haystack.length - next);
+    }
+    return NO;
+}
+
+/// Lowercase alphanumeric-only form, so "My App", "my-app" and
+/// "MyApp" compare equal. Same rule the bind picker already uses.
+static NSString *LCGHSearchNormalizedName(NSString *name) {
+    NSString *text = LCGHSearchSafeString(name).lowercaseString;
+    if (!text.length) {
+        return @"";
+    }
+    NSCharacterSet *keep = [NSCharacterSet alphanumericCharacterSet];
+    NSMutableString *out = [NSMutableString string];
+    for (NSUInteger i = 0; i < text.length; i++) {
+        unichar c = [text characterAtIndex:i];
+        if ([keep characterIsMember:c]) {
+            [out appendFormat:@"%C", c];
+        }
+    }
+    return out;
+}
+
+#pragma mark - Queries
+
+NSString *LCUpdaterGitHubBundleIdentifierQuery(NSString *bundleIdentifier) {
+    NSString *trimmed = [LCGHSearchSafeString(bundleIdentifier)
+        stringByTrimmingCharactersInSet:
+            [NSCharacterSet whitespaceAndNewlineCharacterSet]];
+    // A bundle ID without a dot is not worth a phrase search, and
+    // quotes/backslashes would break out of the phrase.
+    if (![trimmed containsString:@"."] ||
+        [trimmed containsString:@"\""] ||
+        [trimmed containsString:@"\\"] ||
+        [trimmed containsString:@" "]) {
+        return nil;
+    }
+    return [NSString stringWithFormat:
+        @"\"%@\" in:name,description,readme fork:true", trimmed];
+}
+
+NSString *LCUpdaterGitHubAppNameQuery(NSString *appName) {
+    NSString *trimmed = [LCGHSearchSafeString(appName)
+        stringByTrimmingCharactersInSet:
+            [NSCharacterSet whitespaceAndNewlineCharacterSet]];
+    trimmed = [trimmed stringByReplacingOccurrencesOfString:@"\""
+                                                 withString:@""];
+    trimmed = [trimmed stringByReplacingOccurrencesOfString:@"\\"
+                                                 withString:@""];
+    trimmed = [trimmed stringByTrimmingCharactersInSet:
+        [NSCharacterSet whitespaceAndNewlineCharacterSet]];
+    if (LCGHSearchNormalizedName(trimmed).length < 2) {
+        return nil;
+    }
+    return [NSString stringWithFormat:
+        @"\"%@\" in:name,description fork:true", trimmed];
+}
+
+NSURL *LCUpdaterGitHubSearchURL(NSString *query) {
+    if (!query.length) {
+        return nil;
+    }
+    NSURLComponents *components = [[NSURLComponents alloc] init];
+    components.scheme = @"https";
+    components.host = @"api.github.com";
+    components.path = @"/search/repositories";
+    components.queryItems = @[
+        [NSURLQueryItem queryItemWithName:@"q" value:query],
+        [NSURLQueryItem queryItemWithName:@"per_page" value:@"20"],
+    ];
+    return components.URL;
+}
+
+#pragma mark - Parsing / merging
+
+LCUpdaterGitHubCandidate *LCUpdaterGitHubCandidateFromSearchItem(
+    id item, LCUpdaterGitHubMatchVia matchedVia) {
+    NSDictionary *dict = LCGHSearchSafeDictionary(item);
+    if (!dict) {
+        return nil;
+    }
+    NSString *fullName = LCGHSearchSafeString(dict[@"full_name"]);
+    NSString *name = LCGHSearchSafeString(dict[@"name"]);
+    NSDictionary *ownerDict = LCGHSearchSafeDictionary(dict[@"owner"]);
+    NSString *owner = LCGHSearchSafeString(ownerDict[@"login"]);
+    if (!owner.length || !name.length) {
+        // Fall back to splitting full_name ("owner/repo").
+        NSArray<NSString *> *parts = [fullName componentsSeparatedByString:@"/"];
+        if (parts.count == 2 && parts[0].length && parts[1].length) {
+            owner = parts[0];
+            name = parts[1];
+        } else {
+            return nil;
+        }
+    }
+    if (!LCGHSearchValidRepoComponent(owner) ||
+        !LCGHSearchValidRepoComponent(name)) {
+        return nil;
+    }
+    LCUpdaterGitHubCandidate *candidate = [[LCUpdaterGitHubCandidate alloc] init];
+    candidate.owner = owner;
+    candidate.repo = name;
+    candidate.repoDescription = LCGHSearchSafeString(dict[@"description"]);
+    NSMutableArray<NSString *> *topics = [NSMutableArray array];
+    for (id topic in LCGHSearchSafeArray(dict[@"topics"]) ?: @[]) {
+        NSString *text = LCGHSearchSafeString(topic);
+        if (text.length) {
+            [topics addObject:text];
+        }
+    }
+    candidate.topics = topics;
+    id stars = dict[@"stargazers_count"];
+    candidate.stars = [stars respondsToSelector:@selector(integerValue)]
+        ? MAX(0, [stars integerValue]) : 0;
+    candidate.pushedAt = LCGHSearchSafeDate(dict[@"pushed_at"])
+        ?: LCGHSearchSafeDate(dict[@"updated_at"]);
+    candidate.isFork = [dict[@"fork"] respondsToSelector:@selector(boolValue)] &&
+        [dict[@"fork"] boolValue];
+    candidate.isArchived =
+        [dict[@"archived"] respondsToSelector:@selector(boolValue)] &&
+        [dict[@"archived"] boolValue];
+    candidate.matchedVia = matchedVia;
+    return candidate;
+}
+
+NSArray<LCUpdaterGitHubCandidate *> *LCUpdaterMergeGitHubCandidates(
+    NSArray<LCUpdaterGitHubCandidate *> *candidates) {
+    NSMutableArray<LCUpdaterGitHubCandidate *> *merged = [NSMutableArray array];
+    NSMutableDictionary<NSString *, LCUpdaterGitHubCandidate *> *byKey =
+        [NSMutableDictionary dictionary];
+    for (LCUpdaterGitHubCandidate *candidate in candidates ?: @[]) {
+        if (![candidate isKindOfClass:[LCUpdaterGitHubCandidate class]] ||
+            !candidate.owner.length || !candidate.repo.length) {
+            continue;
+        }
+        NSString *key = candidate.fullName.lowercaseString;
+        LCUpdaterGitHubCandidate *existing = byKey[key];
+        if (!existing) {
+            byKey[key] = candidate;
+            [merged addObject:candidate];
+            continue;
+        }
+        existing.matchedVia |= candidate.matchedVia;
+        if (!existing.repoDescription.length) {
+            existing.repoDescription = candidate.repoDescription;
+        }
+        if (existing.topics.count == 0) {
+            existing.topics = candidate.topics;
+        }
+        existing.stars = MAX(existing.stars, candidate.stars);
+        if (!existing.pushedAt ||
+            [candidate.pushedAt compare:existing.pushedAt] == NSOrderedDescending) {
+            existing.pushedAt = candidate.pushedAt ?: existing.pushedAt;
+        }
+        existing.isFork = existing.isFork || candidate.isFork;
+        existing.isArchived = existing.isArchived || candidate.isArchived;
+        existing.alreadyAdded = existing.alreadyAdded || candidate.alreadyAdded;
+    }
+    return merged;
+}
+
+#pragma mark - Release IPA scan
+
+void LCUpdaterApplyGitHubReleasesToCandidate(
+    LCUpdaterGitHubCandidate *candidate, NSArray *releases) {
+    if (!candidate) {
+        return;
+    }
+    candidate.releasesChecked = YES;
+    candidate.hasIPAAsset = NO;
+    candidate.latestIPATag = nil;
+    candidate.latestIPAReleaseDate = nil;
+    for (id item in LCGHSearchSafeArray(releases) ?: @[]) {
+        NSDictionary *release = LCGHSearchSafeDictionary(item);
+        if (!release) {
+            continue;
+        }
+        if ([release[@"draft"] respondsToSelector:@selector(boolValue)] &&
+            [release[@"draft"] boolValue]) {
+            continue;
+        }
+        BOOL hasIPA = NO;
+        for (id assetObj in LCGHSearchSafeArray(release[@"assets"]) ?: @[]) {
+            NSDictionary *asset = LCGHSearchSafeDictionary(assetObj);
+            NSString *assetName =
+                LCGHSearchSafeString(asset[@"name"]).lowercaseString;
+            if ([assetName hasSuffix:@".ipa"] ||
+                [assetName hasSuffix:@".tipa"]) {
+                hasIPA = YES;
+                break;
+            }
+        }
+        if (!hasIPA) {
+            continue;
+        }
+        // Releases arrive newest-first; the first IPA-bearing one is
+        // the latest installable release.
+        candidate.hasIPAAsset = YES;
+        NSString *tag = LCGHSearchSafeString(release[@"tag_name"]);
+        candidate.latestIPATag = tag.length
+            ? tag : LCGHSearchSafeString(release[@"name"]);
+        candidate.latestIPAReleaseDate =
+            LCGHSearchSafeDate(release[@"published_at"]);
+        return;
+    }
+}
+
+#pragma mark - Scoring
+
+void LCUpdaterScoreGitHubCandidate(LCUpdaterGitHubCandidate *candidate,
+                                   NSString *appName,
+                                   NSString *bundleIdentifier,
+                                   NSDate *now) {
+    if (!candidate) {
+        return;
+    }
+    double score = 0;
+    LCUpdaterGitHubCandidateReason reasons = LCUpdaterGitHubCandidateReasonNone;
+
+    NSString *bundleID = [LCGHSearchSafeString(bundleIdentifier)
+        stringByTrimmingCharactersInSet:
+            [NSCharacterSet whitespaceAndNewlineCharacterSet]];
+    NSString *description = candidate.repoDescription ?: @"";
+    BOOL bundleInMetadata = NO;
+    if (bundleID.length) {
+        if (LCGHSearchContainsIdentifier(description, bundleID) ||
+            LCGHSearchContainsIdentifier(candidate.repo, bundleID)) {
+            bundleInMetadata = YES;
+        } else {
+            for (NSString *topic in candidate.topics ?: @[]) {
+                if ([topic caseInsensitiveCompare:bundleID] == NSOrderedSame) {
+                    bundleInMetadata = YES;
+                    break;
+                }
+            }
+        }
+    }
+    if (bundleInMetadata) {
+        // The strongest signal there is: the repo names this exact app.
+        score += 45;
+        reasons |= LCUpdaterGitHubCandidateReasonBundleIdentifierInMetadata;
+    } else if (candidate.matchedVia & LCUpdaterGitHubMatchViaBundleIdentifier) {
+        // Matched the bundle-ID phrase somewhere GitHub searched but
+        // did not return (the README) — real, but unverifiable here.
+        score += 25;
+        reasons |= LCUpdaterGitHubCandidateReasonBundleIdentifierInReadme;
+    }
+
+    NSString *wantedName = LCGHSearchNormalizedName(appName);
+    NSString *repoName = LCGHSearchNormalizedName(candidate.repo);
+    if (wantedName.length && repoName.length) {
+        if ([repoName isEqualToString:wantedName]) {
+            score += 35;
+            reasons |= LCUpdaterGitHubCandidateReasonExactName;
+        } else if (MIN(wantedName.length, repoName.length) >= 4 &&
+                   ([repoName containsString:wantedName] ||
+                    [wantedName containsString:repoName])) {
+            // Containment with a very short contained side is noise,
+            // not similarity: app "App" vs repo "Apple", repo "my"
+            // inside app "MyApp Pro". Exact matches above are
+            // unaffected, so short-named apps still rank.
+            score += 20;
+            reasons |= LCUpdaterGitHubCandidateReasonSimilarName;
+        }
+    }
+    NSString *trimmedAppName = [LCGHSearchSafeString(appName)
+        stringByTrimmingCharactersInSet:
+            [NSCharacterSet whitespaceAndNewlineCharacterSet]];
+    if (!(reasons & LCUpdaterGitHubCandidateReasonExactName) &&
+        trimmedAppName.length &&
+        LCGHSearchContainsName(description, trimmedAppName)) {
+        score += 10;
+        reasons |= LCUpdaterGitHubCandidateReasonNameInDescription;
+    }
+
+    if (candidate.releasesChecked) {
+        if (candidate.hasIPAAsset) {
+            // Binding is only useful if there is something to install.
+            score += 25;
+            reasons |= LCUpdaterGitHubCandidateReasonHasIPA;
+        } else {
+            score -= 15;
+            reasons |= LCUpdaterGitHubCandidateReasonNoIPA;
+        }
+    }
+
+    // Stars: log scale, capped — popularity breaks ties, it must not
+    // outvote identity signals. 10★≈2.6, 100★≈5, 1k★≈7.5, 10k★=10.
+    if (candidate.stars > 0) {
+        score += MIN(10.0, log10((double)candidate.stars + 1.0) * 2.5);
+    }
+
+    NSDate *reference = now ?: [NSDate date];
+    NSDate *activity = candidate.latestIPAReleaseDate ?: candidate.pushedAt;
+    if (activity) {
+        NSTimeInterval age = [reference timeIntervalSinceDate:activity];
+        const NSTimeInterval day = 24 * 60 * 60;
+        if (age <= 30 * day) {
+            score += 8;
+            reasons |= LCUpdaterGitHubCandidateReasonRecentlyUpdated;
+        } else if (age <= 180 * day) {
+            score += 5;
+            reasons |= LCUpdaterGitHubCandidateReasonRecentlyUpdated;
+        } else if (age <= 365 * day) {
+            score += 3;
+        } else if (age <= 2 * 365 * day) {
+            score += 1;
+        }
+    }
+
+    if (candidate.isFork) {
+        score -= 8;
+        reasons |= LCUpdaterGitHubCandidateReasonFork;
+    }
+    if (candidate.isArchived) {
+        score -= 20;
+        reasons |= LCUpdaterGitHubCandidateReasonArchived;
+    }
+    if (candidate.alreadyAdded) {
+        reasons |= LCUpdaterGitHubCandidateReasonAlreadyAdded;
+    }
+
+    candidate.score = (NSInteger)lround(MIN(100.0, MAX(0.0, score)));
+    candidate.reasons = reasons;
+}
+
+NSArray<LCUpdaterGitHubCandidate *> *LCUpdaterRankGitHubCandidates(
+    NSArray<LCUpdaterGitHubCandidate *> *candidates,
+    NSString *appName,
+    NSString *bundleIdentifier,
+    NSDate *now,
+    NSInteger minimumScore,
+    NSUInteger limit) {
+    NSMutableArray<LCUpdaterGitHubCandidate *> *ranked = [NSMutableArray array];
+    for (LCUpdaterGitHubCandidate *candidate in candidates ?: @[]) {
+        if (![candidate isKindOfClass:[LCUpdaterGitHubCandidate class]]) {
+            continue;
+        }
+        LCUpdaterScoreGitHubCandidate(candidate, appName, bundleIdentifier, now);
+        if (candidate.score >= minimumScore) {
+            [ranked addObject:candidate];
+        }
+    }
+    [ranked sortUsingComparator:^NSComparisonResult(
+        LCUpdaterGitHubCandidate *a, LCUpdaterGitHubCandidate *b) {
+        if (a.score != b.score) {
+            return a.score > b.score ? NSOrderedAscending : NSOrderedDescending;
+        }
+        if (a.stars != b.stars) {
+            return a.stars > b.stars ? NSOrderedAscending : NSOrderedDescending;
+        }
+        NSDate *aDate = a.pushedAt ?: [NSDate distantPast];
+        NSDate *bDate = b.pushedAt ?: [NSDate distantPast];
+        return [bDate compare:aDate];
+    }];
+    if (limit > 0 && ranked.count > limit) {
+        [ranked removeObjectsInRange:NSMakeRange(limit, ranked.count - limit)];
+    }
+    return ranked;
+}

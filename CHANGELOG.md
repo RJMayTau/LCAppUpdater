@@ -1,0 +1,406 @@
+# Changelog
+
+All notable changes to LCAppUpdater are documented here, newest first.
+Each release has an English summary (EN) followed by the detailed notes in
+Chinese, kept in the language they were originally written in.
+
+[English README](README.md) · [简体中文 README](README.zh-CN.md)
+
+## Unreleased (development) / 未发布（开发版）
+
+- Latest stable release: 1.5.23.
+- Beta builds are published as GitHub prereleases and are only offered to
+  users who enable the beta channel in Settings (see README).
+
+## v1.5.23 — Encrypted sources, translation, notifications / 加密源、翻译、更新通知
+
+> EN: English-primary localization and copy audit,
+> Cards layout removed, update notifications, batch auto-link, clipboard
+> source import/export, Add Source sheet, per-app ignore, source health,
+> swipe gestures, five recommended sources, encrypted/locked sources with
+> unlock flow, source enable/disable and duplicate merging, Tweaks batch
+> enable/disable with conflict/dead-source flags, GitHub-wide search
+> binding, auto-check interval, token Keychain, onboarding, changelog and
+> description auto-translation (bring your own key), language picker,
+> unified card dialogs, download speed/ETA and pre-install IPA info,
+> dark-mode solid card backgrounds, long-press copy of tweak source
+> addresses.
+
+正式版变更（经 1.5.23-beta.1 至 beta.11 迭代，最新在前）：
+
+- **1.5.23-beta.11**：修复更新通知把 LCAppUpdater 自身重复计数
+  （同时出现在「应用更新」与插件更新里）；下载完成后的安装确认页
+  更新日志同样自动翻译（已配置 Key 且语言不同时），插件自更新与
+  Tweaks 更新确认页一致；Restart Required 等全部剩余系统弹窗
+  统一为卡片 sheet 风格（实色背景、圆角 28、并排小按钮）。
+
+- **1.5.23-beta.10**：修复深色模式下下载卡片被系统 Liquid Glass 材质透白、
+  背后页面透出的问题，下载 / 等待 / 安装确认卡片改用实色背景；
+  解锁弹窗改卡片 sheet（与下载卡片同风格，UDID / 解锁码输入框、
+  并排小按钮、购买入口），不再是系统弹窗的大按钮堆叠；
+  Tweaks 列表与管理页长按可复制更新源地址（GitHub 复制 owner/repo，
+  直链/.deb 复制 URL）。
+- **1.5.23-beta.9**：下载显示速度与剩余时间（平滑采样，下载卡片与下载列表；自更新同样）；安装确认页显示 IPA 实际信息（解析包内 Info.plist：Bundle ID、版本/构建号、文件大小、最低 iOS），与源标注的 Bundle ID/版本不一致时橙色警告。
+- **1.5.23-beta.8**：锁定（付费）源解锁：lock 应用显示「解锁」而非「安装」，
+  输入 UDID + 解锁码兑换（unlockURL + udid/code），成功后带 UDID 刷新源并
+  直接下载；源详情新增启用/禁用开关，禁用源不刷新、不浏览、不计角标；
+  修复翻译设置点 Model 误弹 API Key 输入框。
+  忽略改为按应用而非按版本：忽略后该应用任何新版本都不计角标、不进
+  可更新筛选、不通知，取消忽略才恢复；旧版按版本忽略记录自动迁移为
+  按应用忽略（旧备份恢复同样迁移）。
+  更新日志翻译完整化：详情页 notes 不再 480 字截断，长日志分块翻译
+  （每块 max_tokens 4096，截断自动拆半重试）；已配置 Key 且日志语言
+  与界面不同时自动翻译，无需手动点，同语言不再显示翻译按钮。
+  应用描述（简介与副标题）同样自动翻译：详情页与管理页打开即译，
+  可切回原文，同语言不显示翻译按钮。
+
+- **1.5.23-beta.7 审查修复**：翻译 Key 改为绑定完整 origin（协议/主机/端口/路径），
+  配置恢复把同主机降级为 http 或改端口/路径时不再发送 Key；Keychain 写入失败
+  时以回退存储为准，旧 Key 不再遮蔽新 Key。结果弹窗不再叠在等待/下载卡片上
+  （卡片消失会连带吞掉结果），改为排队等待空闲宿主且不再 30 秒静默丢弃；
+  同一插件的安装/回滚/签名/导入/自更新按目标文件/文件夹统一互斥且不超时
+  放行；只改过设置的老用户不再误显首次引导；等待卡片呈现失败会明确报错；
+  加密源兼容 UA 重试绕过本地缓存，避免缓存的拒绝响应被重放。
+- **1.5.23-beta.7 加密源兼容请求**：部分加密源对不识别的客户端返回 appstore_v2 拒绝，自动以兼容 UA 重试一次，拿到明文/appstore 数据后正常解码。
+- **1.5.23-beta.7 弹窗统一卡片化**：等待弹窗（下载/导入/签名/回滚等）改为卡片 sheet（小按钮），本插件自更新下载使用与应用下载相同的环形进度卡片；确认弹窗、选择页、下载卡片、引导页同为卡片/sheet 风格。
+- **1.5.23-beta.7 更新日志翻译**：自备 API Key（Keychain 保存，按服务商分别存），服务商预设 DeepSeek / OpenAI / 通义千问 / 自定义，填 Key 后自动拉取模型列表选择；版本详情与全文更新日志有「翻译」按钮，可切回原文，译文本地缓存不重复计费。
+- **1.5.23-beta.7**：首次使用引导（添加软件源 / 关联应用 / 一键更新三步，可跳过，只出现一次；老用户不显示，完成后直达软件源页）。
+- **1.5.23-beta.6**：下载卡片去掉与环形重复的进度条，只保留环形进度；
+  布局改居中纵向（环形放大居中，名称/详情居中其下，暂停/取消并排）。
+- **1.5.23-beta.5**：加密源仅内置 keystream（移除外置导入入口与设置行）；
+  推荐源 / 剪贴板导入判重修复（规范身份键，变体拼写不再重复添加）。
+- **1.5.23-beta.4**：内置 keystream（应要求打包，加密源开箱解码）；
+  说明性页脚全面删除；软件源胶囊只显示仓库名；设置标签精简并重组为
+  七个分区；添加源弹窗紧凑化（推荐源一屏可见）；重复源按规范身份合并；
+  「全部」同 Bundle ID 合并显示、详情页可选源；下载弹窗改紧凑卡片
+  （环形进度 + 并排小按钮）。
+- **1.5.23-beta.3**：加密源解码（appstore XOR / ysign 去签名重请求，
+  当时为外置导入 keystream，beta.4 起内置、beta.5 起仅内置）；选择列表页
+  替代全部 actionSheet；等待弹窗可取消；下载进度动画；Tweaks 批量
+  启用/禁用、同名冲突与失效源红色提示、备份全部/从备份恢复；五个推荐
+  软件源；GitHub 全网搜索关联；自动检查间隔；GitHub Token 移入钥匙串；
+  全量文案审计（大小格式化中英一致等）。
+- **1.5.23-beta.2**：首帧/刷新时胶囊行高度跳动修复；下载管理左滑删除/
+  分享本地化与 IPA 分享；软件源长按复制地址/分享；添加源分段控件防压缩；
+  详情页醒目「管理」按钮；版本列表默认最新 3 个（当前/目标固定）；
+  详情头更新按钮 / 最新版卡片；搜索历史；悬浮按钮长按快速检查。
+- **1.5.23-beta.1**：英文为主的本地化与文案优化；胶囊行间距收紧；
+  软件源左滑/右滑手势；悬浮按钮 Liquid Glass。
+- **1.5.23-beta.1 添加软件源改版**：「添加软件源」改为弹窗，分「输入」/「剪贴板」两段，
+  多行文本框每行一个 JSON 软件源地址或 GitHub 仓库，可一次添加多个；
+  自动检测并以数量和列表预览，重复（与已有软件源或文本内重复）和无效行
+  分别计数，至少有一个新的有效软件源时「添加」才可用。
+- **1.5.23-beta.1 卡片布局移除**：已安装 / 软件源页布局只剩列表 / 3 列 / 4 列网格；
+  旧版保存的卡片偏好自动迁移为列表。（1.5.22 说明中的卡片布局为历史
+  记录，该布局已在本开发版移除。）
+- **1.5.23-beta.1 自动关联真正生效**：「未匹配软件源」筛选的「自动关联」先刷新全部
+  已配置软件源（包括此前加载失败 / 尚未加载的），再按 Bundle ID 精确
+  匹配批量关联；GitHub 仓库以其保存的 Bundle ID 为准（按名称猜测的不算），
+  仓库尚未加载成功也可先关联、加载后生效；有歧义的应用跳过，未能加载的
+  软件源单独报数。
+- **1.5.23-beta.1 更新通知**：设置新增「更新通知」开关（默认关，开启时才请求通知权限）。
+  应用 / 插件（Tweaks）/ 本插件三路后台检查合并为一条通知（约 3 秒防抖
+  等齐整波），同一组更新不重复通知；某一路检查失败或尚未完成时不会误清
+  去重记录，避免同一组更新被重复通知。
+- **1.5.23-beta.1 忽略版本**：可忽略某个目标版本（左滑 / 长按 / 管理页），被忽略版本
+  不计入角标、不显示在可更新筛选，出现更新版本后自动恢复；设置新增
+  「已忽略版本」列表可恢复。
+- **1.5.23-beta.1 软件源健康与批量导入导出**：软件源管理显示每个源的健康状态、应用
+  数量与上次成功刷新，详情页显示上次成功 / 失败时间与错误；软件源列表
+  可批量复制到剪贴板 / 从剪贴板导入（校验、去重、预览计数）。
+- **1.5.23-beta.1 界面与无障碍修复**：已安装列表行、下载按钮（暂停 / 继续 / 重试 /
+  取消）和已归档 IPA 安装按钮的 VoiceOver 标签补齐应用与来源信息；
+  版本行角标（当前 / 已忽略 / 目标 / 最新）在固定 40pt 宽度内缩小字体
+  显示，不再截断；上滑隐藏胶囊行在拖回、恢复或程序展开后不再误触发
+  松手展开；后台角标轮询的快照去重覆盖全部渲染与目标字段，未变化时
+  不再重建列表。
+
+## v1.5.22 — UI redo, beta channel / 界面重做、测试版渠道
+
+> EN: Four tabs (Installed / Sources / Tweaks / Settings), unified pill layouts with collapsing header, Update All removed in favor of download-then-confirm, redesigned confirm sheet, Downloads moved into Settings, opt-in beta channel for prerelease self-updates.
+
+- **四个标签页**：已安装 / 软件源 / 插件 / 设置。原「更新」页已移除，可更新应用在「已安装」页顶部胶囊筛选查看；更新角标挂在已安装标签和悬浮按钮上，点悬浮按钮有更新时直达可更新筛选。
+- **已安装 / 软件源页统一布局**：顶部胶囊筛选（已安装：全部/可更新/已是最新/未匹配；软件源：全部+各源），胶囊行右侧为排序/布局小控件；布局可选列表/3列/4列/卡片（注：卡片布局已在未发布开发版移除，见上方 Unreleased）；上滑时胶囊行动画隐藏，下滑恢复。搜索框常驻。
+- **「全部更新」已移除**：逐个更新，下载完成后弹确认窗再交给 LiveContainer 安装；取消则归档保留在下载管理。安装后角标自动刷新。
+- **确认窗重做**：应用图标、版本胶囊（旧 → 新）、大小·日期、更新日志卡片；应用/插件/插件自更新共用。
+- **更新日志排版优化**：标题/正文字号与间距收紧，正文主色。
+- **下载管理移到设置页**：「设置 → 下载」一行显示已存大小，点进管理下载与归档。
+- **测试版渠道**：「设置 → 插件更新 → 接收测试版更新」开关（默认关）。打开后自更新会接收 GitHub prerelease 测试版；关闭只接收正式版。
+- **设置页**：选择项改为设置式列表页；四页标题统一为 inline 样式。
+- 更新仓库仍固定为 RainHuih/LCAppUpdater，不可改。
+
+## v1.5.21 — Compact pills, tweak badge, Settings choice pages / 紧凑胶囊、插件角标、设置选择页
+
+> EN: Source/sort/layout pills shrunk to the reference spec (fixed height,
+> 13pt, no Dynamic Type), managed-tweak updates counted in the floating
+> badge (count only, no red dot, Issue #26), Settings pickers become
+> Settings-style choice list pages, changelog typography fixes, UI-audit
+> small fixes, 44pt hit regions for compact controls.
+
+- **胶囊紧凑化**：软件源 / 排序 / 布局胶囊按参考规格缩小（固定高度、13pt
+  semibold、不跟 Dynamic Type），标题为「名称（数量）」。
+- **插件更新计入角标（Issue #26）**：受管理插件的更新在启动 / 回到前台时
+  后台检查（60 分钟节流），计入悬浮按钮合并角标（应用 + 插件 + 本插件，
+  只显示数字、去掉红点），插件标签页角标同步。
+- **设置选择页**：刷新间隔、保留份数、悬浮按钮页面等选择项改为设置式
+  列表页，不再用 actionSheet。
+- **更新日志排版**：版本页标题为应用名，裸标签行（如「简体中文」）在摘录中
+  跳过，标题 / 正文字号与间距收紧。
+- **界面小修**：汇总弹窗最多列 5 项、「已复制」截断 60 字、图标按钮补
+  VoiceOver 标签、下载行最小触控高度、角标宽度自适应、日志 / 添加源页
+  支持 Dynamic Type、源详情重试按钮；紧凑控件触控区扩展到 44pt
+  （视觉尺寸不变）。
+
+## v1.5.20 — Sources layouts, source pills, sorting, detail enhancements / 软件源页布局、源胶囊、排序、详情增强
+
+> EN: Switchable Sources layouts (list / 3- / 4-column grid / cards), source pills replacing grouped sections, sorting options, richer version-history page (description, copy IPA link), browse layout/sort in config backup, source-identity and archive-provenance fixes.
+
+- **软件源页布局可切换**：列表（默认）/ 3 列网格 / 4 列网格 / 横排卡片，点顶部「布局」菜单切换并记住选择。网格显示图标、名称、版本，点按进版本历史页安装；横排卡片带介绍文字和安装 / 更新 / 重装按钮。所有安装仍走原来的下载、归档、确认流程。
+- **源胶囊替代分组折叠**：顶部一排胶囊（全部 + 每个源）点按切换只看某个源；「全部」时每个应用标注来源，同名应用来自不同源会分别列出、各自从自己的源安装。选中的源被删除后自动回到「全部」；选中源加载失败时会显示错误并可重试。
+- **排序可选**：默认排序（按源、按名称，和以前一样）/ 最近更新（按最新版发布日期，无日期的排最后）/ 名称 A-Z，点顶部「排序」菜单切换并记住选择。搜索在当前胶囊和排序之上过滤，输入有防抖。
+- **版本历史页增强**：源数据带应用简介时新增「简介」一节（副标题显示在顶部卡片里）；新增「复制最新版 IPA 直链」，长按某个版本行也可复制该版本的 IPA 直链或包名。版本行本来就显示日期和大小，保持不变。
+- **配置备份**：备份白名单新增浏览布局与排序两项，恢复后下次打开软件源页生效；GitHub Token 仍不进备份。
+- **来源身份与归档来源修复**：同名同版本但来自不同源的 IPA 不再共用归档槽位，也不会互相冒用或误删；下载链接只允许 http/https（本地 JSON 源的本地文件除外，`file://主机名/路径` 会被拒绝）；源声明的大小为 0、小数或校验值无效时不再让已下载的 IPA 永远装不上；带签名的下载链接在归档索引、暂停记录和待安装队列里只保存哈希标记，不保存明文凭据。升级后旧归档仍可查看和手动安装，第一次从新版下载时可能重新下载一份。
+- 其他不变：安装确认与保留 0 份、悬浮按钮页面模式、Tweaks 状态与备份都和 1.5.19 一样；更新仓库仍固定为 RainHuih/LCAppUpdater，不可改。
+
+## v1.5.19 — Delete after install, keep-0, floating-button pages, tweak source & backup fixes / 安装后删除、保留 0 份、悬浮按钮页面、Tweaks 更新源与备份修复
+
+> EN: Confirmed installs release IPA delete protection immediately (Issue #23), per-app retention supports 0, floating button page modes (Apps / Sources / Both, still no full hide), rollback and source-edit state cleanup, backups follow renames and are cleaned up on delete.
+
+- **安装完成后可立即删除 IPA（Issue #23）**：旧版交给 LiveContainer 安装后直接加 30 分钟保护，安装成功也不会解除；左滑删除被跳过时界面又没有提示，只能彻底退出重开 LiveContainer 等内存里的保护消失。现在会把安装交接（文件、包名、时间）持久化，读取 LiveContainer 为对应应用写下的 `installationDate` 确认安装完成并立即解除保护；若确实还没装完，会说明仍在保护中以及最晚何时可以重试；文件被占用、无权限、已不存在或其他删除失败也会给出对应提示。取消或失败不会确认安装；同一应用存在多个未确认交接时，安装结束后会解除手动删除保护，但不会自动删除任何一份，避免误判是哪份 IPA 触发了安装。
+- **每个应用保留份数支持 0 份**：设置页「下载」可改为 0/1/2/3 份。0 份表示仅在确认安装成功且对应 IPA 不再被占用后自动删除；安装失败、取消、签名失败或暂时无法确认结果时会保留文件以便重试。确认安装成功不只看 LiveContainer 写下的安装时间，还会校验已安装主程序的签名并逐页比对代码哈希：签名损坏、重签中断或文件被改动时一律不自动删除，宁可多留一份。旧设置原样兼容，未设置时仍默认 2 份，2 GB 总量上限继续生效。
+- **悬浮按钮显示页面可自定义**：设置页新增「界面与显示 → 悬浮按钮显示页面」，可选仅「App」页（默认）、仅「源」页或两页都显示，修改后立即生效。按钮仍只有一个实例；在非目标页、详情页、本插件界面或进入后台时隐藏，找不到源页时会安全回退到 App 页。仍不提供完全隐藏选项：长按底部标签栏只是备用入口，在部分机型和 LiveContainer 版本上并不可靠；长按入口继续保留。
+- **回退后不再立刻显示“已是最新”**：以前回退成功只清了版本号和 SHA，但原始下载哈希缓存还在；下次保存更新源会自动把旧版哈希填回来，直链/.deb 的 HEAD 基线也没清，下一次检查可能把刚回退的旧版误判为最新。现在回退成功会清掉版本号、payload SHA、直链/.deb HEAD 基线和原始下载哈希缓存，并且不会从刚重新签名的磁盘文件回填哈希，下一次检查会重新提示更新。
+- **编辑更新源不再沿用旧源的状态**：同一插件更换 GitHub 仓库/资源名、直链或来源类型时，旧源的已记录版本、安装哈希和 HEAD 基线不再带入新源；只有来源目标没变时重复保存才会保留，并且不再重复下载匹配 SHA，避免把回退后清空的状态又覆盖掉。直链/.deb 更换或新设目标后会重新匹配 SHA，并优先保留已知的原始安装包哈希：远端哈希不同就按“有更新”处理，不会把远端 SHA 误记成已安装版本；没有已知哈希时仍保留 1.5.11 的自动匹配兜底。
+- **备份跟着插件走，删除不再留垃圾**：重命名插件时对应备份目录会一起改名；重命名 App 文件夹时其下所有子插件的备份树也一起迁移。删除插件或文件夹时会清理对应备份（已停用插件仍和启用版共用一份备份）。重命名遇到同名备份目录时合并保留，不覆盖已有备份；同一秒内产生的多份备份按编号排序，回退和保留份数清理都以编号最大（最新）的一份为准。迁移/清理失败只记诊断日志，不影响重命名或删除本身。
+- 其他不变：IPA 下载与回退、软件源缓存、签名接口兼容、GitHub 限流退避、插件备份回退、诊断日志都保留；更新仓库仍固定为 RainHuih/LCAppUpdater，不可改。
+
+## v1.5.18 — Fix self-update signing after LiveContainer selector rename / 修自更新签名：新版 LiveContainer 的签名接口改名了
+
+> EN: Signing now tries the new `signFilesWithURLs:` selector first with the old ZSign name as fallback; missing signing API and missing certificate are reported separately.
+
+- **问题**：1.5.17 的自更新在新版 LiveContainer 上一直失败，提示“没有可用的签名证书或 ZSign 接口”，即使证书已经导好了。原因是插件调用的签名接口名是旧的：LiveContainer 把 `signFilesWithZSignWithURLs:completionHandler:` 改成了 `signFilesWithURLs:completionHandler:`，插件找不到旧接口就直接认为不能签名，报错信息也误导人。
+- **改法**：签名接口现在动态找：先找新名字，找不到再找旧名字（老版本 LiveContainer 还能用）；两个接口的参数一模一样，都是文件 URL 数组加一个完成回调，所以调用方式不用变。签名入口集中到一处，插件自更新和 Tweaks 页签名都走它。
+- **报错分开了**：LiveContainer 根本没有提供签名接口时，提示“当前 LiveContainer 版本没有提供可用的签名接口，请更新 LiveContainer 后重试”；有接口但证书没配好时，才提示去配置证书。
+- 其他不变：IPA 下载管理、源缓存、插件备份回退、诊断日志都和 1.5.17 一样；更新仓库仍固定为 RainHuih/LCAppUpdater，不可改。
+
+## v1.5.17 — IPA download management: download, archive, roll back / IPA 下载管理：下载、归档、回退
+
+> EN: Download-before-install with pause/resume and SHA-256/size verification, local archive (keep last 2 per app by default, 2 GB cap), reinstall/rollback from archive without re-downloading, two-phase Update All.
+
+这一版给应用更新加了下载管理（Livebox 思路）：更新前先把 IPA 下载下来、存一份在本地，安装走本地文件，不用每次都重新下载；旧版本留着可以回退。
+
+- **安装前先下载**：点“更新”或“安装”确认后，先下载 IPA（显示百分比、已下载/总量，可以暂停或取消），下完再交给 LiveContainer 安装。下载是落盘的，不会把整个 IPA 读进内存；GitHub 仓库来源还会按 Release 的 SHA-256 校验，JSON 源按大小校验；下到的不是 IPA（比如登录页）会直接报错不保存。
+- **已下载的版本不用重复下载**：同一个版本已经下过一次，确认后直接用本地文件安装，不再发网络请求。
+- **下载页**：更新页顶部新增「下载」一行（显示进行中数量和已存总量），点进去是下载页：进行中的下载可以暂停/继续/取消/重试，已下载的 IPA 显示大小和日期，可以安装或左滑删除；底部有总量和「清空全部下载」。下载页也在设置页「下载」分组里能打开。1.5.19 起，安装完成后即可左滑删除；仍在保护中或其他原因删不掉时会明确提示。
+- **每个应用留最近 2 份**：已下载的 IPA 放在 `Documents/LCAppUpdaterDownloads/`（文件 App 里看得到），每个应用默认保留最近 2 个版本，总量上限 2 GB，超了自动删最旧的；保留份数可以在设置页改成 1/2/3 份（1.5.19 增加 0 份），改小会立即清理多余的。正在安装的文件不会被清理删掉。
+- **应用回退**：下载页里旧版本的 IPA 点“安装”，就是回退——走 LiveContainer 自己的替换安装，不直接换 .app 文件夹。更新前不做整包快照。
+- **全部更新分两步**：先逐个下载这一批的 IPA（一次一个，某个失败会跳过继续，最后汇总告诉你哪几个失败了），下完再按以前那样逐个确认安装。下载好的用本地文件装，离线也能装；全部下载都失败时不进安装流程。
+- **暂停能续传**：下载中途关掉插件或 LiveContainer，下次打开已暂停的下载可以继续（不断点续传）；服务器不支持续传时，继续会从头开始下。下载页会显示每项的真实状态。
+- 其他不变：源缓存、刷新间隔、插件备份回退、直链 HEAD 预检、限流退避、诊断日志都和 1.5.16 一样；更新仓库仍固定为 RainHuih/LCAppUpdater，不可改。
+
+## v1.5.16 — Restart-prompt fixes, source cache, tweak backup/rollback, HEAD pre-check, rate-limit backoff, logs / 重启提示修复、源缓存、更新前备份回退、直链 HEAD 预检、限流退避、日志
+
+> EN: Four restart-prompt bugs fixed, 15-minute source cache with adjustable refresh interval, pre-update tweak backups with rollback, HEAD pre-check for direct/.deb sources, GitHub rate-limit backoff, diagnostic log.
+
+这一版修了重启提示的几个问题，给软件源加了缓存，更新插件前会先备份旧版以便回退，直链检查改成先发 HEAD 请求，GitHub 限流后会等 15 分钟再试，还加了诊断日志。
+
+- **重启提示的 4 个 bug 修了**：① 从下往上滑关闭更新源编辑页时，重启提示会丢——现在滑动关闭也会触发；② 导入到 App 文件夹的插件，提示只弹一次的逻辑会把后面全局插件的重启提示也吃掉——现在“重启提示”和“下次启动生效提示”各算各的一次；③ 签名失败时，“要不要保存更新源”这个询问会丢——现在先显示错误，等错误弹窗关掉再问；④ 取消更新源编辑页还会把源存下来——现在取消就是取消，异步回调里会检查，不再保存。英文提示里句子之间也补了空格（以前是 "Enabled X.Please restart…"）。
+- **软件源有了缓存，打开更快**：以前每次打开都要重新下载全部软件源。现在 15 分钟内再次打开直接用缓存，不重新下载；超过 15 分钟才重新下载。下拉刷新和刷新按钮仍然强制重新下载。缓存和 LiveContainer 自己的 Sources 页共用，任一边刷新过，另一边 15 分钟内也不重复下载。
+- **源刷新间隔可调**：设置页“软件源”分组新增「源刷新间隔」一行：15 分钟 / 1 小时 / 8 小时 / 每次都刷新（默认 15 分钟）。改完下次检查就生效；已缓存的内容不会被清空。
+- **浏览页关闭修了**：独立弹出的浏览页现在能正常关闭。
+- **更新插件前先备份，可回退（Livebox 思路）**：更新插件替换文件之前，先把旧版 `.dylib` 备份一份（放在 Tweaks 文件夹外面的 `LCAppUpdaterTweakBackups` 里，不会出现在插件列表中），每个插件保留最近 3 份。插件管理页有备份时会出现「回退到上一版本」一行，点进去确认后会把备份装回去并重新签名——回退前当前版本也会先备份，所以回退本身也能再回退。回退后插件的已记录版本会清空，下次检查会重新提示更新。备份失败不影响更新（只记一条日志）。
+- **直链/.deb 检查先发 HEAD 请求（Livebox 思路）**：以前每次检查直链或 .deb 更新都要把整个文件下载下来再算 SHA。现在先发一个 HEAD 请求，对比服务器返回的 ETag / Last-Modified / Content-Length 和上次记下的值：没变就直接跳过下载、不提示更新；变了才下载全文再比对。文件名里带版本号（如 `Foo_1.5.0.dylib`）时，跳过下载的情况下也能显示出版本号。服务器不给这些信息、或者 HEAD 请求失败时，仍按老办法下载全文比对——不会因为 HEAD 出问题就误报“没有更新”。
+- **GitHub 限流后会等 15 分钟再试（Livebox 思路）**：以前 GitHub 返回 403/429 只显示一条消息，下次检查马上又去请求。现在遇到 429、或 403 且明确是限流时，会记下“限流到 15 分钟后”，这期间的检查不再发网络请求，直接显示“GitHub API 限流中，请 N 分钟后再试。”；有缓存的源仍用缓存显示。单纯的 403（通常是私有仓库或 Token 不对）不算限流，不会触发等待。
+- **批量更新的卡住检测没做**：看过现有实现后确认不需要——应用的“全部更新”是用户一个一个确认安装的（每次都要回到插件里点继续），插件也没有批量安装，只有批量检查且每次请求都有 25–30 秒超时，不会出现单个更新卡 120 秒没进展的情况。Livebox 的检测是给它自己那种自动串行下载循环用的，上游没有这种循环，所以不加。
+- **新增诊断日志**：设置页新增「诊断」分组，里面有「查看日志」。日志记在 `Caches/LCAppUpdater.log`（上限约 256 KB，满了删掉最旧的一半），记录插件更新检查、插件安装/回退结果、限流、直链 HEAD 跳过下载、源下载失败等；GitHub Token 会写成 `***`、主目录路径会写成 `~`，导出分享是安全的。日志页可以分享导出（系统分享单），也可以清空（先确认）。
+- 其他不变：仓库导入、直链导入、更新弹窗瘦身、重启提示都和 1.5.15 一样；更新仓库仍固定为 RainHuih/LCAppUpdater，不可改。
+
+## v1.5.15 — Restart prompt after import / 导入完提示重启
+
+> EN: Importing or toggling a tweak now prompts to restart LiveContainer (global) or notes next-launch effect (per-app folder), once per page session.
+
+- **问题**：以前从仓库、直链或文件导入新插件后，界面只静悄悄刷新一下，什么也不说；刚导入的全局插件要重启 LiveContainer 才生效，用户不知道，就以为没装上。开关插件也一样：拨一下开关只改了文件名（加/去 `.disabled`），生效同样要重启或等 App 下次启动，却没有任何提示。更新插件时一直有「需要重启」提示（带「立即重启」按钮），导入和开关却没有。
+- **改法**：导入成功后和更新一样：全局插件弹「需要重启」，点「立即重启」就直接重启 LiveContainer，点「稍后」就先不重启；装到某个 App 文件夹里的插件则提示「下次启动对应 App 时生效」。开关插件后也是同一个提示（「已启用/已停用」+ 重启或下次启动）。同一个页面里不管导入还是开关几次，提示只弹一次——前面那次的重启还没做，后面的改动等同一次重启就行。提示会等「保存更新源」这一步走完再弹（点了「不用」，或者保存/取消了更新源编辑页，都会弹），不会为了重启丢了绑定更新源的机会；一次多选几个文件导入也只弹一次。
+- 其他不变：仓库导入、直链导入、更新弹窗瘦身都和 1.5.14 一样。
+
+## v1.5.14 — Import tweaks from GitHub repositories / 导入新插件支持 GitHub 仓库
+
+> EN: Import a tweak from a GitHub repo (asset picker across release history), repo links accepted in Import from URL, optional update-source binding after import.
+
+- **导入新插件现在可以走 GitHub 仓库**：Tweaks 页右上角 + 菜单新增「从 GitHub 仓库导入」。输入仓库名（`owner/repo`）或 GitHub 仓库链接，会列出这个仓库 Release 历史里的 `.dylib`；只有一个就直接用，有多个就点选一个，下载后校验 Mach-O、写入 Tweaks 文件夹并签名，和直链导入一样。
+- **「从链接导入」也认 GitHub 仓库链接**：以前往链接框里粘 GitHub 仓库地址会报错「只支持 .dylib 和 .deb 链接。」。现在粘仓库链接会自动走仓库导入；粘 `.dylib`/`.deb` 直链还是原来的直链导入。
+- **导入完顺手绑更新源**：从仓库导入后会问要不要保存更新源，点「保存」就打开更新源编辑页，仓库和资源名都已按这次导入填好；保存时把这次的 Release 版本一起记下来，所以刚导入的插件不会马上又提示“有更新”。多插件仓库（比如 `dompling/LC-SS-widget-export`）按资源名在 Release 历史里找各自的最新版。
+- 其他不变：直链/.deb 导入、文件导入、更新弹窗瘦身都和 1.5.13 一样。
+
+## v1.5.13 — Slimmer update dialogs / 更新弹窗瘦身：标题不再顶边、日志只显示一小段
+
+> EN: Shorter tweak-update title, version line plus 3-line notes excerpt, app confirm meta merged into one line.
+
+- **插件更新提示**：标题从 "Tweak Update Available" 缩短为 "Update Available"，不再一整行顶到弹窗边缘；正文不再把更新日志全文（最多 1500 字）按正文字号铺满整个弹窗，改成一行版本号（"1.5.12 → 1.5.13"）加最多 3 行小字灰色摘录，完整说明仍在「查看完整说明」里看。
+- **应用安装/更新确认**：版本、大小、发布日期原来各占一行，改成并成一行（"2.3.1 · 40.6 MB · Oct 1, 2026"）；更新日志首行如果只有一个词（比如 "New"），不再单独占一行。交接说明（"交给 LiveContainer 安装……"）仍是小字灰色脚注。
+- 其他不变：跨 Release 多插件匹配、独立管理页、自动匹配 SHA 都和 1.5.12 一样。
+
+## v1.5.12 — Cross-release multi-tweak matching, dedicated Manage pages, reliability / 跨 Release 多插件匹配、独立管理页、可靠性与缓存优化
+
+> EN: Tweak matching scans up to 500 releases by asset name (stable preferred over prerelease), Installed and Tweaks Manage become dedicated pages, shared release-page cache and digest verification.
+
+- **问题**：1.5.11 只看仓库最新的 Release。有些仓库不是把多个插件放进同一个 Release，而是不同 Release 分别发布不同插件；这时旧插件会在最新 Release 里找不到自己的 `.dylib`，或者被最新 Release 里唯一的另一个 `.dylib` 顶替。
+- **改法**：检查更新和保存更新源时，改为最多扫描最近 500 个 Release，按资源名在历史中找到这个插件自己的最新 Release。显式填写的资源名必须精确命中；没填时优先找与已安装文件同名的资源；整个历史只有一个不同 `.dylib` 时才自动采用，否则要求指定资源名，不再随便拿别的插件。
+- **版本优先级**：同一个资源出现在多个 Release 时，优先使用最新稳定版；只有没有稳定版时才使用最新 pre-release。比如 `dompling/LC-SS-widget-export` 最新稳定版是 `LCFloatingMenu.dylib`，较早的 pre-release 里还有 `SideStoreTranslator.dylib`，现在两个插件可以各自正确检查和更新。
+- **已安装页 Manage 改为独立管理页**：不再弹出拥挤的系统菜单。管理页会显示应用图标、版本、包名、更新状态和当前更新源，并分组提供更新、重装、绑定/更换/解除绑定、复制包名和卸载。绑定失效、共享应用不可卸载等状态也会直接说明；绑定或解绑后页面和已安装列表会同步刷新。
+- **Tweaks 页管理也改为独立页面**：点击插件不再弹出更新/更新源/重命名/删除挤在一起的系统菜单，而是进入插件管理页；更新、检查更新、设置/编辑更新源、查看版本和文件信息、重命名、删除都分组展示。文件夹仍点击进入内容，长按改为进入文件夹管理页；列表里的更新按钮和启用开关继续保留。`TweakLoader.dylib` 显示为只读信息页，Framework 不显示更新相关操作。
+- **可靠性优化**：同一仓库多个插件的批量检查会复用 60 秒内的 Release 分页，并合并同时进行的相同请求，减少 GitHub 限流；检查失败会清掉旧的“有更新”结果；更新完成时即使页面已经关闭也会清理缓存和解包目录。GitHub 更新在替换前会校验文件大小，并在 Release 提供 digest 时校验 SHA-256。
+- 其他不变：直链/.deb 自动匹配 SHA、多资源选择、签名与回滚流程都和 1.5.11 一样。
+
+## v1.5.11 — SHA auto-match after adding a link; multiple tweaks per repo / 加链接后自动匹配 SHA；一个仓库多个插件
+
+> EN: Direct/.deb sources download once on save to record the real SHA; multi-dylib repos get asset picking / same-name matching / explicit errors, and unchanged assets no longer prompt.
+
+- **加直链/.deb 链接后自动匹配 SHA**：以前绑了直链或 .deb 链接后，Tweaks 是拿磁盘上那个文件（导入时改过 rpath、重新签过名）的哈希去和链接里的文件比，肯定对不上，于是马上提示有更新，只能把同一个版本重装一遍才认。现在点「保存」后会先下载一次链接，把链接里那个文件的 SHA 记成已安装的 SHA，再回到列表检查——版本没变就不会再催你重装。下载失败会提示你（源已经保存了），下次检查仍可能提示更新，重装一次即可。
+- **一个仓库里有多个插件**：比如一个仓库的 Release 里同时挂了两个 .dylib。以前没填资源名就默认拿第一个，很容易把另一个插件装到这个插件头上。现在分三层解决：① 保存 GitHub 更新源时如果没填资源名，会先拉一下最新 Release 的 .dylib 列表，只有一个就自动填上，有多个就让你点选；② 检查更新时，没填资源名会优先找和你这个插件同名的文件；③ 实在分不清就报错「这个 Release 里有多个 .dylib，请在更新源里指定资源名。」，不会再悄悄装错。
+- **同仓库多插件不再每次全提示更新**：几个插件共用一个仓库版本号，以前仓库一发新版，所有插件都提示更新，哪怕其中某个文件根本没变。现在检查时会拿 GitHub 给的那个文件的 SHA（Release 资产自带）和你已装的 SHA 比，文件没变就不提示，只提示真正变了的那个。没有 SHA 的老 Release 还是按版本号比。
+- 其他不变：自身更新、GitHub 授权区都和 1.5.10 一样。
+
+## v1.5.10 — Self-update no longer leaves a stale tweak version / 自身更新后，Tweaks 里不再显示旧版本催更新
+
+> EN: Self-update writes the new version and SHA into the tweak registry and clears the cached update result.
+
+- **问题**：插件自己也在 Tweaks 列表里。走自身更新升到新版本后，Tweaks 里还是显示旧版本，还提示有更新。根因：Tweaks 显示的版本号存在 `LCAppUpdaterTweakSources` 登记表里，只有走 Tweaks 自己的安装流程才会写；自身更新是直接替换 dylib 文件，没经过 Tweaks，所以登记表里的版本一直停在旧的，Tweaks 一比就觉得有更新。
+- **改法**：自身更新替换成功后，顺手把新版本号和下载包的 SHA 写进登记表，并把之前缓存的那条「有更新」结果清掉。这样 Tweaks 里显示的就是新版本，也不会再催你更新刚升好的插件。
+- 其他不变：GitHub 授权区、自身更新进度、弹窗小字说明都和 1.5.9 一样。
+
+## v1.5.9 — GitHub Access redesign / GitHub 授权区按 dompling 的设计重做
+
+> EN: Read-only account/token status rows with dialog editing, Verify connection, and confirmed credential clearing; token storage unchanged.
+
+- **不再有内嵌的 Token 输入框**：1.5.7/1.5.8 两轮修对齐（图标错位、图标和文字重叠）都没修利索，根子是安全输入框 + 眼睛 + 标签塞在表格行里本身就难摆。改成 dompling/LC-SS-widget-export（LCFloatingMenu 的 GitHub 访问页，AGPL，只借鉴做法，没抄代码）的做法：表格里只显示状态，编辑走弹窗。
+- **状态只读显示**：「账号：RainHuih / 未配置」「Token：已保存 / 未配置」，一眼看清，不用再盯着一长串圆点猜。
+- **编辑账号与 Token**：点开弹窗，两个框——账号（可选）、Token（留空保留原值）。账号是新存的，只用来核对 Token 对应的是不是这个用户；保存后 Token 不会留在弹窗里。
+- **验证连接**：替代原来的「测试 Token」。有 Token 才去调 `api.github.com/user`；成功显示「连接成功，当前账号：RainHuih」，同时在行下面留一行结果；如果填了账号但 Token 对不上，就提示「Token 对应的账号与已配置账号不一致，请检查账号或 Token。」；没 Token 先提示去配置。
+- **清除凭据**：替代原来的「清除 Token」，现在先弹确认框再清，账号和 Token 一起清掉，之后走匿名访问。
+- **没变的地方**：Token 还是存在 LiveContainer 的 UserDefaults 里（和以前一样，没悄悄挪去钥匙串——dompling 是放钥匙串的，我们这版没动存储）；配置备份照旧不导出 Token，账号可以备份（就是个公开用户名）；「Token 说明」里补了一句账号是可选的。
+- 另外顺手修了一个旧文案：Token 失效的报错之前写的是「请在源管理中重新填写」，现在改成「请在设置中重新填写」。
+
+## v1.5.8 — Fix 1.5.7 token-row misalignment and duplicate icon / 修 1.5.7 Token 行的错位与重复图标
+
+> EN: Token row icon uses the system cell image view (no more layoutMarginsGuide anchoring) and a lock symbol distinct from Test Token.
+
+- **错位**：1.5.7 给 Token 行加的图标钉在 `layoutMarginsGuide.leading` 上，但这个锚点在设置页的表格里是 52pt——正好是文字起始位置，不是图标位置，所以图标和「Token」都往右跑了一大截。改法：图标改用系统 `cell.imageView`，由 UIKit 和下面几行摆在完全一样的位置；「Token」文字本来就该钉在 layoutMargins 上（52pt，和「Test Token」对齐），保持不动。真机截图实测：图标墨色起点从 52.7pt 回到 21pt，文字起点 52.3pt，和下面几行一致。
+- **重复图标**：Token 行的图标从钥匙换成锁（`lock`），因为「Test Token」行已经是钥匙，两个一样分不出来。
+- 其他不变：掩码短显示、自身更新进度、弹窗小字说明都和 1.5.7 一样。
+
+## v1.5.7 — Self-update progress, dialog footnote styling, token row / 自身更新显示进度、弹窗说明小字、Token 行图标与短显示
+
+> EN: Live self-update download percentage, smaller gray handoff footnote in install dialogs, token row icon and masked short display.
+
+- **自身更新显示进度**：点「立即更新」后不再是一行静止的文字。下载改成带回调的下载任务，弹窗实时显示下载百分比（`正在下载 LCAppUpdater.dylib… 45%`；拿不到总大小时显示已下载字节数），下完后显示「正在校验并签名…」，直到完成。下载走和原来一样的临时会话与重定向规则，Token 只发往 api.github.com；校验（Mach-O、大小）与替换签名流程不变。
+- **安装/更新弹窗的说明文字**：交接说明（「将关闭本界面并交给 LiveContainer 安装……」）现在是小一号的灰色字（正文 13pt，说明 12pt 灰），和上面的版本/大小/更新说明区分开。全部更新弹窗同样处理。如果系统不支持，自动退回原来的纯文本显示。
+- **GitHub Token 行**：前面加了钥匙图标，和下面几行一致；保存后不再显示整串 Token，只显示短的掩码形式（前 4 位…后 4 位，如 `ghp_…X7k2`，实际显示为一小串圆点），点进输入框编辑时才恢复完整 Token 再保存。清空 Token 后恢复占位提示。
+- 其他不变：悬浮按钮挂载方式、客 App 门禁、备份内容白名单（Token 永不进备份）都和 1.5.6 一样。插件更新（Tweaks 页）的进度弹窗这次没改，还是原来的静态提示。
+
+## v1.5.6 — Install dialog and Settings cleanup / 安装/更新弹窗与设置页去冗余
+
+> EN: Markdown markers stripped in confirm dialogs, bold default button, redundant Settings explanations removed behind explicit info dialogs.
+
+- **安装/更新确认弹窗**：更新说明先去掉 Markdown 标记再显示，`## What's Changed` 这类标题不再原样出现；「将关闭本界面并交给 LiveContainer 安装」那句说明和更新说明之间空了一行，不再像更新说明的续句；「更新/安装」按钮现在是加粗的默认按钮；全新安装时不再显示 `? → 1.3.2`，直接显示版本号。全部更新弹窗同样处理。
+- **设置页 GitHub 授权**：删掉了「测试 Token」行下面的说明文字和分区底部的「Token 仅用于访问 GitHub API，保存在本地。」——完整说明本来就在带 ⓘ 图标的「Token 说明」里，点开就能看；测完 Token 后结果仍显示在行下面。
+- **设置页配置备份**：两行下面的说明文字删掉了。点「备份配置」先弹出说明（导出什么、Token 不包含在内），再点「导出」才打开文件选择器；点「恢复配置」同样先看说明，再点「选择文件」。
+- 其他不变：悬浮按钮挂载方式、客 App 门禁、备份内容白名单（Token 永不进备份）都和 1.5.5 一样。
+
+## v1.5.5 — Fix 1.5.4 flicker: floating button mount point / 修 1.5.4 的闪烁：悬浮按钮不再和 LCGridLayout 抢最上层
+
+> EN: Floating button moves to the host tab-bar controller's view so it no longer fights LCGridLayout's overlay for the top layer.
+
+- **1.5.4 的挂载点选错了**：按钮挂在「我的应用」页自己的视图里，而 LCGridLayout 的网格覆盖层也挂在同一个视图里，两个定时器（0.1 秒和 0.15 秒）轮流把各自的视图置顶，按钮就被网格盖住又露出来，一直闪烁；盖住的时候网格图标还会抢走按钮的点击。现在按钮改挂在宿主标签栏控制器的视图上，比页面高一级，结构上就在 LCGridLayout 的覆盖层之上，两个定时器不再抢同一个父视图，不会再打架。打开其他 App 时按钮照样消失（整个标签栏控制器都离屏），只在应用列表页显示。
+- 按钮本身的大小、图标、拖动吸附、角标、红点都不变；客 App 门禁（`lcGuestAppId`）保持 1.5.4 的做法。
+
+## v1.5.4 — Floating button hides with guest apps / 悬浮按钮打开其他 App 时消失，按 LCGridLayout 的方式
+
+> EN: Button mounts in the host page instead of its own window and respects the `lcGuestAppId` guest-app gate.
+
+- **悬浮按钮不再用独立窗口**：以前按钮挂在自己单独的窗口里（层级比正常窗口高 75），打开其他 App 时它还浮在客 App 上面。现在按 LCGridLayout 的方式，按钮直接挂在宿主「我的应用」页自己的视图里——客 App 打开时宿主页离屏，按钮自然跟着消失；回来时 0.15 秒轮询重新挂载并置顶，SwiftUI 在底下重建页面也不怕。按钮本身的大小、图标、拖动吸附、角标、红点都不变。
+- **客 App 门禁补上 `lcGuestAppId`**：按 LCGridLayout 的 `LGHost()`，`NSUserDefaults.lcGuestAppId` 非空就判定为客 App 环境，不装悬浮按钮。以前只看 `guestAppInfo`，它为空时拦不住。
+
+## v1.5.3 — Real Markdown rendering: headings and lists / 真正渲染 Markdown：标题和列表
+
+> EN: Line-based block rendering (headings, bullet/numbered lists, paragraphs) with system inline parsing, shared by notes pages and dialogs.
+
+- **Markdown 渲染重做**：1.5.2 直接把整段说明交给系统 Markdown 解析，但系统解析器是把标题、列表、段落结构存成 presentationIntent，文本框和标签根本不渲染它——所以标题还是正文字号、列表没有圆点、段落还粘在了一起，看着和没渲染一样。现在改成按行自己处理块结构：`##` 标题按级放大加粗、`-` 列表换成圆点并缩进、`1.` 有序列表保留编号、空行保留分段；行内的加粗、斜体、行内代码、链接仍走系统解析。完整更新说明页、版本说明预览、更新提示弹窗都用同一份渲染。
+
+## v1.5.2 — Fix grabber overlap, Markdown notes / 修复顶部小横条压住「全部更新」按钮、更新说明渲染 Markdown
+
+> EN: Sheet top inset so the grabber no longer covers Update All; release notes rendered as Markdown with plain-text fallback.
+
+- **修复顶部小横条重叠**：管理器以 sheet 方式弹出时，系统的小横条（拖动把手）和导航栏的按钮挤在同一行，压住了「全部更新」按钮。现在给整个标签页加了 16pt 顶部间距，导航栏下移、小横条保留，顶部不再重叠。
+- **更新说明渲染 Markdown**：更新说明（GitHub Release 内容本身就是 Markdown）以前是原样显示，`##`、`-`、`**` 这些标记都露在外面。现在完整更新说明页、版本说明预览和更新提示弹窗都用系统自带的 Markdown 解析渲染：标题、加粗、列表、链接、行内代码都正常显示；解析失败时回退到纯文本。说明预览里标题字号压到和正文一样，不会撑乱格子；Token 说明页是普通说明文字，保持纯文本不变。
+
+## v1.5.1 — Smaller Manage, source linking, exact cache times, launch self-check, folders, config backup / 管理更小、绑定更新源、精确缓存时间、启动自检、Tweaks 新建文件夹、软件源快捷添加、配置备份
+
+> EN: Manage capped at 4 actions, bind unmatched apps to update sources, cache times to the second, once-per-launch self-update check, fixed update repo, Tweaks New Folder, Sources + button, tab re-tap pops to root, config backup/restore (token never exported).
+
+- **「管理」弹窗更小**：最多 4 个操作 + 取消。版本历史和复制包名移出弹窗——点行本身就能打开版本页，版本页新增「包名」一行，点它可复制包名。
+- **「管理」新增绑定更新源**：没有匹配到更新源的已安装应用，可以把软件源里的应用（或手动输入的 GitHub 仓库 / JSON 源地址）绑定为它的更新源，绑定后参与更新检查；已绑定的应用可以在弹窗里更换绑定或解除绑定。绑定存在本地（`LCAppUpdaterAppBindings`），绑定的源被删后应用自动恢复未匹配状态。
+- **缓存时间精确到秒**：上次刷新、源详情和每源「刷新于」都显示精确时间加相对时间，例如「11月30日 11:02:33（3分12秒前）」。
+- **启动自动检查插件更新**：首次打开插件界面时自动检查一次插件自身更新（每小时最多检查一次，不弹提示）。有新版本时悬浮按钮左上角出现一个红点，设置页顶部卡片里也能看到。
+- **更新仓库不可改**：设置页不再显示或编辑更新仓库，插件自更新固定使用默认仓库 `RainHuih/LCAppUpdater`（旧版本保存过的自定义仓库不再生效）。
+- **设置页文字精简**：各分组的说明缩短为一行；完整的 Token 说明移到「Token 说明」详情页，Token 保存/测试/清除功能不变。
+- **Tweaks 页新增「新建文件夹」**：右上角「+」菜单里，根目录可以新建文件夹（名称不能为空、不能包含 `/`、不能以 `.` 开头、不能重名）。
+- **Tweaks 页「检查更新」改为图标按钮**：文字按钮改为 `arrow.clockwise` 图标，检查中仍会禁用。
+- **软件源页新增「+」按钮**：右上角刷新图标旁新增添加按钮，和「源管理」里一样打开添加源流程，添加后列表自动刷新。
+- **点标签页回到该页首页**：切换标签页或重复点当前标签页时，该页回到自己的首页，不再停留在之前打开的子页面（例如设置 > 源管理后切走再点回来，回到设置首页）。
+- **设置页新增「配置备份」**：可以把插件的配置导出为 `LCAppUpdater.json`（通过文件 App 保存到本地或 iCloud 云盘），也可以从备份文件恢复。备份内容只有：JSON 软件源、GitHub 仓库源、插件更新源、应用绑定、语言、悬浮按钮位置；**GitHub Token 不会进备份文件**，待安装队列、缓存、原始下载哈希等临时状态也不备份。恢复时只写入白名单里的键，文件里即使有 Token 或别的键也会被忽略；不是备份文件或一项都恢复不了时会明确报错。恢复后源和绑定立即生效，语言和悬浮按钮位置在下次打开插件时生效。（1.5.17 起备份还包含下载保留份数；1.5.19 起包含悬浮按钮显示页面，恢复后立即生效；1.5.20 起包含软件源页布局与排序，恢复后下次打开软件源页生效。）
+
+## v1.5.0 — Tighter UI, Settings redesign, Installed Manage / 界面收紧、设置页重构、已安装页「管理」
+
+> EN: Settings header card and grouped rows, tighter list layouts, per-row Manage (update / reinstall / history / copy bundle ID / uninstall), Copilot review fixes.
+
+- **修复设置页更新按钮重叠**：更新按钮不再放在表格行的 `accessoryView`（Auto Layout 按钮在那里会被摆到行首、盖住标题），改为放在顶部卡片里用 Auto Layout 正常布局。
+- **设置页重构**：顶部新增卡片（图标 + 插件名 + 当前版本 + 更新状态一目了然，新版本时卡片右侧就是更新按钮）；三个分组——软件源、插件更新、GitHub 授权——每行带 SF Symbol 图标；Token 改为「Token + 安全输入框 + 眼睛」的一行卡片，不再留大片空白；版本号和关于信息移到卡片里，不再单独成行。所有原有功能（源管理、自更新检查/安装/更新说明、仓库编辑、Token 保存/测试/清除）保持不变。
+- **三页布局收紧**：更新 / 已安装 / 软件源的行距和内边距收紧；行内不再重复显示包名和来源（详情页里都有），更新行只保留大小和发布日期，源行不再显示 URL（详情页里有完整地址）。
+- **已安装页新增「管理」按钮**：每行一个「管理」按钮，点开可选择更新到新版本、重装、查看版本历史、复制包名或卸载。卸载前会确认，存在应用数据时可选择是否一并删除；共享应用不提供卸载。注意：钥匙串里的残留项无法从插件中清除（LiveContainer 的清理方法是 Swift 内部方法，插件调不到），卸载后 LiveContainer 自己的应用列表在下次打开时刷新。
+- **Copilot 代码审查修复（PR #4 的 9 条）**：重定向到 `api.github.com` 时也要求 HTTPS（Token 不再可能发到明文请求）；停用/启用插件时也迁移原始下载哈希，不再误报更新；.deb 导入替换已有插件时也记录原始哈希；.deb 更新装到选中插件的实际路径（改名/停用过的插件不再装错位置）；.framework 导入时校验可执行文件名，解析符号链接并拒绝指向包外的文件；删除/重命名/停用插件时清理对应的缓存检查结果（含文件夹子项）；确认更新或安装进行中时，批量重查不会删掉正在用的解包目录；文件夹页面的检查结果即使中途返回上级页面也会保存；根页批量检查完成后，当前可见的文件夹页面也会刷新。
+
+## v1.4.1 — Copilot review fixes / Copilot 代码审查修复
+
+> EN: Token only sent to api.github.com, .deb hardening, update-source cache invalidation, working .framework import, folder-page check results.
+
+- **安全**：GitHub Token 只发给 `api.github.com`，直链 / .deb 下载不再携带 Token；替换安装时也会先修 rpath（和导入一致），再校验、重命名、签名。
+- **.deb**：损坏的 gzip 不再可能死循环；装包时拒绝 `TweakLoader.dylib`；已停用的插件更新后保持停用（不再在旁边多装一个启用版）；签名失败的包会明确报错，不再报“成功”。
+- **更新源**：保存新源会立即丢弃旧源的缓存结果，确认更新时会校验结果是否属于当前源；导入时记录原始下载哈希，保存更新源后不再误报“有更新”。
+- **.deb 检查不留垃圾**：没变化的包检查完就删掉解包临时目录；有更新的包在结果被替换/丢弃或安装完成时清理。
+- **.framework 导入**：从文件导入 `.framework` 现在真的能装了（校验可执行文件是 arm64 Mach-O，整包复制、修 rpath、签名；签名失败会明确提示）。
+- **插件页体验**：根页批量检查的结果在文件夹页面里也能看到；长按文件夹可以重命名或删除（点按仍是进入文件夹）。
+
+## v1.4.0 — Tweaks management and updates / Tweaks 管理与更新
+
+> EN: New Tweaks tab: global/per-app tweaks, enable/disable/rename/delete, per-tweak update sources (GitHub / direct / .deb) with backup and rollback, import from files or links, batch check and signing.
+
+- **新增「插件」页（第 4 个标签）**：取代 LiveContainer 自带 Tweaks 页的全部功能。顶部是全局 Tweaks，下面按 App 分组（每个文件夹对应一个 App 的插件组）；点文件夹进入该组。行内显示文件名、大小、修改日期、启用状态和已记录的版本（未记录时显示「未知版本」）。`.framework` 也会列出，可以停用/删除，但不支持更新检查。
+- **启用/停用/删除/重命名**：开关直接改名（加/去掉 `.disabled` 后缀），和 LiveContainer 的机制一致；删除前会确认；重命名文件夹时会提示使用它的 App 需要重新选择文件夹。`TweakLoader.dylib` 是 LiveContainer 自带的加载器，不参与这些操作。
+- **更新源（每个插件单独设置）**：支持三种：GitHub Releases（填 owner/repo，可选资源名，默认自动选 `.dylib` 附件）、直链 `.dylib`、`.deb`。GitHub 按版本号比较；直链和 .deb 下载后按文件哈希比较。当前版本未知时，会直接提示安装最新版。更新前先确认（旧版本/哈希 → 新版本/哈希、大小），安装流程和插件自更新一样：下载 → Mach-O 校验 → 备份 → 原子替换 → 重新签名，签名失败自动回滚旧插件。
+- **导入**：右上角 `+` 号可从文件 App 导入 `.dylib` / `.deb` / `.framework`，或粘贴链接导入；导入后会尝试修 rpath 并签名，从链接导入时可顺手把链接保存为该插件的更新源。
+- **批量操作**：「检查更新」一次检查当前页所有已设更新源的插件；「为当前文件夹签名」对该文件夹里所有已启用的 `.dylib` 重新签名。
+- **生效说明**：全局插件更新后需要重启 LiveContainer（会提供重启按钮）；App 分组里的插件更新后，下次启动对应 App 时生效，不用重启 LiveContainer。
+- **.deb 限制**：只支持 `data.tar.gz` 或 `data.tar` 的 .deb，`tar.xz` / `tar.zst` 压缩的会明确报错；单个 .deb 里有多个 .dylib 时会全部装进同一文件夹，并共用同一个更新源。
+- **诚实说明**：LiveContainer 自带的 Tweaks 标签页还在（插件无法在不挂钩 SwiftUI 的前提下去掉它），但本插件已覆盖它的全部功能：浏览、启用/停用、删除、导入、签名和更新。
+
+## v1.3.1 — Restore fixed sizes, Settings cleanup / 恢复固定尺寸，清理设置页
+
+> EN: Row pills back to fixed 68×30, badges 54×20 / 40×20, Add Source CTA 132×36; floating-button settings section removed.
+
+- **行内操作按钮恢复固定尺寸**：安装 / 更新 / 重装按钮回到 68×30（圆角 15），类型角标 54×20、「当前」角标 40×20，添加源按钮回到 132×36；1.3.0 的自适应最小尺寸（44pt 高）已撤销。
+- **设置页清理**：删掉「界面与显示 · 入口与悬浮按钮」区（长按入口诊断行、悬浮按钮说明行及底部说明）。悬浮按钮不可隐藏是产品决定，不再需要设置页展示。
+
+## v1.3.0 — Interaction improvements / 交互改进
+
+> EN: Floating button always on (cannot be hidden), Update All with pending queue, search, confirm-before-install, status timestamps and per-source retry, autosaving token/repo settings, source add preview, accessibility labels.
+
+- **悬浮按钮常驻，不可隐藏（产品决定）**：1.3.0 起「应用」页的悬浮按钮没有开关、不能隐藏、也没有长按隐藏。之前关掉按钮的用户装上 1.3.0 后按钮一定会重新出现（旧开关存在 UserDefaults 里，重装 1.2.5 是清不掉的，这就是之前“重装也找不回来”的原因；1.3.0 启动时会删掉这个旧键）。
+- **更新页**：新增「全部更新」按钮和搜索；列表行显示包大小、发布日期和更新说明首行；点「更新 / 安装 / 重装」前先弹确认框（版本、大小、日期、说明摘要）。
+- **全部更新不断链**：批量确认后逐个交给 LiveContainer 安装；中途被打断时，未装完的会记在待安装队列里，下次打开插件顶部有横幅，点按可继续下一个。
+- **状态可见**：更新 / 已安装 / 软件源页顶部都显示上次刷新时间和用缓存的源数量；源异常警告会点名是哪个源，点按直接打开该来源的详情页；每个源可单独「重试」，不用全量刷新。
+- **设置**：Token 和自更新仓库改为输完即保存，不再有点「保存」才生效、关掉就丢的问题；Token 可点眼睛显示/隐藏，可「测试 Token」并显示 GitHub API 剩余额度；更新说明不再截断，可点开全文查看。
+- **添加源**：先预览（源名 + 应用/版本数）再确认添加；失败时在输入框下方红字提示，不会触发全量刷新。
+- **无障碍与适配**：操作按钮按标题自适应宽度（最小 44pt 高），长标题不再截断；更新/安装操作有轻触反馈，添加源、Token 测试通过有成功反馈；操作按钮有了明确的 VoiceOver 名称（“更新 XX 到 x.y.z”），与点行进入详情区分开；已安装页图标改为 `apps.iphone`。
+- **备用入口**：长按 LiveContainer 底部标签栏仍可打开本插件；1.3.0 补了窗口级兜底（底部约 100pt 区域长按），即使底部栏不是标准 UITabBar 也能触发；设置页「界面与显示」会显示该入口当前是“已挂接标签栏”还是“窗口级兜底已启用”。

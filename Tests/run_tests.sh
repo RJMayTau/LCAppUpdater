@@ -150,3 +150,89 @@ xcrun clang \
   -o "$HIT_POLICY_OUT"
 
 "$HIT_POLICY_OUT"
+
+COLLAPSE_POLICY_OUT="${TMPDIR:-/tmp}/lcappupdater-collapse-policy-tests"
+
+xcrun clang \
+  -fobjc-arc \
+  -framework Foundation \
+  -framework CoreGraphics \
+  -I "$ROOT/Sources" \
+  "$ROOT/Sources/LCUpdaterCollapsePolicy.m" \
+  "$ROOT/Tests/LCUpdaterCollapsePolicyTests.m" \
+  -o "$COLLAPSE_POLICY_OUT"
+
+"$COLLAPSE_POLICY_OUT"
+
+BATCH_POLICY_OUT="${TMPDIR:-/tmp}/lcappupdater-batch-policy-tests"
+
+xcrun clang \
+  -fobjc-arc \
+  -framework Foundation \
+  -I "$ROOT/Sources" \
+  "$ROOT/Sources/LCUpdaterVersionOrder.m" \
+  "$ROOT/Sources/LCUpdaterBatchPolicy.m" \
+  "$ROOT/Tests/LCUpdaterBatchPolicyTests.m" \
+  -o "$BATCH_POLICY_OUT"
+
+"$BATCH_POLICY_OUT"
+
+xcrun clang -fobjc-arc -framework Foundation -I "$ROOT/Sources" \
+  "$ROOT/Sources/LCUpdaterSourceDecode.m" "$ROOT/Sources/LCUpdaterBundledKeystream.m" "$ROOT/Sources/LCUpdaterLocalization.m" \
+  "$ROOT/Tests/LCUpdaterSourceDecodeTests.m" -o "${TMPDIR:-/tmp}/lcappupdater-decode-tests"
+"${TMPDIR:-/tmp}/lcappupdater-decode-tests"
+
+AUTO_CHECK_OUT="${TMPDIR:-/tmp}/lcappupdater-auto-check-policy-tests"
+
+xcrun clang \
+  -fobjc-arc \
+  -framework Foundation \
+  -I "$ROOT/Sources" \
+  "$ROOT/Sources/LCUpdaterAutoCheckPolicy.m" \
+  "$ROOT/Tests/LCUpdaterAutoCheckPolicyTests.m" \
+  -o "$AUTO_CHECK_OUT"
+
+"$AUTO_CHECK_OUT"
+
+GITHUB_SEARCH_OUT="${TMPDIR:-/tmp}/lcappupdater-github-search-tests"
+
+xcrun clang \
+  -fobjc-arc \
+  -framework Foundation \
+  -I "$ROOT/Sources" \
+  "$ROOT/Sources/LCUpdaterGitHubSearchPolicy.m" \
+  "$ROOT/Tests/LCUpdaterGitHubSearchPolicyTests.m" \
+  -o "$GITHUB_SEARCH_OUT"
+
+"$GITHUB_SEARCH_OUT"
+
+TRANSLATION_OUT="${TMPDIR:-/tmp}/lcappupdater-translation-tests"
+
+xcrun clang \
+  -fobjc-arc \
+  -framework Foundation \
+  -framework Security \
+  -I "$ROOT/Sources" \
+  "$ROOT/Sources/LCUpdaterTranslation.m" \
+  "$ROOT/Tests/LCUpdaterTranslationTests.m" \
+  -o "$TRANSLATION_OUT"
+
+"$TRANSLATION_OUT"
+
+UNLOCK_POLICY_OUT="${TMPDIR:-/tmp}/lcappupdater-unlock-policy-tests"
+
+xcrun clang \
+  -fobjc-arc \
+  -framework Foundation \
+  -I "$ROOT/Sources" \
+  "$ROOT/Sources/LCUpdaterUnlockPolicy.m" \
+  "$ROOT/Tests/LCUpdaterUnlockPolicyTests.m" \
+  -o "$UNLOCK_POLICY_OUT"
+
+"$UNLOCK_POLICY_OUT"
+
+SPEED_IPA_OUT="${TMPDIR:-/tmp}/lcappupdater-speed-ipa-tests"
+xcrun clang -fobjc-arc -framework Foundation -I "$ROOT/Sources" \
+  "$ROOT/Sources/LCUpdaterDownloadSpeedPolicy.m" "$ROOT/Sources/LCUpdaterIPAInfo.m" \
+  "$ROOT/Tests/LCUpdaterSpeedIPAInfoTests.m" -lz -o "$SPEED_IPA_OUT"
+"$SPEED_IPA_OUT"

@@ -2,6 +2,7 @@
 // Copyright (c) 2026 LCAppUpdater contributors. MIT License.
 
 #import "LCUpdaterSelfUpdate.h"
+#import "LCUpdaterAutoCheckPolicy.h"
 #import "LCUpdaterCore.h"
 #import "LCUpdaterLocalization.h"
 #import "LCUpdaterLog.h"
@@ -39,6 +40,13 @@ static const NSUInteger LCUpdaterReleasePageCacheLimit = 200;
 /// 1.5.16: how long GitHub checks stay paused after a rate limit.
 static const NSTimeInterval LCUpdaterGitHubRateLimitBackoff = 15 * 60;
 static NSString * const LCUpdaterGitHubRateLimitedUntilKey = @"LCAppUpdaterGitHubRateLimitedUntil";
+/// Last finished plugin check (succeeded + offer fields), persisted
+/// so an interval-skip after relaunch restores the result instead
+/// of reporting "never checked" forever — without it an empty
+/// update set could never be authoritative and the notification
+/// dedupe fingerprint never cleared.
+static NSString * const kLastPluginCheckResultKey =
+    @"LCAppUpdaterLastPluginCheckResult";
 
 typedef void (^LCUpdaterReleasePageCompletion)(NSArray<NSDictionary *> * _Nullable releases,
                                                NSError * _Nullable error);
@@ -125,7 +133,7 @@ didCompleteWithError:(NSError *)error {
 @end
 
 static NSError *LCUpdateError(NSString *message) {
-    return [NSError errorWithDomain:@"LCAppUpdater.SelfUpdate" code:1 userInfo:@{NSLocalizedDescriptionKey: message ?: LCLocalized(@"更新失败")}];
+    return [NSError errorWithDomain:@"LCAppUpdater.SelfUpdate" code:1 userInfo:@{NSLocalizedDescriptionKey: message ?: LCLocalized(@"Update Failed")}];
 }
 
 /// YES when a GitHub API response says "rate limit": a Retry-After header,
@@ -225,12 +233,12 @@ static NSString *LCStripTag(NSString *tag) {
     LCUpdaterAuthRedirector *_redirector;
     dispatch_queue_t _queue;
     NSMutableArray *_pending;
-    NSDate *_lastAttempt;
     BOOL _checking;
     // Channel the cached _latestInfo was fetched under. An offer from
     // the other channel must never be shown or installed.
     BOOL _latestInfoBetaChannel;
     BOOL _lastCheckSucceeded;
+    BOOL _lastCheckBetaChannel;
     // Explicit: the custom latestInfo getter stops ivar synthesis.
     LCUpdaterSelfUpdateInfo *_latestInfo;
     // 1.5.7: the download session for an in-flight self-update install,
@@ -274,7 +282,7 @@ static NSString *LCStripTag(NSString *tag) {
     if (until) {
         minutes = MAX(1, (NSInteger)ceil([until timeIntervalSinceNow] / 60.0));
     }
-    return LCLocalizedFormat(@"GitHub API 限流中，请 %ld 分钟后再试。", (long)minutes);
+    return LCLocalizedFormat(@"GitHub API rate-limited. Minutes until retry: %ld.", (long)minutes);
 }
 
 + (BOOL)responseIndicatesGitHubRateLimit:(NSHTTPURLResponse *)response data:(NSData *)data {
@@ -283,6 +291,78 @@ static NSString *LCStripTag(NSString *tag) {
         json = [NSJSONSerialization JSONObjectWithData:data options:0 error:nil];
     }
     return LCUpdaterResponseIndicatesRateLimit(response, json);
+}
+
+- (void)restorePersistedCheckResult {
+    NSDictionary *stored = [[NSUserDefaults standardUserDefaults]
+        dictionaryForKey:kLastPluginCheckResultKey];
+    if (![stored[@"succeeded"] respondsToSelector:@selector(boolValue)] ||
+        ![stored[@"succeeded"] boolValue]) {
+        return;
+    }
+    _lastCheckSucceeded = YES;
+    _lastCheckBetaChannel =
+        [stored[@"betaChannel"] respondsToSelector:@selector(boolValue)]
+            ? [stored[@"betaChannel"] boolValue]
+            : LCUpdaterBetaChannelEnabled();
+    NSString *version = [stored[@"version"] isKindOfClass:[NSString class]]
+        ? stored[@"version"] : nil;
+    if (!version.length) {
+        return;
+    }
+    LCUpdaterSelfUpdateInfo *info = [[LCUpdaterSelfUpdateInfo alloc] init];
+    info.version = version;
+    info.tagName = [stored[@"tagName"] isKindOfClass:[NSString class]]
+        ? stored[@"tagName"] : version;
+    info.notes = [stored[@"notes"] isKindOfClass:[NSString class]]
+        ? stored[@"notes"] : nil;
+    NSString *browser = [stored[@"browserDownloadURL"]
+        isKindOfClass:[NSString class]] ? stored[@"browserDownloadURL"] : nil;
+    NSString *api = [stored[@"apiAssetURL"] isKindOfClass:[NSString class]]
+        ? stored[@"apiAssetURL"] : nil;
+    info.browserDownloadURL = browser.length
+        ? [NSURL URLWithString:browser] : nil;
+    info.apiAssetURL = api.length ? [NSURL URLWithString:api] : nil;
+    info.size = [stored[@"size"] isKindOfClass:[NSNumber class]]
+        ? stored[@"size"] : nil;
+    info.isPrerelease =
+        [stored[@"isPrerelease"] respondsToSelector:@selector(boolValue)]
+            ? [stored[@"isPrerelease"] boolValue] : NO;
+    info.assetSHA256 = [stored[@"assetSHA256"]
+        isKindOfClass:[NSString class]] ? stored[@"assetSHA256"] : nil;
+    // Recompute against the now-installed version: the plugin may
+    // have been updated since the result was persisted.
+    info.isNewer = LCVersionIsOlder(self.installedVersion, nil,
+                                    version, nil);
+    _latestInfo = info;
+    _latestInfoBetaChannel = _lastCheckBetaChannel;
+}
+
+- (void)persistCheckResultWithInfo:(LCUpdaterSelfUpdateInfo *)info
+                         succeeded:(BOOL)succeeded
+                      betaChannel:(BOOL)betaChannel {
+    NSMutableDictionary *stored = [NSMutableDictionary dictionary];
+    stored[@"succeeded"] = @(succeeded);
+    stored[@"betaChannel"] = @(betaChannel);
+    if (succeeded && info.version.length) {
+        stored[@"version"] = info.version;
+        if (info.tagName.length) { stored[@"tagName"] = info.tagName; }
+        if (info.notes.length) { stored[@"notes"] = info.notes; }
+        if (info.browserDownloadURL.absoluteString.length) {
+            stored[@"browserDownloadURL"] =
+                info.browserDownloadURL.absoluteString;
+        }
+        if (info.apiAssetURL.absoluteString.length) {
+            stored[@"apiAssetURL"] = info.apiAssetURL.absoluteString;
+        }
+        if (info.size) { stored[@"size"] = info.size; }
+        stored[@"isPrerelease"] = @(info.isPrerelease);
+        if (info.assetSHA256.length) {
+            stored[@"assetSHA256"] = info.assetSHA256;
+        }
+    }
+    [[NSUserDefaults standardUserDefaults] setObject:stored
+                                              forKey:kLastPluginCheckResultKey];
 }
 
 - (instancetype)init {
@@ -297,12 +377,24 @@ static NSString *LCStripTag(NSString *tag) {
         _pending = [NSMutableArray array];
         _releasePageCache = [NSMutableDictionary dictionary];
         _releasePageWaiters = [NSMutableDictionary dictionary];
+        [self restorePersistedCheckResult];
     }
     return self;
 }
 
 - (NSString *)installedVersion {
     return LCUpdaterVersion;
+}
+
+- (BOOL)updateCheckInFlight {
+    return _checking;
+}
+
+- (BOOL)lastUpdateCheckSucceeded {
+    // A result from the other beta channel is not this channel's
+    // authoritative answer.
+    return _lastCheckSucceeded &&
+        _lastCheckBetaChannel == LCUpdaterBetaChannelEnabled();
 }
 
 - (LCUpdaterSelfUpdateInfo *)latestInfo {
@@ -412,15 +504,15 @@ static NSString *LCStripTag(NSString *tag) {
 
 - (NSString *)messageForStatus:(NSInteger)status tokenPresent:(BOOL)tokenPresent {
     if (status == 401 || status == 403) {
-        return tokenPresent ? LCLocalized(@"GitHub Token 无效或权限不足。请在设置中更换一个具备 Contents: Read 权限的 Token。") : LCLocalized(@"该仓库可能是私有的，请在设置中填写 GitHub Token。");
+        return tokenPresent ? LCLocalized(@"The GitHub token is invalid or lacks permission. Use a token with Contents: Read access in Settings.") : LCLocalized(@"The repository may be private. Add a GitHub token in Settings.");
     }
     if (status == 404) {
-        return tokenPresent ? LCLocalized(@"没有找到该仓库的 Release，或 Token 无权访问。请先推送 v* 标签以发布 LCAppUpdater.dylib，或检查仓库名。") : LCLocalized(@"未找到插件更新（私有仓库未登录时会返回 404）。请到设置中填写 GitHub Token，或将仓库设为公开并发布 Release。");
+        return LCLocalized(@"No LCAppUpdater update was found. The repository may be private, or the token may not have access. Check the token in Settings > GitHub Access.");
     }
     if (status == 429) {
-        return LCLocalized(@"GitHub API 请求过于频繁，请稍后再试或填写 Token。");
+        return LCLocalized(@"GitHub API rate limit reached. Try again later or add a token.");
     }
-    return LCLocalizedFormat(@"检查更新失败（HTTP %ld）。", (long)status);
+    return LCLocalizedFormat(@"Update check failed (HTTP %ld).", (long)status);
 }
 
 // .dylib assets of one Release JSON, in API order. Shared by the asset
@@ -529,7 +621,10 @@ static NSArray<NSDictionary *> *LCUpdaterDylibAssetsInReleaseJSON(NSDictionary *
         if (self->_checking) {
             return;
         }
-        if (!force && self->_lastAttempt && [[NSDate date] timeIntervalSinceDate:self->_lastAttempt] < 30 * 60) {
+        // Automatic checks obey the Settings auto-check interval
+        // (persisted across launches; manual = never). The leg is
+        // stamped below on every network attempt, forced or not.
+        if (!force && !LCUpdaterAutoCheckDueForLeg(LCUpdaterAutoCheckLegSelfUpdate)) {
             LCUpdaterSelfUpdateInfo *cached = self.latestInfo;
             NSArray *blocks = [self->_pending copy];
             [self->_pending removeAllObjects];
@@ -557,7 +652,7 @@ static NSArray<NSDictionary *> *LCUpdaterDylibAssetsInReleaseJSON(NSDictionary *
             return;
         }
         self->_checking = YES;
-        self->_lastAttempt = [NSDate date];
+        LCUpdaterAutoCheckMarkChecked(LCUpdaterAutoCheckLegSelfUpdate);
         NSString *repo = self.repositoryFullName;
         BOOL channelAtStart = LCUpdaterBetaChannelEnabled();
         if (channelAtStart) {
@@ -580,7 +675,7 @@ static NSArray<NSDictionary *> *LCUpdaterDylibAssetsInReleaseJSON(NSDictionary *
                         ? [self infoFromSelection:selection
                                  installedVersion:self.installedVersion] : nil;
                     if (!info) {
-                        err = LCUpdateError(LCLocalized(@"最新 Release 中没有 LCAppUpdater.dylib。请确认 GitHub Actions 已把产物挂到 Release 上。"));
+                        err = LCUpdateError(LCLocalized(@"The latest version is missing LCAppUpdater.dylib, so it can't be installed right now. Please try again later."));
                     }
                 }
                 if (info) {
@@ -642,7 +737,7 @@ static NSArray<NSDictionary *> *LCUpdaterDylibAssetsInReleaseJSON(NSDictionary *
             }
             LCUpdaterSelfUpdateInfo *info = [self infoFromReleaseJSON:json assetName:nil preferredAssetName:nil installedVersion:self.installedVersion];
             if (!info) {
-                finish(nil, LCUpdateError(LCLocalized(@"最新 Release 中没有 LCAppUpdater.dylib。请确认 GitHub Actions 已把产物挂到 Release 上。")));
+                finish(nil, LCUpdateError(LCLocalized(@"The latest version is missing LCAppUpdater.dylib, so it can't be installed right now. Please try again later.")));
                 return;
             }
             finish(info, nil);
@@ -678,11 +773,22 @@ static NSArray<NSDictionary *> *LCUpdaterDylibAssetsInReleaseJSON(NSDictionary *
             self->_latestInfo = info;
             self->_latestInfoBetaChannel = channelAtStart;
             self->_lastCheckSucceeded = YES;
+            self->_lastCheckBetaChannel = channelAtStart;
+            [self persistCheckResultWithInfo:info succeeded:YES
+                                 betaChannel:channelAtStart];
         } else {
             // Any failed refresh invalidates the cached offer, even
             // on the same channel: it was not revalidated.
             self->_latestInfo = nil;
             self->_lastCheckSucceeded = NO;
+            self->_lastCheckBetaChannel = channelAtStart;
+            [self persistCheckResultWithInfo:nil succeeded:NO
+                                 betaChannel:channelAtStart];
+            // The leg was stamped at attempt time; backdate it so a
+            // transient failure (offline at launch) retries after a
+            // short delay instead of suppressing automatic checks
+            // for the full Settings interval.
+            LCUpdaterAutoCheckMarkFailed(LCUpdaterAutoCheckLegSelfUpdate);
         }
         NSArray *blocks = [self->_pending copy];
         [self->_pending removeAllObjects];
@@ -833,7 +939,7 @@ static NSArray<NSDictionary *> *LCUpdaterDylibAssetsInReleaseJSON(NSDictionary *
     [self loadReleasePageForRepo:repo page:page completion:^(NSArray<NSDictionary *> *items, NSError *error) {
         __strong typeof(weakSelf) strongSelf = weakSelf;
         if (!strongSelf) {
-            completion(nil, LCUpdateError(LCLocalized(@"更新失败")));
+            completion(nil, LCUpdateError(LCLocalized(@"Update Failed")));
             return;
         }
         if (error) {
@@ -1000,7 +1106,7 @@ static NSArray<NSDictionary *> *LCUpdaterDylibAssetsInReleaseJSON(NSDictionary *
     [self fetchReleasesForRepo:normalized decision:stopWhenStableMatch completion:^(NSArray<NSDictionary *> *releases, NSError *error) {
         __strong typeof(weakSelf) strongSelf = weakSelf;
         if (!strongSelf) {
-            finishOnMain(nil, LCUpdateError(LCLocalized(@"更新失败")));
+            finishOnMain(nil, LCUpdateError(LCLocalized(@"Update Failed")));
             return;
         }
         if (error) {
@@ -1013,18 +1119,18 @@ static NSArray<NSDictionary *> *LCUpdaterDylibAssetsInReleaseJSON(NSDictionary *
             NSArray<NSString *> *names = LCUpdaterDylibAssetNamesInReleases(releases ?: @[]);
             NSString *message = nil;
             if (names.count == 0) {
-                message = LCLocalized(@"Release 历史中没有 .dylib 产物。");
+                message = LCLocalized(@"The Release history has no .dylib asset.");
             } else if (assetName.length) {
                 message = LCLocalizedFormat(
-                    @"最近 %lu 个 Release 中没有找到资源名 %@。请检查资源名或仓库。",
+                    @"Recent Releases checked: %lu. Asset %@ not found. Check the asset name or repository.",
                     (unsigned long)(LCUpdaterReleasePageSize * LCUpdaterReleaseMaxPages),
                     assetName);
             } else if (preferredAssetName.length) {
                 message = LCLocalizedFormat(
-                    @"Release 历史里有多个 .dylib，且没有找到与“%@”同名的资源；请在更新源中指定资源名。",
+                    @"The Release history contains multiple .dylib files and none named “%@”. Specify the asset name in the update source.",
                     preferredAssetName);
             } else {
-                message = LCLocalized(@"Release 历史里有多个 .dylib，请在更新源中指定资源名。");
+                message = LCLocalized(@"The Release history contains multiple .dylib files. Specify the asset name in the update source.");
             }
             finishOnMain(nil, LCUpdateError(message));
             return;
@@ -1032,7 +1138,7 @@ static NSArray<NSDictionary *> *LCUpdaterDylibAssetsInReleaseJSON(NSDictionary *
         LCUpdaterSelfUpdateInfo *info = [strongSelf infoFromSelection:selection
                                                     installedVersion:installedVersion];
         if (!info) {
-            finishOnMain(nil, LCUpdateError(LCLocalized(@"没有找到可用的 .dylib Release。")));
+            finishOnMain(nil, LCUpdateError(LCLocalized(@"No usable .dylib Release was found.")));
             return;
         }
         finishOnMain(info, nil);
@@ -1080,16 +1186,16 @@ static NSArray<NSDictionary *> *LCUpdaterDylibAssetsInReleaseJSON(NSDictionary *
         });
     };
     if (!LCUpdaterIsHostUI()) {
-        done(NO, LCLocalized(@"请在 LiveContainer 主界面中更新插件。"), NO);
+        done(NO, LCLocalized(@"Update the tweak from LiveContainer's host UI."), NO);
         return;
     }
     if (!info.isNewer || (!info.apiAssetURL && !info.browserDownloadURL)) {
-        done(NO, LCLocalized(@"没有可安装的新版本。请先检查更新。"), NO);
+        done(NO, LCLocalized(@"No installable update is available. Check for an update first."), NO);
         return;
     }
     NSString *destination = [self installedDylibPath];
     if (destination.length == 0) {
-        done(NO, LCLocalized(@"未在 Documents/Tweaks 中找到 LCAppUpdater.dylib。请先通过 Tweaks 页面导入一次。"), NO);
+        done(NO, LCLocalized(@"LCAppUpdater.dylib was not found in Documents/Tweaks. Import it once from the Tweaks page first."), NO);
         return;
     }
     Class utils = NSClassFromString(@"LCUtils");
@@ -1097,11 +1203,11 @@ static NSArray<NSDictionary *> *LCUpdaterDylibAssetsInReleaseJSON(NSDictionary *
     SEL signSel = NULL;
     LCUpdaterSigningReadiness readiness = LCUpdaterSigningReadinessForUtils(utils, shared, &signSel);
     if (readiness == LCUpdaterSigningNoAPI) {
-        done(NO, LCLocalized(@"当前 LiveContainer 版本没有提供可用的签名接口，无法签名。请更新 LiveContainer 后重试。"), NO);
+        done(NO, LCLocalized(@"This LiveContainer version does not expose a signing API the plugin can use. Please update LiveContainer and try again."), NO);
         return;
     }
     if (readiness != LCUpdaterSigningReady) {
-        done(NO, LCLocalized(@"当前 LiveContainer 没有可用的签名证书。请先在 LC 中配置证书，再到 Tweaks 页签名。旧插件未被替换。"), NO);
+        done(NO, LCLocalized(@"LiveContainer has no usable signing certificate. Configure a certificate and sign the tweak in Tweaks first. The old plugin was not replaced."), NO);
         return;
     }
 
@@ -1126,7 +1232,7 @@ static NSArray<NSDictionary *> *LCUpdaterDylibAssetsInReleaseJSON(NSDictionary *
         [downloadSession finishTasksAndInvalidate];
         LCUpdaterSelfUpdate *strongSelf = weakSelf;
         if (!strongSelf) {
-            done(NO, LCLocalized(@"更新失败"), NO);
+            done(NO, LCLocalized(@"Update Failed"), NO);
             return;
         }
         strongSelf->_installSession = nil;
@@ -1137,17 +1243,17 @@ static NSArray<NSDictionary *> *LCUpdaterDylibAssetsInReleaseJSON(NSDictionary *
             return;
         }
         if (!LCUpdaterDataIsMachODylib(data)) {
-            done(NO, LCLocalized(@"下载内容不是有效的 arm64 Mach-O 插件（可能是登录页或错误 JSON）。为避免损坏 LiveContainer，已取消替换。"), NO);
+            done(NO, LCLocalized(@"The download is not a valid arm64 Mach-O tweak (it may be a login page or error JSON). Replacement was cancelled to avoid damaging LiveContainer."), NO);
             return;
         }
         if (info.size && info.size.longLongValue > 0 && (int64_t)data.length != info.size.longLongValue) {
-            done(NO, LCLocalized(@"下载大小与 GitHub Release 声明的不一致，已取消替换。"), NO);
+            done(NO, LCLocalized(@"The download size does not match the GitHub Release metadata. Replacement was cancelled."), NO);
             return;
         }
         NSString *payloadSHA = LCSHA256HexOfData(data);
         if (info.assetSHA256.length &&
             [payloadSHA caseInsensitiveCompare:info.assetSHA256] != NSOrderedSame) {
-            done(NO, LCLocalized(@"下载内容与 GitHub Release 声明的 SHA-256 不一致，已取消替换。"), NO);
+            done(NO, LCLocalized(@"The downloaded file does not match the SHA-256 declared by the GitHub Release. Replacement was cancelled."), NO);
             return;
         }
         if (progress) {
@@ -1157,7 +1263,7 @@ static NSArray<NSDictionary *> *LCUpdaterDylibAssetsInReleaseJSON(NSDictionary *
             });
         }
         NSString *installedVersion = info.version;
-        NSString *successMessage = LCLocalizedFormat(@"已更新到 %@ 并完成签名。请重启 LiveContainer 后生效。", installedVersion.length ? installedVersion : LCLocalized(@"新版本"));
+        NSString *successMessage = LCLocalizedFormat(@"Updated to %@ and signed successfully. Restart LiveContainer to apply.", installedVersion.length ? installedVersion : LCLocalized(@"new version"));
         [strongSelf replaceAndSign:data destination:destination signer:utils signSelector:signSel successMessage:successMessage needsRestart:YES completion:^(BOOL ok, NSString *message, BOOL restart) {
             if (ok) {
                 // Offer consumed: clear it and notify so badge/banner/
@@ -1205,15 +1311,15 @@ static NSArray<NSDictionary *> *LCUpdaterDylibAssetsInReleaseJSON(NSDictionary *
         });
     };
     if (!LCUpdaterIsHostUI()) {
-        done(NO, LCLocalized(@"请在 LiveContainer 主界面中更新插件。"), NO);
+        done(NO, LCLocalized(@"Update the tweak from LiveContainer's host UI."), NO);
         return;
     }
     if (!data.length || !LCUpdaterDataIsMachODylib(data)) {
-        done(NO, LCLocalized(@"下载内容不是有效的 arm64 Mach-O 插件（可能是登录页或错误 JSON）。为避免损坏 LiveContainer，已取消替换。"), NO);
+        done(NO, LCLocalized(@"The download is not a valid arm64 Mach-O tweak (it may be a login page or error JSON). Replacement was cancelled to avoid damaging LiveContainer."), NO);
         return;
     }
     if (!destination.length || ![[NSFileManager defaultManager] fileExistsAtPath:destination]) {
-        done(NO, LCLocalized(@"找不到要替换的插件文件。"), NO);
+        done(NO, LCLocalized(@"The tweak file to replace was not found."), NO);
         return;
     }
     Class utils = NSClassFromString(@"LCUtils");
@@ -1221,17 +1327,17 @@ static NSArray<NSDictionary *> *LCUpdaterDylibAssetsInReleaseJSON(NSDictionary *
     SEL signSel = NULL;
     LCUpdaterSigningReadiness readiness = LCUpdaterSigningReadinessForUtils(utils, shared, &signSel);
     if (readiness == LCUpdaterSigningNoAPI) {
-        done(NO, LCLocalized(@"当前 LiveContainer 版本没有提供可用的签名接口，无法签名。请更新 LiveContainer 后重试。"), NO);
+        done(NO, LCLocalized(@"This LiveContainer version does not expose a signing API the plugin can use. Please update LiveContainer and try again."), NO);
         return;
     }
     if (readiness != LCUpdaterSigningReady) {
-        done(NO, LCLocalized(@"当前 LiveContainer 没有可用的签名证书。请先在 LC 中配置证书，再到 Tweaks 页签名。旧插件未被替换。"), NO);
+        done(NO, LCLocalized(@"LiveContainer has no usable signing certificate. Configure a certificate and sign the tweak in Tweaks first. The old plugin was not replaced."), NO);
         return;
     }
-    NSString *label = version.length ? version : LCLocalized(@"新版本");
+    NSString *label = version.length ? version : LCLocalized(@"new version");
     NSString *successMessage = needsRestart
-        ? LCLocalizedFormat(@"已更新到 %@ 并完成签名。请重启 LiveContainer 后生效。", label)
-        : LCLocalizedFormat(@"已更新到 %@ 并完成签名。下次启动对应 App 时生效。", label);
+        ? LCLocalizedFormat(@"Updated to %@ and signed successfully. Restart LiveContainer to apply.", label)
+        : LCLocalizedFormat(@"Updated to %@ and signed. Takes effect the next time the app launches.", label);
     [self replaceAndSign:data destination:destination signer:utils signSelector:signSel successMessage:successMessage needsRestart:needsRestart completion:done];
 }
 
@@ -1252,13 +1358,13 @@ static NSArray<NSDictionary *> *LCUpdaterDylibAssetsInReleaseJSON(NSDictionary *
     NSString *temporary = [destination stringByAppendingFormat:@".%@.tmp", NSUUID.UUID.UUIDString];
     NSError *ioError = nil;
     if (![fm copyItemAtPath:destination toPath:backup error:&ioError]) {
-        completion(NO, ioError.localizedDescription ?: LCLocalized(@"无法备份当前插件，已取消更新。"), NO);
+        completion(NO, ioError.localizedDescription ?: LCLocalized(@"Unable to back up the current tweak. Update cancelled."), NO);
         return;
     }
     if (![binary writeToFile:temporary options:NSDataWritingAtomic error:&ioError]) {
         [fm removeItemAtPath:backup error:nil];
         [fm removeItemAtPath:temporary error:nil];
-        completion(NO, ioError.localizedDescription ?: LCLocalized(@"无法写入临时文件。"), NO);
+        completion(NO, ioError.localizedDescription ?: LCLocalized(@"Unable to write the temporary file."), NO);
         return;
     }
     struct stat info;
@@ -1271,7 +1377,7 @@ static NSArray<NSDictionary *> *LCUpdaterDylibAssetsInReleaseJSON(NSDictionary *
         rename(temporary.fileSystemRepresentation, destination.fileSystemRepresentation) != 0) {
         [fm removeItemAtPath:temporary error:nil];
         [fm removeItemAtPath:backup error:nil];
-        completion(NO, LCLocalized(@"替换插件失败，旧插件未被覆盖。"), NO);
+        completion(NO, LCLocalized(@"Failed to replace the tweak. The old plugin was not overwritten."), NO);
         return;
     }
 
@@ -1291,24 +1397,24 @@ static NSArray<NSDictionary *> *LCUpdaterDylibAssetsInReleaseJSON(NSDictionary *
             }
             BOOL restored = rename(backup.fileSystemRepresentation, destination.fileSystemRepresentation) == 0;
             if (!restored) {
-                completion(NO, LCLocalizedFormat(@"自动签名失败，且回滚未成功。备份仍在：%@", backup), NO);
+                completion(NO, LCLocalizedFormat(@"Automatic signing failed and rollback did not succeed. Backup remains at: %@", backup), NO);
                 return;
             }
             [fm removeItemAtPath:backup error:nil];
-            completion(NO, LCLocalizedFormat(@"自动签名失败，已恢复旧插件。%@", signError.localizedDescription ?: LCLocalized(@"请检查 LiveContainer 的签名证书。")), NO);
+            completion(NO, LCLocalizedFormat(@"Automatic signing failed. The old plugin was restored. %@", signError.localizedDescription ?: LCLocalized(@"Check LiveContainer's signing certificate.")), NO);
         });
     };
     @try {
         ((LCSignFilesImp)objc_msgSend)(utils, signSel, @[[NSURL fileURLWithPath:destination]], signedResult);
     } @catch (NSException *exception) {
-        signedResult(NO, LCUpdateError(LCLocalized(@"LC 签名接口执行异常。")));
+        signedResult(NO, LCUpdateError(LCLocalized(@"LiveContainer's signing API raised an exception.")));
     }
 }
 
 - (BOOL)restartLiveContainer:(NSError **)error {
     if (!LCUpdaterIsHostUI()) {
         if (error) {
-            *error = LCUpdateError(LCLocalized(@"仅能在 LiveContainer 主界面重启。"));
+            *error = LCUpdateError(LCLocalized(@"The plugin can only restart from LiveContainer's host UI."));
         }
         return NO;
     }
@@ -1316,7 +1422,7 @@ static NSArray<NSDictionary *> *LCUpdaterDylibAssetsInReleaseJSON(NSDictionary *
     SEL launcher = NSSelectorFromString(@"launchToGuestAppWithClassicMode:");
     if (!shared || ![shared respondsToSelector:launcher]) {
         if (error) {
-            *error = LCUpdateError(LCLocalized(@"当前 LiveContainer 不提供自动重启接口，请手动从多任务中划掉后再打开。"));
+            *error = LCUpdateError(LCLocalized(@"This LiveContainer version does not provide an automatic restart API. Remove it from the app switcher and open it again."));
         }
         return NO;
     }
@@ -1333,7 +1439,7 @@ static NSArray<NSDictionary *> *LCUpdaterDylibAssetsInReleaseJSON(NSDictionary *
         accepted = NO;
     }
     if (!accepted && error) {
-        *error = LCUpdateError(LCLocalized(@"未能发起自动重启，请手动关闭并重新打开 LiveContainer。"));
+        *error = LCUpdateError(LCLocalized(@"Could not start an automatic restart. Close and reopen LiveContainer manually."));
     }
     return accepted;
 }

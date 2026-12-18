@@ -37,6 +37,12 @@ BOOL LCUpdaterBetaChannelEnabled(void);
 + (instancetype)sharedUpdater;
 
 @property (atomic, strong, nullable, readonly) LCUpdaterSelfUpdateInfo *latestInfo;
+/// Advisory check state for notification coalescing: a check is in
+/// flight, and whether the last finished check succeeded (NO before
+/// the first check and after a failure, so an empty update set is
+/// not mistaken for an authoritative "nothing pending").
+@property (nonatomic, readonly) BOOL updateCheckInFlight;
+@property (nonatomic, readonly) BOOL lastUpdateCheckSucceeded;
 @property (nonatomic, copy, readonly) NSString *installedVersion;
 @property (nonatomic, copy) NSString *repositoryFullName;
 

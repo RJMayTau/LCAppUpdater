@@ -3,20 +3,28 @@
 
 #import "LCUpdaterUI.h"
 #import "LCUpdaterBrowsePolicy.h"
+#import "LCUpdaterCollapsePolicy.h"
 #import "LCUpdaterHitPolicy.h"
 #import "LCUpdaterEntry.h"
 #import "LCUpdaterAppDownloads.h"
+#import "LCUpdaterAutoCheckPolicy.h"
+#import "LCUpdaterBatchPolicy.h"
 #import "LCUpdaterArchiveProvenance.h"
 #import "LCUpdaterArchivePolicy.h"
 #import "LCUpdaterCore.h"
 #import "LCUpdaterDownloadURLPolicy.h"
+#import "LCUpdaterDownloadSpeedPolicy.h"
+#import "LCUpdaterIPAInfo.h"
 #import "LCUpdaterLocalization.h"
 #import "LCUpdaterLog.h"
+#import "LCUpdaterNotifications.h"
 #import "LCUpdaterPresentationPolicy.h"
 #import "LCUpdaterPreferenceStorage.h"
 #import "LCUpdaterService.h"
 #import "LCUpdaterSelfUpdate.h"
 #import "LCUpdaterTargetAdapter.h"
+#import "LCUpdaterTranslation.h"
+#import "LCUpdaterUnlockPolicy.h"
 #import "LCUpdaterTweaks.h"
 #import "LCUpdaterUserDefaultsStorage.h"
 #import "LCUpdaterVersionOrder.h"
@@ -30,6 +38,683 @@ static const CGFloat kFloatingButtonBottomClearance = 72.0;
 static const CGFloat kFloatingButtonSize = 36.0;
 static NSString * const kPillSideKey = @"LCAppUpdater.pillSnapRight";
 static NSString * const kPillYKey = @"LCAppUpdater.pillY";
+
+// Forward declarations: both helpers are called from pages defined
+// earlier in this file than their definitions (LCUpdaterPushChoice
+// needs LCUpdaterChoiceViewController, declared further down).
+static void LCUpdaterPushChoice(UIViewController *host, NSString *title,
+                                NSArray<NSString *> *options,
+                                void (^onSelect)(NSInteger index));
+static void LCUpdaterArmWaitingAlert(UIViewController *alert);
+static UIViewController *LCUpdaterMakeWaitingCard(NSString *title, NSString *message);
+static BOOL LCUpdaterBeginWaitingOperation(NSString *key, id alert);
+static void LCUpdaterEndWaitingOperation(id alert);
+static BOOL LCUpdaterOperationGuardBusy(NSString *key);
+static void LCUpdaterPresentWaitingAlert(UIViewController *host,
+                                         UIViewController *alert,
+                                         void (^start)(void),
+                                         void (^onFailure)(void));
+static UIViewController *LCUpdaterPresentableHost(UIViewController *host);
+static void LCUpdaterPresentResult(UIViewController *host,
+                                   UIViewController *result);
+static void LCUpdaterPresentResultWithHandlers(UIViewController *host,
+                                               UIViewController *result,
+                                               void (^onPresented)(void),
+                                               void (^onDrop)(void));
+static void LCUpdaterPushChoiceWhenFree(UIViewController *host,
+                                        NSString *title,
+                                        NSArray<NSString *> *options,
+                                        void (^onSelect)(NSInteger index));
+
+/// Keep the compact card sheets opaque. On iOS 26.1+, a small
+/// page-sheet detent otherwise gets the system's Liquid Glass
+/// material, which washes the card out in Dark Mode and lets the
+/// page behind show through even though the card view itself has
+/// an opaque grouped-background color. Replace that material with
+/// a solid UIColorEffect in the same color. Resolved dynamically:
+/// older systems keep the existing opaque view background, and the
+/// dylib still builds against older SDKs. Call after the sheet's
+/// detents are assigned so per-detent effects are covered too.
+static void LCUpdaterApplySolidSheetBackground(UIViewController *controller) {
+    if (!controller) {
+        return;
+    }
+    UIColor *background = [UIColor systemGroupedBackgroundColor];
+    if (controller.isViewLoaded) {
+        controller.view.backgroundColor = background;
+        controller.view.opaque = YES;
+    }
+    UISheetPresentationController *sheet =
+        controller.sheetPresentationController;
+    if (!sheet) {
+        return;
+    }
+    Class colorEffectClass = NSClassFromString(@"UIColorEffect");
+    SEL factory = NSSelectorFromString(@"effectWithColor:");
+    SEL setter = NSSelectorFromString(@"setBackgroundEffect:");
+    if (!colorEffectClass ||
+        ![colorEffectClass respondsToSelector:factory]) {
+        return;
+    }
+    id (^makeEffect)(void) = ^id {
+        return ((id (*)(id, SEL, id))objc_msgSend)(
+            (id)colorEffectClass, factory, background);
+    };
+    if ([sheet respondsToSelector:setter]) {
+        id effect = makeEffect();
+        if (effect) {
+            ((void (*)(id, SEL, id))objc_msgSend)(sheet, setter, effect);
+        }
+    }
+    for (id detent in sheet.detents) {
+        if ([detent respondsToSelector:setter]) {
+            id effect = makeEffect();
+            if (effect) {
+                ((void (*)(id, SEL, id))objc_msgSend)(detent, setter, effect);
+            }
+        }
+    }
+}
+
+
+/// Card-sheet replacement for every remaining system alert
+/// (Restart Required, errors, confirms, text input): same call-site
+/// API as UIAlertController/UIAlertAction via the macros below, so
+/// all 64 alert sites render in the unified card style (solid
+/// background, radius 28, small side-by-side buttons) instead of
+/// the system alert's giant stacked rows. Semantics preserved:
+/// modal-in-presentation (no swipe bypass), handler runs after
+/// dismissal, cancel/destructive/preferred styling, text fields.
+@interface LCUpdaterCardAction : NSObject
+@property (nonatomic, copy) NSString *title;
+@property (nonatomic, assign) UIAlertActionStyle style;
+@property (nonatomic, assign) BOOL enabled;
+@property (nonatomic, copy, nullable) void (^handler)(LCUpdaterCardAction *action);
++ (instancetype)actionWithTitle:(NSString *)title
+                          style:(UIAlertActionStyle)style
+                        handler:(void (^ _Nullable)(LCUpdaterCardAction *action))handler;
+@end
+@implementation LCUpdaterCardAction
++ (instancetype)actionWithTitle:(NSString *)title
+                          style:(UIAlertActionStyle)style
+                        handler:(void (^)(LCUpdaterCardAction *))handler {
+    LCUpdaterCardAction *action = [[self alloc] init];
+    action.title = title;
+    action.style = style;
+    action.enabled = YES;
+    action.handler = handler;
+    return action;
+}
+@end
+
+@interface LCUpdaterCardAlertController : UIViewController
+@property (nonatomic, copy, nullable) NSString *message;
+@property (nonatomic, strong, readonly) NSArray<LCUpdaterCardAction *> *actions;
+@property (nonatomic, strong, readonly, nullable) NSArray<UITextField *> *textFields;
+@property (nonatomic, strong, nullable) LCUpdaterCardAction *preferredAction;
++ (instancetype)alertControllerWithTitle:(NSString *)title
+                                 message:(NSString *)message
+                          preferredStyle:(UIAlertControllerStyle)style;
+- (void)addAction:(LCUpdaterCardAction *)action;
+- (void)addTextFieldWithConfigurationHandler:(void (^)(UITextField *textField))handler;
+@end
+@implementation LCUpdaterCardAlertController {
+    NSMutableArray<LCUpdaterCardAction *> *_actions;
+    NSMutableArray<UITextField *> *_textFields;
+    NSMutableArray<UIButton *> *_buttons;
+    UIStackView *_contentStack;
+    BOOL _resolved;
+    NSLayoutConstraint *_buttonsBottom;
+}
++ (instancetype)alertControllerWithTitle:(NSString *)title
+                                 message:(NSString *)message
+                          preferredStyle:(UIAlertControllerStyle)style {
+    LCUpdaterCardAlertController *alert = [[self alloc] init];
+    alert.title = title;
+    alert.message = message;
+    alert.modalPresentationStyle = UIModalPresentationPageSheet;
+    alert.modalInPresentation = YES;
+    return alert;
+}
+- (NSArray<LCUpdaterCardAction *> *)actions { return _actions ?: @[]; }
+- (NSArray<UITextField *> *)textFields { return _textFields; }
+- (void)addAction:(LCUpdaterCardAction *)action {
+    if (!_actions) { _actions = [NSMutableArray array]; }
+    if (action) { [_actions addObject:action]; }
+}
+- (void)addTextFieldWithConfigurationHandler:(void (^)(UITextField *))handler {
+    if (!_textFields) { _textFields = [NSMutableArray array]; }
+    UITextField *field = [[UITextField alloc] init];
+    field.translatesAutoresizingMaskIntoConstraints = NO;
+    field.backgroundColor = [UIColor secondarySystemBackgroundColor];
+    field.layer.cornerRadius = 12;
+    field.layer.cornerCurve = kCACornerCurveContinuous;
+    field.leftView = [[UIView alloc] initWithFrame:CGRectMake(0, 0, 12, 1)];
+    field.leftViewMode = UITextFieldViewModeAlways;
+    field.font = [UIFont preferredFontForTextStyle:UIFontTextStyleBody];
+    field.adjustsFontForContentSizeCategory = YES;
+    field.clearButtonMode = UITextFieldViewModeWhileEditing;
+    if (handler) { handler(field); }
+    [_textFields addObject:field];
+}
+- (UIButton *)buttonForAction:(LCUpdaterCardAction *)action {
+    UIButton *button = [UIButton buttonWithType:UIButtonTypeSystem];
+    button.translatesAutoresizingMaskIntoConstraints = NO;
+    BOOL primary = action == self.preferredAction ||
+        (self.actions.count <= 2 &&
+         action.style != UIAlertActionStyleCancel);
+    UIButtonConfiguration *config;
+    if (action.style == UIAlertActionStyleDestructive) {
+        config = [UIButtonConfiguration filledButtonConfiguration];
+        config.baseBackgroundColor = [UIColor systemRedColor];
+        config.baseForegroundColor = [UIColor whiteColor];
+    } else if (primary) {
+        config = [UIButtonConfiguration filledButtonConfiguration];
+    } else {
+        config = [UIButtonConfiguration grayButtonConfiguration];
+    }
+    config.cornerStyle = UIButtonConfigurationCornerStyleFixed;
+    config.background.cornerRadius = 14;
+    config.title = action.title;
+    button.configuration = config;
+    button.titleLabel.font = [UIFont systemFontOfSize:16
+                                               weight:UIFontWeightSemibold];
+    button.titleLabel.adjustsFontForContentSizeCategory = YES;
+    button.enabled = action.enabled;
+    button.accessibilityLabel = action.title;
+    [button addTarget:self action:@selector(actionTapped:)
+     forControlEvents:UIControlEventTouchUpInside];
+    button.tag = [self.actions indexOfObject:action];
+    return button;
+}
+- (void)actionTapped:(UIButton *)button {
+    if (_resolved || button.tag >= (NSInteger)self.actions.count) {
+        return;
+    }
+    _resolved = YES;
+    LCUpdaterCardAction *action = self.actions[button.tag];
+    void (^handler)(LCUpdaterCardAction *) = action.handler;
+    [self.view endEditing:YES];
+    [self dismissViewControllerAnimated:YES completion:^{
+        if (handler) { handler(action); }
+    }];
+}
+- (void)viewDidLoad {
+    [super viewDidLoad];
+    self.view.backgroundColor = [UIColor systemGroupedBackgroundColor];
+    NSMutableArray<UIView *> *rows = [NSMutableArray array];
+    if (self.title.length) {
+        UILabel *title = [[UILabel alloc] init];
+        title.translatesAutoresizingMaskIntoConstraints = NO;
+        title.font = [UIFont preferredFontForTextStyle:UIFontTextStyleHeadline];
+        title.textColor = [UIColor labelColor];
+        title.numberOfLines = 0;
+        title.adjustsFontForContentSizeCategory = YES;
+        title.text = self.title;
+        title.accessibilityTraits = UIAccessibilityTraitHeader;
+        [rows addObject:title];
+    }
+    if (self.message.length) {
+        UILabel *message = [[UILabel alloc] init];
+        message.translatesAutoresizingMaskIntoConstraints = NO;
+        message.font = [UIFont preferredFontForTextStyle:UIFontTextStyleSubheadline];
+        message.textColor = [UIColor secondaryLabelColor];
+        message.numberOfLines = 0;
+        message.adjustsFontForContentSizeCategory = YES;
+        message.text = self.message;
+        [rows addObject:message];
+    }
+    for (UITextField *field in _textFields ?: @[]) {
+        [field.heightAnchor constraintEqualToConstant:44].active = YES;
+        [rows addObject:field];
+    }
+    UIStackView *stack = [[UIStackView alloc] initWithArrangedSubviews:rows];
+    stack.axis = UILayoutConstraintAxisVertical;
+    stack.spacing = 12;
+    stack.translatesAutoresizingMaskIntoConstraints = NO;
+    _contentStack = stack;
+    UIScrollView *scroll = [[UIScrollView alloc] init];
+    scroll.translatesAutoresizingMaskIntoConstraints = NO;
+    [scroll addSubview:stack];
+    [self.view addSubview:scroll];
+
+    _buttons = [NSMutableArray array];
+    for (LCUpdaterCardAction *action in self.actions) {
+        [_buttons addObject:[self buttonForAction:action]];
+    }
+    if (_buttons.count == 0) {
+        LCUpdaterCardAction *ok = [LCUpdaterCardAction
+            actionWithTitle:@"OK" style:UIAlertActionStyleDefault handler:nil];
+        [self addAction:ok];
+        [_buttons addObject:[self buttonForAction:ok]];
+    }
+    UIStackView *buttons = [[UIStackView alloc] initWithArrangedSubviews:_buttons];
+    buttons.translatesAutoresizingMaskIntoConstraints = NO;
+    buttons.spacing = 12;
+    if (_buttons.count <= 2) {
+        buttons.axis = UILayoutConstraintAxisHorizontal;
+        buttons.distribution = UIStackViewDistributionFillEqually;
+    } else {
+        buttons.axis = UILayoutConstraintAxisVertical;
+    }
+    [self.view addSubview:buttons];
+    UILayoutGuide *safe = self.view.safeAreaLayoutGuide;
+    _buttonsBottom = [buttons.bottomAnchor
+        constraintEqualToAnchor:safe.bottomAnchor constant:-16];
+    [NSLayoutConstraint activateConstraints:@[
+        [scroll.topAnchor constraintEqualToAnchor:safe.topAnchor constant:20],
+        [scroll.leadingAnchor constraintEqualToAnchor:safe.leadingAnchor constant:20],
+        [scroll.trailingAnchor constraintEqualToAnchor:safe.trailingAnchor constant:-20],
+        [scroll.bottomAnchor constraintEqualToAnchor:buttons.topAnchor constant:-14],
+        [stack.topAnchor constraintEqualToAnchor:scroll.contentLayoutGuide.topAnchor],
+        [stack.bottomAnchor constraintEqualToAnchor:scroll.contentLayoutGuide.bottomAnchor],
+        [stack.leadingAnchor constraintEqualToAnchor:scroll.contentLayoutGuide.leadingAnchor],
+        [stack.trailingAnchor constraintEqualToAnchor:scroll.contentLayoutGuide.trailingAnchor],
+        [stack.widthAnchor constraintEqualToAnchor:scroll.frameLayoutGuide.widthAnchor],
+        [buttons.leadingAnchor constraintEqualToAnchor:safe.leadingAnchor constant:20],
+        [buttons.trailingAnchor constraintEqualToAnchor:safe.trailingAnchor constant:-20],
+        _buttonsBottom,
+    ]];
+    for (UIButton *button in _buttons) {
+        [button.heightAnchor constraintEqualToConstant:50].active = YES;
+    }
+    if (self.sheetPresentationController) {
+        __weak typeof(self) weakSelf = self;
+        if (@available(iOS 16.0, *)) {
+            self.sheetPresentationController.detents = @[
+                [UISheetPresentationControllerDetent
+                    customDetentWithIdentifier:@"LCUpdaterCardAlertFit"
+                    resolver:^CGFloat(id<UISheetPresentationControllerDetentResolutionContext> context) {
+                        CGFloat height = weakSelf.preferredContentSize.height;
+                        return height > 0
+                            ? MIN(height, context.maximumDetentValue)
+                            : context.maximumDetentValue * 0.5;
+                    }]];
+        } else {
+            self.sheetPresentationController.detents = @[
+                UISheetPresentationControllerDetent.mediumDetent];
+        }
+        self.sheetPresentationController.prefersGrabberVisible = YES;
+        self.sheetPresentationController.preferredCornerRadius = 28;
+        LCUpdaterApplySolidSheetBackground(self);
+    }
+    [[NSNotificationCenter defaultCenter] addObserver:self
+        selector:@selector(keyboardFrameChanged:)
+            name:UIKeyboardWillChangeFrameNotification object:nil];
+}
+- (void)keyboardFrameChanged:(NSNotification *)note {
+    CGRect frame = [note.userInfo[UIKeyboardFrameEndUserInfoKey] CGRectValue];
+    CGFloat overlap = MAX(0, CGRectGetMaxY(self.view.bounds) -
+        [self.view convertRect:frame fromView:nil].origin.y);
+    _buttonsBottom.constant = -16 - overlap;
+    [UIView animateWithDuration:0.25 animations:^{
+        [self.view layoutIfNeeded];
+    }];
+}
+- (void)viewDidLayoutSubviews {
+    [super viewDidLayoutSubviews];
+    for (NSUInteger i = 0; i < _buttons.count && i < self.actions.count; i++) {
+        _buttons[i].enabled = self.actions[i].enabled;
+    }
+    CGFloat width = CGRectGetWidth(self.view.bounds);
+    if (width <= 0) { return; }
+    // Scroll view has no intrinsic height: measure the content
+    // stack directly so long messages size the card (and scroll
+    // only when the detent caps it).
+    CGSize fitting = [_contentStack systemLayoutSizeFittingSize:
+        CGSizeMake(width - 40, UILayoutFittingCompressedSize.height)
+        withHorizontalFittingPriority:UILayoutPriorityRequired
+        verticalFittingPriority:UILayoutPriorityFittingSizeLevel];
+    CGFloat buttonsHeight = _buttons.count <= 2 ? 50
+        : _buttons.count * 50 + (_buttons.count - 1) * 12;
+    CGFloat total = 20 + ceil(fitting.height) + 14 + buttonsHeight + 16 + 12;
+    if (fabs(self.preferredContentSize.height - total) > 1) {
+        self.preferredContentSize = CGSizeMake(width, total);
+        if (@available(iOS 16.0, *)) {
+            [self.sheetPresentationController invalidateDetents];
+        }
+    }
+}
+- (void)viewDidAppear:(BOOL)animated {
+    [super viewDidAppear:animated];
+    if (_textFields.count) {
+        [_textFields.firstObject becomeFirstResponder];
+    }
+}
+@end
+// Every alert call site below renders as the card sheet above.
+#define UIAlertController LCUpdaterCardAlertController
+#define UIAlertAction LCUpdaterCardAction
+
+/// Resolve a caller-supplied host to the controller that can actually
+/// present right now: descend tab/navigation containers to their
+/// visible page and follow the presented chain. Presenting from a
+/// covered page (its view is out of the window hierarchy) silently
+/// fails in UIKit, which used to drop confirm sheets / progress
+/// alerts and leak the work chained to their presentation. Returns
+/// nil when nothing in the chain is in a window.
+static UIViewController *LCUpdaterPresentableHost(UIViewController *host) {
+    UIViewController *controller = host ?: LCUpdaterHostTopViewController();
+    for (NSUInteger depth = 0; controller && depth < 16; depth++) {
+        if (controller.presentedViewController &&
+            !controller.presentedViewController.isBeingDismissed) {
+            controller = controller.presentedViewController;
+            continue;
+        }
+        if ([controller isKindOfClass:[UITabBarController class]]) {
+            UIViewController *selected =
+                ((UITabBarController *)controller).selectedViewController;
+            if (!selected || selected == controller) { break; }
+            controller = selected;
+            continue;
+        }
+        if ([controller isKindOfClass:[UINavigationController class]]) {
+            UIViewController *top =
+                ((UINavigationController *)controller).topViewController;
+            if (!top || top == controller) { break; }
+            controller = top;
+            continue;
+        }
+        if (!controller.isViewLoaded || !controller.view.window) {
+            // Covered page: its container's visible page presents.
+            UIViewController *parent = controller.tabBarController ?:
+                controller.navigationController ?:
+                controller.presentingViewController;
+            if (parent && parent != controller) {
+                controller = parent;
+                continue;
+            }
+        }
+        break;
+    }
+    if (!controller.isViewLoaded || !controller.view.window ||
+        controller.isBeingDismissed) {
+        return nil;
+    }
+    return controller;
+}
+
+/// In-flight registry for waiting-alert operations. The waiting alert
+/// is dismissible (Cancel / 120s timeout) while its work keeps
+/// running, so the alert itself cannot be the re-entry guard: without
+/// this, cancelling the alert and tapping again started a second
+/// install/import/sign over the first. Guards are unified per
+/// destination (LCUpdaterFileGuardKey / LCUpdaterFolderGuardKey):
+/// install, prepare, rollback, folder signing, folder import and
+/// plugin self-update (root-folder guard — its file may live in any
+/// subfolder under any name) all conflict with each other when they
+/// can touch the same file. Destination guards never expire (see
+/// LCUpdaterGuardEntryExpired): a hung file-replace serializes
+/// retries until it completes or the process restarts, rather than
+/// letting a retry replace the file under the original operation.
+/// Only non-destination operations (repo asset listing) expire
+/// after 180s so a hung fetch cannot block retries forever.
+// Values are [token, startDate]: End only removes the entry when
+// its token still matches the holder's token, so a late completion
+// can never release a newer operation's guard.
+static NSMutableDictionary<NSString *, NSArray *> *LCUpdaterWaitingOperations(void) {
+    static NSMutableDictionary<NSString *, NSArray *> *operations;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        operations = [NSMutableDictionary dictionary];
+    });
+    return operations;
+}
+static char kLCUpdaterWaitingKeyAssociation;
+static char kLCUpdaterWaitingTokenAssociation;
+/// Prune expired non-destination entries; return a conflicting
+/// in-flight key for `key`, or nil when the destination is free.
+static NSString *LCUpdaterConflictingOperationKey(NSString *key) {
+    NSMutableDictionary<NSString *, NSArray *> *operations =
+        LCUpdaterWaitingOperations();
+    NSDate *now = [NSDate date];
+    for (NSString *existingKey in [operations.allKeys copy]) {
+        NSArray *existing = operations[existingKey];
+        NSDate *started = existing.count > 1 ? existing[1] : nil;
+        if (LCUpdaterGuardEntryExpired(existingKey, started, now)) {
+            [operations removeObjectForKey:existingKey];
+        }
+    }
+    for (NSString *existingKey in operations) {
+        if (LCUpdaterGuardKeysConflict(key, existingKey)) {
+            return existingKey;
+        }
+    }
+    return nil;
+}
+static BOOL LCUpdaterOperationGuardBusy(NSString *key) {
+    return key.length && LCUpdaterConflictingOperationKey(key) != nil;
+}
+static BOOL LCUpdaterBeginWaitingOperation(NSString *key, id alert) {
+    if (!key.length || !alert) {
+        return NO;
+    }
+    NSString *conflict = LCUpdaterConflictingOperationKey(key);
+    if (conflict) {
+        LCUpdaterLog(@"Operation already in flight (%@), ignoring re-entry: %@",
+                     conflict, key);
+        return NO;
+    }
+    NSString *token = [NSUUID UUID].UUIDString;
+    LCUpdaterWaitingOperations()[key] = @[token, [NSDate date]];
+    objc_setAssociatedObject(alert, &kLCUpdaterWaitingKeyAssociation,
+                             key, OBJC_ASSOCIATION_COPY_NONATOMIC);
+    objc_setAssociatedObject(alert, &kLCUpdaterWaitingTokenAssociation,
+                             token, OBJC_ASSOCIATION_COPY_NONATOMIC);
+    return YES;
+}
+static void LCUpdaterEndWaitingOperation(id alert) {
+    NSString *key = objc_getAssociatedObject(alert,
+                                             &kLCUpdaterWaitingKeyAssociation);
+    NSString *token = objc_getAssociatedObject(alert,
+                                               &kLCUpdaterWaitingTokenAssociation);
+    if (key.length) {
+        NSArray *existing = LCUpdaterWaitingOperations()[key];
+        if (existing.count && [existing[0] isEqual:token]) {
+            [LCUpdaterWaitingOperations() removeObjectForKey:key];
+        }
+        objc_setAssociatedObject(alert, &kLCUpdaterWaitingKeyAssociation,
+                                 nil, OBJC_ASSOCIATION_COPY_NONATOMIC);
+        objc_setAssociatedObject(alert, &kLCUpdaterWaitingTokenAssociation,
+                                 nil, OBJC_ASSOCIATION_COPY_NONATOMIC);
+    }
+}
+
+/// Present a result (alert / sheet) without dropping it when the
+/// page already shows something. Waiting cards are cancellable
+/// while work continues, so by completion time the user may have
+/// opened another modal or alert: presenting from the covered page
+/// silently fails and the result is lost. Resolve the topmost
+/// presentable host (descends the presented chain, so the result
+/// lands on top of a sheet) — but NEVER on a waiting/download/
+/// confirm card: those are transient, and presenting on one means
+/// the result is killed when the card is cancelled, times out, or
+/// is dismissed by its own completion. Queue until a non-transient
+/// host frees up (up to ~10 minutes; a card the user left up or an
+/// alert they are reading must not silently eat the result after
+/// 30s). onDrop fires only if that whole window passes, so callers
+/// holding dedupe state (restart prompt) can clear it instead of
+/// being poisoned forever.
+static void LCUpdaterPresentResultAttempt(UIViewController *host,
+                                          UIViewController *result,
+                                          NSUInteger attempt,
+                                          void (^onPresented)(void),
+                                          void (^onDrop)(void)) {
+    if (!result || result.presentingViewController) {
+        return;
+    }
+    UIViewController *presenter = LCUpdaterPresentableHost(host) ?:
+        LCUpdaterPresentableHost(nil);
+    // NSClassFromString: these card classes are only forward
+    // declared here, and a class message to a forward declaration
+    // is a compile error.
+    BOOL transientCard =
+        [presenter isKindOfClass:NSClassFromString(@"LCUpdaterWaitingViewController")] ||
+        [presenter isKindOfClass:NSClassFromString(@"LCUpdaterDownloadProgressViewController")] ||
+        [presenter isKindOfClass:NSClassFromString(@"LCUpdaterConfirmInstallViewController")];
+    BOOL busy = !presenter || transientCard ||
+        [presenter isKindOfClass:[UIAlertController class]] ||
+        presenter.presentedViewController != nil ||
+        presenter.isBeingPresented || presenter.isBeingDismissed ||
+        !presenter.view.window;
+    if (busy) {
+        if (attempt < 2000) {
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW,
+                                         (int64_t)(0.3 * NSEC_PER_SEC)),
+                           dispatch_get_main_queue(), ^{
+                LCUpdaterPresentResultAttempt(host, result, attempt + 1,
+                                              onPresented, onDrop);
+            });
+        } else {
+            LCUpdaterLog(@"Result not presented (host busy for 10m): %@",
+                         result.title ?: NSStringFromClass([result class]));
+            if (onDrop) { onDrop(); }
+        }
+        return;
+    }
+    __weak UIViewController *weakPresenter = presenter;
+    [presenter presentViewController:result animated:YES completion:^{
+        if (result.presentingViewController) {
+            if (onPresented) { onPresented(); }
+        } else if (weakPresenter.presentedViewController != result &&
+                   attempt < 2000) {
+            LCUpdaterPresentResultAttempt(host, result, attempt + 1,
+                                          onPresented, onDrop);
+        } else if (onDrop) {
+            onDrop();
+        }
+    }];
+}
+static void LCUpdaterPresentResultWithHandlers(UIViewController *host,
+                                               UIViewController *result,
+                                               void (^onPresented)(void),
+                                               void (^onDrop)(void)) {
+    LCUpdaterPresentResultAttempt(host, result, 0, onPresented, onDrop);
+}
+static void LCUpdaterPresentResult(UIViewController *host,
+                                   UIViewController *result) {
+    LCUpdaterPresentResultAttempt(host, result, 0, nil, nil);
+}
+
+/// Present a waiting alert and only then start its work. If the host
+/// cannot present (covered page, another modal), retry for up to
+/// ~10s — a mid-dismissal confirm alert, an alert the user is about
+/// to dismiss, or a card finishing up all free the host within that
+/// window — then run onFailure instead of handing UIKit a
+/// presentation that silently fails. The work used to never start
+/// while its pin / guard stayed held, and several callers passed a
+/// nil onFailure, so e.g. a rollback simply never happened with no
+/// error shown. Every caller now presents an error from onFailure.
+static void LCUpdaterPresentWaitingAlertAttempt(UIViewController *host,
+                                                UIViewController *alert,
+                                                void (^start)(void),
+                                                void (^onFailure)(void),
+                                                NSUInteger attempt) {
+    UIViewController *presenter = LCUpdaterPresentableHost(host);
+    BOOL busy = !presenter ||
+        [presenter isKindOfClass:[UIAlertController class]] ||
+        presenter.presentedViewController != nil;
+    if (busy) {
+        if (attempt < 50) {
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW,
+                                         (int64_t)(0.2 * NSEC_PER_SEC)),
+                           dispatch_get_main_queue(), ^{
+                LCUpdaterPresentWaitingAlertAttempt(host, alert, start,
+                                                    onFailure, attempt + 1);
+            });
+            return;
+        }
+        LCUpdaterLog(@"Waiting card not presented (host busy)");
+        LCUpdaterEndWaitingOperation(alert);
+        if (onFailure) { onFailure(); }
+        return;
+    }
+    LCUpdaterArmWaitingAlert(alert);
+    alert.modalPresentationStyle = UIModalPresentationPageSheet;
+    if (alert.sheetPresentationController) {
+        if (@available(iOS 16.0, *)) {
+            alert.sheetPresentationController.detents = @[
+                [UISheetPresentationControllerDetent
+                    customDetentWithIdentifier:@"LCUpdaterWaitingFit"
+                    resolver:^CGFloat(id<UISheetPresentationControllerDetentResolutionContext> context) {
+                        return MIN(240, context.maximumDetentValue);
+                    }]];
+        } else {
+            alert.sheetPresentationController.detents = @[
+                UISheetPresentationControllerDetent.mediumDetent];
+        }
+        alert.sheetPresentationController.prefersGrabberVisible = NO;
+        alert.sheetPresentationController.preferredCornerRadius = 28;
+        LCUpdaterApplySolidSheetBackground(alert);
+    }
+    [presenter presentViewController:alert animated:YES completion:^{
+        if (alert.presentingViewController) {
+            if (start) { start(); }
+        } else {
+            LCUpdaterEndWaitingOperation(alert);
+            if (onFailure) { onFailure(); }
+        }
+    }];
+}
+static void LCUpdaterPresentWaitingAlert(UIViewController *host,
+                                         UIViewController *alert,
+                                         void (^start)(void),
+                                         void (^onFailure)(void)) {
+    LCUpdaterPresentWaitingAlertAttempt(host, alert, start, onFailure, 0);
+}
+
+/// Waiting alerts used to have no button at all: a hung download or
+/// signing step trapped the user on a static alert. Give every such
+/// alert a Cancel button that dismisses it (the underlying work keeps
+/// running and its completion still reports the result), plus a
+/// two-minute timeout that dismisses a still-presented alert so a
+/// stuck operation can never block the UI indefinitely.
+static void LCUpdaterArmWaitingAlert(UIViewController *alert) {
+    if (!alert) {
+        return;
+    }
+    // The card carries its own small Cancel button; this is only
+    // the two-minute timeout so a stuck operation cannot trap the UI.
+    __weak UIViewController *weakAlert = alert;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(120 * NSEC_PER_SEC)),
+                   dispatch_get_main_queue(), ^{
+        UIViewController *strongAlert = weakAlert;
+        if (strongAlert.presentingViewController) {
+            [strongAlert dismissViewControllerAnimated:YES completion:nil];
+        }
+    });
+}
+
+/// Dismiss a waiting alert and then run the chained completion. When
+/// the user already cancelled the alert (or the 120s timeout dismissed
+/// it), UIKit never calls a dismiss completion for a controller that
+/// is not presented — the result alert / next step would silently
+/// never happen. Run the completion immediately in that case.
+static void LCUpdaterDismissWaitingAlert(UIViewController *alert,
+                                         void (^completion)(void)) {
+    // The operation finished (this is its completion path): release
+    // the in-flight guard even if the user already cancelled the
+    // alert, so the action becomes available again exactly now.
+    LCUpdaterEndWaitingOperation(alert);
+    if (!alert || !alert.presentingViewController) {
+        if (completion) {
+            completion();
+        }
+        return;
+    }
+    if (alert.isBeingDismissed) {
+        // Cancel/timeout dismissal is already animating; a second
+        // dismiss may never call its completion, and presenting the
+        // next step mid-dismissal can be dropped. Run it just after.
+        if (completion) {
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW,
+                                         (int64_t)(0.45 * NSEC_PER_SEC)),
+                           dispatch_get_main_queue(), completion);
+        }
+        return;
+    }
+    [alert dismissViewControllerAnimated:YES completion:completion];
+}
 
 @interface LCUpdaterFloatingButton : UIButton
 @end
@@ -60,7 +745,7 @@ static NSString * const kPillYKey = @"LCAppUpdater.pillY";
 
 /// Ancestor bounds clip hit testing before a button's expanded
 /// pointInside ever runs (toolbar container is exactly one row tall,
-/// pill scroll view 40pt). The browse page's root view re-checks its
+/// pill scroll view 36pt). The browse page's root view re-checks its
 /// expanded buttons when the touch landed on a non-interactive area,
 /// so the 44pt region is real with zero layout change.
 static void LCUpdaterCollectExpandedButtons(UIView *root, UIView *space,
@@ -193,16 +878,16 @@ static UIView *LCUpdaterExpandedButtonHit(UIView *root, CGPoint point) {
     config.image = [UIImage systemImageNamed:symbol];
     button.configuration = config;
     button.accessibilityLabel = label;
-    button.accessibilityValue = LCLocalizedFormat(@"当前：%@", value ?: @"");
+    button.accessibilityValue = LCLocalizedFormat(@"Current: %@", value ?: @"");
     button.accessibilityHint = hint;
 }
 - (void)setSortSymbol:(NSString *)symbol value:(NSString *)value {
     [self applySymbol:symbol value:value toButton:_sortButton
-                label:LCLocalized(@"排序") hint:LCLocalized(@"打开排序选项")];
+                label:LCLocalized(@"Sort") hint:LCLocalized(@"Opens sort options")];
 }
 - (void)setLayoutSymbol:(NSString *)symbol value:(NSString *)value {
     [self applySymbol:symbol value:value toButton:_layoutButton
-                label:LCLocalized(@"布局") hint:LCLocalized(@"打开布局选项")];
+                label:LCLocalized(@"Layout") hint:LCLocalized(@"Opens layout options")];
 }
 @end
 
@@ -216,7 +901,7 @@ static UIView *LCUpdaterPillRowWithControl(UIScrollView *pillScrollView,
     [row addSubview:pillScrollView];
     [row addSubview:control];
     [NSLayoutConstraint activateConstraints:@[
-        [row.heightAnchor constraintEqualToConstant:40],
+        [row.heightAnchor constraintEqualToConstant:36],
         [pillScrollView.leadingAnchor constraintEqualToAnchor:row.leadingAnchor],
         [pillScrollView.topAnchor constraintEqualToAnchor:row.topAnchor],
         [pillScrollView.bottomAnchor constraintEqualToAnchor:row.bottomAnchor],
@@ -268,6 +953,7 @@ static UIView *LCUpdaterPillRowWithControl(UIScrollView *pillScrollView,
     CGFloat _amount; // 0 = expanded, _expandedHeight = fully hidden
     BOOL _snapping;
     BOOL _snapTargetExpanded;
+    BOOL _restoreOnRelease;
 }
 - (instancetype)initWithStack:(UIView *)stack hostView:(UIView *)hostView {
     self = [super init];
@@ -283,16 +969,27 @@ static UIView *LCUpdaterPillRowWithControl(UIScrollView *pillScrollView,
     return self;
 }
 - (CGFloat)progress {
-    return _expandedHeight > 0 ? _amount / _expandedHeight : 0;
+    return LCUpdaterCollapseProgress(_amount, _expandedHeight);
 }
 - (void)registerScrollView:(UIScrollView *)scrollView {
+    // We own contentInset.top; automatic adjustment adds the safe
+    // area again on first layout, then drops it after refresh,
+    // making content jump between entry and refreshed states.
+    scrollView.contentInsetAdjustmentBehavior =
+        UIScrollViewContentInsetAdjustmentNever;
     [_scrollViews addObject:scrollView];
     [self refreshMetrics];
+    // Rest at the top under the expanded header from first display.
+    if (scrollView.contentOffset.y > -scrollView.adjustedContentInset.top) {
+        scrollView.contentOffset =
+            CGPointMake(scrollView.contentOffset.x,
+                        -scrollView.adjustedContentInset.top);
+    }
 }
-/// Header top padding (4) + gap below header (4); must match the
+/// Header top padding (2) + gap below header (2); must match the
 /// topStack top constraint in the owning view controllers.
 - (CGFloat)topInset {
-    return _expandedHeight > 0 ? _expandedHeight + 8 : 0;
+    return LCUpdaterCollapseTopInset(_expandedHeight);
 }
 - (void)applyInsets {
     CGFloat inset = [self topInset];
@@ -349,9 +1046,9 @@ static UIView *LCUpdaterPillRowWithControl(UIScrollView *pillScrollView,
         // fully collapsed (amount pinned to the new height), and a
         // half-collapsed header keeps its proportion. Clamping left
         // the grown portion peeking over the content.
-        CGFloat oldProgress = [self progress];
+        _amount = LCUpdaterCollapseRescaledAmount(_amount,
+                                                  _expandedHeight, height);
         _expandedHeight = height;
-        _amount = oldProgress * _expandedHeight;
         [self applyAmount];
     }
     [self applyInsets];
@@ -366,7 +1063,7 @@ static UIView *LCUpdaterPillRowWithControl(UIScrollView *pillScrollView,
     _stack.accessibilityElementsHidden = progress > 0.5;
 }
 - (void)setAmount:(CGFloat)amount {
-    amount = MIN(MAX(amount, 0), _expandedHeight);
+    amount = LCUpdaterCollapseClampedAmount(amount, _expandedHeight);
     if (fabs(amount - _amount) < 0.01) {
         return;
     }
@@ -417,6 +1114,10 @@ static UIView *LCUpdaterPillRowWithControl(UIScrollView *pillScrollView,
     }
 }
 - (void)expandAnimated:(BOOL)animated {
+    // A programmatic expand supersedes an armed pull-down restore;
+    // leaving it armed would force-expand on the next release even
+    // after the user scrolled the header away again.
+    _restoreOnRelease = NO;
     if (_trackedScrollView) {
         _lastOffset = [self offsetOf:_trackedScrollView];
     }
@@ -455,7 +1156,10 @@ static UIView *LCUpdaterPillRowWithControl(UIScrollView *pillScrollView,
                 ? -presentation.affineTransform.ty : _amount;
             [_stack.layer removeAllAnimations];
             _snapping = NO;
-            _amount = MIN(MAX(shown, 0), _expandedHeight);
+            // Grabbing the header mid-snap takes manual control; an
+            // armed restore must not override where this drag ends.
+            _restoreOnRelease = NO;
+            _amount = LCUpdaterCollapseClampedAmount(shown, _expandedHeight);
             [self applyAmount];
         } else {
             _lastOffset = offset;
@@ -467,7 +1171,8 @@ static UIView *LCUpdaterPillRowWithControl(UIScrollView *pillScrollView,
         // the other scroll view's offset is not read as a delta.
         _trackedScrollView = scrollView;
         _lastOffset = offset;
-        if (offset <= 8) {
+        if (LCUpdaterCollapseShouldExpandOnLayoutSwitch(offset)) {
+            _restoreOnRelease = NO;
             [self snapToAmount:0];
         }
         return;
@@ -485,55 +1190,74 @@ static UIView *LCUpdaterPillRowWithControl(UIScrollView *pillScrollView,
     // search/large-title collapse masked this until it was removed
     // for ghosting. Short content still collapses via overscroll
     // delta; bounce-back must not reverse it (see below).
-    CGFloat maxOffset = scrollView.contentSize.height +
-        scrollView.adjustedContentInset.top +
-        scrollView.adjustedContentInset.bottom - scrollView.bounds.size.height;
+    CGFloat maxOffset = LCUpdaterCollapseMaxOffset(
+        scrollView.contentSize.height, scrollView.adjustedContentInset.top,
+        scrollView.adjustedContentInset.bottom, scrollView.bounds.size.height);
     // Only the portion of travel above the resting top counts, so
     // pull-to-refresh overscroll and its bounce-back never move
     // the header.
-    CGFloat delta = MAX(offset, 0) - MAX(_lastOffset, 0);
+    CGFloat delta = LCUpdaterCollapseDelta(offset, _lastOffset);
     _lastOffset = offset;
-    if (offset < -40) {
-        // Deliberate pull-down past the top restores the header
-        // (the way back when short content left it collapsed).
-        [self snapToAmount:0];
-        return;
+    if (scrollView.isDragging &&
+        offset >= LCUpdaterCollapsePullDownRestoreOffset) {
+        // Dragged back from the pull-down that armed restore: the
+        // gesture was taken back, so release must settle by the
+        // normal progress/velocity rules, not force-expand.
+        _restoreOnRelease = NO;
     }
-    if (delta < 0 && !scrollView.isDragging && offset > maxOffset) {
-        // Bounce-back from bottom overscroll on short content:
-        // not a user scroll-down, do not re-expand.
-        return;
-    }
-    if (delta != 0) {
-        [self setAmount:_amount + delta];
+    switch (LCUpdaterCollapseScrollActionForOffset(
+                offset, delta, maxOffset, scrollView.isDragging)) {
+        case LCUpdaterCollapseScrollActionArmRestore:
+            // Deliberate pull-down past the top restores the header
+            // (the way back when short content left it collapsed).
+            // While the finger is down, do not start (and on every
+            // scroll event restart) the snap animation — it fights
+            // the drag and the header crawls. Arm restore-on-release
+            // once; snapScrollView: settles it when the drag ends.
+            _restoreOnRelease = YES;
+            return;
+        case LCUpdaterCollapseScrollActionRestoreNow:
+            _restoreOnRelease = NO;
+            [self snapToAmount:0];
+            return;
+        case LCUpdaterCollapseScrollActionIgnoreRebound:
+            // Bounce-back from bottom overscroll on short content:
+            // not a user scroll-down, do not re-expand.
+            return;
+        case LCUpdaterCollapseScrollActionApplyDelta:
+            [self setAmount:_amount + delta];
+            return;
+        case LCUpdaterCollapseScrollActionNone:
+            return;
     }
 }
 - (void)snapScrollView:(UIScrollView *)scrollView velocity:(CGPoint)velocity {
-    if (_expandedHeight <= 0) {
-        return;
-    }
     CGFloat offset = [self offsetOf:scrollView];
-    CGFloat progress = [self progress];
-    CGFloat maxOffset = scrollView.contentSize.height +
-        scrollView.adjustedContentInset.top +
-        scrollView.adjustedContentInset.bottom - scrollView.bounds.size.height;
-    if (offset <= 8 && (progress <= 0.5 || maxOffset > _expandedHeight)) {
-        // Resting at the top: settle expanded, unless short
-        // content was flicked mostly-collapsed (stays collapsed;
-        // pull-down past -40 restores it).
-        [self snapToAmount:0];
-        return;
+    CGFloat maxOffset = LCUpdaterCollapseMaxOffset(
+        scrollView.contentSize.height, scrollView.adjustedContentInset.top,
+        scrollView.adjustedContentInset.bottom, scrollView.bounds.size.height);
+    // Resting at the top settles expanded, unless short content
+    // was flicked mostly-collapsed (stays collapsed; pull-down
+    // past the restore offset brings it back) — the full
+    // precedence lives in LCUpdaterCollapsePolicy.
+    switch (LCUpdaterCollapseSnapDecisionForState(
+                _expandedHeight, [self progress], offset, maxOffset,
+                velocity.y, _restoreOnRelease)) {
+        case LCUpdaterCollapseSnapDecisionRestoreExpand:
+            _restoreOnRelease = NO;
+            [self snapToAmount:0];
+            return;
+        case LCUpdaterCollapseSnapDecisionExpand:
+            _restoreOnRelease = NO;
+            [self snapToAmount:0];
+            return;
+        case LCUpdaterCollapseSnapDecisionCollapse:
+            _restoreOnRelease = NO;
+            [self snapToAmount:_expandedHeight];
+            return;
+        case LCUpdaterCollapseSnapDecisionNone:
+            return;
     }
-    if (progress <= 0.001 || progress >= 0.999) {
-        return;
-    }
-    BOOL collapse = progress > 0.5;
-    if (velocity.y < -500) {
-        collapse = YES;
-    } else if (velocity.y > 500) {
-        collapse = NO;
-    }
-    [self snapToAmount:collapse ? _expandedHeight : 0];
 }
 - (void)scrollViewDidEndDragging:(UIScrollView *)scrollView
                     willDecelerate:(BOOL)decelerate
@@ -815,12 +1539,12 @@ static BOOL LCUpdaterFloatingPageAllows(LCUpdaterHostPageKind page, BOOL sources
 
 static NSString *LCUpdaterFloatingPageModeLabel(LCUpdaterFloatingPageMode mode) {
     if (mode == LCUpdaterFloatingPageModeSourcesOnly) {
-        return LCLocalized(@"仅「源」页");
+        return LCLocalized(@"Sources Only");
     }
     if (mode == LCUpdaterFloatingPageModeBoth) {
-        return LCLocalized(@"「App」和「源」页");
+        return LCLocalized(@"Apps & Sources");
     }
-    return LCLocalized(@"仅「App」页");
+    return LCLocalized(@"Apps Only");
 }
 
 #pragma mark - Helpers
@@ -846,9 +1570,59 @@ static NSString *LCFormatSize(NSNumber *size) {
     if (!size) {
         return nil;
     }
-    return [NSByteCountFormatter stringFromByteCount:size.longLongValue countStyle:NSByteCountFormatterCountStyleFile];
+    // Manual formatting in the UI language: NSByteCountFormatter has no
+    // locale property on this SDK and follows the system locale
+    // ("126 字节" in the English UI). Decimal (1000-based) units, as in
+    // NSByteCountFormatterCountStyleFile; unit symbols are shared, only
+    // the byte word differs ("126 bytes" / "126 字节").
+    long long bytes = MAX(size.longLongValue, 0LL);
+    if (bytes < 1000) {
+        if (LCUpdaterUsesEnglish()) {
+            return [NSString stringWithFormat:@"%lld %@", bytes,
+                    bytes == 1 ? @"byte" : @"bytes"];
+        }
+        return [NSString stringWithFormat:@"%lld 字节", bytes];
+    }
+    static NSString * const units[] = {@"KB", @"MB", @"GB", @"TB", @"PB"};
+    double value = (double)bytes;
+    NSUInteger unit = 0;
+    while (value >= 1000.0 && unit < sizeof(units) / sizeof(units[0])) {
+        value /= 1000.0;
+        unit++;
+    }
+    // One decimal below 100 (trimmed when whole: "1.6 MB", "46 KB"),
+    // integer at/above 100 ("460 KB"). Promote on rounding overflow
+    // (999950 bytes -> "1 MB", not "1000 KB").
+    double rounded = value >= 100.0 ? round(value) : round(value * 10.0) / 10.0;
+    if (rounded >= 1000.0 && unit < sizeof(units) / sizeof(units[0])) {
+        value /= 1000.0;
+        unit++;
+        rounded = round(value * 10.0) / 10.0;
+    }
+    if (rounded == floor(rounded)) {
+        return [NSString stringWithFormat:@"%.0f %@", rounded, units[unit - 1]];
+    }
+    return [NSString stringWithFormat:@"%.1f %@", rounded, units[unit - 1]];
 }
 
+static NSString *LCFormatSpeed(double bps) {
+    if (!(bps > 0)) return nil;
+    NSString *size = LCFormatSize(@((long long)llround(bps)));
+    return size.length ? [size stringByAppendingString:@"/s"] : nil;
+}
+static NSString *LCFormatETA(double seconds) {
+    if (!(seconds >= 0)) return nil;
+    long long s = llround(seconds);
+    if (s < 60) return LCLocalizedFormat(@"%lld sec left", s);
+    if (s < 3600) return LCLocalizedFormat(@"%lld min left", (s + 59) / 60);
+    return LCLocalizedFormat(@"%lld hr %lld min left", s / 3600, (s % 3600 + 59) / 60);
+}
+static NSString *LCUpdaterSpeedETAText(double bps, double eta) {
+    NSString *speed = LCFormatSpeed(bps);
+    if (!speed) return nil;
+    NSString *etaText = LCFormatETA(eta);
+    return etaText.length ? [NSString stringWithFormat:@"%@ · %@", speed, etaText] : speed;
+}
 static NSString *LCFormatDateTime(NSDate *date) {
     if (!date) { return nil; }
     static NSDateFormatter *fmt;
@@ -885,20 +1659,20 @@ static NSString *LCFormatRelativeAgo(NSDate *date) {
     NSTimeInterval elapsed = [[NSDate date] timeIntervalSinceDate:date];
     if (elapsed < 0) { elapsed = 0; }
     if (elapsed < 60) {
-        return LCLocalizedFormat(@"%lu秒前", (unsigned long)elapsed);
+        return LCLocalizedFormat(@"%lus ago", (unsigned long)elapsed);
     }
     if (elapsed < 3600) {
         NSUInteger minutes = (NSUInteger)(elapsed / 60);
         NSUInteger seconds = (NSUInteger)elapsed % 60;
-        return LCLocalizedFormat(@"%lu分%lu秒前", (unsigned long)minutes, (unsigned long)seconds);
+        return LCLocalizedFormat(@"%lum %lus ago", (unsigned long)minutes, (unsigned long)seconds);
     }
     if (elapsed < 86400) {
         NSUInteger hours = (NSUInteger)(elapsed / 3600);
         NSUInteger minutes = ((NSUInteger)elapsed % 3600) / 60;
-        return LCLocalizedFormat(@"%lu小时%lu分前", (unsigned long)hours, (unsigned long)minutes);
+        return LCLocalizedFormat(@"%luh %lum ago", (unsigned long)hours, (unsigned long)minutes);
     }
     NSUInteger days = (NSUInteger)(elapsed / 86400);
-    return LCLocalizedFormat(@"%lu天前", (unsigned long)days);
+    return LCLocalizedFormat(@"%lud ago", (unsigned long)days);
 }
 
 /// 1.5.1: "11月30日 11:02:33（3分12秒前）" — exact time first, relative second.
@@ -907,7 +1681,7 @@ static NSString *LCFormatRefreshText(NSDate *date) {
     NSString *exact = LCFormatRefreshDateTime(date);
     NSString *ago = LCFormatRelativeAgo(date);
     if (exact.length && ago.length) {
-        return [NSString stringWithFormat:@"%@（%@）", exact, ago];
+        return LCLocalizedFormat(@"%@ (%@)", exact, ago);
     }
     return exact ?: ago;
 }
@@ -994,9 +1768,6 @@ static const CGFloat kCellPaddingY = 12.0;
 static const CGFloat kAppCellPaddingY = 10.0;
 static const CGFloat kIconTextGap = 12.0;
 static const CGFloat kTextButtonGap = 10.0;
-// Minimum details-column width on browse cards; the fixed 68x30 action
-// pill sits beside it.
-static const CGFloat kLCUpdaterCardDetailsMinimumWidth = 154.0;
 static NSString * const LCUpdaterSnapshotDidRefreshNotification = @"LCUpdaterSnapshotDidRefresh";
 static NSString * const LCUpdaterSourcesDidChangeNotification = @"LCUpdaterSourcesDidChange";
 
@@ -1031,10 +1802,19 @@ static UIImage *LCUpdaterTweakSymbol(LCUpdaterTweakItem *item);
 - (instancetype)initWithFolder:(nullable NSString *)relativeFolderPath;
 @end
 
+@interface LCUpdaterIgnoredAppsViewController : UITableViewController
+@end
+
+@interface LCUpdaterInstalledManageViewController : UITableViewController
+- (instancetype)initWithApp:(LCInstalledApp *)app match:(LCAppUpdateMatch * _Nullable)match;
+@end
+
 @class LCUpdaterAddSourceViewController;
 @class LCUpdaterSourceDetailViewController;
 
 static void LCUpdaterPresentAddSource(UIViewController *host);
+static void LCUpdaterCopySourceListToClipboard(UIViewController *host);
+static void LCUpdaterImportSourcesFromClipboard(UIViewController *host);
 static void LCUpdaterOpenSourceManagement(UITabBarController *tabs);
 static void LCUpdaterOpenSourceDetail(UITabBarController *tabs, LCSourceStatus *status);
 static LCGitHubRepo *LCUpdaterRepoForStatus(LCSourceStatus *status);
@@ -1252,7 +2032,11 @@ static NSAttributedString *LCMarkdownAttributedString(NSString *notes, CGFloat m
 }
 
 static NSAttributedString *LCNotesAttributedString(NSString *notes) {
-    NSString *text = LCUpdaterBoundedTextPrefix(notes, 2048, 480, @"…", NULL);
+    // Full notes: the row collapses to 3 lines with Expand, so
+    // the text itself must not be pre-truncated (a 480-char cap
+    // made expanded/translated notes incomplete). Generous cap
+    // only as a safety valve, same as the description section.
+    NSString *text = LCUpdaterBoundedTextPrefix(notes, 30000, 20000, @"…", NULL);
     text = [text stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
     if (text.length == 0) {
         return nil;
@@ -1398,10 +2182,17 @@ static void LCStyleTypeBadge(UILabel *badge, BOOL github) {
 }
 
 static void LCStyleCurrentBadge(UILabel *badge) {
-    badge.text = LCLocalized(@"当前");
+    badge.text = LCLocalized(@"Current");
     badge.font = LCScaledFont(11, UIFontWeightSemibold);
     badge.textAlignment = NSTextAlignmentCenter;
     badge.adjustsFontForContentSizeCategory = YES;
+    // Fixed 40x20 badge (settled dimension, do not widen): English
+    // "Current"/"Ignored"/"Target"/"Latest" overflow 40pt at 11pt,
+    // so shrink the text to fit instead of truncating it.
+    badge.numberOfLines = 1;
+    badge.adjustsFontSizeToFitWidth = YES;
+    badge.minimumScaleFactor = 0.5;
+    badge.baselineAdjustment = UIBaselineAdjustmentAlignCenters;
     badge.textColor = [UIColor systemGreenColor];
     badge.backgroundColor = [[UIColor systemGreenColor] colorWithAlphaComponent:0.14];
     badge.layer.cornerRadius = 10.0;
@@ -1425,7 +2216,7 @@ static NSString *LCUpdaterTruncatedNameList(NSArray<NSString *> *names) {
     }
     NSMutableArray<NSString *> *lines =
         [[names subarrayWithRange:NSMakeRange(0, 5)] mutableCopy];
-    [lines addObject:LCLocalizedFormat(@"等 %lu 个…", (unsigned long)(names.count - 5))];
+    [lines addObject:LCLocalizedFormat(@"More: %lu…", (unsigned long)(names.count - 5))];
     return [lines componentsJoinedByString:@"\n"];
 }
 
@@ -1622,13 +2413,209 @@ static void LCDismissAndInstall(UIViewController *from, NSURL *url,
 /// detent with grabber. onCancel fires on Cancel tap and on swipe-down
 /// dismissal (tweak pin release depends on it); onConfirm fires after
 /// dismissal so callers can present progress / hand off.
+#pragma mark - First-use onboarding
+
+static NSString * const kOnboardingSeenKey = @"LCAppUpdaterOnboardingSeen";
+
+/// Three steps (add source / link apps / update), skippable, shown
+/// once on the first manager presentation. Existing users (bindings,
+/// GitHub repos, search history, or a saved layout from a previous
+/// version) are marked seen silently instead of being onboarded.
+@interface LCUpdaterOnboardingViewController : UIViewController
+@property (nonatomic, copy, nullable) void (^onFinish)(BOOL goToSources);
+@end
+
+@implementation LCUpdaterOnboardingViewController {
+    NSInteger _step;
+    UIImageView *_iconView;
+    UILabel *_titleLabel;
+    UILabel *_bodyLabel;
+    UIPageControl *_dots;
+    UIButton *_nextButton;
+    UIButton *_skipButton;
+}
+
+- (NSArray<NSDictionary *> *)steps {
+    return @[
+        @{@"symbol": @"tray.full.fill",
+          @"title": LCLocalized(@"Add Source"),
+          @"body": LCLocalized(@"In Sources, add a JSON source or GitHub repository, or pick a recommended source.")},
+        @{@"symbol": @"link",
+          @"title": LCLocalized(@"Link Your Apps"),
+          @"body": LCLocalized(@"Apps that don't match automatically can be linked in Installed, or with Auto-Link.")},
+        @{@"symbol": @"arrow.down.circle.fill",
+          @"title": LCLocalized(@"Update in One Tap"),
+          @"body": LCLocalized(@"Tap Update to download first, then confirm before installing.")},
+    ];
+}
+
+- (void)viewDidLoad {
+    [super viewDidLoad];
+    self.view.backgroundColor = [UIColor systemGroupedBackgroundColor];
+    self.modalInPresentation = NO;
+
+    _skipButton = [UIButton buttonWithType:UIButtonTypeSystem];
+    _skipButton.translatesAutoresizingMaskIntoConstraints = NO;
+    [_skipButton setTitle:LCLocalized(@"Skip") forState:UIControlStateNormal];
+    _skipButton.titleLabel.font = LCScaledFont(16, UIFontWeightRegular);
+    _skipButton.titleLabel.adjustsFontForContentSizeCategory = YES;
+    [_skipButton addTarget:self action:@selector(skipTapped)
+          forControlEvents:UIControlEventTouchUpInside];
+
+    UIView *iconCircle = [[UIView alloc] init];
+    iconCircle.translatesAutoresizingMaskIntoConstraints = NO;
+    iconCircle.backgroundColor = [[UIColor systemBlueColor] colorWithAlphaComponent:0.12];
+    iconCircle.layer.cornerRadius = 44;
+    iconCircle.layer.cornerCurve = kCACornerCurveContinuous;
+    _iconView = [[UIImageView alloc] init];
+    _iconView.translatesAutoresizingMaskIntoConstraints = NO;
+    _iconView.tintColor = [UIColor systemBlueColor];
+    _iconView.contentMode = UIViewContentModeScaleAspectFit;
+    [iconCircle addSubview:_iconView];
+
+    _titleLabel = [[UILabel alloc] init];
+    _titleLabel.translatesAutoresizingMaskIntoConstraints = NO;
+    _titleLabel.font = LCScaledFont(24, UIFontWeightBold);
+    _titleLabel.adjustsFontForContentSizeCategory = YES;
+    _titleLabel.textAlignment = NSTextAlignmentCenter;
+    _titleLabel.numberOfLines = 0;
+
+    _bodyLabel = [[UILabel alloc] init];
+    _bodyLabel.translatesAutoresizingMaskIntoConstraints = NO;
+    _bodyLabel.font = LCScaledFont(16, UIFontWeightRegular);
+    _bodyLabel.adjustsFontForContentSizeCategory = YES;
+    _bodyLabel.textColor = [UIColor secondaryLabelColor];
+    _bodyLabel.textAlignment = NSTextAlignmentCenter;
+    _bodyLabel.numberOfLines = 0;
+
+    _dots = [[UIPageControl alloc] init];
+    _dots.translatesAutoresizingMaskIntoConstraints = NO;
+    _dots.numberOfPages = (NSInteger)[self steps].count;
+    _dots.currentPageIndicatorTintColor = [UIColor systemBlueColor];
+    _dots.pageIndicatorTintColor = [UIColor tertiaryLabelColor];
+    _dots.userInteractionEnabled = NO;
+
+    _nextButton = [LCUpdaterActionButton buttonWithType:UIButtonTypeCustom];
+    _nextButton.translatesAutoresizingMaskIntoConstraints = NO;
+    _nextButton.backgroundColor = [UIColor systemBlueColor];
+    [_nextButton setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
+    _nextButton.titleLabel.font = LCScaledFont(17, UIFontWeightSemibold);
+    _nextButton.titleLabel.adjustsFontForContentSizeCategory = YES;
+    _nextButton.layer.cornerRadius = 14;
+    _nextButton.layer.cornerCurve = kCACornerCurveContinuous;
+    [_nextButton addTarget:self action:@selector(nextTapped)
+          forControlEvents:UIControlEventTouchUpInside];
+
+    UIStackView *stack = [[UIStackView alloc] initWithArrangedSubviews:
+        @[iconCircle, _titleLabel, _bodyLabel]];
+    stack.translatesAutoresizingMaskIntoConstraints = NO;
+    stack.axis = UILayoutConstraintAxisVertical;
+    stack.alignment = UIStackViewAlignmentCenter;
+    stack.spacing = 18;
+
+    [self.view addSubview:_skipButton];
+    [self.view addSubview:stack];
+    [self.view addSubview:_dots];
+    [self.view addSubview:_nextButton];
+    UILayoutGuide *safe = self.view.safeAreaLayoutGuide;
+    [NSLayoutConstraint activateConstraints:@[
+        [_skipButton.topAnchor constraintEqualToAnchor:safe.topAnchor constant:8],
+        [_skipButton.trailingAnchor constraintEqualToAnchor:safe.trailingAnchor constant:-20],
+        [_skipButton.heightAnchor constraintGreaterThanOrEqualToConstant:44],
+        [iconCircle.widthAnchor constraintEqualToConstant:88],
+        [iconCircle.heightAnchor constraintEqualToConstant:88],
+        [_iconView.centerXAnchor constraintEqualToAnchor:iconCircle.centerXAnchor],
+        [_iconView.centerYAnchor constraintEqualToAnchor:iconCircle.centerYAnchor],
+        [_iconView.widthAnchor constraintEqualToConstant:44],
+        [_iconView.heightAnchor constraintEqualToConstant:44],
+        [_bodyLabel.widthAnchor constraintLessThanOrEqualToConstant:320],
+        [stack.centerYAnchor constraintEqualToAnchor:self.view.centerYAnchor constant:-40],
+        [stack.leadingAnchor constraintGreaterThanOrEqualToAnchor:safe.leadingAnchor constant:32],
+        [stack.trailingAnchor constraintLessThanOrEqualToAnchor:safe.trailingAnchor constant:-32],
+        [stack.centerXAnchor constraintEqualToAnchor:self.view.centerXAnchor],
+        [_dots.bottomAnchor constraintEqualToAnchor:_nextButton.topAnchor constant:-20],
+        [_dots.centerXAnchor constraintEqualToAnchor:self.view.centerXAnchor],
+        [_nextButton.leadingAnchor constraintEqualToAnchor:safe.leadingAnchor constant:24],
+        [_nextButton.trailingAnchor constraintEqualToAnchor:safe.trailingAnchor constant:-24],
+        [_nextButton.bottomAnchor constraintEqualToAnchor:safe.bottomAnchor constant:-24],
+        [_nextButton.heightAnchor constraintGreaterThanOrEqualToConstant:50],
+    ]];
+
+    UISwipeGestureRecognizer *left = [[UISwipeGestureRecognizer alloc]
+        initWithTarget:self action:@selector(nextTapped)];
+    left.direction = UISwipeGestureRecognizerDirectionLeft;
+    [self.view addGestureRecognizer:left];
+    UISwipeGestureRecognizer *right = [[UISwipeGestureRecognizer alloc]
+        initWithTarget:self action:@selector(backTapped)];
+    right.direction = UISwipeGestureRecognizerDirectionRight;
+    [self.view addGestureRecognizer:right];
+
+    [self showStep:0 animated:NO];
+}
+
+- (void)showStep:(NSInteger)step animated:(BOOL)animated {
+    _step = step;
+    NSDictionary *info = [self steps][(NSUInteger)step];
+    void (^apply)(void) = ^{
+        self->_iconView.image = [UIImage systemImageNamed:info[@"symbol"]];
+        self->_titleLabel.text = info[@"title"];
+        self->_bodyLabel.text = info[@"body"];
+        self->_dots.currentPage = step;
+        BOOL last = step == (NSInteger)[self steps].count - 1;
+        [self->_nextButton setTitle:LCLocalized(last ? @"Get Started" : @"Next")
+                           forState:UIControlStateNormal];
+        self->_skipButton.hidden = last;
+        self.view.accessibilityLabel = LCLocalizedFormat(@"Step %lu of %lu",
+            (unsigned long)(step + 1), (unsigned long)[self steps].count);
+    };
+    if (animated) {
+        [UIView transitionWithView:self.view duration:0.25
+                           options:UIViewAnimationOptionTransitionCrossDissolve
+                        animations:apply completion:nil];
+    } else {
+        apply();
+    }
+}
+
+- (void)nextTapped {
+    if (_step >= (NSInteger)[self steps].count - 1) {
+        void (^finish)(BOOL) = self.onFinish;
+        [self dismissViewControllerAnimated:YES completion:^{
+            if (finish) { finish(YES); }
+        }];
+        return;
+    }
+    [self showStep:_step + 1 animated:YES];
+}
+
+- (void)backTapped {
+    if (_step > 0) {
+        [self showStep:_step - 1 animated:YES];
+    }
+}
+
+- (void)skipTapped {
+    void (^finish)(BOOL) = self.onFinish;
+    [self dismissViewControllerAnimated:YES completion:^{
+        if (finish) { finish(NO); }
+    }];
+}
+@end
+
+static NSAttributedString *LCUpdaterConfirmNotesText(NSString *rawNotes);
 @interface LCUpdaterConfirmInstallViewController : UIViewController <UIAdaptivePresentationControllerDelegate>
 @property (nonatomic, copy) NSString *appName;
 @property (nonatomic, copy, nullable) NSString *subtitle;
 @property (nonatomic, copy, nullable) NSString *fromVersion;
 @property (nonatomic, copy, nullable) NSString *toVersion;
 @property (nonatomic, copy, nullable) NSString *metaLine;
+@property (nonatomic, copy, nullable) NSString *ipaInfoLine;
+@property (nonatomic, assign) BOOL ipaInfoWarning;
 @property (nonatomic, strong, nullable) NSAttributedString *notesText;
+/// Raw (untranslated) notes behind notesText; when set, the sheet
+/// auto-translates them like detail/full-notes do (key configured +
+/// language differs), replacing the excerpt in place.
+@property (nonatomic, copy, nullable) NSString *notesRawText;
 @property (nonatomic, copy, nullable) NSString *footnote;
 @property (nonatomic, copy) NSString *confirmTitle;
 @property (nonatomic, strong, nullable) UIImage *iconImage;
@@ -1636,12 +2623,41 @@ static void LCDismissAndInstall(UIViewController *from, NSURL *url,
 @property (nonatomic, copy, nullable) NSString *placeholderSymbol;
 @property (nonatomic, copy, nullable) void (^onConfirm)(void);
 @property (nonatomic, copy, nullable) void (^onCancel)(void);
+/// Presentation never happened (host busy / failed): resolve as a
+/// cancel exactly once, clearing the handlers before onCancel runs so
+/// a re-entrant presentation attempt cannot fire it a second time.
+- (void)resolveAsCancelledWithoutPresentation;
 @end
 
 @implementation LCUpdaterConfirmInstallViewController {
     BOOL _resolved;
     UITextView *_notesView;
     NSLayoutConstraint *_notesHeight;
+}
+- (void)autoTranslateNotesIfNeeded {
+    NSString *raw = self.notesRawText;
+    NSString *language = LCUpdaterUsesEnglish()
+        ? @"English" : @"Simplified Chinese";
+    if (!raw.length || !LCUpdaterTranslationAPIKeyRead() ||
+        !LCUpdaterTextNeedsTranslation(raw, language)) {
+        return;
+    }
+    // Translate the full raw notes: the translation layer caches by
+    // text, so notes already auto-translated on the detail page hit
+    // the cache instantly; the excerpt renderer caps display anyway.
+    __weak typeof(self) weakSelf = self;
+    LCUpdaterTranslateText(raw, language,
+        ^(NSString *result, NSString *error) {
+        LCUpdaterConfirmInstallViewController *sheet = weakSelf;
+        if (!sheet || !result.length || sheet->_resolved) {
+            return; // failure keeps the original excerpt, silently
+        }
+        NSAttributedString *rendered = LCUpdaterConfirmNotesText(result);
+        if (rendered.length) {
+            sheet->_notesView.attributedText = rendered;
+            [sheet.view setNeedsLayout];
+        }
+    });
 }
 - (UIView *)versionChip:(NSString *)text highlighted:(BOOL)highlighted {
     UIView *chip = [[UIView alloc] init];
@@ -1821,6 +2837,16 @@ static void LCDismissAndInstall(UIViewController *from, NSURL *url,
         meta.text = self.metaLine;
         [rows addObject:meta];
     }
+    if (self.ipaInfoLine.length) {
+        UILabel *info = [[UILabel alloc] init];
+        info.translatesAutoresizingMaskIntoConstraints = NO;
+        info.font = LCScaledFont(12, UIFontWeightRegular);
+        info.textColor = self.ipaInfoWarning ? [UIColor systemOrangeColor] : [UIColor secondaryLabelColor];
+        info.numberOfLines = 0;
+        info.adjustsFontForContentSizeCategory = YES;
+        info.text = self.ipaInfoLine;
+        [rows addObject:info];
+    }
     UITextView *notes = nil;
     if (self.notesText.length) {
         notes = [[UITextView alloc] init];
@@ -1832,9 +2858,10 @@ static void LCDismissAndInstall(UIViewController *from, NSURL *url,
         notes.layer.cornerCurve = kCACornerCurveContinuous;
         notes.textContainerInset = UIEdgeInsetsMake(12, 12, 12, 12);
         notes.attributedText = self.notesText;
-        notes.accessibilityLabel = LCLocalized(@"更新说明");
+        notes.accessibilityLabel = LCLocalized(@"Release Notes");
         _notesView = notes;
         [rows addObject:notes];
+        [self autoTranslateNotesIfNeeded];
     }
     if (self.footnote.length) {
         UILabel *footnote = [[UILabel alloc] init];
@@ -1870,10 +2897,10 @@ static void LCDismissAndInstall(UIViewController *from, NSURL *url,
     UIButtonConfiguration *cancelConfig = [UIButtonConfiguration grayButtonConfiguration];
     cancelConfig.cornerStyle = UIButtonConfigurationCornerStyleFixed;
     cancelConfig.background.cornerRadius = 14;
-    cancelConfig.title = LCLocalized(@"取消");
+    cancelConfig.title = LCLocalized(@"Cancel");
     cancel.configuration = cancelConfig;
     cancel.titleLabel.font = LCScaledFont(16, UIFontWeightSemibold);
-    cancel.accessibilityLabel = LCLocalized(@"取消");
+    cancel.accessibilityLabel = LCLocalized(@"Cancel");
     [cancel addTarget:self action:@selector(cancelTapped) forControlEvents:UIControlEventTouchUpInside];
     UIButton *confirm = [UIButton buttonWithType:UIButtonTypeSystem];
     confirm.translatesAutoresizingMaskIntoConstraints = NO;
@@ -1905,6 +2932,11 @@ static void LCDismissAndInstall(UIViewController *from, NSURL *url,
     ]];
     if (notes) {
         _notesHeight = [notes.heightAnchor constraintEqualToConstant:64];
+        // Yield when the detent is capped below the content height
+        // (large Dynamic Type / short screen): the notes card shrinks
+        // and scrolls instead of pushing the buttons off-sheet or
+        // breaking the stack constraints.
+        _notesHeight.priority = UILayoutPriorityRequired - 1;
         [constraints addObject:_notesHeight];
     }
     [NSLayoutConstraint activateConstraints:constraints];
@@ -1919,7 +2951,8 @@ static void LCDismissAndInstall(UIViewController *from, NSURL *url,
         CGFloat fitting = [_notesView sizeThatFits:
             CGSizeMake(width - 40, CGFLOAT_MAX)].height;
         CGFloat height = MIN(MAX(ceil(fitting), 44), 180);
-        _notesView.scrollEnabled = fitting > 180;
+        _notesView.scrollEnabled = fitting > height + 1 ||
+            CGRectGetHeight(_notesView.bounds) < height - 1;
         if (fabs(_notesHeight.constant - height) > 0.5) {
             _notesHeight.constant = height;
             [self.view layoutIfNeeded];
@@ -1933,6 +2966,12 @@ static void LCDismissAndInstall(UIViewController *from, NSURL *url,
     CGFloat total = ceil(fitting.height) + 12;
     if (fabs(self.preferredContentSize.height - total) > 1) {
         self.preferredContentSize = CGSizeMake(width, total);
+        // Rotation / Dynamic Type while presented: the custom detent
+        // resolver reads preferredContentSize, but UIKit only
+        // re-resolves when told the detents changed.
+        if (@available(iOS 16.0, *)) {
+            [self.sheetPresentationController invalidateDetents];
+        }
     }
 }
 - (void)resolveWithConfirm:(BOOL)confirm {
@@ -1969,6 +3008,16 @@ static void LCDismissAndInstall(UIViewController *from, NSURL *url,
     self.onCancel = nil;
     if (block) { block(); }
 }
+- (void)resolveAsCancelledWithoutPresentation {
+    if (_resolved) {
+        return;
+    }
+    _resolved = YES;
+    void (^block)(void) = self.onCancel;
+    self.onConfirm = nil;
+    self.onCancel = nil;
+    if (block) { block(); }
+}
 @end
 
 /// Notes excerpt for the confirm sheet: drop leading bare labels
@@ -1994,34 +3043,68 @@ static NSAttributedString *LCUpdaterConfirmNotesText(NSString *rawNotes) {
     return rendered.length > 3 ? rendered : nil;
 }
 
-static void LCUpdaterPresentConfirmSheet(UIViewController *host,
-                                         LCUpdaterConfirmInstallViewController *sheet) {
+static void LCUpdaterPresentConfirmSheetAttempt(UIViewController *host,
+                                                LCUpdaterConfirmInstallViewController *sheet,
+                                                NSUInteger attempt) {
     if (!sheet) {
         return;
     }
-    if (!host || host.presentedViewController ||
-        host.isBeingDismissed) {
-        // Host busy (incl. double-tap: first sheet already up):
-        // presentation would silently fail and onCancel would never
-        // fire, leaking e.g. the tweak update pin. Resolve as cancel.
-        if (sheet.onCancel) { sheet.onCancel(); }
+    UIViewController *presenter = LCUpdaterPresentableHost(host);
+    // A confirm sheet is already up (double-tap): never stack a
+    // second one; resolve this one as cancelled so its pin releases.
+    if ([presenter isKindOfClass:[LCUpdaterConfirmInstallViewController class]]) {
+        [sheet resolveAsCancelledWithoutPresentation];
+        return;
+    }
+    if (!presenter || [presenter isKindOfClass:[UIAlertController class]] ||
+        presenter.presentedViewController) {
+        // Another modal is up. If it is already dismissing (waiting
+        // alert / previous sheet), retry briefly instead of silently
+        // cancelling a confirmation the user asked for; a modal that
+        // is staying up resolves as cancel (pin release depends on it).
+        BOOL dismissing = host.presentedViewController.isBeingDismissed ||
+            presenter.presentedViewController.isBeingDismissed ||
+            presenter.isBeingDismissed;
+        // An alert on top (user opened one after cancelling the
+        // download/waiting card) is not dismissing yet: wait for it
+        // instead of resolving the confirmation as cancelled and
+        // losing the install step. ~10s cap, then cancel as before.
+        if ((dismissing ||
+             [presenter isKindOfClass:[UIAlertController class]]) &&
+            attempt < 100) {
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW,
+                                         (int64_t)(0.1 * NSEC_PER_SEC)),
+                           dispatch_get_main_queue(), ^{
+                LCUpdaterPresentConfirmSheetAttempt(host, sheet, attempt + 1);
+            });
+            return;
+        }
+        LCUpdaterLog(@"Confirm sheet not presented (host busy): %@", sheet.appName);
+        [sheet resolveAsCancelledWithoutPresentation];
         return;
     }
     sheet.modalPresentationStyle = UIModalPresentationPageSheet;
-    // Content-sized sheet: measure at host width, then a custom detent
-    // of exactly that height (capped by the system maximum).
-    CGFloat width = CGRectGetWidth(host.view.bounds);
+    // Content-sized sheet: measure at presenter width, then a custom
+    // detent of exactly that height (capped by the system maximum).
+    // The resolver reads the live preferredContentSize so rotation /
+    // Dynamic Type re-measurement (invalidateDetents in
+    // viewDidLayoutSubviews) actually moves the sheet.
+    CGFloat width = CGRectGetWidth(presenter.view.bounds);
     if (width > 0) {
         sheet.view.frame = CGRectMake(0, 0, width, 600);
         [sheet.view layoutIfNeeded];
     }
     if (sheet.sheetPresentationController) {
-        CGFloat height = sheet.preferredContentSize.height;
-        if (@available(iOS 16.0, *) && height > 0) {
+        __weak LCUpdaterConfirmInstallViewController *weakSheet = sheet;
+        if (@available(iOS 16.0, *)) {
             UISheetPresentationControllerDetent *detent =
                 [UISheetPresentationControllerDetent
                     customDetentWithIdentifier:@"LCUpdaterConfirmFit"
                     resolver:^CGFloat(id<UISheetPresentationControllerDetentResolutionContext> context) {
+                        CGFloat height = weakSheet.preferredContentSize.height;
+                        if (height <= 0) {
+                            return context.maximumDetentValue * 0.5;
+                        }
                         return MIN(height, context.maximumDetentValue);
                     }];
             sheet.sheetPresentationController.detents = @[detent];
@@ -2030,13 +3113,19 @@ static void LCUpdaterPresentConfirmSheet(UIViewController *host,
                 UISheetPresentationControllerDetent.mediumDetent];
         }
         sheet.sheetPresentationController.prefersGrabberVisible = YES;
+        sheet.sheetPresentationController.preferredCornerRadius = 28;
+        LCUpdaterApplySolidSheetBackground(sheet);
     }
-    __weak UIViewController *weakHost = host;
-    [host presentViewController:sheet animated:YES completion:^{
-        if (weakHost.presentedViewController != sheet && sheet.onCancel) {
-            sheet.onCancel();
+    __weak UIViewController *weakPresenter = presenter;
+    [presenter presentViewController:sheet animated:YES completion:^{
+        if (weakPresenter.presentedViewController != sheet) {
+            [sheet resolveAsCancelledWithoutPresentation];
         }
     }];
+}
+static void LCUpdaterPresentConfirmSheet(UIViewController *host,
+                                         LCUpdaterConfirmInstallViewController *sheet) {
+    LCUpdaterPresentConfirmSheetAttempt(host, sheet, 0);
 }
 
 // Pre-install confirmation for apps: name/source header, version
@@ -2051,6 +3140,8 @@ static void LCUpdaterConfirmInstall(UIViewController *host,
                                     NSString *confirmTitle,
                                     NSURL * _Nullable iconURL,
                                     UIImage * _Nullable iconImage,
+                                    NSString * _Nullable ipaPath,
+                                    NSString * _Nullable expectedBundleIdentifier,
                                     void (^onConfirm)(void)) {
     NSMutableArray<NSString *> *meta = [NSMutableArray array];
     NSString *size = LCFormatSize(version.size);
@@ -2059,19 +3150,74 @@ static void LCUpdaterConfirmInstall(UIViewController *host,
     if (date.length) { [meta addObject:date]; }
     LCUpdaterConfirmInstallViewController *sheet =
         [[LCUpdaterConfirmInstallViewController alloc] init];
-    sheet.appName = appName.length ? appName : LCLocalized(@"安装应用");
+    sheet.appName = appName.length ? appName : LCLocalized(@"Install App");
     sheet.subtitle = sourceIdentity.wideDisplayName.length
         ? LCUpdaterWideSourceLabel(sourceIdentity) : nil;
     sheet.fromVersion = fromVersion.length ? fromVersion : nil;
     sheet.toVersion = toVersion.length ? toVersion : @"?";
     sheet.metaLine = meta.count ? [meta componentsJoinedByString:@" · "] : nil;
     sheet.notesText = version ? LCUpdaterConfirmNotesText(version.localizedDescription) : nil;
-    sheet.footnote = LCLocalized(@"将关闭本界面并交给 LiveContainer 安装；安装结果以 LiveContainer 为准。");
-    sheet.confirmTitle = confirmTitle.length ? confirmTitle : LCLocalized(@"更新");
+    sheet.notesRawText = version.localizedDescription;
+    sheet.footnote = LCLocalized(@"Download complete. Confirm to hand off to LiveContainer; the result is up to LiveContainer. Cancel to keep it in Settings > Download Manager.");
+    sheet.confirmTitle = confirmTitle.length ? confirmTitle : LCLocalized(@"Update");
     sheet.iconURL = iconURL;
     sheet.iconImage = iconImage;
     sheet.onConfirm = onConfirm;
-    LCUpdaterPresentConfirmSheet(host, sheet);
+    if (!ipaPath.length) {
+        LCUpdaterPresentConfirmSheet(host, sheet);
+        return;
+    }
+    // Pre-install IPA info: parse the actual package (bounded, off
+    // main) so bundle/version/size shown are the file's, not only
+    // what the source declared; flag mismatches.
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+        LCUpdaterIPAInfo *info = LCUpdaterReadIPAInfo(ipaPath);
+        dispatch_async(dispatch_get_main_queue(), ^{
+            {
+                NSMutableArray<NSString *> *lines = [NSMutableArray array];
+                BOOL warning = NO;
+                if (!info || (expectedBundleIdentifier.length && !info.bundleIdentifier.length) ||
+                    (toVersion.length && !info.version.length)) {
+                    warning = YES;
+                    [lines addObject:LCLocalized(@"Warning: could not verify this IPA against the source listing.")];
+                }
+                if (info) {
+                if (info.bundleIdentifier.length) {
+                    [lines addObject:LCLocalizedFormat(@"Bundle ID: %@", info.bundleIdentifier)];
+                }
+                NSMutableArray<NSString *> *ver = [NSMutableArray array];
+                if (info.version.length) { [ver addObject:info.version]; }
+                if (info.buildVersion.length && ![info.buildVersion isEqualToString:info.version]) {
+                    [ver addObject:[NSString stringWithFormat:@"(%@)", info.buildVersion]];
+                }
+                NSString *size = LCFormatSize(@(info.fileSize));
+                if (size.length) { [ver addObject:size]; }
+                if (info.minimumOSVersion.length) {
+                    [ver addObject:LCLocalizedFormat(@"iOS %@+", info.minimumOSVersion)];
+                }
+                if (ver.count) {
+                    [lines addObject:LCLocalizedFormat(@"IPA: %@", [ver componentsJoinedByString:@" · "])];
+                }
+                if (expectedBundleIdentifier.length && info.bundleIdentifier.length &&
+                    ![info.bundleIdentifier.lowercaseString isEqualToString:expectedBundleIdentifier.lowercaseString]) {
+                    warning = YES;
+                    [lines addObject:LCLocalized(@"Warning: bundle ID differs from the source listing.")];
+                }
+                NSString *declared = toVersion;
+                if ([declared hasPrefix:@"v"] || [declared hasPrefix:@"V"]) declared = [declared substringFromIndex:1];
+                if (declared.length && info.version.length &&
+                    ![info.version isEqualToString:declared] &&
+                    ![info.buildVersion isEqualToString:declared]) {
+                    warning = YES;
+                    [lines addObject:LCLocalizedFormat(@"Warning: IPA version %@ differs from the source listing %@.", info.version, toVersion)];
+                }
+                }
+                sheet.ipaInfoLine = [lines componentsJoinedByString:@"\n"];
+                sheet.ipaInfoWarning = warning;
+            }
+            LCUpdaterPresentConfirmSheet(host, sheet);
+        });
+    });
 }
 
 static void LCUpdaterDownloadThenInstall(UIViewController *host,
@@ -2146,6 +3292,409 @@ static LCUpdaterAppDownloadRequest *LCUpdaterDownloadRequestForVersion(NSString 
     return request;
 }
 
+
+/// Compact download card: ring progress only, small Pause/Cancel
+/// side by side. Replaces the old alert whose two actions stacked
+/// into giant full-width rows.
+#pragma mark - Waiting card
+
+/// Card-style replacement for waiting alerts: spinner, title,
+/// message, one small Cancel button (dismisses the card only; the
+/// work keeps running and its completion still reports).
+@interface LCUpdaterWaitingViewController : UIViewController
+@property (nonatomic, copy) NSString *cardTitle;
+@property (nonatomic, copy) NSString *cardMessage;
+@end
+
+@implementation LCUpdaterWaitingViewController
+- (void)viewDidLoad {
+    [super viewDidLoad];
+    self.view.backgroundColor = [UIColor systemGroupedBackgroundColor];
+    self.modalInPresentation = YES;
+    UIActivityIndicatorView *spinner = [[UIActivityIndicatorView alloc]
+        initWithActivityIndicatorStyle:UIActivityIndicatorViewStyleLarge];
+    spinner.translatesAutoresizingMaskIntoConstraints = NO;
+    spinner.color = [UIColor systemBlueColor];
+    [spinner startAnimating];
+    UILabel *title = [[UILabel alloc] init];
+    title.translatesAutoresizingMaskIntoConstraints = NO;
+    title.font = LCScaledFont(16, UIFontWeightSemibold);
+    title.textColor = [UIColor labelColor];
+    title.textAlignment = NSTextAlignmentCenter;
+    title.numberOfLines = 2;
+    title.adjustsFontForContentSizeCategory = YES;
+    title.text = self.cardTitle;
+    UILabel *message = [[UILabel alloc] init];
+    message.translatesAutoresizingMaskIntoConstraints = NO;
+    message.font = LCScaledFont(13, UIFontWeightRegular);
+    message.textColor = [UIColor secondaryLabelColor];
+    message.textAlignment = NSTextAlignmentCenter;
+    message.numberOfLines = 3;
+    message.adjustsFontForContentSizeCategory = YES;
+    message.text = self.cardMessage;
+    UIButton *cancel = [UIButton buttonWithType:UIButtonTypeSystem];
+    cancel.translatesAutoresizingMaskIntoConstraints = NO;
+    UIButtonConfiguration *config = [UIButtonConfiguration grayButtonConfiguration];
+    config.cornerStyle = UIButtonConfigurationCornerStyleFixed;
+    config.background.cornerRadius = 12;
+    config.title = LCLocalized(@"Cancel");
+    cancel.configuration = config;
+    cancel.titleLabel.font = LCScaledFont(15, UIFontWeightSemibold);
+    [cancel addTarget:self action:@selector(cancelTapped)
+        forControlEvents:UIControlEventTouchUpInside];
+    UIStackView *stack = [[UIStackView alloc]
+        initWithArrangedSubviews:@[spinner, title, message, cancel]];
+    stack.axis = UILayoutConstraintAxisVertical;
+    stack.alignment = UIStackViewAlignmentCenter;
+    stack.spacing = 12;
+    stack.translatesAutoresizingMaskIntoConstraints = NO;
+    [self.view addSubview:stack];
+    UILayoutGuide *safe = self.view.safeAreaLayoutGuide;
+    [NSLayoutConstraint activateConstraints:@[
+        [stack.topAnchor constraintEqualToAnchor:safe.topAnchor constant:24],
+        [stack.leadingAnchor constraintEqualToAnchor:safe.leadingAnchor constant:24],
+        [stack.trailingAnchor constraintEqualToAnchor:safe.trailingAnchor constant:-24],
+        [stack.bottomAnchor constraintLessThanOrEqualToAnchor:safe.bottomAnchor constant:-24],
+        [cancel.heightAnchor constraintEqualToConstant:44],
+        [cancel.widthAnchor constraintGreaterThanOrEqualToConstant:160],
+    ]];
+}
+- (void)cancelTapped {
+    [self dismissViewControllerAnimated:YES completion:nil];
+}
+@end
+
+static UIViewController *LCUpdaterMakeWaitingCard(NSString *title, NSString *message) {
+    LCUpdaterWaitingViewController *card =
+        [[LCUpdaterWaitingViewController alloc] init];
+    card.cardTitle = title;
+    card.cardMessage = message;
+    return card;
+}
+
+@interface LCUpdaterDownloadProgressViewController : UIViewController
+@property (nonatomic, strong, nullable) LCUpdaterAppDownload *download;
+/// Manual mode (plugin self-update): no download object, progress
+/// pushed in via updateManualReceived:expected:status:.
+@property (nonatomic, copy, nullable) NSString *manualTitle;
+@property (nonatomic, copy, nullable) NSString *manualVersion;
+@property (nonatomic, assign) BOOL showsPause;
+@property (nonatomic, copy) void (^onPause)(void);
+@property (nonatomic, copy) void (^onCancel)(void);
+@property (nonatomic, assign, readonly) BOOL userDismissed;
+/// Set the moment the download completes, before any dismissal:
+/// a host-busy presentation retry must never present a stale
+/// card after the download already finished.
+@property (nonatomic, assign, readonly) BOOL finished;
+- (void)markFinished;
+- (void)refreshProgress;
+- (void)updateManualReceived:(int64_t)received
+                    expected:(int64_t)expected
+                      status:(nullable NSString *)status;
+@end
+
+@implementation LCUpdaterDownloadProgressViewController {
+    CAShapeLayer *_ringLayer;
+    CAShapeLayer *_ringTrackLayer;
+    UILabel *_percentLabel;
+    UILabel *_titleLabel;
+    UILabel *_detailLabel;
+    NSTimer *_timer;
+    BOOL _userDismissed;
+    BOOL _finished;
+    BOOL _indeterminate;
+    int64_t _manualReceived;
+    double _manualSpeed; NSTimeInterval _manualSampleTime; int64_t _manualSampleBytes;
+    int64_t _manualExpected;
+    NSString *_manualStatus;
+    UIButton *_pauseButton;
+}
+- (BOOL)userDismissed { return _userDismissed; }
+- (BOOL)finished { return _finished; }
+- (void)markFinished {
+    _finished = YES;
+    [_timer invalidate];
+    _timer = nil;
+}
+- (void)viewDidLoad {
+    [super viewDidLoad];
+    self.view.backgroundColor = [UIColor systemGroupedBackgroundColor];
+    self.modalInPresentation = YES;
+
+    UIView *ring = [[UIView alloc] init];
+    ring.translatesAutoresizingMaskIntoConstraints = NO;
+    ring.isAccessibilityElement = YES;
+    ring.accessibilityLabel = LCLocalized(@"Downloading…");
+    _ringTrackLayer = [CAShapeLayer layer];
+    _ringTrackLayer.fillColor = [UIColor clearColor].CGColor;
+    _ringTrackLayer.strokeColor =
+        [[UIColor systemBlueColor] colorWithAlphaComponent:0.15].CGColor;
+    _ringTrackLayer.lineWidth = 6;
+    _ringTrackLayer.lineCap = kCALineCapRound;
+    [ring.layer addSublayer:_ringTrackLayer];
+    _ringLayer = [CAShapeLayer layer];
+    _ringLayer.fillColor = [UIColor clearColor].CGColor;
+    _ringLayer.strokeColor = [UIColor systemBlueColor].CGColor;
+    _ringLayer.lineWidth = 6;
+    _ringLayer.lineCap = kCALineCapRound;
+    _ringLayer.strokeEnd = 0;
+    [ring.layer addSublayer:_ringLayer];
+    _percentLabel = [[UILabel alloc] init];
+    _percentLabel.translatesAutoresizingMaskIntoConstraints = NO;
+    _percentLabel.font = LCScaledFont(17, UIFontWeightSemibold);
+    _percentLabel.textColor = [UIColor labelColor];
+    _percentLabel.textAlignment = NSTextAlignmentCenter;
+    _percentLabel.adjustsFontSizeToFitWidth = YES;
+    _percentLabel.minimumScaleFactor = 0.7;
+    [ring addSubview:_percentLabel];
+    [NSLayoutConstraint activateConstraints:@[
+        [_percentLabel.centerXAnchor constraintEqualToAnchor:ring.centerXAnchor],
+        [_percentLabel.centerYAnchor constraintEqualToAnchor:ring.centerYAnchor],
+        [_percentLabel.leadingAnchor constraintGreaterThanOrEqualToAnchor:ring.leadingAnchor constant:8],
+        [_percentLabel.trailingAnchor constraintLessThanOrEqualToAnchor:ring.trailingAnchor constant:-8],
+        [ring.widthAnchor constraintEqualToConstant:88],
+        [ring.heightAnchor constraintEqualToConstant:88],
+    ]];
+
+    _titleLabel = [[UILabel alloc] init];
+    _titleLabel.translatesAutoresizingMaskIntoConstraints = NO;
+    _titleLabel.font = LCScaledFont(16, UIFontWeightSemibold);
+    _titleLabel.textColor = [UIColor labelColor];
+    _titleLabel.numberOfLines = 2;
+    _titleLabel.textAlignment = NSTextAlignmentCenter;
+    _titleLabel.lineBreakMode = NSLineBreakByTruncatingTail;
+    _titleLabel.adjustsFontForContentSizeCategory = YES;
+    _titleLabel.text = self.manualTitle.length ? self.manualTitle
+        : (self.download.appName.length
+            ? self.download.appName : LCLocalized(@"Download App"));
+    _detailLabel = [[UILabel alloc] init];
+    _detailLabel.translatesAutoresizingMaskIntoConstraints = NO;
+    _detailLabel.font = LCScaledFont(13, UIFontWeightRegular);
+    _detailLabel.textColor = [UIColor secondaryLabelColor];
+    _detailLabel.numberOfLines = 2;
+    _detailLabel.textAlignment = NSTextAlignmentCenter;
+    _detailLabel.lineBreakMode = NSLineBreakByTruncatingTail;
+    _detailLabel.adjustsFontForContentSizeCategory = YES;
+    UIStackView *textStack = [[UIStackView alloc]
+        initWithArrangedSubviews:@[_titleLabel, _detailLabel]];
+    textStack.axis = UILayoutConstraintAxisVertical;
+    textStack.spacing = 4;
+    textStack.alignment = UIStackViewAlignmentCenter;
+    textStack.translatesAutoresizingMaskIntoConstraints = NO;
+    UIStackView *header = [[UIStackView alloc]
+        initWithArrangedSubviews:@[ring, textStack]];
+    header.axis = UILayoutConstraintAxisVertical;
+    header.spacing = 12;
+    header.alignment = UIStackViewAlignmentCenter;
+    header.translatesAutoresizingMaskIntoConstraints = NO;
+
+    UIButton *pause = [UIButton buttonWithType:UIButtonTypeSystem];
+    _pauseButton = pause;
+    pause.hidden = !self.showsPause && !self.download;
+    pause.translatesAutoresizingMaskIntoConstraints = NO;
+    UIButtonConfiguration *pauseConfig = [UIButtonConfiguration grayButtonConfiguration];
+    pauseConfig.cornerStyle = UIButtonConfigurationCornerStyleFixed;
+    pauseConfig.background.cornerRadius = 12;
+    pauseConfig.title = LCLocalized(@"Pause");
+    pauseConfig.image = [UIImage systemImageNamed:@"pause.fill"];
+    pauseConfig.imagePadding = 6;
+    pause.configuration = pauseConfig;
+    pause.titleLabel.font = LCScaledFont(15, UIFontWeightSemibold);
+    pause.accessibilityLabel = LCLocalized(@"Pause");
+    [pause addTarget:self action:@selector(pauseTapped)
+        forControlEvents:UIControlEventTouchUpInside];
+    UIButton *cancel = [UIButton buttonWithType:UIButtonTypeSystem];
+    cancel.translatesAutoresizingMaskIntoConstraints = NO;
+    UIButtonConfiguration *cancelConfig = [UIButtonConfiguration grayButtonConfiguration];
+    cancelConfig.cornerStyle = UIButtonConfigurationCornerStyleFixed;
+    cancelConfig.background.cornerRadius = 12;
+    cancelConfig.title = LCLocalized(@"Cancel");
+    cancelConfig.baseForegroundColor = [UIColor systemRedColor];
+    cancel.configuration = cancelConfig;
+    cancel.titleLabel.font = LCScaledFont(15, UIFontWeightSemibold);
+    cancel.accessibilityLabel = LCLocalized(@"Cancel Download");
+    [cancel addTarget:self action:@selector(cancelTapped)
+        forControlEvents:UIControlEventTouchUpInside];
+    UIStackView *buttons = [[UIStackView alloc]
+        initWithArrangedSubviews:@[pause, cancel]];
+    buttons.axis = UILayoutConstraintAxisHorizontal;
+    buttons.spacing = 10;
+    buttons.distribution = UIStackViewDistributionFillEqually;
+    buttons.translatesAutoresizingMaskIntoConstraints = NO;
+    [buttons.heightAnchor constraintEqualToConstant:44].active = YES;
+
+    UIStackView *stack = [[UIStackView alloc]
+        initWithArrangedSubviews:@[header, buttons]];
+    stack.axis = UILayoutConstraintAxisVertical;
+    stack.spacing = 18;
+    stack.translatesAutoresizingMaskIntoConstraints = NO;
+    [self.view addSubview:stack];
+    UILayoutGuide *safe = self.view.safeAreaLayoutGuide;
+    [NSLayoutConstraint activateConstraints:@[
+        [stack.topAnchor constraintEqualToAnchor:safe.topAnchor constant:20],
+        [stack.leadingAnchor constraintEqualToAnchor:safe.leadingAnchor constant:20],
+        [stack.trailingAnchor constraintEqualToAnchor:safe.trailingAnchor constant:-20],
+        [stack.bottomAnchor constraintEqualToAnchor:safe.bottomAnchor constant:-20],
+    ]];
+    [self refreshProgress];
+    __weak typeof(self) weakSelf = self;
+    _timer = [NSTimer scheduledTimerWithTimeInterval:0.25 repeats:YES
+        block:^(__unused NSTimer *timer) {
+            LCUpdaterDownloadProgressViewController *controller = weakSelf;
+            if (!controller || controller.userDismissed ||
+                controller.finished) {
+                [timer invalidate];
+                return;
+            }
+            [controller refreshProgress];
+        }];
+}
+- (void)viewDidLayoutSubviews {
+    [super viewDidLayoutSubviews];
+    UIView *ring = _percentLabel.superview;
+    if (!ring) {
+        return;
+    }
+    CGFloat radius = (MIN(CGRectGetWidth(ring.bounds),
+                          CGRectGetHeight(ring.bounds)) -
+                      _ringLayer.lineWidth) / 2.0;
+    if (radius <= 0) {
+        return;
+    }
+    UIBezierPath *path = [UIBezierPath
+        bezierPathWithArcCenter:CGPointMake(CGRectGetMidX(ring.bounds),
+                                            CGRectGetMidY(ring.bounds))
+                         radius:radius
+                     startAngle:-M_PI_2
+                       endAngle:3 * M_PI_2
+                      clockwise:YES];
+    _ringTrackLayer.frame = ring.bounds;
+    _ringTrackLayer.path = path.CGPath;
+    _ringLayer.frame = ring.bounds;
+    _ringLayer.path = path.CGPath;
+    CGFloat width = CGRectGetWidth(self.view.bounds);
+    if (width > 0) {
+        CGSize fitting = [self.view systemLayoutSizeFittingSize:
+            CGSizeMake(width, UILayoutFittingCompressedSize.height)
+            withHorizontalFittingPriority:UILayoutPriorityRequired
+            verticalFittingPriority:UILayoutPriorityFittingSizeLevel];
+        CGFloat total = ceil(fitting.height) + 12;
+        if (fabs(self.preferredContentSize.height - total) > 1) {
+            self.preferredContentSize = CGSizeMake(width, total);
+            if (@available(iOS 16.0, *)) {
+                [self.sheetPresentationController invalidateDetents];
+            }
+        }
+    }
+}
+- (void)updateManualReceived:(int64_t)received
+                    expected:(int64_t)expected
+                      status:(NSString *)status {
+    NSTimeInterval now = [NSDate timeIntervalSinceReferenceDate];
+    if (_manualSampleTime > 0 && now - _manualSampleTime >= 0.25 && received >= _manualSampleBytes) {
+        _manualSpeed = LCUpdaterSmoothedSpeed(_manualSpeed, (double)(received - _manualSampleBytes) / (now - _manualSampleTime));
+        _manualSampleTime = now; _manualSampleBytes = received;
+    } else if (_manualSampleTime == 0) { _manualSampleTime = now; _manualSampleBytes = received; }
+    _manualReceived = received;
+    _manualExpected = expected;
+    _manualStatus = [status copy];
+    if (self.isViewLoaded) {
+        [self refreshProgress];
+    }
+}
+- (void)refreshProgress {
+    if (_finished) {
+        return;
+    }
+    LCUpdaterAppDownload *download = self.download;
+    double progress;
+    NSString *received;
+    NSString *expected;
+    NSMutableArray<NSString *> *parts = [NSMutableArray array];
+    if (download) {
+        progress = download.progress;
+        received = LCFormatSize(@(download.receivedBytes));
+        expected = LCFormatSize(@(download.expectedBytes));
+        if (download.version.length) {
+            [parts addObject:download.version];
+        }
+    } else {
+        progress = _manualExpected > 0
+            ? MIN(1.0, (double)_manualReceived / (double)_manualExpected) : -1;
+        received = LCFormatSize(@(_manualReceived));
+        expected = LCFormatSize(@(_manualExpected));
+        if (self.manualVersion.length) {
+            [parts addObject:self.manualVersion];
+        }
+        if (_manualStatus.length) {
+            [parts addObject:_manualStatus];
+        }
+    }
+    if (progress >= 0 && received.length && expected.length) {
+        [parts addObject:[NSString stringWithFormat:@"%@ / %@", received, expected]];
+    } else if (received.length) {
+        [parts addObject:received];
+    }
+    NSString *speedText = download
+        ? LCUpdaterSpeedETAText(download.speedBytesPerSecond, download.etaSeconds)
+        : LCUpdaterSpeedETAText(_manualSpeed, LCUpdaterDownloadETASeconds(_manualReceived, _manualExpected, _manualSpeed));
+    if (speedText.length) { [parts addObject:speedText]; }
+    _detailLabel.text = parts.count
+        ? [parts componentsJoinedByString:@" · "]
+        : LCLocalized(@"Downloading…");
+    if (progress >= 0) {
+        if (_indeterminate) {
+            _indeterminate = NO;
+            [_ringLayer removeAnimationForKey:@"spin"];
+        }
+        CGFloat value = (CGFloat)MIN(MAX(progress, 0), 1);
+        [CATransaction begin];
+        [CATransaction setAnimationDuration:0.3];
+        [CATransaction setAnimationTimingFunction:
+            [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionEaseOut]];
+        _ringLayer.strokeEnd = value;
+        [CATransaction commit];
+        _percentLabel.text = [NSString stringWithFormat:@"%ld%%",
+            (long)lround(progress * 100)];
+        _percentLabel.superview.accessibilityValue = _percentLabel.text;
+    } else {
+        _percentLabel.text = @"…";
+        _percentLabel.superview.accessibilityValue = received;
+        if (!_indeterminate) {
+            _indeterminate = YES;
+            _ringLayer.strokeEnd = 0.25;
+            CABasicAnimation *spin =
+                [CABasicAnimation animationWithKeyPath:@"transform.rotation.z"];
+            spin.fromValue = @0;
+            spin.toValue = @(2 * M_PI);
+            spin.duration = 1.0;
+            spin.repeatCount = HUGE_VALF;
+            [_ringLayer addAnimation:spin forKey:@"spin"];
+        }
+    }
+}
+- (void)dismissAsUserWithBlock:(void (^)(void))block {
+    if (_userDismissed) {
+        return;
+    }
+    _userDismissed = YES;
+    _finished = YES;
+    [_timer invalidate];
+    [self dismissViewControllerAnimated:YES completion:block];
+}
+- (void)pauseTapped {
+    void (^block)(void) = self.onPause;
+    [self dismissAsUserWithBlock:block];
+}
+- (void)cancelTapped {
+    void (^block)(void) = self.onCancel;
+    [self dismissAsUserWithBlock:block];
+}
+- (void)dealloc {
+    [_timer invalidate];
+}
+@end
+
 /// One-line progress text for the download alert ("正在下载… 42% ·
 // 120 MB / 300 MB"). Unknown totals show no percent.
 static NSString *LCUpdaterDownloadProgressText(LCUpdaterAppDownload *download) {
@@ -2154,56 +3703,101 @@ static NSString *LCUpdaterDownloadProgressText(LCUpdaterAppDownload *download) {
         NSString *expected = LCFormatSize(@(download.expectedBytes));
         NSString *fraction = (received.length && expected.length)
             ? [NSString stringWithFormat:@" · %@ / %@", received, expected] : @"";
-        return LCLocalizedFormat(@"正在下载… %ld%%%@", (long)lround(download.progress * 100), fraction);
+        NSString *speed = LCUpdaterSpeedETAText(download.speedBytesPerSecond, download.etaSeconds);
+        return LCLocalizedFormat(@"Downloading… %ld%%%@%@", (long)lround(download.progress * 100), fraction,
+            speed.length ? [@" · " stringByAppendingString:speed] : @"");
     }
     NSString *received = LCFormatSize(@(download.receivedBytes));
     return received.length
-        ? LCLocalizedFormat(@"正在下载… %@", received)
-        : LCLocalized(@"正在下载…");
+        ? LCLocalizedFormat(@"Downloading… %@", received)
+        : LCLocalized(@"Downloading…");
 }
 
-/// The progress alert shown while an install's IPA downloads. The alert
-/// stays up (message refreshed by a 0.5s timer) until the download
-/// finishes, fails, or the user pauses/cancels. Pause dismisses the
-/// alert and leaves the download paused on the Downloads page, where it
-/// can be resumed — the install then happens from the archive there.
-/// Returns the alert so the download completion can dismiss it first.
-static UIAlertController *LCUpdaterPresentDownloadProgressAlert(UIViewController *host,
-                                                               LCUpdaterAppDownload *download) {
-    NSString *title = download.appName.length ? download.appName : LCLocalized(@"下载应用");
-    UIAlertController *alert = [UIAlertController alertControllerWithTitle:title
-                                                                   message:LCUpdaterDownloadProgressText(download)
-                                                            preferredStyle:UIAlertControllerStyleAlert];
-    __block NSTimer *timer = nil;
-    __weak UIAlertController *weakAlert = alert;
-    __weak typeof(download) weakDownload = download;
-    timer = [NSTimer scheduledTimerWithTimeInterval:0.5 repeats:YES block:^(__unused NSTimer *t) {
-        UIAlertController *strongAlert = weakAlert;
-        LCUpdaterAppDownload *strongDownload = weakDownload;
-        if (!strongAlert || !strongDownload) {
-            [timer invalidate];
-            return;
+/// The progress card shown while an install's IPA downloads. It
+/// stays up until the download finishes, fails, or the user
+/// pauses/cancels. Pause leaves the download paused on the
+/// Downloads page, where it can be resumed — the install then
+/// happens from the archive there. Returns the card so the
+/// download completion can dismiss it first.
+static BOOL LCUpdaterDownloadProgressAlertUserDismissed(UIViewController *card) {
+    return [card isKindOfClass:[LCUpdaterDownloadProgressViewController class]] &&
+        [(LCUpdaterDownloadProgressViewController *)card userDismissed];
+}
+static void LCUpdaterPresentDownloadProgressAttempt(UIViewController *host,
+                                                    LCUpdaterDownloadProgressViewController *card,
+                                                    NSUInteger attempt) {
+    if (card.userDismissed || card.finished ||
+        card.presentingViewController) {
+        return;
+    }
+    UIViewController *presenter = LCUpdaterPresentableHost(host);
+    if (!presenter || [presenter isKindOfClass:[UIAlertController class]] ||
+        [presenter isKindOfClass:
+            [LCUpdaterDownloadProgressViewController class]] ||
+        presenter.presentedViewController) {
+        // Host busy/covered right now (e.g. confirm sheet still
+        // dismissing, or another download card already up — cards
+        // never stack): retry for a few seconds, checking the
+        // finished flag each time. If it never presents,
+        // the download still completes into the confirm step — the
+        // Downloads page shows progress meanwhile.
+        if (attempt < 30) {
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW,
+                                         (int64_t)(0.2 * NSEC_PER_SEC)),
+                           dispatch_get_main_queue(), ^{
+                LCUpdaterPresentDownloadProgressAttempt(host, card,
+                                                        attempt + 1);
+            });
+        } else {
+            LCUpdaterLog(@"Download progress card not presented (host busy): %@",
+                         card.manualTitle ?: card.download.appName);
         }
-        if (!strongAlert.presentingViewController) {
-            [timer invalidate];
-            return;
+        return;
+    }
+    card.modalPresentationStyle = UIModalPresentationPageSheet;
+    CGFloat width = CGRectGetWidth(presenter.view.bounds);
+    if (width > 0) {
+        card.view.frame = CGRectMake(0, 0, width, 220);
+        [card.view layoutIfNeeded];
+    }
+    if (card.sheetPresentationController) {
+        __weak LCUpdaterDownloadProgressViewController *weakCard = card;
+        if (@available(iOS 16.0, *)) {
+            UISheetPresentationControllerDetent *detent =
+                [UISheetPresentationControllerDetent
+                    customDetentWithIdentifier:@"LCUpdaterDownloadFit"
+                    resolver:^CGFloat(id<UISheetPresentationControllerDetentResolutionContext> context) {
+                        CGFloat height = weakCard.preferredContentSize.height;
+                        if (height <= 0) {
+                            return 200;
+                        }
+                        return MIN(height, context.maximumDetentValue);
+                    }];
+            card.sheetPresentationController.detents = @[detent];
+        } else {
+            card.sheetPresentationController.detents = @[
+                UISheetPresentationControllerDetent.mediumDetent];
         }
-        @try {
-            [strongAlert setValue:LCUpdaterDownloadProgressText(strongDownload) forKey:@"message"];
-        } @catch (__unused NSException *exception) {
-            // The message stays at its last value.
-        }
-    }];
-    [alert addAction:[UIAlertAction actionWithTitle:LCLocalized(@"暂停") style:UIAlertActionStyleDefault handler:^(__unused UIAlertAction *action) {
-        [timer invalidate];
+        card.sheetPresentationController.prefersGrabberVisible = NO;
+        card.sheetPresentationController.preferredCornerRadius = 28;
+        LCUpdaterApplySolidSheetBackground(card);
+    }
+    [presenter presentViewController:card animated:YES completion:nil];
+}
+static LCUpdaterDownloadProgressViewController *
+LCUpdaterPresentDownloadProgressAlert(UIViewController *host,
+                                      LCUpdaterAppDownload *download) {
+    LCUpdaterDownloadProgressViewController *card =
+        [[LCUpdaterDownloadProgressViewController alloc] init];
+    card.download = download;
+    card.onPause = ^{
         [[LCUpdaterAppDownloadManager sharedManager] pauseDownload:download];
-    }]];
-    [alert addAction:[UIAlertAction actionWithTitle:LCLocalized(@"取消下载") style:UIAlertActionStyleCancel handler:^(__unused UIAlertAction *action) {
-        [timer invalidate];
+    };
+    card.onCancel = ^{
         [[LCUpdaterAppDownloadManager sharedManager] cancelDownload:download];
-    }]];
-    [host presentViewController:alert animated:YES completion:nil];
-    return alert;
+    };
+    LCUpdaterPresentDownloadProgressAttempt(host, card, 0);
+    return card;
 }
 
 /// Confirm, then download (unless archived), then install from the local
@@ -2240,6 +3834,21 @@ static void LCUpdaterDownloadThenInstallWithSourceIdentity(
                                             sourceIdentity, iconURL, iconImage, YES);
 }
 
+/// In-flight download-then-install flows, key -> flow token
+/// (main thread only). A duplicate tap for the same request must
+/// not start a second lookup/download/card over the first; the
+/// token keeps a late completion of an abandoned (paused) flow
+/// from releasing a newer flow's guard.
+static NSMutableDictionary<NSString *, NSString *> *
+LCUpdaterDownloadInstallInFlight(void) {
+    static NSMutableDictionary<NSString *, NSString *> *inFlight;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        inFlight = [NSMutableDictionary dictionary];
+    });
+    return inFlight;
+}
+
 static void LCUpdaterDownloadThenInstallWithOptions(UIViewController *host,
                                                     NSString *appName,
                                                     NSString *fromVersion,
@@ -2266,10 +3875,10 @@ static void LCUpdaterDownloadThenInstallWithOptions(UIViewController *host,
             return;
         }
         UIAlertController *rejected = [UIAlertController
-            alertControllerWithTitle:LCLocalized(@"下载不可用")
-                             message:LCLocalized(@"该下载链接不受支持，下载未开始。请检查软件源后重试。")
+            alertControllerWithTitle:LCLocalized(@"Download unavailable")
+                             message:LCLocalized(@"This download link is not supported, so the download did not start. Check the source and try again.")
                       preferredStyle:UIAlertControllerStyleAlert];
-        [rejected addAction:[UIAlertAction actionWithTitle:LCLocalized(@"好")
+        [rejected addAction:[UIAlertAction actionWithTitle:LCLocalized(@"OK")
                                                      style:UIAlertActionStyleDefault
                                                    handler:nil]];
         [host presentViewController:rejected animated:YES completion:nil];
@@ -2277,54 +3886,90 @@ static void LCUpdaterDownloadThenInstallWithOptions(UIViewController *host,
     }
     LCUpdaterAppDownloadManager *manager = [LCUpdaterAppDownloadManager sharedManager];
     __weak typeof(host) weakHost = host;
+    // Re-entry guard BEFORE the async archive lookup: a second tap
+    // while the first flow is looking up / downloading / verifying
+    // is ignored instead of stacking a duplicate progress card
+    // (cancelling the top card used to strand the one beneath).
+    NSString *flowKey = [NSString stringWithFormat:@"%@\n%@\n%@\n%@",
+        LCTrimmedBundleIdentifier(request.bundleIdentifier).lowercaseString
+            ?: @"",
+        request.version ?: @"",
+        request.canonicalSourceURL ?: request.sourceKey ?: @"",
+        request.canonicalDownloadURL
+            ?: request.remoteURL.absoluteString ?: @""];
+    NSString *flowToken = [NSUUID UUID].UUIDString;
+    NSMutableDictionary<NSString *, NSString *> *inFlight =
+        LCUpdaterDownloadInstallInFlight();
+    if (inFlight[flowKey]) {
+        LCUpdaterLog(@"Download install already in flight, ignoring "
+                     @"duplicate: %@ %@", appName ?: @"", toVersion ?: @"");
+        return;
+    }
+    inFlight[flowKey] = flowToken;
+    void (^endFlow)(void) = ^{
+        NSMutableDictionary<NSString *, NSString *> *flows =
+            LCUpdaterDownloadInstallInFlight();
+        if ([flows[flowKey] isEqualToString:flowToken]) {
+            [flows removeObjectForKey:flowKey];
+        }
+    };
     // The download-then-install flow, shared by the fresh-download path
     // and the archived-verify-failure path (S1: a corrupt archive is
     // deleted and re-downloaded instead of installed).
     void (^startDownload)(void) = ^{
         UIViewController *controller = weakHost;
         if (!controller) {
+            endFlow();
             return;
         }
-        __block UIAlertController *progressAlert = nil;
+        __block LCUpdaterDownloadProgressViewController *progressAlert = nil;
         LCUpdaterAppDownload *download = [manager downloadApp:request completion:^(LCUpdaterAppDownload *finished, NSURL *fileURL, NSError *error) {
-            // The completion fires exactly once. If the progress alert is
-            // gone by then (user paused, or the plugin was closed), do
-            // nothing — the archive is on the Downloads page and the
-            // install happens from there.
-            UIAlertController *alert = progressAlert;
-            if (!alert || !alert.presentingViewController) {
+            // The completion fires exactly once. Only a user Pause/
+            // Cancel abandons the install step (the archive stays on
+            // the Downloads page); an alert that never presented
+            // (host was busy) must still reach the confirm below.
+            LCUpdaterDownloadProgressViewController *alert = progressAlert;
+            // Invalidate first: a pending host-busy retry must not
+            // present this card now that the download is done.
+            [alert markFinished];
+            if (LCUpdaterDownloadProgressAlertUserDismissed(alert)) {
+                endFlow();
                 return;
             }
             if (error) {
                 if (error.code == -999 && [error.domain isEqualToString:@"LCAppUpdater.AppDownloads"]) {
-                    return; // cancelled — nothing to say (N7: domain-checked)
+                    // Cancelled (e.g. from Downloads): dismiss the
+                    // card instead of stranding it, say nothing
+                    // (N7: domain-checked).
+                    endFlow();
+                    LCUpdaterDismissWaitingAlert(alert, nil);
+                    return;
                 }
-                [alert dismissViewControllerAnimated:YES completion:^{
-                    UIViewController *presenter = LCUpdaterHostTopViewController();
-                    if (!presenter) {
-                        return;
-                    }
-                    UIAlertController *failed = [UIAlertController alertControllerWithTitle:LCLocalized(@"下载失败")
+                endFlow();
+                LCUpdaterDismissWaitingAlert(alert, ^{
+                    UIAlertController *failed = [UIAlertController alertControllerWithTitle:LCLocalized(@"Download Failed")
                                                                                     message:error.localizedDescription
                                                                              preferredStyle:UIAlertControllerStyleAlert];
-                    [failed addAction:[UIAlertAction actionWithTitle:LCLocalized(@"好") style:UIAlertActionStyleDefault handler:nil]];
-                    [presenter presentViewController:failed animated:YES completion:nil];
-                }];
+                    [failed addAction:[UIAlertAction actionWithTitle:LCLocalized(@"OK") style:UIAlertActionStyleDefault handler:nil]];
+                    LCUpdaterPresentResult(weakHost, failed);
+                });
                 return;
             }
             if (!fileURL) {
+                endFlow();
+                LCUpdaterDismissWaitingAlert(alert, nil);
                 return;
             }
             [manager verifyArchiveForRequest:request filePath:fileURL.path completion:^(BOOL valid, __unused BOOL provenanceMiss) {
+                endFlow();
                 if (!valid) {
-                    [alert dismissViewControllerAnimated:YES completion:^{
-                        UIViewController *presenter = LCUpdaterHostTopViewController();
-                        UIAlertController *failed = [UIAlertController alertControllerWithTitle:LCLocalized(@"下载失败")
-                                                                                        message:LCLocalized(@"下载内容与来源校验不一致，未交给 LiveContainer。")
+                    LCUpdaterDismissWaitingAlert(alert, ^{
+                        UIAlertController *failed = [UIAlertController alertControllerWithTitle:LCLocalized(@"Download Failed")
+                                                                                        message:LCLocalized(@"The downloaded content does not match its source. It was not handed to LiveContainer.")
                                                                                  preferredStyle:UIAlertControllerStyleAlert];
-                        [failed addAction:[UIAlertAction actionWithTitle:LCLocalized(@"好") style:UIAlertActionStyleDefault handler:nil]];
-                        [presenter presentViewController:failed animated:YES completion:nil];
-                    }];
+                        [failed addAction:[UIAlertAction actionWithTitle:LCLocalized(@"OK") style:UIAlertActionStyleDefault handler:nil]];
+                        LCUpdaterPresentResult(weakHost, failed);
+                    });
                     return;
                 }
                 // Hui 2026-12-17: confirm after the download, right
@@ -2343,7 +3988,7 @@ static void LCUpdaterDownloadThenInstallWithOptions(UIViewController *host,
                                             version.version, version.buildVersion);
                     }
                 };
-                [alert dismissViewControllerAnimated:YES completion:^{
+                LCUpdaterDismissWaitingAlert(alert, ^{
                     if (!requiresConfirmation) {
                         handoff();
                         return;
@@ -2354,11 +3999,24 @@ static void LCUpdaterDownloadThenInstallWithOptions(UIViewController *host,
                     }
                     LCUpdaterConfirmInstall(presenter, appName, fromVersion,
                                             toVersion, version, sourceIdentity,
-                                            confirmTitle, iconURL, iconImage, handoff);
-                }];
+                                            confirmTitle, iconURL, iconImage, fileURL.path, bundleIdentifier, handoff);
+                });
             }];
         }];
         progressAlert = LCUpdaterPresentDownloadProgressAlert(controller, download);
+        // Pause/Cancel abandons this flow now (a paused download's
+        // completion may not fire until a later resume): release
+        // the guard so the app can be tapped again.
+        void (^originalPause)(void) = progressAlert.onPause;
+        progressAlert.onPause = ^{
+            endFlow();
+            if (originalPause) { originalPause(); }
+        };
+        void (^originalCancel)(void) = progressAlert.onCancel;
+        progressAlert.onCancel = ^{
+            endFlow();
+            if (originalCancel) { originalCancel(); }
+        };
     };
     [manager lookupReusableArchiveForRequest:request completion:^(NSURL *archived, __unused BOOL contentConflict, __unused NSError *lookupError) {
         void (^installArchived)(void) = ^{
@@ -2377,6 +4035,7 @@ static void LCUpdaterDownloadThenInstallWithOptions(UIViewController *host,
             }
             [manager verifyArchiveForRequest:request filePath:archived.path completion:^(BOOL valid, BOOL provenanceMiss) {
                 if (valid) {
+                    endFlow();
                     // Already downloaded: this confirm is the
                     // post-download one; cancel keeps the archive.
                     if (requiresConfirmation) {
@@ -2384,7 +4043,7 @@ static void LCUpdaterDownloadThenInstallWithOptions(UIViewController *host,
                         if (presenter) {
                             LCUpdaterConfirmInstall(presenter, appName, fromVersion,
                                                     toVersion, version, sourceIdentity,
-                                                    confirmTitle, iconURL, iconImage, installArchived);
+                                                    confirmTitle, iconURL, iconImage, archived.path, bundleIdentifier, installArchived);
                         }
                     } else {
                         installArchived();
@@ -2412,6 +4071,818 @@ static void LCUpdaterDownloadThenInstallWithOptions(UIViewController *host,
 }
 
 
+
+
+#pragma mark - Locked source unlock
+
+/// Unlock prompt as a card sheet in the same style as the
+/// download / waiting / confirm cards (solid background, small
+/// side-by-side buttons), replacing the UIAlertController whose
+/// Cancel / Buy / Unlock actions stacked into giant rows. Also
+/// used message-only when the source gave no usable unlock
+/// address (fields hidden, primary button is OK).
+@interface LCUpdaterUnlockViewController : UIViewController <UITextFieldDelegate>
+@property (nonatomic, copy) NSString *appName;
+@property (nonatomic, copy) NSString *cardMessage;
+@property (nonatomic, copy, nullable) NSString *storedUDID;
+@property (nonatomic, strong, nullable) NSURL *payURL;
+@property (nonatomic, assign) BOOL showsFields;
+@property (nonatomic, copy) void (^onUnlock)(NSString *udid, NSString *code);
+@end
+
+@implementation LCUpdaterUnlockViewController {
+    UITextField *_udidField;
+    UITextField *_codeField;
+    UIButton *_unlockButton;
+    UIStackView *_stack;
+    BOOL _resolved;
+    BOOL _didFocus;
+}
+- (UITextField *)makeFieldWithPlaceholder:(NSString *)placeholder
+                                     text:(NSString *)text
+                       autocapitalization:(UITextAutocapitalizationType)capitalization {
+    UITextField *field = [[UITextField alloc] init];
+    field.translatesAutoresizingMaskIntoConstraints = NO;
+    field.placeholder = placeholder;
+    field.text = text;
+    field.font = LCScaledFont(15, UIFontWeightRegular);
+    field.adjustsFontForContentSizeCategory = YES;
+    field.textColor = [UIColor labelColor];
+    field.backgroundColor = [UIColor secondarySystemGroupedBackgroundColor];
+    field.layer.cornerRadius = 12;
+    field.layer.cornerCurve = kCACornerCurveContinuous;
+    field.autocapitalizationType = capitalization;
+    field.autocorrectionType = UITextAutocorrectionTypeNo;
+    field.clearButtonMode = UITextFieldViewModeWhileEditing;
+    field.returnKeyType = UIReturnKeyNext;
+    field.delegate = self;
+    field.accessibilityLabel = placeholder;
+    UIView *padding = [[UIView alloc]
+        initWithFrame:CGRectMake(0, 0, 12, 1)];
+    field.leftView = padding;
+    field.leftViewMode = UITextFieldViewModeAlways;
+    [field.heightAnchor constraintGreaterThanOrEqualToConstant:48].active = YES;
+    [field addTarget:self action:@selector(fieldChanged)
+        forControlEvents:UIControlEventEditingChanged];
+    return field;
+}
+- (void)viewDidLoad {
+    [super viewDidLoad];
+    self.view.backgroundColor = [UIColor systemGroupedBackgroundColor];
+
+    UIView *iconCircle = [[UIView alloc] init];
+    iconCircle.translatesAutoresizingMaskIntoConstraints = NO;
+    iconCircle.backgroundColor =
+        [[UIColor systemBlueColor] colorWithAlphaComponent:0.12];
+    iconCircle.layer.cornerRadius = 28;
+    iconCircle.layer.cornerCurve = kCACornerCurveContinuous;
+    UIImageView *lock = [[UIImageView alloc] initWithImage:
+        [UIImage systemImageNamed:@"lock.fill"
+                withConfiguration:[UIImageSymbolConfiguration
+                    configurationWithPointSize:24
+                                        weight:UIImageSymbolWeightSemibold]]];
+    lock.tintColor = [UIColor systemBlueColor];
+    lock.contentMode = UIViewContentModeCenter;
+    lock.translatesAutoresizingMaskIntoConstraints = NO;
+    [iconCircle addSubview:lock];
+    UIView *iconRow = [[UIView alloc] init];
+    iconRow.translatesAutoresizingMaskIntoConstraints = NO;
+    [iconRow addSubview:iconCircle];
+    [NSLayoutConstraint activateConstraints:@[
+        [iconCircle.widthAnchor constraintEqualToConstant:56],
+        [iconCircle.heightAnchor constraintEqualToConstant:56],
+        [iconCircle.centerXAnchor constraintEqualToAnchor:iconRow.centerXAnchor],
+        [iconCircle.topAnchor constraintEqualToAnchor:iconRow.topAnchor],
+        [iconCircle.bottomAnchor constraintEqualToAnchor:iconRow.bottomAnchor],
+        [lock.centerXAnchor constraintEqualToAnchor:iconCircle.centerXAnchor],
+        [lock.centerYAnchor constraintEqualToAnchor:iconCircle.centerYAnchor],
+    ]];
+
+    UILabel *title = [[UILabel alloc] init];
+    title.translatesAutoresizingMaskIntoConstraints = NO;
+    title.font = LCScaledFont(17, UIFontWeightSemibold);
+    title.textColor = [UIColor labelColor];
+    title.textAlignment = NSTextAlignmentCenter;
+    title.numberOfLines = 2;
+    title.adjustsFontForContentSizeCategory = YES;
+    title.text = LCLocalized(@"Unlock");
+    title.accessibilityTraits = UIAccessibilityTraitHeader;
+    UILabel *appLabel = [[UILabel alloc] init];
+    appLabel.translatesAutoresizingMaskIntoConstraints = NO;
+    appLabel.font = LCScaledFont(15, UIFontWeightRegular);
+    appLabel.textColor = [UIColor labelColor];
+    appLabel.textAlignment = NSTextAlignmentCenter;
+    appLabel.numberOfLines = 2;
+    appLabel.adjustsFontForContentSizeCategory = YES;
+    appLabel.text = self.appName;
+    appLabel.hidden = self.appName.length == 0;
+    UILabel *message = [[UILabel alloc] init];
+    message.translatesAutoresizingMaskIntoConstraints = NO;
+    message.font = LCScaledFont(13, UIFontWeightRegular);
+    message.textColor = [UIColor secondaryLabelColor];
+    message.textAlignment = NSTextAlignmentCenter;
+    message.numberOfLines = 0;
+    message.adjustsFontForContentSizeCategory = YES;
+    message.text = self.cardMessage;
+
+    NSMutableArray<UIView *> *rows = [NSMutableArray arrayWithObjects:
+        iconRow, title, appLabel, message, nil];
+    if (self.showsFields) {
+        _udidField = [self makeFieldWithPlaceholder:@"UDID"
+                                               text:self.storedUDID
+                                 autocapitalization:UITextAutocapitalizationTypeAllCharacters];
+        _codeField = [self makeFieldWithPlaceholder:LCLocalized(@"Unlock Code")
+                                               text:nil
+                                 autocapitalization:UITextAutocapitalizationTypeNone];
+        _codeField.returnKeyType = UIReturnKeyDone;
+        [rows addObject:_udidField];
+        [rows addObject:_codeField];
+    }
+    if (self.payURL) {
+        UIButton *buy = [UIButton buttonWithType:UIButtonTypeSystem];
+        buy.translatesAutoresizingMaskIntoConstraints = NO;
+        UIButtonConfiguration *buyConfig =
+            [UIButtonConfiguration plainButtonConfiguration];
+        buyConfig.title = LCLocalized(@"Buy Unlock Code");
+        buy.configuration = buyConfig;
+        buy.titleLabel.font = LCScaledFont(15, UIFontWeightSemibold);
+        buy.accessibilityLabel = LCLocalized(@"Buy Unlock Code");
+        [buy addTarget:self action:@selector(buyTapped)
+            forControlEvents:UIControlEventTouchUpInside];
+        [buy.heightAnchor constraintGreaterThanOrEqualToConstant:44].active = YES;
+        [rows addObject:buy];
+    }
+    _stack = [[UIStackView alloc] initWithArrangedSubviews:rows];
+    _stack.axis = UILayoutConstraintAxisVertical;
+    _stack.alignment = UIStackViewAlignmentFill;
+    _stack.spacing = 12;
+    [_stack setCustomSpacing:6 afterView:title];
+    [_stack setCustomSpacing:16 afterView:message];
+    _stack.translatesAutoresizingMaskIntoConstraints = NO;
+    UIScrollView *scroll = [[UIScrollView alloc] init];
+    scroll.translatesAutoresizingMaskIntoConstraints = NO;
+    scroll.alwaysBounceVertical = YES;
+    scroll.keyboardDismissMode = UIScrollViewKeyboardDismissModeOnDrag;
+    [self.view addSubview:scroll];
+    [scroll addSubview:_stack];
+
+    UIButton *cancel = [UIButton buttonWithType:UIButtonTypeSystem];
+    cancel.translatesAutoresizingMaskIntoConstraints = NO;
+    UIButtonConfiguration *cancelConfig =
+        [UIButtonConfiguration grayButtonConfiguration];
+    cancelConfig.cornerStyle = UIButtonConfigurationCornerStyleFixed;
+    cancelConfig.background.cornerRadius = 14;
+    cancelConfig.title = LCLocalized(@"Cancel");
+    cancel.configuration = cancelConfig;
+    cancel.titleLabel.font = LCScaledFont(16, UIFontWeightSemibold);
+    cancel.accessibilityLabel = LCLocalized(@"Cancel");
+    cancel.hidden = !self.showsFields;
+    [cancel addTarget:self action:@selector(cancelTapped)
+        forControlEvents:UIControlEventTouchUpInside];
+    _unlockButton = [UIButton buttonWithType:UIButtonTypeSystem];
+    _unlockButton.translatesAutoresizingMaskIntoConstraints = NO;
+    UIButtonConfiguration *unlockConfig =
+        [UIButtonConfiguration filledButtonConfiguration];
+    unlockConfig.cornerStyle = UIButtonConfigurationCornerStyleFixed;
+    unlockConfig.background.cornerRadius = 14;
+    unlockConfig.title = self.showsFields ? LCLocalized(@"Unlock")
+                                           : LCLocalized(@"OK");
+    _unlockButton.configuration = unlockConfig;
+    _unlockButton.titleLabel.font = LCScaledFont(16, UIFontWeightSemibold);
+    _unlockButton.accessibilityLabel = unlockConfig.title;
+    [_unlockButton addTarget:self action:@selector(unlockTapped)
+        forControlEvents:UIControlEventTouchUpInside];
+    UIStackView *buttons = [[UIStackView alloc]
+        initWithArrangedSubviews:@[cancel, _unlockButton]];
+    buttons.axis = UILayoutConstraintAxisHorizontal;
+    buttons.spacing = 12;
+    buttons.distribution = UIStackViewDistributionFillEqually;
+    buttons.translatesAutoresizingMaskIntoConstraints = NO;
+    [self.view addSubview:buttons];
+
+    UILayoutGuide *safe = self.view.safeAreaLayoutGuide;
+    UILayoutGuide *content = scroll.contentLayoutGuide;
+    [NSLayoutConstraint activateConstraints:@[
+        [scroll.topAnchor constraintEqualToAnchor:safe.topAnchor],
+        [scroll.leadingAnchor constraintEqualToAnchor:safe.leadingAnchor],
+        [scroll.trailingAnchor constraintEqualToAnchor:safe.trailingAnchor],
+        [scroll.bottomAnchor constraintEqualToAnchor:buttons.topAnchor constant:-14],
+        [_stack.leadingAnchor constraintEqualToAnchor:content.leadingAnchor constant:20],
+        [_stack.trailingAnchor constraintEqualToAnchor:content.trailingAnchor constant:-20],
+        [_stack.topAnchor constraintEqualToAnchor:content.topAnchor constant:20],
+        [_stack.bottomAnchor constraintEqualToAnchor:content.bottomAnchor],
+        [_stack.widthAnchor constraintEqualToAnchor:scroll.frameLayoutGuide.widthAnchor constant:-40],
+        [buttons.leadingAnchor constraintEqualToAnchor:safe.leadingAnchor constant:20],
+        [buttons.trailingAnchor constraintEqualToAnchor:safe.trailingAnchor constant:-20],
+        [buttons.heightAnchor constraintEqualToConstant:50],
+    ]];
+    // Buttons ride above the keyboard; hidden, the guide rests at
+    // the safe-area bottom, so this is also the resting position.
+    if (@available(iOS 15.0, *)) {
+        [buttons.bottomAnchor
+            constraintEqualToAnchor:self.view.keyboardLayoutGuide.topAnchor
+                           constant:-16].active = YES;
+    } else {
+        [buttons.bottomAnchor constraintEqualToAnchor:safe.bottomAnchor
+                                             constant:-16].active = YES;
+    }
+    [self fieldChanged];
+}
+- (void)viewDidAppear:(BOOL)animated {
+    [super viewDidAppear:animated];
+    if (_didFocus || !self.showsFields) {
+        return;
+    }
+    _didFocus = YES;
+    // UDID usually prefilled: go straight to the code.
+    if (_udidField.text.length) {
+        [_codeField becomeFirstResponder];
+    } else {
+        [_udidField becomeFirstResponder];
+    }
+}
+- (void)viewDidLayoutSubviews {
+    [super viewDidLayoutSubviews];
+    CGFloat width = CGRectGetWidth(self.view.bounds);
+    if (width <= 0 || !_stack) {
+        return;
+    }
+    CGSize fitting = [_stack systemLayoutSizeFittingSize:
+        CGSizeMake(width - 40, UILayoutFittingCompressedSize.height)
+        withHorizontalFittingPriority:UILayoutPriorityRequired
+        verticalFittingPriority:UILayoutPriorityFittingSizeLevel];
+    // 20 top + stack + 14 gap + 50 buttons + 16 bottom + 12 grabber.
+    CGFloat total = ceil(fitting.height) + 112;
+    if (fabs(self.preferredContentSize.height - total) > 1) {
+        self.preferredContentSize = CGSizeMake(width, total);
+        if (@available(iOS 16.0, *)) {
+            [self.sheetPresentationController invalidateDetents];
+        }
+    }
+}
+- (void)fieldChanged {
+    if (!self.showsFields) {
+        _unlockButton.enabled = YES;
+        return;
+    }
+    NSCharacterSet *space =
+        [NSCharacterSet whitespaceAndNewlineCharacterSet];
+    _unlockButton.enabled =
+        [_udidField.text stringByTrimmingCharactersInSet:space].length > 0 &&
+        [_codeField.text stringByTrimmingCharactersInSet:space].length > 0;
+}
+- (BOOL)textFieldShouldReturn:(UITextField *)textField {
+    if (textField == _udidField) {
+        [_codeField becomeFirstResponder];
+    } else if (_unlockButton.enabled) {
+        [self unlockTapped];
+    }
+    return YES;
+}
+- (void)buyTapped {
+    // Keep the sheet up behind the purchase page so the code can
+    // be pasted straight in on return.
+    [self.view endEditing:YES];
+    if (self.payURL) {
+        [[UIApplication sharedApplication] openURL:self.payURL
+                                           options:@{}
+                                 completionHandler:nil];
+    }
+}
+- (void)cancelTapped {
+    if (_resolved) {
+        return;
+    }
+    _resolved = YES;
+    [self dismissViewControllerAnimated:YES completion:nil];
+}
+- (void)unlockTapped {
+    if (_resolved || !_unlockButton.enabled) {
+        return;
+    }
+    _resolved = YES;
+    NSCharacterSet *space =
+        [NSCharacterSet whitespaceAndNewlineCharacterSet];
+    NSString *udid = [_udidField.text
+        stringByTrimmingCharactersInSet:space] ?: @"";
+    NSString *code = [_codeField.text
+        stringByTrimmingCharactersInSet:space] ?: @"";
+    void (^block)(NSString *, NSString *) = self.onUnlock;
+    self.onUnlock = nil;
+    [self.view endEditing:YES];
+    // Dismiss first: the caller presents the waiting card from the
+    // host once redemption starts.
+    [self dismissViewControllerAnimated:YES completion:^{
+        if (block) { block(udid, code); }
+    }];
+}
+@end
+
+static __weak LCUpdaterUnlockViewController *LCUpdaterActiveUnlockCard;
+static void LCUpdaterPresentUnlockCardAttempt(UIViewController *host,
+                                              LCUpdaterUnlockViewController *card,
+                                              NSUInteger attempt) {
+    // Double-tap guard: a second Unlock tap while a card is up (or
+    // still presenting) must not stack another card on top.
+    if (LCUpdaterActiveUnlockCard && LCUpdaterActiveUnlockCard != card) {
+        return;
+    }
+    LCUpdaterActiveUnlockCard = card;
+    UIViewController *presenter = LCUpdaterPresentableHost(host);
+    if (!presenter || [presenter isKindOfClass:[UIAlertController class]] ||
+        [presenter isKindOfClass:[LCUpdaterUnlockViewController class]] ||
+        presenter.presentedViewController) {
+        if (attempt < 50) {
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW,
+                                         (int64_t)(0.2 * NSEC_PER_SEC)),
+                           dispatch_get_main_queue(), ^{
+                LCUpdaterPresentUnlockCardAttempt(host, card, attempt + 1);
+            });
+        } else {
+            if (LCUpdaterActiveUnlockCard == card) {
+                LCUpdaterActiveUnlockCard = nil;
+            }
+            LCUpdaterLog(@"Unlock card not presented (host busy)");
+        }
+        return;
+    }
+    card.modalPresentationStyle = UIModalPresentationPageSheet;
+    CGFloat width = CGRectGetWidth(presenter.view.bounds);
+    if (width > 0) {
+        card.view.frame = CGRectMake(0, 0, width, 520);
+        [card.view layoutIfNeeded];
+    }
+    if (card.sheetPresentationController) {
+        __weak LCUpdaterUnlockViewController *weakCard = card;
+        if (@available(iOS 16.0, *)) {
+            UISheetPresentationControllerDetent *detent =
+                [UISheetPresentationControllerDetent
+                    customDetentWithIdentifier:@"LCUpdaterUnlockFit"
+                    resolver:^CGFloat(id<UISheetPresentationControllerDetentResolutionContext> context) {
+                        CGFloat height = weakCard.preferredContentSize.height;
+                        if (height <= 0) {
+                            return MIN(480, context.maximumDetentValue);
+                        }
+                        return MIN(height, context.maximumDetentValue);
+                    }];
+            card.sheetPresentationController.detents = @[detent];
+        } else {
+            card.sheetPresentationController.detents = @[
+                UISheetPresentationControllerDetent.mediumDetent];
+        }
+        card.sheetPresentationController.prefersGrabberVisible = YES;
+        card.sheetPresentationController.preferredCornerRadius = 28;
+        LCUpdaterApplySolidSheetBackground(card);
+    }
+    [presenter presentViewController:card animated:YES completion:nil];
+}
+
+/// Locked (paid) source app: no downloadURL until the source is
+/// unlocked for this device. Prompt UDID + unlock code, redeem via
+/// unlockURL, refresh that source (now carrying ?udid=, which makes
+/// downloadURLs appear), then continue into the normal download.
+static void LCUpdaterPresentUnlock(UIViewController *host,
+                                   LCSourceApp *app,
+                                   NSString *installedVersion,
+                                   NSString *bundleIdentifier,
+                                   NSURL *iconURL, UIImage *iconImage,
+                                   LCSourceVersion *preferredVersion) {
+    if (!host || !app) { return; }
+    __weak UIViewController *weakHost = host;
+    // payURL is opened as-is: https only, any other scheme refused.
+    NSURL *payURL = LCUpdaterPayURLIsAllowed(app.payURL) ? app.payURL : nil;
+    if (!LCUpdaterURLIsHTTPS(app.unlockURL)) {
+        LCUpdaterUnlockViewController *card =
+            [[LCUpdaterUnlockViewController alloc] init];
+        card.appName = app.name;
+        card.cardMessage = app.unlockURL
+            ? LCLocalized(@"Unlock requires an HTTPS address.")
+            : LCLocalized(@"This source did not provide an unlock address.");
+        card.payURL = payURL;
+        card.showsFields = NO;
+        LCUpdaterPresentUnlockCardAttempt(host, card, 0);
+        return;
+    }
+    // Disclose exactly which host receives the UDID and code; the
+    // unlock host need not be the source host.
+    LCSourceApp *capturedApp = app;
+    LCSourceVersion *capturedPreferred = preferredVersion;
+    LCUpdaterUnlockViewController *card =
+        [[LCUpdaterUnlockViewController alloc] init];
+    card.appName = app.name;
+    card.cardMessage = LCLocalizedFormat(
+        @"Your UDID and unlock code will be sent to %@.",
+        app.unlockURL.host ?: @"");
+    card.storedUDID = [[LCUpdaterService sharedService] deviceUDID];
+    card.payURL = payURL;
+    card.showsFields = YES;
+    card.onUnlock = ^(NSString *udid, NSString *code) {
+        UIViewController *controller = weakHost;
+        if (!controller) { return; }
+        UIViewController *wait = LCUpdaterMakeWaitingCard(
+            LCLocalized(@"Unlocking"), LCLocalized(@"Checking unlock code…"));
+        LCUpdaterPresentWaitingAlert(controller, wait, ^{
+            [[LCUpdaterService sharedService]
+                redeemUnlockCode:code udid:udid
+                       unlockURL:capturedApp.unlockURL
+                       sourceURL:capturedApp.sourceURL
+                      completion:^(BOOL success, NSString *message) {
+                UIViewController *host2 = weakHost;
+                if (!success) {
+                    LCUpdaterDismissWaitingAlert(wait, ^{
+                        UIAlertController *failed = [UIAlertController
+                            alertControllerWithTitle:LCLocalized(@"Unlock Failed")
+                                             message:message.length ? message
+                                                 : LCLocalized(@"Unlock failed. Check the code and try again.")
+                                      preferredStyle:UIAlertControllerStyleAlert];
+                        [failed addAction:[UIAlertAction
+                            actionWithTitle:LCLocalized(@"OK")
+                                      style:UIAlertActionStyleDefault handler:nil]];
+                        LCUpdaterPresentResult(host2, failed);
+                    });
+                    return;
+                }
+                // Redeemed: refresh only this source; the fetch now
+                // carries ?udid= so downloadURLs are filled in.
+                // Match the status by exact configured URL first —
+                // the authorization is exact, a canonical variant
+                // status would refresh without the UDID.
+                LCSourceStatus *status = nil;
+                NSString *key = LCUpdaterCanonicalJSONSourceKey(
+                    capturedApp.sourceURL.absoluteString);
+                for (LCSourceStatus *item in
+                     [LCUpdaterService sharedService].latestSnapshot.jsonStatuses) {
+                    if ([item.url.absoluteString
+                            isEqualToString:capturedApp.sourceURL.absoluteString ?: @""]) {
+                        status = item;
+                        break;
+                    }
+                }
+                if (!status) {
+                    for (LCSourceStatus *item in
+                         [LCUpdaterService sharedService].latestSnapshot.jsonStatuses) {
+                        NSString *itemKey = LCUpdaterCanonicalJSONSourceKey(
+                            item.url.absoluteString);
+                        if (key.length && [key isEqualToString:itemKey ?: @""]) {
+                            status = item;
+                            break;
+                        }
+                    }
+                }
+                if (!status) {
+                    status = [[LCSourceStatus alloc] init];
+                    status.url = capturedApp.sourceURL;
+                }
+                [[LCUpdaterService sharedService]
+                    refreshSingleSourceWithStatus:status
+                                       completion:^(LCUpdaterSnapshot *snapshot) {
+                    [[LCUpdaterUI sharedUI] updateBadgeWithSnapshot:snapshot];
+                    [[NSNotificationCenter defaultCenter]
+                        postNotificationName:LCUpdaterSnapshotDidRefreshNotification
+                                      object:snapshot];
+                    // Rebind to the refreshed app by exact source +
+                    // bundle identity (canonical source as fallback).
+                    NSMutableArray<LCSourceApp *> *candidates =
+                        [NSMutableArray array];
+                    for (LCSourceApp *candidate in snapshot.library) {
+                        BOOL exactSource =
+                            [candidate.sourceURL.absoluteString
+                                isEqualToString:capturedApp.sourceURL.absoluteString ?: @""];
+                        BOOL sameSource = exactSource || (key.length &&
+                            [key isEqualToString:LCUpdaterCanonicalJSONSourceKey(
+                                candidate.sourceURL.absoluteString) ?: @""]);
+                        BOOL sameApp = bundleIdentifier.length
+                            ? [candidate.bundleIdentifier
+                                  caseInsensitiveCompare:bundleIdentifier] == NSOrderedSame
+                            : [candidate.name isEqualToString:capturedApp.name];
+                        if (sameSource && sameApp) {
+                            if (exactSource) {
+                                [candidates insertObject:candidate atIndex:0];
+                            } else {
+                                [candidates addObject:candidate];
+                            }
+                        }
+                    }
+                    // Continue with the version the user tapped (or
+                    // the aggregate target the caller resolved), not
+                    // merely the first URL-bearing row: match its
+                    // identity in the refreshed app and require the
+                    // download policy to allow it. Only with no
+                    // preferred version does the first policy-allowed
+                    // candidate win.
+                    LCSourceApp *unlocked = nil;
+                    LCSourceVersion *version = nil;
+                    for (LCSourceApp *candidate in candidates) {
+                        for (LCSourceVersion *item in candidate.versions) {
+                            BOOL allowed = item.downloadURL &&
+                                LCUpdaterEvaluateArchiveDownloadURL(
+                                    item.downloadURL,
+                                    item.sourceURL ?: candidate.sourceURL,
+                                    candidate.isGitHub).allowed;
+                            if (!allowed) {
+                                continue;
+                            }
+                            if (capturedPreferred) {
+                                BOOL sameVersion =
+                                    [item.version isEqualToString:capturedPreferred.version ?: @""] &&
+                                    [(item.buildVersion ?: @"")
+                                        isEqualToString:capturedPreferred.buildVersion ?: @""] &&
+                                    [(item.absoluteVersion ?: @"")
+                                        isEqualToString:capturedPreferred.absoluteVersion ?: @""];
+                                if (!sameVersion) {
+                                    continue;
+                                }
+                            }
+                            unlocked = candidate;
+                            version = item;
+                            break;
+                        }
+                        if (version) {
+                            break;
+                        }
+                    }
+                    if (!unlocked) {
+                        unlocked = candidates.firstObject;
+                    }
+                    LCUpdaterDismissWaitingAlert(wait, ^{
+                        UIViewController *host3 = weakHost;
+                        if (!host3) { return; }
+                        if (!version) {
+                            UIAlertController *done = [UIAlertController
+                                alertControllerWithTitle:LCLocalized(@"Unlocked")
+                                                 message:message.length ? message
+                                                     : LCLocalized(@"Unlocked. Refresh the source to download.")
+                                          preferredStyle:UIAlertControllerStyleAlert];
+                            [done addAction:[UIAlertAction
+                                actionWithTitle:LCLocalized(@"OK")
+                                          style:UIAlertActionStyleDefault handler:nil]];
+                            LCUpdaterPresentResult(host3, done);
+                            return;
+                        }
+                        LCUpdaterDownloadThenInstall(
+                            host3, unlocked.name, installedVersion,
+                            version.displayVersion, version,
+                            bundleIdentifier.length ? bundleIdentifier
+                                : unlocked.bundleIdentifier,
+                            LCLocalized(@"Install"));
+                        (void)iconURL; (void)iconImage;
+                    });
+                }];
+            }];
+        }, ^{
+            // Waiting card could not be presented: the unlock never
+            // started. Say so, with a way to retry, instead of
+            // silently dropping it.
+            UIViewController *host2 = weakHost;
+            if (!host2) { return; }
+            UIAlertController *failed = [UIAlertController
+                alertControllerWithTitle:LCLocalized(@"Unlock Failed")
+                                 message:LCLocalized(@"Unlock could not start. Try again.")
+                          preferredStyle:UIAlertControllerStyleAlert];
+            [failed addAction:[UIAlertAction
+                actionWithTitle:LCLocalized(@"Cancel")
+                          style:UIAlertActionStyleCancel handler:nil]];
+            [failed addAction:[UIAlertAction
+                actionWithTitle:LCLocalized(@"Retry")
+                          style:UIAlertActionStyleDefault
+                        handler:^(__unused UIAlertAction *action) {
+                UIViewController *retryHost = weakHost;
+                if (retryHost) {
+                    LCUpdaterPresentUnlock(retryHost, capturedApp,
+                        installedVersion, bundleIdentifier,
+                        iconURL, iconImage, capturedPreferred);
+                }
+            }]];
+            LCUpdaterPresentResult(host2, failed);
+        });
+    };
+    LCUpdaterPresentUnlockCardAttempt(host, card, 0);
+}
+
+/// YES when the app is locked and still has no downloadable version:
+/// the action pill is Unlock, not Install/Update.
+static BOOL LCUpdaterAppNeedsUnlock(LCSourceApp *app) {
+    if (!app.locked) { return NO; }
+    for (LCSourceVersion *version in app.versions) {
+        if (version.downloadURL) { return NO; }
+    }
+    return YES;
+}
+
+/// Translation target follows the UI language: Chinese UI gets
+/// Simplified Chinese, English UI gets English.
+static NSString *LCUpdaterTranslationTargetLanguage(void) {
+    return LCUpdaterUsesEnglish() ? @"English" : @"Simplified Chinese";
+}
+@interface LCUpdaterTranslationSettingsViewController : UITableViewController
+@end
+
+/// Auto/manual translation state for an app's description + subtitle
+/// (tagline), shared by the detail page and the Manage page. Same
+/// rules as release-notes translation: with an API key configured
+/// and the text's language differing from the UI, it translates on
+/// its own; the toggle row switches Original/Translate; with no key
+/// the toggle opens translation settings; same-language text shows
+/// no toggle at all. Description and subtitle translate together so
+/// the header tagline and the Description section never disagree.
+@interface LCUpdaterDescriptionTranslator : NSObject
+/// Point at the current originals; a change (source switch, refresh,
+/// UI language change) drops any translation of the old text.
+- (void)setDescription:(NSString * _Nullable)description
+              subtitle:(NSString * _Nullable)subtitle;
+@property (nonatomic, readonly) NSString * _Nullable displayDescription;
+@property (nonatomic, readonly) NSString * _Nullable displaySubtitle;
+/// Toggle row visibility: needs translation, showing it, or busy.
+@property (nonatomic, readonly) BOOL showsToggle;
+@property (nonatomic, readonly) NSString *toggleTitle;
+/// Translate once on its own when eligible; failure is silent and
+/// leaves the manual toggle for retry.
+- (void)autoTranslateWithReload:(void (^)(void))reload;
+- (void)toggleFromHost:(UIViewController *)host
+                reload:(void (^)(void))reload;
+@end
+
+@implementation LCUpdaterDescriptionTranslator {
+    NSString *_description;
+    NSString *_subtitle;
+    NSString *_translatedDescription;
+    NSString *_translatedSubtitle;
+    NSString *_language;
+    BOOL _needsDescription;
+    BOOL _needsSubtitle;
+    BOOL _showing;
+    BOOL _translating;
+    BOOL _autoAttempted;
+    BOOL _incomplete;
+    NSUInteger _generation;
+}
+- (void)setDescription:(NSString *)description
+              subtitle:(NSString *)subtitle {
+    NSString *language = LCUpdaterTranslationTargetLanguage();
+    BOOL same = (_description == description ||
+                 [_description isEqualToString:description ?: @""]) &&
+                (_subtitle == subtitle ||
+                 [_subtitle isEqualToString:subtitle ?: @""]) &&
+                [_language isEqualToString:language];
+    if (same && _language) {
+        return;
+    }
+    _description = [description copy];
+    _subtitle = [subtitle copy];
+    _language = language;
+    _translatedDescription = nil;
+    _translatedSubtitle = nil;
+    _showing = NO;
+    _translating = NO;
+    _autoAttempted = NO;
+    _incomplete = NO;
+    _generation++;
+    _needsDescription = _description.length &&
+        LCUpdaterTextNeedsTranslation(_description, language);
+    _needsSubtitle = _subtitle.length &&
+        LCUpdaterTextNeedsTranslation(_subtitle, language);
+}
+- (NSString *)displayDescription {
+    return _showing && _translatedDescription.length
+        ? _translatedDescription : _description;
+}
+- (NSString *)displaySubtitle {
+    return _showing && _translatedSubtitle.length
+        ? _translatedSubtitle : _subtitle;
+}
+- (BOOL)hasTranslation {
+    return _translatedDescription.length || _translatedSubtitle.length;
+}
+- (BOOL)showsToggle {
+    return _needsDescription || _needsSubtitle ||
+        _showing || _translating;
+}
+- (NSString *)toggleTitle {
+    if (_translating) {
+        return LCLocalized(@"Translating…");
+    }
+    return _showing ? LCLocalized(@"Original")
+                    : LCLocalized(@"Translate");
+}
+- (void)startFromHost:(UIViewController * _Nullable)host
+               manual:(BOOL)manual
+               reload:(void (^)(void))reload {
+    if (_translating || (!_needsDescription && !_needsSubtitle)) {
+        return;
+    }
+    _translating = YES;
+    if (reload) {
+        reload();
+    }
+    NSUInteger generation = _generation;
+    NSString *language = _language;
+    __block NSUInteger pending =
+        (_needsDescription ? 1 : 0) + (_needsSubtitle ? 1 : 0);
+    __block NSString *descriptionResult = nil;
+    __block NSString *subtitleResult = nil;
+    __block NSString *firstError = nil;
+    __weak typeof(self) weakSelf = self;
+    void (^finishOne)(void) = ^{
+        LCUpdaterDescriptionTranslator *translator = weakSelf;
+        if (!translator || translator->_generation != generation) {
+            return;
+        }
+        if (--pending > 0) {
+            return;
+        }
+        translator->_translating = NO;
+        if (firstError.length && !descriptionResult.length &&
+            !subtitleResult.length) {
+            if (reload) {
+                reload();
+            }
+            if (manual && host) {
+                UIAlertController *alert = [UIAlertController
+                    alertControllerWithTitle:LCLocalized(@"Translation Failed")
+                                     message:firstError
+                              preferredStyle:UIAlertControllerStyleAlert];
+                [alert addAction:[UIAlertAction
+                    actionWithTitle:LCLocalized(@"OK")
+                              style:UIAlertActionStyleDefault handler:nil]];
+                [host presentViewController:alert animated:YES
+                                 completion:nil];
+            }
+            return;
+        }
+        // Partial success still shows what translated; the field
+        // that failed keeps its original text.
+        translator->_translatedDescription = descriptionResult;
+        translator->_translatedSubtitle = subtitleResult;
+        translator->_incomplete = firstError.length > 0;
+        translator->_showing = YES;
+        if (reload) {
+            reload();
+        }
+    };
+    if (_needsDescription) {
+        LCUpdaterTranslateText(_description, language,
+            ^(NSString *result, NSString *error) {
+            if (result.length) {
+                descriptionResult = result;
+            } else if (!firstError.length) {
+                firstError = error;
+            }
+            finishOne();
+        });
+    }
+    if (_needsSubtitle) {
+        LCUpdaterTranslateText(_subtitle, language,
+            ^(NSString *result, NSString *error) {
+            if (result.length) {
+                subtitleResult = result;
+            } else if (!firstError.length) {
+                firstError = error;
+            }
+            finishOne();
+        });
+    }
+}
+- (void)autoTranslateWithReload:(void (^)(void))reload {
+    if (_autoAttempted || _translating || _showing ||
+        [self hasTranslation] ||
+        (!_needsDescription && !_needsSubtitle) ||
+        !LCUpdaterTranslationAPIKeyRead()) {
+        return;
+    }
+    _autoAttempted = YES;
+    [self startFromHost:nil manual:NO reload:reload];
+}
+- (void)toggleFromHost:(UIViewController *)host
+                reload:(void (^)(void))reload {
+    if (_translating) {
+        return;
+    }
+    if (_showing) {
+        _showing = NO;
+        if (reload) {
+            reload();
+        }
+        return;
+    }
+    if ([self hasTranslation] && !_incomplete) {
+        _showing = YES;
+        if (reload) {
+            reload();
+        }
+        return;
+    }
+    if (!LCUpdaterTranslationAPIKeyRead()) {
+        LCUpdaterTranslationSettingsViewController *settings =
+            [[LCUpdaterTranslationSettingsViewController alloc]
+                initWithStyle:UITableViewStyleInsetGrouped];
+        [host.navigationController pushViewController:settings
+                                             animated:YES];
+        return;
+    }
+    [self startFromHost:host manual:YES reload:reload];
+}
+@end
+
 // Full release notes in a scrollable view — never truncated to a footer.
 // markdown=YES renders GitHub release bodies as Markdown (headings,
 // bold, lists, links); NO keeps plain prose (e.g. the Token help).
@@ -2419,7 +4890,7 @@ static void LCUpdaterPresentFullNotes(UIViewController *host, NSString *title, N
     UIViewController *presenter = host ?: LCUpdaterHostTopViewController();
     if (!presenter) { return; }
     UIViewController *page = [[UIViewController alloc] init];
-    page.title = title.length ? title : LCLocalized(@"更新说明");
+    page.title = title.length ? title : LCLocalized(@"Release Notes");
     UITextView *textView = [[UITextView alloc] initWithFrame:CGRectZero];
     textView.translatesAutoresizingMaskIntoConstraints = NO;
     textView.editable = NO;
@@ -2428,7 +4899,7 @@ static void LCUpdaterPresentFullNotes(UIViewController *host, NSString *title, N
     textView.textColor = [UIColor labelColor];
     textView.backgroundColor = [UIColor systemGroupedBackgroundColor];
     textView.textContainerInset = UIEdgeInsetsMake(16, 16, 16, 16);
-    NSString *plain = notes.length ? notes : LCLocalized(@"该版本没有提供更新说明。");
+    NSString *plain = notes.length ? notes : LCLocalized(@"This release did not include update notes.");
     if (markdown) {
         NSAttributedString *parsed = LCMarkdownAttributedString(plain, 0, [UIColor labelColor]);
         if (parsed) {
@@ -2451,6 +4922,85 @@ static void LCUpdaterPresentFullNotes(UIViewController *host, NSString *title, N
                                                                                      primaryAction:[UIAction actionWithHandler:^(__unused UIAction *action) {
         [weakPage dismissViewControllerAnimated:YES completion:nil];
     }]];
+    if (markdown && notes.length) {
+        __block BOOL showingTranslation = NO;
+        __block NSString *translated = nil;
+        __weak UITextView *weakText = textView;
+        void (^applyText)(NSString *) = ^(NSString *text) {
+            NSAttributedString *parsed =
+                LCMarkdownAttributedString(text, 0, [UIColor labelColor]);
+            if (parsed) {
+                weakText.attributedText = parsed;
+            } else {
+                weakText.text = text;
+            }
+        };
+        UIBarButtonItem *translateItem = [[UIBarButtonItem alloc]
+            initWithTitle:LCLocalized(@"Translate")
+                    style:UIBarButtonItemStylePlain
+                   target:nil action:nil];
+        __weak UIBarButtonItem *weakItem = translateItem;
+        void (^toggleTranslation)(void) = ^{
+            if (showingTranslation) {
+                showingTranslation = NO;
+                weakItem.title = LCLocalized(@"Translate");
+                applyText(plain);
+                return;
+            }
+            if (translated.length) {
+                showingTranslation = YES;
+                weakItem.title = LCLocalized(@"Original");
+                applyText(translated);
+                return;
+            }
+            if (!LCUpdaterTranslationAPIKeyRead()) {
+                UIViewController *settings =
+                    [[LCUpdaterTranslationSettingsViewController alloc]
+                        initWithStyle:UITableViewStyleInsetGrouped];
+                [weakPage.navigationController pushViewController:settings
+                                                         animated:YES];
+                return;
+            }
+            weakItem.enabled = NO;
+            weakItem.title = LCLocalized(@"Translating…");
+            LCUpdaterTranslateText(plain, LCUpdaterTranslationTargetLanguage(),
+                ^(NSString *result, NSString *error) {
+                weakItem.enabled = YES;
+                if (result.length) {
+                    translated = result;
+                    showingTranslation = YES;
+                    weakItem.title = LCLocalized(@"Original");
+                    applyText(result);
+                } else {
+                    weakItem.title = LCLocalized(@"Translate");
+                    UIAlertController *alert = [UIAlertController
+                        alertControllerWithTitle:LCLocalized(@"Translation Failed")
+                                         message:error
+                                  preferredStyle:UIAlertControllerStyleAlert];
+                    [alert addAction:[UIAlertAction
+                        actionWithTitle:LCLocalized(@"OK")
+                                  style:UIAlertActionStyleDefault handler:nil]];
+                    [weakPage presentViewController:alert animated:YES
+                                         completion:nil];
+                }
+            });
+        };
+        translateItem.primaryAction = [UIAction actionWithHandler:
+            ^(__unused UIAction *action) { toggleTranslation(); }];
+        if (LCUpdaterTextNeedsTranslation(
+                plain, LCUpdaterTranslationTargetLanguage())) {
+            page.navigationItem.leftBarButtonItem = translateItem;
+        }
+        if (LCUpdaterTextNeedsTranslation(
+                plain, LCUpdaterTranslationTargetLanguage()) &&
+            LCUpdaterTranslationAPIKeyRead()) {
+            // Auto-translate on open; the button then toggles
+            // Original/Translate like a manual tap would.
+            dispatch_async(dispatch_get_main_queue(), ^{
+                toggleTranslation();
+            });
+        }
+    }
     UINavigationController *nav = [[UINavigationController alloc] initWithRootViewController:page];
     [presenter presentViewController:nav animated:YES completion:nil];
 }
@@ -2562,13 +5112,47 @@ static void LCUpdaterRefreshAfterSourceChange(void) {
     }];
 }
 
+/// Ignore/restore only changes match classification, so a cache-only
+/// rebuild (no network) is enough to update badge and filters.
+static void LCUpdaterRefreshAfterIgnoreChange(void) {
+    [[LCUpdaterService sharedService] refreshCacheOnlyWithCompletion:^(LCUpdaterSnapshot *snapshot) {
+        [[LCUpdaterUI sharedUI] updateBadgeWithSnapshot:snapshot];
+        [[NSNotificationCenter defaultCenter] postNotificationName:LCUpdaterSnapshotDidRefreshNotification object:snapshot];
+    }];
+}
+
+static BOOL LCUpdaterIgnoreApp(NSString *appName, NSString *bundleIdentifier) {
+    if (!bundleIdentifier.length) {
+        return NO;
+    }
+    [[LCUpdaterService sharedService] ignoreAppName:appName
+                                  forBundleIdentifier:bundleIdentifier];
+    LCUpdaterNotifyHaptic(YES);
+    LCUpdaterRefreshAfterIgnoreChange();
+    return YES;
+}
+
+static BOOL LCUpdaterIgnoreMatch(LCAppUpdateMatch *match) {
+    return LCUpdaterIgnoreApp(match.installed.displayName,
+                              match.installed.bundleIdentifier);
+}
+
+static void LCUpdaterRestoreIgnoredBundle(NSString *bundleIdentifier) {
+    [[LCUpdaterService sharedService]
+        removeIgnoredAppForBundleIdentifier:bundleIdentifier];
+    LCUpdaterNotifyHaptic(YES);
+    LCUpdaterRefreshAfterIgnoreChange();
+}
+
 static LCAppUpdateMatch *LCUpdaterMatchForBundleIdentifier(LCUpdaterSnapshot *snapshot, NSString *bundleIdentifier) {
-    if (bundleIdentifier.length == 0) {
+    NSString *bundle = LCTrimmedBundleIdentifier(bundleIdentifier);
+    if (bundle.length == 0) {
         return nil;
     }
     NSArray *matches = [(snapshot.updates ?: @[]) arrayByAddingObjectsFromArray:snapshot.upToDate ?: @[]];
     for (LCAppUpdateMatch *match in matches) {
-        if ([match.installed.bundleIdentifier caseInsensitiveCompare:bundleIdentifier] == NSOrderedSame) {
+        if ([LCTrimmedBundleIdentifier(match.installed.bundleIdentifier)
+                caseInsensitiveCompare:bundle] == NSOrderedSame) {
             return match;
         }
     }
@@ -2576,11 +5160,13 @@ static LCAppUpdateMatch *LCUpdaterMatchForBundleIdentifier(LCUpdaterSnapshot *sn
 }
 
 static LCInstalledApp *LCUpdaterInstalledAppForBundleIdentifier(LCUpdaterSnapshot *snapshot, NSString *bundleIdentifier) {
-    if (bundleIdentifier.length == 0) {
+    NSString *bundle = LCTrimmedBundleIdentifier(bundleIdentifier);
+    if (bundle.length == 0) {
         return nil;
     }
     for (LCInstalledApp *app in snapshot.installedApps) {
-        if ([app.bundleIdentifier caseInsensitiveCompare:bundleIdentifier] == NSOrderedSame) {
+        if ([LCTrimmedBundleIdentifier(app.bundleIdentifier)
+                caseInsensitiveCompare:bundle] == NSOrderedSame) {
             return app;
         }
     }
@@ -2599,7 +5185,7 @@ static LCSourceStatus *LCUpdaterFirstWarningStatus(LCUpdaterSnapshot *snapshot) 
 
 static NSString * const kReopenHintShownKey = @"LCAppUpdaterReopenHintShown";
 
-// Combined table header for the main tabs: a warning button naming the failing/cached source(s) when there is one
+// Combined table header for the main tabs: a warning button naming the failing/cached sources when there is one
 // (tapping it opens THAT source's detail page, not just the list); and,
 // the first time the
 // plugin is ever opened, a one-line hint that long-pressing LC's bottom tab
@@ -2626,17 +5212,17 @@ static UIView *LCMakeTabHeader(CGFloat width,
         NSString *title = nil;
         NSString *accessibleTitle = nil;
         if (warningCount == 1 && firstName.length) {
-            title = LCLocalizedFormat(@"%@ 加载异常/使用缓存，结果可能不是最新", firstName);
+            title = LCLocalizedFormat(@"%@ failed to load or is using cache; results may be stale", firstName);
             accessibleTitle =
-                LCLocalizedFormat(@"%@ 加载异常/使用缓存，结果可能不是最新", firstAccessible);
+                LCLocalizedFormat(@"%@ failed to load or is using cache; results may be stale", firstAccessible);
         } else if (firstName.length) {
-            title = LCLocalizedFormat(@"%lu 个软件源异常/缓存（%@ 等），结果可能不是最新",
+            title = LCLocalizedFormat(@"Sources failed or cached: %lu (%@ and others); results may be stale",
                                       (unsigned long)warningCount, firstName);
             accessibleTitle =
-                LCLocalizedFormat(@"%lu 个软件源异常/缓存（%@ 等），结果可能不是最新",
+                LCLocalizedFormat(@"Sources failed or cached: %lu (%@ and others); results may be stale",
                                   (unsigned long)warningCount, firstAccessible);
         } else {
-            title = LCLocalizedFormat(@"%lu 个软件源异常/缓存，结果可能不是最新", (unsigned long)warningCount);
+            title = LCLocalizedFormat(@"Sources failed or cached: %lu; results may be stale", (unsigned long)warningCount);
             accessibleTitle = title;
         }
         config.title = title;
@@ -2656,7 +5242,7 @@ static UIView *LCMakeTabHeader(CGFloat width,
         button.layer.cornerRadius = 10;
         button.layer.cornerCurve = kCACornerCurveContinuous;
         button.accessibilityLabel = accessibleTitle;
-        button.accessibilityHint = LCLocalized(@"点按打开该来源的详情");
+        button.accessibilityHint = LCLocalized(@"Tap to open this source's details");
         [button addAction:[UIAction actionWithHandler:^(__unused UIAction *action) {
             if (warningHandler) { warningHandler(LCUpdaterFirstWarningStatus(snapshot)); }
         }] forControlEvents:UIControlEventTouchUpInside];
@@ -2670,7 +5256,7 @@ static UIView *LCMakeTabHeader(CGFloat width,
         hint.numberOfLines = 0;
         hint.textAlignment = NSTextAlignmentCenter;
         hint.adjustsFontForContentSizeCategory = YES;
-        hint.text = LCLocalized(@"提示：也可以长按 LiveContainer 底部标签栏打开本插件。");
+        hint.text = LCLocalized(@"Tip: you can also long-press LiveContainer's bottom tab bar to open the plugin.");
         [rows addObject:hint];
         [[NSUserDefaults standardUserDefaults] setBool:YES forKey:kReopenHintShownKey];
     }
@@ -2684,8 +5270,8 @@ static UIView *LCMakeTabHeader(CGFloat width,
     [NSLayoutConstraint activateConstraints:@[
         [stack.leadingAnchor constraintEqualToAnchor:wrap.leadingAnchor constant:20],
         [stack.trailingAnchor constraintEqualToAnchor:wrap.trailingAnchor constant:-20],
-        [stack.topAnchor constraintEqualToAnchor:wrap.topAnchor constant:8],
-        [stack.bottomAnchor constraintEqualToAnchor:wrap.bottomAnchor constant:-4]
+        [stack.topAnchor constraintEqualToAnchor:wrap.topAnchor constant:4],
+        [stack.bottomAnchor constraintEqualToAnchor:wrap.bottomAnchor constant:-2]
     ]];
     return wrap;
 }
@@ -2702,6 +5288,8 @@ static UIView *LCMakeTabHeader(CGFloat width,
 @property (nonatomic, copy) void (^actionHandler)(void);
 @property (nonatomic, copy) NSString *iconToken;
 @property (nonatomic, strong) UILabel *metaLabel; // size · date · notes first line
+@property (nonatomic, strong) NSLayoutConstraint *textTrailingToAction;
+@property (nonatomic, strong) NSLayoutConstraint *textTrailingToEdge;
 - (void)applyIcon:(UIImage *)icon;
 - (void)applyIconURL:(NSURL *)iconURL;
 - (void)setActionTitle:(NSString *)title style:(LCPillStyle)style;
@@ -2752,11 +5340,11 @@ static UIView *LCMakeTabHeader(CGFloat width,
         _sourceLabel.lineBreakMode = NSLineBreakByTruncatingTail;
         _sourceLabel.adjustsFontForContentSizeCategory = YES;
         _sourceLabel.translatesAutoresizingMaskIntoConstraints = NO;
-        _actionButton = LCMakePillButton(LCLocalized(@"更新"), LCPillStylePrimary);
+        _actionButton = LCMakePillButton(LCLocalized(@"Update"), LCPillStylePrimary);
         [_actionButton addTarget:self action:@selector(handleAction) forControlEvents:UIControlEventTouchUpInside];
         // VoiceOver: the button is a separate element from the row itself.
         // Row tap opens version history; button tap installs/updates.
-        _actionButton.accessibilityHint = LCLocalized(@"会先确认，再下载并交给 LiveContainer");
+        _actionButton.accessibilityHint = LCLocalized(@"Downloads first, then confirms before handing off to LiveContainer");
         _metaLabel = [[UILabel alloc] init];
         _metaLabel.font = LCScaledFont(12, UIFontWeightRegular);
         _metaLabel.textColor = [UIColor secondaryLabelColor];
@@ -2784,10 +5372,12 @@ static UIView *LCMakeTabHeader(CGFloat width,
             [text.leadingAnchor constraintEqualToAnchor:_iconView.trailingAnchor constant:kIconTextGap],
             [text.topAnchor constraintEqualToAnchor:self.contentView.topAnchor constant:kAppCellPaddingY],
             [text.bottomAnchor constraintEqualToAnchor:self.contentView.bottomAnchor constant:-kAppCellPaddingY],
-            [text.trailingAnchor constraintEqualToAnchor:_actionButton.leadingAnchor constant:-kTextButtonGap],
             [_actionButton.trailingAnchor constraintEqualToAnchor:self.contentView.trailingAnchor constant:-kCellMargin],
             [_actionButton.centerYAnchor constraintEqualToAnchor:self.contentView.centerYAnchor]
         ]];
+        _textTrailingToAction = [text.trailingAnchor constraintEqualToAnchor:_actionButton.leadingAnchor constant:-kTextButtonGap];
+        _textTrailingToEdge = [text.trailingAnchor constraintEqualToAnchor:self.contentView.trailingAnchor constant:-kCellMargin];
+        _textTrailingToAction.active = YES;
     }
     return self;
 }
@@ -2862,10 +5452,12 @@ static UIView *LCMakeTabHeader(CGFloat width,
         self.actionButton.enabled = NO;
     }
     self.actionButton.hidden = !hasAction;
+    _textTrailingToAction.active = hasAction;
+    _textTrailingToEdge.active = !hasAction;
     [self setMetaText:nil];
     self.actionButton.accessibilityLabel = nil;
     self.actionButton.accessibilityHint = hasAction
-        ? LCLocalized(@"会先确认，再下载并交给 LiveContainer") : nil;
+        ? LCLocalized(@"Downloads first, then confirms before handing off to LiveContainer") : nil;
     self.actionButton.accessibilityElementsHidden = !hasAction;
 }
 - (void)prepareForReuse {
@@ -2897,9 +5489,12 @@ static UIView *LCMakeTabHeader(CGFloat width,
 @property (nonatomic, strong) UILabel *notesLabel;
 @property (nonatomic, strong) UIButton *actionButton;
 @property (nonatomic, strong) UIButton *expandButton;
+@property (nonatomic, strong) UIButton *translateButton;
 @property (nonatomic, copy) void (^actionHandler)(void);
 @property (nonatomic, copy) void (^expandHandler)(void);
+@property (nonatomic, copy) void (^translateHandler)(void);
 - (void)setNotesExpanded:(BOOL)expanded hasMore:(BOOL)hasMore;
+- (void)setTranslateTitle:(nullable NSString *)title;
 @end
 
 @implementation LCUpdaterVersionCell
@@ -2930,7 +5525,7 @@ static UIView *LCMakeTabHeader(CGFloat width,
         _notesLabel.numberOfLines = 3;
         _notesLabel.adjustsFontForContentSizeCategory = YES;
         _notesLabel.translatesAutoresizingMaskIntoConstraints = NO;
-        _actionButton = LCMakePillButton(LCLocalized(@"安装"), LCPillStylePrimary);
+        _actionButton = LCMakePillButton(LCLocalized(@"Install"), LCPillStylePrimary);
         [_actionButton addTarget:self action:@selector(handleAction) forControlEvents:UIControlEventTouchUpInside];
         _expandButton = [LCUpdaterExpandedHitButton buttonWithType:UIButtonTypeSystem];
         _expandButton.translatesAutoresizingMaskIntoConstraints = NO;
@@ -2938,11 +5533,26 @@ static UIView *LCMakeTabHeader(CGFloat width,
         UIButtonConfiguration *expandConfig = [UIButtonConfiguration plainButtonConfiguration];
         expandConfig.contentInsets = NSDirectionalEdgeInsetsMake(4, 0, 4, 8);
         expandConfig.baseForegroundColor = [UIColor systemBlueColor];
-        expandConfig.title = LCLocalized(@"展开");
+        expandConfig.title = LCLocalized(@"Expand");
         _expandButton.configuration = expandConfig;
         _expandButton.titleLabel.font = LCScaledFont(13, UIFontWeightSemibold);
         _expandButton.hidden = YES;
         [_expandButton addTarget:self action:@selector(handleExpand) forControlEvents:UIControlEventTouchUpInside];
+        _translateButton = [LCUpdaterExpandedHitButton buttonWithType:UIButtonTypeSystem];
+        _translateButton.translatesAutoresizingMaskIntoConstraints = NO;
+        _translateButton.contentHorizontalAlignment = UIControlContentHorizontalAlignmentLeading;
+        UIButtonConfiguration *translateConfig = [UIButtonConfiguration plainButtonConfiguration];
+        translateConfig.contentInsets = NSDirectionalEdgeInsetsMake(4, 0, 4, 8);
+        translateConfig.baseForegroundColor = [UIColor systemBlueColor];
+        translateConfig.title = LCLocalized(@"Translate");
+        _translateButton.configuration = translateConfig;
+        _translateButton.titleLabel.font = LCScaledFont(13, UIFontWeightSemibold);
+        _translateButton.hidden = YES;
+        [_translateButton addTarget:self action:@selector(handleTranslate) forControlEvents:UIControlEventTouchUpInside];
+        UIStackView *notesActions = [[UIStackView alloc] initWithArrangedSubviews:@[_expandButton, _translateButton]];
+        notesActions.axis = UILayoutConstraintAxisHorizontal;
+        notesActions.spacing = 16;
+        notesActions.translatesAutoresizingMaskIntoConstraints = NO;
         UIStackView *header = [[UIStackView alloc] initWithArrangedSubviews:@[_versionLabel, _badgeLabel]];
         header.axis = UILayoutConstraintAxisHorizontal;
         header.alignment = UIStackViewAlignmentCenter;
@@ -2951,7 +5561,7 @@ static UIView *LCMakeTabHeader(CGFloat width,
         [_versionLabel setContentHuggingPriority:UILayoutPriorityDefaultLow forAxis:UILayoutConstraintAxisHorizontal];
         [_versionLabel setContentCompressionResistancePriority:UILayoutPriorityDefaultLow forAxis:UILayoutConstraintAxisHorizontal];
         [self.contentView addSubview:header];
-        UIStackView *body = [[UIStackView alloc] initWithArrangedSubviews:@[_metaLabel, _notesLabel, _expandButton]];
+        UIStackView *body = [[UIStackView alloc] initWithArrangedSubviews:@[_metaLabel, _notesLabel, notesActions]];
         body.axis = UILayoutConstraintAxisVertical;
         body.alignment = UIStackViewAlignmentLeading;
         body.spacing = 6;
@@ -2986,11 +5596,26 @@ static UIView *LCMakeTabHeader(CGFloat width,
         self.expandHandler();
     }
 }
+- (void)handleTranslate {
+    if (self.translateHandler) {
+        self.translateHandler();
+    }
+}
+- (void)setTranslateTitle:(NSString *)title {
+    _translateButton.hidden = !title.length;
+    if (title.length) {
+        UIButtonConfiguration *config = _translateButton.configuration;
+        config.title = title;
+        _translateButton.configuration = config;
+        _translateButton.accessibilityLabel = title;
+        _translateButton.enabled = ![title isEqualToString:LCLocalized(@"Translating…")];
+    }
+}
 - (void)setNotesExpanded:(BOOL)expanded hasMore:(BOOL)hasMore {
     _notesLabel.numberOfLines = expanded ? 0 : 3;
     _expandButton.hidden = !hasMore;
     UIButtonConfiguration *config = _expandButton.configuration;
-    config.title = expanded ? LCLocalized(@"收起") : LCLocalized(@"展开");
+    config.title = expanded ? LCLocalized(@"Collapse") : LCLocalized(@"Expand");
     _expandButton.configuration = config;
     _expandButton.accessibilityLabel = config.title;
 }
@@ -2998,6 +5623,8 @@ static UIView *LCMakeTabHeader(CGFloat width,
     [super prepareForReuse];
     self.actionHandler = nil;
     self.expandHandler = nil;
+    self.translateHandler = nil;
+    [self setTranslateTitle:nil];
     [self setNotesExpanded:NO hasMore:NO];
     self.actionButton.transform = CGAffineTransformIdentity;
     self.actionButton.alpha = 1.0;
@@ -3092,6 +5719,245 @@ typedef NS_ENUM(NSInteger, LCUpdaterSourceHealth) {
 }
 @end
 
+#pragma mark - Recommended sources
+
+/// Built-in recommended JSON sources (LCUpdaterRecommendedSources):
+/// header + Add All, one row per source (name, URL, Add/Added pill).
+/// Tapping a row or its pill adds that source; already-configured
+/// sources show Added and are inert. Dedupe uses LCUpdaterExistingJSONSourceKeys /
+/// LCUpdaterJSONSourceIsConfigured (canonical identity), so host-case / trailing-slash / default-port
+/// variants of a recommended URL also count as added. Adding goes
+/// through the usual source-change refresh; a host that also shows
+/// manual entry (the Add Source sheet) gets onSourcesChanged so its
+/// preview dedupe stays current.
+@interface LCUpdaterRecommendedSourcesView : UIView <UIGestureRecognizerDelegate>
+@property (nonatomic, copy, nullable) void (^onSourcesChanged)(void);
+- (void)refreshState;
+@end
+
+@implementation LCUpdaterRecommendedSourcesView {
+    NSArray<NSDictionary<NSString *, NSString *> *> *_sources;
+    NSMutableArray<UIButton *> *_addButtons;
+    UIButton *_addAllButton;
+}
+- (instancetype)initWithFrame:(CGRect)frame {
+    self = [super initWithFrame:frame];
+    if (self) {
+        _sources = LCUpdaterRecommendedSources();
+        _addButtons = [NSMutableArray array];
+
+        UILabel *header = [[UILabel alloc] init];
+        header.text = LCLocalized(@"Recommended Sources");
+        header.font = LCScaledFont(14, UIFontWeightSemibold);
+        header.textColor = [UIColor labelColor];
+        header.adjustsFontForContentSizeCategory = YES;
+        header.accessibilityTraits = UIAccessibilityTraitHeader;
+        [header setContentCompressionResistancePriority:UILayoutPriorityDefaultLow
+                                                forAxis:UILayoutConstraintAxisHorizontal];
+        _addAllButton = LCMakePillButton(LCLocalized(@"Add All"),
+                                         LCPillStylePrimary);
+        [_addAllButton addTarget:self action:@selector(addAllSources)
+                forControlEvents:UIControlEventTouchUpInside];
+        UIStackView *headerRow = [[UIStackView alloc]
+            initWithArrangedSubviews:@[header, _addAllButton]];
+        headerRow.axis = UILayoutConstraintAxisHorizontal;
+        headerRow.alignment = UIStackViewAlignmentCenter;
+        headerRow.spacing = 10;
+
+        NSMutableArray<UIView *> *rows = [NSMutableArray arrayWithObject:headerRow];
+        for (NSUInteger i = 0; i < _sources.count; i++) {
+            NSDictionary<NSString *, NSString *> *source = _sources[i];
+            UILabel *name = [[UILabel alloc] init];
+            name.text = source[LCUpdaterRecommendedSourceNameKey];
+            name.font = LCScaledFont(14, UIFontWeightSemibold);
+            name.textColor = [UIColor labelColor];
+            name.adjustsFontForContentSizeCategory = YES;
+            name.lineBreakMode = NSLineBreakByTruncatingTail;
+            UILabel *url = [[UILabel alloc] init];
+            url.text = source[LCUpdaterRecommendedSourceURLKey];
+            url.font = LCScaledFont(11, UIFontWeightRegular);
+            url.textColor = [UIColor secondaryLabelColor];
+            url.adjustsFontForContentSizeCategory = YES;
+            url.lineBreakMode = NSLineBreakByTruncatingMiddle;
+            for (UILabel *label in @[name, url]) {
+                // The pill carries the row for VoiceOver (label +
+                // URL value); the visible labels would only repeat it.
+                label.accessibilityElementsHidden = YES;
+                [label setContentCompressionResistancePriority:UILayoutPriorityDefaultLow
+                                                       forAxis:UILayoutConstraintAxisHorizontal];
+            }
+            UIStackView *labels = [[UIStackView alloc]
+                initWithArrangedSubviews:@[name, url]];
+            labels.axis = UILayoutConstraintAxisVertical;
+            labels.spacing = 1;
+            UIButton *addButton = LCMakePillButton(LCLocalized(@"Add"),
+                                                   LCPillStyleSecondary);
+            addButton.tag = (NSInteger)i;
+            [addButton addTarget:self action:@selector(addSourceFromButton:)
+                forControlEvents:UIControlEventTouchUpInside];
+            [_addButtons addObject:addButton];
+            UIStackView *row = [[UIStackView alloc]
+                initWithArrangedSubviews:@[labels, addButton]];
+            row.axis = UILayoutConstraintAxisHorizontal;
+            row.alignment = UIStackViewAlignmentCenter;
+            row.spacing = 10;
+            row.layoutMargins = UIEdgeInsetsMake(6, 12, 6, 12);
+            row.layoutMarginsRelativeArrangement = YES;
+            row.backgroundColor = [UIColor tertiarySystemFillColor];
+            row.layer.cornerRadius = 12;
+            row.layer.cornerCurve = kCACornerCurveContinuous;
+            row.tag = (NSInteger)i;
+            UITapGestureRecognizer *tap = [[UITapGestureRecognizer alloc]
+                initWithTarget:self action:@selector(addSourceFromRow:)];
+            tap.delegate = self;
+            [row addGestureRecognizer:tap];
+            [rows addObject:row];
+        }
+
+        UIStackView *stack = [[UIStackView alloc] initWithArrangedSubviews:rows];
+        stack.axis = UILayoutConstraintAxisVertical;
+        stack.spacing = 6;
+        stack.translatesAutoresizingMaskIntoConstraints = NO;
+        [self addSubview:stack];
+        [NSLayoutConstraint activateConstraints:@[
+            [stack.leadingAnchor constraintEqualToAnchor:self.leadingAnchor],
+            [stack.trailingAnchor constraintEqualToAnchor:self.trailingAnchor],
+            [stack.topAnchor constraintEqualToAnchor:self.topAnchor],
+            [stack.bottomAnchor constraintEqualToAnchor:self.bottomAnchor],
+        ]];
+        [[NSNotificationCenter defaultCenter] addObserver:self
+            selector:@selector(refreshState)
+                name:LCUpdaterSourcesDidChangeNotification object:nil];
+        [self refreshState];
+    }
+    return self;
+}
+- (void)dealloc {
+    [[NSNotificationCenter defaultCenter] removeObserver:self];
+}
+/// Canonical dedupe keys of the configured JSON sources.
+- (NSSet<NSString *> *)existingSourceKeys {
+    NSMutableArray<NSString *> *strings = [NSMutableArray array];
+    for (NSURL *url in [[LCUpdaterService sharedService] jsonSourceURLs]) {
+        if (url.absoluteString.length) {
+            [strings addObject:url.absoluteString];
+        }
+    }
+    return LCUpdaterExistingJSONSourceKeys(strings);
+}
+- (BOOL)sourceIsAdded:(NSDictionary<NSString *, NSString *> *)source
+        existingKeys:(NSSet<NSString *> *)existingKeys {
+    return LCUpdaterJSONSourceIsConfigured(
+        source[LCUpdaterRecommendedSourceURLKey], existingKeys);
+}
+- (void)refreshState {
+    NSSet<NSString *> *existingKeys = [self existingSourceKeys];
+    BOOL allAdded = _sources.count > 0;
+    for (NSUInteger i = 0; i < _sources.count; i++) {
+        NSDictionary<NSString *, NSString *> *source = _sources[i];
+        NSString *name = source[LCUpdaterRecommendedSourceNameKey];
+        BOOL added = [self sourceIsAdded:source existingKeys:existingKeys];
+        allAdded = allAdded && added;
+        UIButton *button = _addButtons[i];
+        LCStylePillButton(button,
+            added ? LCLocalized(@"Added") : LCLocalized(@"Add"),
+            added ? LCPillStyleNeutral : LCPillStyleSecondary);
+        button.enabled = !added;
+        button.accessibilityLabel = added
+            ? LCLocalizedFormat(@"%@, %@", name, LCLocalized(@"Added"))
+            : LCLocalizedFormat(@"Add %@", name);
+        button.accessibilityValue =
+            source[LCUpdaterRecommendedSourceURLKey];
+        button.accessibilityHint = added ? nil
+            : LCLocalized(@"Adds this source");
+        button.accessibilityTraits = UIAccessibilityTraitButton |
+            (added ? UIAccessibilityTraitNotEnabled : 0);
+    }
+    LCStylePillButton(_addAllButton,
+        allAdded ? LCLocalized(@"Added") : LCLocalized(@"Add All"),
+        allAdded ? LCPillStyleNeutral : LCPillStylePrimary);
+    _addAllButton.enabled = !allAdded;
+    _addAllButton.accessibilityLabel = allAdded
+        ? LCLocalizedFormat(@"%@, %@",
+              LCLocalized(@"Recommended Sources"), LCLocalized(@"Added"))
+        : LCLocalized(@"Add all recommended sources");
+    _addAllButton.accessibilityTraits = UIAccessibilityTraitButton |
+        (allAdded ? UIAccessibilityTraitNotEnabled : 0);
+}
+/// Adds every not-yet-configured source in `indexes`; returns how
+/// many were actually added. Already-added entries are skipped, so
+/// a double tap (row gesture + pill) can never duplicate a source.
+- (NSUInteger)addSourcesAtIndexes:(NSArray<NSNumber *> *)indexes {
+    NSUInteger added = 0;
+    for (NSNumber *index in indexes) {
+        NSDictionary<NSString *, NSString *> *source =
+            _sources[index.unsignedIntegerValue];
+        if ([self sourceIsAdded:source
+                   existingKeys:[self existingSourceKeys]]) {
+            continue;
+        }
+        NSError *error = [[LCUpdaterService sharedService]
+            addJSONSourceURLString:source[LCUpdaterRecommendedSourceURLKey]];
+        if (!error) {
+            added++;
+        }
+    }
+    return added;
+}
+- (void)finishAdding:(NSUInteger)added {
+    // Retain across the refresh: it reloads the hosting table, which
+    // can release this view (empty-state cell) mid-handler.
+    LCUpdaterRecommendedSourcesView *strongSelf = self;
+    [strongSelf refreshState];
+    if (added == 0) {
+        LCUpdaterNotifyHaptic(NO);
+        return;
+    }
+    LCUpdaterNotifyHaptic(YES);
+    LCUpdaterRefreshAfterSourceChange();
+    if (strongSelf.onSourcesChanged) {
+        strongSelf.onSourcesChanged();
+    }
+}
+- (void)addSourceAtIndex:(NSUInteger)index {
+    if (index >= _sources.count) {
+        return;
+    }
+    // Tapping an Added row is inert, not an error.
+    if ([self sourceIsAdded:_sources[index]
+               existingKeys:[self existingSourceKeys]]) {
+        [self refreshState];
+        return;
+    }
+    [self finishAdding:[self addSourcesAtIndexes:@[@(index)]]];
+}
+- (void)addSourceFromButton:(UIButton *)button {
+    [self addSourceAtIndex:(NSUInteger)button.tag];
+}
+- (void)addSourceFromRow:(UITapGestureRecognizer *)tap {
+    [self addSourceAtIndex:(NSUInteger)tap.view.tag];
+}
+- (void)addAllSources {
+    NSMutableArray<NSNumber *> *indexes = [NSMutableArray array];
+    for (NSUInteger i = 0; i < _sources.count; i++) {
+        [indexes addObject:@(i)];
+    }
+    [self finishAdding:[self addSourcesAtIndexes:indexes]];
+}
+/// Row taps add the source; touches on the pill itself go to the
+/// pill only, so one tap never fires both paths.
+- (BOOL)gestureRecognizer:(UIGestureRecognizer *)gestureRecognizer
+       shouldReceiveTouch:(UITouch *)touch {
+    for (UIView *view = touch.view; view && view != gestureRecognizer.view;
+         view = view.superview) {
+        if ([view isKindOfClass:[UIButton class]]) {
+            return NO;
+        }
+    }
+    return YES;
+}
+@end
+
 #pragma mark - Empty state cell
 
 @interface LCUpdaterEmptyCell : UITableViewCell
@@ -3100,9 +5966,21 @@ typedef NS_ENUM(NSInteger, LCUpdaterSourceHealth) {
 @property (nonatomic, strong) UILabel *detailLabel;
 @property (nonatomic, strong) UIButton *actionButton;
 @property (nonatomic, copy) void (^actionHandler)(void);
+@property (nonatomic, strong) UIButton *secondaryActionButton;
+@property (nonatomic, copy) void (^secondaryActionHandler)(void);
+- (void)setSecondaryActionTitle:(NSString * _Nullable)title
+                        handler:(void (^ _Nullable)(void))handler;
+/// Opt-in per configuration, like the secondary action: configure
+/// hides it again so a reused cell never leaks the list (or its
+/// callback) into an unrelated empty state.
+- (void)setRecommendedSourcesVisible:(BOOL)visible
+                    onSourcesChanged:(void (^ _Nullable)(void))handler;
 @end
 
-@implementation LCUpdaterEmptyCell
+@implementation LCUpdaterEmptyCell {
+    UIStackView *_stack;
+    LCUpdaterRecommendedSourcesView *_recommendedSourcesView;
+}
 - (instancetype)initWithStyle:(UITableViewCellStyle)style reuseIdentifier:(NSString *)reuseIdentifier {
     self = [super initWithStyle:style reuseIdentifier:reuseIdentifier];
     if (self) {
@@ -3126,22 +6004,26 @@ typedef NS_ENUM(NSInteger, LCUpdaterSourceHealth) {
         _detailLabel.numberOfLines = 0;
         _detailLabel.adjustsFontForContentSizeCategory = YES;
         _detailLabel.translatesAutoresizingMaskIntoConstraints = NO;
-        _actionButton = LCMakeCTAButton(LCLocalized(@"添加软件源"));
+        _actionButton = LCMakeCTAButton(LCLocalized(@"Add Source"));
         _actionButton.hidden = YES;
         [_actionButton addTarget:self action:@selector(handleAction) forControlEvents:UIControlEventTouchUpInside];
-        UIStackView *stack = [[UIStackView alloc] initWithArrangedSubviews:@[_iconView, _titleLabel, _detailLabel, _actionButton]];
-        stack.axis = UILayoutConstraintAxisVertical;
-        stack.alignment = UIStackViewAlignmentCenter;
-        stack.spacing = 10;
-        stack.translatesAutoresizingMaskIntoConstraints = NO;
-        [self.contentView addSubview:stack];
+        _secondaryActionButton = LCMakeSizedPill(LCLocalized(@"Import Sources"),
+                                                 LCPillStyleNeutral, 168.0, 36.0, 18.0);
+        _secondaryActionButton.hidden = YES;
+        [_secondaryActionButton addTarget:self action:@selector(handleSecondaryAction) forControlEvents:UIControlEventTouchUpInside];
+        _stack = [[UIStackView alloc] initWithArrangedSubviews:@[_iconView, _titleLabel, _detailLabel, _actionButton, _secondaryActionButton]];
+        _stack.axis = UILayoutConstraintAxisVertical;
+        _stack.alignment = UIStackViewAlignmentCenter;
+        _stack.spacing = 10;
+        _stack.translatesAutoresizingMaskIntoConstraints = NO;
+        [self.contentView addSubview:_stack];
         [NSLayoutConstraint activateConstraints:@[
             [_iconView.widthAnchor constraintEqualToConstant:40],
             [_iconView.heightAnchor constraintEqualToConstant:40],
-            [stack.leadingAnchor constraintEqualToAnchor:self.contentView.leadingAnchor constant:24],
-            [stack.trailingAnchor constraintEqualToAnchor:self.contentView.trailingAnchor constant:-24],
-            [stack.topAnchor constraintEqualToAnchor:self.contentView.topAnchor constant:28],
-            [stack.bottomAnchor constraintEqualToAnchor:self.contentView.bottomAnchor constant:-28]
+            [_stack.leadingAnchor constraintEqualToAnchor:self.contentView.leadingAnchor constant:24],
+            [_stack.trailingAnchor constraintEqualToAnchor:self.contentView.trailingAnchor constant:-24],
+            [_stack.topAnchor constraintEqualToAnchor:self.contentView.topAnchor constant:28],
+            [_stack.bottomAnchor constraintEqualToAnchor:self.contentView.bottomAnchor constant:-28]
         ]];
     }
     return self;
@@ -3149,6 +6031,21 @@ typedef NS_ENUM(NSInteger, LCUpdaterSourceHealth) {
 - (void)handleAction {
     if (self.actionHandler) {
         self.actionHandler();
+    }
+}
+- (void)handleSecondaryAction {
+    if (self.secondaryActionHandler) {
+        self.secondaryActionHandler();
+    }
+}
+- (void)setSecondaryActionTitle:(NSString *)title
+                        handler:(void (^)(void))handler {
+    self.secondaryActionHandler = handler;
+    self.secondaryActionButton.hidden = title.length == 0;
+    self.secondaryActionButton.accessibilityLabel = title;
+    if (title.length) {
+        LCStylePillButton(self.secondaryActionButton, title, LCPillStyleNeutral);
+        self.secondaryActionButton.layer.cornerRadius = 18.0;
     }
 }
 - (void)configureSymbol:(NSString *)symbol title:(NSString *)title detail:(NSString *)detail actionTitle:(NSString *)actionTitle {
@@ -3162,16 +6059,44 @@ typedef NS_ENUM(NSInteger, LCUpdaterSourceHealth) {
         LCStylePillButton(self.actionButton, actionTitle, LCPillStylePrimary);
         self.actionButton.layer.cornerRadius = 18.0;
     }
+    // Secondary action is opt-in per configuration; never leak the
+    // previous row's button/handler into a reused cell.
+    [self setSecondaryActionTitle:nil handler:nil];
+    [self setRecommendedSourcesVisible:NO onSourcesChanged:nil];
+}
+- (void)setRecommendedSourcesVisible:(BOOL)visible
+                    onSourcesChanged:(void (^)(void))handler {
+    if (visible && !_recommendedSourcesView) {
+        _recommendedSourcesView =
+            [[LCUpdaterRecommendedSourcesView alloc] init];
+        [_stack addArrangedSubview:_recommendedSourcesView];
+        [_recommendedSourcesView.widthAnchor
+            constraintEqualToAnchor:_stack.widthAnchor].active = YES;
+    }
+    _recommendedSourcesView.hidden = !visible;
+    _recommendedSourcesView.onSourcesChanged = visible ? handler : nil;
+    // Extra air above the list only while it is shown; the plain
+    // empty states keep their settled 10pt stack spacing.
+    // Both call sites show the secondary action above the list, so
+    // this is exactly the gap above the list.
+    [_stack setCustomSpacing:visible ? 18 : 10
+                   afterView:_secondaryActionButton];
+    if (visible) {
+        [_recommendedSourcesView refreshState];
+    }
 }
 - (void)prepareForReuse {
     [super prepareForReuse];
     self.actionHandler = nil;
+    self.secondaryActionHandler = nil;
+    self.secondaryActionButton.hidden = YES;
+    [self setRecommendedSourcesVisible:NO onSourcesChanged:nil];
     self.actionButton.transform = CGAffineTransformIdentity;
     self.actionButton.alpha = 1.0;
 }
 @end
 
-#pragma mark - Browse grid / card cells (1.5.20)
+#pragma mark - Browse grid cells (1.5.20)
 
 /// Explicit Details region. Both touch and accessibility activation call the
 /// same idempotent handler; the surrounding collection cell stays a container.
@@ -3190,7 +6115,7 @@ typedef NS_ENUM(NSInteger, LCUpdaterSourceHealth) {
         self.translatesAutoresizingMaskIntoConstraints = NO;
         self.isAccessibilityElement = YES;
         self.accessibilityTraits = UIAccessibilityTraitButton;
-        self.accessibilityHint = LCLocalized(@"显示版本历史与应用详情");
+        self.accessibilityHint = LCLocalized(@"Shows version history and app details");
         [self addTarget:self action:@selector(handlePrimary) forControlEvents:UIControlEventTouchUpInside];
         [NSLayoutConstraint activateConstraints:@[
             [self.widthAnchor constraintGreaterThanOrEqualToConstant:44.0],
@@ -3204,7 +6129,7 @@ typedef NS_ENUM(NSInteger, LCUpdaterSourceHealth) {
     _installedContent = content;
     content.translatesAutoresizingMaskIntoConstraints = NO;
     // The content covers the whole control; without this it swallows
-    // every touch and TouchUpInside never fires (grid/card tap dead,
+    // every touch and TouchUpInside never fires (grid tap dead,
     // only the Install pill worked).
     content.userInteractionEnabled = NO;
     content.accessibilityElementsHidden = YES;
@@ -3236,7 +6161,7 @@ typedef NS_ENUM(NSInteger, LCUpdaterSourceHealth) {
 - (void)prepareForReuse {
     self.detailsHandler = nil;
     self.accessibilityLabel = nil;
-    self.accessibilityHint = LCLocalized(@"显示版本历史与应用详情");
+    self.accessibilityHint = LCLocalized(@"Shows version history and app details");
     self.highlighted = NO;
 }
 @end
@@ -3400,247 +6325,6 @@ static CGFloat LCUpdaterGridCellHeight(void) {
 }
 @end
 
-/// Full-width card cell for the browse page. Unlike the grid cell it has
-/// room for the standard fixed 68x30 install/update pill.
-@interface LCUpdaterBrowseCardCell : UICollectionViewCell
-@property (nonatomic, copy, nullable) NSString *iconToken;
-@property (nonatomic, copy, nullable) void (^actionHandler)(void);
-@property (nonatomic, copy, nullable) void (^detailsHandler)(void);
-- (UIButton *)installActionControl;
-- (UIView *)detailsControl;
-- (void)configureName:(NSString *)name
-              version:(NSString *)version
-             subtitle:(NSString * _Nullable)subtitle
-               source:(NSString * _Nullable)source
-detailsAccessibilityLabel:(NSString * _Nullable)detailsLabel
-          actionTitle:(NSString * _Nullable)actionTitle
-          actionStyle:(LCPillStyle)actionStyle
-installAccessibilityLabel:(NSString * _Nullable)installLabel
-              iconURL:(NSURL * _Nullable)iconURL
-                 icon:(UIImage * _Nullable)icon;
-@end
-
-@implementation LCUpdaterBrowseCardCell {
-    UIImageView *_iconView;
-    UILabel *_nameLabel;
-    UILabel *_versionLabel;
-    UILabel *_subtitleLabel;
-    UILabel *_sourceLabel;
-    UIButton *_actionButton;
-    LCUpdaterDetailsControl *_detailsControl;
-    NSLayoutConstraint *_detailsTrailingToAction;
-    NSLayoutConstraint *_detailsTrailingToEdge;
-    void (^_detailsHandler)(void);
-}
-- (instancetype)initWithFrame:(CGRect)frame {
-    self = [super initWithFrame:frame];
-    if (self) {
-        self.backgroundColor = [UIColor secondarySystemGroupedBackgroundColor];
-        self.layer.cornerRadius = 12;
-        self.layer.cornerCurve = kCACornerCurveContinuous;
-        self.clipsToBounds = YES;
-        _iconView = LCMakeAppIconView();
-        _nameLabel = [[UILabel alloc] init];
-        _nameLabel.font = LCScaledFont(16, UIFontWeightSemibold);
-        _nameLabel.textColor = [UIColor labelColor];
-        _nameLabel.numberOfLines = 2;
-        _nameLabel.lineBreakMode = NSLineBreakByWordWrapping;
-        _nameLabel.adjustsFontForContentSizeCategory = YES;
-        _nameLabel.translatesAutoresizingMaskIntoConstraints = NO;
-        _versionLabel = [[UILabel alloc] init];
-        _versionLabel.font = LCScaledMono(13, UIFontWeightMedium);
-        _versionLabel.textColor = [UIColor secondaryLabelColor];
-        _versionLabel.numberOfLines = 1;
-        _versionLabel.lineBreakMode = NSLineBreakByWordWrapping;
-        _versionLabel.adjustsFontForContentSizeCategory = YES;
-        _versionLabel.translatesAutoresizingMaskIntoConstraints = NO;
-        _subtitleLabel = [[UILabel alloc] init];
-        _subtitleLabel.font = LCScaledFont(12, UIFontWeightRegular);
-        _subtitleLabel.textColor = [UIColor secondaryLabelColor];
-        _subtitleLabel.numberOfLines = 2;
-        _subtitleLabel.lineBreakMode = NSLineBreakByWordWrapping;
-        _subtitleLabel.adjustsFontForContentSizeCategory = YES;
-        _subtitleLabel.translatesAutoresizingMaskIntoConstraints = NO;
-        _sourceLabel = [[UILabel alloc] init];
-        _sourceLabel.font = LCScaledFont(12, UIFontWeightRegular);
-        _sourceLabel.textColor = [UIColor tertiaryLabelColor];
-        _sourceLabel.numberOfLines = 1;
-        _sourceLabel.lineBreakMode = NSLineBreakByWordWrapping;
-        _sourceLabel.adjustsFontForContentSizeCategory = YES;
-        _sourceLabel.translatesAutoresizingMaskIntoConstraints = NO;
-        _actionButton = LCMakePillButton(LCLocalized(@"安装"), LCPillStylePrimary);
-        [_actionButton addTarget:self action:@selector(handleAction) forControlEvents:UIControlEventTouchUpInside];
-        _actionButton.accessibilityHint = LCLocalized(@"会先确认，再下载并交给 LiveContainer");
-        [_actionButton setContentCompressionResistancePriority:UILayoutPriorityDefaultHigh
-                                                       forAxis:UILayoutConstraintAxisHorizontal];
-        UIStackView *text = [[UIStackView alloc] initWithArrangedSubviews:@[_nameLabel, _versionLabel, _subtitleLabel, _sourceLabel]];
-        text.axis = UILayoutConstraintAxisVertical;
-        text.spacing = 3;
-        text.translatesAutoresizingMaskIntoConstraints = NO;
-        [text setContentCompressionResistancePriority:UILayoutPriorityDefaultLow forAxis:UILayoutConstraintAxisHorizontal];
-        [text setContentHuggingPriority:UILayoutPriorityDefaultLow forAxis:UILayoutConstraintAxisHorizontal];
-        UIImageView *chevron = [[UIImageView alloc] init];
-        chevron.translatesAutoresizingMaskIntoConstraints = NO;
-        chevron.image = [UIImage systemImageNamed:@"chevron.right"];
-        chevron.tintColor = [UIColor tertiaryLabelColor];
-        chevron.contentMode = UIViewContentModeScaleAspectFit;
-        UIView *detailsContent = [[UIView alloc] init];
-        [detailsContent addSubview:_iconView];
-        [detailsContent addSubview:text];
-        [detailsContent addSubview:chevron];
-        [NSLayoutConstraint activateConstraints:@[
-            [_iconView.leadingAnchor constraintEqualToAnchor:detailsContent.leadingAnchor constant:kCellMargin],
-            [_iconView.centerYAnchor constraintEqualToAnchor:detailsContent.centerYAnchor],
-            [_iconView.widthAnchor constraintEqualToConstant:56],
-            [_iconView.heightAnchor constraintEqualToConstant:56],
-            [_iconView.topAnchor constraintGreaterThanOrEqualToAnchor:detailsContent.topAnchor constant:12],
-            [_iconView.bottomAnchor constraintLessThanOrEqualToAnchor:detailsContent.bottomAnchor constant:-12],
-            [text.leadingAnchor constraintEqualToAnchor:_iconView.trailingAnchor constant:kIconTextGap],
-            [text.topAnchor constraintEqualToAnchor:detailsContent.topAnchor constant:12],
-            [text.bottomAnchor constraintEqualToAnchor:detailsContent.bottomAnchor constant:-12],
-            [text.trailingAnchor constraintEqualToAnchor:chevron.leadingAnchor constant:-6],
-            [chevron.trailingAnchor constraintEqualToAnchor:detailsContent.trailingAnchor constant:-12],
-            [chevron.centerYAnchor constraintEqualToAnchor:detailsContent.centerYAnchor],
-            [chevron.widthAnchor constraintEqualToConstant:12],
-            [chevron.heightAnchor constraintEqualToConstant:20]
-        ]];
-        _detailsControl = [[LCUpdaterDetailsControl alloc] initWithFrame:CGRectZero];
-        [_detailsControl installContentView:detailsContent];
-        [self.contentView addSubview:_detailsControl];
-        [self.contentView addSubview:_actionButton];
-        _detailsTrailingToAction =
-            [_detailsControl.trailingAnchor constraintEqualToAnchor:_actionButton.leadingAnchor constant:-kTextButtonGap];
-        _detailsTrailingToEdge =
-            [_detailsControl.trailingAnchor constraintEqualToAnchor:self.contentView.trailingAnchor constant:-kCellMargin];
-        NSLayoutConstraint *actionTop =
-            [_actionButton.topAnchor constraintGreaterThanOrEqualToAnchor:self.contentView.topAnchor
-                                                                  constant:kCellPaddingY];
-        actionTop.priority = 999;
-        NSLayoutConstraint *actionBottom =
-            [_actionButton.bottomAnchor constraintLessThanOrEqualToAnchor:self.contentView.bottomAnchor
-                                                                   constant:-kCellPaddingY];
-        actionBottom.priority = 999;
-        [NSLayoutConstraint activateConstraints:@[
-            [_detailsControl.leadingAnchor constraintEqualToAnchor:self.contentView.leadingAnchor],
-            [_detailsControl.topAnchor constraintEqualToAnchor:self.contentView.topAnchor],
-            [_detailsControl.bottomAnchor constraintEqualToAnchor:self.contentView.bottomAnchor],
-            [_detailsControl.widthAnchor constraintGreaterThanOrEqualToConstant:kLCUpdaterCardDetailsMinimumWidth],
-            [_actionButton.trailingAnchor constraintEqualToAnchor:self.contentView.trailingAnchor constant:-kCellMargin],
-            [_actionButton.centerYAnchor constraintEqualToAnchor:self.contentView.centerYAnchor],
-            actionTop,
-            actionBottom,
-            _detailsTrailingToEdge
-        ]];
-        self.isAccessibilityElement = NO;
-        self.accessibilityElements = @[_detailsControl];
-    }
-    return self;
-}
-- (void)traitCollectionDidChange:(UITraitCollection *)previousTraitCollection {
-    [super traitCollectionDidChange:previousTraitCollection];
-    LCApplyIconBorder(_iconView);
-}
-- (void)handleAction {
-    if (self.actionHandler) {
-        LCUpdaterLightHaptic();
-        self.actionHandler();
-    }
-}
-- (void (^)(void))detailsHandler {
-    return _detailsHandler;
-}
-- (void)setDetailsHandler:(void (^)(void))detailsHandler {
-    _detailsHandler = [detailsHandler copy];
-    _detailsControl.detailsHandler = _detailsHandler;
-}
-- (UIButton *)installActionControl {
-    return _actionButton;
-}
-- (UIView *)detailsControl {
-    return _detailsControl;
-}
-- (void)configureName:(NSString *)name
-              version:(NSString *)version
-             subtitle:(NSString *)subtitle
-               source:(NSString *)source
-detailsAccessibilityLabel:(NSString *)detailsLabel
-          actionTitle:(NSString *)actionTitle
-          actionStyle:(LCPillStyle)actionStyle
-installAccessibilityLabel:(NSString *)installLabel
-              iconURL:(NSURL *)iconURL
-                 icon:(UIImage *)icon {
-    _nameLabel.text = name;
-    _versionLabel.text = version;
-    _versionLabel.hidden = version.length == 0;
-    _subtitleLabel.text = subtitle.length ? subtitle : nil;
-    _subtitleLabel.hidden = subtitle.length == 0;
-    _sourceLabel.text = source.length ? source : nil;
-    _sourceLabel.hidden = source.length == 0;
-    BOOL hasAction = actionTitle.length > 0;
-    if (hasAction) {
-        LCStylePillButton(_actionButton, actionTitle, actionStyle);
-        _actionButton.layer.cornerRadius = kActionPillRadius;
-    }
-    _actionButton.hidden = !hasAction;
-    _actionButton.enabled = hasAction;
-    _actionButton.accessibilityElementsHidden = !hasAction;
-    _actionButton.accessibilityLabel = hasAction ? installLabel : nil;
-    _actionButton.accessibilityHint = hasAction ? LCLocalized(@"会先确认，再下载并交给 LiveContainer") : nil;
-    [_detailsControl setDetailsAccessibilityLabel:detailsLabel];
-    if (hasAction) {
-        _detailsTrailingToEdge.active = NO;
-        _detailsTrailingToAction.active = YES;
-        self.accessibilityElements = @[_detailsControl, _actionButton];
-    } else {
-        _detailsTrailingToAction.active = NO;
-        _detailsTrailingToEdge.active = YES;
-        self.accessibilityElements = @[_detailsControl];
-    }
-    self.accessibilityLabel = nil;
-    self.accessibilityHint = nil;
-    if (icon) {
-        self.iconToken = nil;
-        LCApplyIcon(_iconView, icon);
-        return;
-    }
-    NSString *token = iconURL.absoluteString;
-    self.iconToken = token;
-    LCApplyIcon(_iconView, nil);
-    if (token.length == 0) {
-        return;
-    }
-    __weak typeof(self) weakSelf = self;
-    [[LCUpdaterIconLoader sharedLoader] loadIconURL:iconURL completion:^(UIImage *image) {
-        LCUpdaterBrowseCardCell *cell = weakSelf;
-        if (!cell || ![cell.iconToken isEqualToString:token]) {
-            return;
-        }
-        LCApplyIcon(cell->_iconView, image);
-    }];
-}
-- (void)prepareForReuse {
-    [super prepareForReuse];
-    self.actionHandler = nil;
-    self.detailsHandler = nil;
-    self.iconToken = nil;
-    _iconView.image = nil;
-    _iconView.tintColor = nil;
-    _nameLabel.text = nil;
-    _versionLabel.text = nil;
-    _subtitleLabel.text = nil;
-    _sourceLabel.text = nil;
-    _actionButton.hidden = YES;
-    _actionButton.enabled = NO;
-    _actionButton.accessibilityLabel = nil;
-    _actionButton.accessibilityHint = nil;
-    _actionButton.accessibilityElementsHidden = YES;
-    [_detailsControl prepareForReuse];
-    self.accessibilityLabel = nil;
-    self.accessibilityHint = nil;
-    self.accessibilityElements = @[_detailsControl];
-}
-@end
-
 #pragma mark - Forward declarations
 
 static NSString *LCUpdaterSourceKeyForStatus(LCSourceStatus *status);
@@ -3672,7 +6356,7 @@ LCUpdaterSourceDisplayMapWithMeasuredSurfaces(
     NSArray<LCUpdaterSourceDisplayIdentity *> *identities =
         LCUpdaterResolveSourceDisplayIdentitiesForSurfacesWithGridMarkerBudgets(
             inputs, measuredHeadsBySurface, gridMarkerBudgets,
-            LCLocalized(@"未命名源"), LCLocalized(@"来源"));
+            LCLocalized(@"Unnamed Source"), LCLocalized(@"Source"));
     NSMutableDictionary<NSString *, LCUpdaterSourceDisplayIdentity *> *map =
         [NSMutableDictionary dictionaryWithCapacity:identities.count];
     for (LCUpdaterSourceDisplayIdentity *identity in identities) {
@@ -3684,6 +6368,274 @@ LCUpdaterSourceDisplayMapWithMeasuredSurfaces(
 static NSDictionary<NSString *, LCUpdaterSourceDisplayIdentity *> *
 LCUpdaterSourceDisplayMap(LCUpdaterSnapshot *snapshot) {
     return LCUpdaterSourceDisplayMapWithMeasuredSurfaces(snapshot, nil, nil);
+}
+
+/// Display signature for snapshot dedupe: everything the Installed/
+/// Sources pages render or act on, excluding refreshedAt/lastRefresh
+/// (badge polling broadcasts a fresh snapshot every 4s; unchanged
+/// ticks must not rebuild pills or reloadData). Every field is
+/// length-prefixed, so values containing separators/newlines cannot
+/// alias a different field split, and each section (JSON vs GitHub
+/// statuses, library, installed, updates, up-to-date, unmatched)
+/// carries its own marker + count, so an entry moving between
+/// updates and upToDate changes the signature even when the
+/// concatenated match list is identical. URLs are hashed: a signed
+/// download URL must not sit in a retained signature string, but a
+/// changed URL still changes the signature. The installed icon
+/// image itself is excluded (a rescan reloads it; identity would
+/// churn every tick) — bundlePath/folder, which determine it, are in.
+static void LCUpdaterSigField(NSMutableString *sig, NSString *value) {
+    if (!value) {
+        [sig appendString:@"-1:;"];
+        return;
+    }
+    if (value.length > 256) {
+        // Release notes/descriptions repeat across library, matches
+        // and target sources; hash keeps the signature bounded.
+        [sig appendFormat:@"%lu#%@;", (unsigned long)value.length,
+            LCSHA256Hex(value)];
+        return;
+    }
+    [sig appendFormat:@"%lu:%@;", (unsigned long)value.length, value];
+}
+static void LCUpdaterSigURL(NSMutableString *sig, NSURL *url) {
+    LCUpdaterSigField(sig, url.absoluteString.length
+        ? LCSHA256Hex(url.absoluteString) : nil);
+}
+static void LCUpdaterSigNumber(NSMutableString *sig, NSNumber *value) {
+    LCUpdaterSigField(sig, value ? value.stringValue : nil);
+}
+static void LCUpdaterSigDate(NSMutableString *sig, NSDate *value) {
+    LCUpdaterSigField(sig, value
+        ? [NSString stringWithFormat:@"%.3f", value.timeIntervalSince1970]
+        : nil);
+}
+static void LCUpdaterSigBool(NSMutableString *sig, BOOL value) {
+    [sig appendString:value ? @"1;" : @"0;"];
+}
+static void LCUpdaterSigCount(NSMutableString *sig, NSString *section,
+                              NSUInteger count) {
+    [sig appendFormat:@"\n[%@ %lu]\n", section, (unsigned long)count];
+}
+static void LCUpdaterSigVersion(NSMutableString *sig,
+                                LCSourceVersion *version) {
+    if (!version) {
+        [sig appendString:@"<nil>;"];
+        return;
+    }
+    LCUpdaterSigField(sig, version.version);
+    LCUpdaterSigField(sig, version.absoluteVersion);
+    LCUpdaterSigField(sig, version.buildVersion);
+    LCUpdaterSigDate(sig, version.releaseDate);
+    LCUpdaterSigField(sig, version.localizedDescription);
+    LCUpdaterSigURL(sig, version.downloadURL);
+    LCUpdaterSigBool(sig, version.downloadRejected);
+    LCUpdaterSigNumber(sig, version.size);
+    LCUpdaterSigField(sig, version.assetSHA256);
+    LCUpdaterSigField(sig, version.sourceName);
+    LCUpdaterSigField(sig, version.sourceKey);
+    LCUpdaterSigURL(sig, version.sourceURL);
+    LCUpdaterSigField(sig, version.assetName);
+    LCUpdaterSigBool(sig, version.prerelease);
+    LCUpdaterSigBool(sig, version.isGitHub);
+    LCUpdaterSigField(sig, version.displayVersion);
+}
+static void LCUpdaterSigSourceApp(NSMutableString *sig, LCSourceApp *app) {
+    if (!app) {
+        [sig appendString:@"<nil>;"];
+        return;
+    }
+    LCUpdaterSigField(sig, app.name);
+    LCUpdaterSigField(sig, app.bundleIdentifier);
+    LCUpdaterSigField(sig, app.developerName);
+    LCUpdaterSigField(sig, app.subtitle);
+    LCUpdaterSigField(sig, app.appDescription);
+    LCUpdaterSigURL(sig, app.iconURL);
+    LCUpdaterSigField(sig, app.sourceName);
+    LCUpdaterSigURL(sig, app.sourceURL);
+    LCUpdaterSigBool(sig, app.isGitHub);
+    LCUpdaterSigBool(sig, app.locked);
+    LCUpdaterSigURL(sig, app.unlockURL);
+    LCUpdaterSigURL(sig, app.payURL);
+    LCUpdaterSigField(sig, app.gitHubFullName);
+    LCUpdaterSigCount(sig, @"versions", app.versions.count);
+    for (LCSourceVersion *version in app.versions ?: @[]) {
+        LCUpdaterSigVersion(sig, version);
+    }
+    [sig appendString:@"<latest>"];
+    LCUpdaterSigVersion(sig, app.latestVersion);
+}
+static void LCUpdaterSigInstalled(NSMutableString *sig,
+                                  LCInstalledApp *app) {
+    if (!app) {
+        [sig appendString:@"<nil>;"];
+        return;
+    }
+    LCUpdaterSigField(sig, app.displayName);
+    LCUpdaterSigField(sig, app.bundleIdentifier);
+    LCUpdaterSigField(sig, app.version);
+    LCUpdaterSigField(sig, app.buildVersion);
+    LCUpdaterSigField(sig, app.folderName);
+    LCUpdaterSigField(sig, app.bundlePath);
+    LCUpdaterSigField(sig, app.remark);
+    LCUpdaterSigBool(sig, app.isShared);
+    LCUpdaterSigBool(sig, app.isHidden);
+    LCUpdaterSigBool(sig, app.isLocked);
+    LCUpdaterSigField(sig, app.secondaryLabel);
+}
+static void LCUpdaterSigTargetSource(NSMutableString *sig,
+                                     LCUpdaterTargetSource *source) {
+    if (!source) {
+        [sig appendString:@"<nil>;"];
+        return;
+    }
+    LCUpdaterSigField(sig, source.sourceKey);
+    LCUpdaterSigField(sig, source.sourceName);
+    LCUpdaterSigField(sig, source.appName);
+    LCUpdaterSigField(sig, source.bundleIdentifier);
+    LCUpdaterSigField(sig, source.developerName);
+    LCUpdaterSigURL(sig, source.iconURL);
+    LCUpdaterSigField(sig, source.subtitle);
+    LCUpdaterSigField(sig, source.appDescription);
+    LCUpdaterSigURL(sig, source.sourceURL);
+    LCUpdaterSigBool(sig, source.isGitHub);
+    LCUpdaterSigField(sig, source.gitHubFullName);
+    LCUpdaterSigCount(sig, @"candidates", source.candidates.count);
+    for (LCUpdaterTargetCandidate *candidate in source.candidates ?: @[]) {
+        LCUpdaterSigField(sig, candidate.version);
+        LCUpdaterSigField(sig, candidate.buildVersion);
+        LCUpdaterSigDate(sig, candidate.releaseDate);
+        LCUpdaterSigURL(sig, candidate.downloadURL);
+        LCUpdaterSigBool(sig, candidate.downloadRejected);
+        LCUpdaterSigBool(sig, candidate.downloadPolicy.allowed);
+        [sig appendFormat:@"%ld;", (long)candidate.downloadPolicy.decision];
+        LCUpdaterSigURL(sig, candidate.downloadPolicy.resolvedURL);
+        LCUpdaterSigField(sig, candidate.downloadPolicy.reason);
+        // The version object the UI hands to download/install.
+        if ([candidate.originalVersion isKindOfClass:[LCSourceVersion class]]) {
+            LCUpdaterSigVersion(sig, candidate.originalVersion);
+        } else {
+            LCUpdaterSigField(sig, candidate.originalVersion
+                ? NSStringFromClass([candidate.originalVersion class]) : nil);
+        }
+    }
+    if ([source.originalSource isKindOfClass:[LCSourceApp class]]) {
+        LCUpdaterSigSourceApp(sig, source.originalSource);
+    } else {
+        LCUpdaterSigField(sig, source.originalSource
+            ? NSStringFromClass([source.originalSource class]) : nil);
+    }
+}
+static void LCUpdaterSigResolution(NSMutableString *sig,
+                                   LCUpdaterTargetResolution *resolution) {
+    if (!resolution) {
+        [sig appendString:@"<nil>;"];
+        return;
+    }
+    [sig appendFormat:@"%ld;", (long)resolution.state];
+    LCUpdaterSigBool(sig, resolution.hasAllowedDownload);
+    LCUpdaterSigBool(sig, resolution.hasUpdate);
+    LCUpdaterSigField(sig, resolution.targetSourceKey);
+    LCUpdaterSigField(sig, resolution.metadataSourceKey);
+    LCUpdaterSigField(sig, resolution.targetIdentity);
+    LCUpdaterSigField(sig, resolution.metadataName);
+    LCUpdaterSigField(sig, resolution.metadataBundleIdentifier);
+    LCUpdaterSigField(sig, resolution.metadataDeveloperName);
+    LCUpdaterSigURL(sig, resolution.metadataIconURL);
+    LCUpdaterSigField(sig, resolution.metadataSubtitle);
+    LCUpdaterSigField(sig, resolution.metadataAppDescription);
+    LCUpdaterSigField(sig, resolution.metadataSourceName);
+    LCUpdaterSigURL(sig, resolution.metadataSourceURL);
+    LCUpdaterSigBool(sig, resolution.metadataIsGitHub);
+    LCUpdaterSigField(sig, resolution.metadataGitHubFullName);
+    [sig appendString:@"<targetCandidate>"];
+    LCUpdaterTargetCandidate *target = resolution.targetCandidate;
+    if (target) {
+        LCUpdaterSigField(sig, target.version);
+        LCUpdaterSigField(sig, target.buildVersion);
+        LCUpdaterSigDate(sig, target.releaseDate);
+        LCUpdaterSigURL(sig, target.downloadURL);
+        LCUpdaterSigBool(sig, target.downloadRejected);
+        LCUpdaterSigBool(sig, target.downloadPolicy.allowed);
+        [sig appendFormat:@"%ld;", (long)target.downloadPolicy.decision];
+        LCUpdaterSigURL(sig, target.downloadPolicy.resolvedURL);
+        if ([target.originalVersion isKindOfClass:[LCSourceVersion class]]) {
+            LCUpdaterSigVersion(sig, target.originalVersion);
+        }
+    } else {
+        [sig appendString:@"<nil>;"];
+    }
+    [sig appendString:@"<targetSource>"];
+    LCUpdaterSigTargetSource(sig, resolution.targetSource);
+    [sig appendString:@"<metadataSource>"];
+    LCUpdaterSigTargetSource(sig, resolution.metadataSource);
+}
+static void LCUpdaterSigMatch(NSMutableString *sig, LCAppUpdateMatch *match) {
+    LCUpdaterSigInstalled(sig, match.installed);
+    LCUpdaterSigSourceApp(sig, match.sourceApp);
+    LCUpdaterSigCount(sig, @"allVersions", match.allVersions.count);
+    for (LCSourceVersion *version in match.allVersions ?: @[]) {
+        LCUpdaterSigVersion(sig, version);
+    }
+    LCUpdaterSigResolution(sig, match.targetResolution);
+    [sig appendString:@"<lockedSourceApp>"];
+    LCUpdaterSigSourceApp(sig, match.lockedSourceApp);
+    LCUpdaterSigBool(sig, match.hasUpdate);
+    LCUpdaterSigBool(sig, match.bound);
+    LCUpdaterSigBool(sig, match.ignored);
+}
+static void LCUpdaterSigStatuses(NSMutableString *sig, NSString *section,
+                                 NSArray<LCSourceStatus *> *statuses) {
+    LCUpdaterSigCount(sig, section, statuses.count);
+    for (LCSourceStatus *status in statuses ?: @[]) {
+        LCUpdaterSigField(sig, status.name);
+        LCUpdaterSigURL(sig, status.url);
+        [sig appendFormat:@"%lu;", (unsigned long)status.appCount];
+        LCUpdaterSigField(sig, status.errorMessage);
+        LCUpdaterSigBool(sig, status.usedCache);
+        LCUpdaterSigDate(sig, status.lastSuccessAt);
+        LCUpdaterSigDate(sig, status.lastFailureAt);
+        LCUpdaterSigBool(sig, status.isGitHub);
+        LCUpdaterSigBool(sig, status.enabled);
+        LCUpdaterSigURL(sig, status.unlockURL);
+        LCUpdaterSigURL(sig, status.payURL);
+        LCUpdaterSigBool(sig, status.unlockedFetch);
+        LCUpdaterSigField(sig, status.gitHubFullName);
+        LCUpdaterSigField(sig, status.boundBundleIdentifier);
+        LCUpdaterSigCount(sig, @"statusApps", status.apps.count);
+        for (LCSourceApp *app in status.apps ?: @[]) {
+            LCUpdaterSigSourceApp(sig, app);
+        }
+    }
+}
+static NSString *LCUpdaterSnapshotDisplaySignature(LCUpdaterSnapshot *snapshot) {
+    if (!snapshot) { return nil; }
+    NSMutableString *sig = [NSMutableString string];
+    LCUpdaterSigStatuses(sig, @"jsonStatuses", snapshot.jsonStatuses);
+    LCUpdaterSigStatuses(sig, @"gitHubStatuses", snapshot.gitHubStatuses);
+    LCUpdaterSigCount(sig, @"library", snapshot.library.count);
+    for (LCSourceApp *app in snapshot.library ?: @[]) {
+        LCUpdaterSigSourceApp(sig, app);
+    }
+    LCUpdaterSigCount(sig, @"installedApps", snapshot.installedApps.count);
+    for (LCInstalledApp *app in snapshot.installedApps ?: @[]) {
+        LCUpdaterSigInstalled(sig, app);
+    }
+    LCUpdaterSigCount(sig, @"updates", snapshot.updates.count);
+    for (LCAppUpdateMatch *match in snapshot.updates ?: @[]) {
+        LCUpdaterSigMatch(sig, match);
+    }
+    LCUpdaterSigCount(sig, @"upToDate", snapshot.upToDate.count);
+    for (LCAppUpdateMatch *match in snapshot.upToDate ?: @[]) {
+        LCUpdaterSigMatch(sig, match);
+    }
+    LCUpdaterSigCount(sig, @"unmatchedApps", snapshot.unmatchedApps.count);
+    for (LCInstalledApp *app in snapshot.unmatchedApps ?: @[]) {
+        LCUpdaterSigInstalled(sig, app);
+    }
+    [sig appendFormat:@"\n[updateCount %lu]\n",
+        (unsigned long)snapshot.updateCount];
+    return sig;
 }
 
 static NSString *LCUpdaterMeasuredVisibleHead(NSString *text, UIFont *font, CGFloat width) {
@@ -3786,7 +6738,7 @@ static LCUpdaterSourceDisplayIdentity *LCUpdaterDisplayIdentityForSourceKey(
                                                       sourceURL:sourceURL
                                                        isGitHub:isGitHub
                                                  gitHubFullName:gitHubFullName]
-        ], nil, LCLocalized(@"未命名源"), LCLocalized(@"来源"));
+        ], nil, LCLocalized(@"Unnamed Source"), LCLocalized(@"Source"));
     return one.firstObject;
 }
 
@@ -3890,22 +6842,22 @@ static NSString *LCUpdaterResolutionHeaderStatus(LCUpdaterTargetResolution *reso
     NSString *version = target.displayVersion ?: resolution.targetCandidate.version ?: @"?";
     switch (resolution.state) {
         case LCUpdaterTargetStateNoMatchedSource:
-            return LCLocalized(@"未匹配软件源");
+            return LCLocalized(@"No matching source");
         case LCUpdaterTargetStateNoInstallableVersion:
-            return LCLocalized(@"没有可安装的版本");
+            return LCLocalized(@"No installable version");
         case LCUpdaterTargetStateDownloadUnavailable:
-            return LCLocalized(@"下载不可用");
+            return LCLocalized(@"Download unavailable");
         case LCUpdaterTargetStateUpdate:
-            return LCLocalizedFormat(@"可更新到 %@", version);
+            return LCLocalizedFormat(@"Update available: %@", version);
         case LCUpdaterTargetStateCurrent:
-            return LCLocalizedFormat(@"已是最新版本 %@", version);
+            return LCLocalizedFormat(@"Up to date: %@", version);
         case LCUpdaterTargetStateInstall:
         default:
             if (installed.version.length) {
                 // Header already shows the installed version above.
-                return LCLocalizedFormat(@"可安装 %@", version);
+                return LCLocalizedFormat(@"Version %@ available", version);
             }
-            return LCLocalizedFormat(@"可安装 %@", version);
+            return LCLocalizedFormat(@"Version %@ available", version);
     }
 }
 
@@ -3914,8 +6866,12 @@ static NSString *LCUpdaterResolutionHeaderStatus(LCUpdaterTargetResolution *reso
 static NSString *LCUpdaterGridPlainVersion(LCUpdaterTargetResolution *resolution,
                                            NSString * _Nullable fallback) {
     LCSourceVersion *target = LCUpdaterTargetVersionForResolution(resolution);
-    NSString *version = target.version.length ? target.version
-        : resolution.targetCandidate.version;
+    // Plain display version: absoluteVersion when the source gave
+    // one, matching displayVersion in list/detail (target.version
+    // stays the bundle identity for comparison).
+    NSString *version = target.absoluteVersion.length ? target.absoluteVersion
+        : (target.version.length ? target.version
+           : resolution.targetCandidate.version);
     if (version.length == 0) { version = fallback; }
     return version.length ? version : @"?";
 }
@@ -3924,15 +6880,15 @@ static NSString *LCUpdaterResolutionGridStatus(LCUpdaterTargetResolution *resolu
     NSString *version = LCUpdaterGridPlainVersion(resolution, nil);
     switch (resolution.state) {
         case LCUpdaterTargetStateNoMatchedSource:
-            return LCLocalized(@"未匹配软件源");
+            return LCLocalized(@"No matching source");
         case LCUpdaterTargetStateNoInstallableVersion:
-            return LCLocalized(@"没有可安装的版本");
+            return LCLocalized(@"No installable version");
         case LCUpdaterTargetStateDownloadUnavailable:
-            return LCLocalized(@"下载不可用");
+            return LCLocalized(@"Download unavailable");
         case LCUpdaterTargetStateUpdate:
             return [NSString stringWithFormat:@"→ %@", version];
         case LCUpdaterTargetStateCurrent:
-            return LCLocalized(@"已是最新");
+            return LCLocalized(@"Up to date");
         case LCUpdaterTargetStateInstall:
         default:
             // Plain install: the version line above already says it;
@@ -3948,11 +6904,11 @@ static NSString *LCUpdaterResolutionActionTitle(LCUpdaterTargetResolution *resol
     // in the accessibility label and the install-confirmation dialog.
     switch (resolution.state) {
         case LCUpdaterTargetStateUpdate:
-            return LCLocalized(@"更新");
+            return LCLocalized(@"Update");
         case LCUpdaterTargetStateCurrent:
-            return LCLocalized(@"重装");
+            return LCLocalized(@"Reinstall");
         case LCUpdaterTargetStateInstall:
-            return LCLocalized(@"安装");
+            return LCLocalized(@"Install");
         default:
             return nil;
     }
@@ -3964,7 +6920,7 @@ static LCPillStyle LCUpdaterResolutionActionStyle(LCUpdaterTargetResolution *res
 }
 
 static NSString *LCUpdaterInstallAccessibilityHint(void) {
-    return LCLocalized(@"会先确认，再下载并交给 LiveContainer");
+    return LCLocalized(@"Downloads first, then confirms before handing off to LiveContainer");
 }
 
 static NSString *LCUpdaterResolutionVersionString(LCUpdaterTargetResolution *resolution,
@@ -3974,7 +6930,7 @@ static NSString *LCUpdaterResolutionVersionString(LCUpdaterTargetResolution *res
     if (version.length == 0) {
         version = fallback;
     }
-    return version.length ? version : LCLocalized(@"无可用版本");
+    return version.length ? version : LCLocalized(@"No Version Available");
 }
 
 static UIColor *LCUpdaterResolutionStatusColor(LCUpdaterTargetResolution *resolution) {
@@ -4005,7 +6961,7 @@ static NSString *LCUpdaterDetailsAccessibilityLabel(NSString *appName,
     if (state.length) { [parts addObject:state]; }
     if (subtitle.length) { [parts addObject:subtitle]; }
     if (sourceIdentity.accessibleLabel.length) { [parts addObject:sourceIdentity.accessibleLabel]; }
-    return [parts componentsJoinedByString:LCLocalized(@"、")];
+    return [parts componentsJoinedByString:LCLocalized(@", ")];
 }
 
 static NSString *LCUpdaterInstallAccessibilityLabel(LCUpdaterTargetResolution *resolution,
@@ -4015,11 +6971,11 @@ static NSString *LCUpdaterInstallAccessibilityLabel(LCUpdaterTargetResolution *r
     NSString *source = sourceIdentity.accessibleLabel ?: @"";
     switch (resolution.state) {
         case LCUpdaterTargetStateUpdate:
-            return LCLocalizedFormat(@"更新 %@ 到 %@，来源 %@", appName, version, source);
+            return LCLocalizedFormat(@"Update %@ to %@ from %@", appName, version, source);
         case LCUpdaterTargetStateCurrent:
-            return LCLocalizedFormat(@"重装 %@ %@，来源 %@", appName, version, source);
+            return LCLocalizedFormat(@"Reinstall %@ %@ from %@", appName, version, source);
         case LCUpdaterTargetStateInstall:
-            return LCLocalizedFormat(@"安装 %@ %@，来源 %@", appName, version, source);
+            return LCLocalizedFormat(@"Install %@ %@ from %@", appName, version, source);
         default:
             return nil;
     }
@@ -4039,11 +6995,15 @@ static NSString *LCUpdaterInstallAccessibilityLabel(LCUpdaterTargetResolution *r
 @property (nonatomic, copy, nullable) NSString *appSubtitle;
 /// Set only by source-scoped Browse/Source detail. nil means aggregate scope.
 @property (nonatomic, strong, nullable) LCSourceApp *selectedSourceApp;
+/// All sources carrying this bundle ID (Sources "All" merged entry).
+/// When more than one, the detail page shows a source picker and
+/// versions / install action follow the picked source.
+@property (nonatomic, copy, nullable) NSArray<LCSourceApp *> *sourceApps;
 /// Source identities captured when this detail page was opened.
 @property (nonatomic, copy, nullable) NSDictionary<NSString *, LCUpdaterSourceDisplayIdentity *> *sourceDisplayMap;
 @end
 
-@interface LCUpdaterAddSourceViewController : UITableViewController
+@interface LCUpdaterAddSourceViewController : UIViewController <UITextViewDelegate>
 @end
 
 @interface LCUpdaterTokenViewController : UITableViewController <UIDocumentPickerDelegate>
@@ -4054,6 +7014,11 @@ static NSString *LCUpdaterInstallAccessibilityLabel(LCUpdaterTargetResolution *r
 /// whose long message iOS 26 renders as oversized capsules that clip
 /// the explanation and the last option.
 @interface LCUpdaterChoiceViewController : UITableViewController
+/// Modal fallback (no navigation controller to pop): show a Cancel
+/// button so the page is never a dead end.
+@property (nonatomic) BOOL showsCancelButton;
+/// Clears the selection (a cancelled pop must leave the page usable).
+- (void)resetSelection;
 - (instancetype)initWithTitle:(NSString *)title
                        footer:(nullable NSString *)footer
                       options:(NSArray<NSString *> *)options
@@ -4064,6 +7029,116 @@ static NSString *LCUpdaterInstallAccessibilityLabel(LCUpdaterTargetResolution *r
 @interface LCUpdaterBindViewController : UITableViewController
 - (instancetype)initWithRepo:(LCGitHubRepo *)repo installed:(NSArray<LCInstalledApp *> *)installed;
 @end
+
+/// Action-style choice list (link source / choose asset / restore):
+/// pushes LCUpdaterChoiceViewController with nothing pre-selected,
+/// pops it on selection, and only then runs the handler, so handlers
+/// that present alerts or dismiss their own page act on the host page
+/// again instead of underneath the choice list. Falls back to a
+/// modal presentation when the host has no navigation controller.
+static void LCUpdaterPushChoiceAttempt(UIViewController *host, NSString *title,
+                                       NSArray<NSString *> *options,
+                                       void (^onSelect)(NSInteger index),
+                                       NSUInteger attempt,
+                                       NSUInteger maxAttempts) {
+    if (!host || options.count == 0 || !onSelect) {
+        return;
+    }
+    // Double-tap / covered-host guard: a choice page is already on
+    // top, a modal covers the host (pushing would land underneath
+    // it, and the handler would act on a covered page), or the host
+    // is not its navigation stack's top page (the choice would pop
+    // back to a different page than the one that asked).
+    UIViewController *visible = LCUpdaterPresentableHost(host);
+    if (!visible ||
+        [visible isKindOfClass:[LCUpdaterChoiceViewController class]] ||
+        [visible isKindOfClass:[UIAlertController class]] ||
+        visible.presentedViewController ||
+        (visible != host &&
+         ![host isKindOfClass:[UINavigationController class]] &&
+         ![host isKindOfClass:[UITabBarController class]])) {
+        // A choice page already up is a double-tap: never queue a
+        // second one. Other busy states (alert/modal up after the
+        // user cancelled a waiting card) retry briefly; the
+        // WhenFree variant waits ~30s for waiting-card completions
+        // whose next step is this choice.
+        if (![visible isKindOfClass:[LCUpdaterChoiceViewController class]] &&
+            attempt < maxAttempts) {
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW,
+                                         (int64_t)(0.3 * NSEC_PER_SEC)),
+                           dispatch_get_main_queue(), ^{
+                LCUpdaterPushChoiceAttempt(host, title, options, onSelect,
+                                           attempt + 1, maxAttempts);
+            });
+        } else if (maxAttempts > 10) {
+            LCUpdaterLog(@"Choice not presented (host busy): %@", title);
+        }
+        return;
+    }
+    __block BOOL handled = NO;
+    __block __weak LCUpdaterChoiceViewController *weakChoice = nil;
+    LCUpdaterChoiceViewController *choice = [[LCUpdaterChoiceViewController alloc]
+        initWithTitle:title
+               footer:nil
+              options:options
+        selectedIndex:-1
+             onSelect:^(NSInteger index) {
+                 if (handled) {
+                     return;
+                 }
+                 handled = YES;
+                 LCUpdaterChoiceViewController *controller = weakChoice;
+                 UINavigationController *navigation = controller.navigationController;
+                 if (navigation && navigation.viewControllers.count > 1 &&
+                     navigation.topViewController == controller) {
+                     [navigation popViewControllerAnimated:YES];
+                     id<UIViewControllerTransitionCoordinator> coordinator =
+                         navigation.transitionCoordinator;
+                     if (coordinator) {
+                         [coordinator animateAlongsideTransition:nil
+                                                      completion:^(id<UIViewControllerTransitionCoordinatorContext> context) {
+                             if (context.isCancelled) {
+                                 // Pop was cancelled: the choice page is
+                                 // still up. Reset so the user can pick
+                                 // again instead of a dead page whose
+                                 // handled/selected state blocks every row.
+                                 handled = NO;
+                                 [controller resetSelection];
+                                 return;
+                             }
+                             onSelect(index);
+                         }];
+                         return;
+                     }
+                 } else if (controller.presentingViewController) {
+                     [controller dismissViewControllerAnimated:YES completion:^{
+                         onSelect(index);
+                     }];
+                     return;
+                 }
+                 onSelect(index);
+             }];
+    weakChoice = choice;
+    if (host.navigationController) {
+        [host.navigationController pushViewController:choice animated:YES];
+    } else {
+        choice.showsCancelButton = YES;
+        UINavigationController *navigation =
+            [[UINavigationController alloc] initWithRootViewController:choice];
+        [visible presentViewController:navigation animated:YES completion:nil];
+    }
+}
+static void LCUpdaterPushChoice(UIViewController *host, NSString *title,
+                                NSArray<NSString *> *options,
+                                void (^onSelect)(NSInteger index)) {
+    LCUpdaterPushChoiceAttempt(host, title, options, onSelect, 0, 3);
+}
+static void LCUpdaterPushChoiceWhenFree(UIViewController *host,
+                                        NSString *title,
+                                        NSArray<NSString *> *options,
+                                        void (^onSelect)(NSInteger index)) {
+    LCUpdaterPushChoiceAttempt(host, title, options, onSelect, 0, 100);
+}
 
 
 static UIView *LCMakeAppSummaryHeader(CGFloat width,
@@ -4076,7 +7151,11 @@ static UIView *LCMakeAppSummaryHeader(CGFloat width,
                                       NSURL *iconURL,
                                       NSArray<LCSourceVersion *> *versions,
                                       NSString *subtitle,
-                                      NSDictionary<NSString *, LCUpdaterSourceDisplayIdentity *> *displayMap) {
+                                      NSDictionary<NSString *, LCUpdaterSourceDisplayIdentity *> *displayMap,
+                                      void (^manageHandler)(void),
+                                      NSString *primaryTitle,
+                                      void (^primaryHandler)(void),
+                                      NSString *latestLine) {
     UIView *wrap = [[UIView alloc] initWithFrame:CGRectMake(0, 0, MAX(width, 1), 1)];
     UIView *card = [[UIView alloc] init];
     card.translatesAutoresizingMaskIntoConstraints = NO;
@@ -4100,7 +7179,7 @@ static UIView *LCMakeAppSummaryHeader(CGFloat width,
     title.numberOfLines = 0;
     [title setContentCompressionResistancePriority:UILayoutPriorityRequired forAxis:UILayoutConstraintAxisVertical];
     title.adjustsFontForContentSizeCategory = YES;
-    title.text = name.length ? name : (installed.displayName ?: LCLocalized(@"应用"));
+    title.text = name.length ? name : (installed.displayName ?: LCLocalized(@"App"));
     UILabel *tagline = [[UILabel alloc] init];
     tagline.translatesAutoresizingMaskIntoConstraints = NO;
     tagline.font = LCScaledFont(13, UIFontWeightRegular);
@@ -4120,11 +7199,12 @@ static UIView *LCMakeAppSummaryHeader(CGFloat width,
     bundle.lineBreakMode = NSLineBreakByWordWrapping;
     [bundle setContentCompressionResistancePriority:UILayoutPriorityRequired forAxis:UILayoutConstraintAxisVertical];
     if (installed) {
-        bundle.text = installed.secondaryLabel.length ? installed.secondaryLabel : LCLocalized(@"应用信息不可用");
+        bundle.text = installed.secondaryLabel.length ? installed.secondaryLabel : LCLocalized(@"App information unavailable");
     } else if (bundleIdentifier.length) {
-        bundle.text = LCLocalizedFormat(@"%@ · 尚未安装", bundleIdentifier);
+        bundle.text = LCLocalizedFormat(@"%@ · Not installed", bundleIdentifier);
     } else {
-        bundle.text = LCLocalized(@"尚未安装");
+        bundle.text = LCLocalized(@"No bundle ID · browse/install only, update matching unavailable");
+        bundle.textColor = [UIColor systemOrangeColor];
     }
     UILabel *version = [[UILabel alloc] init];
     version.translatesAutoresizingMaskIntoConstraints = NO;
@@ -4133,7 +7213,7 @@ static UIView *LCMakeAppSummaryHeader(CGFloat width,
     version.adjustsFontForContentSizeCategory = YES;
     version.numberOfLines = 0;
     [version setContentCompressionResistancePriority:UILayoutPriorityRequired forAxis:UILayoutConstraintAxisVertical];
-    version.text = installed.version.length ? LCLocalizedFormat(@"已安装 %@", installed.version) : LCLocalized(@"当前未安装此应用");
+    version.text = installed.version.length ? LCLocalizedFormat(@"Installed %@", installed.version) : LCLocalized(@"This app is not installed");
     UILabel *status = [[UILabel alloc] init];
     status.translatesAutoresizingMaskIntoConstraints = NO;
     status.font = LCScaledFont(13, UIFontWeightSemibold);
@@ -4151,6 +7231,15 @@ static UIView *LCMakeAppSummaryHeader(CGFloat width,
     } else {
         status.textColor = [UIColor secondaryLabelColor];
     }
+    UILabel *latest = [[UILabel alloc] init];
+    latest.translatesAutoresizingMaskIntoConstraints = NO;
+    latest.font = LCScaledFont(13, UIFontWeightSemibold);
+    latest.textColor = [UIColor labelColor];
+    latest.numberOfLines = 0;
+    latest.adjustsFontForContentSizeCategory = YES;
+    [latest setContentCompressionResistancePriority:UILayoutPriorityRequired forAxis:UILayoutConstraintAxisVertical];
+    latest.text = latestLine;
+    latest.hidden = latestLine.length == 0;
     LCUpdaterSourceDisplayIdentity *metadataIdentity =
         LCUpdaterDisplayIdentityForResolutionSource(resolution.metadataSource, displayMap);
     LCUpdaterSourceDisplayIdentity *targetIdentity =
@@ -4160,9 +7249,9 @@ static UIView *LCMakeAppSummaryHeader(CGFloat width,
     if (directSource) {
         LCUpdaterSourceDisplayIdentity *identity = targetIdentity ?: metadataIdentity;
         if (identity) {
-            [sourceLines addObject:LCLocalizedFormat(@"来源：%@",
+            [sourceLines addObject:LCLocalizedFormat(@"Source: %@",
                                                      LCUpdaterWideSourceLabel(identity))];
-            [accessibleSourceLines addObject:LCLocalizedFormat(@"来源：%@",
+            [accessibleSourceLines addObject:LCLocalizedFormat(@"Source: %@",
                                                                identity.accessibleLabel)];
         }
     } else {
@@ -4170,7 +7259,7 @@ static UIView *LCMakeAppSummaryHeader(CGFloat width,
             [resolution.metadataSourceKey isEqualToString:resolution.targetSourceKey];
         if (metadataIdentity) {
             NSString *key = sameSource && resolution.hasAllowedDownload
-                ? @"来源：%@" : @"元数据来源：%@";
+                ? @"Source: %@" : @"Metadata source: %@";
             [sourceLines addObject:LCLocalizedFormat(key,
                                                      LCUpdaterWideSourceLabel(metadataIdentity))];
             [accessibleSourceLines addObject:LCLocalizedFormat(key,
@@ -4178,9 +7267,9 @@ static UIView *LCMakeAppSummaryHeader(CGFloat width,
         }
         if (resolution.hasAllowedDownload && targetIdentity && !sameSource) {
             NSString *key = resolution.state == LCUpdaterTargetStateUpdate
-                ? @"更新来源：%@"
+                ? @"Update source: %@"
                 : (resolution.state == LCUpdaterTargetStateCurrent
-                    ? @"重装来源：%@" : @"安装来源：%@");
+                    ? @"Reinstall source: %@" : @"Install source: %@");
             [sourceLines addObject:LCLocalizedFormat(key,
                                                      LCUpdaterWideSourceLabel(targetIdentity))];
             [accessibleSourceLines addObject:LCLocalizedFormat(key,
@@ -4199,35 +7288,113 @@ static UIView *LCMakeAppSummaryHeader(CGFloat width,
     sources.accessibilityLabel = accessibleSourceLines.count
         ? [accessibleSourceLines componentsJoinedByString:@"\n"] : nil;
     sources.hidden = sources.text.length == 0;
-    UIStackView *text = [[UIStackView alloc] initWithArrangedSubviews:@[title, tagline, bundle, version, status, sources]];
+    // Prominent Manage entry below the app info (the nav-bar gear alone
+    // was too easy to miss, especially coming from the grid).
+    UIButton *primaryButton = nil;
+    if (primaryHandler && primaryTitle.length) {
+        primaryButton = [UIButton buttonWithType:UIButtonTypeCustom];
+        primaryButton.translatesAutoresizingMaskIntoConstraints = NO;
+        primaryButton.backgroundColor = [UIColor systemBlueColor];
+        primaryButton.layer.cornerRadius = 12;
+        primaryButton.layer.cornerCurve = kCACornerCurveContinuous;
+        [primaryButton setTitle:primaryTitle forState:UIControlStateNormal];
+        [primaryButton setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
+        primaryButton.titleLabel.font = LCScaledFont(16, UIFontWeightSemibold);
+        primaryButton.titleLabel.adjustsFontForContentSizeCategory = YES;
+        primaryButton.accessibilityLabel = primaryTitle;
+        primaryButton.accessibilityHint = LCUpdaterInstallAccessibilityHint();
+        [primaryButton addAction:[UIAction actionWithHandler:^(__unused UIAction *action) {
+            primaryHandler();
+        }] forControlEvents:UIControlEventTouchUpInside];
+    }
+    UIButton *manageButton = nil;
+    if (manageHandler) {
+        manageButton = [UIButton buttonWithType:UIButtonTypeCustom];
+        manageButton.translatesAutoresizingMaskIntoConstraints = NO;
+        manageButton.backgroundColor = [[UIColor systemBlueColor] colorWithAlphaComponent:0.14];
+        manageButton.layer.cornerRadius = 12;
+        manageButton.layer.cornerCurve = kCACornerCurveContinuous;
+        UIImageSymbolConfiguration *gearConfig =
+            [UIImageSymbolConfiguration configurationWithPointSize:15 weight:UIImageSymbolWeightSemibold];
+        [manageButton setImage:[UIImage systemImageNamed:@"gearshape" withConfiguration:gearConfig]
+                      forState:UIControlStateNormal];
+        [manageButton setTitle:LCLocalized(@"Manage") forState:UIControlStateNormal];
+        [manageButton setTitleColor:[UIColor systemBlueColor] forState:UIControlStateNormal];
+        manageButton.tintColor = [UIColor systemBlueColor];
+        manageButton.titleLabel.font = LCScaledFont(15, UIFontWeightSemibold);
+        manageButton.titleLabel.adjustsFontForContentSizeCategory = YES;
+        manageButton.imageEdgeInsets = UIEdgeInsetsMake(0, 0, 0, 6);
+        manageButton.titleEdgeInsets = UIEdgeInsetsMake(0, 6, 0, 0);
+        manageButton.accessibilityLabel = LCLocalized(@"Manage");
+        manageButton.accessibilityHint = LCLocalized(@"Open source linking, archives, and app options");
+        [manageButton addAction:[UIAction actionWithHandler:^(__unused UIAction *action) {
+            manageHandler();
+        }] forControlEvents:UIControlEventTouchUpInside];
+    }
+    UIStackView *text = [[UIStackView alloc] initWithArrangedSubviews:@[title, tagline, bundle, version, status, latest, sources]];
     text.axis = UILayoutConstraintAxisVertical;
     text.spacing = 4;
     text.translatesAutoresizingMaskIntoConstraints = NO;
     [card addSubview:icon];
     [card addSubview:text];
+    if (primaryButton) {
+        [card addSubview:primaryButton];
+    }
+    if (manageButton) {
+        [card addSubview:manageButton];
+    }
     [wrap addSubview:card];
-    [NSLayoutConstraint activateConstraints:@[
+    NSMutableArray<NSLayoutConstraint *> *constraints = [NSMutableArray arrayWithArray:@[
         [icon.widthAnchor constraintEqualToConstant:kAppIconSize],
         [icon.heightAnchor constraintEqualToConstant:kAppIconSize],
         [icon.leadingAnchor constraintEqualToAnchor:card.leadingAnchor constant:kCellMargin],
-        [icon.centerYAnchor constraintEqualToAnchor:card.centerYAnchor],
-        [icon.topAnchor constraintGreaterThanOrEqualToAnchor:card.topAnchor constant:kCellPaddingY],
+        [icon.topAnchor constraintEqualToAnchor:card.topAnchor constant:kCellPaddingY],
         [text.leadingAnchor constraintEqualToAnchor:icon.trailingAnchor constant:kIconTextGap],
         [text.trailingAnchor constraintEqualToAnchor:card.trailingAnchor constant:-kCellMargin],
         [text.topAnchor constraintEqualToAnchor:card.topAnchor constant:kCellPaddingY],
-        [text.bottomAnchor constraintEqualToAnchor:card.bottomAnchor constant:-kCellPaddingY],
         [card.leadingAnchor constraintEqualToAnchor:wrap.leadingAnchor constant:20],
         [card.trailingAnchor constraintEqualToAnchor:wrap.trailingAnchor constant:-20],
         [card.topAnchor constraintEqualToAnchor:wrap.topAnchor constant:8],
         [card.bottomAnchor constraintEqualToAnchor:wrap.bottomAnchor constant:-4]
     ]];
+    NSMutableArray<UIButton *> *headerButtons = [NSMutableArray array];
+    if (primaryButton) [headerButtons addObject:primaryButton];
+    if (manageButton) [headerButtons addObject:manageButton];
+    if (headerButtons.count) {
+        UIView *above = text;
+        for (UIButton *button in headerButtons) {
+            [constraints addObjectsFromArray:@[
+                [button.leadingAnchor constraintEqualToAnchor:card.leadingAnchor constant:kCellMargin],
+                [button.trailingAnchor constraintEqualToAnchor:card.trailingAnchor constant:-kCellMargin],
+                [button.topAnchor constraintEqualToAnchor:above.bottomAnchor constant:12],
+                [button.heightAnchor constraintEqualToConstant:44]
+            ]];
+            above = button;
+        }
+        [constraints addObject:
+            [headerButtons.firstObject.topAnchor constraintGreaterThanOrEqualToAnchor:icon.bottomAnchor constant:12]];
+        [constraints addObject:
+            [above.bottomAnchor constraintEqualToAnchor:card.bottomAnchor constant:-kCellPaddingY]];
+    } else {
+        [constraints addObject:
+            [text.bottomAnchor constraintEqualToAnchor:card.bottomAnchor constant:-kCellPaddingY]];
+        [constraints addObject:
+            [icon.centerYAnchor constraintEqualToAnchor:card.centerYAnchor]];
+    }
+    [NSLayoutConstraint activateConstraints:constraints];
     return wrap;
 }
 
 #pragma mark - Versions
 
+/// Collapsed version history shows only the latest few rows (plus the
+/// current/target rows, pinned into the visible set) so the sections
+/// below stay reachable; the section footer expands to the full list.
+static const NSUInteger kLCUpdaterCollapsedVersionCount = 3;
+
 typedef NS_ENUM(NSInteger, LCUpdaterVersionsSectionKind) {
-    LCUpdaterVersionsSectionVersions = 0,
+    LCUpdaterVersionsSectionSources = 0,
+    LCUpdaterVersionsSectionVersions,
     LCUpdaterVersionsSectionDescription,
     LCUpdaterVersionsSectionCopy,
 };
@@ -4243,6 +7410,14 @@ typedef NS_ENUM(NSInteger, LCUpdaterVersionsSectionKind) {
     NSDictionary<NSString *, LCUpdaterSourceDisplayIdentity *> *_displayMap;
     BOOL _directSource;
     NSMutableSet<NSNumber *> *_expandedRows;
+    NSMutableDictionary<NSNumber *, NSString *> *_translatedNotes;
+    NSMutableSet<NSNumber *> *_translationHidden;
+    NSMutableSet<NSNumber *> *_translatingRows;
+    NSMutableSet<NSNumber *> *_autoTranslateAttempted;
+    LCUpdaterDescriptionTranslator *_descriptionTranslator;
+    BOOL _showAllVersions;
+    NSArray<NSNumber *> *_collapsedVersionIndexes;
+    NSInteger _selectedSourceIndex;
 }
 - (instancetype)initWithTitle:(NSString *)title
                     installed:(LCInstalledApp *)installed
@@ -4256,16 +7431,26 @@ typedef NS_ENUM(NSInteger, LCUpdaterVersionsSectionKind) {
         _installed = installed;
         _versions = [versions copy] ?: @[];
         _match = match;
-        _bundleIdentifier = [bundleIdentifier copy];
+        _bundleIdentifier = [LCTrimmedBundleIdentifier(bundleIdentifier) copy];
         _iconURL = iconURL;
         _expandedRows = [NSMutableSet set];
+        _translatedNotes = [NSMutableDictionary dictionary];
+        _translationHidden = [NSMutableSet set];
+        _translatingRows = [NSMutableSet set];
+        _autoTranslateAttempted = [NSMutableSet set];
+        _descriptionTranslator = [[LCUpdaterDescriptionTranslator alloc] init];
     }
     return self;
 }
 - (void)viewDidLoad {
     [super viewDidLoad];
-    self.title = _pageTitle.length ? _pageTitle : LCLocalized(@"历史版本");
+    self.title = _pageTitle.length ? _pageTitle : LCLocalized(@"Version History");
     self.navigationItem.largeTitleDisplayMode = UINavigationItemLargeTitleDisplayModeNever;
+    if (_installed) {
+        // Discoverable Manage entry (grid only had long-press);
+        // shown for unmatched apps too so they can link a source.
+        [self refreshDetailNavigationButtons];
+    }
     self.view.backgroundColor = [UIColor systemGroupedBackgroundColor];
     self.tableView.rowHeight = UITableViewAutomaticDimension;
     self.tableView.estimatedRowHeight = 128;
@@ -4273,6 +7458,23 @@ typedef NS_ENUM(NSInteger, LCUpdaterVersionsSectionKind) {
     [self.tableView registerClass:[LCUpdaterEmptyCell class] forCellReuseIdentifier:@"empty"];
     _displayMap = self.sourceDisplayMap ?:
         LCUpdaterSourceDisplayMap([LCUpdaterService sharedService].latestSnapshot);
+    _sourceApps = self.sourceApps.count > 1 ? self.sourceApps : nil;
+    _selectedSourceIndex = -1;
+    if (_sourceApps) {
+        // Default to the aggregate target's source (the merged
+        // entry's representative), else the first source.
+        for (NSUInteger i = 0; i < _sourceApps.count; i++) {
+            if (_sourceApps[i] == self.selectedSourceApp) {
+                _selectedSourceIndex = (NSInteger)i;
+                break;
+            }
+        }
+        if (_selectedSourceIndex < 0) {
+            _selectedSourceIndex = 0;
+            self.selectedSourceApp = _sourceApps[0];
+            _versions = self.selectedSourceApp.versions ?: @[];
+        }
+    }
     _directSource = self.selectedSourceApp != nil;
     if (_directSource) {
         _resolution = LCUpdaterResolveSourceTarget(LCUpdaterTargetSourceFromSourceApp(self.selectedSourceApp),
@@ -4284,6 +7486,13 @@ typedef NS_ENUM(NSInteger, LCUpdaterVersionsSectionKind) {
     [[NSNotificationCenter defaultCenter] addObserver:self
                                              selector:@selector(contentSizeCategoryDidChange:)
                                                  name:UIContentSizeCategoryDidChangeNotification
+                                               object:nil];
+    // A refresh (above all a post-unlock one) replaces the library
+    // objects this page captured; rebind instead of staying locked
+    // on the stale selectedSourceApp/_versions/_resolution.
+    [[NSNotificationCenter defaultCenter] addObserver:self
+                                             selector:@selector(snapshotDidRefresh:)
+                                                 name:LCUpdaterSnapshotDidRefreshNotification
                                                object:nil];
     [self reloadAppHeader];
 }
@@ -4313,7 +7522,356 @@ typedef NS_ENUM(NSInteger, LCUpdaterVersionsSectionKind) {
 - (void)contentSizeCategoryDidChange:(__unused NSNotification *)note {
     [self reloadAppHeader];
 }
+- (NSString *)sourceIdentityKeyForApp:(LCSourceApp *)app {
+    if (!app) {
+        return nil;
+    }
+    if (app.isGitHub) {
+        return [@"gh:" stringByAppendingString:
+            app.gitHubFullName.lowercaseString ?: @""];
+    }
+    NSString *key = LCUpdaterCanonicalJSONSourceKey(
+        app.sourceURL.absoluteString);
+    return key.length ? key : (app.sourceURL.absoluteString ?: @"");
+}
+- (void)snapshotDidRefresh:(NSNotification *)note {
+    LCUpdaterSnapshot *snapshot =
+        [note.object isKindOfClass:[LCUpdaterSnapshot class]]
+            ? note.object
+            : [LCUpdaterService sharedService].latestSnapshot;
+    if (!snapshot || !self.isViewLoaded) {
+        return;
+    }
+    _displayMap = LCUpdaterSourceDisplayMap(snapshot);
+    NSString *bundle = LCTrimmedBundleIdentifier(
+        _bundleIdentifier.length ? _bundleIdentifier
+            : (_installed.bundleIdentifier.length
+                ? _installed.bundleIdentifier
+                : self.selectedSourceApp.bundleIdentifier)).lowercaseString;
+    LCAppUpdateMatch *newMatch = bundle.length
+        ? LCUpdaterMatchForBundleIdentifier(snapshot, bundle) : nil;
+    if (newMatch) {
+        _match = newMatch;
+        if (newMatch.installed) {
+            _installed = newMatch.installed;
+        }
+    } else if (!_directSource && bundle.length) {
+        _match = nil;
+    }
+    BOOL hadPicker = _sourceApps.count > 1;
+    if (_directSource || hadPicker) {
+        NSMutableArray<LCSourceApp *> *group = [NSMutableArray array];
+        if (hadPicker && bundle.length) {
+            for (LCSourceApp *candidate in snapshot.library) {
+                if ([LCTrimmedBundleIdentifier(candidate.bundleIdentifier)
+                        .lowercaseString isEqualToString:bundle]) {
+                    [group addObject:candidate];
+                }
+            }
+            _sourceApps = group.count > 1 ? [group copy] : nil;
+        }
+        // Rebind the picked source by exact source URL + bundle
+        // identity first, canonical source identity as fallback.
+        LCSourceApp *old = self.selectedSourceApp;
+        NSString *oldKey = [self sourceIdentityKeyForApp:old];
+        NSArray<LCSourceApp *> *pool = group.count ? group : snapshot.library;
+        LCSourceApp *rebound = nil;
+        for (NSUInteger pass = 0; pass < 2 && !rebound; pass++) {
+            for (LCSourceApp *candidate in pool) {
+                BOOL sameApp = bundle.length
+                    ? [LCTrimmedBundleIdentifier(candidate.bundleIdentifier)
+                          .lowercaseString isEqualToString:bundle]
+                    : [candidate.name isEqualToString:old.name ?: @""];
+                if (!sameApp) {
+                    continue;
+                }
+                BOOL sameSource = pass == 0
+                    ? [candidate.sourceURL.absoluteString
+                          isEqualToString:old.sourceURL.absoluteString ?: @""]
+                    : [oldKey isEqualToString:
+                          [self sourceIdentityKeyForApp:candidate] ?: @""];
+                if (sameSource) {
+                    rebound = candidate;
+                    break;
+                }
+            }
+        }
+        if (!rebound && group.count) {
+            id original = newMatch.targetResolution.targetSource.originalSource;
+            rebound = [original isKindOfClass:[LCSourceApp class]] &&
+                      [group containsObject:original]
+                ? original : group.firstObject;
+        }
+        if (rebound) {
+            self.selectedSourceApp = rebound;
+            _selectedSourceIndex = _sourceApps
+                ? (NSInteger)[_sourceApps indexOfObject:rebound] : -1;
+            if (_selectedSourceIndex == NSNotFound) {
+                _selectedSourceIndex = -1;
+            }
+            _versions = rebound.versions ?: @[];
+            _directSource = YES;
+            _resolution = LCUpdaterResolveSourceTarget(
+                LCUpdaterTargetSourceFromSourceApp(rebound),
+                _installed.version, _installed.buildVersion);
+            if (rebound.iconURL) {
+                _iconURL = rebound.iconURL;
+            }
+            self.appDescription = rebound.appDescription;
+            self.appSubtitle = rebound.subtitle;
+        } else {
+            // The source is gone from the refreshed library: do
+            // not keep showing (or unlocking) the stale capture.
+            self.selectedSourceApp = nil;
+            _sourceApps = nil;
+            _selectedSourceIndex = -1;
+            _directSource = NO;
+            _versions = newMatch.allVersions ?: @[];
+            _resolution = newMatch
+                ? LCUpdaterResolutionForMatch(newMatch)
+                : LCUpdaterResolveAggregateTarget(
+                      @[], _installed.version, _installed.buildVersion);
+        }
+    } else if (newMatch) {
+        // Aggregate installed page: follow the refreshed match,
+        // locked identity included.
+        _versions = newMatch.allVersions ?: @[];
+        _resolution = LCUpdaterResolutionForMatch(newMatch);
+        if (newMatch.sourceApp.iconURL) {
+            _iconURL = newMatch.sourceApp.iconURL;
+        }
+        self.appDescription = newMatch.sourceApp.appDescription;
+        self.appSubtitle = newMatch.sourceApp.subtitle;
+    } else if (bundle.length) {
+        _versions = @[];
+        _resolution = LCUpdaterResolveAggregateTarget(
+            @[], _installed.version, _installed.buildVersion);
+    }
+    [_expandedRows removeAllObjects];
+    [_translatedNotes removeAllObjects];
+    [_translationHidden removeAllObjects];
+    [_translatingRows removeAllObjects];
+    _collapsedVersionIndexes = nil;
+    if (_installed) {
+        [self refreshDetailNavigationButtons];
+    }
+    [self reloadAppHeader];
+    [self.tableView reloadData];
+}
+- (void)refreshDetailNavigationButtons {
+    NSMutableArray<UIBarButtonItem *> *items = [NSMutableArray arrayWithObject:
+        LCSymbolBarItem(@"gearshape", LCLocalized(@"Manage"), self, @selector(openManage))];
+    NSDictionary *ignoredEntry = [[LCUpdaterService sharedService]
+        ignoredEntryForBundleIdentifier:_bundleIdentifier];
+    if (_installed.bundleIdentifier.length) {
+        __weak typeof(self) weakSelf = self;
+        NSMutableArray<UIMenuElement *> *actions = [NSMutableArray array];
+        if (!ignoredEntry) {
+            [actions addObject:[UIAction
+                actionWithTitle:LCLocalized(@"Ignore This App")
+                          image:[UIImage systemImageNamed:@"bell.slash"]
+                     identifier:nil
+                        handler:^(__unused UIAction *action) {
+                            LCUpdaterVersionsViewController *controller = weakSelf;
+                            if (controller && LCUpdaterIgnoreApp(controller->_installed.displayName, controller->_installed.bundleIdentifier)) {
+                                controller->_match.ignored = YES;
+                                [controller refreshDetailNavigationButtons];
+                                [controller.tableView reloadData];
+                            }
+                        }]];
+        }
+        if (ignoredEntry) {
+            [actions addObject:[UIAction
+                actionWithTitle:LCLocalized(@"Stop Ignoring")
+                          image:[UIImage systemImageNamed:@"bell"]
+                     identifier:nil
+                        handler:^(__unused UIAction *action) {
+                            LCUpdaterVersionsViewController *controller = weakSelf;
+                            if (!controller) {
+                                return;
+                            }
+                            LCUpdaterRestoreIgnoredBundle(controller->_bundleIdentifier);
+                            controller->_match.ignored = NO;
+                            [controller refreshDetailNavigationButtons];
+                            [controller.tableView reloadData];
+                        }]];
+        }
+        UIBarButtonItem *menu = [[UIBarButtonItem alloc]
+            initWithImage:[UIImage systemImageNamed:@"ellipsis.circle"]
+                    style:UIBarButtonItemStylePlain
+                   target:nil action:nil];
+        menu.menu = [UIMenu menuWithTitle:@"" children:actions];
+        menu.accessibilityLabel = LCLocalized(@"More Actions");
+        [items addObject:menu];
+    }
+    self.navigationItem.rightBarButtonItems = items;
+}
+- (void)viewWillAppear:(BOOL)animated {
+    [super viewWillAppear:animated];
+    if (_installed) {
+        [self refreshDetailNavigationButtons];
+    }
+    // Returning from translation settings may have added a key or
+    // changed the UI language: re-sync and auto-translate now.
+    [self syncDescriptionTranslation];
+    [self.tableView reloadData];
+}
+- (void)openManage {
+    if (!_installed) return;
+    LCUpdaterInstalledManageViewController *page =
+        [[LCUpdaterInstalledManageViewController alloc] initWithApp:_installed match:_match];
+    [self.navigationController pushViewController:page animated:YES];
+}
+- (BOOL)hasSourcePicker {
+    return _sourceApps.count > 1;
+}
+- (NSInteger)versionsSectionIndex {
+    return [self hasSourcePicker] ? 1 : 0;
+}
+- (void)selectSourceAtIndex:(NSInteger)index {
+    if (index < 0 || index >= (NSInteger)_sourceApps.count ||
+        index == _selectedSourceIndex) {
+        return;
+    }
+    _selectedSourceIndex = index;
+    LCSourceApp *app = _sourceApps[(NSUInteger)index];
+    self.selectedSourceApp = app;
+    _versions = app.versions ?: @[];
+    _directSource = YES;
+    _resolution = LCUpdaterResolveSourceTarget(
+        LCUpdaterTargetSourceFromSourceApp(app),
+        _installed.version, _installed.buildVersion);
+    if (app.iconURL) {
+        _iconURL = app.iconURL;
+    }
+    self.appDescription = app.appDescription;
+    self.appSubtitle = app.subtitle;
+    [_expandedRows removeAllObjects];
+    [_translatedNotes removeAllObjects];
+    [_translationHidden removeAllObjects];
+    [_translatingRows removeAllObjects];
+    _showAllVersions = NO;
+    _collapsedVersionIndexes = nil;
+    LCUpdaterLightHaptic();
+    [self reloadAppHeader];
+    [self.tableView reloadData];
+}
+/// The real locked source app behind this page, if unlocking is
+/// the way to a download: the picked source on a direct page, or
+/// the aggregate match's preserved locked source on the installed
+/// (aggregate) page, which has no selectedSourceApp.
+- (LCSourceApp *)lockedSourceApp {
+    if (_directSource) {
+        return LCUpdaterAppNeedsUnlock(self.selectedSourceApp)
+            ? self.selectedSourceApp : nil;
+    }
+    return LCUpdaterAppNeedsUnlock(_match.lockedSourceApp)
+        ? _match.lockedSourceApp : nil;
+}
+/// Locked app for one version row: on the aggregate page only
+/// rows belonging to the locked source offer Unlock.
+- (LCSourceApp *)lockedSourceAppForVersion:(LCSourceVersion *)version {
+    LCSourceApp *locked = [self lockedSourceApp];
+    if (!locked || _directSource) {
+        return locked;
+    }
+    if ([locked.versions containsObject:version]) {
+        return locked;
+    }
+    NSString *rowKey = LCUpdaterCanonicalJSONSourceKey(
+        version.sourceURL.absoluteString);
+    NSString *lockedKey = LCUpdaterCanonicalJSONSourceKey(
+        locked.sourceURL.absoluteString);
+    return rowKey.length && [rowKey isEqualToString:lockedKey ?: @""]
+        ? locked : nil;
+}
+/// Point the description translator at the current originals and
+/// kick auto-translation (key configured + language differs). The
+/// reload rebuilds the header tagline and the Description section.
+- (void)syncDescriptionTranslation {
+    [_descriptionTranslator setDescription:self.appDescription
+                                  subtitle:self.appSubtitle];
+    __weak typeof(self) weakSelf = self;
+    [_descriptionTranslator autoTranslateWithReload:^{
+        LCUpdaterVersionsViewController *controller = weakSelf;
+        if (!controller || !controller.isViewLoaded) {
+            return;
+        }
+        [controller reloadAppHeader];
+        if ([controller hasAppDescription]) {
+            NSInteger section = [controller versionsSectionIndex] + 1;
+            if (section < [controller numberOfSectionsInTableView:controller.tableView]) {
+                [controller.tableView reloadSections:
+                    [NSIndexSet indexSetWithIndex:(NSUInteger)section]
+                    withRowAnimation:UITableViewRowAnimationAutomatic];
+            }
+        }
+    }];
+}
 - (void)reloadAppHeader {
+    [self syncDescriptionTranslation];
+    __weak typeof(self) weakSelf = self;
+    void (^manageHandler)(void) = _installed ? ^{
+        [weakSelf openManage];
+    } : nil;
+    // Header primary action: Update (installed detail) or Install/
+    // Update (Sources detail) without hunting the version rows.
+    // Sources detail also pins a Latest line (version/date/size).
+    NSString *primaryTitle = nil;
+    void (^primaryHandler)(void) = nil;
+    NSString *latestLine = nil;
+    LCSourceVersion *target = [self latestDownloadableVersion];
+    LCSourceApp *headerLockedApp = [self lockedSourceApp];
+    if (!target && headerLockedApp) {
+        primaryTitle = LCLocalized(@"Unlock");
+        __weak typeof(self) weakSelfUnlock = self;
+        LCSourceApp *lockedApp = headerLockedApp;
+        id targetOriginal = _resolution.targetCandidate.originalVersion;
+        LCSourceVersion *preferred =
+            [targetOriginal isKindOfClass:[LCSourceVersion class]]
+                ? targetOriginal : nil;
+        primaryHandler = ^{
+            LCUpdaterVersionsViewController *controller = weakSelfUnlock;
+            if (!controller) return;
+            LCUpdaterPresentUnlock(controller, lockedApp,
+                controller->_installed.version,
+                controller->_bundleIdentifier,
+                controller->_iconURL, controller->_installed.icon,
+                preferred);
+        };
+    } else if (target && (_directSource ||
+                   _resolution.state == LCUpdaterTargetStateUpdate)) {
+        NSString *action = LCUpdaterResolutionActionTitle(
+            LCUpdaterResolutionForSingleVersion(target, _installed));
+        primaryTitle = LCLocalizedFormat(@"%@ %@", action, target.displayVersion);
+        __weak typeof(self) weakSelf2 = self;
+        LCSourceVersion *picked = target;
+        LCUpdaterSourceDisplayIdentity *identity =
+            LCUpdaterDisplayIdentityForVersion(target, _displayMap);
+        primaryHandler = ^{
+            LCUpdaterVersionsViewController *controller = weakSelf2;
+            if (!controller) return;
+            LCUpdaterDownloadThenInstallWithSourceIdentity(
+                controller,
+                controller->_installed.displayName.length
+                    ? controller->_installed.displayName : controller->_pageTitle,
+                controller->_installed.version,
+                picked.displayVersion, picked,
+                controller->_bundleIdentifier, action,
+                identity, controller->_iconURL,
+                controller->_installed.icon);
+        };
+    }
+    if (_directSource && _versions.count) {
+        LCSourceVersion *latestVersion = _versions.firstObject;
+        NSMutableArray<NSString *> *parts = [NSMutableArray arrayWithObject:
+            LCLocalizedFormat(@"Latest %@", latestVersion.displayVersion)];
+        NSString *date = LCFormatDate(latestVersion.releaseDate);
+        if (date.length) [parts addObject:date];
+        NSString *size = LCFormatSize(latestVersion.size);
+        if (size.length) [parts addObject:size];
+        latestLine = [parts componentsJoinedByString:@" · "];
+    }
     LCSizeTableHeader(self.tableView,
                       LCMakeAppSummaryHeader(self.tableView.bounds.size.width,
                                              _pageTitle,
@@ -4324,8 +7882,12 @@ typedef NS_ENUM(NSInteger, LCUpdaterVersionsSectionKind) {
                                              _bundleIdentifier,
                                              _iconURL,
                                              _versions,
-                                             self.appSubtitle,
-                                             _displayMap));
+                                             _descriptionTranslator.displaySubtitle,
+                                             _displayMap,
+                                             manageHandler,
+                                             primaryTitle,
+                                             primaryHandler,
+                                             latestLine));
 }
 // 1.5.20 section layout: versions first, then the optional introduction,
 // then copy actions (bundle ID / latest IPA link). Kinds are computed from
@@ -4342,11 +7904,82 @@ typedef NS_ENUM(NSInteger, LCUpdaterVersionsSectionKind) {
     return [self.appDescription stringByTrimmingCharactersInSet:
         [NSCharacterSet whitespaceAndNewlineCharacterSet]].length > 0;
 }
+/// Indexes into _versions shown while collapsed: the latest
+/// kLCUpdaterCollapsedVersionCount rows, plus any current/target row
+/// beyond them (pinned into the visible set, original order kept).
+- (NSArray<NSNumber *> *)collapsedVersionIndexes {
+    if (_collapsedVersionIndexes) {
+        return _collapsedVersionIndexes;
+    }
+    NSUInteger head = MIN(kLCUpdaterCollapsedVersionCount, _versions.count);
+    NSMutableIndexSet *indexes =
+        [NSMutableIndexSet indexSetWithIndexesInRange:NSMakeRange(0, head)];
+    if (!_resolution) {
+        // Resolution is set in viewDidLoad; don't cache a guess.
+        NSMutableArray<NSNumber *> *result = [NSMutableArray array];
+        [indexes enumerateIndexesUsingBlock:^(NSUInteger idx, BOOL *stop) {
+            (void)stop;
+            [result addObject:@(idx)];
+        }];
+        return result;
+    }
+    LCSourceVersion *target = LCUpdaterTargetVersionForResolution(_resolution);
+    for (NSUInteger i = head; i < _versions.count; i++) {
+        LCSourceVersion *version = _versions[i];
+        BOOL pinned = version == target;
+        if (!pinned && (_installed || _resolution.targetIdentity.length)) {
+            LCUpdaterTargetResolution *rowResolution =
+                LCUpdaterResolutionForSingleVersion(version, _installed);
+            pinned = rowResolution.state == LCUpdaterTargetStateCurrent ||
+                (_resolution.targetIdentity.length &&
+                 [rowResolution.targetIdentity isEqualToString:_resolution.targetIdentity]);
+        }
+        if (pinned) {
+            [indexes addIndex:i];
+        }
+    }
+    NSMutableArray<NSNumber *> *result = [NSMutableArray array];
+    [indexes enumerateIndexesUsingBlock:^(NSUInteger idx, BOOL *stop) {
+        (void)stop;
+        [result addObject:@(idx)];
+    }];
+    _collapsedVersionIndexes = [result copy];
+    return _collapsedVersionIndexes;
+}
+- (BOOL)versionsCollapsed {
+    return !_showAllVersions &&
+        _versions.count > [self collapsedVersionIndexes].count;
+}
+- (NSInteger)visibleVersionCount {
+    return _showAllVersions ? (NSInteger)_versions.count
+        : (NSInteger)[self collapsedVersionIndexes].count;
+}
+/// Display row -> index into _versions (identity when expanded).
+- (NSInteger)versionIndexForDisplayRow:(NSInteger)row {
+    if (_showAllVersions || _versions.count <= kLCUpdaterCollapsedVersionCount) {
+        return row;
+    }
+    NSArray<NSNumber *> *indexes = [self collapsedVersionIndexes];
+    return row < (NSInteger)indexes.count ? indexes[row].integerValue : row;
+}
+- (void)showAllVersionsTapped {
+    _showAllVersions = YES;
+    [self.tableView reloadSections:
+        [NSIndexSet indexSetWithIndex:(NSUInteger)[self versionsSectionIndex]]
+                  withRowAnimation:UITableViewRowAnimationAutomatic];
+}
 - (LCUpdaterVersionsSectionKind)sectionKindAtIndex:(NSInteger)section {
-    if (section == 0) {
+    NSInteger index = section;
+    if ([self hasSourcePicker]) {
+        if (index == 0) {
+            return LCUpdaterVersionsSectionSources;
+        }
+        index--;
+    }
+    if (index == 0) {
         return LCUpdaterVersionsSectionVersions;
     }
-    if (section == 1 && [self hasAppDescription]) {
+    if (index == 1 && [self hasAppDescription]) {
         return LCUpdaterVersionsSectionDescription;
     }
     return LCUpdaterVersionsSectionCopy;
@@ -4354,6 +7987,9 @@ typedef NS_ENUM(NSInteger, LCUpdaterVersionsSectionKind) {
 - (NSInteger)numberOfSectionsInTableView:(UITableView *)tableView {
     (void)tableView;
     NSInteger count = 1;
+    if ([self hasSourcePicker]) {
+        count++;
+    }
     if ([self hasAppDescription]) {
         count++;
     }
@@ -4364,8 +8000,10 @@ typedef NS_ENUM(NSInteger, LCUpdaterVersionsSectionKind) {
 }
 - (NSInteger)tableView:(UITableView *)tableView numberOfRowsInSection:(NSInteger)section {
     switch ([self sectionKindAtIndex:section]) {
+        case LCUpdaterVersionsSectionSources:
+            return (NSInteger)_sourceApps.count;
         case LCUpdaterVersionsSectionDescription:
-            return 1;
+            return 1 + (_descriptionTranslator.showsToggle ? 1 : 0);
         case LCUpdaterVersionsSectionCopy: {
             NSInteger rows = 0;
             if (_bundleIdentifier.length > 0) {
@@ -4378,23 +8016,122 @@ typedef NS_ENUM(NSInteger, LCUpdaterVersionsSectionKind) {
         }
         case LCUpdaterVersionsSectionVersions:
         default:
-            return _versions.count > 0 ? (NSInteger)_versions.count : 1;
+            return _versions.count > 0 ? [self visibleVersionCount] : 1;
     }
 }
 - (NSString *)tableView:(UITableView *)tableView titleForHeaderInSection:(NSInteger)section {
     switch ([self sectionKindAtIndex:section]) {
+        case LCUpdaterVersionsSectionSources:
+            return LCLocalized(@"Sources");
         case LCUpdaterVersionsSectionDescription:
-            return LCLocalized(@"简介");
+            return LCLocalized(@"Description");
         case LCUpdaterVersionsSectionCopy:
-            return LCLocalized(@"包名与链接");
+            return LCLocalized(@"Bundle ID & Links");
         case LCUpdaterVersionsSectionVersions:
         default:
-            return LCLocalizedFormat(@"历史版本 · %lu", (unsigned long)_versions.count);
+            return LCLocalizedFormat(@"Version History · %lu", (unsigned long)_versions.count);
     }
+}
+- (UIView *)tableView:(UITableView *)tableView viewForFooterInSection:(NSInteger)section {
+    if ([self sectionKindAtIndex:section] != LCUpdaterVersionsSectionVersions ||
+        ![self versionsCollapsed]) {
+        return nil;
+    }
+    UIView *footer = [[UIView alloc] initWithFrame:
+        CGRectMake(0, 0, tableView.bounds.size.width, 52)];
+    UIButton *button = [UIButton buttonWithType:UIButtonTypeSystem];
+    button.frame = footer.bounds;
+    button.autoresizingMask =
+        UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+    [button setTitle:LCLocalizedFormat(@"Show All %lu Versions",
+                                       (unsigned long)_versions.count)
+            forState:UIControlStateNormal];
+    button.titleLabel.font = LCScaledFont(15, UIFontWeightSemibold);
+    button.titleLabel.adjustsFontForContentSizeCategory = YES;
+    [button addTarget:self action:@selector(showAllVersionsTapped)
+     forControlEvents:UIControlEventTouchUpInside];
+    [footer addSubview:button];
+    return footer;
 }
 - (UITableViewCell *)tableView:(UITableView *)tableView cellForRowAtIndexPath:(NSIndexPath *)indexPath {
     LCUpdaterVersionsSectionKind kind = [self sectionKindAtIndex:indexPath.section];
+    if (kind == LCUpdaterVersionsSectionSources) {
+        UITableViewCell *cell = [tableView dequeueReusableCellWithIdentifier:@"source"];
+        if (!cell) {
+            cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleSubtitle reuseIdentifier:@"source"];
+        }
+        LCSourceApp *app = _sourceApps[(NSUInteger)indexPath.row];
+        LCUpdaterSourceDisplayIdentity *identity =
+            LCUpdaterDisplayIdentityForSourceApp(app, _displayMap);
+        cell.textLabel.font = LCScaledFont(16, UIFontWeightRegular);
+        cell.textLabel.adjustsFontForContentSizeCategory = YES;
+        cell.textLabel.text = identity.wideDisplayName.length
+            ? identity.wideDisplayName
+            : (app.sourceName.length ? app.sourceName : LCLocalized(@"Source"));
+        cell.detailTextLabel.font = LCScaledFont(13, UIFontWeightRegular);
+        cell.detailTextLabel.adjustsFontForContentSizeCategory = YES;
+        cell.detailTextLabel.textColor = [UIColor secondaryLabelColor];
+        LCSourceVersion *latest = app.latestVersion ?: app.versions.firstObject;
+        NSString *detail = latest
+            ? LCLocalizedFormat(@"Latest %@", latest.displayVersion ?: @"?")
+            : LCLocalized(@"No Version Available");
+        // Same-source duplicate listings share the source title:
+        // distinguish them by listing name, or by ordinal when the
+        // name is also the same, so no picker row is a mystery twin.
+        NSString *sourceKey = LCUpdaterTargetSourceKeyForSourceApp(app);
+        NSUInteger sameSource = 0;
+        NSUInteger sameSourceOrdinal = 0;
+        for (LCSourceApp *member in _sourceApps) {
+            if (sourceKey.length &&
+                [sourceKey isEqualToString:
+                    LCUpdaterTargetSourceKeyForSourceApp(member)]) {
+                sameSource++;
+                if (member == app) {
+                    sameSourceOrdinal = sameSource;
+                }
+            }
+        }
+        if (sameSource > 1 && app.name.length) {
+            detail = LCLocalizedFormat(@"%@ · %@", detail, app.name);
+            NSUInteger sameName = 0;
+            for (LCSourceApp *member in _sourceApps) {
+                if ([member.name isEqualToString:app.name] &&
+                    [sourceKey isEqualToString:
+                        LCUpdaterTargetSourceKeyForSourceApp(member)]) {
+                    sameName++;
+                }
+            }
+            if (sameName > 1) {
+                detail = LCLocalizedFormat(@"%@ (%lu)", detail,
+                                            (unsigned long)sameSourceOrdinal);
+            }
+        }
+        cell.detailTextLabel.text = detail;
+        BOOL selected = indexPath.row == _selectedSourceIndex;
+        cell.accessoryType = selected
+            ? UITableViewCellAccessoryCheckmark
+            : UITableViewCellAccessoryNone;
+        cell.accessibilityTraits = UIAccessibilityTraitButton |
+            (selected ? UIAccessibilityTraitSelected : 0);
+        cell.accessibilityLabel = [NSString stringWithFormat:@"%@, %@",
+            cell.textLabel.text, cell.detailTextLabel.text];
+        return cell;
+    }
     if (kind == LCUpdaterVersionsSectionDescription) {
+        if (indexPath.row > 0) {
+            UITableViewCell *toggle = [tableView dequeueReusableCellWithIdentifier:@"desc-translate"];
+            if (!toggle) {
+                toggle = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleDefault reuseIdentifier:@"desc-translate"];
+            }
+            toggle.selectionStyle = UITableViewCellSelectionStyleDefault;
+            toggle.textLabel.numberOfLines = 1;
+            toggle.textLabel.font = LCScaledFont(15, UIFontWeightRegular);
+            toggle.textLabel.textColor = [UIColor systemBlueColor];
+            toggle.textLabel.adjustsFontForContentSizeCategory = YES;
+            toggle.textLabel.text = _descriptionTranslator.toggleTitle;
+            toggle.accessoryType = UITableViewCellAccessoryNone;
+            return toggle;
+        }
         UITableViewCell *cell = [tableView dequeueReusableCellWithIdentifier:@"desc"];
         if (!cell) {
             cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleDefault reuseIdentifier:@"desc"];
@@ -4404,11 +8141,12 @@ typedef NS_ENUM(NSInteger, LCUpdaterVersionsSectionKind) {
         cell.textLabel.font = LCScaledFont(14, UIFontWeightRegular);
         cell.textLabel.textColor = [UIColor labelColor];
         cell.textLabel.adjustsFontForContentSizeCategory = YES;
-        NSAttributedString *notes = LCDescriptionAttributedString(self.appDescription);
+        NSString *displayDescription = _descriptionTranslator.displayDescription;
+        NSAttributedString *notes = LCDescriptionAttributedString(displayDescription);
         if (notes.length) {
             cell.textLabel.attributedText = notes;
         } else {
-            NSString *bounded = LCUpdaterBoundedTextPrefix(self.appDescription, 30000, 20000, @"…", NULL);
+            NSString *bounded = LCUpdaterBoundedTextPrefix(displayDescription, 30000, 20000, @"…", NULL);
             cell.textLabel.text = [bounded stringByTrimmingCharactersInSet:
                 [NSCharacterSet whitespaceAndNewlineCharacterSet]];
         }
@@ -4426,18 +8164,18 @@ typedef NS_ENUM(NSInteger, LCUpdaterVersionsSectionKind) {
         cell.detailTextLabel.lineBreakMode = NSLineBreakByTruncatingMiddle;
         cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
         if (bundleRow) {
-            cell.textLabel.text = LCLocalized(@"复制包名");
+            cell.textLabel.text = LCLocalized(@"Copy bundle ID");
             cell.detailTextLabel.text = _bundleIdentifier;
         } else {
             LCSourceVersion *latest = [self latestDownloadableVersion];
-            cell.textLabel.text = LCLocalized(@"复制最新版 IPA 直链");
+            cell.textLabel.text = LCLocalized(@"Copy Latest IPA Link");
             LCUpdaterSourceDisplayIdentity *identity =
                 LCUpdaterDisplayIdentityForResolutionSource(_resolution.targetSource, _displayMap);
             NSString *context = [NSString stringWithFormat:@"%@ · %@",
                                  latest.displayVersion ?: @"", identity.wideDisplayName ?: @""];
             cell.detailTextLabel.text = [NSString stringWithFormat:@"%@ · %@",
                                          context, latest.downloadURL.absoluteString];
-            cell.accessibilityLabel = LCLocalizedFormat(@"复制最新版本 %@，来源 %@",
+            cell.accessibilityLabel = LCLocalizedFormat(@"Copy latest version %@ from %@",
                                                         latest.displayVersion ?: @"",
                                                         identity.accessibleLabel ?: @"");
         }
@@ -4446,26 +8184,31 @@ typedef NS_ENUM(NSInteger, LCUpdaterVersionsSectionKind) {
     if (_versions.count == 0) {
         LCUpdaterEmptyCell *empty = [tableView dequeueReusableCellWithIdentifier:@"empty" forIndexPath:indexPath];
         if (_installed) {
-            [empty configureSymbol:@"questionmark.circle" title:LCLocalized(@"未匹配软件源") detail:LCLocalized(@"没有找到这个包名对应的 JSON 源或已绑定 GitHub 仓库。") actionTitle:nil];
+            [empty configureSymbol:@"questionmark.circle" title:LCLocalized(@"No matching source") detail:LCLocalized(@"No JSON source or linked GitHub repository matches this bundle ID.") actionTitle:nil];
         } else {
-            [empty configureSymbol:@"clock" title:LCLocalized(@"没有可安装的版本") detail:LCLocalized(@"这个应用在当前软件源里还没有可下载的 IPA。") actionTitle:nil];
+            [empty configureSymbol:@"clock" title:LCLocalized(@"No installable version") detail:LCLocalized(@"No downloadable IPA for this app exists in the current sources.") actionTitle:nil];
         }
         return empty;
     }
     LCUpdaterVersionCell *cell = [tableView dequeueReusableCellWithIdentifier:@"ver" forIndexPath:indexPath];
-    LCSourceVersion *version = _versions[indexPath.row];
+    NSInteger versionIndex = [self versionIndexForDisplayRow:indexPath.row];
+    LCSourceVersion *version = _versions[versionIndex];
     LCUpdaterTargetResolution *rowResolution =
         LCUpdaterResolutionForSingleVersion(version, _installed);
     BOOL current = rowResolution.state == LCUpdaterTargetStateCurrent;
     BOOL targetNotFirst = _resolution.hasAllowedDownload &&
         _resolution.targetIdentity.length &&
         [rowResolution.targetIdentity isEqualToString:_resolution.targetIdentity] &&
-        indexPath.row != 0;
+        versionIndex != 0;
     cell.versionLabel.text = [version displayVersion];
-    BOOL latest = indexPath.row == 0 && !current;
-    cell.badgeLabel.hidden = !(targetNotFirst || current || latest);
-    cell.badgeLabel.text = current ? LCLocalized(@"当前")
-        : (targetNotFirst ? LCLocalized(@"目标版本") : LCLocalized(@"最新"));
+    BOOL latest = versionIndex == 0 && !current;
+    BOOL ignoredRow = _match.ignored && _match.hasUpdate &&
+        [version.version isEqualToString:
+            _match.targetResolution.targetCandidate.version];
+    cell.badgeLabel.hidden = !(targetNotFirst || current || latest || ignoredRow);
+    cell.badgeLabel.text = ignoredRow ? LCLocalized(@"Ignored")
+        : (current ? LCLocalized(@"Current")
+        : (targetNotFirst ? LCLocalized(@"Target") : LCLocalized(@"Latest")));
     NSMutableArray *meta = [NSMutableArray array];
     NSString *date = LCFormatDate(version.releaseDate);
     if (date.length) {
@@ -4484,35 +8227,76 @@ typedef NS_ENUM(NSInteger, LCUpdaterVersionsSectionKind) {
         [meta addObject:version.assetName];
     }
     if (rowResolution.state == LCUpdaterTargetStateDownloadUnavailable) {
-        [meta addObject:LCLocalized(@"下载不可用")];
+        [meta addObject:LCLocalized(@"Download unavailable")];
     } else if (rowResolution.state == LCUpdaterTargetStateNoInstallableVersion && !version.downloadURL) {
-        [meta addObject:LCLocalized(@"无下载链接")];
+        [meta addObject:LCLocalized(@"No download link")];
     }
     if (targetNotFirst) {
-        [meta addObject:LCLocalized(@"目标版本")];
+        [meta addObject:LCLocalized(@"Target Version")];
     }
     cell.metaLabel.text = [meta componentsJoinedByString:@" · "];
     cell.metaLabel.hidden = meta.count == 0;
-    NSAttributedString *notes = LCNotesAttributedString(version.localizedDescription);
+    NSString *translatedNotes = _translatedNotes[@(versionIndex)];
+    BOOL showingTranslation = translatedNotes.length &&
+        ![_translationHidden containsObject:@(versionIndex)];
+    NSAttributedString *notes = LCNotesAttributedString(
+        showingTranslation ? translatedNotes : version.localizedDescription);
     cell.notesLabel.attributedText = notes;
     cell.notesLabel.hidden = notes.length == 0;
     // Compact rows: notes preview ~3 lines, expand on demand. "Has more"
     // is approximated by length so short notes show no expand button.
-    BOOL expanded = [_expandedRows containsObject:@(indexPath.row)];
+    BOOL expanded = [_expandedRows containsObject:@(versionIndex)];
     [cell setNotesExpanded:expanded hasMore:notes.length > 180];
     __weak typeof(self) weakSelfForExpand = self;
-    NSInteger expandRow = indexPath.row;
+    NSInteger expandRow = versionIndex;
     cell.expandHandler = ^{
         [weakSelfForExpand toggleNotesExpandedForRow:expandRow];
     };
-    BOOL hasAction = rowResolution.hasAllowedDownload;
+    BOOL needsTranslation = LCUpdaterTextNeedsTranslation(
+        version.localizedDescription,
+        LCUpdaterTranslationTargetLanguage());
+    if (version.localizedDescription.length &&
+        (needsTranslation || showingTranslation ||
+         [_translatingRows containsObject:@(versionIndex)])) {
+        [cell setTranslateTitle:[_translatingRows containsObject:@(versionIndex)]
+            ? LCLocalized(@"Translating…")
+            : (showingTranslation ? LCLocalized(@"Original")
+                                  : LCLocalized(@"Translate"))];
+        LCSourceVersion *translateVersion = version;
+        cell.translateHandler = ^{
+            [weakSelfForExpand translateNotesForRow:expandRow
+                                            version:translateVersion];
+        };
+        // Auto-translate: key configured + language differs, no
+        // manual tap needed. Once per row per page visit; a
+        // failure leaves the manual Translate button for retry.
+        if (needsTranslation && !showingTranslation &&
+            !_translatedNotes[@(versionIndex)].length &&
+            ![_translatingRows containsObject:@(versionIndex)] &&
+            ![_autoTranslateAttempted containsObject:@(versionIndex)] &&
+            LCUpdaterTranslationAPIKeyRead()) {
+            [_autoTranslateAttempted addObject:@(versionIndex)];
+            dispatch_async(dispatch_get_main_queue(), ^{
+                [weakSelfForExpand translateNotesForRow:expandRow
+                                                version:translateVersion];
+            });
+        }
+    } else {
+        [cell setTranslateTitle:nil];
+        cell.translateHandler = nil;
+    }
+    LCSourceApp *rowLockedApp = [self lockedSourceAppForVersion:version];
+    BOOL needsUnlock = !rowResolution.hasAllowedDownload &&
+        rowLockedApp != nil;
+    BOOL hasAction = rowResolution.hasAllowedDownload || needsUnlock;
     cell.actionButton.hidden = !hasAction;
     cell.actionButton.enabled = hasAction;
     cell.actionButton.accessibilityElementsHidden = !hasAction;
     if (hasAction) {
-        NSString *actionTitle = LCUpdaterResolutionActionTitle(rowResolution);
+        NSString *actionTitle = needsUnlock ? LCLocalized(@"Unlock")
+            : LCUpdaterResolutionActionTitle(rowResolution);
         LCStylePillButton(cell.actionButton, actionTitle, LCUpdaterResolutionActionStyle(rowResolution));
-        cell.actionButton.accessibilityLabel = LCLocalizedFormat(@"%@，%@，来源 %@",
+        cell.actionButton.accessibilityLabel = LCLocalizedFormat(@"%@, %@ from %@",
             actionTitle, version.displayVersion, sourceIdentity.accessibleLabel ?: @"");
         cell.actionButton.accessibilityHint = LCUpdaterInstallAccessibilityHint();
     } else {
@@ -4527,9 +8311,20 @@ typedef NS_ENUM(NSInteger, LCUpdaterVersionsSectionKind) {
     NSString *capturedBundle = _bundleIdentifier;
     LCUpdaterSourceDisplayIdentity *capturedIdentity = sourceIdentity;
     NSURL *capturedIconURL = _iconURL;
+    LCSourceApp *capturedLockedApp = rowLockedApp;
+    BOOL capturedNeedsUnlock = needsUnlock;
     cell.actionHandler = ^{
         LCUpdaterVersionsViewController *controller = weakSelf;
-        if (!controller || !capturedResolution.hasAllowedDownload) {
+        if (!controller) {
+            return;
+        }
+        if (capturedNeedsUnlock) {
+            LCUpdaterPresentUnlock(controller, capturedLockedApp,
+                capturedInstalled.version, capturedBundle,
+                capturedIconURL, capturedInstalled.icon, picked);
+            return;
+        }
+        if (!capturedResolution.hasAllowedDownload) {
             return;
         }
         LCUpdaterDownloadThenInstallWithSourceIdentity(
@@ -4554,32 +8349,124 @@ typedef NS_ENUM(NSInteger, LCUpdaterVersionsSectionKind) {
         NSRange cut = [text rangeOfComposedCharacterSequencesForRange:NSMakeRange(0, 60)];
         shown = [[text substringToIndex:cut.length] stringByAppendingString:@"…"];
     }
-    UIAlertController *done = [UIAlertController alertControllerWithTitle:LCLocalized(@"已复制")
+    UIAlertController *done = [UIAlertController alertControllerWithTitle:LCLocalized(@"Copied")
                                                                   message:context.length
                                                                       ? [NSString stringWithFormat:@"%@\n%@", context, shown]
                                                                       : shown
                                                            preferredStyle:UIAlertControllerStyleAlert];
-    [done addAction:[UIAlertAction actionWithTitle:LCLocalized(@"好") style:UIAlertActionStyleDefault handler:nil]];
+    [done addAction:[UIAlertAction actionWithTitle:LCLocalized(@"OK") style:UIAlertActionStyleDefault handler:nil]];
     [self presentViewController:done animated:YES completion:nil];
 }
 - (void)copyText:(NSString *)text {
     [self copyText:text context:nil];
 }
-- (void)toggleNotesExpandedForRow:(NSInteger)row {
-    NSNumber *key = @(row);
+
+- (void)reloadVersionRow:(NSInteger)versionIndex {
+    NSInteger row = versionIndex;
+    if ([self versionsCollapsed]) {
+        row = (NSInteger)[[self collapsedVersionIndexes]
+            indexOfObject:@(versionIndex)];
+        if (row == NSNotFound) {
+            return;
+        }
+    }
+    [self.tableView reloadRowsAtIndexPaths:@[[NSIndexPath indexPathForRow:row
+        inSection:[self versionsSectionIndex]]]
+                          withRowAnimation:UITableViewRowAnimationAutomatic];
+}
+
+- (void)translateNotesForRow:(NSInteger)versionIndex
+                     version:(LCSourceVersion *)version {
+    NSNumber *key = @(versionIndex);
+    if (_translatedNotes[key].length) {
+        if ([_translationHidden containsObject:key]) {
+            [_translationHidden removeObject:key];
+            [_expandedRows addObject:key];
+        } else {
+            [_translationHidden addObject:key];
+        }
+        [self reloadVersionRow:versionIndex];
+        return;
+    }
+    if (!LCUpdaterTranslationAPIKeyRead()) {
+        LCUpdaterTranslationSettingsViewController *settings =
+            [[LCUpdaterTranslationSettingsViewController alloc]
+                initWithStyle:UITableViewStyleInsetGrouped];
+        [self.navigationController pushViewController:settings animated:YES];
+        return;
+    }
+    [_translatingRows addObject:key];
+    [self reloadVersionRow:versionIndex];
+    __weak typeof(self) weakSelf = self;
+    LCUpdaterTranslateText(version.localizedDescription,
+        LCUpdaterTranslationTargetLanguage(),
+        ^(NSString *result, NSString *error) {
+        LCUpdaterVersionsViewController *controller = weakSelf;
+        if (!controller) {
+            return;
+        }
+        [controller->_translatingRows removeObject:key];
+        if (result.length) {
+            controller->_translatedNotes[key] = result;
+            [controller->_translationHidden removeObject:key];
+            [controller->_expandedRows addObject:key];
+        } else {
+            UIAlertController *alert = [UIAlertController
+                alertControllerWithTitle:LCLocalized(@"Translation Failed")
+                                 message:error
+                          preferredStyle:UIAlertControllerStyleAlert];
+            [alert addAction:[UIAlertAction
+                actionWithTitle:LCLocalized(@"OK")
+                          style:UIAlertActionStyleDefault handler:nil]];
+            [controller presentViewController:alert animated:YES completion:nil];
+        }
+        [controller reloadVersionRow:versionIndex];
+    });
+}
+
+/// `versionIndex` indexes _versions, not the display row (the two
+/// differ while the list is collapsed to the latest few + pinned).
+- (void)toggleNotesExpandedForRow:(NSInteger)versionIndex {
+    NSNumber *key = @(versionIndex);
     if ([_expandedRows containsObject:key]) {
         [_expandedRows removeObject:key];
     } else {
         [_expandedRows addObject:key];
     }
-    [self.tableView reloadRowsAtIndexPaths:@[[NSIndexPath indexPathForRow:row inSection:0]]
+    NSInteger row = versionIndex;
+    if ([self versionsCollapsed]) {
+        row = (NSInteger)[[self collapsedVersionIndexes] indexOfObject:key];
+        if (row == NSNotFound) {
+            return;
+        }
+    }
+    [self.tableView reloadRowsAtIndexPaths:@[[NSIndexPath indexPathForRow:row
+        inSection:[self versionsSectionIndex]]]
                           withRowAnimation:UITableViewRowAnimationAutomatic];
 }
 - (void)tableView:(UITableView *)tableView didSelectRowAtIndexPath:(NSIndexPath *)indexPath {
     [tableView deselectRowAtIndexPath:indexPath animated:YES];
+    if ([self sectionKindAtIndex:indexPath.section] == LCUpdaterVersionsSectionSources) {
+        [self selectSourceAtIndex:indexPath.row];
+        return;
+    }
     if ([self sectionKindAtIndex:indexPath.section] == LCUpdaterVersionsSectionVersions &&
-        indexPath.row < (NSInteger)_versions.count) {
-        [self toggleNotesExpandedForRow:indexPath.row];
+        indexPath.row < [self visibleVersionCount]) {
+        [self toggleNotesExpandedForRow:[self versionIndexForDisplayRow:indexPath.row]];
+        return;
+    }
+    if ([self sectionKindAtIndex:indexPath.section] == LCUpdaterVersionsSectionDescription) {
+        if (indexPath.row > 0) {
+            __weak typeof(self) weakSelf = self;
+            [_descriptionTranslator toggleFromHost:self reload:^{
+                LCUpdaterVersionsViewController *controller = weakSelf;
+                if (!controller) {
+                    return;
+                }
+                [controller reloadAppHeader];
+                [controller.tableView reloadData];
+            }];
+        }
         return;
     }
     if ([self sectionKindAtIndex:indexPath.section] != LCUpdaterVersionsSectionCopy) {
@@ -4602,10 +8489,11 @@ typedef NS_ENUM(NSInteger, LCUpdaterVersionsSectionKind) {
                                         point:(CGPoint)point {
     (void)point;
     if ([self sectionKindAtIndex:indexPath.section] != LCUpdaterVersionsSectionVersions ||
-        indexPath.row >= (NSInteger)_versions.count) {
+        indexPath.row >= [self visibleVersionCount]) {
         return nil;
     }
-    LCSourceVersion *version = _versions[indexPath.row];
+    LCSourceVersion *version =
+        _versions[[self versionIndexForDisplayRow:indexPath.row]];
     LCUpdaterTargetResolution *rowResolution =
         LCUpdaterResolutionForSingleVersion(version, _installed);
     if (!rowResolution.hasAllowedDownload && !_bundleIdentifier.length) {
@@ -4624,7 +8512,7 @@ typedef NS_ENUM(NSInteger, LCUpdaterVersionsSectionKind) {
                 LCUpdaterDisplayIdentityForVersion(version, capturedMap);
             NSString *context = [NSString stringWithFormat:@"%@ · %@",
                                  version.displayVersion ?: @"", identity.wideDisplayName ?: @""];
-            [actions addObject:[UIAction actionWithTitle:LCLocalized(@"复制 IPA 直链")
+            [actions addObject:[UIAction actionWithTitle:LCLocalized(@"Copy IPA Link")
                                                    image:[UIImage systemImageNamed:@"link"]
                                               identifier:nil
                                                  handler:^(__unused UIAction *action) {
@@ -4632,7 +8520,7 @@ typedef NS_ENUM(NSInteger, LCUpdaterVersionsSectionKind) {
             }]];
         }
         if (bundleIdentifier.length) {
-            [actions addObject:[UIAction actionWithTitle:LCLocalized(@"复制包名")
+            [actions addObject:[UIAction actionWithTitle:LCLocalized(@"Copy bundle ID")
                                                    image:[UIImage systemImageNamed:@"doc.on.doc"]
                                               identifier:nil
                                                  handler:^(__unused UIAction *action) {
@@ -4662,10 +8550,10 @@ static NSString *LCUpdaterDownloadsCompactSummary(void) {
     }
     NSMutableArray<NSString *> *parts = [NSMutableArray array];
     if (downloading > 0) {
-        [parts addObject:LCLocalizedFormat(@"下载中 %lu", (unsigned long)downloading)];
+        [parts addObject:LCLocalizedFormat(@"Downloading: %lu", (unsigned long)downloading)];
     }
     if (paused > 0) {
-        [parts addObject:LCLocalizedFormat(@"已暂停 %lu", (unsigned long)paused)];
+        [parts addObject:LCLocalizedFormat(@"Paused: %lu", (unsigned long)paused)];
     }
     int64_t total = [manager totalArchivedBytes];
     NSString *stored = LCFormatSize(@(total));
@@ -4673,7 +8561,7 @@ static NSString *LCUpdaterDownloadsCompactSummary(void) {
         [parts addObject:stored];
     }
     if (parts.count == 0) {
-        return LCLocalized(@"暂无下载");
+        return LCLocalized(@"No Downloads");
     }
     return [parts componentsJoinedByString:@" · "];
 }
@@ -4690,10 +8578,16 @@ static NSString *LCUpdaterDownloadsCompactSummary(void) {
 @property (nonatomic, strong) UIButton *secondaryButton;
 @property (nonatomic, copy) void (^primaryHandler)(void);
 @property (nonatomic, copy) void (^secondaryHandler)(void);
-- (void)configureWithDownload:(LCUpdaterAppDownload *)download;
+/// Returns YES when the row's automatic height may have changed
+/// (progress bar shown/hidden, status/title text changed), so the
+/// table can recalculate heights after in-place progress ticks.
+- (BOOL)configureWithDownload:(LCUpdaterAppDownload *)download;
 @end
 
-@implementation LCUpdaterDownloadCell
+@implementation LCUpdaterDownloadCell {
+    __weak LCUpdaterAppDownload *_representedDownload;
+    float _shownProgress;
+}
 - (instancetype)initWithStyle:(UITableViewCellStyle)style reuseIdentifier:(NSString *)reuseIdentifier {
     self = [super initWithStyle:style reuseIdentifier:reuseIdentifier];
     if (self) {
@@ -4701,6 +8595,7 @@ static NSString *LCUpdaterDownloadsCompactSummary(void) {
         self.backgroundColor = [UIColor secondarySystemGroupedBackgroundColor];
         _titleLabel = [[UILabel alloc] init];
         _titleLabel.font = LCScaledFont(16, UIFontWeightSemibold);
+        _titleLabel.numberOfLines = 2;
         _titleLabel.textColor = [UIColor labelColor];
         _titleLabel.adjustsFontForContentSizeCategory = YES;
         _titleLabel.translatesAutoresizingMaskIntoConstraints = NO;
@@ -4723,7 +8618,11 @@ static NSString *LCUpdaterDownloadsCompactSummary(void) {
         [_secondaryButton addTarget:self action:@selector(handleSecondary) forControlEvents:UIControlEventTouchUpInside];
         [_primaryButton.heightAnchor constraintGreaterThanOrEqualToConstant:32].active = YES;
         [_secondaryButton.heightAnchor constraintGreaterThanOrEqualToConstant:32].active = YES;
-        _progressHeight = [_progressView.heightAnchor constraintEqualToConstant:4];
+        _progressHeight = [_progressView.heightAnchor constraintEqualToConstant:6];
+        _progressView.progressTintColor = [UIColor systemBlueColor];
+        _progressView.trackTintColor = [[UIColor systemBlueColor] colorWithAlphaComponent:0.15];
+        _progressView.layer.cornerRadius = 3;
+        _progressView.clipsToBounds = YES;
         _progressHeight.active = YES;
         UIStackView *buttons = [[UIStackView alloc] initWithArrangedSubviews:@[_primaryButton, _secondaryButton]];
         buttons.axis = UILayoutConstraintAxisHorizontal;
@@ -4760,43 +8659,95 @@ static NSString *LCUpdaterDownloadsCompactSummary(void) {
     [super prepareForReuse];
     self.primaryHandler = nil;
     self.secondaryHandler = nil;
-    self.progressView.progress = 0;
+    _representedDownload = nil;
+    _shownProgress = 0;
+    // No animation into the next row's value: a reused cell used to
+    // sweep the bar from 0 (or the previous download's value) on
+    // every reload.
+    [self.progressView.layer removeAllAnimations];
+    [self.progressView setProgress:0 animated:NO];
+    self.primaryButton.accessibilityLabel = nil;
+    self.secondaryButton.accessibilityLabel = nil;
+    self.accessibilityLabel = nil;
 }
-- (void)configureWithDownload:(LCUpdaterAppDownload *)download {
+- (BOOL)configureWithDownload:(LCUpdaterAppDownload *)download {
+    BOOL sameDownload = _representedDownload == download;
+    NSString *oldTitle = self.titleLabel.text;
+    NSString *oldStatus = self.statusLabel.text;
+    BOOL oldProgressHidden = self.progressView.hidden;
+    CGFloat oldProgressHeight = self.progressHeight.constant;
+    _representedDownload = download;
     self.titleLabel.text = download.version.length
         ? [NSString stringWithFormat:@"%@ %@", download.appName, download.version]
         : download.appName;
+    // Buttons repeat on every row ("Pause"/"Cancel"); VoiceOver
+    // needs which app/version each one acts on.
+    NSString *context = self.titleLabel.text ?: @"";
+    self.secondaryButton.accessibilityLabel =
+        LCLocalizedFormat(@"Cancel download of %@", context);
     switch (download.state) {
         case LCUpdaterAppDownloadStateDownloading: {
             self.statusLabel.text = LCUpdaterDownloadProgressText(download);
             self.progressView.hidden = download.progress < 0;
-            self.progressHeight.constant = download.progress < 0 ? 0 : 4;
-            self.progressView.progress = (float)MAX(0, download.progress);
-            [self.primaryButton setTitle:LCLocalized(@"暂停") forState:UIControlStateNormal];
-            [self.secondaryButton setTitle:LCLocalized(@"取消") forState:UIControlStateNormal];
+            self.progressHeight.constant = download.progress < 0 ? 0 : 6;
+            {
+                float value = (float)MAX(0, download.progress);
+                // Animate only a genuine in-place tick of the same
+                // download; first configure / reuse / state change
+                // sets the value directly (no re-animation).
+                BOOL animate = sameDownload && value > _shownProgress &&
+                    download.state == LCUpdaterAppDownloadStateDownloading;
+                [self.progressView setProgress:value animated:animate];
+                _shownProgress = value;
+            }
+            self.progressView.accessibilityValue = download.progress >= 0 ? [NSString stringWithFormat:@"%ld%%", (long)lround(download.progress * 100)] : nil;
+            [self.primaryButton setTitle:LCLocalized(@"Pause") forState:UIControlStateNormal];
+            self.primaryButton.accessibilityLabel =
+                LCLocalizedFormat(@"Pause %@", context);
+            [self.secondaryButton setTitle:LCLocalized(@"Cancel") forState:UIControlStateNormal];
             break;
         }
         case LCUpdaterAppDownloadStatePaused: {
-            NSString *received = LCFormatSize(@(download.receivedBytes));
-            NSString *expected = LCFormatSize(@(download.expectedBytes));
+            // Unknown total (expectedBytes <= 0) must not render as
+            // "x / 0 bytes"; show just what was received, if anything.
+            NSString *received = download.receivedBytes > 0
+                ? LCFormatSize(@(download.receivedBytes)) : nil;
+            NSString *expected = download.expectedBytes > 0
+                ? LCFormatSize(@(download.expectedBytes)) : nil;
             self.statusLabel.text = (received.length && expected.length)
-                ? LCLocalizedFormat(@"已暂停 · %@ / %@", received, expected)
-                : LCLocalized(@"已暂停");
+                ? LCLocalizedFormat(@"Paused · %@ / %@", received, expected)
+                : (received.length
+                    ? LCLocalizedFormat(@"Paused · %@", received)
+                    : LCLocalized(@"Paused"));
             self.progressView.hidden = download.progress < 0;
-            self.progressHeight.constant = download.progress < 0 ? 0 : 4;
-            self.progressView.progress = (float)MAX(0, download.progress);
-            [self.primaryButton setTitle:LCLocalized(@"继续") forState:UIControlStateNormal];
-            [self.secondaryButton setTitle:LCLocalized(@"取消") forState:UIControlStateNormal];
+            self.progressHeight.constant = download.progress < 0 ? 0 : 6;
+            {
+                float value = (float)MAX(0, download.progress);
+                // Animate only a genuine in-place tick of the same
+                // download; first configure / reuse / state change
+                // sets the value directly (no re-animation).
+                BOOL animate = sameDownload && value > _shownProgress &&
+                    download.state == LCUpdaterAppDownloadStateDownloading;
+                [self.progressView setProgress:value animated:animate];
+                _shownProgress = value;
+            }
+            self.progressView.accessibilityValue = download.progress >= 0 ? [NSString stringWithFormat:@"%ld%%", (long)lround(download.progress * 100)] : nil;
+            [self.primaryButton setTitle:LCLocalized(@"Resume") forState:UIControlStateNormal];
+            self.primaryButton.accessibilityLabel =
+                LCLocalizedFormat(@"Resume %@", context);
+            [self.secondaryButton setTitle:LCLocalized(@"Cancel") forState:UIControlStateNormal];
             break;
         }
         case LCUpdaterAppDownloadStateFailed: {
             self.statusLabel.text = download.errorMessage.length
-                ? LCLocalizedFormat(@"下载失败：%@", download.errorMessage)
-                : LCLocalized(@"下载失败");
+                ? LCLocalizedFormat(@"Download failed: %@", download.errorMessage)
+                : LCLocalized(@"Download Failed");
             self.progressView.hidden = YES;
             self.progressHeight.constant = 0;
-            [self.primaryButton setTitle:LCLocalized(@"重试") forState:UIControlStateNormal];
-            [self.secondaryButton setTitle:LCLocalized(@"取消") forState:UIControlStateNormal];
+            [self.primaryButton setTitle:LCLocalized(@"Retry") forState:UIControlStateNormal];
+            self.primaryButton.accessibilityLabel =
+                LCLocalizedFormat(@"Retry %@", context);
+            [self.secondaryButton setTitle:LCLocalized(@"Cancel") forState:UIControlStateNormal];
             break;
         }
         default: {
@@ -4805,9 +8756,19 @@ static NSString *LCUpdaterDownloadsCompactSummary(void) {
             self.progressHeight.constant = 0;
             [self.primaryButton setTitle:@"" forState:UIControlStateNormal];
             [self.secondaryButton setTitle:@"" forState:UIControlStateNormal];
+            self.primaryButton.accessibilityLabel = nil;
+            self.secondaryButton.accessibilityLabel = nil;
             break;
         }
     }
+    if (download.state == LCUpdaterAppDownloadStateFailed ||
+        download.progress < 0) {
+        _shownProgress = 0;
+    }
+    return ![oldTitle isEqualToString:self.titleLabel.text ?: @""] ||
+        ![oldStatus isEqualToString:self.statusLabel.text ?: @""] ||
+        oldProgressHidden != self.progressView.hidden ||
+        fabs(oldProgressHeight - self.progressHeight.constant) > 0.5;
 }
 @end
 
@@ -4872,7 +8833,7 @@ static void LCUpdaterPresentAlertFromController(UIViewController *preferred, UIA
 - (void)viewDidLoad {
     [super viewDidLoad];
     _deletingPaths = [NSMutableSet set];
-    self.title = LCLocalized(@"下载");
+    self.title = LCLocalized(@"Download Manager");
     self.view.backgroundColor = [UIColor systemGroupedBackgroundColor];
     [self.tableView registerClass:[LCUpdaterDownloadCell class] forCellReuseIdentifier:@"download"];
     [self.tableView registerClass:[LCUpdaterAppCell class] forCellReuseIdentifier:@"app"];
@@ -4890,8 +8851,74 @@ static void LCUpdaterPresentAlertFromController(UIViewController *preferred, UIA
     [[LCUpdaterAppDownloadManager sharedManager] reconcileInstallHandoffs];
     [self reloadFromManager];
 }
+- (void)bindHandlersForDownloadCell:(LCUpdaterDownloadCell *)cell
+                           download:(LCUpdaterAppDownload *)download {
+    __weak typeof(self) weakSelf = self;
+    cell.primaryHandler = ^{
+        LCUpdaterDownloadsViewController *controller = weakSelf;
+        if (!controller) {
+            return;
+        }
+        LCUpdaterAppDownloadManager *manager = [LCUpdaterAppDownloadManager sharedManager];
+        if (download.state == LCUpdaterAppDownloadStateDownloading) {
+            [manager pauseDownload:download];
+        } else {
+            [manager resumeDownload:download];
+        }
+        [controller reloadFromManager];
+    };
+    cell.secondaryHandler = ^{
+        LCUpdaterDownloadsViewController *controller = weakSelf;
+        if (!controller) {
+            return;
+        }
+        [[LCUpdaterAppDownloadManager sharedManager] cancelDownload:download];
+        [controller reloadFromManager];
+    };
+}
 - (void)downloadsDidChange:(__unused NSNotification *)note {
-    if (!self.isViewLoaded) {
+    if (!self.isViewLoaded) return;
+    LCUpdaterAppDownloadManager *manager = [LCUpdaterAppDownloadManager sharedManager];
+    NSArray<LCUpdaterAppDownload *> *downloads = [manager allDownloads];
+    // Progress ticks: update visible cells in place, no reload churn.
+    // Same count is not enough — a finished download replaced by a new
+    // one (or a reorder) keeps the count but changes which download a
+    // row shows; reconfiguring in place would leave the cell's button
+    // handlers capturing the old download. Reload then.
+    BOOL sameIdentityAndOrder = downloads.count == _downloads.count;
+    if (sameIdentityAndOrder) {
+        for (NSUInteger i = 0; i < downloads.count; i++) {
+            if (downloads[i] != _downloads[i]) {
+                sameIdentityAndOrder = NO;
+                break;
+            }
+        }
+    }
+    if (sameIdentityAndOrder && downloads.count > 0) {
+        _downloads = downloads;
+        BOOL heightChanged = NO;
+        for (UITableViewCell *cell in self.tableView.visibleCells) {
+            NSIndexPath *ip = [self.tableView indexPathForCell:cell];
+            if (ip && ip.section == 0 && ip.row < (NSInteger)_downloads.count &&
+                [cell isKindOfClass:[LCUpdaterDownloadCell class]]) {
+                LCUpdaterDownloadCell *downloadCell = (LCUpdaterDownloadCell *)cell;
+                LCUpdaterAppDownload *download = _downloads[(NSUInteger)ip.row];
+                if ([downloadCell configureWithDownload:download]) {
+                    heightChanged = YES;
+                }
+                [self bindHandlersForDownloadCell:downloadCell download:download];
+            }
+        }
+        if (heightChanged) {
+            // Automatic-dimension rows keep their cached height until
+            // told otherwise; a status line wrapping to two lines or
+            // the progress bar appearing used to clip/jump. Recalc
+            // without animation so progress ticks don't bounce rows.
+            [UIView performWithoutAnimation:^{
+                [self.tableView beginUpdates];
+                [self.tableView endUpdates];
+            }];
+        }
         return;
     }
     [self reloadFromManager];
@@ -4917,10 +8944,10 @@ static void LCUpdaterPresentAlertFromController(UIViewController *preferred, UIA
 }
 - (NSString *)tableView:(UITableView *)tableView titleForHeaderInSection:(NSInteger)section {
     if (section == 0) {
-        return LCLocalized(@"进行中");
+        return LCLocalized(@"In Progress");
     }
     if (section == 1) {
-        return LCLocalized(@"已下载");
+        return LCLocalized(@"Downloaded");
     }
     return nil;
 }
@@ -4931,9 +8958,9 @@ static void LCUpdaterPresentAlertFromController(UIViewController *preferred, UIA
         if (size.length) {
             NSUInteger keep = LCUpdaterAppArchiveKeepCount();
             if (keep == 0) {
-                return LCLocalizedFormat(@"共 %@，安装成功后自动删除对应 IPA；失败、取消或暂时无法确认时会保留。总量上限 2 GB，超出时自动删除最旧的文件。", size);
+                return LCLocalizedFormat(@"Total: %@ · 2 GB cap", size);
             }
-            return LCLocalizedFormat(@"共 %@，每个应用保留最近 %lu 份，总量上限 2 GB，超出时自动删除最旧的文件。", size, (unsigned long)keep);
+            return LCLocalizedFormat(@"Total: %@ · Keep %lu per app · 2 GB cap", size, (unsigned long)keep);
         }
     }
     return nil;
@@ -4942,40 +8969,19 @@ static void LCUpdaterPresentAlertFromController(UIViewController *preferred, UIA
     if (indexPath.section == 0) {
         if (_downloads.count == 0) {
             LCUpdaterEmptyCell *empty = [tableView dequeueReusableCellWithIdentifier:@"empty" forIndexPath:indexPath];
-            [empty configureSymbol:@"arrow.down.circle" title:LCLocalized(@"暂无进行中的下载") detail:LCLocalized(@"点“更新”后，下载会在这里显示进度。") actionTitle:nil];
+            [empty configureSymbol:@"arrow.down.circle" title:LCLocalized(@"No downloads in progress") detail:nil actionTitle:nil];
             return empty;
         }
         LCUpdaterDownloadCell *cell = [tableView dequeueReusableCellWithIdentifier:@"download" forIndexPath:indexPath];
         LCUpdaterAppDownload *download = _downloads[indexPath.row];
         [cell configureWithDownload:download];
-        __weak typeof(self) weakSelf = self;
-        cell.primaryHandler = ^{
-            LCUpdaterDownloadsViewController *controller = weakSelf;
-            if (!controller) {
-                return;
-            }
-            LCUpdaterAppDownloadManager *manager = [LCUpdaterAppDownloadManager sharedManager];
-            if (download.state == LCUpdaterAppDownloadStateDownloading) {
-                [manager pauseDownload:download];
-            } else {
-                [manager resumeDownload:download];
-            }
-            [controller reloadFromManager];
-        };
-        cell.secondaryHandler = ^{
-            LCUpdaterDownloadsViewController *controller = weakSelf;
-            if (!controller) {
-                return;
-            }
-            [[LCUpdaterAppDownloadManager sharedManager] cancelDownload:download];
-            [controller reloadFromManager];
-        };
+        [self bindHandlersForDownloadCell:cell download:download];
         return cell;
     }
     if (indexPath.section == 1) {
         if (_archives.count == 0) {
             LCUpdaterEmptyCell *empty = [tableView dequeueReusableCellWithIdentifier:@"empty" forIndexPath:indexPath];
-            [empty configureSymbol:@"tray.and.arrow.down" title:LCLocalized(@"暂无已下载的 IPA") detail:LCLocalized(@"下载完成的 IPA 会保存在这里，之后不用重新下载就能安装或回退到旧版本。") actionTitle:nil];
+            [empty configureSymbol:@"tray.and.arrow.down" title:LCLocalized(@"No Downloaded IPAs") detail:nil actionTitle:nil];
             return empty;
         }
         LCUpdaterAppCell *cell = [tableView dequeueReusableCellWithIdentifier:@"app" forIndexPath:indexPath];
@@ -4986,7 +8992,7 @@ static void LCUpdaterPresentAlertFromController(UIViewController *preferred, UIA
                emphasizeNew:NO
                   secondary:nil
                      source:nil
-                actionTitle:LCLocalized(@"安装")
+                actionTitle:LCLocalized(@"Install")
                 actionStyle:LCPillStylePrimary];
         NSMutableArray<NSString *> *meta = [NSMutableArray array];
         NSString *size = LCFormatSize(@(archived.size));
@@ -4997,8 +9003,24 @@ static void LCUpdaterPresentAlertFromController(UIViewController *preferred, UIA
         if (date.length) {
             [meta addObject:date];
         }
+        if (archived.sourceLabel.length) {
+            [meta addObject:archived.sourceLabel];
+        }
         [cell setMetaText:[meta componentsJoinedByString:@" · "]];
-        [cell setActionAccessibilityLabel:LCLocalizedFormat(@"安装 %@ %@", archived.appName, archived.version)];
+        // Same app/version can be archived from several sources;
+        // the install button must say which source this copy is from.
+        [cell setActionAccessibilityLabel:archived.sourceLabel.length
+            ? LCLocalizedFormat(@"Install %@ %@ from %@", archived.appName,
+                               archived.version, archived.sourceLabel)
+            : LCLocalizedFormat(@"Install %@ %@", archived.appName,
+                                archived.version)];
+        NSMutableArray<NSString *> *accessible =
+            [NSMutableArray arrayWithObject:
+                [NSString stringWithFormat:@"%@ %@", archived.appName,
+                                           archived.version]];
+        [accessible addObjectsFromArray:meta];
+        cell.accessibilityLabel =
+            [accessible componentsJoinedByString:@", "];
         __weak typeof(self) weakSelf = self;
         cell.actionHandler = ^{
             LCUpdaterDownloadsViewController *controller = weakSelf;
@@ -5013,7 +9035,7 @@ static void LCUpdaterPresentAlertFromController(UIViewController *preferred, UIA
     if (!cell) {
         cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleDefault reuseIdentifier:@"clear"];
     }
-    cell.textLabel.text = LCLocalized(@"清空全部下载");
+    cell.textLabel.text = LCLocalized(@"Clear All Downloads");
     cell.textLabel.textColor = [UIColor systemRedColor];
     cell.textLabel.font = LCScaledFont(16, UIFontWeightRegular);
     cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
@@ -5030,6 +9052,70 @@ static void LCUpdaterPresentAlertFromController(UIViewController *preferred, UIA
     }
     LCUpdaterArchivedIPA *archived = _archives[indexPath.row];
     [self deleteArchivedIPA:archived];
+}
+- (UISwipeActionsConfiguration *)tableView:(UITableView *)tableView trailingSwipeActionsConfigurationForRowAtIndexPath:(NSIndexPath *)indexPath {
+    if (indexPath.section != 1 || indexPath.row >= (NSInteger)_archives.count) {
+        return nil;
+    }
+    LCUpdaterArchivedIPA *archived = _archives[indexPath.row];
+    __weak typeof(self) weakSelf = self;
+    UIContextualAction *deleteAction = [UIContextualAction contextualActionWithStyle:UIContextualActionStyleDestructive
+        title:LCLocalized(@"Delete")
+        handler:^(__unused UIContextualAction *action, __unused UIView *sourceView, void (^completionHandler)(BOOL)) {
+            [weakSelf deleteArchivedIPA:archived];
+            completionHandler(YES);
+        }];
+    UIContextualAction *share = [UIContextualAction contextualActionWithStyle:UIContextualActionStyleNormal
+        title:LCLocalized(@"Share")
+        handler:^(__unused UIContextualAction *action, UIView *sourceView, void (^completionHandler)(BOOL)) {
+            [weakSelf shareArchivedIPA:archived sourceView:sourceView];
+            completionHandler(YES);
+        }];
+    share.backgroundColor = [UIColor systemBlueColor];
+    UISwipeActionsConfiguration *config =
+        [UISwipeActionsConfiguration configurationWithActions:@[deleteAction, share]];
+    config.performsFirstActionWithFullSwipe = NO;
+    return config;
+}
+- (UIContextMenuConfiguration *)tableView:(UITableView *)tableView contextMenuConfigurationForRowAtIndexPath:(NSIndexPath *)indexPath point:(CGPoint)point {
+    if (indexPath.section != 1 || indexPath.row >= (NSInteger)_archives.count) {
+        return nil;
+    }
+    LCUpdaterArchivedIPA *archived = _archives[indexPath.row];
+    __weak typeof(self) weakSelf = self;
+    return [UIContextMenuConfiguration configurationWithIdentifier:nil
+        previewProvider:nil
+        actionProvider:^UIMenu *(__unused NSArray<UIMenuElement *> *suggestedActions) {
+            UIAction *share = [UIAction actionWithTitle:LCLocalized(@"Share")
+                image:[UIImage systemImageNamed:@"square.and.arrow.up"]
+                identifier:nil
+                handler:^(__unused UIAction *action) {
+                    UITableViewCell *cell = [tableView cellForRowAtIndexPath:indexPath];
+                    [weakSelf shareArchivedIPA:archived sourceView:cell ?: tableView];
+                }];
+            UIAction *deleteAction = [UIAction actionWithTitle:LCLocalized(@"Delete")
+                image:[UIImage systemImageNamed:@"trash"]
+                identifier:nil
+                handler:^(__unused UIAction *action) {
+                    [weakSelf deleteArchivedIPA:archived];
+                }];
+            deleteAction.attributes = UIMenuElementAttributesDestructive;
+            return [UIMenu menuWithTitle:@"" children:@[share, deleteAction]];
+        }];
+}
+- (void)shareArchivedIPA:(LCUpdaterArchivedIPA *)archived sourceView:(UIView *)sourceView {
+    if (!archived.filePath.length ||
+        ![[NSFileManager defaultManager] fileExistsAtPath:archived.filePath]) {
+        return;
+    }
+    NSURL *fileURL = [NSURL fileURLWithPath:archived.filePath];
+    UIActivityViewController *activity =
+        [[UIActivityViewController alloc] initWithActivityItems:@[fileURL]
+                                          applicationActivities:nil];
+    activity.popoverPresentationController.sourceView = sourceView ?: self.view;
+    activity.popoverPresentationController.sourceRect =
+        (sourceView ?: self.view).bounds;
+    [self presentViewController:activity animated:YES completion:nil];
 }
 - (void)clearDeletingPath:(NSString *)path {
     if (path.length) {
@@ -5055,15 +9141,15 @@ static void LCUpdaterPresentAlertFromController(UIViewController *preferred, UIA
     }];
 }
 - (void)presentArchiveDeleteError:(NSError *)error forArchived:(LCUpdaterArchivedIPA *)archived {
-    UIAlertController *alert = [UIAlertController alertControllerWithTitle:LCLocalized(@"无法删除 IPA")
+    UIAlertController *alert = [UIAlertController alertControllerWithTitle:LCLocalized(@"Unable to Delete IPA")
                                                                    message:error.localizedDescription
                                                             preferredStyle:UIAlertControllerStyleAlert];
-    [alert addAction:[UIAlertAction actionWithTitle:LCLocalized(@"好") style:UIAlertActionStyleDefault handler:nil]];
+    [alert addAction:[UIAlertAction actionWithTitle:LCLocalized(@"OK") style:UIAlertActionStyleDefault handler:nil]];
     BOOL retryable = [error.domain isEqualToString:LCUpdaterAppDownloadsDeleteErrorDomain] &&
         (error.code == LCUpdaterAppDownloadsDeleteErrorBusy || error.code == LCUpdaterAppDownloadsDeleteErrorFailed);
     if (retryable && archived) {
         __weak typeof(self) weakSelf = self;
-        [alert addAction:[UIAlertAction actionWithTitle:LCLocalized(@"重试") style:UIAlertActionStyleDefault handler:^(__unused UIAlertAction *action) {
+        [alert addAction:[UIAlertAction actionWithTitle:LCLocalized(@"Retry") style:UIAlertActionStyleDefault handler:^(__unused UIAlertAction *action) {
             [weakSelf deleteArchivedIPA:archived];
         }]];
     }
@@ -5097,7 +9183,7 @@ static void LCUpdaterPresentAlertFromController(UIViewController *preferred, UIA
         }
     }
     __weak typeof(self) weakSelf = self;
-    LCUpdaterConfirmInstall(self, archived.appName, installedVersion, archived.version, nil, nil, LCLocalized(@"安装"), nil, installedIcon, ^{
+    LCUpdaterConfirmInstall(self, archived.appName, installedVersion, archived.version, nil, nil, LCLocalized(@"Install"), nil, installedIcon, archived.filePath, archived.bundleIdentifier, ^{
         LCUpdaterDownloadsViewController *controller = weakSelf;
         if (!controller) {
             return;
@@ -5132,12 +9218,12 @@ static void LCUpdaterPresentAlertFromController(UIViewController *preferred, UIA
                 if (reloadController) {
                     [reloadController reloadFromManager];
                     NSString *message = deleteError
-                        ? LCLocalizedFormat(@"该 IPA 文件与下载记录不一致，且未能删除：%@", deleteError.localizedDescription)
-                        : LCLocalized(@"该 IPA 文件与下载记录不一致，已删除，请重新下载。");
-                    UIAlertController *damaged = [UIAlertController alertControllerWithTitle:LCLocalized(@"下载文件已损坏")
+                        ? LCLocalizedFormat(@"This IPA no longer matches its download record, and it could not be deleted: %@", deleteError.localizedDescription)
+                        : LCLocalized(@"This IPA file no longer matches its download record. It has been deleted; please download it again.");
+                    UIAlertController *damaged = [UIAlertController alertControllerWithTitle:LCLocalized(@"Downloaded File Damaged")
                                                                                      message:message
                                                                               preferredStyle:UIAlertControllerStyleAlert];
-                    [damaged addAction:[UIAlertAction actionWithTitle:LCLocalized(@"好") style:UIAlertActionStyleDefault handler:nil]];
+                    [damaged addAction:[UIAlertAction actionWithTitle:LCLocalized(@"OK") style:UIAlertActionStyleDefault handler:nil]];
                     LCUpdaterPresentAlertFromController(reloadController, damaged);
                 }
             }];
@@ -5146,11 +9232,11 @@ static void LCUpdaterPresentAlertFromController(UIViewController *preferred, UIA
 }
 - (void)confirmClearAll {
     __weak typeof(self) weakSelf = self;
-    UIAlertController *alert = [UIAlertController alertControllerWithTitle:LCLocalized(@"清空全部下载？")
-                                                                   message:LCLocalized(@"将删除所有可删除的已下载 IPA；仍在安装保护中的文件会保留并说明原因。")
+    UIAlertController *alert = [UIAlertController alertControllerWithTitle:LCLocalized(@"Clear All Downloads?")
+                                                                   message:LCLocalized(@"Deletes all deletable downloaded IPAs. Install-protected files are kept, with an explanation.")
                                                             preferredStyle:UIAlertControllerStyleAlert];
-    [alert addAction:[UIAlertAction actionWithTitle:LCLocalized(@"取消") style:UIAlertActionStyleCancel handler:nil]];
-    [alert addAction:[UIAlertAction actionWithTitle:LCLocalized(@"清空") style:UIAlertActionStyleDestructive handler:^(__unused UIAlertAction *action) {
+    [alert addAction:[UIAlertAction actionWithTitle:LCLocalized(@"Cancel") style:UIAlertActionStyleCancel handler:nil]];
+    [alert addAction:[UIAlertAction actionWithTitle:LCLocalized(@"Clear") style:UIAlertActionStyleDestructive handler:^(__unused UIAlertAction *action) {
         LCUpdaterDownloadsViewController *controller = weakSelf;
         if (!controller) {
             return;
@@ -5164,15 +9250,15 @@ static void LCUpdaterPresentAlertFromController(UIViewController *preferred, UIA
             if (skippedMessages.count > 0) {
                 NSString *details = LCUpdaterTruncatedNameList(skippedMessages);
                 NSString *message = deletedCount > 0
-                    ? LCLocalizedFormat(@"已删除 %lu 个文件，以下文件未删除：\n%@", (unsigned long)deletedCount, details)
-                    : LCLocalizedFormat(@"以下文件未删除：\n%@", details);
+                    ? LCLocalizedFormat(@"Files deleted: %lu. Not deleted:\n%@", (unsigned long)deletedCount, details)
+                    : LCLocalizedFormat(@"Not deleted:\n%@", details);
                 NSString *title = deletedCount > 0
-                    ? LCLocalized(@"部分文件未删除")
-                    : LCLocalized(@"无法删除 IPA");
+                    ? LCLocalized(@"Some Files Were Not Deleted")
+                    : LCLocalized(@"Unable to Delete IPA");
                 UIAlertController *partial = [UIAlertController alertControllerWithTitle:title
                                                                                  message:message
                                                                           preferredStyle:UIAlertControllerStyleAlert];
-                [partial addAction:[UIAlertAction actionWithTitle:LCLocalized(@"好") style:UIAlertActionStyleDefault handler:nil]];
+                [partial addAction:[UIAlertAction actionWithTitle:LCLocalized(@"OK") style:UIAlertActionStyleDefault handler:nil]];
                 LCUpdaterPresentAlertFromController(strongController, partial);
             }
         }];
@@ -5200,8 +9286,6 @@ static BOOL LCUpdaterMatchMatchesQuery(LCAppUpdateMatch *match, NSString *query)
 }
 
 static void LCApplyBrowseButtonFont(UIButtonConfiguration *config);
-static CGFloat LCUpdaterMeasuredTextHeight(NSString *text, UIFont *font,
-                                           CGFloat width, NSUInteger maxLines);
 
 typedef NS_ENUM(NSInteger, LCUpdaterInstalledFilter) {
     LCUpdaterInstalledFilterAll = 0,
@@ -5210,23 +9294,60 @@ typedef NS_ENUM(NSInteger, LCUpdaterInstalledFilter) {
     LCUpdaterInstalledFilterUnmatched,
 };
 
-@interface LCUpdaterInstalledViewController : UIViewController <UISearchResultsUpdating,
+/// Recent search queries (max 8), shared by Installed/Sources.
+/// Shown as search suggestions when the field is empty (iOS 16+);
+/// saved on Search button / dismiss with a non-empty query.
+static NSString *const kLCUpdaterSearchHistoryKey = @"LCAppUpdaterSearchHistory";
+static NSArray<NSString *> *LCUpdaterSearchHistory(void) {
+    NSArray *stored = [[NSUserDefaults standardUserDefaults]
+        arrayForKey:kLCUpdaterSearchHistoryKey];
+    NSMutableArray<NSString *> *result = [NSMutableArray array];
+    for (id item in stored) {
+        if ([item isKindOfClass:[NSString class]] && [item length]) {
+            [result addObject:item];
+        }
+    }
+    return result;
+}
+static void LCUpdaterRecordSearchQuery(NSString *query) {
+    NSString *trimmed = [query stringByTrimmingCharactersInSet:
+        [NSCharacterSet whitespaceAndNewlineCharacterSet]];
+    if (trimmed.length < 2) return;
+    NSMutableArray<NSString *> *history =
+        [LCUpdaterSearchHistory() mutableCopy];
+    [history removeObject:trimmed];
+    [history insertObject:trimmed atIndex:0];
+    while (history.count > 8) [history removeLastObject];
+    [[NSUserDefaults standardUserDefaults] setObject:history
+                                              forKey:kLCUpdaterSearchHistoryKey];
+}
+static void LCUpdaterApplySearchSuggestions(UISearchController *search) {
+    if (@available(iOS 16.0, *)) {
+        NSMutableArray<UISearchSuggestionItem *> *items = [NSMutableArray array];
+        for (NSString *query in LCUpdaterSearchHistory()) {
+            UISearchSuggestionItem *item =
+                [[UISearchSuggestionItem alloc] initWithLocalizedSuggestion:query];
+            item.representedObject = query;
+            [items addObject:item];
+        }
+        search.searchSuggestions = items;
+    }
+}
+
+@interface LCUpdaterInstalledViewController : UIViewController <UISearchResultsUpdating, UISearchBarDelegate, UISearchControllerDelegate,
     UITableViewDataSource, UITableViewDelegate,
     UICollectionViewDataSource, UICollectionViewDelegateFlowLayout>
 /// Floating-button entry: land on the Updates filter when updates exist.
 - (void)showUpdatesFilter;
 @end
 
-@interface LCUpdaterInstalledManageViewController : UITableViewController
-- (instancetype)initWithApp:(LCInstalledApp *)app match:(LCAppUpdateMatch * _Nullable)match;
-@end
-
 /// Installed page, rebuilt to mirror Sources: status filter pills,
-/// one-row sort/layout/count toolbar, list/grid/card layouts sharing
+/// one-row sort/layout/count toolbar, list/grid layouts sharing
 /// the browse layout preference. Tap opens version history; the list
-/// Manage pill and long-press context menu open the Manage page.
+/// Detail header gear and long-press context menu open the Manage page.
 @implementation LCUpdaterInstalledViewController {
     LCUpdaterSnapshot *_snapshot;
+    NSString *_lastDisplaySignature;
     NSDictionary<NSString *, LCUpdaterSourceDisplayIdentity *> *_displayMap;
     UISearchController *_search;
     LCUpdaterInstalledFilter _filter;
@@ -5247,21 +9368,25 @@ typedef NS_ENUM(NSInteger, LCUpdaterInstalledFilter) {
     UIRefreshControl *_collectionRefresh;
     CGFloat _lastLayoutWidth;
     LCUpdaterTopBarCollapser *_topCollapser;
+    BOOL _autoLinkInFlight;
 }
 - (void)loadView {
     self.view = [[LCUpdaterExpandedHitRootView alloc] initWithFrame:UIScreen.mainScreen.bounds];
 }
 - (void)viewDidLoad {
     [super viewDidLoad];
-    self.title = LCLocalized(@"已安装");
+    self.title = LCLocalized(@"Installed");
     self.view.backgroundColor = [UIColor systemGroupedBackgroundColor];
-    self.navigationItem.leftBarButtonItem = LCSymbolBarItem(@"xmark", LCLocalized(@"关闭"), self, @selector(close));
-    self.navigationItem.rightBarButtonItem = LCSymbolBarItem(@"arrow.clockwise", LCLocalized(@"刷新"), self, @selector(manualRefresh));
+    self.navigationItem.leftBarButtonItem = LCSymbolBarItem(@"xmark", LCLocalized(@"Close"), self, @selector(close));
+    [self refreshNavigationButtons];
     _search = [[UISearchController alloc] initWithSearchResultsController:nil];
     _search.searchResultsUpdater = self;
+    _search.delegate = self;
+    _search.searchBar.delegate = self;
+    LCUpdaterApplySearchSuggestions(_search);
     _search.obscuresBackgroundDuringPresentation = NO;
     _search.automaticallyShowsCancelButton = YES;
-    _search.searchBar.placeholder = LCLocalized(@"搜索应用、包名或来源");
+    _search.searchBar.placeholder = LCLocalized(@"Search apps, bundle IDs, or sources");
     _search.searchBar.searchBarStyle = UISearchBarStyleMinimal;
     self.navigationItem.searchController = _search;
     // Search bar and inline title stay fixed: the native large-title/
@@ -5292,11 +9417,11 @@ typedef NS_ENUM(NSInteger, LCUpdaterInstalledFilter) {
     _pillStack.translatesAutoresizingMaskIntoConstraints = NO;
     [_pillScrollView addSubview:_pillStack];
     [NSLayoutConstraint activateConstraints:@[
-        [_pillScrollView.heightAnchor constraintEqualToConstant:40],
+        [_pillScrollView.heightAnchor constraintEqualToConstant:36],
         [_pillStack.leadingAnchor constraintEqualToAnchor:_pillScrollView.contentLayoutGuide.leadingAnchor constant:14],
         [_pillStack.trailingAnchor constraintEqualToAnchor:_pillScrollView.contentLayoutGuide.trailingAnchor constant:-14],
-        [_pillStack.topAnchor constraintEqualToAnchor:_pillScrollView.contentLayoutGuide.topAnchor constant:4],
-        [_pillStack.bottomAnchor constraintEqualToAnchor:_pillScrollView.contentLayoutGuide.bottomAnchor constant:-4]
+        [_pillStack.topAnchor constraintEqualToAnchor:_pillScrollView.contentLayoutGuide.topAnchor constant:2],
+        [_pillStack.bottomAnchor constraintEqualToAnchor:_pillScrollView.contentLayoutGuide.bottomAnchor constant:-2]
     ]];
     for (NSInteger i = 0; i < 4; i++) {
         UIButton *pill = [self pillButtonForFilter:(LCUpdaterInstalledFilter)i];
@@ -5311,7 +9436,7 @@ typedef NS_ENUM(NSInteger, LCUpdaterInstalledFilter) {
     UIStackView *topStack = [[UIStackView alloc] initWithArrangedSubviews:@[
         _headerContainer, pillRow]];
     topStack.axis = UILayoutConstraintAxisVertical;
-    topStack.spacing = 6;
+    topStack.spacing = 3;
     topStack.translatesAutoresizingMaskIntoConstraints = NO;
     [self.view addSubview:topStack];
     _topCollapser = [[LCUpdaterTopBarCollapser alloc] initWithStack:topStack hostView:self.view];
@@ -5341,7 +9466,6 @@ typedef NS_ENUM(NSInteger, LCUpdaterInstalledFilter) {
     _collectionView.backgroundColor = [UIColor systemGroupedBackgroundColor];
     _collectionView.alwaysBounceVertical = YES;
     [_collectionView registerClass:[LCUpdaterBrowseGridCell class] forCellWithReuseIdentifier:@"grid"];
-    [_collectionView registerClass:[LCUpdaterBrowseCardCell class] forCellWithReuseIdentifier:@"card"];
     _collectionRefresh = [[UIRefreshControl alloc] init];
     [_collectionRefresh addTarget:self action:@selector(manualRefresh) forControlEvents:UIControlEventValueChanged];
     _collectionView.refreshControl = _collectionRefresh;
@@ -5349,7 +9473,7 @@ typedef NS_ENUM(NSInteger, LCUpdaterInstalledFilter) {
 
     UILayoutGuide *safe = self.view.safeAreaLayoutGuide;
     [NSLayoutConstraint activateConstraints:@[
-        [topStack.topAnchor constraintEqualToAnchor:safe.topAnchor constant:4],
+        [topStack.topAnchor constraintEqualToAnchor:safe.topAnchor constant:2],
         [topStack.leadingAnchor constraintEqualToAnchor:self.view.leadingAnchor],
         [topStack.trailingAnchor constraintEqualToAnchor:self.view.trailingAnchor],
         [_tableView.topAnchor constraintEqualToAnchor:safe.topAnchor],
@@ -5367,6 +9491,7 @@ typedef NS_ENUM(NSInteger, LCUpdaterInstalledFilter) {
     // Registered after applySnapshot so the header height (and thus
     // the content inset) is known before first layout/display.
     [self.view bringSubviewToFront:topStack];
+    [self.view layoutIfNeeded];
     [_topCollapser registerScrollView:_tableView];
     [_topCollapser registerScrollView:_collectionView];
     if (!_snapshot) {
@@ -5432,10 +9557,19 @@ typedef NS_ENUM(NSInteger, LCUpdaterInstalledFilter) {
     }
 }
 - (void)applySnapshot:(LCUpdaterSnapshot *)snapshot {
-    _snapshot = snapshot;
-    _displayMap = LCUpdaterSourceDisplayMap(snapshot);
+    NSString *signature = LCUpdaterSnapshotDisplaySignature(snapshot);
     [_tableRefresh endRefreshing];
     [_collectionRefresh endRefreshing];
+    [_topCollapser refreshMetrics];
+    if (signature.length && [signature isEqualToString:_lastDisplaySignature]) {
+        // Badge-poll tick with no display change. Keep the old
+        // snapshot object: displayed items are its objects and
+        // statusOfItem: identity-checks against _snapshot.updates.
+        return;
+    }
+    _snapshot = snapshot;
+    _lastDisplaySignature = signature;
+    _displayMap = LCUpdaterSourceDisplayMap(snapshot);
     [self rebuildItems];
     [self refreshWarningHeader];
     [self reloadContent];
@@ -5469,13 +9603,25 @@ typedef NS_ENUM(NSInteger, LCUpdaterInstalledFilter) {
                        LCUpdaterStringContainsQuery(app.remark, query);
         if (matches) { [unmatched addObject:app]; }
     }
+    NSUInteger visibleUpdates = 0;
+    for (LCAppUpdateMatch *match in updates) {
+        if (!match.ignored) {
+            visibleUpdates++;
+        }
+    }
     _counts[LCUpdaterInstalledFilterAll] = updates.count + latest.count + unmatched.count;
-    _counts[LCUpdaterInstalledFilterUpdates] = updates.count;
+    _counts[LCUpdaterInstalledFilterUpdates] = visibleUpdates;
     _counts[LCUpdaterInstalledFilterLatest] = latest.count;
     _counts[LCUpdaterInstalledFilterUnmatched] = unmatched.count;
     NSMutableArray *items = [NSMutableArray array];
     switch (_filter) {
-        case LCUpdaterInstalledFilterUpdates: [items addObjectsFromArray:updates]; break;
+        case LCUpdaterInstalledFilterUpdates:
+            for (LCAppUpdateMatch *match in updates) {
+                if (!match.ignored) {
+                    [items addObject:match];
+                }
+            }
+            break;
         case LCUpdaterInstalledFilterLatest: [items addObjectsFromArray:latest]; break;
         case LCUpdaterInstalledFilterUnmatched: [items addObjectsFromArray:unmatched]; break;
         case LCUpdaterInstalledFilterAll:
@@ -5554,11 +9700,11 @@ typedef NS_ENUM(NSInteger, LCUpdaterInstalledFilter) {
 #pragma mark - Pills & toolbar
 - (NSString *)titleForFilter:(LCUpdaterInstalledFilter)filter {
     switch (filter) {
-        case LCUpdaterInstalledFilterUpdates: return LCLocalized(@"可更新");
-        case LCUpdaterInstalledFilterLatest: return LCLocalized(@"已是最新");
-        case LCUpdaterInstalledFilterUnmatched: return LCLocalized(@"未匹配软件源");
+        case LCUpdaterInstalledFilterUpdates: return LCLocalized(@"Updates");
+        case LCUpdaterInstalledFilterLatest: return LCLocalized(@"Up to date");
+        case LCUpdaterInstalledFilterUnmatched: return LCLocalized(@"No matching source");
         case LCUpdaterInstalledFilterAll:
-        default: return LCLocalized(@"全部");
+        default: return LCLocalized(@"All");
     }
 }
 - (UIButton *)pillButtonForFilter:(LCUpdaterInstalledFilter)filter {
@@ -5594,7 +9740,7 @@ typedef NS_ENUM(NSInteger, LCUpdaterInstalledFilter) {
         config.titleLineBreakMode = NSLineBreakByTruncatingTail;
         LCApplyBrowseButtonFont(config);
         button.configuration = config;
-        button.accessibilityLabel = LCLocalizedFormat(@"%@，%lu 个应用", base, (unsigned long)_counts[i]);
+        button.accessibilityLabel = LCLocalizedFormat(@"%@, Apps: %lu", base, (unsigned long)_counts[i]);
         button.accessibilityTraits = selected
             ? (UIAccessibilityTraitButton | UIAccessibilityTraitSelected)
             : UIAccessibilityTraitButton;
@@ -5610,9 +9756,229 @@ typedef NS_ENUM(NSInteger, LCUpdaterInstalledFilter) {
     }
     [self selectFilter:LCUpdaterInstalledFilterUpdates];
 }
+- (void)refreshNavigationButtons {
+    NSMutableArray<UIBarButtonItem *> *items = [NSMutableArray arrayWithObject:
+        LCSymbolBarItem(@"arrow.clockwise", LCLocalized(@"Refresh"), self,
+                        @selector(manualRefresh))];
+    if (_filter == LCUpdaterInstalledFilterUnmatched) {
+        UIBarButtonItem *autoLink = [[UIBarButtonItem alloc]
+            initWithTitle:LCLocalized(@"Auto-Link")
+                    style:UIBarButtonItemStylePlain
+                   target:self
+                   action:@selector(confirmAutoLinkUnmatched)];
+        autoLink.accessibilityLabel = LCLocalized(@"Auto-Link Unmatched Apps?");
+        [items addObject:autoLink];
+    }
+    self.navigationItem.rightBarButtonItems = items;
+}
+
+/// Batch auto-link, effective for unmatched apps: the matcher
+/// already aggregates every exact bundle-ID match in the loaded
+/// library, so an unmatched app by definition has no candidate
+/// there — planning against the current snapshot alone could
+/// almost never link anything. Instead this first force-fetches
+/// every configured source (including failed / not-yet-loaded
+/// JSON sources and GitHub repos), then plans against the fresh
+/// library plus the configured repo list (a repo with a stored
+/// bundle ID is a candidate even if its fetch still fails; the
+/// binding takes effect once it loads). Only exact, declared
+/// bundle IDs count: a GitHub app whose bundle ID was merely
+/// suggested from its name is not a candidate. Ambiguous apps —
+/// the same bundle ID in more than one distinct source — are
+/// skipped, never guessed; apps with an existing link are never
+/// overwritten. Sources that still fail to load are reported, so
+/// "no exact match" is not overstated.
+- (void)confirmAutoLinkUnmatched {
+    if (_autoLinkInFlight) {
+        return;
+    }
+    NSMutableArray<NSString *> *originalUnmatched = [NSMutableArray array];
+    for (LCInstalledApp *app in _snapshot.unmatchedApps ?: @[]) {
+        if (app.bundleIdentifier.length) {
+            [originalUnmatched addObject:app.bundleIdentifier];
+        }
+    }
+    _autoLinkInFlight = YES;
+    if (!_tableView.hidden) {
+        [_tableRefresh beginRefreshing];
+    } else if (!_collectionView.hidden) {
+        [_collectionRefresh beginRefreshing];
+    }
+    __weak typeof(self) weakSelf = self;
+    [[LCUpdaterService sharedService]
+        refreshAllWithCompletion:^(LCUpdaterSnapshot *snapshot) {
+        LCUpdaterInstalledViewController *controller = weakSelf;
+        if (!controller) {
+            return;
+        }
+        controller->_autoLinkInFlight = NO;
+        [controller->_tableRefresh endRefreshing];
+        [controller->_collectionRefresh endRefreshing];
+        [[LCUpdaterUI sharedUI] updateBadgeWithSnapshot:snapshot];
+        [[NSNotificationCenter defaultCenter]
+            postNotificationName:LCUpdaterSnapshotDidRefreshNotification
+                          object:snapshot];
+        [controller applySnapshot:snapshot];
+        [controller presentAutoLinkPlanForUnmatched:originalUnmatched
+                                           snapshot:snapshot];
+    }];
+}
+
+- (void)presentAutoLinkPlanForUnmatched:(NSArray<NSString *> *)originalUnmatched
+                               snapshot:(LCUpdaterSnapshot *)snapshot {
+    LCUpdaterService *service = [LCUpdaterService sharedService];
+    NSMutableSet<NSString *> *stillInstalled = [NSMutableSet set];
+    for (LCInstalledApp *app in snapshot.installedApps ?: @[]) {
+        if (app.bundleIdentifier.length) {
+            [stillInstalled addObject:app.bundleIdentifier.lowercaseString];
+        }
+    }
+    NSMutableArray<NSString *> *unmatched = [NSMutableArray array];
+    NSMutableSet<NSString *> *alreadyLinked = [NSMutableSet set];
+    for (NSString *bundleID in originalUnmatched) {
+        if (![stillInstalled containsObject:bundleID.lowercaseString]) {
+            continue;
+        }
+        [unmatched addObject:bundleID];
+        if ([service appBindingForBundleIdentifier:bundleID]) {
+            [alreadyLinked addObject:bundleID];
+        }
+    }
+    NSMutableDictionary<NSString *, LCGitHubRepo *> *reposByName =
+        [NSMutableDictionary dictionary];
+    for (LCGitHubRepo *repo in [service gitHubRepos]) {
+        reposByName[repo.fullName.lowercaseString] = repo;
+    }
+    NSMutableArray<NSDictionary *> *candidates = [NSMutableArray array];
+    for (LCSourceApp *sourceApp in snapshot.library ?: @[]) {
+        if (!sourceApp.bundleIdentifier.length) {
+            continue;
+        }
+        NSMutableDictionary *binding = [NSMutableDictionary dictionary];
+        NSString *key = nil;
+        if (sourceApp.isGitHub) {
+            if (!sourceApp.gitHubFullName.length) {
+                continue;
+            }
+            // Exact only: skip a bundle ID suggested from the repo
+            // name; the stored bundle ID is the declared one.
+            LCGitHubRepo *repo =
+                reposByName[sourceApp.gitHubFullName.lowercaseString];
+            if (!repo.bundleIdentifier.length ||
+                [repo.bundleIdentifier
+                    caseInsensitiveCompare:sourceApp.bundleIdentifier] !=
+                    NSOrderedSame) {
+                continue;
+            }
+            binding[@"kind"] = @"github";
+            binding[@"repo"] = sourceApp.gitHubFullName;
+            binding[@"sourceName"] = sourceApp.sourceName ?: @"";
+            key = [@"github:" stringByAppendingString:
+                sourceApp.gitHubFullName.lowercaseString];
+        } else {
+            NSString *url = LCUpdaterCanonicalArchiveURLString(
+                sourceApp.sourceURL);
+            if (!url.length) {
+                continue;
+            }
+            binding[@"kind"] = @"json";
+            binding[@"url"] = url;
+            binding[@"sourceName"] = sourceApp.sourceName ?: @"";
+            key = [NSString stringWithFormat:@"json:%@|%@",
+                url, (sourceApp.name ?: @"").lowercaseString];
+        }
+        binding[@"appName"] = sourceApp.name ?: @"";
+        [candidates addObject:@{
+            @"bundleID": sourceApp.bundleIdentifier,
+            @"key": key,
+            @"binding": binding,
+        }];
+    }
+    for (LCGitHubRepo *repo in [service gitHubRepos]) {
+        if (!repo.bundleIdentifier.length) {
+            continue;
+        }
+        [candidates addObject:@{
+            @"bundleID": repo.bundleIdentifier,
+            @"key": [@"github:" stringByAppendingString:
+                repo.fullName.lowercaseString],
+            @"binding": @{
+                @"kind": @"github",
+                @"repo": repo.fullName,
+                @"sourceName": [NSString stringWithFormat:@"GitHub · %@",
+                                 repo.fullName],
+                @"appName": repo.displayName.length
+                    ? repo.displayName : repo.repo,
+            },
+        }];
+    }
+    NSUInteger notLoaded = 0;
+    for (LCSourceStatus *status in LCUpdaterAllSourceStatuses(snapshot)) {
+        if (status.errorMessage.length && status.apps.count == 0) {
+            notLoaded++;
+        }
+    }
+    LCUpdaterAutoLinkPlan *plan =
+        LCUpdaterPlanAutoLinks(unmatched, candidates, alreadyLinked);
+    NSMutableArray<NSString *> *lines = [NSMutableArray arrayWithObjects:
+        LCLocalized(@"Only exact bundle ID matches are linked. Ambiguous apps are skipped."),
+        LCLocalizedFormat(@"Will link: %lu", (unsigned long)plan.links.count),
+        LCLocalizedFormat(@"Ambiguous (skipped): %lu",
+                          (unsigned long)plan.ambiguousCount),
+        LCLocalizedFormat(@"No exact match: %lu",
+                          (unsigned long)plan.noMatchCount),
+        nil];
+    if (plan.alreadyLinkedCount > 0) {
+        [lines addObject:LCLocalizedFormat(@"Already linked: %lu",
+            (unsigned long)plan.alreadyLinkedCount)];
+    }
+    if (notLoaded > 0) {
+        [lines addObject:LCLocalizedFormat(@"Sources not loaded: %lu",
+            (unsigned long)notLoaded)];
+    }
+    UIAlertController *alert = [UIAlertController
+        alertControllerWithTitle:LCLocalized(@"Auto-Link Unmatched Apps?")
+                         message:[lines componentsJoinedByString:@"\n"]
+                  preferredStyle:UIAlertControllerStyleAlert];
+    [alert addAction:[UIAlertAction actionWithTitle:LCLocalized(@"Cancel")
+        style:UIAlertActionStyleCancel handler:nil]];
+    __weak typeof(self) weakSelf = self;
+    UIAlertAction *confirm = [UIAlertAction
+        actionWithTitle:LCLocalized(@"Auto-Link")
+                  style:UIAlertActionStyleDefault
+                handler:^(__unused UIAlertAction *action) {
+        LCUpdaterInstalledViewController *controller = weakSelf;
+        if (!controller) {
+            return;
+        }
+        for (NSDictionary *link in plan.links) {
+            [[LCUpdaterService sharedService]
+                saveAppBinding:link[@"binding"]
+                forBundleIdentifier:link[@"bundleID"]];
+        }
+        LCUpdaterNotifyHaptic(YES);
+        LCUpdaterRefreshAfterSourceChange();
+        UIAlertController *result = [UIAlertController
+            alertControllerWithTitle:LCLocalized(@"Auto-Link")
+            message:[NSString stringWithFormat:@"%@\n%@",
+                LCLocalizedFormat(@"Apps linked: %lu",
+                    (unsigned long)plan.links.count),
+                LCLocalizedFormat(@"Ambiguous (skipped): %lu",
+                    (unsigned long)plan.ambiguousCount)]
+            preferredStyle:UIAlertControllerStyleAlert];
+        [result addAction:[UIAlertAction actionWithTitle:LCLocalized(@"OK")
+            style:UIAlertActionStyleDefault handler:nil]];
+        LCUpdaterPresentResult(controller, result);
+    }];
+    confirm.enabled = plan.links.count > 0;
+    [alert addAction:confirm];
+    alert.preferredAction = confirm.enabled ? confirm : nil;
+    [self presentViewController:alert animated:YES completion:nil];
+}
 - (void)selectFilter:(LCUpdaterInstalledFilter)filter {
     if (filter == _filter) { return; }
     _filter = filter;
+    [self refreshNavigationButtons];
     LCUpdaterLightHaptic();
     [self rebuildItems];
     [self reloadContent];
@@ -5626,16 +9992,15 @@ typedef NS_ENUM(NSInteger, LCUpdaterInstalledFilter) {
 }
 - (NSString *)layoutTitle:(LCUpdaterBrowseLayout)layout {
     switch (layout) {
-        case LCUpdaterBrowseLayoutGrid3: return LCLocalized(@"3 列网格");
-        case LCUpdaterBrowseLayoutGrid4: return LCLocalized(@"4 列网格");
-        case LCUpdaterBrowseLayoutCards: return LCLocalized(@"横排卡片");
+        case LCUpdaterBrowseLayoutGrid3: return LCLocalized(@"3-Column Grid");
+        case LCUpdaterBrowseLayoutGrid4: return LCLocalized(@"4-Column Grid");
         case LCUpdaterBrowseLayoutList:
-        default: return LCLocalized(@"列表");
+        default: return LCLocalized(@"List");
     }
 }
 - (void)refreshControlMenus {
     __weak typeof(self) weakSelf = self;
-    NSArray<NSString *> *sortTitles = @[LCLocalized(@"默认排序"), LCLocalized(@"名称 A–Z")];
+    NSArray<NSString *> *sortTitles = @[LCLocalized(@"Default Order"), LCLocalized(@"Name A–Z")];
     NSMutableArray<UIMenuElement *> *sortActions = [NSMutableArray array];
     for (NSInteger i = 0; i < 2; i++) {
         BOOL byName = i == 1;
@@ -5656,14 +10021,14 @@ typedef NS_ENUM(NSInteger, LCUpdaterInstalledFilter) {
         [sortActions addObject:action];
     }
     _sortLayoutControl.sortButton.menu =
-        [UIMenu menuWithTitle:LCLocalized(@"排序") children:sortActions];
+        [UIMenu menuWithTitle:LCLocalized(@"Sort") children:sortActions];
     [_sortLayoutControl setSortSymbol:@"arrow.up.arrow.down"
                                 value:sortTitles[_sortByName ? 1 : 0]];
 
     NSArray<NSNumber *> *layouts = @[@(LCUpdaterBrowseLayoutList), @(LCUpdaterBrowseLayoutGrid3),
-                                     @(LCUpdaterBrowseLayoutGrid4), @(LCUpdaterBrowseLayoutCards)];
+                                     @(LCUpdaterBrowseLayoutGrid4)];
     NSArray<NSString *> *layoutSymbols = @[@"list.bullet", @"square.grid.3x3.fill",
-                                           @"square.grid.4x3.fill", @"rectangle.stack.fill"];
+                                           @"square.grid.4x3.fill"];
     NSMutableArray<UIMenuElement *> *layoutActions = [NSMutableArray array];
     for (NSUInteger i = 0; i < layouts.count; i++) {
         LCUpdaterBrowseLayout layout = (LCUpdaterBrowseLayout)layouts[i].integerValue;
@@ -5685,9 +10050,26 @@ typedef NS_ENUM(NSInteger, LCUpdaterInstalledFilter) {
         [layoutActions addObject:action];
     }
     _sortLayoutControl.layoutButton.menu =
-        [UIMenu menuWithTitle:LCLocalized(@"布局") children:layoutActions];
+        [UIMenu menuWithTitle:LCLocalized(@"Layout") children:layoutActions];
     [_sortLayoutControl setLayoutSymbol:layoutSymbols[(NSUInteger)_layout]
                                   value:[self layoutTitle:_layout]];
+}
+- (void)searchBarSearchButtonClicked:(UISearchBar *)searchBar {
+    LCUpdaterRecordSearchQuery(searchBar.text);
+    LCUpdaterApplySearchSuggestions(_search);
+}
+- (void)didDismissSearchController:(UISearchController *)searchController {
+    LCUpdaterRecordSearchQuery(searchController.searchBar.text);
+    LCUpdaterApplySearchSuggestions(_search);
+}
+- (void)searchController:(UISearchController *)searchController
+    didSelectSearchSuggestion:(UISearchSuggestionItem *)searchSuggestion
+    API_AVAILABLE(ios(16.0)) {
+    NSString *query = searchSuggestion.representedObject;
+    if ([query isKindOfClass:[NSString class]]) {
+        searchController.searchBar.text = query;
+        [self updateSearchResultsForSearchController:searchController];
+    }
 }
 - (void)updateSearchResultsForSearchController:(UISearchController *)searchController {
     [self rebuildItems];
@@ -5720,12 +10102,15 @@ typedef NS_ENUM(NSInteger, LCUpdaterInstalledFilter) {
     switch ([self statusOfItem:item]) {
         case LCUpdaterInstalledFilterUpdates: {
             LCAppUpdateMatch *match = (LCAppUpdateMatch *)item;
+            if (match.ignored) {
+                return LCLocalized(@"Ignored");
+            }
             LCUpdaterTargetResolution *resolution = LCUpdaterResolutionForMatch(match);
-            return LCLocalizedFormat(@"更新到 %@",
+            return LCLocalizedFormat(@"Update to %@",
                 LCUpdaterResolutionVersionString(resolution, match.installed.version));
         }
-        case LCUpdaterInstalledFilterLatest: return LCLocalized(@"已是最新");
-        default: return LCLocalized(@"未匹配软件源");
+        case LCUpdaterInstalledFilterLatest: return LCLocalized(@"Up to date");
+        default: return LCLocalized(@"No matching source");
     }
 }
 - (void)openVersionsForItem:(id)item {
@@ -5746,6 +10131,24 @@ typedef NS_ENUM(NSInteger, LCUpdaterInstalledFilter) {
         [[LCUpdaterInstalledManageViewController alloc] initWithApp:app match:match];
     [self.navigationController pushViewController:page animated:YES];
 }
+- (void)startUpdateForMatch:(LCAppUpdateMatch *)match {
+    LCUpdaterTargetResolution *resolution = LCUpdaterResolutionForMatch(match);
+    LCSourceVersion *version = LCUpdaterTargetVersionForResolution(resolution);
+    if (!match.hasUpdate || match.ignored ||
+        !resolution.hasAllowedDownload || !version) {
+        return;
+    }
+    LCUpdaterSourceDisplayIdentity *identity =
+        LCUpdaterDisplayIdentityForResolutionSource(resolution.targetSource,
+                                                   _displayMap ?: @{});
+    NSString *targetVersion =
+        LCUpdaterResolutionVersionString(resolution, version.displayVersion);
+    LCUpdaterDownloadThenInstallWithSourceIdentity(
+        self, match.installed.displayName, match.installed.version,
+        targetVersion, version, match.installed.bundleIdentifier,
+        LCLocalizedFormat(@"Update to %@", targetVersion), identity,
+        match.sourceApp.iconURL, match.installed.icon);
+}
 - (UIContextMenuConfiguration *)manageContextMenuForItem:(id)item {
     __weak typeof(self) weakSelf = self;
     LCInstalledApp *installed = [self installedOfItem:item];
@@ -5754,14 +10157,120 @@ typedef NS_ENUM(NSInteger, LCUpdaterInstalledFilter) {
                                                    previewProvider:nil
                                                     actionProvider:^UIMenu *(NSArray<UIMenuElement *> *suggestedActions) {
         (void)suggestedActions;
-        UIAction *manage = [UIAction actionWithTitle:LCLocalized(@"管理")
+        NSMutableArray<UIMenuElement *> *children = [NSMutableArray array];
+        [children addObject:[UIAction actionWithTitle:LCLocalized(@"Manage")
                                                image:[UIImage systemImageNamed:@"gearshape"]
                                           identifier:nil
                                              handler:^(__unused UIAction *action) {
             [weakSelf showManagePageForApp:installed match:match];
-        }];
-        return [UIMenu menuWithTitle:@"" children:@[manage]];
+        }]];
+        if (match && !match.ignored) {
+            [children addObject:[UIAction
+                actionWithTitle:LCLocalized(@"Ignore This App")
+                          image:[UIImage systemImageNamed:@"bell.slash"]
+                     identifier:nil
+                        handler:^(__unused UIAction *action) {
+                            LCUpdaterIgnoreMatch(match);
+                        }]];
+        }
+        if (match.ignored) {
+            [children addObject:[UIAction
+                actionWithTitle:LCLocalized(@"Stop Ignoring")
+                          image:[UIImage systemImageNamed:@"bell"]
+                     identifier:nil
+                        handler:^(__unused UIAction *action) {
+                            LCUpdaterRestoreIgnoredBundle(
+                                installed.bundleIdentifier);
+                        }]];
+        }
+        return [UIMenu menuWithTitle:@"" children:children];
     }];
+}
+- (UISwipeActionsConfiguration *)tableView:(UITableView *)tableView
+    leadingSwipeActionsConfigurationForRowAtIndexPath:(NSIndexPath *)indexPath {
+    if (indexPath.row >= (NSInteger)_items.count) {
+        return nil;
+    }
+    id item = _items[indexPath.row];
+    LCAppUpdateMatch *match =
+        [item isKindOfClass:[LCAppUpdateMatch class]] ? item : nil;
+    LCUpdaterTargetResolution *resolution =
+        match ? LCUpdaterResolutionForMatch(match) : nil;
+    if (!match.hasUpdate || match.ignored ||
+        !resolution.hasAllowedDownload) {
+        return nil;
+    }
+    __weak typeof(self) weakSelf = self;
+    UIContextualAction *update = [UIContextualAction
+        contextualActionWithStyle:UIContextualActionStyleNormal
+                            title:LCLocalized(@"Update")
+                          handler:^(__unused UIContextualAction *action,
+                                    __unused UIView *sourceView,
+                                    void (^completionHandler)(BOOL)) {
+            [weakSelf startUpdateForMatch:match];
+            completionHandler(YES);
+        }];
+    update.backgroundColor = [UIColor systemBlueColor];
+    update.image = [UIImage systemImageNamed:@"arrow.down.circle"];
+    UISwipeActionsConfiguration *config =
+        [UISwipeActionsConfiguration configurationWithActions:@[update]];
+    config.performsFirstActionWithFullSwipe = NO;
+    return config;
+}
+- (UISwipeActionsConfiguration *)tableView:(UITableView *)tableView
+    trailingSwipeActionsConfigurationForRowAtIndexPath:(NSIndexPath *)indexPath {
+    if (indexPath.row >= (NSInteger)_items.count) {
+        return nil;
+    }
+    id item = _items[indexPath.row];
+    LCInstalledApp *installed = [self installedOfItem:item];
+    LCAppUpdateMatch *match =
+        [item isKindOfClass:[LCAppUpdateMatch class]] ? item : nil;
+    __weak typeof(self) weakSelf = self;
+    NSMutableArray<UIContextualAction *> *actions = [NSMutableArray array];
+    UIContextualAction *manage = [UIContextualAction
+        contextualActionWithStyle:UIContextualActionStyleNormal
+                            title:LCLocalized(@"Manage")
+                          handler:^(__unused UIContextualAction *action,
+                                    __unused UIView *sourceView,
+                                    void (^completionHandler)(BOOL)) {
+            [weakSelf showManagePageForApp:installed match:match];
+            completionHandler(YES);
+        }];
+    manage.backgroundColor = [UIColor systemGrayColor];
+    manage.image = [UIImage systemImageNamed:@"gearshape"];
+    [actions addObject:manage];
+    if (match && !match.ignored) {
+        UIContextualAction *ignore = [UIContextualAction
+            contextualActionWithStyle:UIContextualActionStyleNormal
+                                title:LCLocalized(@"Ignore")
+                              handler:^(__unused UIContextualAction *action,
+                                        __unused UIView *sourceView,
+                                        void (^completionHandler)(BOOL)) {
+                LCUpdaterIgnoreMatch(match);
+                completionHandler(YES);
+            }];
+        ignore.backgroundColor = [UIColor systemOrangeColor];
+        ignore.image = [UIImage systemImageNamed:@"bell.slash"];
+        [actions addObject:ignore];
+    } else if (match.ignored) {
+        UIContextualAction *restore = [UIContextualAction
+            contextualActionWithStyle:UIContextualActionStyleNormal
+                                title:LCLocalized(@"Restore")
+                              handler:^(__unused UIContextualAction *action,
+                                        __unused UIView *sourceView,
+                                        void (^completionHandler)(BOOL)) {
+                LCUpdaterRestoreIgnoredBundle(installed.bundleIdentifier);
+                completionHandler(YES);
+            }];
+        restore.backgroundColor = [UIColor systemGreenColor];
+        restore.image = [UIImage systemImageNamed:@"bell"];
+        [actions addObject:restore];
+    }
+    UISwipeActionsConfiguration *config =
+        [UISwipeActionsConfiguration configurationWithActions:actions];
+    config.performsFirstActionWithFullSwipe = NO;
+    return config;
 }
 #pragma mark - Table
 - (NSInteger)tableView:(UITableView *)tableView numberOfRowsInSection:(NSInteger)section {
@@ -5771,11 +10280,11 @@ typedef NS_ENUM(NSInteger, LCUpdaterInstalledFilter) {
     if (_items.count == 0) {
         LCUpdaterEmptyCell *empty = [tableView dequeueReusableCellWithIdentifier:@"empty" forIndexPath:indexPath];
         if (!_snapshot) {
-            [empty configureSymbol:@"arrow.clockwise" title:LCLocalized(@"正在读取应用") detail:LCLocalized(@"正在扫描 LiveContainer 中已安装的应用…") actionTitle:nil];
+            [empty configureSymbol:@"arrow.clockwise" title:LCLocalized(@"Reading Installed Apps") detail:nil actionTitle:nil];
         } else if (_snapshot.installedApps.count == 0) {
-            [empty configureSymbol:@"apps.iphone" title:LCLocalized(@"没有已安装的应用") detail:LCLocalized(@"安装应用后会显示在这里。") actionTitle:nil];
+            [empty configureSymbol:@"apps.iphone" title:LCLocalized(@"No Installed Apps") detail:nil actionTitle:nil];
         } else {
-            [empty configureSymbol:@"magnifyingglass" title:LCLocalized(@"没有匹配的应用") detail:LCLocalized(@"清空搜索或换一个关键词。") actionTitle:nil];
+            [empty configureSymbol:@"magnifyingglass" title:LCLocalized(@"No matching apps") detail:LCLocalized(@"Clear the search or try another keyword.") actionTitle:nil];
         }
         return empty;
     }
@@ -5797,16 +10306,33 @@ typedef NS_ENUM(NSInteger, LCUpdaterInstalledFilter) {
              versionFrom:isUpdate ? (installed.version ?: @"?") : nil
                versionTo:match ? (LCUpdaterResolutionVersionString(resolution, installed.version) ?: @"?")
                                : (installed.version ?: @"?")
-           emphasizeNew:isUpdate
-              secondary:nil
+           emphasizeNew:isUpdate && !match.ignored
+              secondary:match.ignored ? LCLocalized(@"Ignored") : nil
                  source:identity.wideDisplayName
-            actionTitle:LCLocalized(@"管理")
+            actionTitle:nil
             actionStyle:LCPillStyleNeutral];
-    [cell setActionAccessibilityLabel:LCLocalizedFormat(@"管理 %@", installed.displayName)];
-    __weak typeof(self) weakSelf = self;
-    cell.actionHandler = ^{
-        [weakSelf showManagePageForApp:installed match:match];
-    };
+    cell.actionHandler = nil;
+    // One VoiceOver element per row: name, installed -> target
+    // version/status, and source. Without this the row read as
+    // disconnected label fragments (Sources rows already do this).
+    NSMutableArray<NSString *> *accessibleParts =
+        [NSMutableArray arrayWithObject:installed.displayName ?: @""];
+    [accessibleParts addObject:[self statusTextOfItem:item]];
+    if (isUpdate && !match.ignored) {
+        [accessibleParts addObject:[NSString stringWithFormat:@"%@ → %@",
+            installed.version ?: @"?",
+            LCUpdaterResolutionVersionString(resolution,
+                                             installed.version) ?: @"?"]];
+    } else {
+        [accessibleParts addObject:installed.version ?: @"?"];
+    }
+    if (identity.accessibleLabel.length) {
+        [accessibleParts addObject:identity.accessibleLabel];
+    }
+    cell.accessibilityLabel =
+        [accessibleParts componentsJoinedByString:@", "];
+    cell.accessibilityHint =
+        LCLocalized(@"Shows version history and app details");
     return cell;
 }
 - (void)tableView:(UITableView *)tableView didSelectRowAtIndexPath:(NSIndexPath *)indexPath {
@@ -5832,27 +10358,8 @@ typedef NS_ENUM(NSInteger, LCUpdaterInstalledFilter) {
     LCAppUpdateMatch *match = [item isKindOfClass:[LCAppUpdateMatch class]] ? item : nil;
     NSString *status = [self statusTextOfItem:item];
     __weak typeof(self) weakSelf = self;
-    if (_layout == LCUpdaterBrowseLayoutCards) {
-        LCUpdaterBrowseCardCell *cell = [collectionView dequeueReusableCellWithReuseIdentifier:@"card" forIndexPath:indexPath];
-        LCUpdaterTargetResolution *resolution = match ? LCUpdaterResolutionForMatch(match) : nil;
-        LCUpdaterSourceDisplayIdentity *identity = resolution
-            ? LCUpdaterDisplayIdentityForResolutionSource(resolution.targetSource, _displayMap) : nil;
-        [cell configureName:installed.displayName
-                    version:installed.version ?: @"?"
-                   subtitle:status
-                     source:identity.wideDisplayName
-    detailsAccessibilityLabel:LCLocalizedFormat(@"%@，%@", installed.displayName, status)
-                actionTitle:LCLocalized(@"管理")
-                actionStyle:LCPillStyleNeutral
-    installAccessibilityLabel:LCLocalizedFormat(@"管理 %@", installed.displayName)
-                    iconURL:installed.icon ? nil : match.sourceApp.iconURL
-                       icon:installed.icon];
-        cell.detailsHandler = ^{ [weakSelf openVersionsForItem:item]; };
-        cell.actionHandler = ^{ [weakSelf showManagePageForApp:installed match:match]; };
-        return cell;
-    }
     NSString *gridStatus = status;
-    if ([self statusOfItem:item] == LCUpdaterInstalledFilterUpdates && match) {
+    if ([self statusOfItem:item] == LCUpdaterInstalledFilterUpdates && match && !match.ignored) {
         gridStatus = [NSString stringWithFormat:@"→ %@",
             LCUpdaterGridPlainVersion(LCUpdaterResolutionForMatch(match),
                                       installed.version)];
@@ -5863,7 +10370,7 @@ typedef NS_ENUM(NSInteger, LCUpdaterInstalledFilter) {
                  status:gridStatus
                 iconURL:installed.icon ? nil : match.sourceApp.iconURL
                    icon:installed.icon];
-    [cell setDetailsAccessibilityLabel:LCLocalizedFormat(@"%@，%@", installed.displayName, status)];
+    [cell setDetailsAccessibilityLabel:LCLocalizedFormat(@"%@, %@", installed.displayName, status)];
     cell.detailsHandler = ^{ [weakSelf openVersionsForItem:item]; };
     return cell;
 }
@@ -5883,9 +10390,6 @@ typedef NS_ENUM(NSInteger, LCUpdaterInstalledFilter) {
                   layout:(UICollectionViewLayout *)layout
   sizeForItemAtIndexPath:(NSIndexPath *)indexPath {
     CGFloat available = collectionView.bounds.size.width - 32;
-    if (_layout == LCUpdaterBrowseLayoutCards) {
-        return CGSizeMake(MAX(available, 1), 104);
-    }
     NSUInteger columns = LCUpdaterBrowseColumnCount(_layout);
     CGFloat spacing = 12 * (CGFloat)(columns - 1);
     CGFloat width = floor((available - spacing) / (CGFloat)columns);
@@ -5922,6 +10426,8 @@ typedef NS_ENUM(NSInteger, LCUpdaterManageSectionKind) {
 typedef NS_ENUM(NSInteger, LCUpdaterManageActionRow) {
     LCUpdaterManageActionUpdate = 0,
     LCUpdaterManageActionReinstall,
+    LCUpdaterManageActionIgnore,
+    LCUpdaterManageActionRestoreIgnored,
 };
 
 typedef NS_ENUM(NSInteger, LCUpdaterManageSourceRow) {
@@ -5929,6 +10435,7 @@ typedef NS_ENUM(NSInteger, LCUpdaterManageSourceRow) {
     LCUpdaterManageSourceBind,
     LCUpdaterManageSourceChange,
     LCUpdaterManageSourceUnbind,
+    LCUpdaterManageSourceSearchGitHub,
 };
 
 static BOOL LCUpdaterSameInstalledApp(LCInstalledApp *a, LCInstalledApp *b) {
@@ -6006,7 +10513,7 @@ LCUpdaterDisplayIdentityForBinding(NSDictionary *binding,
         LCUpdaterSourceDisplayIdentity *probe =
             LCUpdaterDisplayIdentityForSourceKey(@{}, key, @"", sourceURL, YES, fullName);
         if (rawName) {
-            humanName = sourceURL ? probe.spokenOrigin : LCLocalized(@"未命名源");
+            humanName = sourceURL ? probe.spokenOrigin : LCLocalized(@"Unnamed Source");
         }
         LCUpdaterSourceDisplayIdentity *identity =
             LCUpdaterDisplayIdentityForSourceKey(@{}, key, humanName, sourceURL, YES, fullName);
@@ -6023,7 +10530,7 @@ LCUpdaterDisplayIdentityForBinding(NSDictionary *binding,
     BOOL rawName = LCUpdaterSourceNameLooksLikeRawValue(storedName, url, repo);
     LCUpdaterSourceDisplayIdentity *probe =
         LCUpdaterDisplayIdentityForSourceKey(@{}, key, @"", url, NO, nil);
-    NSString *humanName = rawName ? (url ? probe.spokenOrigin : LCLocalized(@"未命名源"))
+    NSString *humanName = rawName ? (url ? probe.spokenOrigin : LCLocalized(@"Unnamed Source"))
                                   : storedName;
     LCUpdaterSourceDisplayIdentity *identity =
         LCUpdaterDisplayIdentityForSourceKey(@{}, key, humanName, url, NO, nil);
@@ -6070,6 +10577,8 @@ static BOOL LCManageHasDescription(LCAppUpdateMatch *match) {
     NSDictionary<NSString *, id> *_binding;
     NSDictionary<NSString *, LCUpdaterSourceDisplayIdentity *> *_displayMap;
     NSMutableArray<NSNumber *> *_sections;
+    BOOL _searchingGitHub;
+    LCUpdaterDescriptionTranslator *_descriptionTranslator;
 }
 
 - (instancetype)initWithApp:(LCInstalledApp *)app match:(LCAppUpdateMatch *)match {
@@ -6081,13 +10590,14 @@ static BOOL LCManageHasDescription(LCAppUpdateMatch *match) {
         _displayMap = LCUpdaterSourceDisplayMap(_snapshot);
         _binding = [[LCUpdaterService sharedService] appBindingForBundleIdentifier:app.bundleIdentifier];
         _sections = [NSMutableArray array];
+        _descriptionTranslator = [[LCUpdaterDescriptionTranslator alloc] init];
     }
     return self;
 }
 
 - (void)viewDidLoad {
     [super viewDidLoad];
-    self.title = LCLocalized(@"管理");
+    self.title = LCLocalized(@"Manage");
     self.navigationItem.largeTitleDisplayMode = UINavigationItemLargeTitleDisplayModeNever;
     self.view.backgroundColor = [UIColor systemGroupedBackgroundColor];
     self.tableView.rowHeight = UITableViewAutomaticDimension;
@@ -6221,6 +10731,14 @@ static BOOL LCManageHasDescription(LCAppUpdateMatch *match) {
     if ([self reinstallVersion]) {
         [rows addObject:@(LCUpdaterManageActionReinstall)];
     }
+    NSDictionary *ignoredEntry = [[LCUpdaterService sharedService]
+        ignoredEntryForBundleIdentifier:_app.bundleIdentifier];
+    if (!ignoredEntry && _app.bundleIdentifier.length) {
+        [rows addObject:@(LCUpdaterManageActionIgnore)];
+    }
+    if (ignoredEntry) {
+        [rows addObject:@(LCUpdaterManageActionRestoreIgnored)];
+    }
     return rows;
 }
 
@@ -6233,10 +10751,30 @@ static BOOL LCManageHasDescription(LCAppUpdateMatch *match) {
     } else if (!_match && _app.bundleIdentifier.length) {
         [rows addObject:@(LCUpdaterManageSourceBind)];
     }
+    // Unmatched apps (no match at all, including a saved link whose
+    // source vanished) can search all of GitHub for a repo to bind.
+    if (!_match && _app.bundleIdentifier.length) {
+        [rows addObject:@(LCUpdaterManageSourceSearchGitHub)];
+    }
     return rows;
 }
 
+/// Same description auto-translation as the detail page.
+- (void)syncDescriptionTranslation {
+    [_descriptionTranslator setDescription:_match.sourceApp.appDescription
+                                  subtitle:_match.sourceApp.subtitle];
+    __weak typeof(self) weakSelf = self;
+    [_descriptionTranslator autoTranslateWithReload:^{
+        LCUpdaterInstalledManageViewController *controller = weakSelf;
+        if (!controller || !controller.isViewLoaded) {
+            return;
+        }
+        [controller refreshHeader];
+        [controller.tableView reloadData];
+    }];
+}
 - (void)refreshHeader {
+    [self syncDescriptionTranslation];
     CGFloat width = self.tableView.bounds.size.width ?: self.view.bounds.size.width;
     LCUpdaterTargetResolution *resolution = _match
         ? LCUpdaterResolutionForMatch(_match)
@@ -6250,8 +10788,9 @@ static BOOL LCManageHasDescription(LCAppUpdateMatch *match) {
                                             _app.bundleIdentifier,
                                             _match.sourceApp.iconURL,
                                             _match.allVersions ?: @[],
-                                            _match.sourceApp.subtitle,
-                                            _displayMap ?: @{});
+                                            _descriptionTranslator.displaySubtitle,
+                                            _displayMap ?: @{},
+                                            nil, nil, nil, nil);
     LCSizeTableHeader(self.tableView, header);
 }
 
@@ -6268,6 +10807,7 @@ static BOOL LCManageHasDescription(LCAppUpdateMatch *match) {
         case LCUpdaterManageSectionSource:
             return (NSInteger)[self sourceRows].count;
         case LCUpdaterManageSectionDescription:
+            return 1 + (_descriptionTranslator.showsToggle ? 1 : 0);
         case LCUpdaterManageSectionInfo:
         case LCUpdaterManageSectionDanger:
             return 1;
@@ -6279,54 +10819,36 @@ static BOOL LCManageHasDescription(LCAppUpdateMatch *match) {
     (void)tableView;
     switch ([self sectionKind:section]) {
         case LCUpdaterManageSectionActions:
-            return LCLocalized(@"更新与安装");
+            return LCLocalized(@"Update & Install");
         case LCUpdaterManageSectionSource:
-            return LCLocalized(@"更新源");
+            return LCLocalized(@"Update Source");
         case LCUpdaterManageSectionDescription:
-            return LCLocalized(@"简介");
+            return LCLocalized(@"Description");
         case LCUpdaterManageSectionInfo:
-            return LCLocalized(@"应用信息");
+            return LCLocalized(@"App Info");
         case LCUpdaterManageSectionDanger:
-            return LCLocalized(@"危险操作");
+            return LCLocalized(@"Danger Zone");
     }
     return nil;
 }
 
 - (NSString *)tableView:(UITableView *)tableView titleForFooterInSection:(NSInteger)section {
     (void)tableView;
-    switch ([self sectionKind:section]) {
-        case LCUpdaterManageSectionSource: {
-            if (_match.bound) {
-                return LCLocalized(@"已手动绑定这个更新源。");
-            }
-            if (!_match && _binding) {
-                return LCLocalized(@"已保存的绑定源当前不可用，请更换或解除绑定。");
-            }
-            if (_match) {
-                return LCLocalized(@"按包名自动匹配更新源。");
-            }
-            return LCLocalized(@"未匹配更新源。");
-        }
-        case LCUpdaterManageSectionInfo:
-            return _app.isShared
-                ? LCLocalized(@"共享应用不提供卸载。")
-                : LCLocalized(@"点按包名可复制。");
-        default:
-            return nil;
-    }
+    (void)section;
+    return nil;
 }
 
 - (NSString *)sourceStatusTitle {
     if (_match.bound) {
-        return LCLocalized(@"已绑定");
+        return LCLocalized(@"Linked");
     }
     if (!_match && _binding) {
-        return LCLocalized(@"绑定失效");
+        return LCLocalized(@"Link unavailable");
     }
     if (_match) {
-        return LCLocalized(@"自动匹配");
+        return LCLocalized(@"Auto-matched");
     }
-    return LCLocalized(@"未绑定");
+    return LCLocalized(@"Not Linked");
 }
 
 - (NSString *)matchedSourceDisplayName {
@@ -6373,7 +10895,7 @@ static BOOL LCManageHasDescription(LCAppUpdateMatch *match) {
     if (_match) {
         return [self matchedSourceDisplayName] ?: @"";
     }
-    return LCLocalized(@"未绑定");
+    return LCLocalized(@"Not Linked");
 }
 
 - (NSString *)sourceStatusAccessibleDetail {
@@ -6391,7 +10913,7 @@ static BOOL LCManageHasDescription(LCAppUpdateMatch *match) {
     if (_match) {
         return [self matchedSourceAccessibleName] ?: @"";
     }
-    return LCLocalized(@"未绑定");
+    return LCLocalized(@"Not Linked");
 }
 
 - (UITableViewCell *)actionCellForTableView:(UITableView *)tableView
@@ -6401,13 +10923,35 @@ static BOOL LCManageHasDescription(LCAppUpdateMatch *match) {
         cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleSubtitle
                                       reuseIdentifier:@"manage-action"];
     }
+    if (row == LCUpdaterManageActionIgnore ||
+        row == LCUpdaterManageActionRestoreIgnored) {
+        UITableViewCell *cell = [tableView dequeueReusableCellWithIdentifier:@"manage-ignore"];
+        if (!cell) {
+            cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleSubtitle
+                                          reuseIdentifier:@"manage-ignore"];
+        }
+        BOOL restore = row == LCUpdaterManageActionRestoreIgnored;
+        LCUpdaterStyleManageCell(cell,
+                                 restore ? @"bell" : @"bell.slash",
+                                 restore ? [UIColor systemGreenColor]
+                                         : [UIColor systemOrangeColor],
+                                 restore ? [UIColor systemGreenColor]
+                                         : [UIColor systemOrangeColor]);
+        cell.textLabel.text = restore
+            ? LCLocalized(@"Stop Ignoring")
+            : LCLocalized(@"Ignore This App");
+        cell.detailTextLabel.text = restore
+            ? LCLocalized(@"Updates for this app are ignored.")
+            : LCLocalized(@"Ignore all updates for this app.");
+        return cell;
+    }
     LCSourceVersion *version = row == LCUpdaterManageActionUpdate
         ? [self updateVersion]
         : [self reinstallVersion];
     LCUpdaterTargetResolution *resolution = LCUpdaterResolutionForMatch(_match);
     NSString *targetVersion = LCUpdaterResolutionVersionString(resolution, version.displayVersion);
     NSString *title = row == LCUpdaterManageActionUpdate
-        ? LCLocalizedFormat(@"更新到 %@", targetVersion)
+        ? LCLocalizedFormat(@"Update to %@", targetVersion)
         : LCUpdaterResolutionActionTitle(resolution);
     NSMutableArray<NSString *> *meta = [NSMutableArray array];
     if (targetVersion.length) {
@@ -6444,7 +10988,7 @@ static BOOL LCManageHasDescription(LCAppUpdateMatch *match) {
                                           reuseIdentifier:@"manage-source-status"];
         }
         LCUpdaterStyleManageCell(cell, @"link", [UIColor secondaryLabelColor], [UIColor labelColor]);
-        cell.textLabel.text = LCLocalized(@"当前更新源");
+        cell.textLabel.text = LCLocalized(@"Current Update Source");
         NSString *statusTitle = [self sourceStatusTitle];
         NSString *statusDetail = [self sourceStatusDetail];
         NSString *accessibleDetail = [self sourceStatusAccessibleDetail];
@@ -6452,7 +10996,7 @@ static BOOL LCManageHasDescription(LCAppUpdateMatch *match) {
             ? [NSString stringWithFormat:@"%@ · %@", statusTitle, statusDetail]
             : statusTitle;
         cell.accessibilityLabel = accessibleDetail.length
-            ? [NSString stringWithFormat:@"%@，%@", statusTitle, accessibleDetail]
+            ? LCLocalizedFormat(@"%@, %@", statusTitle, accessibleDetail)
             : statusTitle;
         cell.selectionStyle = UITableViewCellSelectionStyleNone;
         return cell;
@@ -6463,10 +11007,15 @@ static BOOL LCManageHasDescription(LCAppUpdateMatch *match) {
                                       reuseIdentifier:@"manage-source-action"];
     }
     BOOL destructive = row == LCUpdaterManageSourceUnbind;
-    NSString *symbol = row == LCUpdaterManageSourceBind ? @"plus.circle"
-        : (row == LCUpdaterManageSourceChange ? @"arrow.triangle.2.circlepath" : @"minus.circle");
-    NSString *title = row == LCUpdaterManageSourceBind ? LCLocalized(@"绑定更新源")
-        : (row == LCUpdaterManageSourceChange ? LCLocalized(@"更换绑定") : LCLocalized(@"解除绑定"));
+    BOOL searchRow = row == LCUpdaterManageSourceSearchGitHub;
+    NSString *symbol = searchRow ? @"magnifyingglass"
+        : (row == LCUpdaterManageSourceBind ? @"plus.circle"
+        : (row == LCUpdaterManageSourceChange ? @"arrow.triangle.2.circlepath" : @"minus.circle"));
+    NSString *title = searchRow
+        ? (_searchingGitHub ? LCLocalized(@"Searching GitHub…")
+                            : LCLocalized(@"Search GitHub"))
+        : (row == LCUpdaterManageSourceBind ? LCLocalized(@"Link Update Source")
+        : (row == LCUpdaterManageSourceChange ? LCLocalized(@"Change Link") : LCLocalized(@"Unlink")));
     LCUpdaterStyleManageCell(cell,
                              symbol,
                              destructive ? [UIColor systemRedColor] : [UIColor systemBlueColor],
@@ -6474,15 +11023,20 @@ static BOOL LCManageHasDescription(LCAppUpdateMatch *match) {
     cell.textLabel.text = title;
     LCUpdaterSourceDisplayIdentity *bindingIdentity =
         LCUpdaterDisplayIdentityForBinding(_binding, _displayMap);
-    NSString *visibleDetail = row == LCUpdaterManageSourceBind
-        ? LCLocalized(@"从软件源选择，或手动输入仓库/地址。")
-        : (bindingIdentity.wideDisplayName ?: @"");
-    NSString *accessibleDetail = row == LCUpdaterManageSourceBind
+    NSString *visibleDetail = searchRow
+        ? LCLocalized(@"Search all of GitHub by bundle ID and app name.")
+        : (row == LCUpdaterManageSourceBind
+        ? LCLocalized(@"Choose a source or enter a repository/URL manually.")
+        : (bindingIdentity.wideDisplayName ?: @""));
+    NSString *accessibleDetail = (searchRow || row == LCUpdaterManageSourceBind)
         ? visibleDetail
         : (bindingIdentity.accessibleLabel ?: visibleDetail);
+    cell.selectionStyle = (searchRow && _searchingGitHub)
+        ? UITableViewCellSelectionStyleNone
+        : UITableViewCellSelectionStyleDefault;
     cell.detailTextLabel.text = visibleDetail;
     cell.accessibilityLabel = accessibleDetail.length
-        ? [NSString stringWithFormat:@"%@，%@", title, accessibleDetail]
+        ? LCLocalizedFormat(@"%@, %@", title, accessibleDetail)
         : title;
     return cell;
 }
@@ -6500,6 +11054,23 @@ static BOOL LCManageHasDescription(LCAppUpdateMatch *match) {
                                             row:(LCUpdaterManageSourceRow)rows[indexPath.row].integerValue];
         }
         case LCUpdaterManageSectionDescription: {
+            if (indexPath.row > 0) {
+                UITableViewCell *toggle = [tableView dequeueReusableCellWithIdentifier:@"manage-description-translate"];
+                if (!toggle) {
+                    toggle = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleDefault
+                                                    reuseIdentifier:@"manage-description-translate"];
+                }
+                toggle.selectionStyle = UITableViewCellSelectionStyleDefault;
+                toggle.textLabel.numberOfLines = 1;
+                toggle.textLabel.font = LCScaledFont(15, UIFontWeightRegular);
+                toggle.textLabel.textColor = [UIColor systemBlueColor];
+                toggle.textLabel.adjustsFontForContentSizeCategory = YES;
+                toggle.textLabel.text = _descriptionTranslator.toggleTitle;
+                toggle.detailTextLabel.text = nil;
+                toggle.imageView.image = nil;
+                toggle.accessoryType = UITableViewCellAccessoryNone;
+                return toggle;
+            }
             UITableViewCell *cell = [tableView dequeueReusableCellWithIdentifier:@"manage-description"];
             if (!cell) {
                 cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleDefault
@@ -6510,11 +11081,12 @@ static BOOL LCManageHasDescription(LCAppUpdateMatch *match) {
             cell.textLabel.font = LCScaledFont(14, UIFontWeightRegular);
             cell.textLabel.textColor = [UIColor labelColor];
             cell.textLabel.adjustsFontForContentSizeCategory = YES;
-            NSAttributedString *notes = LCDescriptionAttributedString(_match.sourceApp.appDescription);
+            NSString *displayDescription = _descriptionTranslator.displayDescription;
+            NSAttributedString *notes = LCDescriptionAttributedString(displayDescription);
             if (notes.length) {
                 cell.textLabel.attributedText = notes;
             } else {
-                cell.textLabel.text = [_match.sourceApp.appDescription stringByTrimmingCharactersInSet:
+                cell.textLabel.text = [displayDescription stringByTrimmingCharactersInSet:
                     [NSCharacterSet whitespaceAndNewlineCharacterSet]];
             }
             cell.accessoryType = UITableViewCellAccessoryNone;
@@ -6527,7 +11099,7 @@ static BOOL LCManageHasDescription(LCAppUpdateMatch *match) {
                                               reuseIdentifier:@"manage-copy"];
             }
             LCUpdaterStyleManageCell(cell, @"doc.on.doc", [UIColor systemBlueColor], [UIColor systemBlueColor]);
-            cell.textLabel.text = LCLocalized(@"复制包名");
+            cell.textLabel.text = LCLocalized(@"Copy bundle ID");
             cell.detailTextLabel.text = _app.bundleIdentifier;
             cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
             return cell;
@@ -6539,7 +11111,7 @@ static BOOL LCManageHasDescription(LCAppUpdateMatch *match) {
                                               reuseIdentifier:@"manage-danger"];
             }
             LCUpdaterStyleManageCell(cell, @"trash", [UIColor systemRedColor], [UIColor systemRedColor]);
-            cell.textLabel.text = LCLocalized(@"卸载");
+            cell.textLabel.text = LCLocalized(@"Uninstall");
             return cell;
         }
     }
@@ -6554,6 +11126,21 @@ static BOOL LCManageHasDescription(LCAppUpdateMatch *match) {
             NSArray<NSNumber *> *rows = [self actionRows];
             LCUpdaterManageActionRow row =
                 (LCUpdaterManageActionRow)rows[indexPath.row].integerValue;
+            if (row == LCUpdaterManageActionIgnore) {
+                if (LCUpdaterIgnoreApp(_app.displayName, _app.bundleIdentifier)) {
+                    _match.ignored = YES;
+                    [self rebuildSections];
+                    [self.tableView reloadData];
+                }
+                return;
+            }
+            if (row == LCUpdaterManageActionRestoreIgnored) {
+                LCUpdaterRestoreIgnoredBundle(_app.bundleIdentifier);
+                _match.ignored = NO;
+                [self rebuildSections];
+                [self.tableView reloadData];
+                return;
+            }
             LCSourceVersion *version = row == LCUpdaterManageActionUpdate
                 ? [self updateVersion]
                 : [self reinstallVersion];
@@ -6565,7 +11152,7 @@ static BOOL LCManageHasDescription(LCAppUpdateMatch *match) {
                 LCUpdaterDisplayIdentityForResolutionSource(resolution.targetSource, _displayMap ?: @{});
             NSString *targetVersion = LCUpdaterResolutionVersionString(resolution, version.displayVersion);
             NSString *action = row == LCUpdaterManageActionUpdate
-                ? LCLocalizedFormat(@"更新到 %@", targetVersion)
+                ? LCLocalizedFormat(@"Update to %@", targetVersion)
                 : LCUpdaterResolutionActionTitle(resolution);
             LCUpdaterDownloadThenInstallWithSourceIdentity(self,
                                                            _app.displayName,
@@ -6588,16 +11175,29 @@ static BOOL LCManageHasDescription(LCAppUpdateMatch *match) {
             }
             if (row == LCUpdaterManageSourceBind || row == LCUpdaterManageSourceChange) {
                 [self showBindPickerForApp:_app indexPath:indexPath];
+            } else if (row == LCUpdaterManageSourceSearchGitHub) {
+                [self searchGitHubForApp:_app];
             } else if (row == LCUpdaterManageSourceUnbind) {
                 [self unbindApp:_app];
             }
             return;
         }
         case LCUpdaterManageSectionDescription:
+            if (indexPath.row > 0) {
+                __weak typeof(self) weakSelf = self;
+                [_descriptionTranslator toggleFromHost:self reload:^{
+                    LCUpdaterInstalledManageViewController *controller = weakSelf;
+                    if (!controller) {
+                        return;
+                    }
+                    [controller refreshHeader];
+                    [controller.tableView reloadData];
+                }];
+            }
             return;
         case LCUpdaterManageSectionInfo:
             [UIPasteboard generalPasteboard].string = _app.bundleIdentifier;
-            [self showManageAlertWithTitle:LCLocalized(@"已复制")
+            [self showManageAlertWithTitle:LCLocalized(@"Copied")
                                    message:_app.bundleIdentifier
                                       popOnOK:NO];
             return;
@@ -6614,7 +11214,7 @@ static BOOL LCManageHasDescription(LCAppUpdateMatch *match) {
                                                                    message:message
                                                             preferredStyle:UIAlertControllerStyleAlert];
     __weak typeof(self) weakSelf = self;
-    [alert addAction:[UIAlertAction actionWithTitle:LCLocalized(@"好")
+    [alert addAction:[UIAlertAction actionWithTitle:LCLocalized(@"OK")
                                              style:UIAlertActionStyleDefault
                                            handler:^(__unused UIAlertAction *action) {
         if (!popOnOK) {
@@ -6639,9 +11239,11 @@ static BOOL LCManageHasDescription(LCAppUpdateMatch *match) {
     }];
 }
 
-/// Candidate source apps that plausibly ARE this app: same bundle ID, same
-/// normalized name, or no bundle ID at all. One candidate → confirm; several
-/// → pick; none → manual entry of a GitHub repo or JSON source URL.
+/// Candidate source apps that plausibly ARE this app: same bundle ID or
+/// same normalized name. Apps with no bundle ID are excluded — they can
+/// never match updates, so binding one would be a dead link. One
+/// candidate → confirm; several → pick; none → manual entry of a GitHub
+/// repo or JSON source URL.
 - (void)showBindPickerForApp:(LCInstalledApp *)app indexPath:(NSIndexPath *)indexPath {
     NSArray<LCSourceApp *> *library = _snapshot.library ?: @[];
     NSDictionary<NSString *, LCUpdaterSourceDisplayIdentity *> *displayMap =
@@ -6652,8 +11254,7 @@ static BOOL LCManageHasDescription(LCAppUpdateMatch *match) {
         BOOL sameID = sourceApp.bundleIdentifier.length &&
             [sourceApp.bundleIdentifier caseInsensitiveCompare:app.bundleIdentifier] == NSOrderedSame;
         BOOL sameName = wantedName.length && [LCBindNormalizedName(sourceApp.name) isEqualToString:wantedName];
-        BOOL noID = sourceApp.bundleIdentifier.length == 0;
-        if (sameID || sameName || noID) {
+        if (sourceApp.bundleIdentifier.length && (sameID || sameName)) {
             [candidates addObject:sourceApp];
         }
     }
@@ -6667,45 +11268,24 @@ static BOOL LCManageHasDescription(LCAppUpdateMatch *match) {
         [self confirmBindApp:app toSourceApp:candidates.firstObject];
         return;
     }
-    UIAlertController *sheet = [UIAlertController alertControllerWithTitle:LCLocalized(@"绑定更新源")
-                                                                   message:app.displayName
-                                                            preferredStyle:UIAlertControllerStyleActionSheet];
-    if (indexPath) {
-        sheet.popoverPresentationController.sourceView = self.tableView;
-        sheet.popoverPresentationController.sourceRect = [self.tableView rectForRowAtIndexPath:indexPath];
-    }
-    __weak typeof(self) weakSelf = self;
+    NSMutableArray<NSString *> *titles = [NSMutableArray array];
     for (LCSourceApp *candidate in candidates) {
-        LCUpdaterSourceDisplayIdentity *identity =
-            LCUpdaterDisplayIdentityForSourceApp(candidate, displayMap);
+        LCUpdaterSourceDisplayIdentity *identity = LCUpdaterDisplayIdentityForSourceApp(candidate, displayMap);
         NSString *sourceLabel = identity.wideDisplayName.length
-            ? [NSString stringWithFormat:@"%@ · %@",
-               identity.wideDisplayName, identity.spokenOrigin]
+            ? [NSString stringWithFormat:@"%@ \· %@", identity.wideDisplayName, identity.spokenOrigin]
             : identity.accessibleLabel;
-        NSString *title = sourceLabel.length
-            ? [NSString stringWithFormat:@"%@ · %@", candidate.name ?: @"", sourceLabel]
-            : candidate.name;
-        [sheet addAction:[UIAlertAction actionWithTitle:title
-                                                  style:UIAlertActionStyleDefault
-                                                handler:^(__unused UIAlertAction *action) {
-            LCUpdaterInstalledManageViewController *controller = weakSelf;
-            if (controller) {
-                [controller confirmBindApp:app toSourceApp:candidate];
-            }
-        }]];
+        [titles addObject:sourceLabel.length
+            ? [NSString stringWithFormat:@"%@ \· %@", candidate.name ?: @"", sourceLabel]
+            : (candidate.name ?: @"")];
     }
-    [sheet addAction:[UIAlertAction actionWithTitle:LCLocalized(@"手动输入…")
-                                              style:UIAlertActionStyleDefault
-                                            handler:^(__unused UIAlertAction *action) {
+    [titles addObject:LCLocalized(@"Enter manually…")];
+    __weak typeof(self) weakSelf = self;
+    LCUpdaterPushChoice(self, LCLocalized(@"Link Update Source"), titles, ^(NSInteger index) {
         LCUpdaterInstalledManageViewController *controller = weakSelf;
-        if (controller) {
-            [controller showManualBindEntryForApp:app];
-        }
-    }]];
-    [sheet addAction:[UIAlertAction actionWithTitle:LCLocalized(@"取消")
-                                              style:UIAlertActionStyleCancel
-                                            handler:nil]];
-    [self presentViewController:sheet animated:YES completion:nil];
+        if (!controller) return;
+        if (index >= (NSInteger)candidates.count) [controller showManualBindEntryForApp:app];
+        else [controller confirmBindApp:app toSourceApp:candidates[(NSUInteger)index]];
+    });
 }
 
 - (void)confirmBindApp:(LCInstalledApp *)app toSourceApp:(LCSourceApp *)sourceApp {
@@ -6720,12 +11300,12 @@ static BOOL LCManageHasDescription(LCAppUpdateMatch *match) {
     NSString *detail = sourceLabel.length
         ? [NSString stringWithFormat:@"%@ · %@", sourceApp.name ?: @"", sourceLabel]
         : (sourceApp.name ?: @"");
-    UIAlertController *confirm = [UIAlertController alertControllerWithTitle:LCLocalized(@"绑定更新源？")
+    UIAlertController *confirm = [UIAlertController alertControllerWithTitle:LCLocalized(@"Link this update source?")
                                                                      message:[NSString stringWithFormat:@"%@\n%@", app.displayName, detail]
                                                               preferredStyle:UIAlertControllerStyleAlert];
     __weak typeof(self) weakSelf = self;
-    [confirm addAction:[UIAlertAction actionWithTitle:LCLocalized(@"取消") style:UIAlertActionStyleCancel handler:nil]];
-    [confirm addAction:[UIAlertAction actionWithTitle:LCLocalized(@"绑定") style:UIAlertActionStyleDefault handler:^(__unused UIAlertAction *action) {
+    [confirm addAction:[UIAlertAction actionWithTitle:LCLocalized(@"Cancel") style:UIAlertActionStyleCancel handler:nil]];
+    [confirm addAction:[UIAlertAction actionWithTitle:LCLocalized(@"Link") style:UIAlertActionStyleDefault handler:^(__unused UIAlertAction *action) {
         LCUpdaterInstalledManageViewController *controller = weakSelf;
         if (controller) {
             [controller bindApp:app toSourceApp:sourceApp];
@@ -6751,19 +11331,19 @@ static BOOL LCManageHasDescription(LCAppUpdateMatch *match) {
 }
 
 - (void)showManualBindEntryForApp:(LCInstalledApp *)app {
-    UIAlertController *alert = [UIAlertController alertControllerWithTitle:LCLocalized(@"绑定更新源")
-                                                                   message:LCLocalized(@"输入 GitHub 仓库（owner/repo）或 JSON 源地址。会先添加为软件源，再绑定到这个应用。")
+    UIAlertController *alert = [UIAlertController alertControllerWithTitle:LCLocalized(@"Link Update Source")
+                                                                   message:LCLocalized(@"Enter a GitHub repository (owner/repo) or a JSON source URL. It will be added as a source first, then linked to this app.")
                                                             preferredStyle:UIAlertControllerStyleAlert];
     [alert addTextFieldWithConfigurationHandler:^(UITextField *textField) {
-        textField.placeholder = LCLocalized(@"owner/repo 或 https://example.com/apps.json");
+        textField.placeholder = LCLocalized(@"owner/repo or https://example.com/apps.json");
         textField.clearButtonMode = UITextFieldViewModeWhileEditing;
         textField.autocapitalizationType = UITextAutocapitalizationTypeNone;
         textField.autocorrectionType = UITextAutocorrectionTypeNo;
         textField.keyboardType = UIKeyboardTypeURL;
     }];
     __weak typeof(self) weakSelf = self;
-    [alert addAction:[UIAlertAction actionWithTitle:LCLocalized(@"取消") style:UIAlertActionStyleCancel handler:nil]];
-    [alert addAction:[UIAlertAction actionWithTitle:LCLocalized(@"绑定") style:UIAlertActionStyleDefault handler:^(__unused UIAlertAction *action) {
+    [alert addAction:[UIAlertAction actionWithTitle:LCLocalized(@"Cancel") style:UIAlertActionStyleCancel handler:nil]];
+    [alert addAction:[UIAlertAction actionWithTitle:LCLocalized(@"Link") style:UIAlertActionStyleDefault handler:^(__unused UIAlertAction *action) {
         LCUpdaterInstalledManageViewController *controller = weakSelf;
         NSString *input = alert.textFields.firstObject.text;
         if (!controller || !input.length) {
@@ -6775,7 +11355,7 @@ static BOOL LCManageHasDescription(LCAppUpdateMatch *match) {
             NSString *owner = nil;
             NSString *repoName = nil;
             if (![LCGitHubRepo parseInput:input owner:&owner repo:&repoName]) {
-                [controller showBindError:LCLocalized(@"无法识别为 GitHub 仓库链接，请使用 https://github.com/owner/repo 或 owner/repo。")];
+                [controller showBindError:LCLocalized(@"Could not recognize a GitHub repository. Use https://github.com/owner/repo or owner/repo.")];
                 return;
             }
             NSError *addError = [service addGitHubRepoFromInput:input];
@@ -6795,7 +11375,7 @@ static BOOL LCManageHasDescription(LCAppUpdateMatch *match) {
             NSURL *url = LCSafeURL([input stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]], nil);
             binding[@"kind"] = @"json";
             binding[@"url"] = LCUpdaterCanonicalArchiveURLString(url) ?: @"";
-            binding[@"sourceName"] = url.host.length ? url.host : LCLocalized(@"JSON 源");
+            binding[@"sourceName"] = url.host.length ? url.host : LCLocalized(@"JSON Source");
         }
         binding[@"appName"] = app.displayName ?: @"";
         [service saveAppBinding:binding forBundleIdentifier:app.bundleIdentifier];
@@ -6804,23 +11384,183 @@ static BOOL LCManageHasDescription(LCAppUpdateMatch *match) {
     [self presentViewController:alert animated:YES completion:nil];
 }
 
+#pragma mark - Search GitHub (unmatched apps)
+
+/// Localized reason line for a search candidate, e.g.
+/// "Bundle ID in description · IPA in Releases · ★ 1.2k".
+- (NSString *)gitHubCandidateReasonText:(LCUpdaterGitHubCandidate *)candidate {
+    NSMutableArray<NSString *> *parts = [NSMutableArray array];
+    LCUpdaterGitHubCandidateReason reasons = candidate.reasons;
+    if (reasons & LCUpdaterGitHubCandidateReasonBundleIdentifierInMetadata) {
+        [parts addObject:LCLocalized(@"Bundle ID in repo info")];
+    } else if (reasons & LCUpdaterGitHubCandidateReasonBundleIdentifierInReadme) {
+        [parts addObject:LCLocalized(@"Bundle ID found on GitHub")];
+    }
+    if (reasons & LCUpdaterGitHubCandidateReasonExactName) {
+        [parts addObject:LCLocalized(@"Name matches")];
+    } else if (reasons & LCUpdaterGitHubCandidateReasonSimilarName) {
+        [parts addObject:LCLocalized(@"Similar name")];
+    }
+    if (reasons & LCUpdaterGitHubCandidateReasonNameInDescription) {
+        [parts addObject:LCLocalized(@"Name in description")];
+    }
+    if (reasons & LCUpdaterGitHubCandidateReasonHasIPA) {
+        [parts addObject:candidate.latestIPATag.length
+            ? LCLocalizedFormat(@"IPA %@ in Releases", candidate.latestIPATag)
+            : LCLocalized(@"IPA in Releases")];
+    } else if (reasons & LCUpdaterGitHubCandidateReasonNoIPA) {
+        [parts addObject:LCLocalized(@"No IPA in Releases")];
+    }
+    if (reasons & LCUpdaterGitHubCandidateReasonRecentlyUpdated) {
+        [parts addObject:LCLocalized(@"Recently updated")];
+    }
+    if (candidate.stars > 0) {
+        NSString *stars = candidate.stars >= 1000
+            ? [NSString stringWithFormat:@"%.1fk", candidate.stars / 1000.0]
+            : [NSString stringWithFormat:@"%ld", (long)candidate.stars];
+        [parts addObject:[NSString stringWithFormat:@"★ %@", stars]];
+    }
+    if (reasons & LCUpdaterGitHubCandidateReasonFork) {
+        [parts addObject:LCLocalized(@"Fork")];
+    }
+    if (reasons & LCUpdaterGitHubCandidateReasonArchived) {
+        [parts addObject:LCLocalized(@"Archived")];
+    }
+    if (reasons & LCUpdaterGitHubCandidateReasonAlreadyAdded) {
+        [parts addObject:LCLocalized(@"Already added")];
+    }
+    return [parts componentsJoinedByString:@" · "];
+}
+
+- (void)searchGitHubForApp:(LCInstalledApp *)app {
+    if (_searchingGitHub || !app.bundleIdentifier.length) {
+        return;
+    }
+    _searchingGitHub = YES;
+    [self.tableView reloadData];
+    __weak typeof(self) weakSelf = self;
+    [[LCUpdaterService sharedService]
+        searchGitHubCandidatesForAppName:app.displayName
+                        bundleIdentifier:app.bundleIdentifier
+                              completion:^(NSArray<LCUpdaterGitHubCandidate *> *candidates,
+                                           NSError *error) {
+        LCUpdaterInstalledManageViewController *controller = weakSelf;
+        if (!controller) {
+            return;
+        }
+        controller->_searchingGitHub = NO;
+        [controller.tableView reloadData];
+        if (error) {
+            [controller showManageAlertWithTitle:LCLocalized(@"GitHub Search Failed")
+                                         message:error.localizedDescription
+                                        popOnOK:NO];
+            return;
+        }
+        if (candidates.count == 0) {
+            [controller showManageAlertWithTitle:LCLocalized(@"No GitHub Candidates")
+                                         message:LCLocalizedFormat(
+                                             @"No repository matching %@ or %@ was found on GitHub.",
+                                             app.bundleIdentifier,
+                                             app.displayName ?: @"")
+                                        popOnOK:NO];
+            return;
+        }
+        NSMutableArray<NSString *> *titles = [NSMutableArray array];
+        for (LCUpdaterGitHubCandidate *candidate in candidates) {
+            NSString *reasonText = [controller gitHubCandidateReasonText:candidate];
+            [titles addObject:[NSString stringWithFormat:@"%@ · %ld\n%@",
+                candidate.fullName, (long)candidate.score, reasonText]];
+        }
+        LCUpdaterPushChoice(controller, LCLocalized(@"Search GitHub"), titles,
+            ^(NSInteger index) {
+                LCUpdaterInstalledManageViewController *host = weakSelf;
+                if (host && index >= 0 && index < (NSInteger)candidates.count) {
+                    [host confirmBindApp:app
+                     toGitHubCandidate:candidates[(NSUInteger)index]];
+                }
+            });
+    }];
+}
+
+/// Confirm before binding a search result — a wrong repo would feed
+/// this app someone else's IPA, so the score/reasons (and the no-IPA
+/// warning) are shown again here, not just in the list.
+- (void)confirmBindApp:(LCInstalledApp *)app
+   toGitHubCandidate:(LCUpdaterGitHubCandidate *)candidate {
+    NSMutableArray<NSString *> *lines = [NSMutableArray array];
+    [lines addObject:[NSString stringWithFormat:@"%@\n%@ · %ld",
+        app.displayName, candidate.fullName, (long)candidate.score]];
+    NSString *reasonText = [self gitHubCandidateReasonText:candidate];
+    if (reasonText.length) {
+        [lines addObject:reasonText];
+    }
+    if (candidate.repoDescription.length) {
+        [lines addObject:candidate.repoDescription];
+    }
+    if (candidate.reasons & LCUpdaterGitHubCandidateReasonNoIPA) {
+        [lines addObject:LCLocalized(
+            @"This repository's Releases contain no .ipa files, so binding it will not provide updates yet.")];
+    }
+    [lines addObject:LCLocalized(
+        @"The repository will be added as a GitHub source, then linked to this app.")];
+    UIAlertController *confirm = [UIAlertController
+        alertControllerWithTitle:LCLocalized(@"Link this update source?")
+                         message:[lines componentsJoinedByString:@"\n"]
+                  preferredStyle:UIAlertControllerStyleAlert];
+    __weak typeof(self) weakSelf = self;
+    [confirm addAction:[UIAlertAction actionWithTitle:LCLocalized(@"Cancel")
+                                                 style:UIAlertActionStyleCancel
+                                               handler:nil]];
+    [confirm addAction:[UIAlertAction actionWithTitle:LCLocalized(@"Link")
+                                                 style:UIAlertActionStyleDefault
+                                               handler:^(__unused UIAlertAction *action) {
+        LCUpdaterInstalledManageViewController *controller = weakSelf;
+        if (controller) {
+            [controller bindApp:app toGitHubCandidate:candidate];
+        }
+    }]];
+    [self presentViewController:confirm animated:YES completion:nil];
+}
+
+/// Same binding mechanism as manual entry: add the repo as a GitHub
+/// source (already-added is fine), then save the app binding. The
+/// repo's own bundleIdentifier/displayName are deliberately left
+/// alone, so Unlink fully unmatches the app again.
+- (void)bindApp:(LCInstalledApp *)app
+    toGitHubCandidate:(LCUpdaterGitHubCandidate *)candidate {
+    LCUpdaterService *service = [LCUpdaterService sharedService];
+    NSError *addError = [service addGitHubRepoFromInput:candidate.fullName];
+    if (addError && addError.code != 5) {
+        [self showBindError:addError.localizedDescription];
+        return;
+    }
+    NSDictionary *binding = @{
+        @"kind": @"github",
+        @"repo": candidate.fullName,
+        @"sourceName": [NSString stringWithFormat:@"GitHub · %@", candidate.fullName],
+        @"appName": app.displayName ?: @"",
+    };
+    [service saveAppBinding:binding forBundleIdentifier:app.bundleIdentifier];
+    [self refreshAfterSourceChange];
+}
+
 - (void)unbindApp:(LCInstalledApp *)app {
     [[LCUpdaterService sharedService] removeAppBindingForBundleIdentifier:app.bundleIdentifier];
     [self refreshAfterSourceChange];
 }
 
 - (void)showBindError:(NSString *)message {
-    [self showManageAlertWithTitle:LCLocalized(@"绑定失败") message:message popOnOK:NO];
+    [self showManageAlertWithTitle:LCLocalized(@"Linking Failed") message:message popOnOK:NO];
 }
 
 - (void)confirmUninstallApp:(LCInstalledApp *)app {
     NSArray<NSString *> *containers = [[LCUpdaterService sharedService] dataContainerPathsForApp:app];
-    UIAlertController *confirm = [UIAlertController alertControllerWithTitle:LCLocalizedFormat(@"卸载 %@？", app.displayName)
-                                                                     message:LCLocalized(@"这会删除应用本身。LiveContainer 的应用列表在下次打开时刷新。")
+    UIAlertController *confirm = [UIAlertController alertControllerWithTitle:LCLocalizedFormat(@"Uninstall %@?", app.displayName)
+                                                                     message:LCLocalized(@"This deletes the app itself. LiveContainer's app list refreshes on next open.")
                                                               preferredStyle:UIAlertControllerStyleAlert];
     __weak typeof(self) weakSelf = self;
-    [confirm addAction:[UIAlertAction actionWithTitle:LCLocalized(@"取消") style:UIAlertActionStyleCancel handler:nil]];
-    [confirm addAction:[UIAlertAction actionWithTitle:LCLocalized(@"卸载") style:UIAlertActionStyleDestructive handler:^(__unused UIAlertAction *action) {
+    [confirm addAction:[UIAlertAction actionWithTitle:LCLocalized(@"Cancel") style:UIAlertActionStyleCancel handler:nil]];
+    [confirm addAction:[UIAlertAction actionWithTitle:LCLocalized(@"Uninstall") style:UIAlertActionStyleDestructive handler:^(__unused UIAlertAction *action) {
         LCUpdaterInstalledManageViewController *controller = weakSelf;
         if (!controller) {
             return;
@@ -6829,16 +11569,16 @@ static BOOL LCManageHasDescription(LCAppUpdateMatch *match) {
             [controller runUninstallApp:app deleteData:NO];
             return;
         }
-        UIAlertController *data = [UIAlertController alertControllerWithTitle:LCLocalized(@"同时删除应用数据？")
-                                                                      message:LCLocalizedFormat(@"找到 %lu 个数据目录（存档、设置等）。删除后无法恢复；钥匙串里的残留项无法从插件中清除。", (unsigned long)containers.count)
+        UIAlertController *data = [UIAlertController alertControllerWithTitle:LCLocalized(@"Also delete app data?")
+                                                                      message:LCLocalizedFormat(@"Data folders found: %lu (saves, settings, etc.). Deleted data cannot be recovered; keychain leftovers cannot be removed from the plugin.", (unsigned long)containers.count)
                                                                preferredStyle:UIAlertControllerStyleAlert];
-        [data addAction:[UIAlertAction actionWithTitle:LCLocalized(@"保留数据") style:UIAlertActionStyleDefault handler:^(__unused UIAlertAction *action) {
+        [data addAction:[UIAlertAction actionWithTitle:LCLocalized(@"Keep Data") style:UIAlertActionStyleDefault handler:^(__unused UIAlertAction *action) {
             LCUpdaterInstalledManageViewController *controller = weakSelf;
             if (controller) {
                 [controller runUninstallApp:app deleteData:NO];
             }
         }]];
-        [data addAction:[UIAlertAction actionWithTitle:LCLocalized(@"删除数据") style:UIAlertActionStyleDestructive handler:^(__unused UIAlertAction *action) {
+        [data addAction:[UIAlertAction actionWithTitle:LCLocalized(@"Delete Data") style:UIAlertActionStyleDestructive handler:^(__unused UIAlertAction *action) {
             LCUpdaterInstalledManageViewController *controller = weakSelf;
             if (controller) {
                 [controller runUninstallApp:app deleteData:YES];
@@ -6859,7 +11599,7 @@ static BOOL LCManageHasDescription(LCAppUpdateMatch *match) {
         if (success) {
             [controller refreshAfterSourceChange];
         }
-        [controller showManageAlertWithTitle:success ? LCLocalized(@"已卸载") : LCLocalized(@"卸载失败")
+        [controller showManageAlertWithTitle:success ? LCLocalized(@"Uninstalled") : LCLocalized(@"Uninstall Failed")
                                     message:message
                                    popOnOK:success];
     }];
@@ -6867,8 +11607,134 @@ static BOOL LCManageHasDescription(LCAppUpdateMatch *match) {
 
 @end
 
+#pragma mark - Ignored apps list
+
+@implementation LCUpdaterIgnoredAppsViewController {
+    NSArray<NSString *> *_bundleIdentifiers;
+    NSDictionary<NSString *, NSDictionary *> *_entries;
+}
+- (void)viewDidLoad {
+    [super viewDidLoad];
+    self.title = LCLocalized(@"Ignored Apps");
+    self.navigationItem.largeTitleDisplayMode = UINavigationItemLargeTitleDisplayModeNever;
+    self.view.backgroundColor = [UIColor systemGroupedBackgroundColor];
+    [self.tableView registerClass:[LCUpdaterEmptyCell class]
+           forCellReuseIdentifier:@"empty"];
+    self.tableView.rowHeight = UITableViewAutomaticDimension;
+    self.tableView.estimatedRowHeight = 60;
+    [[NSNotificationCenter defaultCenter] addObserver:self
+        selector:@selector(reloadEntries)
+            name:LCUpdaterSnapshotDidRefreshNotification object:nil];
+    [self reloadEntries];
+}
+- (void)dealloc {
+    [[NSNotificationCenter defaultCenter] removeObserver:self];
+}
+- (void)viewWillAppear:(BOOL)animated {
+    [super viewWillAppear:animated];
+    [self reloadEntries];
+}
+- (void)reloadEntries {
+    _entries = [[LCUpdaterService sharedService] ignoredApps];
+    _bundleIdentifiers = [_entries.allKeys sortedArrayUsingComparator:
+        ^NSComparisonResult(NSString *a, NSString *b) {
+            NSString *nameA = _entries[a][@"appName"] ?: a;
+            NSString *nameB = _entries[b][@"appName"] ?: b;
+            return [nameA localizedStandardCompare:nameB];
+        }];
+    self.navigationItem.rightBarButtonItem = _bundleIdentifiers.count
+        ? [[UIBarButtonItem alloc] initWithTitle:LCLocalized(@"Restore All")
+                                          style:UIBarButtonItemStylePlain
+                                         target:self
+                                         action:@selector(confirmRestoreAll)]
+        : nil;
+    [self.tableView reloadData];
+}
+- (void)confirmRestoreAll {
+    UIAlertController *alert = [UIAlertController
+        alertControllerWithTitle:LCLocalized(@"Stop Ignoring All Apps?")
+        message:LCLocalizedFormat(@"Ignored apps: %lu",
+            (unsigned long)_bundleIdentifiers.count)
+        preferredStyle:UIAlertControllerStyleAlert];
+    [alert addAction:[UIAlertAction actionWithTitle:LCLocalized(@"Cancel")
+        style:UIAlertActionStyleCancel handler:nil]];
+    __weak typeof(self) weakSelf = self;
+    [alert addAction:[UIAlertAction actionWithTitle:LCLocalized(@"Restore All")
+        style:UIAlertActionStyleDestructive
+        handler:^(__unused UIAlertAction *action) {
+            [[LCUpdaterService sharedService] removeAllIgnoredApps];
+            LCUpdaterNotifyHaptic(YES);
+            LCUpdaterRefreshAfterIgnoreChange();
+            [weakSelf reloadEntries];
+        }]];
+    [self presentViewController:alert animated:YES completion:nil];
+}
+- (NSInteger)tableView:(UITableView *)tableView
+ numberOfRowsInSection:(NSInteger)section {
+    return _bundleIdentifiers.count > 0
+        ? (NSInteger)_bundleIdentifiers.count : 1;
+}
+- (UITableViewCell *)tableView:(UITableView *)tableView
+         cellForRowAtIndexPath:(NSIndexPath *)indexPath {
+    if (_bundleIdentifiers.count == 0) {
+        LCUpdaterEmptyCell *empty =
+            [tableView dequeueReusableCellWithIdentifier:@"empty"
+                                            forIndexPath:indexPath];
+        [empty configureSymbol:@"bell.slash"
+                         title:LCLocalized(@"No Ignored Apps")
+                        detail:nil
+                   actionTitle:nil];
+        return empty;
+    }
+    UITableViewCell *cell = [tableView dequeueReusableCellWithIdentifier:@"ignored"];
+    if (!cell) {
+        cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleSubtitle
+                                      reuseIdentifier:@"ignored"];
+    }
+    NSString *bundleID = _bundleIdentifiers[indexPath.row];
+    NSDictionary *entry = _entries[bundleID];
+    cell.textLabel.font = LCScaledFont(16, UIFontWeightRegular);
+    cell.textLabel.adjustsFontForContentSizeCategory = YES;
+    cell.textLabel.text = entry[@"appName"] ?: bundleID;
+    cell.detailTextLabel.font = LCScaledFont(13, UIFontWeightRegular);
+    cell.detailTextLabel.adjustsFontForContentSizeCategory = YES;
+    cell.detailTextLabel.textColor = [UIColor secondaryLabelColor];
+    cell.detailTextLabel.numberOfLines = 2;
+    cell.detailTextLabel.text = bundleID;
+    cell.selectionStyle = UITableViewCellSelectionStyleNone;
+    return cell;
+}
+- (UISwipeActionsConfiguration *)tableView:(UITableView *)tableView
+    trailingSwipeActionsConfigurationForRowAtIndexPath:(NSIndexPath *)indexPath {
+    if (indexPath.row >= (NSInteger)_bundleIdentifiers.count) {
+        return nil;
+    }
+    NSString *bundleID = _bundleIdentifiers[indexPath.row];
+    __weak typeof(self) weakSelf = self;
+    UIContextualAction *restore = [UIContextualAction
+        contextualActionWithStyle:UIContextualActionStyleNormal
+                            title:LCLocalized(@"Restore")
+                          handler:^(__unused UIContextualAction *action,
+                                    __unused UIView *sourceView,
+                                    void (^completionHandler)(BOOL)) {
+            LCUpdaterRestoreIgnoredBundle(bundleID);
+            [weakSelf reloadEntries];
+            completionHandler(YES);
+        }];
+    restore.backgroundColor = [UIColor systemGreenColor];
+    restore.image = [UIImage systemImageNamed:@"bell"];
+    return [UISwipeActionsConfiguration configurationWithActions:@[restore]];
+}
+@end
+
 #pragma mark - Browse tab
 
+static void LCUpdaterConfigureSourceAppCellWithSourceLabel(
+    LCUpdaterAppCell *cell, LCSourceApp *app, LCUpdaterSnapshot *snapshot,
+    NSDictionary<NSString *, LCUpdaterSourceDisplayIdentity *> *displayMap,
+    UIViewController *controller, BOOL showSourceName,
+    LCUpdaterTargetResolution *cachedResolution,
+    NSString * _Nullable sourceLabelOverride);
 static void LCUpdaterConfigureSourceAppCell(LCUpdaterAppCell *cell,
                                             LCSourceApp *app,
                                             LCUpdaterSnapshot *snapshot,
@@ -6876,6 +11742,18 @@ static void LCUpdaterConfigureSourceAppCell(LCUpdaterAppCell *cell,
                                             UIViewController *controller,
                                             BOOL showSourceName,
                                             LCUpdaterTargetResolution *cachedResolution) {
+    LCUpdaterConfigureSourceAppCellWithSourceLabel(cell, app, snapshot,
+        displayMap, controller, showSourceName, cachedResolution, nil);
+}
+static void LCUpdaterConfigureSourceAppCellWithSourceLabel(
+                                            LCUpdaterAppCell *cell,
+                                            LCSourceApp *app,
+                                            LCUpdaterSnapshot *snapshot,
+                                            NSDictionary<NSString *, LCUpdaterSourceDisplayIdentity *> *displayMap,
+                                            UIViewController *controller,
+                                            BOOL showSourceName,
+                                            LCUpdaterTargetResolution *cachedResolution,
+                                            NSString * _Nullable sourceLabelOverride) {
     LCUpdaterTargetResolution *resolution = cachedResolution ?:
         LCUpdaterResolutionForSourceApp(app, snapshot);
     LCAppUpdateMatch *match = LCUpdaterMatchForBundleIdentifier(snapshot, app.bundleIdentifier);
@@ -6885,11 +11763,20 @@ static void LCUpdaterConfigureSourceAppCell(LCUpdaterAppCell *cell,
         LCUpdaterDisplayIdentityForSourceApp(app, displayMap);
     LCSourceVersion *target = LCUpdaterTargetVersionForResolution(resolution);
     NSString *versionTo = LCUpdaterResolutionVersionString(
-        resolution, app.latestVersion.displayVersion ?: LCLocalized(@"无可用版本"));
-    NSString *actionTitle = LCUpdaterResolutionActionTitle(resolution);
+        resolution, app.latestVersion.displayVersion ?: LCLocalized(@"No Version Available"));
+    // In the merged All view the representative may not be the
+    // locked member; the match preserves that identity.
+    LCSourceApp *unlockApp = LCUpdaterAppNeedsUnlock(app) ? app
+        : (showSourceName && LCUpdaterAppNeedsUnlock(match.lockedSourceApp)
+            ? match.lockedSourceApp : nil);
+    BOOL needsUnlock = !resolution.hasAllowedDownload && unlockApp != nil;
+    NSString *actionTitle = needsUnlock ? LCLocalized(@"Unlock")
+        : LCUpdaterResolutionActionTitle(resolution);
     NSString *secondary = nil;
     if (!actionTitle.length) {
         secondary = LCUpdaterResolutionHeaderStatus(resolution, installed);
+    } else if (needsUnlock) {
+        secondary = LCLocalized(@"Locked");
     }
     if (installed.icon) {
         [cell applyIcon:installed.icon];
@@ -6902,11 +11789,15 @@ static void LCUpdaterConfigureSourceAppCell(LCUpdaterAppCell *cell,
                versionTo:versionTo
            emphasizeNew:resolution.state == LCUpdaterTargetStateUpdate
               secondary:secondary
-                 source:showSourceName ? identity.wideDisplayName : nil
+                 source:showSourceName
+                    ? (sourceLabelOverride.length
+                        ? sourceLabelOverride : identity.wideDisplayName)
+                    : nil
             actionTitle:actionTitle
             actionStyle:LCUpdaterResolutionActionStyle(resolution)];
-    [cell setActionAccessibilityLabel:
-        LCUpdaterInstallAccessibilityLabel(resolution, app.name, versionTo, identity)];
+    [cell setActionAccessibilityLabel:needsUnlock
+        ? LCLocalizedFormat(@"Unlock %@", app.name)
+        : LCUpdaterInstallAccessibilityLabel(resolution, app.name, versionTo, identity)];
     NSString *capturedName = app.name ?: @"";
     NSString *capturedBundle = app.bundleIdentifier.length
         ? app.bundleIdentifier : installed.bundleIdentifier;
@@ -6916,7 +11807,17 @@ static void LCUpdaterConfigureSourceAppCell(LCUpdaterAppCell *cell,
     NSURL *capturedIconURL = app.iconURL;
     UIImage *capturedIcon = installed.icon;
     __weak UIViewController *weakController = controller;
-    cell.actionHandler = capturedResolution.hasAllowedDownload
+    LCSourceApp *capturedApp = unlockApp ?: app;
+    NSString *capturedInstalledVersion = installed.version;
+    cell.actionHandler = needsUnlock
+        ? ^{
+            UIViewController *host = weakController;
+            if (!host) { return; }
+            LCUpdaterPresentUnlock(host, capturedApp,
+                capturedInstalledVersion, capturedBundle,
+                capturedIconURL, capturedIcon, capturedTarget);
+        }
+        : (capturedResolution.hasAllowedDownload
         ? ^{
             UIViewController *host = weakController;
             if (!host || !capturedTarget) { return; }
@@ -6929,11 +11830,11 @@ static void LCUpdaterConfigureSourceAppCell(LCUpdaterAppCell *cell,
                 capturedBundle,
                 LCUpdaterResolutionActionTitle(capturedResolution),
                 capturedIdentity, capturedIconURL, capturedIcon);
-        } : nil;
+        } : nil);
     cell.accessibilityLabel = LCUpdaterDetailsAccessibilityLabel(
         app.name, versionTo, resolution, installed, nil,
         showSourceName ? identity : nil);
-    cell.accessibilityHint = LCLocalized(@"显示版本历史与应用详情");
+    cell.accessibilityHint = LCLocalized(@"Shows version history and app details");
 }
 
 static NSString *LCUpdaterSourceKeyForStatus(LCSourceStatus *status) {
@@ -6944,40 +11845,13 @@ static NSString *LCUpdaterSourceKeyForStatus(LCSourceStatus *status) {
 }
 
 /// 1.5.20: source pills replace the grouped/collapsible sections, and the
-/// entries can be shown as a list (default), 3/4-column grids, or cards,
+/// entries can be shown as a list (default) or 3/4-column grids,
 /// sorted by default order / recently updated / name. Layout and sort
 /// persist; the pill selection does not (all sources on each open).
 static char kLCUpdaterPillKeyAssociation;
 static char kLCUpdaterPillTitleAssociation;
 static char kLCUpdaterPillWidthConstraintAssociation;
 static char kLCUpdaterPillHeightConstraintAssociation;
-
-// Card subtitle text: the source subtitle when present, otherwise the
-// first paragraph of the description, capped at 120 characters. The card
-// shows at most two lines and sizeForItemAtIndexPath measures this text
-// for every card, so feeding it a multi-KB description (as before) wasted
-// layout time on text that could never be displayed. Configure and
-// sizing must use this same helper so measured and shown text agree.
-static NSString *LCBrowseCardSubtitleText(NSString *subtitle, NSString *appDescription) {
-    NSString *boundedSubtitle = LCUpdaterBoundedTextPrefix(subtitle, 1024, 240, nil, NULL);
-    NSString *boundedDescription = LCUpdaterBoundedTextPrefix(appDescription, 1024, 240, nil, NULL);
-    NSCharacterSet *trimSet = [NSCharacterSet whitespaceAndNewlineCharacterSet];
-    NSString *text = [boundedSubtitle stringByTrimmingCharactersInSet:trimSet];
-    if (text.length == 0) {
-        text = [boundedDescription stringByTrimmingCharactersInSet:trimSet];
-    }
-    if (text.length == 0) {
-        return nil;
-    }
-    NSRange paragraphEnd = [text rangeOfString:@"\n\n"];
-    if (paragraphEnd.location != NSNotFound) {
-        text = [text substringToIndex:paragraphEnd.location];
-    }
-    text = [text stringByReplacingOccurrencesOfString:@"\n" withString:@" "];
-    NSString *limited = LCUpdaterBoundedTextPrefix(text, 1024, 120, nil, NULL);
-    if (limited.length < text.length) { text = limited; }
-    return text;
-}
 
 // Browse pill/menu buttons are configuration-based; setting
 // titleLabel.font directly is overwritten whenever the configuration is
@@ -6995,38 +11869,17 @@ static void LCApplyBrowseButtonFont(UIButtonConfiguration *config) {
         };
 }
 
-static CGFloat LCUpdaterMeasuredTextHeight(NSString *text,
-                                           UIFont *font,
-                                           CGFloat width,
-                                           NSUInteger maxLines) {
-    if (text.length == 0 || !font) {
-        return 0;
-    }
-    NSMutableParagraphStyle *style = [[NSMutableParagraphStyle alloc] init];
-    style.lineBreakMode = NSLineBreakByWordWrapping;
-    CGRect bounds = [text boundingRectWithSize:CGSizeMake(MAX(width, 1), CGFLOAT_MAX)
-                                       options:NSStringDrawingUsesLineFragmentOrigin
-                                    attributes:@{NSFontAttributeName: font,
-                                                 NSParagraphStyleAttributeName: style}
-                                       context:nil];
-    CGFloat height = ceil(bounds.size.height);
-    if (maxLines > 0) {
-        height = MIN(height, ceil(font.lineHeight) * (CGFloat)maxLines);
-    }
-    return MAX(height, ceil(font.lineHeight));
-}
-
 static NSString *LCUpdaterBrowseEntryStableKey(LCSourceApp *app) {
     if (!app) {
         return @"";
     }
     return [NSString stringWithFormat:@"%@\n%@\n%@",
             LCUpdaterTargetSourceKeyForSourceApp(app) ?: @"",
-            app.bundleIdentifier ?: @"",
+            LCTrimmedBundleIdentifier(app.bundleIdentifier) ?: @"",
             app.name ?: @""];
 }
 
-@interface LCUpdaterBrowseViewController : UIViewController <UISearchResultsUpdating,
+@interface LCUpdaterBrowseViewController : UIViewController <UISearchResultsUpdating, UISearchBarDelegate, UISearchControllerDelegate,
     UITableViewDataSource, UITableViewDelegate,
     UICollectionViewDataSource, UICollectionViewDelegateFlowLayout>
 @end
@@ -7036,6 +11889,9 @@ static NSString *LCUpdaterBrowseEntryStableKey(LCSourceApp *app) {
     NSArray<LCSourceStatus *> *_sources;
     NSArray<NSArray<LCSourceApp *> *> *_nameSortedAppsBySource;
     NSArray<LCSourceApp *> *_entries;
+    /// All view only: lowercase bundle ID -> every source app with
+    /// that bundle ID (one merged entry per bundle ID).
+    NSDictionary<NSString *, NSArray<LCSourceApp *> *> *_mergedGroups;
     NSString *_selectedSourceKey;
     LCUpdaterBrowseLayout _layout;
     LCUpdaterBrowseSort _sort;
@@ -7059,9 +11915,9 @@ static NSString *LCUpdaterBrowseEntryStableKey(LCSourceApp *app) {
     LCUpdaterBrowseStateResolution *_browseState;
     NSDictionary<NSString *, LCUpdaterSourceDisplayIdentity *> *_displayMap;
     NSString *_displayMapSignature;
+    NSString *_lastDisplaySignature;
     NSUInteger _snapshotGeneration;
     NSMutableDictionary<NSString *, LCUpdaterTargetResolution *> *_resolutionCache;
-    NSMutableDictionary<NSString *, NSValue *> *_sizeCache;
     UIButton *_allPillButton;
     NSMutableDictionary<NSString *, UIButton *> *_pillButtons;
     BOOL _retrying;
@@ -7074,21 +11930,24 @@ static NSString *LCUpdaterBrowseEntryStableKey(LCSourceApp *app) {
 
 - (void)viewDidLoad {
     [super viewDidLoad];
-    self.title = LCLocalized(@"软件源");
+    self.title = LCLocalized(@"Sources");
     self.view.backgroundColor = [UIColor systemGroupedBackgroundColor];
-    self.navigationItem.leftBarButtonItem = LCSymbolBarItem(@"xmark", LCLocalized(@"关闭"), self, @selector(close));
+    self.navigationItem.leftBarButtonItem = LCSymbolBarItem(@"xmark", LCLocalized(@"Close"), self, @selector(close));
     // 1.5.1: "+" shortcut for adding a source (same flow as 源管理);
     // the refresh after adding reaches this tab via the snapshot
     // notification, so no extra wiring is needed.
     self.navigationItem.rightBarButtonItems = @[
-        LCSymbolBarItem(@"arrow.clockwise", LCLocalized(@"刷新"), self, @selector(manualRefresh)),
-        LCSymbolBarItem(@"plus", LCLocalized(@"添加"), self, @selector(addSource))
+        LCSymbolBarItem(@"arrow.clockwise", LCLocalized(@"Refresh"), self, @selector(manualRefresh)),
+        LCSymbolBarItem(@"plus", LCLocalized(@"Add"), self, @selector(addSource))
     ];
     _search = [[UISearchController alloc] initWithSearchResultsController:nil];
     _search.searchResultsUpdater = self;
+    _search.delegate = self;
+    _search.searchBar.delegate = self;
+    LCUpdaterApplySearchSuggestions(_search);
     _search.obscuresBackgroundDuringPresentation = NO;
     _search.automaticallyShowsCancelButton = YES;
-    _search.searchBar.placeholder = LCLocalized(@"搜索应用、包名或源名称");
+    _search.searchBar.placeholder = LCLocalized(@"Search apps, bundle IDs, or sources");
     _search.searchBar.searchBarStyle = UISearchBarStyleMinimal;
     self.navigationItem.searchController = _search;
     // Search bar and inline title stay fixed: the native large-title/
@@ -7108,7 +11967,6 @@ static NSString *LCUpdaterBrowseEntryStableKey(LCSourceApp *app) {
     _pillButtons = [NSMutableDictionary dictionary];
     _displayMap = @{};
     _resolutionCache = [NSMutableDictionary dictionary];
-    _sizeCache = [NSMutableDictionary dictionary];
 
     _headerContainer = [[UIView alloc] init];
     _headerContainer.translatesAutoresizingMaskIntoConstraints = NO;
@@ -7124,14 +11982,14 @@ static NSString *LCUpdaterBrowseEntryStableKey(LCSourceApp *app) {
     _pillStack.alignment = UIStackViewAlignmentCenter;
     _pillStack.translatesAutoresizingMaskIntoConstraints = NO;
     [_pillScrollView addSubview:_pillStack];
-    _pillScrollHeight = [_pillScrollView.heightAnchor constraintEqualToConstant:40];
+    _pillScrollHeight = [_pillScrollView.heightAnchor constraintEqualToConstant:36];
     _pillScrollHeight.priority = UILayoutPriorityRequired;
     [NSLayoutConstraint activateConstraints:@[
         _pillScrollHeight,
         [_pillStack.leadingAnchor constraintEqualToAnchor:_pillScrollView.contentLayoutGuide.leadingAnchor constant:14],
         [_pillStack.trailingAnchor constraintEqualToAnchor:_pillScrollView.contentLayoutGuide.trailingAnchor constant:-14],
-        [_pillStack.topAnchor constraintEqualToAnchor:_pillScrollView.contentLayoutGuide.topAnchor constant:4],
-        [_pillStack.bottomAnchor constraintEqualToAnchor:_pillScrollView.contentLayoutGuide.bottomAnchor constant:-4]
+        [_pillStack.topAnchor constraintEqualToAnchor:_pillScrollView.contentLayoutGuide.topAnchor constant:2],
+        [_pillStack.bottomAnchor constraintEqualToAnchor:_pillScrollView.contentLayoutGuide.bottomAnchor constant:-2]
     ]];
     _allPillButton = [self pillButtonWithKey:nil];
 
@@ -7151,7 +12009,7 @@ static NSString *LCUpdaterBrowseEntryStableKey(LCSourceApp *app) {
     UIButtonConfiguration *retryConfig = [UIButtonConfiguration grayButtonConfiguration];
     retryConfig.cornerStyle = UIButtonConfigurationCornerStyleCapsule;
     retryConfig.contentInsets = NSDirectionalEdgeInsetsMake(8, 12, 8, 12);
-    retryConfig.title = LCLocalized(@"重试");
+    retryConfig.title = LCLocalized(@"Retry");
     _errorRetryButton.configuration = retryConfig;
     [_errorRetryButton addTarget:self
                           action:@selector(retrySelectedSource)
@@ -7173,8 +12031,8 @@ static NSString *LCUpdaterBrowseEntryStableKey(LCSourceApp *app) {
     [NSLayoutConstraint activateConstraints:@[
         [errorRow.leadingAnchor constraintEqualToAnchor:_errorContainer.leadingAnchor constant:16],
         [errorRow.trailingAnchor constraintEqualToAnchor:_errorContainer.trailingAnchor constant:-16],
-        [errorRow.topAnchor constraintEqualToAnchor:_errorContainer.topAnchor constant:4],
-        [errorRow.bottomAnchor constraintEqualToAnchor:_errorContainer.bottomAnchor constant:-4]
+        [errorRow.topAnchor constraintEqualToAnchor:_errorContainer.topAnchor constant:2],
+        [errorRow.bottomAnchor constraintEqualToAnchor:_errorContainer.bottomAnchor constant:-2]
     ]];
     _errorContainer.hidden = YES;
 
@@ -7184,7 +12042,7 @@ static NSString *LCUpdaterBrowseEntryStableKey(LCSourceApp *app) {
     UIStackView *topStack = [[UIStackView alloc] initWithArrangedSubviews:@[
         _headerContainer, pillRow, _errorContainer]];
     topStack.axis = UILayoutConstraintAxisVertical;
-    topStack.spacing = 6;
+    topStack.spacing = 3;
     topStack.translatesAutoresizingMaskIntoConstraints = NO;
     [self.view addSubview:topStack];
     _topCollapser = [[LCUpdaterTopBarCollapser alloc] initWithStack:topStack hostView:self.view];
@@ -7214,7 +12072,6 @@ static NSString *LCUpdaterBrowseEntryStableKey(LCSourceApp *app) {
     _collectionView.backgroundColor = [UIColor systemGroupedBackgroundColor];
     _collectionView.alwaysBounceVertical = YES;
     [_collectionView registerClass:[LCUpdaterBrowseGridCell class] forCellWithReuseIdentifier:@"grid"];
-    [_collectionView registerClass:[LCUpdaterBrowseCardCell class] forCellWithReuseIdentifier:@"card"];
     _collectionRefresh = [[UIRefreshControl alloc] init];
     [_collectionRefresh addTarget:self action:@selector(manualRefresh) forControlEvents:UIControlEventValueChanged];
     _collectionView.refreshControl = _collectionRefresh;
@@ -7222,7 +12079,7 @@ static NSString *LCUpdaterBrowseEntryStableKey(LCSourceApp *app) {
 
     UILayoutGuide *safe = self.view.safeAreaLayoutGuide;
     [NSLayoutConstraint activateConstraints:@[
-        [topStack.topAnchor constraintEqualToAnchor:safe.topAnchor constant:4],
+        [topStack.topAnchor constraintEqualToAnchor:safe.topAnchor constant:2],
         [topStack.leadingAnchor constraintEqualToAnchor:self.view.leadingAnchor],
         [topStack.trailingAnchor constraintEqualToAnchor:self.view.trailingAnchor],
         [_tableView.topAnchor constraintEqualToAnchor:safe.topAnchor],
@@ -7240,6 +12097,7 @@ static NSString *LCUpdaterBrowseEntryStableKey(LCSourceApp *app) {
     // Registered after applySnapshot so the header height (and thus
     // the content inset) is known before first layout/display.
     [self.view bringSubviewToFront:topStack];
+    [self.view layoutIfNeeded];
     [_topCollapser registerScrollView:_tableView];
     [_topCollapser registerScrollView:_collectionView];
     [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(snapshotArrived:) name:LCUpdaterSnapshotDidRefreshNotification object:nil];
@@ -7321,20 +12179,19 @@ static NSString *LCUpdaterBrowseEntryStableKey(LCSourceApp *app) {
 
 - (NSString *)layoutTitle:(LCUpdaterBrowseLayout)layout {
     switch (layout) {
-        case LCUpdaterBrowseLayoutGrid3: return LCLocalized(@"3 列网格");
-        case LCUpdaterBrowseLayoutGrid4: return LCLocalized(@"4 列网格");
-        case LCUpdaterBrowseLayoutCards: return LCLocalized(@"横排卡片");
+        case LCUpdaterBrowseLayoutGrid3: return LCLocalized(@"3-Column Grid");
+        case LCUpdaterBrowseLayoutGrid4: return LCLocalized(@"4-Column Grid");
         case LCUpdaterBrowseLayoutList:
-        default: return LCLocalized(@"列表");
+        default: return LCLocalized(@"List");
     }
 }
 
 - (NSString *)sortTitle:(LCUpdaterBrowseSort)sort {
     switch (sort) {
-        case LCUpdaterBrowseSortRecent: return LCLocalized(@"最近更新");
-        case LCUpdaterBrowseSortName: return LCLocalized(@"名称 A–Z");
+        case LCUpdaterBrowseSortRecent: return LCLocalized(@"Recently Updated");
+        case LCUpdaterBrowseSortName: return LCLocalized(@"Name A–Z");
         case LCUpdaterBrowseSortDefault:
-        default: return LCLocalized(@"默认排序");
+        default: return LCLocalized(@"Default Order");
     }
 }
 
@@ -7342,9 +12199,9 @@ static NSString *LCUpdaterBrowseEntryStableKey(LCSourceApp *app) {
     __weak typeof(self) weakSelf = self;
     NSMutableArray<UIMenuElement *> *layoutActions = [NSMutableArray array];
     NSArray<NSNumber *> *layouts = @[@(LCUpdaterBrowseLayoutList), @(LCUpdaterBrowseLayoutGrid3),
-                                     @(LCUpdaterBrowseLayoutGrid4), @(LCUpdaterBrowseLayoutCards)];
+                                     @(LCUpdaterBrowseLayoutGrid4)];
     NSArray<NSString *> *layoutSymbols = @[@"list.bullet", @"square.grid.3x3.fill",
-                                           @"square.grid.4x3.fill", @"rectangle.stack.fill"];
+                                           @"square.grid.4x3.fill"];
     for (NSUInteger i = 0; i < layouts.count; i++) {
         LCUpdaterBrowseLayout layout = (LCUpdaterBrowseLayout)layouts[i].integerValue;
         UIAction *action = [UIAction actionWithTitle:[self layoutTitle:layout]
@@ -7357,7 +12214,7 @@ static NSString *LCUpdaterBrowseEntryStableKey(LCSourceApp *app) {
         [layoutActions addObject:action];
     }
     _sortLayoutControl.layoutButton.menu =
-        [UIMenu menuWithTitle:LCLocalized(@"布局") children:layoutActions];
+        [UIMenu menuWithTitle:LCLocalized(@"Layout") children:layoutActions];
     [_sortLayoutControl setLayoutSymbol:layoutSymbols[(NSUInteger)_layout]
                                   value:[self layoutTitle:_layout]];
 
@@ -7377,7 +12234,7 @@ static NSString *LCUpdaterBrowseEntryStableKey(LCSourceApp *app) {
         [sortActions addObject:action];
     }
     _sortLayoutControl.sortButton.menu =
-        [UIMenu menuWithTitle:LCLocalized(@"排序") children:sortActions];
+        [UIMenu menuWithTitle:LCLocalized(@"Sort") children:sortActions];
     [_sortLayoutControl setSortSymbol:@"arrow.up.arrow.down"
                                 value:[self sortTitle:_sort]];
 }
@@ -7451,6 +12308,14 @@ static NSString *LCUpdaterBrowseEntryStableKey(LCSourceApp *app) {
 }
 
 - (void)applySnapshot:(LCUpdaterSnapshot *)snapshot {
+    NSString *signature = LCUpdaterSnapshotDisplaySignature(snapshot);
+    if (!_retrying && signature.length &&
+        [signature isEqualToString:_lastDisplaySignature]) {
+        [_tableRefresh endRefreshing];
+        [_collectionRefresh endRefreshing];
+        return; // badge-poll tick with no display change
+    }
+    _lastDisplaySignature = signature;
     NSString *previousKey = [_selectedSourceKey copy];
     BOOL wasRetrying = _retrying;
     id focusedBefore = UIAccessibilityFocusedElement(
@@ -7462,11 +12327,15 @@ static NSString *LCUpdaterBrowseEntryStableKey(LCSourceApp *app) {
     _snapshotGeneration++;
     _displayMapSignature = nil;
     [_resolutionCache removeAllObjects];
-    [_sizeCache removeAllObjects];
     [_tableRefresh endRefreshing];
     [_collectionRefresh endRefreshing];
-    NSArray *sources = [(_snapshot.jsonStatuses ?: @[]) arrayByAddingObjectsFromArray:_snapshot.gitHubStatuses ?: @[]];
-    _sources = [sources sortedArrayUsingComparator:^NSComparisonResult(LCSourceStatus *a, LCSourceStatus *b) {
+    [_topCollapser refreshMetrics];
+    NSArray *allSources = [(_snapshot.jsonStatuses ?: @[]) arrayByAddingObjectsFromArray:_snapshot.gitHubStatuses ?: @[]];
+    NSMutableArray<LCSourceStatus *> *enabledSources = [NSMutableArray array];
+    for (LCSourceStatus *status in allSources) {
+        if (status.enabled) { [enabledSources addObject:status]; }
+    }
+    _sources = [enabledSources sortedArrayUsingComparator:^NSComparisonResult(LCSourceStatus *a, LCSourceStatus *b) {
         return [a.name localizedStandardCompare:b.name];
     }];
     NSMutableArray<NSArray<LCSourceApp *> *> *sortedBySource =
@@ -7501,7 +12370,7 @@ static NSString *LCUpdaterBrowseEntryStableKey(LCSourceApp *app) {
     [self applyFilter];
     if (selectedRemoved) {
         UIAccessibilityPostNotification(UIAccessibilityAnnouncementNotification,
-                                        LCLocalized(@"来源已移除，显示全部来源。"));
+                                        LCLocalized(@"Source removed. Showing all sources."));
         if (focusWasRemoved && UIAccessibilityIsVoiceOverRunning()) {
             UIAccessibilityPostNotification(UIAccessibilityLayoutChangedNotification,
                                             _allPillButton);
@@ -7527,16 +12396,57 @@ static NSString *LCUpdaterBrowseEntryStableKey(LCSourceApp *app) {
     }];
 }
 
+- (NSArray<LCSourceApp *> *)mergedGroupForApp:(LCSourceApp *)app {
+    NSString *bundle =
+        LCTrimmedBundleIdentifier(app.bundleIdentifier).lowercaseString;
+    if (_selectedSourceKey || bundle.length == 0) {
+        return nil;
+    }
+    NSArray<LCSourceApp *> *group = _mergedGroups[bundle];
+    return group.count > 1 ? group : nil;
+}
 - (LCUpdaterTargetResolution *)resolutionForApp:(LCSourceApp *)app {
+    NSArray<LCSourceApp *> *group = [self mergedGroupForApp:app];
     // Pointer + stable key: duplicate same-source/bundle/name entries in
-    // one snapshot must not share a cached resolution.
-    NSString *key = [NSString stringWithFormat:@"%p|%@", app,
-                     LCUpdaterBrowseEntryStableKey(app)];
+    // one snapshot must not share a cached resolution. A merged All
+    // entry resolves in aggregate across its sources, so the row
+    // shows the best target and installs from that source.
+    NSString *key = nil;
+    if (group) {
+        // Key by the group's actual members, not just the bundle:
+        // a cached aggregate must never outlive the membership it
+        // was resolved from (applyFilter also clears the cache).
+        NSMutableArray<NSString *> *members = [NSMutableArray array];
+        for (LCSourceApp *member in group) {
+            [members addObject:[NSString stringWithFormat:@"%p", member]];
+        }
+        key = [NSString stringWithFormat:@"merged|%@|%@",
+            LCTrimmedBundleIdentifier(app.bundleIdentifier).lowercaseString,
+            [members componentsJoinedByString:@","]];
+    } else {
+        key = [NSString stringWithFormat:@"%p|%@",
+            app, LCUpdaterBrowseEntryStableKey(app)];
+    }
     LCUpdaterTargetResolution *cached = key.length ? _resolutionCache[key] : nil;
     if (cached) {
         return cached;
     }
-    LCUpdaterTargetResolution *resolution = LCUpdaterResolutionForSourceApp(app, _snapshot);
+    LCUpdaterTargetResolution *resolution;
+    if (group) {
+        LCAppUpdateMatch *match =
+            LCUpdaterMatchForBundleIdentifier(_snapshot, app.bundleIdentifier);
+        LCInstalledApp *installed = match.installed ?:
+            LCUpdaterInstalledAppForBundleIdentifier(_snapshot,
+                                                     app.bundleIdentifier);
+        NSMutableArray<LCUpdaterTargetSource *> *sources = [NSMutableArray array];
+        for (LCSourceApp *member in group) {
+            [sources addObject:LCUpdaterTargetSourceFromSourceApp(member)];
+        }
+        resolution = LCUpdaterResolveAggregateTarget(
+            sources, installed.version, installed.buildVersion);
+    } else {
+        resolution = LCUpdaterResolutionForSourceApp(app, _snapshot);
+    }
     if (key.length && resolution) {
         _resolutionCache[key] = resolution;
     }
@@ -7653,15 +12563,44 @@ measuredSourceHeadsForCurrentSurfacesWithViewport:(CGFloat)viewport {
         NSUInteger count = totalApps;
         if (key.length == 0) {
             button = _allPillButton;
-            baseTitle = LCLocalized(@"全部");
-            accessibleBase = LCLocalized(@"全部");
+            baseTitle = LCLocalized(@"All");
+            accessibleBase = LCLocalized(@"All");
         } else {
             for (LCSourceStatus *status in _sources) {
                 if ([LCUpdaterSourceKeyForStatus(status) isEqualToString:key]) {
                     count = status.apps.count;
                     LCUpdaterSourceDisplayIdentity *identity = _displayMap[key];
-                    baseTitle = identity.wideDisplayName.length
-                        ? identity.wideDisplayName : status.name;
+                    if (status.isGitHub) {
+                        // Pill shows the repo name only ("CarCanvas (1)"),
+                        // not "CarCanvas · owner/CarCanvas". Owner is added
+                        // back only when another source has the same repo
+                        // name; accessibility keeps the full owner/repo.
+                        NSString *full = status.gitHubFullName.length
+                            ? status.gitHubFullName : status.name;
+                        NSArray<NSString *> *parts =
+                            [full componentsSeparatedByString:@"/"];
+                        NSString *repo = parts.lastObject.length
+                            ? parts.lastObject : full;
+                        NSUInteger sameRepo = 0;
+                        for (LCSourceStatus *other in _sources) {
+                            if (!other.isGitHub) {
+                                continue;
+                            }
+                            NSString *otherFull = other.gitHubFullName.length
+                                ? other.gitHubFullName : other.name;
+                            if ([otherFull.lastPathComponent
+                                    caseInsensitiveCompare:repo] == NSOrderedSame) {
+                                sameRepo++;
+                            }
+                        }
+                        baseTitle = (sameRepo > 1 && parts.count >= 2)
+                            ? [NSString stringWithFormat:@"%@ · %@",
+                               repo, parts[parts.count - 2]]
+                            : repo;
+                    } else {
+                        baseTitle = identity.wideDisplayName.length
+                            ? identity.wideDisplayName : status.name;
+                    }
                     accessibleBase = identity.accessibleLabel.length
                         ? identity.accessibleLabel
                         : [NSString stringWithFormat:@"%@, %@",
@@ -7681,7 +12620,7 @@ measuredSourceHeadsForCurrentSurfacesWithViewport:(CGFloat)viewport {
             }
         }
         NSString *visibleTitle = LCLocalizedFormat(@"%@ (%lu)", baseTitle, (unsigned long)count);
-        NSString *accessible = LCLocalizedFormat(@"%@，%lu 个应用", accessibleBase, (unsigned long)count);
+        NSString *accessible = LCLocalizedFormat(@"%@, Apps: %lu", accessibleBase, (unsigned long)count);
         objc_setAssociatedObject(button, &kLCUpdaterPillTitleAssociation, visibleTitle,
                                  OBJC_ASSOCIATION_COPY_NONATOMIC);
         button.accessibilityLabel = accessible;
@@ -7691,7 +12630,7 @@ measuredSourceHeadsForCurrentSurfacesWithViewport:(CGFloat)viewport {
             button, &kLCUpdaterPillHeightConstraintAssociation);
         tallest = MAX(tallest, ceil(height.constant));
     }
-    _pillScrollHeight.constant = MAX(40.0, tallest + 8.0);
+    _pillScrollHeight.constant = MAX(36.0, tallest + 4.0);
     [self refreshPillSelection];
     [_pillScrollView layoutIfNeeded];
     BOOL fits = _pillScrollView.contentSize.width <= _pillScrollView.bounds.size.width + 0.5;
@@ -7792,7 +12731,7 @@ measuredSourceHeadsForCurrentSurfacesWithViewport:(CGFloat)viewport {
         button.accessibilityTraits = selected
             ? (UIAccessibilityTraitButton | UIAccessibilityTraitSelected)
             : UIAccessibilityTraitButton;
-        button.accessibilityValue = selected ? LCLocalized(@"已选择") : nil;
+        button.accessibilityValue = selected ? LCLocalized(@"Selected") : nil;
     }
 }
 
@@ -7870,15 +12809,6 @@ measuredSourceHeadsForCurrentSurfacesWithViewport:(CGFloat)viewport {
             return [self browseEntryKeyForCell:cell];
         }
     }
-    for (UICollectionViewCell *cell in _collectionView.visibleCells) {
-        if (![cell isKindOfClass:[LCUpdaterBrowseCardCell class]]) {
-            continue;
-        }
-        LCUpdaterBrowseCardCell *cardCell = (LCUpdaterBrowseCardCell *)cell;
-        if ((id)cardCell.installActionControl == focused) {
-            return [self browseEntryKeyForCell:cell];
-        }
-    }
     return nil;
 }
 
@@ -7892,16 +12822,6 @@ measuredSourceHeadsForCurrentSurfacesWithViewport:(CGFloat)viewport {
             continue;
         }
         UIButton *button = ((LCUpdaterAppCell *)cell).actionButton;
-        if (button && !button.hidden && !button.accessibilityElementsHidden) {
-            return button;
-        }
-    }
-    for (UICollectionViewCell *cell in _collectionView.visibleCells) {
-        if (![cell isKindOfClass:[LCUpdaterBrowseCardCell class]] ||
-            ![entryKey isEqualToString:[self browseEntryKeyForCell:cell] ?: @""]) {
-            continue;
-        }
-        UIButton *button = ((LCUpdaterBrowseCardCell *)cell).installActionControl;
         if (button && !button.hidden && !button.accessibilityElementsHidden) {
             return button;
         }
@@ -7923,9 +12843,6 @@ measuredSourceHeadsForCurrentSurfacesWithViewport:(CGFloat)viewport {
         if (![entryKey isEqualToString:[self browseEntryKeyForCell:cell] ?: @""]) {
             continue;
         }
-        if ([cell isKindOfClass:[LCUpdaterBrowseCardCell class]]) {
-            return ((LCUpdaterBrowseCardCell *)cell).detailsControl;
-        }
         if ([cell isKindOfClass:[LCUpdaterBrowseGridCell class]]) {
             return ((LCUpdaterBrowseGridCell *)cell).detailsControl;
         }
@@ -7934,6 +12851,10 @@ measuredSourceHeadsForCurrentSurfacesWithViewport:(CGFloat)viewport {
 }
 
 - (void)applyFilter {
+    // Search/filter/selection changes can change which group a
+    // row resolves over; a merged resolution cached under the old
+    // filter must not install from a now-excluded source.
+    [_resolutionCache removeAllObjects];
     id focusedBefore = UIAccessibilityIsVoiceOverRunning()
         ? UIAccessibilityFocusedElement(UIAccessibilityNotificationVoiceOverIdentifier) : nil;
     NSString *focusedInstallKey = [self focusedInstallEntryKeyForElement:focusedBefore];
@@ -7945,6 +12866,8 @@ measuredSourceHeadsForCurrentSurfacesWithViewport:(CGFloat)viewport {
 
     NSString *query = LCUpdaterNormalizeBrowseQuery(_search.searchBar.text);
     NSMutableArray<LCSourceApp *> *entries = [NSMutableArray array];
+    NSMutableArray<LCSourceApp *> *fullEntries = [NSMutableArray array];
+    NSMutableSet<LCSourceApp *> *matched = [NSMutableSet set];
     for (NSUInteger i = 0; i < _sources.count; i++) {
         LCSourceStatus *status = _sources[i];
         if (_selectedSourceKey &&
@@ -7956,17 +12879,102 @@ measuredSourceHeadsForCurrentSurfacesWithViewport:(CGFloat)viewport {
         NSArray<LCSourceApp *> *apps = i < _nameSortedAppsBySource.count
             ? _nameSortedAppsBySource[i] : status.apps;
         for (LCSourceApp *app in apps) {
+            [fullEntries addObject:app];
             if (LCUpdaterBrowseMatchesQuery(query, app.name, app.bundleIdentifier,
                                             app.sourceName, app.gitHubFullName)) {
+                [matched addObject:app];
                 [entries addObject:app];
             }
         }
     }
+    _mergedGroups = nil;
+    if (!_selectedSourceKey) {
+        // All view: one entry per bundle ID, grouped from the FULL
+        // set before search filtering. A group is shown when ANY
+        // member matches, and the representative, picker, and
+        // count include every member — filtering first would hide
+        // non-matching sources of a matched app (and could pick a
+        // worse install source). Same-source duplicate listings
+        // stay separate members; nothing is dropped by source key.
+        NSMutableDictionary<NSString *, NSMutableArray<LCSourceApp *> *> *groups =
+            [NSMutableDictionary dictionary];
+        for (LCSourceApp *app in fullEntries) {
+            NSString *bundle =
+                LCTrimmedBundleIdentifier(app.bundleIdentifier)
+                    .lowercaseString;
+            if (bundle.length == 0) {
+                continue;
+            }
+            if (!groups[bundle]) {
+                groups[bundle] = [NSMutableArray array];
+            }
+            [groups[bundle] addObject:app];
+        }
+        NSMutableDictionary<NSString *, NSArray<LCSourceApp *> *> *merged =
+            [NSMutableDictionary dictionary];
+        NSMutableArray<LCSourceApp *> *mergedEntries = [NSMutableArray array];
+        NSMutableSet<NSString *> *emitted = [NSMutableSet set];
+        for (LCSourceApp *app in fullEntries) {
+            if (![matched containsObject:app]) {
+                continue;
+            }
+            NSString *bundle =
+                LCTrimmedBundleIdentifier(app.bundleIdentifier)
+                    .lowercaseString;
+            NSArray<LCSourceApp *> *group = bundle.length ? groups[bundle] : nil;
+            if (group.count <= 1) {
+                [mergedEntries addObject:app];
+                continue;
+            }
+            if ([emitted containsObject:bundle]) {
+                continue;
+            }
+            [emitted addObject:bundle];
+            merged[bundle] = group;
+            LCSourceApp *representative = group.firstObject;
+            LCAppUpdateMatch *match =
+                LCUpdaterMatchForBundleIdentifier(_snapshot, app.bundleIdentifier);
+            LCInstalledApp *installed = match.installed ?:
+                LCUpdaterInstalledAppForBundleIdentifier(_snapshot,
+                                                         app.bundleIdentifier);
+            NSMutableArray<LCUpdaterTargetSource *> *sources = [NSMutableArray array];
+            for (LCSourceApp *member in group) {
+                [sources addObject:LCUpdaterTargetSourceFromSourceApp(member)];
+            }
+            LCUpdaterTargetResolution *aggregate =
+                LCUpdaterResolveAggregateTarget(sources, installed.version,
+                                                installed.buildVersion);
+            id original = aggregate.targetSource.originalSource;
+            if ([original isKindOfClass:[LCSourceApp class]] &&
+                [group containsObject:original]) {
+                representative = original;
+            }
+            [mergedEntries addObject:representative];
+        }
+        _mergedGroups = merged;
+        entries = mergedEntries;
+    }
+    NSDictionary<NSString *, NSArray<LCSourceApp *> *> *mergedGroups = _mergedGroups;
     _entries = LCUpdaterBrowseSortedItems(entries, _sort,
         ^NSString *(LCSourceApp *app) { return app.name; },
-        ^NSDate *(LCSourceApp *app) { return app.latestVersion.releaseDate; },
+        ^NSDate *(LCSourceApp *app) {
+            NSDate *latest = app.latestVersion.releaseDate;
+            NSString *bundle =
+                LCTrimmedBundleIdentifier(app.bundleIdentifier)
+                    .lowercaseString;
+            for (LCSourceApp *member in
+                     (bundle.length ? mergedGroups[bundle] : nil) ?: @[]) {
+                NSDate *date = member.latestVersion.releaseDate;
+                if (date && (!latest || [date compare:latest] == NSOrderedDescending)) {
+                    latest = date;
+                }
+            }
+            return latest;
+        },
         ^NSString *(LCSourceApp *app) { return app.sourceName; },
-        ^NSString *(LCSourceApp *app) { return app.bundleIdentifier; });
+        ^NSString *(LCSourceApp *app) {
+            return LCTrimmedBundleIdentifier(app.bundleIdentifier);
+        });
 
     LCSourceStatus *selected = [self selectedSourceStatus];
     BOOL selectedExists = selected != nil;
@@ -7989,7 +12997,7 @@ measuredSourceHeadsForCurrentSurfacesWithViewport:(CGFloat)viewport {
     }
     BOOL retryingSelected = _retrying &&
         [LCUpdaterSourceKeyForStatus(selected) isEqualToString:_retrySourceKey];
-    NSString *retryTitle = retryingSelected ? LCLocalized(@"正在重试…") : LCLocalized(@"重试");
+    NSString *retryTitle = retryingSelected ? LCLocalized(@"Retrying…") : LCLocalized(@"Retry");
     UIButtonConfiguration *retryConfig = _errorRetryButton.configuration;
     retryConfig.title = retryTitle;
     _errorRetryButton.configuration = retryConfig;
@@ -8052,6 +13060,23 @@ measuredSourceHeadsForCurrentSurfacesWithViewport:(CGFloat)viewport {
     _collectionView.hidden = showTable;
 }
 
+- (void)searchBarSearchButtonClicked:(UISearchBar *)searchBar {
+    LCUpdaterRecordSearchQuery(searchBar.text);
+    LCUpdaterApplySearchSuggestions(_search);
+}
+- (void)didDismissSearchController:(UISearchController *)searchController {
+    LCUpdaterRecordSearchQuery(searchController.searchBar.text);
+    LCUpdaterApplySearchSuggestions(_search);
+}
+- (void)searchController:(UISearchController *)searchController
+    didSelectSearchSuggestion:(UISearchSuggestionItem *)searchSuggestion
+    API_AVAILABLE(ios(16.0)) {
+    NSString *query = searchSuggestion.representedObject;
+    if ([query isKindOfClass:[NSString class]]) {
+        searchController.searchBar.text = query;
+        [self updateSearchResultsForSearchController:searchController];
+    }
+}
 - (void)updateSearchResultsForSearchController:(UISearchController *)searchController {
     // Debounce typing; clearing the query applies immediately.
     NSUInteger generation = ++_searchGeneration;
@@ -8081,6 +13106,7 @@ measuredSourceHeadsForCurrentSurfacesWithViewport:(CGFloat)viewport {
     page.appDescription = app.appDescription;
     page.appSubtitle = app.subtitle;
     page.selectedSourceApp = app;
+    page.sourceApps = [self mergedGroupForApp:app];
     page.sourceDisplayMap = _displayMap;
     [self.navigationController pushViewController:page animated:YES];
 }
@@ -8125,15 +13151,15 @@ measuredSourceHeadsForCurrentSurfacesWithViewport:(CGFloat)viewport {
     BOOL retryingSelected = _retrying && selected &&
         [LCUpdaterSourceKeyForStatus(selected) isEqualToString:_retrySourceKey];
     if (retryingSelected) {
-        return LCLocalized(@"正在重试…");
+        return LCLocalized(@"Retrying…");
     }
     LCUpdaterSourceDisplayIdentity *identity =
         selected ? LCUpdaterDisplayIdentityForSourceKey(
             _displayMap, LCUpdaterSourceKeyForStatus(selected), selected.name,
             selected.url, selected.isGitHub, selected.gitHubFullName) : nil;
     NSString *source = identity.spokenOrigin.length ? identity.spokenOrigin :
-        (selected.name ?: LCLocalized(@"来源"));
-    return LCLocalizedFormat(@"重新加载 %@", source);
+        (selected.name ?: LCLocalized(@"Source"));
+    return LCLocalizedFormat(@"Retry loading %@", source);
 }
 
 #pragma mark UITableView
@@ -8159,28 +13185,49 @@ measuredSourceHeadsForCurrentSurfacesWithViewport:(CGFloat)viewport {
             [LCUpdaterSourceKeyForStatus(selected) isEqualToString:_retrySourceKey];
         switch (_browseState.state) {
             case LCUpdaterBrowsePresentationStateLoading: {
-            [empty configureSymbol:@"arrow.clockwise" title:LCLocalized(@"正在加载软件源") detail:LCLocalized(@"正在读取所有 JSON 源和 GitHub Releases…") actionTitle:nil];
+            [empty configureSymbol:@"arrow.clockwise" title:LCLocalized(@"Loading sources") detail:nil actionTitle:nil];
             break;
             }
             case LCUpdaterBrowsePresentationStateNoMatches: {
-            [empty configureSymbol:@"magnifyingglass" title:LCLocalized(@"没有匹配的应用") detail:LCLocalized(@"试试其他关键词，或清空搜索。") actionTitle:nil];
+            [empty configureSymbol:@"magnifyingglass" title:LCLocalized(@"No matching apps") detail:LCLocalized(@"Try another keyword or clear the search.") actionTitle:nil];
             break;
             }
             case LCUpdaterBrowsePresentationStateNoSources: {
-            [empty configureSymbol:@"tray.full" title:LCLocalized(@"软件源还是空的") detail:LCLocalized(@"添加 JSON 源或 GitHub 仓库后，应用会按来源显示在这里。") actionTitle:LCLocalized(@"添加软件源")];
-            empty.actionButton.accessibilityLabel = LCLocalized(@"添加软件源");
+            [empty configureSymbol:@"tray.full" title:LCLocalized(@"Sources are empty") detail:nil actionTitle:LCLocalized(@"Add Source")];
+            empty.actionButton.accessibilityLabel = LCLocalized(@"Add Source");
             empty.actionHandler = ^{
                 LCUpdaterPresentAddSource(weakSelf);
             };
+            // One-tap paths besides manual Add Source: load the
+            // already-saved defaults list when the snapshot is empty
+            // but defaults are not, otherwise batch-import a list
+            // from the clipboard — plus the recommended sources
+            // below, each showing Added once configured.
+            NSUInteger savedCount =
+                [[LCUpdaterService sharedService] jsonSourceURLs].count +
+                [[LCUpdaterService sharedService] gitHubRepos].count;
+            if (savedCount > 0) {
+                [empty setSecondaryActionTitle:LCLocalized(@"Load Saved Sources")
+                    handler:^{
+                        LCUpdaterLightHaptic();
+                        LCUpdaterRefreshAfterSourceChange();
+                    }];
+            } else {
+                [empty setSecondaryActionTitle:LCLocalized(@"Import Sources")
+                    handler:^{
+                        LCUpdaterImportSourcesFromClipboard(weakSelf);
+                    }];
+            }
+            [empty setRecommendedSourcesVisible:YES onSourcesChanged:nil];
             break;
             }
             case LCUpdaterBrowsePresentationStateSelectedSourceErrorEmpty: {
             [empty configureSymbol:@"exclamationmark.triangle"
-                              title:LCLocalized(@"此源加载失败")
+                              title:LCLocalized(@"This source failed to load")
                              detail:LCLocalizedFormat(@"%@ · %@",
                                                       selected.errorMessage ?: @"",
                                                       identity.accessibleLabel ?: @"")
-                        actionTitle:retryingSelected ? LCLocalized(@"正在重试…") : LCLocalized(@"重试")];
+                        actionTitle:retryingSelected ? LCLocalized(@"Retrying…") : LCLocalized(@"Retry")];
             empty.actionButton.enabled = !retryingSelected;
             empty.actionButton.accessibilityLabel =
                 [self retryControlTitleForSelectedSource:selected];
@@ -8194,11 +13241,11 @@ measuredSourceHeadsForCurrentSurfacesWithViewport:(CGFloat)viewport {
             break;
             }
             case LCUpdaterBrowsePresentationStateEmptySelectedSource: {
-            [empty configureSymbol:@"tray" title:LCLocalized(@"此源没有应用") detail:LCLocalized(@"源返回的内容中没有可安装的 IPA。") actionTitle:nil];
+            [empty configureSymbol:@"tray" title:LCLocalized(@"No apps in this source") detail:nil actionTitle:nil];
             break;
             }
             case LCUpdaterBrowsePresentationStateEmptyAllSources: {
-            [empty configureSymbol:@"tray.full" title:LCLocalized(@"没有可浏览的应用") detail:LCLocalized(@"软件源没有返回应用，请检查源状态。") actionTitle:nil];
+            [empty configureSymbol:@"tray.full" title:LCLocalized(@"No apps to browse") detail:LCLocalized(@"The sources did not return any apps. Check their status.") actionTitle:nil];
             break;
             }
             case LCUpdaterBrowsePresentationStateContent:
@@ -8210,9 +13257,12 @@ measuredSourceHeadsForCurrentSurfacesWithViewport:(CGFloat)viewport {
     LCUpdaterAppCell *cell = [tableView dequeueReusableCellWithIdentifier:@"app" forIndexPath:indexPath];
     LCSourceApp *app = _entries[indexPath.row];
     cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
-    LCUpdaterConfigureSourceAppCell(cell, app, _snapshot, _displayMap ?: @{},
-                                    self, _selectedSourceKey == nil,
-                                    [self resolutionForApp:app]);
+    NSArray<LCSourceApp *> *group = [self mergedGroupForApp:app];
+    LCUpdaterConfigureSourceAppCellWithSourceLabel(cell, app, _snapshot,
+        _displayMap ?: @{}, self, _selectedSourceKey == nil,
+        [self resolutionForApp:app],
+        group ? LCLocalizedFormat(@"%lu sources", (unsigned long)group.count)
+              : nil);
     return cell;
 }
 
@@ -8240,61 +13290,19 @@ measuredSourceHeadsForCurrentSurfacesWithViewport:(CGFloat)viewport {
         LCUpdaterInstalledAppForBundleIdentifier(_snapshot, app.bundleIdentifier);
     LCUpdaterSourceDisplayIdentity *identity =
         LCUpdaterDisplayIdentityForSourceApp(app, _displayMap);
-    LCSourceVersion *target = LCUpdaterTargetVersionForResolution(resolution);
     NSString *version = LCUpdaterResolutionVersionString(
-        resolution, app.latestVersion.displayVersion ?: LCLocalized(@"无可用版本"));
-    NSString *capturedName = app.name ?: @"";
-    NSString *capturedBundle = app.bundleIdentifier.length
-        ? app.bundleIdentifier : installed.bundleIdentifier;
+        resolution, app.latestVersion.displayVersion ?: LCLocalized(@"No Version Available"));
     __weak typeof(self) weakSelf = self;
-    if (_layout == LCUpdaterBrowseLayoutCards) {
-        LCUpdaterBrowseCardCell *cell = [collectionView dequeueReusableCellWithReuseIdentifier:@"card"
-                                                                                  forIndexPath:indexPath];
-        NSString *subtitle = LCBrowseCardSubtitleText(app.subtitle, app.appDescription);
-        NSString *detailsLabel = LCUpdaterDetailsAccessibilityLabel(
-            app.name, version, resolution, installed, subtitle,
-            showSource ? identity : nil);
-        [cell configureName:app.name
-                    version:version
-                   subtitle:subtitle
-                     source:showSource ? identity.wideDisplayName : nil
-    detailsAccessibilityLabel:detailsLabel
-                actionTitle:LCUpdaterResolutionActionTitle(resolution)
-                actionStyle:LCUpdaterResolutionActionStyle(resolution)
-    installAccessibilityLabel:LCUpdaterInstallAccessibilityLabel(
-                resolution, app.name, version, identity)
-                    iconURL:app.iconURL
-                       icon:installed.icon];
-        cell.detailsHandler = ^{
-            LCUpdaterBrowseViewController *controller = weakSelf;
-            if (controller) {
-                [controller openVersionsForApp:app];
-            }
-        };
-        LCUpdaterTargetResolution *capturedResolution = resolution;
-        LCSourceVersion *capturedTarget = target;
-        LCUpdaterSourceDisplayIdentity *capturedIdentity = identity;
-        NSString *capturedVersion = version;
-        NSString *capturedInstalledVersion = installed.version;
-        NSString *capturedActionTitle = LCUpdaterResolutionActionTitle(resolution);
-        NSURL *capturedIconURL = app.iconURL;
-        UIImage *capturedIcon = installed.icon;
-        cell.actionHandler = capturedResolution.hasAllowedDownload
-            ? ^{
-                LCUpdaterBrowseViewController *controller = weakSelf;
-                if (!controller || !capturedTarget) { return; }
-                LCUpdaterDownloadThenInstallWithSourceIdentity(
-                    controller, capturedName, capturedInstalledVersion,
-                    capturedVersion, capturedTarget, capturedBundle,
-                    capturedActionTitle, capturedIdentity, capturedIconURL, capturedIcon);
-            } : nil;
-        return cell;
-    }
     LCUpdaterBrowseGridCell *cell = [collectionView dequeueReusableCellWithReuseIdentifier:@"grid"
                                                                               forIndexPath:indexPath];
     [cell configureName:app.name
                 version:LCUpdaterGridPlainVersion(resolution, version)
-                 status:LCUpdaterResolutionGridStatus(resolution, installed)
+                 status:(!resolution.hasAllowedDownload &&
+                         (LCUpdaterAppNeedsUnlock(app) ||
+                          (showSource &&
+                           LCUpdaterAppNeedsUnlock(match.lockedSourceApp))))
+                     ? LCLocalized(@"Unlock")
+                     : LCUpdaterResolutionGridStatus(resolution, installed)
                 iconURL:app.iconURL
                    icon:installed.icon];
     [cell setDetailsAccessibilityLabel:LCUpdaterDetailsAccessibilityLabel(
@@ -8321,72 +13329,15 @@ measuredSourceHeadsForCurrentSurfacesWithViewport:(CGFloat)viewport {
                   layout:(UICollectionViewLayout *)layout
   sizeForItemAtIndexPath:(NSIndexPath *)indexPath {
     CGFloat available = collectionView.bounds.size.width - 32; // section insets
-    LCSourceApp *app = indexPath.item < (NSInteger)_entries.count
-        ? _entries[indexPath.item] : nil;
-    BOOL showSource = _selectedSourceKey == nil;
-    NSString *sizeKey = [NSString stringWithFormat:@"%p|%@|%ld|%.2f|%d|%@|%d",
-        app, LCUpdaterBrowseEntryStableKey(app), (long)_layout, available,
-        showSource ? 1 : 0,
-        self.traitCollection.preferredContentSizeCategory ?: @"",
-        UIAccessibilityIsBoldTextEnabled() ? 1 : 0];
-    NSValue *cachedSize = _sizeCache[sizeKey];
-    if (cachedSize) {
-        return cachedSize.CGSizeValue;
-    }
-    LCUpdaterTargetResolution *resolution = app ? [self resolutionForApp:app] : nil;
-    NSString *version = LCUpdaterResolutionVersionString(
-        resolution, app.latestVersion.displayVersion ?: LCLocalized(@"无可用版本"));
-    LCUpdaterSourceDisplayIdentity *identity = app
-        ? LCUpdaterDisplayIdentityForSourceApp(app, _displayMap) : nil;
-    if (_layout == LCUpdaterBrowseLayoutCards) {
-        NSString *subtitle = LCBrowseCardSubtitleText(app.subtitle, app.appDescription);
-        NSString *actionTitle = LCUpdaterResolutionActionTitle(resolution);
-        CGFloat actionWidth = actionTitle.length ? kActionPillWidth : 0;
-        CGFloat detailsWidth = MAX(available - (actionTitle.length
-                                                ? actionWidth + kTextButtonGap + kCellMargin : 0), 1);
-        CGFloat textWidth = MAX(detailsWidth - (16 + 56 + 12 + 6 + 12 + 12), 40);
-        NSArray<NSString *> *lines = @[
-            app.name ?: @"",
-            version ?: @"",
-            subtitle ?: @"",
-            showSource ? (identity.wideDisplayName ?: @"") : @""
-        ];
-        NSArray<UIFont *> *fonts = @[
-            LCScaledFont(16, UIFontWeightSemibold),
-            LCScaledMono(13, UIFontWeightMedium),
-            LCScaledFont(12, UIFontWeightRegular),
-            LCScaledFont(12, UIFontWeightRegular)
-        ];
-        CGFloat textHeight = 0;
-        NSUInteger visibleLines = 0;
-        const NSUInteger lineCaps[4] = {2, 1, 2, 1};
-        for (NSUInteger i = 0; i < lines.count; i++) {
-            if (lines[i].length == 0) {
-                continue;
-            }
-            textHeight += LCUpdaterMeasuredTextHeight(lines[i], fonts[i], textWidth, lineCaps[i]);
-            visibleLines++;
-        }
-        if (visibleLines > 1) {
-            textHeight += 3.0 * (CGFloat)(visibleLines - 1);
-        }
-        CGFloat actionHeight = actionTitle.length ? kActionPillHeight : 0;
-        CGFloat height = MAX(MAX(56.0, textHeight), actionHeight) + 24.0;
-        CGSize size = CGSizeMake(MAX(available, 1), ceil(height));
-        _sizeCache[sizeKey] = [NSValue valueWithCGSize:size];
-        return size;
-    }
     NSUInteger columns = LCUpdaterBrowseColumnCount(_layout);
     CGFloat spacing = 12 * (CGFloat)(columns - 1);
     CGFloat width = floor((available - spacing) / (CGFloat)columns);
-    CGSize size = CGSizeMake(MAX(width, 1), LCUpdaterGridCellHeight());
-    _sizeCache[sizeKey] = [NSValue valueWithCGSize:size];
-    return size;
+    return CGSizeMake(MAX(width, 1), LCUpdaterGridCellHeight());
 }
 
 @end
 
-#pragma mark - Bind GitHub repo
+#pragma mark - Link GitHub repo
 
 @implementation LCUpdaterBindViewController {
     LCGitHubRepo *_repo;
@@ -8402,7 +13353,7 @@ measuredSourceHeadsForCurrentSurfacesWithViewport:(CGFloat)viewport {
 }
 - (void)viewDidLoad {
     [super viewDidLoad];
-    self.title = LCLocalized(@"绑定应用");
+    self.title = LCLocalized(@"Link App");
 }
 - (NSInteger)numberOfSectionsInTableView:(UITableView *)tableView {
     return 2;
@@ -8411,10 +13362,10 @@ measuredSourceHeadsForCurrentSurfacesWithViewport:(CGFloat)viewport {
     return section == 0 ? 1 : (NSInteger)_installed.count;
 }
 - (NSString *)tableView:(UITableView *)tableView titleForHeaderInSection:(NSInteger)section {
-    return section == 0 ? LCLocalized(@"当前绑定") : LCLocalized(@"已安装的应用");
+    return section == 0 ? LCLocalized(@"Current Link") : LCLocalized(@"Installed Apps");
 }
 - (NSString *)tableView:(UITableView *)tableView titleForFooterInSection:(NSInteger)section {
-    return section == 0 ? LCLocalized(@"绑定后，这个仓库的 Releases 会按该包名参与更新检查。") : nil;
+    return nil;
 }
 - (UITableViewCell *)tableView:(UITableView *)tableView cellForRowAtIndexPath:(NSIndexPath *)indexPath {
     UITableViewCell *cell = [tableView dequeueReusableCellWithIdentifier:@"b"];
@@ -8423,8 +13374,8 @@ measuredSourceHeadsForCurrentSurfacesWithViewport:(CGFloat)viewport {
         cell.detailTextLabel.numberOfLines = 2;
     }
     if (indexPath.section == 0) {
-        cell.textLabel.text = _repo.bundleIdentifier.length ? _repo.bundleIdentifier : LCLocalized(@"未绑定");
-        cell.detailTextLabel.text = LCLocalized(@"点击清除绑定");
+        cell.textLabel.text = _repo.bundleIdentifier.length ? _repo.bundleIdentifier : LCLocalized(@"Not Linked");
+        cell.detailTextLabel.text = LCLocalized(@"Tap to unlink");
         cell.accessoryType = UITableViewCellAccessoryNone;
         cell.textLabel.textColor = _repo.bundleIdentifier.length ? [UIColor labelColor] : [UIColor secondaryLabelColor];
         return cell;
@@ -8452,138 +13403,346 @@ measuredSourceHeadsForCurrentSurfacesWithViewport:(CGFloat)viewport {
 
 #pragma mark - Add source
 
+/// Detect every source in free text: JSON-array/object text goes
+/// through the batch parser; otherwise one entry per line (JSON
+/// source URL, GitHub repo URL incl. /releases, owner/repo, a
+/// scheme-less JSON URL, or a local JSON file path). Invalid
+/// non-blank lines count as invalid, never silently dropped.
+static LCUpdaterSourceListParseResult *
+LCUpdaterDetectSourcesInText(NSString *text) {
+    NSString *trimmed = [text stringByTrimmingCharactersInSet:
+        [NSCharacterSet whitespaceAndNewlineCharacterSet]];
+    if ([trimmed hasPrefix:@"["] || [trimmed hasPrefix:@"{"]) {
+        return LCUpdaterParseSourceListText(text);
+    }
+    LCUpdaterSourceListParseResult *result =
+        [[LCUpdaterSourceListParseResult alloc] init];
+    NSMutableArray<NSDictionary *> *entries = [NSMutableArray array];
+    NSUInteger invalid = 0;
+    for (NSString *rawLine in [text componentsSeparatedByCharactersInSet:
+             [NSCharacterSet newlineCharacterSet]]) {
+        NSString *line = [rawLine stringByTrimmingCharactersInSet:
+            [NSCharacterSet whitespaceAndNewlineCharacterSet]];
+        if (line.length == 0 || [line hasPrefix:@"#"]) {
+            continue;
+        }
+        NSDictionary *entry = LCUpdaterSourceEntryFromString(line);
+        if (!entry) {
+            NSString *owner = nil;
+            NSString *repo = nil;
+            if ([LCGitHubRepo parseInput:line owner:&owner repo:&repo]) {
+                entry = LCUpdaterSourceEntryFromString(
+                    [NSString stringWithFormat:@"%@/%@", owner, repo]);
+            }
+        }
+        if (!entry && [line hasPrefix:@"/"]) {
+            NSString *fileURL = [NSURL fileURLWithPath:line].absoluteString;
+            if (fileURL.length) {
+                entry = @{
+                    LCUpdaterSourceEntryKindKey: LCUpdaterSourceEntryKindJSON,
+                    LCUpdaterSourceEntryValueKey: fileURL,
+                    LCUpdaterSourceEntryKeyKey:
+                        [@"raw:" stringByAppendingString:fileURL],
+                };
+            }
+        }
+        if (!entry && ![line containsString:@"://"] &&
+            [line containsString:@"."] && [line containsString:@"/"]) {
+            entry = LCUpdaterSourceEntryFromString(
+                [@"https://" stringByAppendingString:line]);
+        }
+        if (entry) {
+            [entries addObject:entry];
+        } else {
+            invalid++;
+        }
+    }
+    result.entries = entries;
+    result.invalidCount = invalid;
+    return result;
+}
+
+/// Add Source sheet: title + description, Manual/Pasteboard
+/// segmented input, multiline text (one source per line), live
+/// detection preview (count + list, duplicates against existing
+/// sources and within the text), Add enabled only when at least
+/// one new valid source is detected, and the recommended sources
+/// below (tap / Add All, Added once configured; adding one stays
+/// in the sheet and refreshes the preview dedupe). The sheet
+/// scrolls so the recommended list fits the medium detent and the
+/// keyboard. Encrypted JSON sources decode with the built-in keystream.
 @implementation LCUpdaterAddSourceViewController {
-    UITextField *_field;
-    UILabel *_hint;
-    BOOL _previewing;
+    UIScrollView *_scrollView;
+    UISegmentedControl *_segmented;
+    UITextView *_textView;
+    UILabel *_placeholder;
+    UITextView *_previewView;
+    UILabel *_errorLabel;
+    LCUpdaterRecommendedSourcesView *_recommendedView;
+    UIBarButtonItem *_addItem;
+    NSString *_manualText;
+    NSArray<NSDictionary *> *_newEntries;
 }
 - (void)viewDidLoad {
     [super viewDidLoad];
-    self.title = LCLocalized(@"添加源");
-    self.navigationItem.leftBarButtonItem = [[UIBarButtonItem alloc] initWithBarButtonSystemItem:UIBarButtonSystemItemCancel target:self action:@selector(cancel)];
-    self.navigationItem.rightBarButtonItem = [[UIBarButtonItem alloc] initWithTitle:LCLocalized(@"添加") style:UIBarButtonItemStyleDone target:self action:@selector(confirm)];
-    [self.tableView registerClass:[UITableViewCell class] forCellReuseIdentifier:@"c"];
+    self.title = LCLocalized(@"Add Source");
+    self.view.backgroundColor = [UIColor systemGroupedBackgroundColor];
+    self.navigationItem.leftBarButtonItem = [[UIBarButtonItem alloc]
+        initWithBarButtonSystemItem:UIBarButtonSystemItemCancel
+                             target:self action:@selector(cancel)];
+    _addItem = [[UIBarButtonItem alloc]
+        initWithTitle:LCLocalized(@"Add")
+                style:UIBarButtonItemStyleDone
+               target:self action:@selector(confirm)];
+    _addItem.enabled = NO;
+    self.navigationItem.rightBarButtonItem = _addItem;
+
+
+    _segmented = [[UISegmentedControl alloc] initWithItems:@[
+        LCLocalized(@"Manual"), LCLocalized(@"Pasteboard")]];
+    _segmented.selectedSegmentIndex = 0;
+    [_segmented addTarget:self action:@selector(segmentChanged)
+         forControlEvents:UIControlEventValueChanged];
+
+    _textView = [[UITextView alloc] init];
+    _textView.font = LCScaledFont(15, UIFontWeightRegular);
+    _textView.adjustsFontForContentSizeCategory = YES;
+    _textView.autocapitalizationType = UITextAutocapitalizationTypeNone;
+    _textView.autocorrectionType = UITextAutocorrectionTypeNo;
+    _textView.keyboardType = UIKeyboardTypeURL;
+    _textView.backgroundColor = [UIColor secondarySystemGroupedBackgroundColor];
+    _textView.layer.cornerRadius = 12;
+    _textView.layer.cornerCurve = kCACornerCurveContinuous;
+    _textView.textContainerInset = UIEdgeInsetsMake(10, 8, 10, 8);
+    _textView.delegate = self;
+    _textView.accessibilityLabel = LCLocalized(@"JSON source or GitHub repository");
+    _placeholder = [[UILabel alloc] init];
+    _placeholder.text = LCLocalized(@"One source per line: https://example.com/apps.json or owner/repo");
+    _placeholder.font = _textView.font;
+    _placeholder.textColor = [UIColor placeholderTextColor];
+    _placeholder.numberOfLines = 0;
+    _placeholder.translatesAutoresizingMaskIntoConstraints = NO;
+    [_textView addSubview:_placeholder];
+    [NSLayoutConstraint activateConstraints:@[
+        [_placeholder.leadingAnchor constraintEqualToAnchor:_textView.frameLayoutGuide.leadingAnchor constant:13],
+        [_placeholder.topAnchor constraintEqualToAnchor:_textView.frameLayoutGuide.topAnchor constant:10],
+        [_placeholder.trailingAnchor constraintLessThanOrEqualToAnchor:_textView.frameLayoutGuide.trailingAnchor constant:-13],
+    ]];
+
+    _previewView = [[UITextView alloc] init];
+    _previewView.font = LCScaledFont(13, UIFontWeightRegular);
+    _previewView.textColor = [UIColor secondaryLabelColor];
+    _previewView.adjustsFontForContentSizeCategory = YES;
+    _previewView.editable = NO;
+    _previewView.backgroundColor = [UIColor clearColor];
+    _previewView.textContainerInset = UIEdgeInsetsZero;
+    _previewView.textContainer.lineFragmentPadding = 0;
+    _errorLabel = [[UILabel alloc] init];
+    _errorLabel.font = LCScaledFont(13, UIFontWeightRegular);
+    _errorLabel.textColor = [UIColor systemRedColor];
+    _errorLabel.numberOfLines = 0;
+    _errorLabel.adjustsFontForContentSizeCategory = YES;
+    _errorLabel.hidden = YES;
+
+    _recommendedView = [[LCUpdaterRecommendedSourcesView alloc] init];
+    __weak typeof(self) weakSelf = self;
+    _recommendedView.onSourcesChanged = ^{
+        // A recommended source just landed in the defaults, so a
+        // manual entry for the same URL is now a duplicate.
+        [weakSelf updatePreview];
+    };
+
+    UIStackView *stack = [[UIStackView alloc] initWithArrangedSubviews:@[
+        _segmented, _textView, _previewView,
+        _errorLabel, _recommendedView]];
+    stack.axis = UILayoutConstraintAxisVertical;
+    stack.spacing = 8;
+    stack.translatesAutoresizingMaskIntoConstraints = NO;
+    // Scrolling keeps every section reachable at the medium detent
+    // and with the keyboard up, instead of compressing the text /
+    // preview views (which clipped the segmented control before).
+    _scrollView = [[UIScrollView alloc] init];
+    _scrollView.translatesAutoresizingMaskIntoConstraints = NO;
+    _scrollView.alwaysBounceVertical = YES;
+    _scrollView.keyboardDismissMode =
+        UIScrollViewKeyboardDismissModeOnDrag;
+    [self.view addSubview:_scrollView];
+    [_scrollView addSubview:stack];
+    for (UIView *fixed in @[_segmented, _errorLabel]) {
+        [fixed setContentHuggingPriority:UILayoutPriorityRequired
+                                 forAxis:UILayoutConstraintAxisVertical];
+        [fixed setContentCompressionResistancePriority:UILayoutPriorityRequired
+                                              forAxis:UILayoutConstraintAxisVertical];
+    }
+    for (UIView *flexible in @[_textView, _previewView]) {
+        [flexible setContentHuggingPriority:UILayoutPriorityDefaultLow
+                                    forAxis:UILayoutConstraintAxisVertical];
+        [flexible setContentCompressionResistancePriority:UILayoutPriorityDefaultLow
+                                                 forAxis:UILayoutConstraintAxisVertical];
+    }
+    UILayoutGuide *guide = self.view.safeAreaLayoutGuide;
+    UILayoutGuide *content = _scrollView.contentLayoutGuide;
+    [NSLayoutConstraint activateConstraints:@[
+        [_scrollView.leadingAnchor constraintEqualToAnchor:guide.leadingAnchor],
+        [_scrollView.trailingAnchor constraintEqualToAnchor:guide.trailingAnchor],
+        [_scrollView.topAnchor constraintEqualToAnchor:guide.topAnchor],
+        [_scrollView.bottomAnchor constraintEqualToAnchor:guide.bottomAnchor],
+        [stack.leadingAnchor constraintEqualToAnchor:content.leadingAnchor constant:20],
+        [stack.trailingAnchor constraintEqualToAnchor:content.trailingAnchor constant:-20],
+        [stack.topAnchor constraintEqualToAnchor:content.topAnchor constant:12],
+        [stack.bottomAnchor constraintEqualToAnchor:content.bottomAnchor constant:-16],
+        [stack.widthAnchor constraintEqualToAnchor:_scrollView.frameLayoutGuide.widthAnchor constant:-40],
+        [_segmented.heightAnchor constraintGreaterThanOrEqualToConstant:36],
+        [_textView.heightAnchor constraintGreaterThanOrEqualToConstant:56],
+        [_textView.heightAnchor constraintLessThanOrEqualToConstant:120],
+        [_previewView.heightAnchor constraintGreaterThanOrEqualToConstant:20],
+        [_previewView.heightAnchor constraintLessThanOrEqualToConstant:88],
+    ]];
+    // Preferred heights inside the scroll view (the old fill
+    // distribution no longer stretches them to the sheet height);
+    // both stay within their previous min/max ranges.
+    NSLayoutConstraint *textHeight =
+        [_textView.heightAnchor constraintEqualToConstant:72];
+    textHeight.priority = UILayoutPriorityDefaultHigh;
+    textHeight.active = YES;
+    NSLayoutConstraint *previewHeight =
+        [_previewView.heightAnchor constraintEqualToConstant:40];
+    previewHeight.priority = UILayoutPriorityDefaultHigh;
+    previewHeight.active = YES;
+    [[NSNotificationCenter defaultCenter] addObserver:self
+        selector:@selector(keyboardWillChangeFrame:)
+            name:UIKeyboardWillChangeFrameNotification object:nil];
+    [self updatePreview];
 }
-- (void)viewDidAppear:(BOOL)animated {
-    [super viewDidAppear:animated];
-    [_field becomeFirstResponder];
+- (void)dealloc {
+    [[NSNotificationCenter defaultCenter] removeObserver:self];
+}
+- (void)viewWillAppear:(BOOL)animated {
+    [super viewWillAppear:animated];
+    [_recommendedView refreshState];
+}
+/// Keep the whole stack scrollable above the keyboard instead of
+/// letting it cover the preview / recommended sections.
+- (void)keyboardWillChangeFrame:(NSNotification *)note {
+    CGRect keyboardFrame =
+        [note.userInfo[UIKeyboardFrameEndUserInfoKey] CGRectValue];
+    CGRect scrollFrame = [_scrollView convertRect:_scrollView.bounds
+                                           toView:nil];
+    CGFloat overlap = MAX(0.0,
+        CGRectGetMaxY(scrollFrame) - CGRectGetMinY(keyboardFrame));
+    UIEdgeInsets insets = _scrollView.contentInset;
+    insets.bottom = overlap;
+    _scrollView.contentInset = insets;
+    _scrollView.verticalScrollIndicatorInsets = insets;
 }
 - (void)cancel {
     [self dismissViewControllerAnimated:YES completion:nil];
 }
-- (NSInteger)numberOfSectionsInTableView:(UITableView *)tableView {
-    return 1;
-}
-- (NSInteger)tableView:(UITableView *)tableView numberOfRowsInSection:(NSInteger)section {
-    return 1;
-}
-- (NSString *)tableView:(UITableView *)tableView titleForHeaderInSection:(NSInteger)section {
-    return LCLocalized(@"JSON 源或 GitHub 仓库");
-}
-- (NSString *)tableView:(UITableView *)tableView titleForFooterInSection:(NSInteger)section {
-    return LCLocalized(@"支持 AltStore / SideStore 风格的 JSON 源地址，以及 GitHub 仓库链接（https://github.com/owner/repo 或 owner/repo）。系统会自动识别类型。");
-}
-- (UITableViewCell *)tableView:(UITableView *)tableView cellForRowAtIndexPath:(NSIndexPath *)indexPath {
-    UITableViewCell *cell = [tableView dequeueReusableCellWithIdentifier:@"c" forIndexPath:indexPath];
-    cell.selectionStyle = UITableViewCellSelectionStyleNone;
-    if (!_field) {
-        _field = [[UITextField alloc] initWithFrame:CGRectZero];
-        _field.translatesAutoresizingMaskIntoConstraints = NO;
-        _field.placeholder = LCLocalized(@"https://example.com/apps.json 或 owner/repo");
-        _field.autocapitalizationType = UITextAutocapitalizationTypeNone;
-        _field.autocorrectionType = UITextAutocorrectionTypeNo;
-        _field.keyboardType = UIKeyboardTypeURL;
-        _field.clearButtonMode = UITextFieldViewModeWhileEditing;
-        _field.returnKeyType = UIReturnKeyDone;
-        _field.font = LCScaledFont(15, UIFontWeightRegular);
-        _field.adjustsFontForContentSizeCategory = YES;
-        [_field addTarget:self action:@selector(textChanged) forControlEvents:UIControlEventEditingChanged];
-        [_field addTarget:self action:@selector(confirm) forControlEvents:UIControlEventEditingDidEndOnExit];
-        _hint = [[UILabel alloc] init];
-        _hint.translatesAutoresizingMaskIntoConstraints = NO;
-        _hint.font = LCScaledFont(12, UIFontWeightRegular);
-        _hint.adjustsFontForContentSizeCategory = YES;
-        _hint.textColor = [UIColor secondaryLabelColor];
-        _hint.numberOfLines = 0;
-        _hint.text = LCLocalized(@"输入后将自动判断源类型。");
-        UIStackView *stack = [[UIStackView alloc] initWithArrangedSubviews:@[_field, _hint]];
-        stack.axis = UILayoutConstraintAxisVertical;
-        stack.spacing = 8;
-        stack.translatesAutoresizingMaskIntoConstraints = NO;
-        [cell.contentView addSubview:stack];
-        [NSLayoutConstraint activateConstraints:@[
-            [stack.leadingAnchor constraintEqualToAnchor:cell.contentView.leadingAnchor constant:16],
-            [stack.trailingAnchor constraintEqualToAnchor:cell.contentView.trailingAnchor constant:-16],
-            [stack.topAnchor constraintEqualToAnchor:cell.contentView.topAnchor constant:12],
-            [stack.bottomAnchor constraintEqualToAnchor:cell.contentView.bottomAnchor constant:-12],
-            [_field.heightAnchor constraintGreaterThanOrEqualToConstant:28]
-        ]];
-        objc_setAssociatedObject(self, "lc_add_cell", cell, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-    } else if (_field.superview.superview != cell.contentView && _field.superview) {
-        // Keep the existing input view if the table reloads this single row.
+- (void)segmentChanged {
+    _errorLabel.hidden = YES;
+    if (_segmented.selectedSegmentIndex == 1) {
+        _manualText = _textView.text;
+        NSString *clipboard = [UIPasteboard generalPasteboard].string;
+        _textView.text = clipboard ?: @"";
+        if (![clipboard stringByTrimmingCharactersInSet:
+                [NSCharacterSet whitespaceAndNewlineCharacterSet]].length) {
+            _errorLabel.text = LCLocalized(@"Clipboard is empty or has no text.");
+            _errorLabel.hidden = NO;
+        }
+        [_textView resignFirstResponder];
+    } else {
+        _textView.text = _manualText ?: @"";
+        [_textView becomeFirstResponder];
     }
-    return cell;
+    [self updatePreview];
 }
-- (void)textChanged {
-    if (_previewing) { return; }
-    NSString *text = _field.text;
-    if ([text stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]].length == 0) {
-        _hint.text = LCLocalized(@"输入后将自动判断源类型。");
-        _hint.textColor = [UIColor secondaryLabelColor];
+- (void)textViewDidChange:(UITextView *)textView {
+    if (_segmented.selectedSegmentIndex == 0) {
+        _manualText = textView.text;
+    }
+    _errorLabel.hidden = YES;
+    [self updatePreview];
+}
+- (void)updatePreview {
+    _placeholder.hidden = _textView.text.length > 0;
+    LCUpdaterService *service = [LCUpdaterService sharedService];
+    NSMutableArray<NSString *> *configuredURLs = [NSMutableArray array];
+    for (NSURL *url in [service jsonSourceURLs]) {
+        if (url.absoluteString.length) {
+            [configuredURLs addObject:url.absoluteString];
+        }
+    }
+    NSMutableSet<NSString *> *existingKeys =
+        [LCUpdaterExistingJSONSourceKeys(configuredURLs) mutableCopy];
+    for (LCGitHubRepo *repo in [service gitHubRepos]) {
+        NSString *key = LCUpdaterSourceEntryKey(
+            LCUpdaterSourceEntryKindGitHub, repo.fullName);
+        if (key.length) {
+            [existingKeys addObject:key];
+        }
+    }
+    LCUpdaterSourceListParseResult *parsed =
+        LCUpdaterDetectSourcesInText(_textView.text ?: @"");
+    LCUpdaterSourceListClassification *classified =
+        LCUpdaterClassifySourceEntries(parsed.entries, existingKeys);
+    _newEntries = classified.addedEntries;
+    _addItem.enabled = _newEntries.count > 0;
+    NSMutableArray<NSString *> *lines = [NSMutableArray arrayWithObject:
+        LCLocalizedFormat(@"%lu detected · %lu new · %lu duplicate · %lu invalid",
+            (unsigned long)parsed.entries.count,
+            (unsigned long)classified.addedEntries.count,
+            (unsigned long)classified.duplicateCount,
+            (unsigned long)parsed.invalidCount)];
+    NSUInteger shown = MIN(_newEntries.count, (NSUInteger)20);
+    for (NSUInteger i = 0; i < shown; i++) {
+        NSDictionary *entry = _newEntries[i];
+        BOOL github = [entry[LCUpdaterSourceEntryKindKey]
+            isEqualToString:LCUpdaterSourceEntryKindGitHub];
+        [lines addObject:[NSString stringWithFormat:@"%@ · %@",
+            github ? @"GitHub" : @"JSON",
+            entry[LCUpdaterSourceEntryValueKey]]];
+    }
+    if (_newEntries.count > shown) {
+        [lines addObject:LCLocalizedFormat(@"More: %lu…",
+            (unsigned long)(_newEntries.count - shown))];
+    }
+    _previewView.text = [lines componentsJoinedByString:@"\n"];
+    _previewView.accessibilityLabel = _previewView.text;
+}
+- (void)confirm {
+    if (_newEntries.count == 0) {
         return;
     }
-    if ([LCUpdaterService inputLooksLikeGitHubRepo:text]) {
-        _hint.text = LCLocalized(@"将添加为 GitHub 仓库源。");
-        _hint.textColor = [UIColor systemPurpleColor];
-    } else {
-        _hint.text = LCLocalized(@"将添加为 JSON 软件源。");
-        _hint.textColor = [UIColor systemBlueColor];
-    }
-}
-- (void)showInlineError:(NSString *)message {
-    _hint.text = message.length ? message : LCLocalized(@"无法添加");
-    _hint.textColor = [UIColor systemRedColor];
-    LCUpdaterNotifyHaptic(NO);
-}
-// Preview first, add second: the user sees the source name and app/version
-// count before committing, and a failed fetch shows inline in red instead of
-// an alert — and never triggers a full refresh of every other source.
-- (void)confirm {
-    if (_previewing) { return; }
-    NSString *text = _field.text;
-    _previewing = YES;
-    _hint.text = LCLocalized(@"正在预览来源…");
-    _hint.textColor = [UIColor secondaryLabelColor];
-    __weak typeof(self) weakSelf = self;
-    [[LCUpdaterService sharedService] previewSourceFromInput:text completion:^(NSString *title, NSString *detail, NSError *error) {
-        LCUpdaterAddSourceViewController *controller = weakSelf;
-        if (!controller) { return; }
-        controller->_previewing = NO;
-        if (error || !title.length) {
-            [controller showInlineError:error.localizedDescription];
-            return;
+    NSUInteger added = 0;
+    NSMutableArray<NSString *> *errors = [NSMutableArray array];
+    for (NSDictionary *entry in _newEntries) {
+        NSError *error = nil;
+        if ([entry[LCUpdaterSourceEntryKindKey]
+                isEqualToString:LCUpdaterSourceEntryKindGitHub]) {
+            error = [[LCUpdaterService sharedService]
+                addGitHubRepoFromInput:entry[LCUpdaterSourceEntryValueKey]];
+        } else {
+            error = [[LCUpdaterService sharedService]
+                addJSONSourceURLString:entry[LCUpdaterSourceEntryValueKey]];
         }
-        NSString *message = detail.length ? [NSString stringWithFormat:@"%@\n%@", title, detail]
-                                          : title;
-        UIAlertController *alert = [UIAlertController alertControllerWithTitle:LCLocalized(@"添加这个源？")
-                                                                       message:message
-                                                                preferredStyle:UIAlertControllerStyleAlert];
-        [alert addAction:[UIAlertAction actionWithTitle:LCLocalized(@"取消") style:UIAlertActionStyleCancel handler:nil]];
-        [alert addAction:[UIAlertAction actionWithTitle:LCLocalized(@"添加") style:UIAlertActionStyleDefault handler:^(__unused UIAlertAction *action) {
-            LCUpdaterAddSourceViewController *inner = weakSelf;
-            if (!inner) { return; }
-            NSError *addError = [[LCUpdaterService sharedService] addSourceFromInput:text];
-            if (addError) {
-                [inner showInlineError:addError.localizedDescription];
-                return;
-            }
-            LCUpdaterNotifyHaptic(YES);
-            [inner dismissViewControllerAnimated:YES completion:^{
-                LCUpdaterRefreshAfterSourceChange();
-            }];
-        }]];
-        [controller presentViewController:alert animated:YES completion:nil];
-    }];
+        if (error) {
+            [errors addObject:error.localizedDescription ?: @""];
+        } else {
+            added++;
+        }
+    }
+    if (added > 0) {
+        LCUpdaterNotifyHaptic(errors.count == 0);
+        [self dismissViewControllerAnimated:YES completion:^{
+            LCUpdaterRefreshAfterSourceChange();
+        }];
+        return;
+    }
+    _errorLabel.text = errors.firstObject.length
+        ? errors.firstObject : LCLocalized(@"Unable to Add");
+    _errorLabel.hidden = NO;
+    LCUpdaterNotifyHaptic(NO);
+    [self updatePreview];
 }
 @end
 
@@ -8591,9 +13750,161 @@ static void LCUpdaterPresentAddSource(UIViewController *host) {
     if (!host) {
         return;
     }
-    LCUpdaterAddSourceViewController *page = [[LCUpdaterAddSourceViewController alloc] initWithStyle:UITableViewStyleInsetGrouped];
-    UINavigationController *nav = [[UINavigationController alloc] initWithRootViewController:page];
+    LCUpdaterAddSourceViewController *page =
+        [[LCUpdaterAddSourceViewController alloc] init];
+    UINavigationController *nav =
+        [[UINavigationController alloc] initWithRootViewController:page];
+    nav.modalPresentationStyle = UIModalPresentationPageSheet;
+    if (@available(iOS 15.0, *)) {
+        UISheetPresentationController *sheet = nav.sheetPresentationController;
+        sheet.detents = @[UISheetPresentationControllerDetent.largeDetent,
+                          UISheetPresentationControllerDetent.mediumDetent];
+        sheet.prefersGrabberVisible = YES;
+    }
     [host presentViewController:nav animated:YES completion:nil];
+}
+
+#pragma mark - Source list clipboard import / export
+
+static void LCUpdaterShowSourceListAlert(UIViewController *host,
+                                         NSString *title,
+                                         NSString *message,
+                                         BOOL success) {
+    if (!host) {
+        return;
+    }
+    LCUpdaterNotifyHaptic(success);
+    UIAlertController *alert = [UIAlertController
+        alertControllerWithTitle:title message:message
+                  preferredStyle:UIAlertControllerStyleAlert];
+    [alert addAction:[UIAlertAction actionWithTitle:LCLocalized(@"OK")
+        style:UIAlertActionStyleDefault handler:nil]];
+    [host presentViewController:alert animated:YES completion:nil];
+}
+
+/// Export is clipboard-only: a JSON array of the JSON source URLs
+/// followed by owner/repo strings, copied as configured.
+static void LCUpdaterCopySourceListToClipboard(UIViewController *host) {
+    LCUpdaterService *service = [LCUpdaterService sharedService];
+    NSMutableArray<NSString *> *urls = [NSMutableArray array];
+    for (NSURL *url in [service jsonSourceURLs]) {
+        if (url.absoluteString.length) {
+            [urls addObject:url.absoluteString];
+        }
+    }
+    NSMutableArray<NSString *> *repos = [NSMutableArray array];
+    for (LCGitHubRepo *repo in [service gitHubRepos]) {
+        [repos addObject:repo.fullName];
+    }
+    NSUInteger total = urls.count + repos.count;
+    if (total == 0) {
+        LCUpdaterShowSourceListAlert(host, LCLocalized(@"Copy Sources"),
+            LCLocalized(@"No sources to copy."), NO);
+        return;
+    }
+    [UIPasteboard generalPasteboard].string =
+        LCUpdaterSourceListExportText(urls, repos);
+    LCUpdaterShowSourceListAlert(host, LCLocalized(@"Copied"),
+        [NSString stringWithFormat:@"%@\n%@",
+            LCLocalizedFormat(@"Sources copied: %lu", (unsigned long)total),
+            LCLocalized(@"Source URLs are copied as configured.")],
+        YES);
+}
+
+/// Import is clipboard-only: parse (JSON array/objects or plain
+/// lines), validate http/https / owner-repo, dedupe against existing
+/// sources and within the import, preview counts, confirm, then add.
+static void LCUpdaterImportSourcesFromClipboard(UIViewController *host) {
+    if (!host) {
+        return;
+    }
+    NSString *text = [UIPasteboard generalPasteboard].string;
+    if (![text stringByTrimmingCharactersInSet:
+            [NSCharacterSet whitespaceAndNewlineCharacterSet]].length) {
+        LCUpdaterShowSourceListAlert(host,
+            LCLocalized(@"Import Sources"),
+            LCLocalized(@"Clipboard is empty or has no text."), NO);
+        return;
+    }
+    LCUpdaterService *service = [LCUpdaterService sharedService];
+    NSMutableArray<NSString *> *configuredURLs = [NSMutableArray array];
+    for (NSURL *url in [service jsonSourceURLs]) {
+        if (url.absoluteString.length) {
+            [configuredURLs addObject:url.absoluteString];
+        }
+    }
+    NSMutableSet<NSString *> *existingKeys =
+        [LCUpdaterExistingJSONSourceKeys(configuredURLs) mutableCopy];
+    for (LCGitHubRepo *repo in [service gitHubRepos]) {
+        NSString *key = LCUpdaterSourceEntryKey(
+            LCUpdaterSourceEntryKindGitHub, repo.fullName);
+        if (key.length) {
+            [existingKeys addObject:key];
+        }
+    }
+    LCUpdaterSourceListParseResult *parsed =
+        LCUpdaterParseSourceListText(text);
+    LCUpdaterSourceListClassification *classified =
+        LCUpdaterClassifySourceEntries(parsed.entries, existingKeys);
+    NSMutableArray<NSString *> *lines = [NSMutableArray arrayWithObjects:
+        LCLocalizedFormat(@"New sources: %lu",
+            (unsigned long)classified.addedEntries.count),
+        LCLocalizedFormat(@"Duplicate sources: %lu",
+            (unsigned long)classified.duplicateCount),
+        LCLocalizedFormat(@"Invalid entries: %lu",
+            (unsigned long)parsed.invalidCount),
+        nil];
+    NSUInteger previewCount = MIN(classified.addedEntries.count, (NSUInteger)5);
+    for (NSUInteger i = 0; i < previewCount; i++) {
+        [lines addObject:classified.addedEntries[i]
+            [LCUpdaterSourceEntryValueKey]];
+    }
+    if (classified.addedEntries.count > previewCount) {
+        [lines addObject:LCLocalizedFormat(@"More: %lu…",
+            (unsigned long)(classified.addedEntries.count - previewCount))];
+    }
+    UIAlertController *alert = [UIAlertController
+        alertControllerWithTitle:LCLocalized(@"Import Sources from Clipboard?")
+                         message:[lines componentsJoinedByString:@"\n"]
+                  preferredStyle:UIAlertControllerStyleAlert];
+    [alert addAction:[UIAlertAction actionWithTitle:LCLocalized(@"Cancel")
+        style:UIAlertActionStyleCancel handler:nil]];
+    __weak UIViewController *weakHost = host;
+    NSArray *addedEntries = classified.addedEntries;
+    UIAlertAction *confirm = [UIAlertAction
+        actionWithTitle:LCLocalized(@"Add")
+                  style:UIAlertActionStyleDefault
+                handler:^(__unused UIAlertAction *action) {
+        UIViewController *controller = weakHost;
+        NSUInteger added = 0;
+        for (NSDictionary *entry in addedEntries) {
+            NSError *error = nil;
+            if ([entry[LCUpdaterSourceEntryKindKey]
+                    isEqualToString:LCUpdaterSourceEntryKindGitHub]) {
+                error = [[LCUpdaterService sharedService]
+                    addGitHubRepoFromInput:
+                        entry[LCUpdaterSourceEntryValueKey]];
+            } else {
+                error = [[LCUpdaterService sharedService]
+                    addJSONSourceURLString:
+                        entry[LCUpdaterSourceEntryValueKey]];
+            }
+            if (!error) {
+                added++;
+            }
+        }
+        if (added > 0) {
+            LCUpdaterRefreshAfterSourceChange();
+        }
+        LCUpdaterShowSourceListAlert(controller,
+            LCLocalized(@"Import Sources"),
+            LCLocalizedFormat(@"Sources added: %lu", (unsigned long)added),
+            added > 0);
+    }];
+    confirm.enabled = classified.addedEntries.count > 0;
+    [alert addAction:confirm];
+    alert.preferredAction = confirm.enabled ? confirm : nil;
+    [host presentViewController:alert animated:YES completion:nil];
 }
 
 #pragma mark - Token
@@ -8616,26 +13927,64 @@ static NSString *LCUpdaterJoinSentences(NSString *first, NSString *second) {
 /// Returns YES only when the prompt was actually presented, so callers can
 /// avoid marking a one-per-session prompt as consumed when the host is busy.
 static BOOL LCUpdaterShowRestartPrompt(UIViewController *host, NSString *message) {
+    // Queued-or-shown dedupe: completions after a cancelled waiting
+    // card can land while another modal/alert is up. PresentResult
+    // waits for a free host instead of dropping the prompt (the old
+    // host-busy return lost it); a second prompt while one is
+    // queued/shown is the same restart notice, so report success.
+    static BOOL restartPromptQueuedOrShown = NO;
+    static BOOL restartPromptQueued = NO;
+    // Weak holder for the shown alert (a static __weak is not
+    // allowed under ARC; the hash table zeroes on dealloc).
+    static NSHashTable<UIAlertController *> *restartPromptAlerts;
+    if (!restartPromptAlerts) {
+        restartPromptAlerts = [NSHashTable weakObjectsHashTable];
+    }
+    if (restartPromptQueuedOrShown && !restartPromptQueued &&
+        !restartPromptAlerts.anyObject.presentingViewController) {
+        // Shown once and dismissed without an action handler
+        // running (host torn down): do not let the flag poison
+        // every later restart prompt for the rest of the process.
+        restartPromptQueuedOrShown = NO;
+    }
+    if (restartPromptQueuedOrShown) {
+        return YES;
+    }
     UIViewController *presenter = LCUpdaterHostTopViewController() ?: host;
-    if (!presenter || presenter.presentedViewController) {
+    if (!presenter) {
         return NO;
     }
-    UIAlertController *alert = [UIAlertController alertControllerWithTitle:LCLocalized(@"需要重启")
+    restartPromptQueuedOrShown = YES;
+    restartPromptQueued = YES;
+    UIAlertController *alert = [UIAlertController alertControllerWithTitle:LCLocalized(@"Restart Required")
                                                                    message:message
                                                             preferredStyle:UIAlertControllerStyleAlert];
-    [alert addAction:[UIAlertAction actionWithTitle:LCLocalized(@"稍后") style:UIAlertActionStyleCancel handler:nil]];
-    [alert addAction:[UIAlertAction actionWithTitle:LCLocalized(@"立即重启") style:UIAlertActionStyleDefault handler:^(__unused UIAlertAction *action) {
+    [alert addAction:[UIAlertAction actionWithTitle:LCLocalized(@"Later") style:UIAlertActionStyleCancel handler:^(__unused UIAlertAction *action) {
+        restartPromptQueuedOrShown = NO;
+    }]];
+    [alert addAction:[UIAlertAction actionWithTitle:LCLocalized(@"Restart Now") style:UIAlertActionStyleDefault handler:^(__unused UIAlertAction *action) {
+        restartPromptQueuedOrShown = NO;
         NSError *error = nil;
         if (![[LCUpdaterSelfUpdate sharedUpdater] restartLiveContainer:&error]) {
             UIViewController *top = LCUpdaterHostTopViewController() ?: presenter;
-            UIAlertController *fail = [UIAlertController alertControllerWithTitle:LCLocalized(@"未能自动重启")
-                                                                         message:error.localizedDescription ?: LCLocalized(@"请从多任务中划掉 LiveContainer 后再打开。")
+            UIAlertController *fail = [UIAlertController alertControllerWithTitle:LCLocalized(@"Automatic Restart Failed")
+                                                                         message:error.localizedDescription ?: LCLocalized(@"Remove LiveContainer from the app switcher, then open it again.")
                                                                   preferredStyle:UIAlertControllerStyleAlert];
-            [fail addAction:[UIAlertAction actionWithTitle:LCLocalized(@"好") style:UIAlertActionStyleDefault handler:nil]];
-            [top presentViewController:fail animated:YES completion:nil];
+            [fail addAction:[UIAlertAction actionWithTitle:LCLocalized(@"OK") style:UIAlertActionStyleDefault handler:nil]];
+            LCUpdaterPresentResult(top, fail);
         }
     }]];
-    [presenter presentViewController:alert animated:YES completion:nil];
+    [restartPromptAlerts removeAllObjects];
+    [restartPromptAlerts addObject:alert];
+    LCUpdaterPresentResultWithHandlers(presenter, alert, ^{
+        restartPromptQueued = NO;
+    }, ^{
+        // Dropped after the full queue window: clear the dedupe
+        // flag so the next completion can prompt again.
+        restartPromptQueued = NO;
+        restartPromptQueuedOrShown = NO;
+        [restartPromptAlerts removeAllObjects];
+    });
     return YES;
 }
 
@@ -8645,45 +13994,53 @@ static void LCUpdaterStartPluginInstall(UIViewController *host,
     if (!presenter) {
         return;
     }
-    UIAlertController *wait = [UIAlertController alertControllerWithTitle:LCLocalized(@"正在更新插件")
-                                                                  message:LCLocalized(@"正在下载、校验并重新签名 LCAppUpdater.dylib…")
-                                                           preferredStyle:UIAlertControllerStyleAlert];
-    __weak UIAlertController *weakWait = wait;
-    [presenter presentViewController:wait animated:YES completion:^{
-        // 1.5.7: the progress block used to be nil, so this alert sat on
-        // one static line while the download ran. Now it shows the live
-        // download percent, then the verify/sign stage (the download
-        // reports real progress since 1.5.7 switched it to a download
-        // task; the 100% call marks the end of the download, after which
-        // validation and ZSign run with no finer progress to report).
-        [[LCUpdaterSelfUpdate sharedUpdater] installInfo:info progress:^(int64_t received, int64_t expected) {
-            UIAlertController *alert = weakWait;
-            if (!alert) { return; }
-            if (expected > 0 && received < expected) {
-                double pct = (double)received / (double)expected * 100.0;
-                alert.message = LCLocalizedFormat(@"正在下载 LCAppUpdater.dylib… %.0f%%", pct);
-            } else if (expected > 0) {
-                alert.message = LCLocalized(@"正在校验并签名…");
-            } else {
-                // Size unknown (no Content-Length): show bytes, no percent.
-                alert.message = LCLocalizedFormat(@"正在下载 LCAppUpdater.dylib… %@", LCFormatSize(@(received)));
-            }
-        } completion:^(BOOL success, NSString *message, BOOL needsRestart) {
-            [wait dismissViewControllerAnimated:YES completion:^{
-                UIViewController *top = LCUpdaterHostTopViewController() ?: presenter;
-                if (success && needsRestart) {
-                    if (!LCUpdaterShowRestartPrompt(top, message)) {
-                        LCUpdaterLog(@"Restart prompt not shown (host busy) after plugin self-update: %@", message);
-                    }
-                    return;
+    // Same ring download card as app downloads (manual progress
+    // mode; no pause — the install cannot be paused, Cancel only
+    // dismisses the card while the work finishes).
+    LCUpdaterDownloadProgressViewController *card =
+        [[LCUpdaterDownloadProgressViewController alloc] init];
+    card.manualTitle = @"LCAppUpdater";
+    card.manualVersion = info.version;
+    if (!LCUpdaterBeginWaitingOperation(LCUpdaterFolderGuardKey(nil), card)) {
+        UIAlertController *busy = [UIAlertController
+            alertControllerWithTitle:LCLocalized(@"Operation Failed")
+                             message:LCLocalized(@"Another operation is in progress. Please try again later.")
+                      preferredStyle:UIAlertControllerStyleAlert];
+        [busy addAction:[UIAlertAction actionWithTitle:LCLocalized(@"OK")
+                                                 style:UIAlertActionStyleDefault
+                                               handler:nil]];
+        LCUpdaterPresentResult(presenter, busy);
+        return;
+    }
+    __weak LCUpdaterDownloadProgressViewController *weakCard = card;
+    LCUpdaterPresentDownloadProgressAttempt(presenter, card, 0);
+    [[LCUpdaterSelfUpdate sharedUpdater] installInfo:info
+        progress:^(int64_t received, int64_t expected) {
+        LCUpdaterDownloadProgressViewController *progressCard = weakCard;
+        if (!progressCard) { return; }
+        NSString *status = (expected > 0 && received >= expected)
+            ? LCLocalized(@"Verifying and signing…") : nil;
+        dispatch_async(dispatch_get_main_queue(), ^{
+            [progressCard updateManualReceived:received
+                                      expected:expected
+                                        status:status];
+        });
+    } completion:^(BOOL success, NSString *message, BOOL needsRestart) {
+        [card markFinished];
+        LCUpdaterDismissWaitingAlert(card, ^{
+            UIViewController *top = LCUpdaterHostTopViewController() ?: presenter;
+            if (success && needsRestart) {
+                if (!LCUpdaterShowRestartPrompt(top, message)) {
+                    LCUpdaterLog(@"Restart prompt not shown (host busy) after plugin self-update: %@", message);
                 }
-                UIAlertController *result = [UIAlertController alertControllerWithTitle:success ? LCLocalized(@"更新完成") : LCLocalized(@"更新失败")
-                                                                                message:message
-                                                                         preferredStyle:UIAlertControllerStyleAlert];
-                [result addAction:[UIAlertAction actionWithTitle:LCLocalized(@"好") style:UIAlertActionStyleDefault handler:nil]];
-                [top presentViewController:result animated:YES completion:nil];
-            }];
-        }];
+                return;
+            }
+            UIAlertController *result = [UIAlertController alertControllerWithTitle:success ? LCLocalized(@"Update Complete") : LCLocalized(@"Update Failed")
+                                                                            message:message
+                                                                     preferredStyle:UIAlertControllerStyleAlert];
+            [result addAction:[UIAlertAction actionWithTitle:LCLocalized(@"OK") style:UIAlertActionStyleDefault handler:nil]];
+            LCUpdaterPresentResult(top, result);
+        });
     }];
 }
 
@@ -8720,16 +14077,17 @@ static void LCUpdaterPresentPluginUpdate(UIViewController *host) {
     LCUpdaterConfirmInstallViewController *sheet =
         [[LCUpdaterConfirmInstallViewController alloc] init];
     sheet.appName = @"LCAppUpdater";
-    sheet.subtitle = LCLocalized(@"发现插件更新");
+    sheet.subtitle = LCLocalized(@"LCAppUpdater Update Available");
     sheet.fromVersion = LCUpdaterVersion;
     sheet.toVersion = info.version.length ? info.version : @"?";
     sheet.metaLine = info.size
-        ? LCLocalizedFormat(@"大小：%@", LCFormatSize(info.size)) : nil;
+        ? LCLocalizedFormat(@"Size: %@", LCFormatSize(info.size)) : nil;
     sheet.notesText = LCUpdaterConfirmNotesText(info.notes)
-        ?: LCUpdaterConfirmNotesText(LCLocalized(@"该版本没有提供更新说明。"));
+        ?: LCUpdaterConfirmNotesText(LCLocalized(@"This release did not include update notes."));
+    sheet.notesRawText = info.notes;
     sheet.footnote = notesTruncated
-        ? LCLocalized(@"说明已截断，完整版见设置页。") : nil;
-    sheet.confirmTitle = LCLocalized(@"立即更新");
+        ? LCLocalized(@"Notes truncated; see Settings for the full text.") : nil;
+    sheet.confirmTitle = LCLocalized(@"Update Now");
     sheet.placeholderSymbol = @"arrow.down.app";
     sheet.onConfirm = ^{
         LCUpdaterStartPluginInstall(presenter, info);
@@ -8763,13 +14121,13 @@ static UIView *LCUpdaterMakeSelfUpdateBanner(UIViewController *host, CGFloat wid
     title.font = LCScaledFont(16, UIFontWeightSemibold);
     title.textColor = [UIColor labelColor];
     title.adjustsFontForContentSizeCategory = YES;
-    title.text = LCLocalized(@"发现插件更新");
+    title.text = LCLocalized(@"LCAppUpdater Update Available");
     UILabel *version = [[UILabel alloc] init];
     version.translatesAutoresizingMaskIntoConstraints = NO;
     version.font = LCScaledMono(13, UIFontWeightMedium);
     version.adjustsFontForContentSizeCategory = YES;
     version.attributedText = LCVersionTransitionText(LCUpdaterVersion, info.version, YES);
-    UIButton *update = LCMakePillButton(LCLocalized(@"更新"), LCPillStylePrimary);
+    UIButton *update = LCMakePillButton(LCLocalized(@"Update"), LCPillStylePrimary);
     [update addAction:[UIAction actionWithHandler:^(__unused UIAction *action) {
         LCUpdaterPresentPluginUpdate(host);
     }] forControlEvents:UIControlEventTouchUpInside];
@@ -8818,11 +14176,19 @@ static NSDictionary<NSString *, Class> *LCConfigBackupWhitelist(void) {
             LCUpdaterGitHubReposDefaultsKey: [NSArray class],
             LCUpdaterTweakSourcesDefaultsKey: [NSDictionary class],
             LCUpdaterAppBindingsDefaultsKey: [NSDictionary class],
+            LCUpdaterIgnoredAppsDefaultsKey: [NSDictionary class],
+            // Legacy per-version ignores: accepted on restore so
+            // old backups migrate to per-app ignores on read.
+            LCUpdaterLegacyIgnoredVersionsDefaultsKey: [NSDictionary class],
             // 1.5.9: the GitHub account name is a public username, not a
             // credential, so it may be backed up. The token stays out.
             LCUpdaterGitHubAccountDefaultsKey: [NSString class],
             LCUpdaterLanguageDefaultsKey: [NSString class],
+            // Disabled-source list is a preference; the device UDID
+            // and unlocked-source marks are device state, excluded.
+            @"LCAppUpdaterDisabledSources": [NSArray class],
             LCUpdaterSourceRefreshIntervalDefaultsKey: [NSNumber class],
+            LCUpdaterAutoCheckIntervalDefaultsKey: [NSNumber class],
             // 1.5.17: per-app archive keep count (NSNumber, 0-3).
             LCUpdaterAppArchiveKeepCountDefaultsKey: [NSNumber class],
             LCUpdaterFloatingPageModeDefaultsKey: [NSString class],
@@ -8830,6 +14196,24 @@ static NSDictionary<NSString *, Class> *LCConfigBackupWhitelist(void) {
             LCUpdaterBrowseLayoutDefaultsKey: [NSString class],
             LCUpdaterBrowseSortDefaultsKey: [NSString class],
             LCUpdaterBetaChannelDefaultsKey: [NSNumber class],
+            // Update-notification toggle (default off). Its dedupe
+            // fingerprint is transient state and stays out, as does
+            // the GitHub token above.
+            LCUpdaterNotifyUpdatesDefaultsKey: [NSNumber class],
+            // Translation provider/base/model are preferences; the
+            // API key itself is a credential and stays out, as do
+            // the per-provider key origin binding and authoritative
+            // store marker — restoring a base URL must never
+            // redirect a stored key (the key only reads back when
+            // scheme/host/port/path all match the origin it was
+            // entered for, so a same-host https->http downgrade in
+            // a restored backup cannot receive it).
+            @"LCAppUpdaterTranslationProvider": [NSString class],
+            @"LCAppUpdaterTranslationBaseURL": [NSString class],
+            @"LCAppUpdaterTranslationModel.openai": [NSString class],
+            @"LCAppUpdaterTranslationModel.deepseek": [NSString class],
+            @"LCAppUpdaterTranslationModel.qwen": [NSString class],
+            @"LCAppUpdaterTranslationModel.custom": [NSString class],
             kPillSideKey: [NSNumber class],
             kPillYKey: [NSNumber class],
         };
@@ -8848,7 +14232,7 @@ static NSDictionary<NSString *, Class> *LCConfigBackupWhitelist(void) {
 }
 - (void)viewDidLoad {
     [super viewDidLoad];
-    self.title = LCLocalized(@"日志");
+    self.title = LCLocalized(@"Log");
     self.navigationItem.largeTitleDisplayMode = UINavigationItemLargeTitleDisplayModeNever;
     self.view.backgroundColor = [UIColor systemGroupedBackgroundColor];
     _textView = [[UITextView alloc] init];
@@ -8868,22 +14252,22 @@ static NSDictionary<NSString *, Class> *LCConfigBackupWhitelist(void) {
         [_textView.trailingAnchor constraintEqualToAnchor:self.view.safeAreaLayoutGuide.trailingAnchor]
     ]];
     self.navigationItem.rightBarButtonItems = @[
-        [[UIBarButtonItem alloc] initWithTitle:LCLocalized(@"清空") style:UIBarButtonItemStylePlain target:self action:@selector(confirmClearLog)],
+        [[UIBarButtonItem alloc] initWithTitle:LCLocalized(@"Clear") style:UIBarButtonItemStylePlain target:self action:@selector(confirmClearLog)],
         [[UIBarButtonItem alloc] initWithBarButtonSystemItem:UIBarButtonSystemItemAction target:self action:@selector(shareLog)]
     ];
     [self reloadLog];
 }
 - (void)reloadLog {
     NSString *text = LCUpdaterLogContents();
-    _textView.text = text.length ? text : LCLocalized(@"日志为空。");
+    _textView.text = text.length ? text : LCLocalized(@"The log is empty.");
 }
 - (void)shareLog {
     NSURL *url = LCUpdaterLogFileURL();
     if (!url || ![[NSFileManager defaultManager] fileExistsAtPath:url.path]) {
-        UIAlertController *alert = [UIAlertController alertControllerWithTitle:LCLocalized(@"日志为空")
-                                                                       message:LCLocalized(@"还没有任何日志可以导出。")
+        UIAlertController *alert = [UIAlertController alertControllerWithTitle:LCLocalized(@"Log Empty")
+                                                                       message:LCLocalized(@"There is no log to export yet.")
                                                                 preferredStyle:UIAlertControllerStyleAlert];
-        [alert addAction:[UIAlertAction actionWithTitle:LCLocalized(@"好") style:UIAlertActionStyleDefault handler:nil]];
+        [alert addAction:[UIAlertAction actionWithTitle:LCLocalized(@"OK") style:UIAlertActionStyleDefault handler:nil]];
         [self presentViewController:alert animated:YES completion:nil];
         return;
     }
@@ -8892,12 +14276,12 @@ static NSDictionary<NSString *, Class> *LCConfigBackupWhitelist(void) {
     [self presentViewController:share animated:YES completion:nil];
 }
 - (void)confirmClearLog {
-    UIAlertController *alert = [UIAlertController alertControllerWithTitle:LCLocalized(@"清空日志")
-                                                                   message:LCLocalized(@"确定要清空日志吗？此操作无法撤销。")
+    UIAlertController *alert = [UIAlertController alertControllerWithTitle:LCLocalized(@"Clear Log")
+                                                                   message:LCLocalized(@"Are you sure you want to clear the log? This cannot be undone.")
                                                             preferredStyle:UIAlertControllerStyleAlert];
-    [alert addAction:[UIAlertAction actionWithTitle:LCLocalized(@"取消") style:UIAlertActionStyleCancel handler:nil]];
+    [alert addAction:[UIAlertAction actionWithTitle:LCLocalized(@"Cancel") style:UIAlertActionStyleCancel handler:nil]];
     __weak typeof(self) weakSelf = self;
-    [alert addAction:[UIAlertAction actionWithTitle:LCLocalized(@"清空") style:UIAlertActionStyleDestructive handler:^(__unused UIAlertAction *action) {
+    [alert addAction:[UIAlertAction actionWithTitle:LCLocalized(@"Clear") style:UIAlertActionStyleDestructive handler:^(__unused UIAlertAction *action) {
         LCUpdaterLogClear();
         [weakSelf reloadLog];
     }]];
@@ -8928,8 +14312,51 @@ static NSDictionary<NSString *, Class> *LCConfigBackupWhitelist(void) {
     return self;
 }
 
+- (void)viewDidLoad {
+    [super viewDidLoad];
+    // Self-sizing rows: GitHub search candidates carry a second
+    // score/reason line that a fixed 44pt row would clip.
+    self.tableView.rowHeight = UITableViewAutomaticDimension;
+    self.tableView.estimatedRowHeight = 44;
+    [self applyCancelButton];
+}
+- (void)setShowsCancelButton:(BOOL)showsCancelButton {
+    _showsCancelButton = showsCancelButton;
+    if (self.isViewLoaded) {
+        [self applyCancelButton];
+    }
+}
+- (void)applyCancelButton {
+    self.navigationItem.leftBarButtonItem = _showsCancelButton
+        ? [[UIBarButtonItem alloc] initWithBarButtonSystemItem:UIBarButtonSystemItemCancel
+                                                        target:self
+                                                        action:@selector(cancelTapped)]
+        : nil;
+}
+- (void)cancelTapped {
+    [self dismissViewControllerAnimated:YES completion:nil];
+}
+- (void)resetSelection {
+    _selectedIndex = -1;
+    if (self.isViewLoaded) {
+        [self.tableView reloadData];
+    }
+}
+
 - (NSInteger)tableView:(UITableView *)tableView numberOfRowsInSection:(NSInteger)section {
     return (NSInteger)_options.count;
+}
+// Automatic height, stated explicitly: with only the table-level
+// rowHeight set, a reused default cell whose label gained a second
+// line (GitHub candidate score line) kept its cached 44pt height
+// and clipped. The delegate pair forces per-row self-sizing.
+- (CGFloat)tableView:(UITableView *)tableView heightForRowAtIndexPath:(NSIndexPath *)indexPath {
+    (void)tableView; (void)indexPath;
+    return UITableViewAutomaticDimension;
+}
+- (CGFloat)tableView:(UITableView *)tableView estimatedHeightForRowAtIndexPath:(NSIndexPath *)indexPath {
+    (void)tableView; (void)indexPath;
+    return 44;
 }
 
 - (NSString *)tableView:(UITableView *)tableView titleForFooterInSection:(NSInteger)section {
@@ -8944,6 +14371,10 @@ static NSDictionary<NSString *, Class> *LCConfigBackupWhitelist(void) {
     }
     cell.textLabel.text = _options[(NSUInteger)indexPath.row];
     cell.textLabel.numberOfLines = 0;
+    cell.textLabel.lineBreakMode = NSLineBreakByWordWrapping;
+    cell.textLabel.adjustsFontForContentSizeCategory = YES;
+    [cell.textLabel setContentCompressionResistancePriority:UILayoutPriorityRequired
+                                                    forAxis:UILayoutConstraintAxisVertical];
     BOOL selected = indexPath.row == _selectedIndex;
     cell.accessoryType = selected ? UITableViewCellAccessoryCheckmark : UITableViewCellAccessoryNone;
     cell.accessibilityTraits = selected
@@ -8957,12 +14388,310 @@ static NSDictionary<NSString *, Class> *LCConfigBackupWhitelist(void) {
     if (indexPath.row == _selectedIndex) {
         return;
     }
+    NSInteger previousIndex = _selectedIndex;
     _selectedIndex = indexPath.row;
     LCUpdaterLightHaptic();
-    [tableView reloadData];
+    // Reload only the two checkmark rows: a full reloadData
+    // recalculates every automatic height and jumps the scroll
+    // position on long choice lists.
+    NSMutableArray<NSIndexPath *> *rows =
+        [NSMutableArray arrayWithObject:indexPath];
+    if (previousIndex >= 0 && previousIndex != indexPath.row &&
+        previousIndex < (NSInteger)_options.count) {
+        [rows addObject:[NSIndexPath indexPathForRow:previousIndex
+                                           inSection:indexPath.section]];
+    }
+    [UIView performWithoutAnimation:^{
+        [tableView reloadRowsAtIndexPaths:rows
+                         withRowAnimation:UITableViewRowAnimationNone];
+    }];
     if (_onSelect) {
         _onSelect(indexPath.row);
     }
+}
+
+@end
+
+#pragma mark - Translation settings
+
+@implementation LCUpdaterTranslationSettingsViewController {
+    BOOL _fetchingModels;
+}
+
+- (void)viewDidLoad {
+    [super viewDidLoad];
+    self.title = LCLocalized(@"Translation");
+    self.navigationItem.largeTitleDisplayMode = UINavigationItemLargeTitleDisplayModeNever;
+    self.tableView.rowHeight = UITableViewAutomaticDimension;
+    self.tableView.estimatedRowHeight = 52;
+}
+
+- (void)viewWillAppear:(BOOL)animated {
+    [super viewWillAppear:animated];
+    [self.tableView reloadData];
+}
+
+- (NSInteger)numberOfSectionsInTableView:(UITableView *)tableView {
+    return 2;
+}
+
+- (NSInteger)tableView:(UITableView *)tableView numberOfRowsInSection:(NSInteger)section {
+    return section == 0 ? 4 : 1;
+}
+
+- (NSString *)providerDisplayName:(NSString *)provider {
+    if ([provider isEqualToString:@"deepseek"]) { return @"DeepSeek"; }
+    if ([provider isEqualToString:@"qwen"]) { return LCLocalized(@"Qwen"); }
+    if ([provider isEqualToString:@"openai"]) { return @"OpenAI"; }
+    return LCLocalized(@"Custom");
+}
+
+- (UITableViewCell *)tableView:(UITableView *)tableView
+         cellForRowAtIndexPath:(NSIndexPath *)indexPath {
+    UITableViewCell *cell = [tableView dequeueReusableCellWithIdentifier:@"tr"];
+    if (!cell) {
+        cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleValue1
+                                      reuseIdentifier:@"tr"];
+    }
+    cell.textLabel.font = LCScaledFont(16, UIFontWeightRegular);
+    cell.textLabel.adjustsFontForContentSizeCategory = YES;
+    cell.detailTextLabel.font = LCScaledFont(13, UIFontWeightRegular);
+    cell.detailTextLabel.adjustsFontForContentSizeCategory = YES;
+    cell.detailTextLabel.textColor = [UIColor secondaryLabelColor];
+    cell.detailTextLabel.lineBreakMode = NSLineBreakByTruncatingMiddle;
+    cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
+    cell.textLabel.textColor = [UIColor labelColor];
+    cell.selectionStyle = UITableViewCellSelectionStyleDefault;
+    if (indexPath.section == 1) {
+        cell.textLabel.text = LCLocalized(@"Clear Translation Cache");
+        cell.textLabel.textColor = [UIColor systemRedColor];
+        cell.detailTextLabel.text = nil;
+        cell.accessoryType = UITableViewCellAccessoryNone;
+    } else if (indexPath.row == 0) {
+        cell.textLabel.text = LCLocalized(@"Provider");
+        cell.detailTextLabel.text =
+            [self providerDisplayName:LCUpdaterTranslationProvider()];
+    } else if (indexPath.row == 1) {
+        cell.textLabel.text = @"API Key";
+        cell.detailTextLabel.text = LCUpdaterTranslationAPIKeyRead()
+            ? LCLocalized(@"Saved") : LCLocalized(@"Not configured");
+    } else if (indexPath.row == 2) {
+        cell.textLabel.text = LCLocalized(@"API Base URL");
+        cell.detailTextLabel.text = LCUpdaterTranslationBaseURL()
+            ?: LCLocalized(@"Not configured");
+    } else {
+        cell.textLabel.text = LCLocalized(@"Model");
+        cell.detailTextLabel.text = _fetchingModels
+            ? LCLocalized(@"Loading Models…")
+            : (LCUpdaterTranslationModel()
+                   ?: LCLocalized(@"Not configured"));
+        cell.selectionStyle = _fetchingModels
+            ? UITableViewCellSelectionStyleNone
+            : UITableViewCellSelectionStyleDefault;
+    }
+    return cell;
+}
+
+- (void)editTextWithTitle:(NSString *)title
+                    value:(NSString *)value
+                   secure:(BOOL)secure
+                     save:(void (^)(NSString *))save {
+    UIAlertController *alert = [UIAlertController
+        alertControllerWithTitle:title message:nil
+                  preferredStyle:UIAlertControllerStyleAlert];
+    [alert addTextFieldWithConfigurationHandler:^(UITextField *field) {
+        field.text = value;
+        field.secureTextEntry = secure;
+        field.autocapitalizationType = UITextAutocapitalizationTypeNone;
+        field.autocorrectionType = UITextAutocorrectionTypeNo;
+        field.keyboardType = secure ? UIKeyboardTypeASCIICapable
+                                    : UIKeyboardTypeURL;
+        field.clearButtonMode = UITextFieldViewModeWhileEditing;
+    }];
+    __weak typeof(self) weakSelf = self;
+    [alert addAction:[UIAlertAction actionWithTitle:LCLocalized(@"Cancel")
+                                              style:UIAlertActionStyleCancel
+                                            handler:nil]];
+    [alert addAction:[UIAlertAction actionWithTitle:LCLocalized(@"Save")
+                                              style:UIAlertActionStyleDefault
+                                            handler:^(__unused UIAlertAction *action) {
+        save(alert.textFields.firstObject.text ?: @"");
+        [weakSelf.tableView reloadData];
+    }]];
+    [self presentViewController:alert animated:YES completion:nil];
+}
+
+/// Fetch /models with the saved key and let the user pick; falls
+/// back to manual entry when the list cannot be loaded.
+- (void)pickModel {
+    if (_fetchingModels) {
+        return;
+    }
+    if (!LCUpdaterTranslationAPIKeyRead()) {
+        // Tapping Model must not open the API Key dialog: without a
+        // key the model list cannot be fetched, so offer manual
+        // entry (model can be set first) or setting the key.
+        UIAlertController *alert = [UIAlertController
+            alertControllerWithTitle:LCLocalized(@"Model")
+                             message:LCLocalized(@"Set an API key to load the model list, or enter a model name manually.")
+                      preferredStyle:UIAlertControllerStyleAlert];
+        __weak typeof(self) weakSelf = self;
+        [alert addAction:[UIAlertAction
+            actionWithTitle:LCLocalized(@"Enter Manually")
+                      style:UIAlertActionStyleDefault
+                    handler:^(__unused UIAlertAction *action) {
+            [weakSelf editModelManually];
+        }]];
+        [alert addAction:[UIAlertAction
+            actionWithTitle:LCLocalized(@"Set API Key")
+                      style:UIAlertActionStyleDefault
+                    handler:^(__unused UIAlertAction *action) {
+            [weakSelf editAPIKey];
+        }]];
+        [alert addAction:[UIAlertAction
+            actionWithTitle:LCLocalized(@"Cancel")
+                      style:UIAlertActionStyleCancel handler:nil]];
+        [self presentViewController:alert animated:YES completion:nil];
+        return;
+    }
+    _fetchingModels = YES;
+    [self.tableView reloadData];
+    NSString *providerAtStart = LCUpdaterTranslationProvider();
+    __weak typeof(self) weakSelf = self;
+    LCUpdaterTranslationFetchModels(^(NSArray<NSString *> *models,
+                                      NSString *error) {
+        LCUpdaterTranslationSettingsViewController *controller = weakSelf;
+        if (!controller) {
+            return;
+        }
+        controller->_fetchingModels = NO;
+        [controller.tableView reloadData];
+        if (![LCUpdaterTranslationProvider() isEqualToString:providerAtStart]) {
+            // Provider switched while fetching: these models belong
+            // to the previous provider; never save one as the new
+            // provider's model.
+            return;
+        }
+        if (!models.count) {
+            UIAlertController *alert = [UIAlertController
+                alertControllerWithTitle:LCLocalized(@"Could Not Load Models")
+                                 message:error
+                          preferredStyle:UIAlertControllerStyleAlert];
+            [alert addAction:[UIAlertAction
+                actionWithTitle:LCLocalized(@"Enter Manually")
+                          style:UIAlertActionStyleDefault
+                        handler:^(__unused UIAlertAction *action) {
+                [controller editModelManually];
+            }]];
+            [alert addAction:[UIAlertAction
+                actionWithTitle:LCLocalized(@"Cancel")
+                          style:UIAlertActionStyleCancel handler:nil]];
+            [controller presentViewController:alert animated:YES completion:nil];
+            return;
+        }
+        NSMutableArray<NSString *> *options = [models mutableCopy];
+        [options addObject:LCLocalized(@"Custom…")];
+        LCUpdaterPushChoice(controller, LCLocalized(@"Model"), options,
+            ^(NSInteger index) {
+            if (index < (NSInteger)models.count) {
+                LCUpdaterTranslationSetModel(models[(NSUInteger)index]);
+                [controller.tableView reloadData];
+            } else {
+                [controller editModelManually];
+            }
+        });
+    });
+}
+
+- (void)editModelManually {
+    [self editTextWithTitle:LCLocalized(@"Model")
+                      value:LCUpdaterTranslationModel()
+                     secure:NO
+                       save:^(NSString *value) {
+        LCUpdaterTranslationSetModel(value);
+    }];
+}
+
+- (void)editBaseURLWithCompletion:(void (^)(void))completion {
+    __weak typeof(self) weakSelf = self;
+    [self editTextWithTitle:LCLocalized(@"API Base URL")
+                      value:LCUpdaterTranslationBaseURL()
+                     secure:NO
+                       save:^(NSString *value) {
+        LCUpdaterTranslationSetBaseURL(value);
+        if (completion && LCUpdaterTranslationBaseURL()) {
+            // Next alert after this one dismisses.
+            dispatch_async(dispatch_get_main_queue(), ^{
+                (void)weakSelf;
+                completion();
+            });
+        }
+    }];
+}
+
+- (void)editAPIKey {
+    if (!LCUpdaterTranslationBaseURL()) {
+        // Custom provider with no base URL yet: the key binds to
+        // the host it is entered for, so set the base first —
+        // entering a key now would have nowhere safe to send it.
+        __weak typeof(self) weakSelf = self;
+        [self editBaseURLWithCompletion:^{
+            [weakSelf editAPIKey];
+        }];
+        return;
+    }
+    __weak typeof(self) weakSelf = self;
+    [self editTextWithTitle:@"API Key"
+                      value:LCUpdaterTranslationAPIKeyRead()
+                     secure:YES
+                       save:^(NSString *value) {
+        NSString *trimmed = [value stringByTrimmingCharactersInSet:
+            [NSCharacterSet whitespaceAndNewlineCharacterSet]];
+        // Empty Save must not delete a stored key that only looks
+        // absent because its bound origin no longer matches; only
+        // a deliberately cleared readable key is a clear.
+        if (trimmed.length || LCUpdaterTranslationAPIKeyRead()) {
+            LCUpdaterTranslationAPIKeyWrite(value);
+        }
+        // Key entered: fetch the model list right away so the user
+        // picks a model the key can actually use.
+        if (trimmed.length) {
+            [weakSelf pickModel];
+        }
+    }];
+}
+
+- (void)tableView:(UITableView *)tableView
+    didSelectRowAtIndexPath:(NSIndexPath *)indexPath {
+    [tableView deselectRowAtIndexPath:indexPath animated:YES];
+    if (indexPath.section == 1) {
+        LCUpdaterTranslationClearCache();
+        LCUpdaterLightHaptic();
+        return;
+    }
+    if (indexPath.row == 0) {
+        NSArray<NSString *> *providers = @[@"deepseek", @"openai", @"qwen", @"custom"];
+        NSMutableArray<NSString *> *names = [NSMutableArray array];
+        for (NSString *provider in providers) {
+            [names addObject:[self providerDisplayName:provider]];
+        }
+        __weak typeof(self) weakSelf = self;
+        LCUpdaterPushChoice(self, LCLocalized(@"Provider"), names,
+            ^(NSInteger index) {
+            LCUpdaterTranslationSetProvider(providers[(NSUInteger)index]);
+            [weakSelf.tableView reloadData];
+        });
+        return;
+    }
+    if (indexPath.row == 1) {
+        [self editAPIKey];
+        return;
+    }
+    if (indexPath.row == 2) {
+        [self editBaseURLWithCompletion:nil];
+        return;
+    }
+    [self pickModel];
 }
 
 @end
@@ -8971,8 +14700,8 @@ static NSDictionary<NSString *, Class> *LCConfigBackupWhitelist(void) {
     NSString *_statusMessage;
     BOOL _checkingUpdate;
     BOOL _lastCheckFailed;
-    // Last GitHub verify result (in-memory only; the token itself stays in
-    // UserDefaults exactly as before — never moved to the Keychain silently).
+    // Last GitHub verify result (in-memory only; the token itself is
+    // Keychain-backed via LCUpdaterTokenStore, UserDefaults fallback).
     NSString *_githubVerifyMessage;
     NSString *_rateLimitText;
     BOOL _verifyingGitHub;
@@ -8980,12 +14709,17 @@ static NSDictionary<NSString *, Class> *LCConfigBackupWhitelist(void) {
     // 1 = exporting a backup, 2 = importing one. Distinguishes the two
     // flows in the shared UIDocumentPickerDelegate callbacks below.
     NSInteger _configBackupMode;
+    // Update Alerts authorization as last read from the system, so
+    // the toggle reflects it instead of diverging (config restore
+    // ON-but-unauthorized, permission revoked in Settings).
+    BOOL _notifyAuthorizationKnown;
+    BOOL _notifyAuthorized;
 }
 - (void)viewDidLoad {
     [super viewDidLoad];
-    self.title = LCLocalized(@"设置");
+    self.title = LCLocalized(@"Settings");
     self.navigationItem.largeTitleDisplayMode = UINavigationItemLargeTitleDisplayModeNever;
-    self.navigationItem.leftBarButtonItem = LCSymbolBarItem(@"xmark", LCLocalized(@"关闭"), self, @selector(close));
+    self.navigationItem.leftBarButtonItem = LCSymbolBarItem(@"xmark", LCLocalized(@"Close"), self, @selector(close));
     // 1.3.0: no Save button. Settings save instantly, so closing with X
     // can never silently lose an edit.
     self.tableView.rowHeight = UITableViewAutomaticDimension;
@@ -9002,6 +14736,28 @@ static NSDictionary<NSString *, Class> *LCConfigBackupWhitelist(void) {
     [super viewWillAppear:animated];
     [self refreshHeaderCard];
     [self.tableView reloadData];
+    [self refreshNotifyAuthorization];
+}
+- (void)refreshNotifyAuthorization {
+    __weak typeof(self) weakSelf = self;
+    LCUpdaterUpdateNotificationAuthorization(
+        ^(BOOL authorized, BOOL determined) {
+        (void)determined;
+        LCUpdaterTokenViewController *controller = weakSelf;
+        if (!controller ||
+            (controller->_notifyAuthorizationKnown &&
+             controller->_notifyAuthorized == authorized)) {
+            return;
+        }
+        controller->_notifyAuthorizationKnown = YES;
+        controller->_notifyAuthorized = authorized;
+        if (controller.isViewLoaded &&
+            [controller.tableView numberOfSections] > 7) {
+            [controller.tableView reloadRowsAtIndexPaths:
+                @[[NSIndexPath indexPathForRow:0 inSection:7]]
+                withRowAnimation:UITableViewRowAnimationNone];
+        }
+    });
 }
 - (void)viewDidLayoutSubviews {
     [super viewDidLayoutSubviews];
@@ -9019,7 +14775,7 @@ static NSDictionary<NSString *, Class> *LCConfigBackupWhitelist(void) {
 }
 - (void)downloadsSummaryChanged {
     if (!self.isViewLoaded) { return; }
-    NSIndexPath *path = [NSIndexPath indexPathForRow:0 inSection:3];
+    NSIndexPath *path = [NSIndexPath indexPathForRow:0 inSection:2];
     if (path.section < [self.tableView numberOfSections] &&
         path.row < [self.tableView numberOfRowsInSection:path.section]) {
         [self.tableView reloadRowsAtIndexPaths:@[path]
@@ -9067,25 +14823,25 @@ static NSDictionary<NSString *, Class> *LCConfigBackupWhitelist(void) {
     version.font = LCScaledMono(13, UIFontWeightMedium);
     version.textColor = [UIColor secondaryLabelColor];
     version.adjustsFontForContentSizeCategory = YES;
-    version.text = LCLocalizedFormat(@"版本 %@", LCUpdaterVersion);
+    version.text = LCLocalizedFormat(@"Version %@", LCUpdaterVersion);
     UILabel *state = [[UILabel alloc] init];
     state.translatesAutoresizingMaskIntoConstraints = NO;
     state.font = LCScaledFont(13, UIFontWeightRegular);
     state.adjustsFontForContentSizeCategory = YES;
     state.numberOfLines = 1;
     if (_checkingUpdate) {
-        state.text = LCLocalized(@"正在检查更新…");
+        state.text = LCLocalized(@"Checking for Updates…");
         state.textColor = [UIColor secondaryLabelColor];
     } else if (info.isNewer) {
         state.text = info.isPrerelease
-            ? LCLocalizedFormat(@"发现测试版 %@", info.version)
-            : LCLocalizedFormat(@"发现新版本 %@", info.version);
+            ? LCLocalizedFormat(@"Beta %@ available", info.version)
+            : LCLocalizedFormat(@"Version %@ Available", info.version);
         state.textColor = [UIColor systemBlueColor];
     } else if (_lastCheckFailed) {
-        state.text = LCLocalized(@"检查更新失败");
+        state.text = LCLocalized(@"Update Check Failed");
         state.textColor = [UIColor systemRedColor];
     } else {
-        state.text = LCLocalizedFormat(@"已是最新版本 %@", LCUpdaterVersion);
+        state.text = LCLocalizedFormat(@"Up to date: %@", LCUpdaterVersion);
         state.textColor = [UIColor systemGreenColor];
     }
     UIStackView *text = [[UIStackView alloc] initWithArrangedSubviews:@[name, version, state]];
@@ -9109,9 +14865,9 @@ static NSDictionary<NSString *, Class> *LCConfigBackupWhitelist(void) {
         [card.bottomAnchor constraintEqualToAnchor:wrap.bottomAnchor constant:-8]
     ]];
     if (info.isNewer && !_checkingUpdate) {
-        UIButton *update = LCMakePillButton(LCLocalized(@"更新"), LCPillStylePrimary);
+        UIButton *update = LCMakePillButton(LCLocalized(@"Update"), LCPillStylePrimary);
         [update addTarget:self action:@selector(installPluginUpdate) forControlEvents:UIControlEventTouchUpInside];
-        update.accessibilityLabel = LCLocalizedFormat(@"更新到 %@", info.version ?: @"");
+        update.accessibilityLabel = LCLocalizedFormat(@"Update to %@", info.version ?: @"");
         [card addSubview:update];
         [constraints addObjectsFromArray:@[
             [update.trailingAnchor constraintEqualToAnchor:card.trailingAnchor constant:-kCellMargin],
@@ -9127,86 +14883,58 @@ static NSDictionary<NSString *, Class> *LCConfigBackupWhitelist(void) {
 - (void)close {
     [self.tabBarController dismissViewControllerAnimated:YES completion:nil];
 }
-- (NSInteger)numberOfSectionsInTableView:(UITableView *)tableView {
-    // 1.5.0: three sections — Sources, Plugin update, GitHub auth. The
-    // version and About rows moved into the header card above.
-    // 1.5.1: + Config backup (export / restore).
-    // 1.5.16: + Diagnostics (log viewer).
-    // 1.5.17: + Downloads (archive keep count + Downloads page).
-    // 1.5.18: + Interface (floating button page mode).
-    return 7;
+/// Display sections (logical grouping, clean inset grouped):
+/// 0 Update Checks (interval / alerts / ignored), 1 Sources,
+/// 2 Downloads, 3 Interface, 4 LCAppUpdater, 5 GitHub, 6 Data.
+/// Row rendering/selection key off original logical section numbers
+/// via settingsLogicalIndexPath:.
+- (NSIndexPath *)settingsLogicalIndexPath:(NSIndexPath *)display {
+    NSInteger section = display.section, row = display.row;
+    switch (section) {
+        case 0: { NSInteger logical[] = {9, 7, 8}; section = logical[MIN(row, 2)]; row = 0; break; }
+        case 1: section = 0; break;
+        case 2: section = 3; break;
+        case 3: { NSInteger logical[] = {4, 10, 11}; section = logical[MIN(row, 2)]; row = 0; break; }
+        case 4: section = 1; break;
+        case 5: section = 2; break;
+        default: if (row < 2) { section = 5; } else { section = 6; row = 0; } break;
+    }
+    return [NSIndexPath indexPathForRow:row inSection:section];
 }
+- (NSInteger)numberOfSectionsInTableView:(UITableView *)tableView { return 7; }
 - (NSInteger)tableView:(UITableView *)tableView numberOfRowsInSection:(NSInteger)section {
-    if (section == 0) {
-        // 1.5.16: 源管理 + 源刷新间隔 (item 9).
-        return 2;
+    switch (section) {
+        case 0: return 3;
+        case 1: return 4;
+        case 2: return 2;
+        case 3: return 3;
+        case 4: {
+            LCUpdaterSelfUpdateInfo *info = [LCUpdaterSelfUpdate sharedUpdater].latestInfo;
+            return ((info.isNewer && info.notes.length) ? 2 : 1) + 1;
+        }
+        case 5: return 6;
+        default: return 3;
     }
-    if (section == 1) {
-        LCUpdaterSelfUpdateInfo *info = [LCUpdaterSelfUpdate sharedUpdater].latestInfo;
-        // 1.5.1: rows are check + "view full release notes" (when there
-        // are notes to show). The repo is fixed to the default and is
-        // neither displayed nor editable here; version and install live
-        // in the header card.
-        return ((info.isNewer && info.notes.length) ? 2 : 1) + 1; // + beta toggle
-    }
-    if (section == 3) {
-        // 1.5.17: 下载管理 + 每个应用保留份数 (0-3 since 1.5.18).
-        return 2;
-    }
-    if (section == 4) {
-        return 1; // 1.5.18: floating-button page mode
-    }
-    if (section == 5) {
-        return 2; // Back up config, Restore config
-    }
-    if (section == 6) {
-        return 1; // 1.5.16: View log
-    }
-    return 6; // 1.5.9: 账号状态，Token 状态，编辑账号与 Token，验证连接，清除凭据，Token 说明
 }
 - (NSString *)tableView:(UITableView *)tableView titleForHeaderInSection:(NSInteger)section {
-    if (section == 0) {
-        return LCLocalized(@"软件源");
+    switch (section) {
+        case 0: return LCLocalized(@"Update Checks");
+        case 1: return LCLocalized(@"Sources");
+        case 2: return LCLocalized(@"Downloads");
+        case 3: return LCLocalized(@"Interface");
+        case 4: return @"LCAppUpdater";
+        case 5: return @"GitHub";
+        default: return LCLocalized(@"Data");
     }
-    if (section == 1) {
-        return LCLocalized(@"插件更新");
-    }
-    if (section == 3) {
-        return LCLocalized(@"下载");
-    }
-    if (section == 4) {
-        return LCLocalized(@"界面与显示");
-    }
-    if (section == 5) {
-        return LCLocalized(@"配置备份");
-    }
-    if (section == 6) {
-        return LCLocalized(@"诊断");
-    }
-    return LCLocalized(@"GitHub 授权");
 }
 - (NSString *)tableView:(UITableView *)tableView titleForFooterInSection:(NSInteger)section {
-    if (section == 0 || section == 3 || section == 4 || section == 5 || section == 6) {
-        return nil;
-    }
-    if (section == 1) {
-        if (_statusMessage.length) {
-            return _statusMessage;
-        }
-        // 1.5.1: one short line only — the repo is fixed (see
-        // LCUpdaterSelfUpdate) and no longer shown or edited here.
-        return LCLocalized(@"安装后需重启 LiveContainer 生效。");
-    }
-    // 1.5.6: no footer when there is no rate-limit status to show — the
-    // "token is only used for the GitHub API, stored locally" note already
-    // lives on the "About Tokens" (info) row, so repeating it here was
-    // the redundant text.
-    if (_rateLimitText.length) {
-        return _rateLimitText;
-    }
+    if (section == 5 && _rateLimitText.length) return _rateLimitText;
     return nil;
 }
 - (CGFloat)tableView:(UITableView *)tableView heightForHeaderInSection:(NSInteger)section {
+    return UITableViewAutomaticDimension;
+}
+- (CGFloat)tableView:(UITableView *)tableView estimatedHeightForHeaderInSection:(NSInteger)section {
     return 28;
 }
 - (CGFloat)tableView:(UITableView *)tableView heightForFooterInSection:(NSInteger)section {
@@ -9229,7 +14957,8 @@ static NSDictionary<NSString *, Class> *LCConfigBackupWhitelist(void) {
     cell.imageView.contentMode = UIViewContentModeCenter;
     cell.imageView.tintColor = tint ?: [UIColor systemBlueColor];
 }
-- (UITableViewCell *)tableView:(UITableView *)tableView cellForRowAtIndexPath:(NSIndexPath *)indexPath {
+- (UITableViewCell *)tableView:(UITableView *)tableView cellForRowAtIndexPath:(NSIndexPath *)displayIndexPath {
+    NSIndexPath *indexPath = [self settingsLogicalIndexPath:displayIndexPath];
     if (indexPath.section == 0 && indexPath.row == 1) {
         // 1.5.16 (item 9): how long a source's cache counts as fresh
         // before it is re-fetched. One row, four choices.
@@ -9239,9 +14968,24 @@ static NSDictionary<NSString *, Class> *LCConfigBackupWhitelist(void) {
         }
         [self styleSettingsCell:cell];
         [self setSettingsRowIcon:cell symbol:@"clock.arrow.2.circlepath" tint:[UIColor systemBlueColor]];
-        cell.textLabel.text = LCLocalized(@"源刷新间隔");
+        cell.textLabel.text = LCLocalized(@"Refresh Interval");
         cell.detailTextLabel.text = [self refreshIntervalLabel];
         cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
+        return cell;
+    }
+    if (indexPath.section == 0 && indexPath.row >= 2) {
+        BOOL isCopy = indexPath.row == 2;
+        UITableViewCell *cell = [tableView dequeueReusableCellWithIdentifier:isCopy ? @"srccopy" : @"srcimport"];
+        if (!cell) {
+            cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleDefault reuseIdentifier:isCopy ? @"srccopy" : @"srcimport"];
+        }
+        [self styleSettingsCell:cell];
+        [self setSettingsRowIcon:cell
+                          symbol:isCopy ? @"doc.on.clipboard" : @"clipboard"
+                            tint:[UIColor systemBlueColor]];
+        cell.textLabel.text = LCLocalized(isCopy ? @"Copy Sources" : @"Import Sources");
+        cell.textLabel.textColor = [UIColor systemBlueColor];
+        cell.accessoryType = UITableViewCellAccessoryNone;
         return cell;
     }
     if (indexPath.section == 0) {
@@ -9252,11 +14996,11 @@ static NSDictionary<NSString *, Class> *LCConfigBackupWhitelist(void) {
         [self styleSettingsCell:cell];
         [self setSettingsRowIcon:cell symbol:@"tray.full" tint:[UIColor systemBlueColor]];
         cell.textLabel.font = LCScaledFont(16, UIFontWeightSemibold);
-        cell.textLabel.text = LCLocalized(@"源管理");
+        cell.textLabel.text = LCLocalized(@"Manage");
         cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
         NSUInteger jsonCount = [[LCUpdaterService sharedService] jsonSourceURLs].count;
         NSUInteger repoCount = [[LCUpdaterService sharedService] gitHubRepos].count;
-        cell.detailTextLabel.text = LCLocalizedFormat(@"JSON 源：%lu · GitHub 仓库：%lu",
+        cell.detailTextLabel.text = LCLocalizedFormat(@"JSON: %lu · GitHub: %lu",
                                                       (unsigned long)jsonCount,
                                                       (unsigned long)repoCount);
         return cell;
@@ -9271,10 +15015,10 @@ static NSDictionary<NSString *, Class> *LCConfigBackupWhitelist(void) {
             }
             [self styleSettingsCell:cell];
             [self setSettingsRowIcon:cell symbol:@"testtube.2" tint:[UIColor systemOrangeColor]];
-            cell.textLabel.text = LCLocalized(@"接收测试版更新");
+            cell.textLabel.text = LCLocalized(@"Beta");
             UISwitch *toggle = [[UISwitch alloc] init];
             toggle.on = LCUpdaterBetaChannelEnabled();
-            toggle.accessibilityLabel = LCLocalized(@"接收测试版更新");
+            toggle.accessibilityLabel = LCLocalized(@"Beta");
             [toggle addTarget:self action:@selector(betaChannelToggled:)
              forControlEvents:UIControlEventValueChanged];
             cell.accessoryView = toggle;
@@ -9288,15 +15032,15 @@ static NSDictionary<NSString *, Class> *LCConfigBackupWhitelist(void) {
             }
             [self styleSettingsCell:cell];
             [self setSettingsRowIcon:cell symbol:@"arrow.clockwise" tint:[UIColor systemBlueColor]];
-            cell.textLabel.text = _checkingUpdate ? LCLocalized(@"正在检查…") : LCLocalized(@"检查插件更新");
+            cell.textLabel.text = _checkingUpdate ? LCLocalized(@"Checking…") : LCLocalized(@"Check Updates");
             cell.textLabel.textColor = [UIColor systemBlueColor];
             LCUpdaterSelfUpdateInfo *info = [LCUpdaterSelfUpdate sharedUpdater].latestInfo;
             if (info && !info.isNewer) {
-                cell.detailTextLabel.text = LCLocalizedFormat(@"已是最新版本 %@", info.version);
+                cell.detailTextLabel.text = LCLocalizedFormat(@"Up to date: %@", info.version);
             } else if (info.isNewer) {
                 cell.detailTextLabel.text = info.isPrerelease
-                    ? LCLocalizedFormat(@"发现测试版 %@", info.version)
-                    : LCLocalizedFormat(@"发现新版本 %@", info.version);
+                    ? LCLocalizedFormat(@"Beta %@ available", info.version)
+                    : LCLocalizedFormat(@"Version %@ Available", info.version);
             } else {
                 // 1.5.1: no repo shown here — the repo is fixed, and the
                 // check row shows only the check state.
@@ -9316,7 +15060,7 @@ static NSDictionary<NSString *, Class> *LCConfigBackupWhitelist(void) {
         }
         [self styleSettingsCell:cell];
         [self setSettingsRowIcon:cell symbol:@"doc.text" tint:[UIColor systemBlueColor]];
-        cell.textLabel.text = LCLocalized(@"查看完整更新说明");
+        cell.textLabel.text = LCLocalized(@"Release Notes");
         cell.textLabel.textColor = [UIColor systemBlueColor];
         cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
         return cell;
@@ -9329,10 +15073,10 @@ static NSDictionary<NSString *, Class> *LCConfigBackupWhitelist(void) {
         // make a secure field + eye + label sit right in a table cell, so
         // the Token is never shown in the table any more. Status is
         // read-only text; editing happens in one alert (see
-        // editGitHubCredentials). No new storage: the token stays in
-        // UserDefaults (LCAppUpdaterGitHubToken), the account is a new
-        // UserDefaults key (LCAppUpdaterGitHubAccount) — dompling uses the
-        // LC host Keychain, which this plugin does not migrate to.
+        // editGitHubCredentials). The token is Keychain-backed
+        // (LCUpdaterTokenStore; a legacy UserDefaults token migrates on
+        // first read, UserDefaults stays the fallback), the account is
+        // a UserDefaults key (LCAppUpdaterGitHubAccount).
         if (indexPath.row == 0) {
             UITableViewCell *cell = [tableView dequeueReusableCellWithIdentifier:@"ghaccount"];
             if (!cell) {
@@ -9340,9 +15084,9 @@ static NSDictionary<NSString *, Class> *LCConfigBackupWhitelist(void) {
             }
             [self styleSettingsCell:cell];
             [self setSettingsRowIcon:cell symbol:@"person" tint:[UIColor systemBlueColor]];
-            cell.textLabel.text = LCLocalized(@"账号");
+            cell.textLabel.text = LCLocalized(@"Account");
             NSString *account = [[LCUpdaterService sharedService] gitHubAccount];
-            cell.detailTextLabel.text = account.length ? account : LCLocalized(@"未配置");
+            cell.detailTextLabel.text = account.length ? account : LCLocalized(@"Not configured");
             cell.selectionStyle = UITableViewCellSelectionStyleNone;
             return cell;
         }
@@ -9355,7 +15099,7 @@ static NSDictionary<NSString *, Class> *LCConfigBackupWhitelist(void) {
             [self setSettingsRowIcon:cell symbol:@"lock" tint:[UIColor systemBlueColor]];
             cell.textLabel.text = LCLocalized(@"Token");
             BOOL hasToken = [[LCUpdaterService sharedService] gitHubToken].length > 0;
-            cell.detailTextLabel.text = hasToken ? LCLocalized(@"已保存") : LCLocalized(@"未配置");
+            cell.detailTextLabel.text = hasToken ? LCLocalized(@"Saved") : LCLocalized(@"Not configured");
             cell.selectionStyle = UITableViewCellSelectionStyleNone;
             return cell;
         }
@@ -9366,7 +15110,7 @@ static NSDictionary<NSString *, Class> *LCConfigBackupWhitelist(void) {
             }
             [self styleSettingsCell:cell];
             [self setSettingsRowIcon:cell symbol:@"pencil" tint:[UIColor systemBlueColor]];
-            cell.textLabel.text = LCLocalized(@"编辑账号与 Token");
+            cell.textLabel.text = LCLocalized(@"Edit");
             cell.textLabel.textColor = [UIColor systemBlueColor];
             return cell;
         }
@@ -9377,7 +15121,7 @@ static NSDictionary<NSString *, Class> *LCConfigBackupWhitelist(void) {
             }
             [self styleSettingsCell:cell];
             [self setSettingsRowIcon:cell symbol:@"checkmark.shield" tint:[UIColor systemBlueColor]];
-            cell.textLabel.text = _verifyingGitHub ? LCLocalized(@"正在验证连接…") : LCLocalized(@"验证连接");
+            cell.textLabel.text = _verifyingGitHub ? LCLocalized(@"Verifying connection…") : LCLocalized(@"Verify");
             cell.textLabel.textColor = [UIColor systemBlueColor];
             // 1.5.6: no explanatory subtitle — the title is the action, and
             // the verify result (when there is one) is the subtitle. The
@@ -9393,7 +15137,7 @@ static NSDictionary<NSString *, Class> *LCConfigBackupWhitelist(void) {
             }
             [self styleSettingsCell:cell];
             [self setSettingsRowIcon:cell symbol:@"trash" tint:[UIColor systemRedColor]];
-            cell.textLabel.text = LCLocalized(@"清除凭据");
+            cell.textLabel.text = LCLocalized(@"Clear");
             cell.textLabel.textColor = [UIColor systemRedColor];
             cell.textLabel.textAlignment = NSTextAlignmentNatural;
             return cell;
@@ -9404,7 +15148,7 @@ static NSDictionary<NSString *, Class> *LCConfigBackupWhitelist(void) {
         }
         [self styleSettingsCell:cell];
         [self setSettingsRowIcon:cell symbol:@"info.circle" tint:[UIColor systemBlueColor]];
-        cell.textLabel.text = LCLocalized(@"Token 说明");
+        cell.textLabel.text = LCLocalized(@"About Tokens");
         cell.textLabel.textColor = [UIColor systemBlueColor];
         cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
         return cell;
@@ -9420,7 +15164,7 @@ static NSDictionary<NSString *, Class> *LCConfigBackupWhitelist(void) {
             }
             [self styleSettingsCell:cell];
             [self setSettingsRowIcon:cell symbol:@"arrow.down.circle" tint:[UIColor systemBlueColor]];
-            cell.textLabel.text = LCLocalized(@"下载");
+            cell.textLabel.text = LCLocalized(@"Download Manager");
             cell.detailTextLabel.text = LCUpdaterDownloadsCompactSummary();
             cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
             return cell;
@@ -9431,11 +15175,11 @@ static NSDictionary<NSString *, Class> *LCConfigBackupWhitelist(void) {
         }
         [self styleSettingsCell:cell];
         [self setSettingsRowIcon:cell symbol:@"tray.and.arrow.down" tint:[UIColor systemBlueColor]];
-        cell.textLabel.text = LCLocalized(@"每个应用保留份数");
+        cell.textLabel.text = LCLocalized(@"Keep IPAs");
         NSUInteger keep = LCUpdaterAppArchiveKeepCount();
         cell.detailTextLabel.text = keep == 0
-            ? LCLocalized(@"安装成功后删除")
-            : LCLocalizedFormat(@"%lu 份", (unsigned long)keep);
+            ? LCLocalized(@"Delete After Install")
+            : [NSString stringWithFormat:@"%lu", (unsigned long)keep];
         cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
         return cell;
     }
@@ -9446,8 +15190,40 @@ static NSDictionary<NSString *, Class> *LCConfigBackupWhitelist(void) {
         }
         [self styleSettingsCell:cell];
         [self setSettingsRowIcon:cell symbol:@"square.on.square" tint:[UIColor systemBlueColor]];
-        cell.textLabel.text = LCLocalized(@"悬浮按钮显示页面");
+        cell.textLabel.text = LCLocalized(@"Floating Button");
         cell.detailTextLabel.text = LCUpdaterFloatingPageModeLabel(LCUpdaterFloatingPageModeGet());
+        cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
+        return cell;
+    }
+    if (indexPath.section == 10) {
+        UITableViewCell *cell = [tableView dequeueReusableCellWithIdentifier:@"translation"];
+        if (!cell) {
+            cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleValue1 reuseIdentifier:@"translation"];
+        }
+        [self styleSettingsCell:cell];
+        [self setSettingsRowIcon:cell symbol:@"character.book.closed" tint:[UIColor systemBlueColor]];
+        cell.textLabel.text = LCLocalized(@"Translation");
+        cell.detailTextLabel.text = LCUpdaterTranslationAPIKeyRead()
+            ? (LCUpdaterTranslationModel()
+                   ?: LCLocalized(@"Not configured"))
+            : LCLocalized(@"Not configured");
+        cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
+        return cell;
+    }
+    if (indexPath.section == 11) {
+        UITableViewCell *cell = [tableView dequeueReusableCellWithIdentifier:@"language"];
+        if (!cell) {
+            cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleValue1 reuseIdentifier:@"language"];
+        }
+        [self styleSettingsCell:cell];
+        [self setSettingsRowIcon:cell symbol:@"globe" tint:[UIColor systemBlueColor]];
+        cell.textLabel.text = LCLocalized(@"Language");
+        NSString *override = [[NSUserDefaults standardUserDefaults]
+            stringForKey:LCUpdaterLanguageDefaultsKey];
+        cell.detailTextLabel.text = !override.length
+            ? LCLocalized(@"System")
+            : ([override.lowercaseString hasPrefix:@"en"]
+                ? @"English" : @"中文");
         cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
         return cell;
     }
@@ -9462,8 +15238,56 @@ static NSDictionary<NSString *, Class> *LCConfigBackupWhitelist(void) {
         }
         [self styleSettingsCell:cell];
         [self setSettingsRowIcon:cell symbol:isBackup ? @"square.and.arrow.up" : @"square.and.arrow.down" tint:[UIColor systemBlueColor]];
-        cell.textLabel.text = LCLocalized(isBackup ? @"备份配置" : @"恢复配置");
+        cell.textLabel.text = LCLocalized(isBackup ? @"Back Up" : @"Restore");
         cell.textLabel.textColor = [UIColor systemBlueColor];
+        return cell;
+    }
+    if (indexPath.section == 7) {
+        UITableViewCell *cell = [tableView dequeueReusableCellWithIdentifier:@"notify"];
+        if (!cell) {
+            cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleSubtitle reuseIdentifier:@"notify"];
+        }
+        [self styleSettingsCell:cell];
+        [self setSettingsRowIcon:cell symbol:@"bell.badge" tint:[UIColor systemOrangeColor]];
+        cell.textLabel.text = LCLocalized(@"Update Alerts");
+        BOOL notifyEnabled = LCUpdaterNotifyUpdatesEnabled();
+        BOOL notifyUnauthorized = notifyEnabled &&
+            _notifyAuthorizationKnown && !_notifyAuthorized;
+        cell.detailTextLabel.text = notifyUnauthorized
+            ? LCLocalized(@"Notifications Are Off") : nil;
+        UISwitch *toggle = [[UISwitch alloc] init];
+        // ON-but-unauthorized shows OFF: turning it on re-requests
+        // permission instead of silently staying enabled-but-dead.
+        toggle.on = notifyEnabled && !notifyUnauthorized;
+        toggle.accessibilityLabel = LCLocalized(@"Update Alerts");
+        [toggle addTarget:self action:@selector(notifyUpdatesToggled:)
+         forControlEvents:UIControlEventValueChanged];
+        cell.accessoryView = toggle;
+        cell.selectionStyle = UITableViewCellSelectionStyleNone;
+        return cell;
+    }
+    if (indexPath.section == 8) {
+        UITableViewCell *cell = [tableView dequeueReusableCellWithIdentifier:@"ignored"];
+        if (!cell) {
+            cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleValue1 reuseIdentifier:@"ignored"];
+        }
+        [self styleSettingsCell:cell];
+        [self setSettingsRowIcon:cell symbol:@"bell.slash" tint:[UIColor systemOrangeColor]];
+        cell.textLabel.text = LCLocalized(@"Ignored Apps");
+        cell.detailTextLabel.text = [NSString stringWithFormat:@"%lu", (unsigned long)[[LCUpdaterService sharedService] ignoredApps].count];
+        cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
+        return cell;
+    }
+    if (indexPath.section == 9) {
+        UITableViewCell *cell = [tableView dequeueReusableCellWithIdentifier:@"autocheck"];
+        if (!cell) {
+            cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleValue1 reuseIdentifier:@"autocheck"];
+        }
+        [self styleSettingsCell:cell];
+        [self setSettingsRowIcon:cell symbol:@"timer" tint:[UIColor systemBlueColor]];
+        cell.textLabel.text = LCLocalized(@"Check Interval");
+        cell.detailTextLabel.text = [self autoCheckIntervalLabel:LCUpdaterAutoCheckInterval()];
+        cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
         return cell;
     }
     if (indexPath.section == 6) {
@@ -9474,7 +15298,7 @@ static NSDictionary<NSString *, Class> *LCConfigBackupWhitelist(void) {
         }
         [self styleSettingsCell:cell];
         [self setSettingsRowIcon:cell symbol:@"doc.text.magnifyingglass" tint:[UIColor systemBlueColor]];
-        cell.textLabel.text = LCLocalized(@"查看日志");
+        cell.textLabel.text = LCLocalized(@"View Log");
         cell.textLabel.textColor = [UIColor systemBlueColor];
         cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
         return cell;
@@ -9492,10 +15316,19 @@ static NSDictionary<NSString *, Class> *LCConfigBackupWhitelist(void) {
     [self.navigationController pushViewController:controller animated:YES];
 }
 
-- (void)tableView:(UITableView *)tableView didSelectRowAtIndexPath:(NSIndexPath *)indexPath {
-    [tableView deselectRowAtIndexPath:indexPath animated:YES];
+- (void)tableView:(UITableView *)tableView didSelectRowAtIndexPath:(NSIndexPath *)displayIndexPath {
+    [tableView deselectRowAtIndexPath:displayIndexPath animated:YES];
+    NSIndexPath *indexPath = [self settingsLogicalIndexPath:displayIndexPath];
     if (indexPath.section == 0 && indexPath.row == 1) {
         [self pickRefreshInterval];
+        return;
+    }
+    if (indexPath.section == 0 && indexPath.row == 2) {
+        LCUpdaterCopySourceListToClipboard(self);
+        return;
+    }
+    if (indexPath.section == 0 && indexPath.row == 3) {
+        LCUpdaterImportSourcesFromClipboard(self);
         return;
     }
     if (indexPath.section == 0) {
@@ -9515,8 +15348,26 @@ static NSDictionary<NSString *, Class> *LCConfigBackupWhitelist(void) {
         [self pickFloatingPageMode];
         return;
     }
+    if (indexPath.section == 11) {
+        [self pickLanguage];
+        return;
+    }
+    if (indexPath.section == 10) {
+        LCUpdaterTranslationSettingsViewController *page =
+            [[LCUpdaterTranslationSettingsViewController alloc]
+                initWithStyle:UITableViewStyleInsetGrouped];
+        [self.navigationController pushViewController:page animated:YES];
+        return;
+    }
     if (indexPath.section == 6) {
         [self openLogViewer];
+        return;
+    }
+    if (indexPath.section == 8) {
+        LCUpdaterIgnoredAppsViewController *page =
+            [[LCUpdaterIgnoredAppsViewController alloc]
+                initWithStyle:UITableViewStyleInsetGrouped];
+        [self.navigationController pushViewController:page animated:YES];
         return;
     }
     if (indexPath.section == 1 && indexPath.row == 0 && !_checkingUpdate) {
@@ -9526,7 +15377,7 @@ static NSDictionary<NSString *, Class> *LCConfigBackupWhitelist(void) {
     if (indexPath.section == 1 && indexPath.row == 1) {
         LCUpdaterSelfUpdateInfo *info = [LCUpdaterSelfUpdate sharedUpdater].latestInfo;
         if (info.isNewer && info.notes.length) {
-            LCUpdaterPresentFullNotes(self, LCLocalizedFormat(@"更新说明 · %@", info.version ?: @""), info.notes, YES);
+            LCUpdaterPresentFullNotes(self, LCLocalizedFormat(@"Release Notes · %@", info.version ?: @""), info.notes, YES);
         }
         return;
     }
@@ -9547,8 +15398,12 @@ static NSDictionary<NSString *, Class> *LCConfigBackupWhitelist(void) {
         // this detail page; the footer stays one short line.
         // 1.5.9: + the account sentence — the account is optional and only
         // used to check that the token belongs to the expected user.
-        LCUpdaterPresentFullNotes(self, LCLocalized(@"Token 说明"),
-            LCLocalized(@"账号可选，用于核对 Token 对应的用户；留空也可以正常使用。未配置 Token 时，GitHub API 限制为每小时 60 次请求。若更新仓库是私有的，检查插件更新也会返回 404，必须填写具备 Contents: Read 权限的 Token。建议使用权限尽量小的 fine-grained token。Token 保存在 LiveContainer 的 UserDefaults（LCAppUpdaterGitHubToken）中，不是钥匙串。"), NO);
+        LCUpdaterPresentFullNotes(self, LCLocalized(@"About Tokens"),
+            LCLocalized(@"Account optional (only checks token owner). No token: GitHub API limited to 60 requests/hour. Private repos return 404 without a token with Contents: Read; use a fine-grained token with minimal permissions. Stored in the Keychain; if the Keychain is unavailable it falls back to LiveContainer UserDefaults (LCAppUpdaterGitHubToken)."), NO);
+        return;
+    }
+    if (indexPath.section == 9) {
+        [self pickAutoCheckInterval];
         return;
     }
     if (indexPath.section == 5 && indexPath.row == 0) {
@@ -9564,37 +15419,39 @@ static NSDictionary<NSString *, Class> *LCConfigBackupWhitelist(void) {
 - (NSString *)refreshIntervalLabel {
     NSTimeInterval ttl = LCUpdaterSourceCacheTTL();
     if (ttl == 3600) {
-        return LCLocalized(@"1 小时");
+        return LCLocalized(@"1 hour");
     }
     if (ttl == 28800) {
-        return LCLocalized(@"8 小时");
+        return LCLocalized(@"8 hours");
     }
     if (ttl == 0) {
-        return LCLocalized(@"每次都刷新");
+        return LCLocalized(@"Always refresh");
     }
-    return LCLocalized(@"15 分钟");
+    return LCLocalized(@"15 minutes");
 }
 /// 1.5.16 (item 9): four TTL choices in an action sheet. Takes effect on
 /// the next check; nothing already cached is thrown away.
 - (void)pickRefreshInterval {
+    if (self.navigationController.topViewController != self ||
+        self.presentedViewController) return;
     NSTimeInterval current = LCUpdaterSourceCacheTTL();
     NSArray<NSNumber *> *values = @[@(900), @(3600), @(28800), @(0)];
     NSMutableArray<NSString *> *labels = [NSMutableArray array];
     NSInteger selected = 0;
     for (NSUInteger i = 0; i < values.count; i++) {
         NSTimeInterval value = values[i].doubleValue;
-        [labels addObject:value == 3600 ? LCLocalized(@"1 小时")
-            : value == 28800 ? LCLocalized(@"8 小时")
-            : value == 0 ? LCLocalized(@"每次都刷新")
-            : LCLocalized(@"15 分钟")];
+        [labels addObject:value == 3600 ? LCLocalized(@"1 hour")
+            : value == 28800 ? LCLocalized(@"8 hours")
+            : value == 0 ? LCLocalized(@"Always refresh")
+            : LCLocalized(@"15 minutes")];
         if (value == current) {
             selected = (NSInteger)i;
         }
     }
     __weak typeof(self) weakSelf = self;
     LCUpdaterChoiceViewController *choice = [[LCUpdaterChoiceViewController alloc]
-        initWithTitle:LCLocalized(@"源刷新间隔")
-               footer:LCLocalized(@"超过间隔的源才会在下次打开时重新下载；下拉刷新和刷新按钮总会强制刷新。")
+        initWithTitle:LCLocalized(@"Refresh Interval")
+               footer:nil
               options:labels
         selectedIndex:selected
              onSelect:^(NSInteger index) {
@@ -9604,21 +15461,76 @@ static NSDictionary<NSString *, Class> *LCConfigBackupWhitelist(void) {
              }];
     [self.navigationController pushViewController:choice animated:YES];
 }
+/// Label for one auto-check interval choice.
+- (NSString *)autoCheckIntervalLabel:(NSTimeInterval)interval {
+    if (interval == LCUpdaterAutoCheckManualInterval) {
+        return LCLocalized(@"Manual only");
+    }
+    if (interval == 3 * 60 * 60) {
+        return LCLocalized(@"3 hours");
+    }
+    if (interval == 6 * 60 * 60) {
+        return LCLocalized(@"6 hours");
+    }
+    if (interval == 12 * 60 * 60) {
+        return LCLocalized(@"12 hours");
+    }
+    if (interval == 24 * 60 * 60) {
+        return LCLocalized(@"24 hours");
+    }
+    return LCLocalized(@"1 hour");
+}
+/// Auto-check interval: 1/3/6/12/24 hours or manual only. Throttles
+/// every background/badge check leg (app sources, plugin self-update,
+/// managed tweaks); manual checks are never gated. Shortening the
+/// interval can make a check due right away, so kick the legs once —
+/// each still applies its own gate, and manual kicks nothing.
+- (void)pickAutoCheckInterval {
+    if (self.navigationController.topViewController != self ||
+        self.presentedViewController) return;
+    NSTimeInterval current = LCUpdaterAutoCheckInterval();
+    NSArray<NSNumber *> *values = LCUpdaterAutoCheckIntervalChoices();
+    NSMutableArray<NSString *> *labels = [NSMutableArray array];
+    NSInteger selected = 0;
+    for (NSUInteger i = 0; i < values.count; i++) {
+        NSTimeInterval value = values[i].doubleValue;
+        [labels addObject:[self autoCheckIntervalLabel:value]];
+        if (value == current) {
+            selected = (NSInteger)i;
+        }
+    }
+    __weak typeof(self) weakSelf = self;
+    LCUpdaterChoiceViewController *choice = [[LCUpdaterChoiceViewController alloc]
+        initWithTitle:LCLocalized(@"Check Interval")
+               footer:nil
+              options:labels
+        selectedIndex:selected
+             onSelect:^(NSInteger index) {
+                 LCUpdaterSetAutoCheckInterval(values[(NSUInteger)index].doubleValue);
+                 [weakSelf.tableView reloadData];
+                 [[LCUpdaterCore sharedCore] refreshInBackgroundAfterIntervalChange];
+                 [[LCUpdaterSelfUpdate sharedUpdater] checkForUpdateForced:NO completion:nil];
+                 [[LCUpdaterTweakManager sharedManager] checkAllTweakUpdatesInBackgroundIfNeeded];
+             }];
+    [self.navigationController pushViewController:choice animated:YES];
+}
 /// 1.5.17: how many archived IPAs to keep per app (0-3 since 1.5.18, default 2).
 /// Takes effect at once: lowering it prunes the extras right away.
 /// The 2 GB global cap still applies on top.
 - (void)pickArchiveKeepCount {
+    if (self.navigationController.topViewController != self ||
+        self.presentedViewController) return;
     NSUInteger current = LCUpdaterAppArchiveKeepCount();
     NSMutableArray<NSString *> *labels = [NSMutableArray array];
     for (NSUInteger value = 0; value <= 3; value++) {
         [labels addObject:value == 0
-            ? LCLocalized(@"0 份（安装成功后删除）")
-            : LCLocalizedFormat(@"%lu 份", (unsigned long)value)];
+            ? LCLocalized(@"0 (delete after install)")
+            : [NSString stringWithFormat:@"%lu", (unsigned long)value]];
     }
     __weak typeof(self) weakSelf = self;
     LCUpdaterChoiceViewController *choice = [[LCUpdaterChoiceViewController alloc]
-        initWithTitle:LCLocalized(@"每个应用保留份数")
-               footer:LCLocalized(@"每个应用最多保留几个已下载的 IPA 版本；超过 2 GB 时仍会自动删除最旧的文件。选择 0 份时，仅在确认安装成功且文件不再被使用后自动删除对应 IPA；安装失败、取消或暂时无法确认时会保留文件。")
+        initWithTitle:LCLocalized(@"Keep IPAs")
+               footer:nil
               options:labels
         selectedIndex:(NSInteger)MIN(current, 3)
              onSelect:^(NSInteger index) {
@@ -9629,7 +15541,30 @@ static NSDictionary<NSString *, Class> *LCConfigBackupWhitelist(void) {
              }];
     [self.navigationController pushViewController:choice animated:YES];
 }
+- (void)pickLanguage {
+    NSArray<NSString *> *options = @[LCLocalized(@"System"), @"English", @"中文"];
+    __weak typeof(self) weakSelf = self;
+    LCUpdaterPushChoice(self, LCLocalized(@"Language"), options,
+        ^(NSInteger index) {
+        NSUserDefaults *defaults = [NSUserDefaults standardUserDefaults];
+        if (index == 0) {
+            [defaults removeObjectForKey:LCUpdaterLanguageDefaultsKey];
+        } else {
+            [defaults setObject:index == 1 ? @"en" : @"zh-CN"
+                         forKey:LCUpdaterLanguageDefaultsKey];
+        }
+        // Rebuild the manager so every tab/page re-renders in the
+        // chosen language (translation target follows it too).
+        UITabBarController *tabs = weakSelf.tabBarController;
+        [tabs dismissViewControllerAnimated:YES completion:^{
+            [[LCUpdaterUI sharedUI] presentManager];
+        }];
+    });
+}
+
 - (void)pickFloatingPageMode {
+    if (self.navigationController.topViewController != self ||
+        self.presentedViewController) return;
     LCUpdaterFloatingPageMode current = LCUpdaterFloatingPageModeGet();
     NSArray<NSNumber *> *modes = @[
         @(LCUpdaterFloatingPageModeAppsOnly),
@@ -9647,8 +15582,8 @@ static NSDictionary<NSString *, Class> *LCConfigBackupWhitelist(void) {
     }
     __weak typeof(self) weakSelf = self;
     LCUpdaterChoiceViewController *choice = [[LCUpdaterChoiceViewController alloc]
-        initWithTitle:LCLocalized(@"悬浮按钮显示页面")
-               footer:LCLocalized(@"选择悬浮按钮在 LiveContainer 的哪些页面显示。长按底部标签栏仍可作为备用入口；由于该入口在部分机型或版本上不可靠，不提供完全隐藏。")
+        initWithTitle:LCLocalized(@"Floating Button")
+               footer:nil
               options:labels
         selectedIndex:selected
              onSelect:^(NSInteger index) {
@@ -9660,6 +15595,42 @@ static NSDictionary<NSString *, Class> *LCConfigBackupWhitelist(void) {
 }
 - (void)installPluginUpdate {
     LCUpdaterPresentPluginUpdate(self);
+}
+- (void)notifyUpdatesToggled:(UISwitch *)toggle {
+    LCUpdaterLightHaptic();
+    if (!toggle.on) {
+        LCUpdaterSetNotifyUpdatesEnabled(NO);
+        return;
+    }
+    // Permission is requested only here, when the user turns the
+    // toggle on — never from a background check or config restore.
+    toggle.enabled = NO;
+    __weak typeof(self) weakSelf = self;
+    LCUpdaterRequestUpdateNotificationPermission(^(BOOL granted) {
+        LCUpdaterTokenViewController *controller = weakSelf;
+        LCUpdaterSetNotifyUpdatesEnabled(granted);
+        if (granted) {
+            // Enabling evaluates the current update set now instead
+            // of waiting for the next background wave.
+            LCUpdaterEvaluateUpdateNotification();
+        }
+        if (!controller) {
+            return;
+        }
+        controller->_notifyAuthorizationKnown = YES;
+        controller->_notifyAuthorized = granted;
+        [controller.tableView reloadData];
+        if (!granted) {
+            LCUpdaterNotifyHaptic(NO);
+            UIAlertController *alert = [UIAlertController
+                alertControllerWithTitle:LCLocalized(@"Notifications Are Off")
+                message:LCLocalized(@"Allow notifications for LiveContainer in system Settings to receive update alerts.")
+                preferredStyle:UIAlertControllerStyleAlert];
+            [alert addAction:[UIAlertAction actionWithTitle:LCLocalized(@"OK")
+                style:UIAlertActionStyleDefault handler:nil]];
+            [controller presentViewController:alert animated:YES completion:nil];
+        }
+    });
 }
 - (void)betaChannelToggled:(UISwitch *)toggle {
     [[NSUserDefaults standardUserDefaults] setBool:toggle.on
@@ -9676,7 +15647,7 @@ static NSDictionary<NSString *, Class> *LCConfigBackupWhitelist(void) {
 }
 - (void)checkPluginUpdate {
     _checkingUpdate = YES;
-    _statusMessage = LCLocalized(@"正在检查更新…");
+    _statusMessage = LCLocalized(@"Checking for Updates…");
     [self refreshHeaderCard];
     [self.tableView reloadData];
     __weak typeof(self) weakSelf = self;
@@ -9692,10 +15663,10 @@ static NSDictionary<NSString *, Class> *LCConfigBackupWhitelist(void) {
             controller->_statusMessage = error.localizedDescription;
             [controller refreshHeaderCard];
             [controller.tableView reloadData];
-            UIAlertController *alert = [UIAlertController alertControllerWithTitle:LCLocalized(@"检查更新失败")
+            UIAlertController *alert = [UIAlertController alertControllerWithTitle:LCLocalized(@"Update Check Failed")
                                                                            message:error.localizedDescription
                                                                     preferredStyle:UIAlertControllerStyleAlert];
-            [alert addAction:[UIAlertAction actionWithTitle:LCLocalized(@"好") style:UIAlertActionStyleDefault handler:nil]];
+            [alert addAction:[UIAlertAction actionWithTitle:LCLocalized(@"OK") style:UIAlertActionStyleDefault handler:nil]];
             [controller presentViewController:alert animated:YES completion:nil];
             return;
         }
@@ -9703,15 +15674,15 @@ static NSDictionary<NSString *, Class> *LCConfigBackupWhitelist(void) {
         if (info.isNewer) {
             LCUpdaterNotifyHaptic(YES);
             controller->_statusMessage = info.isPrerelease
-                ? LCLocalizedFormat(@"发现测试版 %@。", info.version)
-                : LCLocalizedFormat(@"发现新版本 %@。", info.version);
+                ? LCLocalizedFormat(@"Beta %@ available.", info.version)
+                : LCLocalizedFormat(@"Version %@ is available.", info.version);
             [controller refreshHeaderCard];
             [controller.tableView reloadData];
             LCUpdaterPresentPluginUpdate(controller);
             return;
         }
         LCUpdaterNotifyHaptic(YES);
-        controller->_statusMessage = LCLocalizedFormat(@"已是最新版本 %@。", LCUpdaterVersion);
+        controller->_statusMessage = LCLocalizedFormat(@"Version %@ is up to date.", LCUpdaterVersion);
         [controller refreshHeaderCard];
         [controller.tableView reloadData];
     }];
@@ -9721,12 +15692,12 @@ static NSDictionary<NSString *, Class> *LCConfigBackupWhitelist(void) {
 /// only appears when the row is tapped, and the file picker follows
 /// the Export tap.
 - (void)confirmExportConfigBackup {
-    UIAlertController *alert = [UIAlertController alertControllerWithTitle:LCLocalized(@"备份配置")
-                                                                   message:LCLocalized(@"导出源、插件源与绑定到 JSON 文件。Token 不会包含在备份中。")
+    UIAlertController *alert = [UIAlertController alertControllerWithTitle:LCLocalized(@"Back Up")
+                                                                   message:LCLocalized(@"Exports sources, tweak update sources, links and ignored apps to a JSON file. The token is never included in backups.")
                                                             preferredStyle:UIAlertControllerStyleAlert];
-    [alert addAction:[UIAlertAction actionWithTitle:LCLocalized(@"取消") style:UIAlertActionStyleCancel handler:nil]];
+    [alert addAction:[UIAlertAction actionWithTitle:LCLocalized(@"Cancel") style:UIAlertActionStyleCancel handler:nil]];
     __weak typeof(self) weakSelf = self;
-    UIAlertAction *export = [UIAlertAction actionWithTitle:LCLocalized(@"导出") style:UIAlertActionStyleDefault handler:^(__unused UIAlertAction *action) {
+    UIAlertAction *export = [UIAlertAction actionWithTitle:LCLocalized(@"Export") style:UIAlertActionStyleDefault handler:^(__unused UIAlertAction *action) {
         [weakSelf exportConfigBackup];
     }];
     [alert addAction:export];
@@ -9734,12 +15705,12 @@ static NSDictionary<NSString *, Class> *LCConfigBackupWhitelist(void) {
     [self presentViewController:alert animated:YES completion:nil];
 }
 - (void)confirmImportConfigBackup {
-    UIAlertController *alert = [UIAlertController alertControllerWithTitle:LCLocalized(@"恢复配置")
-                                                                   message:LCLocalized(@"从备份 JSON 文件恢复源、插件源与绑定。备份中不含 Token，恢复后 Token 不变。")
+    UIAlertController *alert = [UIAlertController alertControllerWithTitle:LCLocalized(@"Restore")
+                                                                   message:LCLocalized(@"Restores sources, tweak update sources, links and ignored apps from a backup JSON file. Backups never include the token, so your token stays unchanged.")
                                                             preferredStyle:UIAlertControllerStyleAlert];
-    [alert addAction:[UIAlertAction actionWithTitle:LCLocalized(@"取消") style:UIAlertActionStyleCancel handler:nil]];
+    [alert addAction:[UIAlertAction actionWithTitle:LCLocalized(@"Cancel") style:UIAlertActionStyleCancel handler:nil]];
     __weak typeof(self) weakSelf = self;
-    UIAlertAction *choose = [UIAlertAction actionWithTitle:LCLocalized(@"选择文件") style:UIAlertActionStyleDefault handler:^(__unused UIAlertAction *action) {
+    UIAlertAction *choose = [UIAlertAction actionWithTitle:LCLocalized(@"Choose File") style:UIAlertActionStyleDefault handler:^(__unused UIAlertAction *action) {
         [weakSelf importConfigBackup];
     }];
     [alert addAction:choose];
@@ -9755,7 +15726,13 @@ static NSDictionary<NSString *, Class> *LCConfigBackupWhitelist(void) {
     NSUserDefaults *defaults = [NSUserDefaults standardUserDefaults];
     NSMutableDictionary *prefs = [NSMutableDictionary dictionary];
     NSDictionary<NSString *, Class> *allowed = LCConfigBackupWhitelist();
+    // Migrate any legacy per-version ignores before collecting, so
+    // the backup carries per-app ignores only.
+    (void)[[LCUpdaterService sharedService] ignoredApps];
     for (NSString *key in allowed) {
+        if ([key isEqualToString:LCUpdaterLegacyIgnoredVersionsDefaultsKey]) {
+            continue;
+        }
         id value = [defaults objectForKey:key];
         Class expected = allowed[key];
         if (!value || ![value isKindOfClass:expected]) { continue; }
@@ -9770,6 +15747,12 @@ static NSDictionary<NSString *, Class> *LCConfigBackupWhitelist(void) {
             // leak source-URL credentials into an exported file.
             value = LCUpdaterSanitizedAppBindings(value);
         }
+        if ([key isEqualToString:LCUpdaterJSONSourceDefaultsKey]) {
+            value = LCUpdaterMergedJSONSourceEntries(value, NULL);
+        }
+        if ([key isEqualToString:LCUpdaterGitHubReposDefaultsKey]) {
+            value = LCUpdaterMergedGitHubRepoEntries(value, NULL);
+        }
         prefs[key] = value;
     }
     NSISO8601DateFormatter *iso = [[NSISO8601DateFormatter alloc] init];
@@ -9783,7 +15766,7 @@ static NSDictionary<NSString *, Class> *LCConfigBackupWhitelist(void) {
     NSData *data = [NSJSONSerialization dataWithJSONObject:doc options:NSJSONWritingPrettyPrinted error:&error];
     NSString *path = [NSTemporaryDirectory() stringByAppendingPathComponent:@"LCAppUpdater.json"];
     if (!data || ![data writeToFile:path options:NSDataWritingAtomic error:&error]) {
-        [self showConfigBackupAlertWithTitle:LCLocalized(@"备份失败") message:LCLocalized(@"无法生成备份文件。") success:NO];
+        [self showConfigBackupAlertWithTitle:LCLocalized(@"Backup Failed") message:LCLocalized(@"Could not create the backup file.") success:NO];
         return;
     }
     NSURL *fileURL = [NSURL fileURLWithPath:path];
@@ -9808,7 +15791,7 @@ static NSDictionary<NSString *, Class> *LCConfigBackupWhitelist(void) {
     NSData *data = [NSData dataWithContentsOfURL:url];
     if (accessing) { [url stopAccessingSecurityScopedResource]; }
     if (!data) {
-        [self showConfigBackupAlertWithTitle:LCLocalized(@"恢复失败") message:LCLocalized(@"无法读取备份文件。") success:NO];
+        [self showConfigBackupAlertWithTitle:LCLocalized(@"Restore Failed") message:LCLocalized(@"Could not read the backup file.") success:NO];
         return;
     }
     NSError *error = nil;
@@ -9822,7 +15805,7 @@ static NSDictionary<NSString *, Class> *LCConfigBackupWhitelist(void) {
         prefs = [inner isKindOfClass:[NSDictionary class]] ? inner : doc;
     }
     if (!prefs) {
-        [self showConfigBackupAlertWithTitle:LCLocalized(@"恢复失败") message:LCLocalized(@"不是有效的 LCAppUpdater 备份文件") success:NO];
+        [self showConfigBackupAlertWithTitle:LCLocalized(@"Restore Failed") message:LCLocalized(@"Not a valid LCAppUpdater backup file") success:NO];
         return;
     }
     NSUserDefaults *defaults = [NSUserDefaults standardUserDefaults];
@@ -9837,7 +15820,14 @@ static NSDictionary<NSString *, Class> *LCConfigBackupWhitelist(void) {
         if (![value isKindOfClass:expected]) { continue; }
         if (expected == [NSNumber class]) {
             if (!LCUpdaterConfigNumberIsValid(value)) { continue; }
-            if ([key isEqualToString:LCUpdaterAppArchiveKeepCountDefaultsKey]) {
+            if ([key isEqualToString:LCUpdaterBetaChannelDefaultsKey] ||
+                [key isEqualToString:LCUpdaterNotifyUpdatesDefaultsKey]) {
+                // Bool toggles normalize to a real BOOL. Restoring
+                // notify=ON never requests permission here; the
+                // evaluator simply stays silent until the user
+                // grants it via the Settings toggle.
+                value = @([(NSNumber *)value boolValue]);
+            } else if ([key isEqualToString:LCUpdaterAppArchiveKeepCountDefaultsKey]) {
                 value = @(LCUpdaterNormalizeAppArchiveKeepCount(value));
             } else if ([key isEqualToString:LCUpdaterSourceRefreshIntervalDefaultsKey]) {
                 double interval = [(NSNumber *)value doubleValue];
@@ -9845,10 +15835,24 @@ static NSDictionary<NSString *, Class> *LCConfigBackupWhitelist(void) {
                     continue;
                 }
                 value = @(interval);
+            } else if ([key isEqualToString:LCUpdaterAutoCheckIntervalDefaultsKey]) {
+                double interval = [(NSNumber *)value doubleValue];
+                if (![LCUpdaterAutoCheckIntervalChoices() containsObject:@(interval)]) {
+                    continue;
+                }
+                value = @(interval);
             }
         }
         if ([key isEqualToString:LCUpdaterAppBindingsDefaultsKey]) {
             value = LCUpdaterSanitizedAppBindings(value);
+        }
+        // A backup carrying the same source twice (or two spellings
+        // of it) restores as one source.
+        if ([key isEqualToString:LCUpdaterJSONSourceDefaultsKey]) {
+            value = LCUpdaterMergedJSONSourceEntries(value, NULL);
+        }
+        if ([key isEqualToString:LCUpdaterGitHubReposDefaultsKey]) {
+            value = LCUpdaterMergedGitHubRepoEntries(value, NULL);
         }
         [defaults setObject:value forKey:key];
         restored++;
@@ -9860,9 +15864,12 @@ static NSDictionary<NSString *, Class> *LCConfigBackupWhitelist(void) {
         }
     }
     if (restored == 0) {
-        [self showConfigBackupAlertWithTitle:LCLocalized(@"恢复失败") message:LCLocalized(@"不是有效的 LCAppUpdater 备份文件") success:NO];
+        [self showConfigBackupAlertWithTitle:LCLocalized(@"Restore Failed") message:LCLocalized(@"Not a valid LCAppUpdater backup file") success:NO];
         return;
     }
+    // A restored legacy per-version ignore store migrates to
+    // per-app ignores now (merged with any restored per-app store).
+    (void)[[LCUpdaterService sharedService] ignoredApps];
     // Sources, tweak sources and bindings are read from defaults on
     // demand, so they take effect as soon as the snapshot refreshes.
     // Floating-button page mode applies now; language and the saved pill
@@ -9874,17 +15881,24 @@ static NSDictionary<NSString *, Class> *LCConfigBackupWhitelist(void) {
         [[LCUpdaterAppDownloadManager sharedManager] pruneArchivesNow];
     }
     [[NSNotificationCenter defaultCenter] postNotificationName:LCUpdaterSourcesDidChangeNotification object:nil];
+    // A restored notify=ON reflects system authorization in the
+    // toggle (re-request on tap when unauthorized) and evaluates
+    // now when already authorized; it never prompts from restore.
+    [self refreshNotifyAuthorization];
+    if (LCUpdaterNotifyUpdatesEnabled()) {
+        LCUpdaterEvaluateUpdateNotification();
+    }
     __weak typeof(self) weakSelf = self;
     [[LCUpdaterService sharedService] refreshAllWithCompletion:^(LCUpdaterSnapshot *snapshot) {
         LCUpdaterTokenViewController *controller = weakSelf;
         if (controller) { [controller.tableView reloadData]; }
     }];
     [self.tableView reloadData];
-    NSString *message = LCLocalizedFormat(@"已恢复 %lu 项配置。", (unsigned long)restored);
+    NSString *message = LCLocalizedFormat(@"Items restored: %lu.", (unsigned long)restored);
     if (needsRelaunchNote) {
-        message = [message stringByAppendingString:LCLocalized(@"语言与悬浮按钮位置在下次打开插件时生效。")];
+        message = LCUpdaterJoinSentences(message, LCLocalized(@"Language and floating-button position apply the next time the plugin is opened."));
     }
-    [self showConfigBackupAlertWithTitle:LCLocalized(@"已恢复配置") message:message success:YES];
+    [self showConfigBackupAlertWithTitle:LCLocalized(@"Config Restored") message:message success:YES];
 }
 
 - (void)showConfigBackupAlertWithTitle:(NSString *)title message:(NSString *)message success:(BOOL)success {
@@ -9892,7 +15906,7 @@ static NSDictionary<NSString *, Class> *LCConfigBackupWhitelist(void) {
     UIAlertController *alert = [UIAlertController alertControllerWithTitle:title
                                                                      message:message
                                                               preferredStyle:UIAlertControllerStyleAlert];
-    [alert addAction:[UIAlertAction actionWithTitle:LCLocalized(@"好") style:UIAlertActionStyleDefault handler:nil]];
+    [alert addAction:[UIAlertAction actionWithTitle:LCLocalized(@"OK") style:UIAlertActionStyleDefault handler:nil]];
     [self presentViewController:alert animated:YES completion:nil];
 }
 
@@ -9901,7 +15915,7 @@ static NSDictionary<NSString *, Class> *LCConfigBackupWhitelist(void) {
 - (void)documentPicker:(UIDocumentPickerViewController *)controller didPickDocumentsAtURLs:(NSArray<NSURL *> *)urls {
     if (_configBackupMode == 1) {
         _configBackupMode = 0;
-        [self showConfigBackupAlertWithTitle:LCLocalized(@"已导出配置") message:LCLocalized(@"备份文件已保存。") success:YES];
+        [self showConfigBackupAlertWithTitle:LCLocalized(@"Config Exported") message:LCLocalized(@"The backup file has been saved.") success:YES];
         return;
     }
     if (_configBackupMode != 2 || urls.count == 0) {
@@ -9922,36 +15936,36 @@ static NSDictionary<NSString *, Class> *LCConfigBackupWhitelist(void) {
 /// edit alert's secure field while the user types it.
 - (void)showGitHubMessage:(NSString *)message {
     if (self.presentedViewController) { return; }
-    UIAlertController *alert = [UIAlertController alertControllerWithTitle:LCLocalized(@"GitHub 授权")
+    UIAlertController *alert = [UIAlertController alertControllerWithTitle:LCLocalized(@"GitHub Access")
                                                                    message:message
                                                             preferredStyle:UIAlertControllerStyleAlert];
-    [alert addAction:[UIAlertAction actionWithTitle:LCLocalized(@"好") style:UIAlertActionStyleDefault handler:nil]];
+    [alert addAction:[UIAlertAction actionWithTitle:LCLocalized(@"OK") style:UIAlertActionStyleDefault handler:nil]];
     [self presentViewController:alert animated:YES completion:nil];
 }
 - (void)editGitHubCredentials {
     if (self.presentedViewController) { return; }
     NSString *account = [[LCUpdaterService sharedService] gitHubAccount];
-    UIAlertController *alert = [UIAlertController alertControllerWithTitle:LCLocalized(@"GitHub 访问配置")
-                                                                   message:LCLocalized(@"账号可以留空。Token 留空会保留已保存的 Token。")
+    UIAlertController *alert = [UIAlertController alertControllerWithTitle:LCLocalized(@"GitHub Access Settings")
+                                                                   message:LCLocalized(@"The account can be left empty. Leaving the token empty keeps the saved token.")
                                                             preferredStyle:UIAlertControllerStyleAlert];
     [alert addTextFieldWithConfigurationHandler:^(UITextField *field) {
-        field.placeholder = LCLocalized(@"GitHub 账号（可选）");
+        field.placeholder = LCLocalized(@"GitHub account (optional)");
         field.text = account ?: @"";
         field.autocapitalizationType = UITextAutocapitalizationTypeNone;
         field.autocorrectionType = UITextAutocorrectionTypeNo;
     }];
     [alert addTextFieldWithConfigurationHandler:^(UITextField *field) {
-        field.placeholder = LCLocalized(@"Token（留空保留原值）");
+        field.placeholder = LCLocalized(@"Token (leave empty to keep the saved one)");
         field.secureTextEntry = YES;
         field.autocapitalizationType = UITextAutocapitalizationTypeNone;
         field.autocorrectionType = UITextAutocorrectionTypeNo;
         field.spellCheckingType = UITextSpellCheckingTypeNo;
         field.textContentType = UITextContentTypePassword;
     }];
-    [alert addAction:[UIAlertAction actionWithTitle:LCLocalized(@"取消") style:UIAlertActionStyleCancel handler:nil]];
+    [alert addAction:[UIAlertAction actionWithTitle:LCLocalized(@"Cancel") style:UIAlertActionStyleCancel handler:nil]];
     __weak typeof(self) weakSelf = self;
     __weak UIAlertController *weakAlert = alert;
-    [alert addAction:[UIAlertAction actionWithTitle:LCLocalized(@"保存") style:UIAlertActionStyleDefault handler:^(__unused UIAlertAction *action) {
+    [alert addAction:[UIAlertAction actionWithTitle:LCLocalized(@"Save") style:UIAlertActionStyleDefault handler:^(__unused UIAlertAction *action) {
         LCUpdaterTokenViewController *controller = weakSelf;
         UIAlertController *editor = weakAlert;
         if (!controller || !editor) { return; }
@@ -9974,12 +15988,12 @@ static NSDictionary<NSString *, Class> *LCConfigBackupWhitelist(void) {
 }
 - (void)clearGitHubCredentials {
     if (self.presentedViewController) { return; }
-    UIAlertController *alert = [UIAlertController alertControllerWithTitle:LCLocalized(@"清除 GitHub 凭据？")
-                                                                   message:LCLocalized(@"将删除已保存的账号与 Token，之后检查更新会使用匿名访问。")
+    UIAlertController *alert = [UIAlertController alertControllerWithTitle:LCLocalized(@"Clear GitHub Credentials?")
+                                                                   message:LCLocalized(@"This removes the saved account and token. Update checks will then use anonymous access.")
                                                             preferredStyle:UIAlertControllerStyleAlert];
-    [alert addAction:[UIAlertAction actionWithTitle:LCLocalized(@"取消") style:UIAlertActionStyleCancel handler:nil]];
+    [alert addAction:[UIAlertAction actionWithTitle:LCLocalized(@"Cancel") style:UIAlertActionStyleCancel handler:nil]];
     __weak typeof(self) weakSelf = self;
-    [alert addAction:[UIAlertAction actionWithTitle:LCLocalized(@"清除") style:UIAlertActionStyleDestructive handler:^(__unused UIAlertAction *action) {
+    [alert addAction:[UIAlertAction actionWithTitle:LCLocalized(@"Remove") style:UIAlertActionStyleDestructive handler:^(__unused UIAlertAction *action) {
         LCUpdaterTokenViewController *controller = weakSelf;
         if (!controller) { return; }
         [[LCUpdaterService sharedService] setGitHubAccount:nil];
@@ -9993,7 +16007,7 @@ static NSDictionary<NSString *, Class> *LCConfigBackupWhitelist(void) {
 - (void)verifyGitHubConnection {
     if (_verifyingGitHub || self.presentedViewController) { return; }
     if (![[LCUpdaterService sharedService] gitHubToken].length) {
-        NSString *message = LCLocalized(@"请先配置 Token，再验证连接。");
+        NSString *message = LCLocalized(@"Configure a token first, then verify the connection.");
         _githubVerifyMessage = message;
         [self.tableView reloadData];
         [self showGitHubMessage:message];
@@ -10010,24 +16024,24 @@ static NSDictionary<NSString *, Class> *LCConfigBackupWhitelist(void) {
         NSString *message = nil;
         if (error || !valid) {
             LCUpdaterNotifyHaptic(NO);
-            message = error.localizedDescription ?: LCLocalized(@"Token 无效");
+            message = error.localizedDescription ?: LCLocalized(@"Token is invalid");
         } else if (![login isKindOfClass:NSString.class] || !login.length || login.length > 100) {
             LCUpdaterNotifyHaptic(NO);
-            message = LCLocalized(@"GitHub 返回的账号信息不完整，请稍后重试。");
+            message = LCLocalized(@"GitHub returned incomplete account information. Please try again later.");
         } else {
             NSString *account = [[LCUpdaterService sharedService] gitHubAccount];
             if (account.length && [account caseInsensitiveCompare:login] != NSOrderedSame) {
                 LCUpdaterNotifyHaptic(NO);
-                message = LCLocalized(@"Token 对应的账号与已配置账号不一致，请检查账号或 Token。");
+                message = LCLocalized(@"The token belongs to a different account than the configured one. Check the account or token.");
             } else {
                 LCUpdaterNotifyHaptic(YES);
-                message = LCLocalizedFormat(@"连接成功，当前账号：%@", login);
+                message = LCLocalizedFormat(@"Connected, current account: %@", login);
             }
         }
         controller->_githubVerifyMessage = message;
         if (remaining >= 0 && limit > 0) {
-            NSString *reset = resetDate ? LCFormatDateTime(resetDate) : LCLocalized(@"未知");
-            controller->_rateLimitText = LCLocalizedFormat(@"GitHub API 剩余额度：%ld / %ld，重置于 %@",
+            NSString *reset = resetDate ? LCFormatDateTime(resetDate) : LCLocalized(@"Unknown");
+            controller->_rateLimitText = LCLocalizedFormat(@"GitHub API quota remaining: %ld / %ld, resets %@",
                                                            (long)remaining, (long)limit, reset);
         } else {
             controller->_rateLimitText = nil;
@@ -10067,15 +16081,15 @@ static void LCUpdaterConfirmSourceDeletion(UIViewController *host,
                                            LCSourceStatus *status,
                                            LCGitHubRepo *repo,
                                            void (^completion)(void)) {
-    NSString *title = status.isGitHub ? LCLocalized(@"删除 GitHub 仓库源？") : LCLocalized(@"删除 JSON 软件源？");
+    NSString *title = status.isGitHub ? LCLocalized(@"Delete GitHub Repository?") : LCLocalized(@"Delete JSON source?");
     NSString *message = status.isGitHub
-        ? LCLocalized(@"只会从本插件删除这个仓库；删除后不再参与更新检查。")
-        : LCLocalized(@"这个地址会同时从 LiveContainer 的源列表中移除。");
+        ? LCLocalized(@"This only removes the repository from this plugin. It will no longer be checked for updates.")
+        : LCLocalized(@"This address will also be removed from LiveContainer's source list.");
     UIAlertController *alert = [UIAlertController alertControllerWithTitle:title
                                                                    message:message
                                                             preferredStyle:UIAlertControllerStyleAlert];
-    [alert addAction:[UIAlertAction actionWithTitle:LCLocalized(@"取消") style:UIAlertActionStyleCancel handler:nil]];
-    [alert addAction:[UIAlertAction actionWithTitle:LCLocalized(@"删除") style:UIAlertActionStyleDestructive handler:^(__unused UIAlertAction *action) {
+    [alert addAction:[UIAlertAction actionWithTitle:LCLocalized(@"Cancel") style:UIAlertActionStyleCancel handler:nil]];
+    [alert addAction:[UIAlertAction actionWithTitle:LCLocalized(@"Delete") style:UIAlertActionStyleDestructive handler:^(__unused UIAlertAction *action) {
         if (status.isGitHub) {
             LCGitHubRepo *target = repo ?: LCUpdaterRepoForStatus(status);
             if (target) {
@@ -10106,9 +16120,9 @@ static void LCUpdaterConfirmSourceDeletion(UIViewController *host,
 }
 - (void)viewDidLoad {
     [super viewDidLoad];
-    self.title = LCLocalized(@"源管理");
+    self.title = LCLocalized(@"Manage");
     self.view.backgroundColor = [UIColor systemGroupedBackgroundColor];
-    self.navigationItem.rightBarButtonItem = LCSymbolBarItem(@"plus", LCLocalized(@"添加"), self, @selector(addSource));
+    self.navigationItem.rightBarButtonItem = LCSymbolBarItem(@"plus", LCLocalized(@"Add"), self, @selector(addSource));
     [self.tableView registerClass:[LCUpdaterSourceCell class] forCellReuseIdentifier:@"src"];
     [self.tableView registerClass:[LCUpdaterEmptyCell class] forCellReuseIdentifier:@"empty"];
     _refresh = [[UIRefreshControl alloc] init];
@@ -10160,7 +16174,11 @@ static void LCUpdaterConfirmSourceDeletion(UIViewController *host,
             return item.isGitHub == status.isGitHub &&
                 [item.gitHubFullName caseInsensitiveCompare:status.gitHubFullName] == NSOrderedSame;
         }
-        return [item.url.absoluteString isEqualToString:status.url.absoluteString];
+        NSString *itemKey = LCUpdaterCanonicalJSONSourceKey(item.url.absoluteString);
+        NSString *statusKey = LCUpdaterCanonicalJSONSourceKey(status.url.absoluteString);
+        return itemKey.length && statusKey.length
+            ? [itemKey isEqualToString:statusKey]
+            : [item.url.absoluteString isEqualToString:status.url.absoluteString];
     };
     NSMutableArray<LCSourceStatus *> *json = [_snapshot.jsonStatuses mutableCopy] ?: [NSMutableArray array];
     NSMutableArray<LCSourceStatus *> *github = [_snapshot.gitHubStatuses mutableCopy] ?: [NSMutableArray array];
@@ -10210,11 +16228,14 @@ static void LCUpdaterConfirmSourceDeletion(UIViewController *host,
     }];
 }
 - (NSInteger)numberOfSectionsInTableView:(UITableView *)tableView {
-    return 3;
+    return 4;
 }
 - (NSInteger)tableView:(UITableView *)tableView numberOfRowsInSection:(NSInteger)section {
     if (section == 0) {
         return 1;
+    }
+    if (section == 3) {
+        return 2; // Copy Source List, Import from Clipboard
     }
     if (section == 1) {
         NSUInteger count = _snapshot.jsonStatuses.count;
@@ -10225,21 +16246,21 @@ static void LCUpdaterConfirmSourceDeletion(UIViewController *host,
 }
 - (NSString *)tableView:(UITableView *)tableView titleForHeaderInSection:(NSInteger)section {
     if (section == 0) {
-        return LCLocalized(@"状态");
+        return LCLocalized(@"Status");
     }
     if (section == 1) {
-        return LCLocalizedFormat(@"JSON 软件源 · %lu", (unsigned long)_snapshot.jsonStatuses.count);
+        return LCLocalizedFormat(@"JSON sources · %lu", (unsigned long)_snapshot.jsonStatuses.count);
     }
-    return LCLocalizedFormat(@"GitHub 仓库 · %lu", (unsigned long)_snapshot.gitHubStatuses.count);
+    if (section == 3) {
+        return LCLocalized(@"Batch Import / Export");
+    }
+    return LCLocalizedFormat(@"GitHub repositories · %lu", (unsigned long)_snapshot.gitHubStatuses.count);
 }
 - (NSString *)tableView:(UITableView *)tableView titleForFooterInSection:(NSInteger)section {
     if (section == 0) {
         NSString *token = [[LCUpdaterService sharedService] gitHubToken];
-        NSString *refresh = _snapshot.refreshedAt ? LCLocalizedFormat(@"上次刷新：%@", LCFormatRefreshText(_snapshot.refreshedAt)) : LCLocalized(@"尚未刷新");
-        return LCLocalizedFormat(@"%@\nGitHub Token：%@", refresh, token.length ? LCLocalized(@"已配置") : LCLocalized(@"未配置（每小时限 60 次）"));
-    }
-    if (section == 1 || section == 2) {
-        return LCLocalized(@"绿点正常，橙点使用缓存，红点加载失败。点按来源进入详情，可查看应用、绑定仓库或删除来源。");
+        NSString *refresh = _snapshot.refreshedAt ? LCLocalizedFormat(@"Last refresh: %@", LCFormatRefreshText(_snapshot.refreshedAt)) : LCLocalized(@"Not refreshed yet");
+        return LCLocalizedFormat(@"%@\nGitHub Token: %@", refresh, token.length ? LCLocalized(@"Configured") : LCLocalized(@"Not configured (60 requests/hour)"));
     }
     return nil;
 }
@@ -10252,9 +16273,24 @@ static void LCUpdaterConfirmSourceDeletion(UIViewController *host,
         }
         NSUInteger json = _snapshot.jsonStatuses.count;
         NSUInteger gh = _snapshot.gitHubStatuses.count;
-        cell.textLabel.text = LCLocalizedFormat(@"%lu 个 JSON 源 · %lu 个 GitHub 仓库", (unsigned long)json, (unsigned long)gh);
-        cell.detailTextLabel.text = LCLocalizedFormat(@"软件源 %lu 个应用 · %lu 个可更新",
+        cell.textLabel.text = LCLocalizedFormat(@"JSON sources: %lu · GitHub repos: %lu", (unsigned long)json, (unsigned long)gh);
+        cell.detailTextLabel.text = LCLocalizedFormat(@"Source apps: %lu · Updates: %lu",
                                                       (unsigned long)_snapshot.library.count, (unsigned long)_snapshot.updateCount);
+        return cell;
+    }
+    if (indexPath.section == 3) {
+        BOOL isCopy = indexPath.row == 0;
+        UITableViewCell *cell = [tableView dequeueReusableCellWithIdentifier:isCopy ? @"srccopy" : @"srcimport"];
+        if (!cell) {
+            cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleDefault reuseIdentifier:isCopy ? @"srccopy" : @"srcimport"];
+        }
+        cell.textLabel.font = LCScaledFont(16, UIFontWeightRegular);
+        cell.textLabel.adjustsFontForContentSizeCategory = YES;
+        cell.textLabel.text = LCLocalized(isCopy ? @"Copy Sources" : @"Import Sources");
+        cell.textLabel.textColor = [UIColor systemBlueColor];
+        UIImageSymbolConfiguration *config = [UIImageSymbolConfiguration configurationWithPointSize:17 weight:UIImageSymbolWeightMedium];
+        cell.imageView.image = [UIImage systemImageNamed:isCopy ? @"doc.on.clipboard" : @"clipboard" withConfiguration:config];
+        cell.imageView.tintColor = [UIColor systemBlueColor];
         return cell;
     }
     NSArray<LCSourceStatus *> *items = indexPath.section == 1 ? _snapshot.jsonStatuses : _snapshot.gitHubStatuses;
@@ -10262,13 +16298,20 @@ static void LCUpdaterConfirmSourceDeletion(UIViewController *host,
         LCUpdaterEmptyCell *empty = [tableView dequeueReusableCellWithIdentifier:@"empty" forIndexPath:indexPath];
         BOOL json = indexPath.section == 1;
         [empty configureSymbol:json ? @"doc.text" : @"chevron.left.forwardslash.chevron.right"
-                         title:json ? LCLocalized(@"还没有 JSON 软件源") : LCLocalized(@"还没有 GitHub 仓库")
-                        detail:LCLocalized(@"添加后即可浏览应用、检查更新。")
-                   actionTitle:LCLocalized(@"添加软件源")];
+                         title:json ? LCLocalized(@"No JSON Sources") : LCLocalized(@"No GitHub Repositories")
+                        detail:LCLocalized(@"Add sources to browse apps and check for updates.")
+                   actionTitle:LCLocalized(@"Add Source")];
         __weak typeof(self) weakSelf = self;
         empty.actionHandler = ^{
             [weakSelf addSource];
         };
+        [empty setSecondaryActionTitle:LCLocalized(@"Import Sources")
+            handler:^{
+                LCUpdaterImportSourcesFromClipboard(weakSelf);
+            }];
+        // Recommended sources are JSON sources, so they belong to
+        // the JSON empty state only, not the GitHub one.
+        [empty setRecommendedSourcesVisible:json onSourcesChanged:nil];
         return empty;
     }
     LCUpdaterSourceCell *cell = [tableView dequeueReusableCellWithIdentifier:@"src" forIndexPath:indexPath];
@@ -10281,18 +16324,30 @@ static void LCUpdaterConfirmSourceDeletion(UIViewController *host,
     [cell setGitHubBadge:github];
     [cell setHealth:LCUpdaterSourceHealthForStatus(status)];
     NSMutableArray *lines = [NSMutableArray array];
-    // 1.5.0: the URL line is dropped — the full URL already shows on the
-    // source detail page; rows keep count · cache · refresh · binding.
+    // Row subtitle: health status · app count · last success
+    // (relative). Full times live on the source detail page.
     NSMutableArray *meta = [NSMutableArray array];
-    [meta addObject:LCLocalizedFormat(@"%lu 个应用", (unsigned long)status.appCount)];
-    if (status.usedCache) {
-        [meta addObject:LCLocalized(@"缓存")];
+    NSString *healthState = LCLocalized(@"Normal");
+    if (!status.enabled) {
+        healthState = LCLocalized(@"Disabled");
+    } else if (status.usedCache) {
+        healthState = LCLocalized(@"Using Cache");
+    } else if (status.errorMessage.length) {
+        healthState = LCLocalized(@"Failed to Load");
     }
-    if (status.lastRefresh) {
-        [meta addObject:LCLocalizedFormat(@"刷新于 %@", LCFormatRefreshText(status.lastRefresh))];
+    [meta addObject:healthState];
+    [meta addObject:LCLocalizedFormat(@"Apps: %lu", (unsigned long)status.appCount)];
+    // lastRefresh is the last attempt (set even when serving cache
+    // after a failure); only lastSuccessAt is a success time.
+    NSDate *lastSuccess = status.lastSuccessAt;
+    if (lastSuccess) {
+        [meta addObject:LCLocalizedFormat(@"Last success: %@",
+                                          LCFormatRelativeAgo(lastSuccess))];
+    } else {
+        [meta addObject:LCLocalized(@"Last success: never")];
     }
     if (status.boundBundleIdentifier.length) {
-        [meta addObject:LCLocalizedFormat(@"已绑定 %@", status.boundBundleIdentifier)];
+        [meta addObject:LCLocalizedFormat(@"Linked to %@", status.boundBundleIdentifier)];
     }
     if (meta.count) {
         [lines addObject:[meta componentsJoinedByString:@" · "]];
@@ -10310,20 +16365,20 @@ static void LCUpdaterConfirmSourceDeletion(UIViewController *host,
 }
 
 - (BOOL)tableView:(UITableView *)tableView canEditRowAtIndexPath:(NSIndexPath *)indexPath {
-    if (indexPath.section == 0) {
+    if (indexPath.section == 0 || indexPath.section == 3) {
         return NO;
     }
     NSArray *items = indexPath.section == 1 ? _snapshot.jsonStatuses : _snapshot.gitHubStatuses;
     return items.count > 0;
 }
 - (UISwipeActionsConfiguration *)tableView:(UITableView *)tableView trailingSwipeActionsConfigurationForRowAtIndexPath:(NSIndexPath *)indexPath {
-    if (indexPath.section == 0) { return nil; }
+    if (indexPath.section == 0 || indexPath.section == 3) { return nil; }
     NSArray<LCSourceStatus *> *items = indexPath.section == 1 ? _snapshot.jsonStatuses : _snapshot.gitHubStatuses;
     if (indexPath.row >= (NSInteger)items.count) { return nil; }
     LCSourceStatus *status = items[indexPath.row];
     __weak typeof(self) weakSelf = self;
     UIContextualAction *retry = [UIContextualAction contextualActionWithStyle:UIContextualActionStyleNormal
-                                                                        title:LCLocalized(@"重试")
+                                                                        title:LCLocalized(@"Retry")
                                                                       handler:^(__unused UIContextualAction *action, __unused UIView *sourceView, void (^completionHandler)(BOOL)) {
         LCUpdaterSourcesViewController *controller = weakSelf;
         if (!controller) { completionHandler(NO); return; }
@@ -10339,7 +16394,7 @@ static void LCUpdaterConfirmSourceDeletion(UIViewController *host,
     retry.backgroundColor = [UIColor systemBlueColor];
     LCGitHubRepo *repo = indexPath.section == 2 ? LCUpdaterRepoForStatus(status) : nil;
     UIContextualAction *deleteAction = [UIContextualAction contextualActionWithStyle:UIContextualActionStyleDestructive
-                                                                               title:LCLocalized(@"删除")
+                                                                               title:LCLocalized(@"Delete")
                                                                              handler:^(__unused UIContextualAction *action, __unused UIView *sourceView, void (^completionHandler)(BOOL)) {
         LCUpdaterSourcesViewController *controller = weakSelf;
         if (!controller) { completionHandler(NO); return; }
@@ -10352,7 +16407,8 @@ static void LCUpdaterConfirmSourceDeletion(UIViewController *host,
     return [UISwipeActionsConfiguration configurationWithActions:@[deleteAction, retry]];
 }
 - (void)tableView:(UITableView *)tableView commitEditingStyle:(UITableViewCellEditingStyle)editingStyle forRowAtIndexPath:(NSIndexPath *)indexPath {
-    if (editingStyle != UITableViewCellEditingStyleDelete) {
+    if (editingStyle != UITableViewCellEditingStyleDelete ||
+        indexPath.section == 0 || indexPath.section == 3) {
         return;
     }
     NSArray<LCSourceStatus *> *items = indexPath.section == 1 ? _snapshot.jsonStatuses : _snapshot.gitHubStatuses;
@@ -10367,9 +16423,59 @@ static void LCUpdaterConfirmSourceDeletion(UIViewController *host,
         LCUpdaterRefreshAfterSourceChange();
     });
 }
+- (UIContextMenuConfiguration *)tableView:(UITableView *)tableView contextMenuConfigurationForRowAtIndexPath:(NSIndexPath *)indexPath point:(CGPoint)point {
+    if (indexPath.section == 0 || indexPath.section == 3) {
+        return nil;
+    }
+    NSArray<LCSourceStatus *> *items = indexPath.section == 1 ? _snapshot.jsonStatuses : _snapshot.gitHubStatuses;
+    if (indexPath.row >= (NSInteger)items.count) {
+        return nil;
+    }
+    LCSourceStatus *status = items[indexPath.row];
+    BOOL github = indexPath.section == 2;
+    NSString *value = github ? status.gitHubFullName : status.url.absoluteString;
+    if (!value.length) {
+        return nil;
+    }
+    __weak typeof(self) weakSelf = self;
+    return [UIContextMenuConfiguration configurationWithIdentifier:nil
+        previewProvider:nil
+        actionProvider:^UIMenu *(__unused NSArray<UIMenuElement *> *suggestedActions) {
+            UIAction *copy = [UIAction actionWithTitle:github ? LCLocalized(@"Copy owner/repo") : LCLocalized(@"Copy URL")
+                image:[UIImage systemImageNamed:@"doc.on.doc"]
+                identifier:nil
+                handler:^(__unused UIAction *action) {
+                    [UIPasteboard generalPasteboard].string = value;
+                    LCUpdaterLightHaptic();
+                }];
+            UIAction *share = [UIAction actionWithTitle:LCLocalized(@"Share")
+                image:[UIImage systemImageNamed:@"square.and.arrow.up"]
+                identifier:nil
+                handler:^(__unused UIAction *action) {
+                    LCUpdaterSourcesViewController *controller = weakSelf;
+                    if (!controller) { return; }
+                    UIActivityViewController *activity =
+                        [[UIActivityViewController alloc] initWithActivityItems:@[value]
+                                                          applicationActivities:nil];
+                    UITableViewCell *cell = [tableView cellForRowAtIndexPath:indexPath];
+                    activity.popoverPresentationController.sourceView = cell ?: tableView;
+                    activity.popoverPresentationController.sourceRect = (cell ?: tableView).bounds;
+                    [controller presentViewController:activity animated:YES completion:nil];
+                }];
+            return [UIMenu menuWithTitle:@"" children:@[copy, share]];
+        }];
+}
 - (void)tableView:(UITableView *)tableView didSelectRowAtIndexPath:(NSIndexPath *)indexPath {
     [tableView deselectRowAtIndexPath:indexPath animated:YES];
     if (indexPath.section == 0) {
+        return;
+    }
+    if (indexPath.section == 3) {
+        if (indexPath.row == 0) {
+            LCUpdaterCopySourceListToClipboard(self);
+        } else {
+            LCUpdaterImportSourcesFromClipboard(self);
+        }
         return;
     }
     NSArray<LCSourceStatus *> *items = indexPath.section == 1 ? _snapshot.jsonStatuses : _snapshot.gitHubStatuses;
@@ -10443,7 +16549,7 @@ static void LCUpdaterOpenSourceManagement(UITabBarController *tabs) {
 }
 - (void)viewDidLoad {
     [super viewDidLoad];
-    self.title = LCLocalized(@"来源详情");
+    self.title = LCLocalized(@"Source Details");
     self.navigationItem.largeTitleDisplayMode = UINavigationItemLargeTitleDisplayModeNever;
     self.view.backgroundColor = [UIColor systemGroupedBackgroundColor];
     self.tableView.rowHeight = UITableViewAutomaticDimension;
@@ -10478,7 +16584,11 @@ static void LCUpdaterOpenSourceManagement(UITabBarController *tabs) {
     if (_status.isGitHub) {
         return [status.gitHubFullName caseInsensitiveCompare:_status.gitHubFullName] == NSOrderedSame;
     }
-    return [status.url.absoluteString isEqualToString:_status.url.absoluteString];
+    NSString *statusKey = LCUpdaterCanonicalJSONSourceKey(status.url.absoluteString);
+    NSString *ownKey = LCUpdaterCanonicalJSONSourceKey(_status.url.absoluteString);
+    return statusKey.length && ownKey.length
+        ? [statusKey isEqualToString:ownKey]
+        : [status.url.absoluteString isEqualToString:_status.url.absoluteString];
 }
 - (void)applySnapshot:(LCUpdaterSnapshot *)snapshot {
     _snapshot = snapshot;
@@ -10494,7 +16604,7 @@ static void LCUpdaterOpenSourceManagement(UITabBarController *tabs) {
     LCUpdaterSourceDisplayIdentity *identity =
         LCUpdaterDisplayIdentityForStatus(_status, _displayMap);
     self.title = identity.wideDisplayName.length
-        ? identity.wideDisplayName : LCLocalized(@"来源详情");
+        ? identity.wideDisplayName : LCLocalized(@"Source Details");
     [self refreshRepo];
     [self.tableView reloadData];
 }
@@ -10543,33 +16653,42 @@ static void LCUpdaterOpenSourceManagement(UITabBarController *tabs) {
         [controller applySnapshot:snapshot];
     }];
 }
+- (void)sourceEnabledToggled:(UISwitch *)toggle {
+    [[LCUpdaterService sharedService] setSourceEnabled:toggle.on
+                                             forStatus:_status];
+    LCUpdaterLightHaptic();
+    [self.tableView reloadData];
+    // Refresh rebuilds the snapshot without (or with) this source:
+    // browse, matching and badge all follow from that.
+    LCUpdaterRefreshAfterSourceChange();
+}
 - (NSInteger)numberOfSectionsInTableView:(UITableView *)tableView {
     return 3;
 }
 - (NSInteger)tableView:(UITableView *)tableView numberOfRowsInSection:(NSInteger)section {
     if (section == 0) {
-        return 2;
+        return 5; // Address, Status, Last Success, Last Failure, Error
     }
     if (section == 1) {
-        return _status.isGitHub ? 3 : 2; // Bind (GitHub only) + Retry + Delete
+        return _status.isGitHub ? 4 : 3; // Enabled + Link (GitHub only) + Retry + Delete
     }
     return _status.apps.count > 0 ? (NSInteger)_status.apps.count : 1;
 }
 - (NSString *)tableView:(UITableView *)tableView titleForHeaderInSection:(NSInteger)section {
     if (section == 0) {
-        return LCLocalized(@"来源信息");
+        return LCLocalized(@"Source Information");
     }
     if (section == 1) {
-        return LCLocalized(@"管理");
+        return LCLocalized(@"Manage");
     }
-    return LCLocalizedFormat(@"应用 · %lu", (unsigned long)_status.apps.count);
+    return LCLocalizedFormat(@"Apps · %lu", (unsigned long)_status.apps.count);
 }
 - (NSString *)tableView:(UITableView *)tableView titleForFooterInSection:(NSInteger)section {
     if (section == 0) {
         return _status.errorMessage.length ? _status.errorMessage : nil;
     }
     if (section == 1 && _status.isGitHub) {
-        return LCLocalized(@"绑定后，这个仓库会按应用的包名参与更新检查。");
+        return nil;
     }
     return nil;
 }
@@ -10587,17 +16706,38 @@ static void LCUpdaterOpenSourceManagement(UITabBarController *tabs) {
         if (indexPath.row == 0) {
             LCUpdaterSourceDisplayIdentity *identity =
                 LCUpdaterDisplayIdentityForStatus(_status, _displayMap);
-            cell.textLabel.text = _status.isGitHub ? LCLocalized(@"仓库") : LCLocalized(@"地址");
+            cell.textLabel.text = _status.isGitHub ? LCLocalized(@"Repository") : LCLocalized(@"Address");
             cell.detailTextLabel.text = identity.spokenOrigin;
-        } else {
-            cell.textLabel.text = LCLocalized(@"状态");
-            NSString *state = LCLocalized(@"正常");
-            if (_status.usedCache) {
-                state = LCLocalized(@"已使用缓存");
+        } else if (indexPath.row == 1) {
+            cell.textLabel.text = LCLocalized(@"Status");
+            NSString *state = LCLocalized(@"Normal");
+            if (!_status.enabled) {
+                state = LCLocalized(@"Disabled");
+            } else if (_status.usedCache) {
+                state = LCLocalized(@"Using Cache");
             } else if (_status.errorMessage.length) {
-                state = LCLocalized(@"加载失败");
+                state = LCLocalized(@"Failed to Load");
             }
-            cell.detailTextLabel.text = LCLocalizedFormat(@"%@ · %lu 个应用", state, (unsigned long)_status.apps.count);
+            cell.detailTextLabel.text = LCLocalizedFormat(@"%@ · Apps: %lu", state, (unsigned long)_status.apps.count);
+        } else if (indexPath.row == 2) {
+            cell.textLabel.text = LCLocalized(@"Last Success");
+            NSDate *success = _status.lastSuccessAt;
+            cell.detailTextLabel.text = success
+                ? LCFormatRefreshText(success)
+                : LCLocalized(@"Never");
+        } else if (indexPath.row == 3) {
+            cell.textLabel.text = LCLocalized(@"Last Failure");
+            cell.detailTextLabel.text = _status.lastFailureAt
+                ? LCFormatRefreshText(_status.lastFailureAt)
+                : LCLocalized(@"Never");
+        } else {
+            cell.textLabel.text = LCLocalized(@"Error");
+            cell.detailTextLabel.text = _status.errorMessage.length
+                ? _status.errorMessage
+                : LCLocalized(@"None");
+            cell.detailTextLabel.textColor = _status.errorMessage.length
+                ? [UIColor systemOrangeColor]
+                : [UIColor secondaryLabelColor];
         }
         return cell;
     }
@@ -10611,19 +16751,31 @@ static void LCUpdaterOpenSourceManagement(UITabBarController *tabs) {
         cell.textLabel.textColor = [UIColor labelColor];
         cell.detailTextLabel.text = nil;
         cell.accessoryType = UITableViewCellAccessoryNone;
-        BOOL isBindRow = _status.isGitHub && indexPath.row == 0;
-        BOOL isRetryRow = _status.isGitHub ? (indexPath.row == 1) : (indexPath.row == 0);
-        if (isBindRow) {
-            cell.textLabel.text = LCLocalized(@"绑定已安装应用");
+        cell.accessoryView = nil;
+        cell.selectionStyle = UITableViewCellSelectionStyleDefault;
+        BOOL isEnabledRow = indexPath.row == 0;
+        BOOL isBindRow = _status.isGitHub && indexPath.row == 1;
+        BOOL isRetryRow = _status.isGitHub ? (indexPath.row == 2) : (indexPath.row == 1);
+        if (isEnabledRow) {
+            cell.textLabel.text = LCLocalized(@"Enabled");
+            cell.selectionStyle = UITableViewCellSelectionStyleNone;
+            UISwitch *toggle = [[UISwitch alloc] init];
+            toggle.on = _status.enabled;
+            [toggle addTarget:self action:@selector(sourceEnabledToggled:)
+             forControlEvents:UIControlEventValueChanged];
+            toggle.accessibilityLabel = LCLocalized(@"Enabled");
+            cell.accessoryView = toggle;
+        } else if (isBindRow) {
+            cell.textLabel.text = LCLocalized(@"Link Installed App");
             cell.textLabel.textColor = [UIColor systemBlueColor];
-            cell.detailTextLabel.text = _repo.bundleIdentifier.length ? _repo.bundleIdentifier : LCLocalized(@"未绑定");
+            cell.detailTextLabel.text = _repo.bundleIdentifier.length ? _repo.bundleIdentifier : LCLocalized(@"Not Linked");
             cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
         } else if (isRetryRow) {
-            cell.textLabel.text = LCLocalized(@"重试此源");
+            cell.textLabel.text = LCLocalized(@"Retry This Source");
             cell.textLabel.textColor = [UIColor systemBlueColor];
-            cell.detailTextLabel.text = LCLocalized(@"只重新拉取这个源，不刷新其它源");
+            cell.detailTextLabel.text = LCLocalized(@"Reloads only this source, not the others");
         } else {
-            cell.textLabel.text = _status.isGitHub ? LCLocalized(@"删除仓库") : LCLocalized(@"删除此源");
+            cell.textLabel.text = _status.isGitHub ? LCLocalized(@"Delete Repository") : LCLocalized(@"Delete Source");
             cell.textLabel.textColor = [UIColor systemRedColor];
         }
         return cell;
@@ -10631,13 +16783,15 @@ static void LCUpdaterOpenSourceManagement(UITabBarController *tabs) {
     if (_status.apps.count == 0) {
         LCUpdaterEmptyCell *empty = [tableView dequeueReusableCellWithIdentifier:@"empty" forIndexPath:indexPath];
         if (_status.errorMessage.length) {
-            [empty configureSymbol:@"exclamationmark.triangle" title:LCLocalized(@"此源加载失败") detail:_status.errorMessage actionTitle:LCLocalized(@"重试此源")];
+            [empty configureSymbol:@"exclamationmark.triangle" title:LCLocalized(@"This source failed to load") detail:_status.errorMessage actionTitle:LCLocalized(@"Retry This Source")];
             __weak typeof(self) weakSelf = self;
             empty.actionHandler = ^{
                 [weakSelf retrySingleSource];
             };
+        } else if (!_status.enabled) {
+            [empty configureSymbol:@"pause.circle" title:LCLocalized(@"Source Disabled") detail:nil actionTitle:nil];
         } else {
-            [empty configureSymbol:@"tray" title:LCLocalized(@"此源没有应用") detail:LCLocalized(@"来源中没有可安装的 IPA。") actionTitle:nil];
+            [empty configureSymbol:@"tray" title:LCLocalized(@"No apps in this source") detail:nil actionTitle:nil];
         }
         return empty;
     }
@@ -10650,21 +16804,25 @@ static void LCUpdaterOpenSourceManagement(UITabBarController *tabs) {
 - (void)tableView:(UITableView *)tableView didSelectRowAtIndexPath:(NSIndexPath *)indexPath {
     [tableView deselectRowAtIndexPath:indexPath animated:YES];
     if (indexPath.section == 1) {
-        BOOL isRetryRow = _status.isGitHub ? (indexPath.row == 1) : (indexPath.row == 0);
+        if (indexPath.row == 0) {
+            return; // Enabled switch row
+        }
+        BOOL isRetryRow = _status.isGitHub ? (indexPath.row == 2) : (indexPath.row == 1);
         if (isRetryRow) {
+            if (!_status.enabled) { return; }
             LCUpdaterLightHaptic();
             [self retrySingleSource];
             return;
         }
-        if (_status.isGitHub && indexPath.row == 0) {
+        if (_status.isGitHub && indexPath.row == 1) {
             if (_repo) {
                 LCUpdaterBindViewController *page = [[LCUpdaterBindViewController alloc] initWithRepo:_repo installed:[self installedApps]];
                 [self.navigationController pushViewController:page animated:YES];
             } else {
-                UIAlertController *alert = [UIAlertController alertControllerWithTitle:LCLocalized(@"仓库源不存在")
-                                                                               message:LCLocalized(@"这个 GitHub 仓库已不在源列表中，请返回后刷新。")
+                UIAlertController *alert = [UIAlertController alertControllerWithTitle:LCLocalized(@"Repository not found")
+                                                                               message:LCLocalized(@"This GitHub repository is no longer in the source list. Go back and refresh.")
                                                                         preferredStyle:UIAlertControllerStyleAlert];
-                [alert addAction:[UIAlertAction actionWithTitle:LCLocalized(@"好") style:UIAlertActionStyleDefault handler:nil]];
+                [alert addAction:[UIAlertAction actionWithTitle:LCLocalized(@"OK") style:UIAlertActionStyleDefault handler:nil]];
                 [self presentViewController:alert animated:YES completion:nil];
             }
             return;
@@ -10722,6 +16880,7 @@ static void LCUpdaterOpenSourceManagement(UITabBarController *tabs) {
 @property (nonatomic, copy, nullable) NSString *badgePollTargetVersion;
 @property (nonatomic, copy, nullable) NSString *badgePollTargetBuildVersion;
 @property (nonatomic, assign) NSUInteger badgePollPresentForcedGeneration;
+@property (nonatomic, assign) NSTimeInterval lastPillLongPressTime;
 @property (nonatomic, weak, nullable) UIView *overlayHostView;
 @property (nonatomic, assign) CGSize overlayHostBoundsSize;
 @end
@@ -10938,17 +17097,53 @@ static void LCUpdaterOpenSourceManagement(UITabBarController *tabs) {
 - (void)buildPillInView:(UIView *)view {
     LCUpdaterFloatingButton *pill = [LCUpdaterFloatingButton buttonWithType:UIButtonTypeSystem];
     pill.frame = CGRectMake(0, 0, kFloatingButtonSize, kFloatingButtonSize);
-    pill.backgroundColor = [[UIColor systemBlueColor] colorWithAlphaComponent:0.94];
     pill.layer.cornerRadius = kFloatingButtonSize / 2.0;
     pill.layer.cornerCurve = kCACornerCurveContinuous;
-    pill.layer.borderWidth = 1.0 / UIScreen.mainScreen.scale;
-    pill.layer.borderColor = [[UIColor whiteColor] colorWithAlphaComponent:0.18].CGColor;
     pill.layer.shadowColor = [UIColor blackColor].CGColor;
     pill.layer.shadowOpacity = 0.18;
     pill.layer.shadowRadius = 7;
     pill.layer.shadowOffset = CGSizeMake(0, 3);
     pill.userInteractionEnabled = YES;
     pill.accessibilityTraits = UIAccessibilityTraitButton;
+
+    // Liquid Glass on iOS 26+: UIGlassEffect backdrop inside the
+    // same fixed 36pt circle. Resolved dynamically so the dylib
+    // still builds/loads against older SDKs and systems; iOS < 26
+    // keeps the current solid blue style exactly.
+    BOOL glassApplied = NO;
+    if (@available(iOS 26.0, *)) {
+        Class glassClass = NSClassFromString(@"UIGlassEffect");
+        id effect = glassClass ? [[glassClass alloc] init] : nil;
+        if (effect) {
+            if ([effect respondsToSelector:@selector(setTintColor:)]) {
+                ((void (*)(id, SEL, id))objc_msgSend)(
+                    effect, @selector(setTintColor:),
+                    [[UIColor systemBlueColor] colorWithAlphaComponent:0.55]);
+            }
+            if ([effect respondsToSelector:@selector(setIsInteractive:)]) {
+                ((void (*)(id, SEL, BOOL))objc_msgSend)(
+                    effect, @selector(setIsInteractive:), YES);
+            }
+            UIVisualEffectView *glass =
+                [[UIVisualEffectView alloc] initWithEffect:effect];
+            glass.frame = pill.bounds;
+            glass.autoresizingMask =
+                UIViewAutoresizingFlexibleWidth |
+                UIViewAutoresizingFlexibleHeight;
+            glass.layer.cornerRadius = kFloatingButtonSize / 2.0;
+            glass.layer.cornerCurve = kCACornerCurveContinuous;
+            glass.clipsToBounds = YES;
+            glass.userInteractionEnabled = NO;
+            [pill addSubview:glass];
+            pill.backgroundColor = [UIColor clearColor];
+            glassApplied = YES;
+        }
+    }
+    if (!glassApplied) {
+        pill.backgroundColor = [[UIColor systemBlueColor] colorWithAlphaComponent:0.94];
+        pill.layer.borderWidth = 1.0 / UIScreen.mainScreen.scale;
+        pill.layer.borderColor = [[UIColor whiteColor] colorWithAlphaComponent:0.18].CGColor;
+    }
 
     UIImageSymbolConfiguration *symbolConfig = [UIImageSymbolConfiguration configurationWithPointSize:17 weight:UIImageSymbolWeightSemibold];
     UIImageView *icon = [[UIImageView alloc] initWithImage:[UIImage systemImageNamed:@"arrow.down.circle.fill" withConfiguration:symbolConfig]];
@@ -10983,10 +17178,19 @@ static void LCUpdaterOpenSourceManagement(UITabBarController *tabs) {
 
     UITapGestureRecognizer *tap = [[UITapGestureRecognizer alloc] initWithTarget:self action:@selector(presentManager)];
     UIPanGestureRecognizer *pan = [[UIPanGestureRecognizer alloc] initWithTarget:self action:@selector(handlePan:)];
-    // 1.3.0: no long-press-to-hide on the pill itself — the pill cannot be
-    // hidden, so there is nothing to hide it into. Drag (snap) and tap stay.
+    // Long-press = quick refresh check (badge/tweaks/self-update);
+    // the pill still cannot be hidden. Pan wins once dragging starts
+    // because long-press requires a stationary press.
+    UILongPressGestureRecognizer *longPress =
+        [[UILongPressGestureRecognizer alloc] initWithTarget:self
+                                                      action:@selector(handlePillLongPress:)];
+    longPress.minimumPressDuration = 0.5;
+    // No requireGestureRecognizerToFail: that delayed every tap by
+    // the long-press duration. Long-press suppresses the tap that
+    // follows it via lastPillLongPressTime instead.
     [pill addGestureRecognizer:tap];
     [pill addGestureRecognizer:pan];
+    [pill addGestureRecognizer:longPress];
     [view addSubview:pill];
     _pill = pill;
     _badge = badge;
@@ -11029,6 +17233,12 @@ static void LCUpdaterOpenSourceManagement(UITabBarController *tabs) {
     }
 }
 
+- (void)handlePillLongPress:(UILongPressGestureRecognizer *)gesture {
+    if (gesture.state != UIGestureRecognizerStateBegan) return;
+    _lastPillLongPressTime = [NSDate timeIntervalSinceReferenceDate];
+    LCUpdaterLightHaptic();
+    [self refreshBadgeAfterInstall];
+}
 - (void)handlePan:(UIPanGestureRecognizer *)pan {
     UIView *view = _pill.superview;
     if (!view || !_pill) {
@@ -11216,21 +17426,25 @@ static void LCUpdaterOpenSourceManagement(UITabBarController *tabs) {
     }
     NSMutableArray<NSString *> *parts = [NSMutableArray array];
     if (_badgeCount > 0) {
-        [parts addObject:LCLocalizedFormat(@"有 %lu 个应用更新", (unsigned long)_badgeCount)];
+        [parts addObject:LCLocalizedFormat(@"App updates: %lu", (unsigned long)_badgeCount)];
     }
     if (tweakCount > 0) {
-        [parts addObject:LCLocalizedFormat(@"有 %lu 个插件更新", (unsigned long)tweakCount)];
+        [parts addObject:LCLocalizedFormat(@"Tweak updates: %lu", (unsigned long)tweakCount)];
     }
     if (pluginUpdate) {
-        [parts addObject:LCLocalized(@"插件有新版本")];
+        [parts addObject:LCLocalized(@"A new LCAppUpdater version is available")];
     }
     _pill.accessibilityLabel = parts.count
-        ? [parts componentsJoinedByString:LCLocalized(@"，")]
-        : LCLocalized(@"更新");
-    _pill.accessibilityHint = LCLocalized(@"轻触打开更新界面，拖动调整位置");
+        ? [parts componentsJoinedByString:LCLocalized(@", ")]
+        : LCLocalized(@"Update");
+    _pill.accessibilityHint = LCLocalized(@"Tap to open LCAppUpdater. Long-press to check for updates. Drag to move.");
 }
 
 - (void)presentManager {
+    // A tap that ends a long-press must not also open the manager.
+    if ([NSDate timeIntervalSinceReferenceDate] - _lastPillLongPressTime < 1.0) {
+        return;
+    }
     if (![NSThread isMainThread]) {
         dispatch_async(dispatch_get_main_queue(), ^{
             [self presentManager];
@@ -11270,7 +17484,9 @@ static void LCUpdaterOpenSourceManagement(UITabBarController *tabs) {
             tabs.sheetPresentationController.prefersGrabberVisible = YES;
         }
     }
-    [host presentViewController:tabs animated:YES completion:nil];
+    [host presentViewController:tabs animated:YES completion:^{
+        [self presentOnboardingIfNeededFrom:tabs];
+    }];
     if (_badgeRefreshPending &&
         _badgePollPresentForcedGeneration != _badgePollGeneration) {
         // Opening the manager right after an install: one full forced
@@ -11288,7 +17504,7 @@ static void LCUpdaterOpenSourceManagement(UITabBarController *tabs) {
     }
     // 1.5.1: auto-check for a plugin update on first presentation per
     // launch (not on every tap / tab switch). checkForUpdateForced:NO
-    // already throttles to one network check per 30 minutes and posts
+    // already throttles to the Settings auto-check interval and posts
     // LCUpdaterSelfUpdateDidChangeNotification, which drives the
     // floating-button badge; no alert is shown here.
     static BOOL autoCheckedPluginUpdate = NO;
@@ -11296,6 +17512,48 @@ static void LCUpdaterOpenSourceManagement(UITabBarController *tabs) {
         autoCheckedPluginUpdate = YES;
         [[LCUpdaterSelfUpdate sharedUpdater] checkForUpdateForced:NO completion:nil];
     }
+}
+
+- (void)presentOnboardingIfNeededFrom:(UITabBarController *)tabs {
+    NSUserDefaults *defaults = [NSUserDefaults standardUserDefaults];
+    if ([defaults boolForKey:kOnboardingSeenKey]) {
+        return;
+    }
+    // Upgrading users already have plugin state; don't onboard
+    // them. Any prior plugin preference/state counts — including
+    // a settings-only user who changed toggles/intervals/language
+    // but never added a source or binding (the old hand-listed
+    // keys missed exactly that user). Keys written automatically
+    // before this first presentation (auto-check stamps, source
+    // health, reopen hint, ...) are excluded inside the policy.
+    BOOL existingUser = LCUpdaterDefaultsIndicateExistingUser(
+        [defaults dictionaryRepresentation]);
+    if (existingUser) {
+        [defaults setBool:YES forKey:kOnboardingSeenKey];
+        return;
+    }
+    if (tabs.presentedViewController || !tabs.view.window) {
+        // Cannot present now: leave the flag unset so the guide
+        // still shows on the next manager open instead of being
+        // silently consumed.
+        return;
+    }
+    [defaults setBool:YES forKey:kOnboardingSeenKey];
+    LCUpdaterOnboardingViewController *onboarding =
+        [[LCUpdaterOnboardingViewController alloc] init];
+    onboarding.modalPresentationStyle = UIModalPresentationPageSheet;
+    if (@available(iOS 15.0, *)) {
+        onboarding.sheetPresentationController.detents =
+            @[UISheetPresentationControllerDetent.largeDetent];
+        onboarding.sheetPresentationController.prefersGrabberVisible = YES;
+    }
+    __weak UITabBarController *weakTabs = tabs;
+    onboarding.onFinish = ^(BOOL goToSources) {
+        if (goToSources) {
+            weakTabs.selectedIndex = 1; // Sources: add the first source
+        }
+    };
+    [tabs presentViewController:onboarding animated:YES completion:nil];
 }
 
 - (UITabBarController *)makeTabBar {
@@ -11309,10 +17567,10 @@ static void LCUpdaterOpenSourceManagement(UITabBarController *tabs) {
     UIImage *img2 = [UIImage systemImageNamed:@"tray.full"];
     UIImage *img3 = [UIImage systemImageNamed:@"puzzlepiece"];
     UIImage *img4 = [UIImage systemImageNamed:@"gearshape"];
-    installed.tabBarItem = [[UITabBarItem alloc] initWithTitle:LCLocalized(@"已安装") image:img1 tag:0];
-    browse.tabBarItem = [[UITabBarItem alloc] initWithTitle:LCLocalized(@"软件源") image:img2 tag:1];
-    tweaks.tabBarItem = [[UITabBarItem alloc] initWithTitle:LCLocalized(@"插件") image:img3 tag:2];
-    settings.tabBarItem = [[UITabBarItem alloc] initWithTitle:LCLocalized(@"设置") image:img4 tag:3];
+    installed.tabBarItem = [[UITabBarItem alloc] initWithTitle:LCLocalized(@"Installed") image:img1 tag:0];
+    browse.tabBarItem = [[UITabBarItem alloc] initWithTitle:LCLocalized(@"Sources") image:img2 tag:1];
+    tweaks.tabBarItem = [[UITabBarItem alloc] initWithTitle:LCLocalized(@"Tweaks") image:img3 tag:2];
+    settings.tabBarItem = [[UITabBarItem alloc] initWithTitle:LCLocalized(@"Settings") image:img4 tag:3];
     UINavigationController *n2 = [[UINavigationController alloc] initWithRootViewController:installed];
     UINavigationController *n3 = [[UINavigationController alloc] initWithRootViewController:browse];
     UINavigationController *n4 = [[UINavigationController alloc] initWithRootViewController:tweaks];
@@ -11386,9 +17644,9 @@ static void LCUpdaterOpenSourceManagement(UITabBarController *tabs) {
         _detailLabel.lineBreakMode = NSLineBreakByTruncatingTail;
         _detailLabel.adjustsFontForContentSizeCategory = YES;
         _detailLabel.translatesAutoresizingMaskIntoConstraints = NO;
-        _actionButton = LCMakePillButton(LCLocalized(@"更新"), LCPillStylePrimary);
+        _actionButton = LCMakePillButton(LCLocalized(@"Update"), LCPillStylePrimary);
         [_actionButton addTarget:self action:@selector(handleAction) forControlEvents:UIControlEventTouchUpInside];
-        _actionButton.accessibilityHint = LCLocalized(@"点按后会先确认，再更新这个插件");
+        _actionButton.accessibilityHint = LCLocalized(@"Tap to download first, then confirm before updating this tweak");
         _enableSwitch = [[UISwitch alloc] init];
         [_enableSwitch addTarget:self action:@selector(handleSwitch) forControlEvents:UIControlEventValueChanged];
         UIStackView *text = [[UIStackView alloc] initWithArrangedSubviews:@[_titleLabel, _detailLabel]];
@@ -11435,6 +17693,48 @@ static void LCUpdaterOpenSourceManagement(UITabBarController *tabs) {
 }
 @end
 
+/// Every tweak on disk: root tweaks plus every folder's tweaks,
+/// regardless of which page asked. "Back Up All" / restore used to
+/// only see the current page's rows, so folder tweaks were silently
+/// skipped from the root (and root tweaks from inside a folder).
+/// Plain directory reads; safe off the main queue.
+static NSArray<LCUpdaterTweakItem *> *LCUpdaterAllTweakItemsOnDisk(void) {
+    LCUpdaterTweakManager *manager = [LCUpdaterTweakManager sharedManager];
+    NSMutableArray<LCUpdaterTweakItem *> *all = [NSMutableArray array];
+    for (LCUpdaterTweakItem *item in [manager scanRootItems]) {
+        if (item.isFolder) {
+            [all addObjectsFromArray:[manager scanFolderItems:item.relativePath]];
+        } else {
+            [all addObject:item];
+        }
+    }
+    return all;
+}
+
+/// Long-press copy for a tweak's update source address (Hui
+/// 2026-12-18: Tweaks had no way to copy it, unlike the Sources
+/// list). GitHub sources copy owner/repo, direct/.deb copy the URL;
+/// nil when the tweak has no usable source.
+static UIContextMenuConfiguration *LCUpdaterTweakSourceCopyMenu(LCUpdaterTweakSource *source) {
+    BOOL github = [source.kind isEqualToString:@"github"];
+    NSString *value = github ? source.repo : source.urlString;
+    if (!value.length) {
+        return nil;
+    }
+    return [UIContextMenuConfiguration configurationWithIdentifier:nil
+        previewProvider:nil
+        actionProvider:^UIMenu *(__unused NSArray<UIMenuElement *> *suggestedActions) {
+            UIAction *copy = [UIAction actionWithTitle:github ? LCLocalized(@"Copy owner/repo") : LCLocalized(@"Copy URL")
+                image:[UIImage systemImageNamed:@"doc.on.doc"]
+                identifier:nil
+                handler:^(__unused UIAction *action) {
+                    [UIPasteboard generalPasteboard].string = value;
+                    LCUpdaterLightHaptic();
+                }];
+            return [UIMenu menuWithTitle:@"" children:@[copy]];
+        }];
+}
+
 @implementation LCUpdaterTweaksViewController {
     NSString *_folder; // nil = Tweaks root
     NSArray<LCUpdaterTweakItem *> *_tweaks;
@@ -11445,7 +17745,14 @@ static void LCUpdaterOpenSourceManagement(UITabBarController *tabs) {
     BOOL _didShowRestartPrompt; // 1.5.15/1.5.16: one restart prompt per page session, even for multi-file picks
     BOOL _didShowNextLaunchNote; // 1.5.16: folder-tweak note, tracked separately from the restart prompt
     UIBarButtonItem *_checkAllItem;
+    UIBarButtonItem *_menuItem;
+    UIBarButtonItem *_batchEnableItem;
+    UIBarButtonItem *_batchDisableItem;
+    BOOL _backingUp;
     UIRefreshControl *_refresh;
+    NSMutableDictionary<NSString *, NSString *> *_sourceErrors;
+    NSMutableArray<NSURL *> *_pendingLocalImports; // serialized multi-file picks
+    BOOL _localImportInFlight;
 }
 - (instancetype)initWithFolder:(NSString *)relativeFolderPath {
     self = [super initWithStyle:UITableViewStyleInsetGrouped];
@@ -11455,17 +17762,18 @@ static void LCUpdaterOpenSourceManagement(UITabBarController *tabs) {
         // results cache, so a bulk check from the root is visible inside
         // a folder and vice versa.
         _updateResults = [LCUpdaterTweakManager sharedManager].sharedUpdateResults;
+        _sourceErrors = [NSMutableDictionary dictionary];
     }
     return self;
 }
 - (void)viewDidLoad {
     [super viewDidLoad];
-    self.title = _folder.length ? [_folder lastPathComponent] : LCLocalized(@"插件");
+    self.title = _folder.length ? [_folder lastPathComponent] : LCLocalized(@"Tweaks");
     self.view.backgroundColor = [UIColor systemGroupedBackgroundColor];
     // Unify with Installed/Sources (Hui 2026-12-17): inline title.
     self.navigationItem.largeTitleDisplayMode = UINavigationItemLargeTitleDisplayModeNever;
     if (!_folder.length) {
-        self.navigationItem.leftBarButtonItem = LCSymbolBarItem(@"xmark", LCLocalized(@"关闭"), self, @selector(close));
+        self.navigationItem.leftBarButtonItem = LCSymbolBarItem(@"xmark", LCLocalized(@"Close"), self, @selector(close));
     }
     // 1.5.1: text button -> arrow.clockwise icon (same action, same
     // enabled/disabled toggling); accessibility label keeps the name.
@@ -11473,31 +17781,43 @@ static void LCUpdaterOpenSourceManagement(UITabBarController *tabs) {
                                                      style:UIBarButtonItemStylePlain
                                                     target:self
                                                     action:@selector(checkAllTapped)];
-    _checkAllItem.accessibilityLabel = LCLocalized(@"检查更新");
+    _checkAllItem.accessibilityLabel = LCLocalized(@"Check for Updates");
     __weak typeof(self) weakSelf = self;
     // 1.5.1: "新建文件夹" is root-only — LC has top-level per-app
     // folders only, and nested folders are not a thing there either.
     UIAction *createFolderAction = nil;
     if (!_folder.length) {
-        createFolderAction = [UIAction actionWithTitle:LCLocalized(@"新建文件夹")
+        createFolderAction = [UIAction actionWithTitle:LCLocalized(@"New Folder")
                                                  image:[UIImage systemImageNamed:@"folder"]
                                             identifier:nil
                                                handler:^(__kindof UIAction *action) { [weakSelf createFolderTapped]; }];
     }
     NSMutableArray<UIMenuElement *> *menuChildren = [NSMutableArray arrayWithArray:@[
-        [UIAction actionWithTitle:LCLocalized(@"从文件导入")
+        [UIAction actionWithTitle:LCLocalized(@"Import from Files")
                             image:[UIImage systemImageNamed:@"square.and.arrow.down"]
                        identifier:nil
                           handler:^(__kindof UIAction *action) { [weakSelf importFromFileTapped]; }],
-        [UIAction actionWithTitle:LCLocalized(@"从链接导入")
+        [UIAction actionWithTitle:LCLocalized(@"Import from URL")
                             image:[UIImage systemImageNamed:@"link"]
                        identifier:nil
                           handler:^(__kindof UIAction *action) { [weakSelf importFromURLTapped]; }],
-        [UIAction actionWithTitle:LCLocalized(@"从 GitHub 仓库导入")
+        [UIAction actionWithTitle:LCLocalized(@"Import from GitHub Repo")
                             image:[UIImage systemImageNamed:@"arrow.down.app"]
                        identifier:nil
                           handler:^(__kindof UIAction *action) { [weakSelf importFromGitHubTapped]; }],
-        [UIAction actionWithTitle:LCLocalized(@"为当前文件夹签名")
+        [UIAction actionWithTitle:LCLocalized(@"Select…")
+                            image:[UIImage systemImageNamed:@"checkmark.circle"]
+                       identifier:nil
+                          handler:^(__kindof UIAction *action) { [weakSelf beginBatchSelect]; }],
+        [UIAction actionWithTitle:LCLocalized(@"Back Up All Tweaks")
+                            image:[UIImage systemImageNamed:@"archivebox"]
+                       identifier:nil
+                          handler:^(__kindof UIAction *action) { [weakSelf backupAllTweaks]; }],
+        [UIAction actionWithTitle:LCLocalized(@"Restore from Backup…")
+                            image:[UIImage systemImageNamed:@"arrow.counterclockwise"]
+                       identifier:nil
+                          handler:^(__kindof UIAction *action) { [weakSelf restoreFromBackup]; }],
+        [UIAction actionWithTitle:LCLocalized(@"Sign Current Folder")
                             image:[UIImage systemImageNamed:@"signature"]
                        identifier:nil
                           handler:^(__kindof UIAction *action) { [weakSelf signAllTapped]; }]
@@ -11506,8 +17826,8 @@ static void LCUpdaterOpenSourceManagement(UITabBarController *tabs) {
         [menuChildren insertObject:createFolderAction atIndex:0];
     }
     UIMenu *menu = [UIMenu menuWithTitle:@"" children:menuChildren];
-    UIBarButtonItem *menuItem = [[UIBarButtonItem alloc] initWithImage:[UIImage systemImageNamed:@"plus"] menu:menu];
-    self.navigationItem.rightBarButtonItems = @[_checkAllItem, menuItem];
+    _menuItem = [[UIBarButtonItem alloc] initWithImage:[UIImage systemImageNamed:@"plus"] menu:menu];
+    self.navigationItem.rightBarButtonItems = @[_checkAllItem, _menuItem];
     _refresh = [[UIRefreshControl alloc] init];
     [_refresh addTarget:self action:@selector(reload) forControlEvents:UIControlEventValueChanged];
     self.tableView.refreshControl = _refresh;
@@ -11526,10 +17846,31 @@ static void LCUpdaterOpenSourceManagement(UITabBarController *tabs) {
     // bulk check that finished elsewhere shows up on appear.
     [self reload];
 }
+- (void)viewWillDisappear:(BOOL)animated {
+    [super viewWillDisappear:animated];
+    // Leaving the page (drill-down, tab switch, close) ends batch
+    // selection: the toolbar belongs to this page's navigation
+    // controller and must not linger over the next page.
+    if (self.isEditing) {
+        [self setEditing:NO animated:NO];
+        _batchEnableItem = nil;
+        _batchDisableItem = nil;
+        if (!_checkingAll) {
+            _checkAllItem.enabled = YES;
+        }
+        _menuItem.enabled = !_backingUp;
+    }
+    self.navigationController.toolbarHidden = YES;
+}
 - (void)close {
     [self.tabBarController dismissViewControllerAnimated:YES completion:nil];
 }
 - (void)reload {
+    // A reload re-reads sources from disk; a stale dead-source warning
+    // from an earlier failed check must not survive it (e.g. after the
+    // source was fixed on the Manage page). A check that fails after
+    // this reload records its error again.
+    [_sourceErrors removeAllObjects];
     LCUpdaterTweakManager *manager = [LCUpdaterTweakManager sharedManager];
     if (_folder.length) {
         _tweaks = [manager scanFolderItems:_folder];
@@ -11574,26 +17915,31 @@ static void LCUpdaterOpenSourceManagement(UITabBarController *tabs) {
 }
 - (NSString *)tableView:(UITableView *)tableView titleForHeaderInSection:(NSInteger)section {
     if (!_folder.length && section == 1) {
-        return LCLocalized(@"按 App 分组");
+        return LCLocalized(@"Grouped by App");
     }
     if (_folder.length || _tweaks.count > 0) {
-        return _folder.length ? nil : LCLocalized(@"全局 Tweaks");
+        return _folder.length ? nil : LCLocalized(@"Global Tweaks");
     }
     return nil;
 }
 - (NSString *)tableView:(UITableView *)tableView titleForFooterInSection:(NSInteger)section {
-    if (!_folder.length && section == 1) {
-        return LCLocalized(@"每个文件夹对应一个 App 的插件组，在 App 设置里选择使用哪个文件夹。点击进入文件夹，长按打开管理页。");
-    }
-    if (_folder.length) {
-        return LCLocalized(@"这个文件夹里的插件只会在使用它的 App 启动时加载。");
-    }
-    return LCLocalized(@"全局插件会加载到所有 App。停用只是改名（加 .disabled 后缀），不会删除文件。");
+    (void)tableView; (void)section;
+    return nil;
 }
 - (NSString *)detailTextForItem:(LCUpdaterTweakItem *)item source:(LCUpdaterTweakSource *)source {
     NSMutableArray<NSString *> *parts = [NSMutableArray array];
+    NSUInteger sameName = 0;
+    for (LCUpdaterTweakItem *other in _tweaks) {
+        if ([other.displayName caseInsensitiveCompare:item.displayName] == NSOrderedSame) sameName++;
+    }
+    if (sameName > 1) [parts addObject:LCLocalized(@"⚠ Same-name conflict")];
+    BOOL deadSource = source && (([source.kind isEqualToString:@"github"] && !source.repo.length) ||
+                                 (![source.kind isEqualToString:@"github"] && !source.urlString.length));
+    if (deadSource || _sourceErrors[item.relativePath].length) {
+        [parts addObject:LCLocalized(@"⚠ Update source unavailable")];
+    }
     if (!item.isEnabled) {
-        [parts addObject:LCLocalized(@"已停用")];
+        [parts addObject:LCLocalized(@"Disabled")];
     }
     if (item.isFramework) {
         [parts addObject:LCLocalized(@"Framework")];
@@ -11605,20 +17951,20 @@ static void LCUpdaterOpenSourceManagement(UITabBarController *tabs) {
         [parts addObject:LCFormatDate(item.modificationDate)];
     }
     if (item.isTweakLoader) {
-        [parts addObject:LCLocalized(@"LiveContainer 自带")];
+        [parts addObject:LCLocalized(@"Built into LiveContainer")];
     } else if (!item.isFramework) {
-        NSString *version = source.installedVersion.length ? source.installedVersion : LCLocalized(@"未知版本");
-        [parts addObject:LCLocalizedFormat(@"版本：%@", version)];
+        NSString *version = source.installedVersion.length ? source.installedVersion : LCLocalized(@"Unknown Version");
+        [parts addObject:LCLocalizedFormat(@"Version: %@", version)];
     }
     LCUpdaterTweakUpdateInfo *info = _updateResults[item.relativePath];
     if (info && info.available) {
         if (info.version.length) {
-            [parts addObject:LCLocalizedFormat(@"可更新到 %@", info.version)];
+            [parts addObject:LCLocalizedFormat(@"Update available: %@", info.version)];
         } else {
-            [parts addObject:LCLocalized(@"有更新")];
+            [parts addObject:LCLocalized(@"Update available")];
         }
     } else if (!item.isFramework && !item.isTweakLoader && !source) {
-        [parts addObject:LCLocalized(@"未设置更新源")];
+        [parts addObject:LCLocalized(@"No update source")];
     }
     return [parts componentsJoinedByString:@" · "];
 }
@@ -11631,7 +17977,7 @@ static void LCUpdaterOpenSourceManagement(UITabBarController *tabs) {
         }
         LCUpdaterTweakItem *folder = _folders[indexPath.row];
         cell.textLabel.text = folder.displayName;
-        cell.detailTextLabel.text = LCLocalizedFormat(@"%lu 个插件", (unsigned long)[_folderCounts[folder.relativePath] unsignedIntegerValue]);
+        cell.detailTextLabel.text = LCLocalizedFormat(@"Tweaks: %lu", (unsigned long)[_folderCounts[folder.relativePath] unsignedIntegerValue]);
         cell.imageView.image = [UIImage systemImageNamed:@"folder.fill"];
         cell.imageView.tintColor = [UIColor systemBlueColor];
         return cell;
@@ -11639,8 +17985,8 @@ static void LCUpdaterOpenSourceManagement(UITabBarController *tabs) {
     if (_tweaks.count == 0) {
         LCUpdaterEmptyCell *cell = [tableView dequeueReusableCellWithIdentifier:@"empty" forIndexPath:indexPath];
         cell.iconView.image = [UIImage systemImageNamed:@"puzzlepiece"];
-        cell.titleLabel.text = LCLocalized(@"还没有插件");
-        cell.detailLabel.text = LCLocalized(@"点右上角 + 号，从文件或链接导入 .dylib、.deb 或 .framework。");
+        cell.titleLabel.text = LCLocalized(@"No Tweaks Yet");
+        cell.detailLabel.text = LCLocalized(@"Tap + at the top right to import a .dylib, .deb or .framework from files or a URL.");
         cell.actionButton.hidden = YES;
         return cell;
     }
@@ -11649,10 +17995,16 @@ static void LCUpdaterOpenSourceManagement(UITabBarController *tabs) {
     LCUpdaterTweakSource *source = [[LCUpdaterTweakManager sharedManager] sourceForRelativePath:item.relativePath];
     cell.titleLabel.text = item.displayName;
     cell.detailLabel.text = [self detailTextForItem:item source:source];
+    cell.detailLabel.textColor = [cell.detailLabel.text containsString:@"⚠"]
+        ? [UIColor systemRedColor] : [UIColor secondaryLabelColor];
     cell.enableSwitch.hidden = item.isTweakLoader;
     cell.enableSwitch.on = item.isEnabled;
+    // Batch selection owns the row: the switch / update button must
+    // not fire underneath a selection tap.
+    cell.enableSwitch.enabled = !tableView.isEditing;
     LCUpdaterTweakUpdateInfo *info = _updateResults[item.relativePath];
     cell.actionButton.hidden = !(info && info.available);
+    cell.actionButton.enabled = !tableView.isEditing;
     __weak typeof(self) weakSelf = self;
     cell.actionHandler = ^{
         [weakSelf confirmUpdateForItem:item info:info];
@@ -11663,6 +18015,10 @@ static void LCUpdaterOpenSourceManagement(UITabBarController *tabs) {
     return cell;
 }
 - (void)tableView:(UITableView *)tableView didSelectRowAtIndexPath:(NSIndexPath *)indexPath {
+    if (tableView.isEditing) {
+        [self updateBatchControls];
+        return;
+    }
     [tableView deselectRowAtIndexPath:indexPath animated:YES];
     if (!_folder.length && indexPath.section == 1) {
         LCUpdaterTweakItem *folder = _folders[indexPath.row];
@@ -11681,6 +18037,32 @@ static void LCUpdaterOpenSourceManagement(UITabBarController *tabs) {
         }];
     [self.navigationController pushViewController:page animated:YES];
 }
+- (BOOL)tableView:(UITableView *)tableView canEditRowAtIndexPath:(NSIndexPath *)indexPath {
+    return indexPath.section == 0 && _tweaks.count > 0;
+}
+- (UITableViewCellEditingStyle)tableView:(UITableView *)tableView editingStyleForRowAtIndexPath:(NSIndexPath *)indexPath {
+    return UITableViewCellEditingStyleNone;
+}
+- (void)tableView:(UITableView *)tableView didDeselectRowAtIndexPath:(NSIndexPath *)indexPath {
+    (void)tableView; (void)indexPath;
+    if (self.isEditing) {
+        [self updateBatchControls];
+    }
+}
+/// Enable/Disable only make sense with a selection that would
+/// actually change state; both start disabled and track selection.
+- (void)updateBatchControls {
+    BOOL canEnable = NO;
+    BOOL canDisable = NO;
+    for (NSIndexPath *ip in self.tableView.indexPathsForSelectedRows ?: @[]) {
+        if (ip.section != 0 || ip.row >= (NSInteger)_tweaks.count) continue;
+        LCUpdaterTweakItem *item = _tweaks[(NSUInteger)ip.row];
+        if (item.isTweakLoader) continue;
+        if (item.isEnabled) { canDisable = YES; } else { canEnable = YES; }
+    }
+    _batchEnableItem.enabled = canEnable;
+    _batchDisableItem.enabled = canDisable;
+}
 - (void)handleFolderLongPress:(UILongPressGestureRecognizer *)gesture {
     if (gesture.state != UIGestureRecognizerStateBegan || _folder.length) {
         return;
@@ -11696,11 +18078,24 @@ static void LCUpdaterOpenSourceManagement(UITabBarController *tabs) {
         }];
     [self.navigationController pushViewController:page animated:YES];
 }
+- (UIContextMenuConfiguration *)tableView:(UITableView *)tableView
+    contextMenuConfigurationForRowAtIndexPath:(NSIndexPath *)indexPath
+                                        point:(CGPoint)point {
+    (void)point;
+    if (tableView.isEditing || indexPath.section != 0 ||
+        indexPath.row >= (NSInteger)_tweaks.count) {
+        return nil;
+    }
+    LCUpdaterTweakItem *item = _tweaks[(NSUInteger)indexPath.row];
+    LCUpdaterTweakSource *source =
+        [[LCUpdaterTweakManager sharedManager] sourceForRelativePath:item.relativePath];
+    return LCUpdaterTweakSourceCopyMenu(source);
+}
 - (void)showErrorMessage:(NSString *)message completion:(nullable void (^)(void))completion {
-    UIAlertController *alert = [UIAlertController alertControllerWithTitle:LCLocalized(@"操作失败")
+    UIAlertController *alert = [UIAlertController alertControllerWithTitle:LCLocalized(@"Operation Failed")
                                                                    message:message
                                                             preferredStyle:UIAlertControllerStyleAlert];
-    [alert addAction:[UIAlertAction actionWithTitle:LCLocalized(@"好") style:UIAlertActionStyleDefault handler:^(__unused UIAlertAction *action) {
+    [alert addAction:[UIAlertAction actionWithTitle:LCLocalized(@"OK") style:UIAlertActionStyleDefault handler:^(__unused UIAlertAction *action) {
         if (!completion) {
             return;
         }
@@ -11711,18 +18106,257 @@ static void LCUpdaterOpenSourceManagement(UITabBarController *tabs) {
             completion();
         });
     }]];
-    [self presentViewController:alert animated:YES completion:nil];
+    LCUpdaterPresentResult(self, alert);
 }
 - (void)showErrorMessage:(NSString *)message {
     [self showErrorMessage:message completion:nil];
 }
 - (void)showError:(NSError *)error completion:(nullable void (^)(void))completion {
-    [self showErrorMessage:error.localizedDescription ?: LCLocalized(@"未知错误") completion:completion];
+    [self showErrorMessage:error.localizedDescription ?: LCLocalized(@"Unknown Error") completion:completion];
 }
 - (void)showError:(NSError *)error {
     [self showError:error completion:nil];
 }
+- (void)beginBatchSelect {
+    if (self.isEditing || _backingUp) {
+        return;
+    }
+    self.tableView.allowsMultipleSelectionDuringEditing = YES;
+    [self setEditing:YES animated:YES];
+    _batchEnableItem = [[UIBarButtonItem alloc] initWithTitle:LCLocalized(@"Enable") style:UIBarButtonItemStylePlain target:self action:@selector(batchEnable)];
+    _batchDisableItem = [[UIBarButtonItem alloc] initWithTitle:LCLocalized(@"Disable") style:UIBarButtonItemStylePlain target:self action:@selector(batchDisable)];
+    UIBarButtonItem *done = [[UIBarButtonItem alloc] initWithBarButtonSystemItem:UIBarButtonSystemItemDone target:self action:@selector(endBatchSelect)];
+    UIBarButtonItem *flex = [[UIBarButtonItem alloc] initWithBarButtonSystemItem:UIBarButtonSystemItemFlexibleSpace target:nil action:nil];
+    self.toolbarItems = @[_batchEnableItem, flex, _batchDisableItem, flex, done];
+    self.navigationController.toolbarHidden = NO;
+    // While selecting, the other entry points are disabled: check-all
+    // / import / backup acting on rows mid-selection (or a switch
+    // toggle under the selection) is how state got out of sync.
+    _checkAllItem.enabled = NO;
+    _menuItem.enabled = NO;
+    [self updateBatchControls];
+    [self.tableView reloadData];
+}
+- (void)endBatchSelect {
+    [self setEditing:NO animated:YES];
+    self.navigationController.toolbarHidden = YES;
+    _batchEnableItem = nil;
+    _batchDisableItem = nil;
+    if (!_checkingAll) {
+        _checkAllItem.enabled = YES;
+    }
+    _menuItem.enabled = !_backingUp;
+    [self.tableView reloadData];
+}
+- (void)batchSetEnabled:(BOOL)enabled {
+    NSMutableArray<LCUpdaterTweakItem *> *changedItems = [NSMutableArray array];
+    NSUInteger failed = 0;
+    for (NSIndexPath *ip in self.tableView.indexPathsForSelectedRows ?: @[]) {
+        if (ip.section != 0 || ip.row >= (NSInteger)_tweaks.count) continue;
+        LCUpdaterTweakItem *item = _tweaks[(NSUInteger)ip.row];
+        if (item.isTweakLoader || item.isEnabled == enabled) continue;
+        if (LCUpdaterOperationGuardBusy(
+                LCUpdaterFileGuardKey(item.relativePath))) {
+            failed++; // install/rollback/sign in flight on this file
+            continue;
+        }
+        if ([[LCUpdaterTweakManager sharedManager] setItem:item enabled:enabled error:nil]) {
+            [changedItems addObject:item];
+        } else {
+            failed++;
+        }
+    }
+    [self endBatchSelect];
+    [self reload];
+    if (changedItems.count) LCUpdaterNotifyHaptic(YES);
+    // Same restart / next-launch prompt as a single toggle: batch
+    // enable/disable used to apply silently with no hint that a
+    // restart is needed. On partial failure the error shows first,
+    // then the restart prompt for the ones that did change.
+    void (^restartPrompt)(void) = ^{
+        if (changedItems.count == 0) {
+            return;
+        }
+        NSString *title = enabled ? LCLocalized(@"Enabled") : LCLocalized(@"Disabled");
+        NSString *line = enabled
+            ? LCLocalizedFormat(@"Enabled tweaks: %lu", (unsigned long)changedItems.count)
+            : LCLocalizedFormat(@"Disabled tweaks: %lu", (unsigned long)changedItems.count);
+        [self showRestartPromptForItems:changedItems title:title line:line];
+    };
+    if (failed) {
+        [self showErrorMessage:LCLocalizedFormat(@"Failed to update %lu tweak(s). %lu succeeded.",
+                                                 (unsigned long)failed,
+                                                 (unsigned long)changedItems.count)
+                    completion:restartPrompt];
+    } else {
+        restartPrompt();
+    }
+}
+- (void)batchEnable { [self batchSetEnabled:YES]; }
+- (void)batchDisable { [self batchSetEnabled:NO]; }
+- (void)backupAllTweaks {
+    if (_backingUp) {
+        return;
+    }
+    _backingUp = YES;
+    _menuItem.enabled = NO;
+    __weak typeof(self) weakSelf = self;
+    // Off the main queue: scanning every folder plus copying (and
+    // dedupe-reading) every dylib froze the UI for large tweaks.
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+        LCUpdaterTweakManager *manager = [LCUpdaterTweakManager sharedManager];
+        NSUInteger count = 0;
+        NSUInteger failed = 0;
+        // Same-name conflict pairs (Foo.dylib + Foo.dylib.disabled)
+        // share one backup key (relativePath with ".disabled"
+        // stripped): back up one per base, or the second copy just
+        // evicts the first. Enabled copy first, so a conflict pair
+        // backs up the live file.
+        NSMutableSet<NSString *> *seenBases = [NSMutableSet set];
+        NSArray<LCUpdaterTweakItem *> *ordered =
+            [LCUpdaterAllTweakItemsOnDisk() sortedArrayUsingComparator:
+            ^NSComparisonResult(LCUpdaterTweakItem *a, LCUpdaterTweakItem *b) {
+                BOOL aDisabled = [a.relativePath.lowercaseString hasSuffix:@".disabled"];
+                BOOL bDisabled = [b.relativePath.lowercaseString hasSuffix:@".disabled"];
+                return aDisabled == bDisabled ? NSOrderedSame
+                                              : (aDisabled ? NSOrderedDescending : NSOrderedAscending);
+            }];
+        for (LCUpdaterTweakItem *item in ordered) {
+            if (!item.fullPath.length || item.isFramework) continue;
+            NSString *base = item.relativePath ?: @"";
+            if ([base.lowercaseString hasSuffix:@".disabled"]) {
+                base = [base substringToIndex:base.length - @".disabled".length];
+            }
+            NSString *baseKey = base.lowercaseString;
+            if ([seenBases containsObject:baseKey]) continue;
+            [seenBases addObject:baseKey];
+            if ([manager backupDylibAtDestination:item.fullPath]) {
+                count++;
+            } else {
+                failed++;
+            }
+        }
+        dispatch_async(dispatch_get_main_queue(), ^{
+            LCUpdaterTweaksViewController *controller = weakSelf;
+            if (!controller) {
+                LCUpdaterLog(@"Back Up All finished with no page to report to: %lu ok, %lu failed",
+                             (unsigned long)count, (unsigned long)failed);
+                return;
+            }
+            controller->_backingUp = NO;
+            controller->_menuItem.enabled = !controller.isEditing;
+            NSString *message = failed
+                ? LCLocalizedFormat(@"Backed up tweaks: %lu. Failed: %lu",
+                                    (unsigned long)count, (unsigned long)failed)
+                : LCLocalizedFormat(@"Backed up tweaks: %lu", (unsigned long)count);
+            UIAlertController *alert = [UIAlertController alertControllerWithTitle:LCLocalized(@"Backup Complete")
+                message:message
+                preferredStyle:UIAlertControllerStyleAlert];
+            [alert addAction:[UIAlertAction actionWithTitle:LCLocalized(@"OK") style:UIAlertActionStyleDefault handler:nil]];
+            LCUpdaterPresentResult(controller, alert);
+        });
+    });
+}
+- (void)restoreFromBackup {
+    LCUpdaterTweakManager *manager = [LCUpdaterTweakManager sharedManager];
+    NSMutableArray<LCUpdaterTweakItem *> *items = [NSMutableArray array];
+    NSMutableArray<NSString *> *titles = [NSMutableArray array];
+    NSArray<LCUpdaterTweakItem *> *all = LCUpdaterAllTweakItemsOnDisk();
+    // Same display name in several folders (or an enabled/disabled
+    // conflict pair) made identical choice titles; the relative
+    // path disambiguates exactly those rows.
+    NSMutableDictionary<NSString *, NSNumber *> *nameCounts = [NSMutableDictionary dictionary];
+    for (LCUpdaterTweakItem *item in all) {
+        NSString *key = item.displayName.lowercaseString ?: @"";
+        nameCounts[key] = @(nameCounts[key].unsignedIntegerValue + 1);
+    }
+    for (LCUpdaterTweakItem *item in all) {
+        NSDate *date = [manager latestBackupDateForRelativePath:item.relativePath];
+        if (!date) continue;
+        [items addObject:item];
+        BOOL conflict = nameCounts[item.displayName.lowercaseString].unsignedIntegerValue > 1;
+        NSString *label = conflict
+            ? [NSString stringWithFormat:@"%@ (%@)", item.displayName, item.relativePath]
+            : item.displayName;
+        [titles addObject:[NSString stringWithFormat:@"%@ · %@", label, LCFormatDate(date)]];
+    }
+    if (!items.count) { [self showErrorMessage:LCLocalized(@"No tweak backups yet.")]; return; }
+    __weak typeof(self) weakSelf = self;
+    LCUpdaterPushChoice(self, LCLocalized(@"Restore from Backup"), titles, ^(NSInteger index) {
+        LCUpdaterTweaksViewController *c = weakSelf; if (!c) return;
+        LCUpdaterTweakItem *item = items[(NSUInteger)index];
+        // Confirm before replacing the current file (same wording as
+        // the Manage page rollback), naming the exact path when the
+        // display name alone is ambiguous.
+        NSDate *date = [manager latestBackupDateForRelativePath:item.relativePath];
+        UIAlertController *confirm = [UIAlertController
+            alertControllerWithTitle:LCLocalized(@"Roll Back Tweak")
+                             message:LCLocalizedFormat(@"This will restore the backup from %@. The current version will be backed up first, so you can roll back again afterwards.",
+                                                       (LCFormatDateTime(date) ?: @""))
+                      preferredStyle:UIAlertControllerStyleAlert];
+        [confirm addAction:[UIAlertAction actionWithTitle:LCLocalized(@"Cancel")
+                                                    style:UIAlertActionStyleCancel
+                                                  handler:nil]];
+        [confirm addAction:[UIAlertAction actionWithTitle:LCLocalized(@"Roll Back")
+                                                    style:UIAlertActionStyleDefault
+                                                  handler:^(__unused UIAlertAction *action) {
+            // Same waiting card + in-flight guard as the Manage
+            // page rollback (shared key, so the two paths cannot
+            // roll the same tweak back concurrently). This path
+            // used to run bare: no progress, and re-tapping could
+            // start a second rollback over the first.
+            LCUpdaterTweaksViewController *host = weakSelf;
+            if (!host) return;
+            UIViewController *wait = LCUpdaterMakeWaitingCard(
+                LCLocalized(@"Rolling Back Tweak"),
+                LCLocalized(@"Restoring the backup and re-signing…"));
+            if (!LCUpdaterBeginWaitingOperation(
+                    LCUpdaterFileGuardKey(item.relativePath), wait)) {
+                [host showErrorMessage:LCLocalized(@"Another operation is in progress. Please try again later.")];
+                return;
+            }
+            LCUpdaterPresentWaitingAlert(host, wait, ^{
+                [manager rollbackItem:item completion:^(BOOL success, NSString *message, BOOL needsRestart) {
+                    [[LCUpdaterTweakManager sharedManager]
+                        discardCachedUpdateResultsForRelativePath:item.relativePath];
+                    LCUpdaterDismissWaitingAlert(wait, ^{
+                        LCUpdaterTweaksViewController *controller = weakSelf;
+                        if (!controller) return;
+                        [controller reload];
+                        if (!success) {
+                            [controller showErrorMessage:message ?: LCLocalized(@"Unknown Error")];
+                            return;
+                        }
+                        if (needsRestart &&
+                            LCUpdaterShowRestartPrompt(controller, message)) {
+                            return;
+                        }
+                        UIAlertController *done = [UIAlertController
+                            alertControllerWithTitle:LCLocalized(@"Rollback Complete")
+                                             message:message
+                                          preferredStyle:UIAlertControllerStyleAlert];
+                        [done addAction:[UIAlertAction actionWithTitle:LCLocalized(@"OK")
+                                                                 style:UIAlertActionStyleDefault
+                                                               handler:nil]];
+                        LCUpdaterPresentResult(controller, done);
+                    });
+                }];
+            }, ^{
+                // Waiting card never presented: the rollback did
+                // not run. Say so instead of failing silently.
+                [weakSelf showErrorMessage:LCLocalized(@"Another operation is in progress. Please try again later.")];
+            });
+        }]];
+        [c presentViewController:confirm animated:YES completion:nil];
+    });
+}
 - (void)toggleItem:(LCUpdaterTweakItem *)item enabled:(BOOL)enabled {
+    if (LCUpdaterOperationGuardBusy(
+            LCUpdaterFileGuardKey(item.relativePath))) {
+        [self showErrorMessage:LCLocalized(@"Another operation is in progress. Please try again later.")];
+        [self reload];
+        return;
+    }
     NSError *error = nil;
     if (![[LCUpdaterTweakManager sharedManager] setItem:item enabled:enabled error:&error]) {
         [self showError:error];
@@ -11735,26 +18369,26 @@ static void LCUpdaterOpenSourceManagement(UITabBarController *tabs) {
     // (global) or the app's next launch (folder) — same prompt as imports,
     // and the same once-per-session flag, so toggling several tweaks in a
     // row does not nag.
-    NSString *title = enabled ? LCLocalized(@"已启用") : LCLocalized(@"已停用");
+    NSString *title = enabled ? LCLocalized(@"Enabled") : LCLocalized(@"Disabled");
     NSString *line = enabled
-        ? LCLocalizedFormat(@"已启用 %@。", item.displayName)
-        : LCLocalizedFormat(@"已停用 %@。", item.displayName);
+        ? LCLocalizedFormat(@"Enabled %@.", item.displayName)
+        : LCLocalizedFormat(@"Disabled %@.", item.displayName);
     [self showRestartPromptForItems:@[item] title:title line:line];
 }
 /// 1.5.1: create a top-level folder (root only). The manager validates the
 /// name and reports the error.
 - (void)createFolderTapped {
-    UIAlertController *alert = [UIAlertController alertControllerWithTitle:LCLocalized(@"新建文件夹")
-                                                                   message:LCLocalized(@"文件夹名称不能包含 /，也不能以 . 开头。")
+    UIAlertController *alert = [UIAlertController alertControllerWithTitle:LCLocalized(@"New Folder")
+                                                                   message:LCLocalized(@"Folder names cannot contain / and cannot start with .")
                                                             preferredStyle:UIAlertControllerStyleAlert];
     [alert addTextFieldWithConfigurationHandler:^(UITextField *textField) {
-        textField.placeholder = LCLocalized(@"文件夹名称");
+        textField.placeholder = LCLocalized(@"Folder Name");
         textField.clearButtonMode = UITextFieldViewModeWhileEditing;
         textField.autocapitalizationType = UITextAutocapitalizationTypeNone;
     }];
-    [alert addAction:[UIAlertAction actionWithTitle:LCLocalized(@"取消") style:UIAlertActionStyleCancel handler:nil]];
+    [alert addAction:[UIAlertAction actionWithTitle:LCLocalized(@"Cancel") style:UIAlertActionStyleCancel handler:nil]];
     __weak typeof(self) weakSelf = self;
-    [alert addAction:[UIAlertAction actionWithTitle:LCLocalized(@"创建") style:UIAlertActionStyleDefault handler:^(__unused UIAlertAction *action) {
+    [alert addAction:[UIAlertAction actionWithTitle:LCLocalized(@"Create") style:UIAlertActionStyleDefault handler:^(__unused UIAlertAction *action) {
         NSString *name = alert.textFields.firstObject.text;
         NSError *error = nil;
         LCUpdaterTweakItem *created = [[LCUpdaterTweakManager sharedManager] createFolderWithName:name error:&error];
@@ -11810,20 +18444,28 @@ static void LCUpdaterOpenSourceManagement(UITabBarController *tabs) {
             return;
         }
         if (error || !info) {
-            [controller showError:error];
             [controller reloadVisibleTweaksController];
+            // Record after the reload (reload clears stale errors), so
+            // this failure's dead-source warning actually shows.
+            if (error) {
+                controller->_sourceErrors[item.relativePath] = error.localizedDescription ?: @"";
+                [controller.tableView reloadData];
+            }
+            [controller showError:error];
             return;
         }
+        [controller->_sourceErrors removeObjectForKey:item.relativePath];
         LCUpdaterNotifyHaptic(info.available);
         [controller reloadVisibleTweaksController];
     }];
 }
 - (void)checkAllTapped {
-    if (_checkingAll) {
+    if (_checkingAll || self.isEditing || _backingUp) {
         return;
     }
     _checkingAll = YES;
     _checkAllItem.enabled = NO;
+    _menuItem.enabled = NO;
     NSMutableArray<LCUpdaterTweakItem *> *all = [NSMutableArray array];
     [all addObjectsFromArray:_tweaks];
     if (!_folder.length) {
@@ -11832,7 +18474,9 @@ static void LCUpdaterOpenSourceManagement(UITabBarController *tabs) {
         }
     }
     __weak typeof(self) weakSelf = self;
-    [[LCUpdaterTweakManager sharedManager] checkAllUpdatesForItems:all completion:^(NSDictionary<NSString *, LCUpdaterTweakUpdateInfo *> *results) {
+    [[LCUpdaterTweakManager sharedManager] checkAllUpdatesForItems:all
+        completion:^(NSDictionary<NSString *, LCUpdaterTweakUpdateInfo *> *results,
+                     NSDictionary<NSString *, NSError *> *errors) {
         // #8: store results even if this controller is gone; #9: the
         // visible folder controller (if any) needs the reload, not just
         // the controller that started the check.
@@ -11844,18 +18488,73 @@ static void LCUpdaterOpenSourceManagement(UITabBarController *tabs) {
         }
         LCUpdaterTweaksViewController *controller = weakSelf;
         if (!controller) {
+            if (errors.count) {
+                LCUpdaterLog(@"Check-all finished with %lu failure(s), no page to report to",
+                             (unsigned long)errors.count);
+            }
             return;
         }
         controller->_checkingAll = NO;
-        controller->_checkAllItem.enabled = YES;
+        controller->_checkAllItem.enabled = !controller.isEditing;
+        controller->_menuItem.enabled = !controller.isEditing && !controller->_backingUp;
         NSUInteger available = 0;
         for (LCUpdaterTweakUpdateInfo *info in results.allValues) {
             if (info.available) {
                 available++;
             }
         }
-        LCUpdaterNotifyHaptic(available > 0);
+        LCUpdaterNotifyHaptic(available > 0 && errors.count == 0);
         [controller reloadVisibleTweaksController];
+        // Failures were silently dropped before: a dead source looked
+        // exactly like "up to date". Record them after the reload
+        // (reload clears stale errors) on this page and on the
+        // visible folder page, so the dead-source warning shows on
+        // the rows, and summarize once.
+        if (errors.count == 0) {
+            return;
+        }
+        NSMutableArray<LCUpdaterTweaksViewController *> *pages =
+            [NSMutableArray arrayWithObject:controller];
+        UIViewController *visible = controller.navigationController.topViewController;
+        if ([visible isKindOfClass:[LCUpdaterTweaksViewController class]] &&
+            visible != controller) {
+            [pages addObject:(LCUpdaterTweaksViewController *)visible];
+        }
+        for (LCUpdaterTweaksViewController *page in pages) {
+            for (NSString *key in errors) {
+                page->_sourceErrors[key] =
+                    errors[key].localizedDescription ?: @"";
+            }
+            [page.tableView reloadData];
+        }
+        NSMutableArray<NSString *> *lines = [NSMutableArray arrayWithObject:
+            LCLocalizedFormat(@"Update check failed for %lu tweak(s).",
+                              (unsigned long)errors.count)];
+        NSArray<NSString *> *sortedKeys =
+            [errors.allKeys sortedArrayUsingSelector:@selector(localizedStandardCompare:)];
+        for (NSString *key in sortedKeys) {
+            if (lines.count > 5) {
+                [lines addObject:@"…"];
+                break;
+            }
+            [lines addObject:[NSString stringWithFormat:@"%@: %@",
+                              key, errors[key].localizedDescription ?: @""]];
+        }
+        UIAlertController *alert = [UIAlertController
+            alertControllerWithTitle:LCLocalized(@"Check for Updates")
+                             message:[lines componentsJoinedByString:@"\n"]
+                      preferredStyle:UIAlertControllerStyleAlert];
+        [alert addAction:[UIAlertAction actionWithTitle:LCLocalized(@"OK")
+                                                  style:UIAlertActionStyleDefault
+                                                handler:nil]];
+        UIViewController *presenter = LCUpdaterPresentableHost(controller);
+        if (presenter && ![presenter isKindOfClass:[UIAlertController class]] &&
+            !presenter.presentedViewController) {
+            [presenter presentViewController:alert animated:YES completion:nil];
+        } else {
+            LCUpdaterLog(@"Check-all error summary not shown (host busy): %@",
+                         [lines componentsJoinedByString:@"; "]);
+        }
     }];
 }
 - (void)confirmUpdateForItem:(LCUpdaterTweakItem *)item info:(LCUpdaterTweakUpdateInfo *)info {
@@ -11865,7 +18564,7 @@ static void LCUpdaterOpenSourceManagement(UITabBarController *tabs) {
     NSString *currentFingerprint = [LCUpdaterTweakManager fingerprintForSource:source];
     if (info.sourceFingerprint.length && ![info.sourceFingerprint isEqualToString:currentFingerprint]) {
         [self discardUpdateResultForItem:item];
-        [self showErrorMessage:LCLocalized(@"这个插件的更新源已更改，请重新检查更新。")];
+        [self showErrorMessage:LCLocalized(@"This tweak's update source changed. Please check for updates again.")];
         [self checkUpdateForItem:item];
         return;
     }
@@ -11880,8 +18579,8 @@ static void LCUpdaterOpenSourceManagement(UITabBarController *tabs) {
             [[LCUpdaterTweakManager sharedManager] unpinUpdateResult:info];
             return;
         }
-        NSString *oldLabel = source.installedVersion.length ? source.installedVersion : LCLocalized(@"未知版本");
-        NSString *newLabel = info.version.length ? info.version : LCLocalized(@"新版本");
+        NSString *oldLabel = source.installedVersion.length ? source.installedVersion : LCLocalized(@"Unknown Version");
+        NSString *newLabel = info.version.length ? info.version : LCLocalized(@"new version");
         if (info.sha256.length && !info.version.length) {
             newLabel = [NSString stringWithFormat:@"%@…", [info.sha256 substringToIndex:MIN(8, info.sha256.length)]];
         }
@@ -11892,11 +18591,12 @@ static void LCUpdaterOpenSourceManagement(UITabBarController *tabs) {
         sheet.fromVersion = oldLabel;
         sheet.toVersion = newLabel;
         sheet.metaLine = info.size
-            ? LCLocalizedFormat(@"大小：%@", LCFormatSize(info.size)) : nil;
+            ? LCLocalizedFormat(@"Size: %@", LCFormatSize(info.size)) : nil;
         sheet.notesText = LCUpdaterConfirmNotesText(info.notes);
+        sheet.notesRawText = info.notes;
         sheet.footnote = info.unknownInstalled
-            ? LCLocalized(@"当前版本未知，将直接安装最新版。") : nil;
-        sheet.confirmTitle = LCLocalized(@"更新");
+            ? LCLocalized(@"Current version is unknown; the latest version will be installed.") : nil;
+        sheet.confirmTitle = LCLocalized(@"Update");
         sheet.iconImage = LCUpdaterTweakSymbol(item);
         sheet.placeholderSymbol = @"puzzlepiece";
         sheet.onCancel = ^{
@@ -11913,39 +18613,50 @@ static void LCUpdaterOpenSourceManagement(UITabBarController *tabs) {
     // Direct/.deb payloads already arrived with the update check;
     // GitHub downloads now (verified) before the sheet appears.
     if ([source.kind isEqualToString:@"github"] && !info.downloadedData.length) {
-        UIAlertController *wait = [UIAlertController alertControllerWithTitle:LCLocalized(@"正在下载插件")
-                                                                      message:LCLocalized(@"正在下载并校验…")
-                                                               preferredStyle:UIAlertControllerStyleAlert];
-        [self presentViewController:wait animated:YES completion:^{
+        UIViewController *wait = LCUpdaterMakeWaitingCard(LCLocalized(@"Downloading Tweak"), LCLocalized(@"Downloading and verifying…"));
+        if (!LCUpdaterBeginWaitingOperation(
+                LCUpdaterFileGuardKey(item.relativePath), wait)) {
+            [[LCUpdaterTweakManager sharedManager] unpinUpdateResult:info];
+            [self showErrorMessage:LCLocalized(@"Another operation is in progress. Please try again later.")];
+            return;
+        }
+        LCUpdaterPresentWaitingAlert(self, wait, ^{
             [[LCUpdaterTweakManager sharedManager] prepareUpdateForItem:item updateInfo:info
                                                              completion:^(BOOL prepared, NSString *message) {
-                [wait dismissViewControllerAnimated:YES completion:^{
+                LCUpdaterDismissWaitingAlert(wait, ^{
                     if (!prepared) {
                         [[LCUpdaterTweakManager sharedManager] unpinUpdateResult:info];
-                        [weakSelf showErrorMessage:message ?: LCLocalized(@"下载失败")];
+                        [weakSelf showErrorMessage:message ?: LCLocalized(@"Download Failed")];
                         return;
                     }
                     presentSheet();
-                }];
+                });
             }];
-        }];
+        }, ^{
+            [[LCUpdaterTweakManager sharedManager] unpinUpdateResult:info];
+            [weakSelf showErrorMessage:LCLocalized(@"Download Failed")];
+        });
         return;
     }
     presentSheet();
 }
 - (void)startInstallForItem:(LCUpdaterTweakItem *)item info:(LCUpdaterTweakUpdateInfo *)info {
-    UIAlertController *wait = [UIAlertController alertControllerWithTitle:LCLocalized(@"正在更新插件")
-                                                                  message:LCLocalized(@"正在下载、校验并重新签名…")
-                                                           preferredStyle:UIAlertControllerStyleAlert];
+    UIViewController *wait = LCUpdaterMakeWaitingCard(LCLocalized(@"Updating Tweak"), LCLocalized(@"Downloading, verifying and re-signing…"));
+    if (!LCUpdaterBeginWaitingOperation(
+            LCUpdaterFileGuardKey(item.relativePath), wait)) {
+        [[LCUpdaterTweakManager sharedManager] unpinUpdateResult:info];
+        [self showErrorMessage:LCLocalized(@"Another operation is in progress. Please try again later.")];
+        return;
+    }
     __weak typeof(self) weakSelf = self;
-    [self presentViewController:wait animated:YES completion:^{
+    LCUpdaterPresentWaitingAlert(self, wait, ^{
         [[LCUpdaterTweakManager sharedManager] installUpdateForItem:item updateInfo:info completion:^(BOOL success, NSString *message, BOOL needsRestart) {
             // Release the pin regardless of controller lifetime (#7): the
             // install is done, so the extraction dir may be reclaimed now.
             [[LCUpdaterTweakManager sharedManager] unpinUpdateResult:info];
             [[LCUpdaterTweakManager sharedManager] discardCachedUpdateResultsForRelativePath:item.relativePath];
             [[LCUpdaterUI sharedUI] refreshBadgeAfterInstall];
-            [wait dismissViewControllerAnimated:YES completion:^{
+            LCUpdaterDismissWaitingAlert(wait, ^{
                 LCUpdaterTweaksViewController *controller = weakSelf;
                 if (!controller) {
                     return;
@@ -11957,14 +18668,17 @@ static void LCUpdaterOpenSourceManagement(UITabBarController *tabs) {
                     }
                     return;
                 }
-                UIAlertController *result = [UIAlertController alertControllerWithTitle:success ? LCLocalized(@"更新完成") : LCLocalized(@"更新失败")
+                UIAlertController *result = [UIAlertController alertControllerWithTitle:success ? LCLocalized(@"Update Complete") : LCLocalized(@"Update Failed")
                                                                                 message:message
                                                                          preferredStyle:UIAlertControllerStyleAlert];
-                [result addAction:[UIAlertAction actionWithTitle:LCLocalized(@"好") style:UIAlertActionStyleDefault handler:nil]];
-                [controller presentViewController:result animated:YES completion:nil];
-            }];
+                [result addAction:[UIAlertAction actionWithTitle:LCLocalized(@"OK") style:UIAlertActionStyleDefault handler:nil]];
+                LCUpdaterPresentResult(controller, result);
+            });
         }];
-    }];
+    }, ^{
+        [[LCUpdaterTweakManager sharedManager] unpinUpdateResult:info];
+        [weakSelf showErrorMessage:LCLocalized(@"Another operation is in progress. Please try again later.")];
+    });
 }
 - (void)importFromFileTapped {
     NSMutableArray<UTType *> *types = [NSMutableArray array];
@@ -11993,11 +18707,11 @@ static void LCUpdaterOpenSourceManagement(UITabBarController *tabs) {
 - (void)showImportFinishedForItems:(NSArray<LCUpdaterTweakItem *> *)items {
     NSString *line = nil;
     if (items.count == 1) {
-        line = LCLocalizedFormat(@"已导入 %@ 并完成签名。", items.firstObject.displayName);
+        line = LCLocalizedFormat(@"Imported %@ and signed it.", items.firstObject.displayName);
     } else {
-        line = LCLocalizedFormat(@"已导入 %lu 个插件并完成签名。", (unsigned long)items.count);
+        line = LCLocalizedFormat(@"Tweaks imported and signed: %lu", (unsigned long)items.count);
     }
-    [self showRestartPromptForItems:items title:LCLocalized(@"已导入") line:line];
+    [self showRestartPromptForItems:items title:LCLocalized(@"Imported") line:line];
 }
 // 1.5.15: shared by imports and toggles — one prompt per page session.
 // A restart pending from the first change covers later ones, and a
@@ -12023,26 +18737,61 @@ static void LCUpdaterOpenSourceManagement(UITabBarController *tabs) {
         if (_didShowRestartPrompt) {
             return;
         }
-        if (LCUpdaterShowRestartPrompt(self, LCUpdaterJoinSentences(line, LCLocalized(@"请重启 LiveContainer 后生效。")))) {
+        if (LCUpdaterShowRestartPrompt(self, LCUpdaterJoinSentences(line, LCLocalized(@"Restart LiveContainer to take effect.")))) {
             _didShowRestartPrompt = YES;
         }
         return;
     }
-    if (_didShowNextLaunchNote || self.presentedViewController) {
+    if (_didShowNextLaunchNote) {
         return;
     }
     UIAlertController *result = [UIAlertController alertControllerWithTitle:title
-                                                                    message:LCUpdaterJoinSentences(line, LCLocalized(@"下次启动对应 App 时生效。"))
+                                                                    message:LCUpdaterJoinSentences(line, LCLocalized(@"Takes effect the next time the app launches."))
                                                              preferredStyle:UIAlertControllerStyleAlert];
-    [result addAction:[UIAlertAction actionWithTitle:LCLocalized(@"好") style:UIAlertActionStyleDefault handler:nil]];
-    [self presentViewController:result animated:YES completion:nil];
-    // 1.5.16 review: only record the note once it was really presented,
-    // like the restart branch above — not before the present call.
+    [result addAction:[UIAlertAction actionWithTitle:LCLocalized(@"OK") style:UIAlertActionStyleDefault handler:nil]];
+    // PresentResult queues behind any modal/alert already up
+    // (waiting-card cancel case) instead of dropping the note;
+    // record it as shown once queued so it cannot stack twice.
+    LCUpdaterPresentResult(self, result);
     _didShowNextLaunchNote = YES;
 }
 - (void)importLocalFile:(NSURL *)url {
     __weak typeof(self) weakSelf = self;
+    // No waiting card on this path, but the import still writes
+    // into the folder: hold the folder guard on a token holder so
+    // a concurrent install/rollback/sign cannot race it (and vice
+    // versa). Multi-file picks queue behind our own in-flight
+    // import and run one at a time; only a foreign operation
+    // holding the destination reports busy.
+    if (_localImportInFlight) {
+        if (!_pendingLocalImports) {
+            _pendingLocalImports = [NSMutableArray array];
+        }
+        [_pendingLocalImports addObject:url];
+        return;
+    }
+    NSObject *guardHolder = [[NSObject alloc] init];
+    if (!LCUpdaterBeginWaitingOperation(
+            LCUpdaterFolderGuardKey(_folder), guardHolder)) {
+        [self showErrorMessage:LCLocalized(@"Another operation is in progress. Please try again later.")];
+        return;
+    }
+    _localImportInFlight = YES;
     [[LCUpdaterTweakManager sharedManager] importLocalFileAtURL:url intoFolder:_folder completion:^(NSArray<LCUpdaterTweakItem *> *items, NSString *kind, NSError *error) {
+        LCUpdaterEndWaitingOperation(guardHolder);
+        LCUpdaterTweaksViewController *drainController = weakSelf;
+        if (drainController) {
+            drainController->_localImportInFlight = NO;
+            if (drainController->_pendingLocalImports.count) {
+                NSURL *next = drainController->_pendingLocalImports.firstObject;
+                [drainController->_pendingLocalImports removeObjectAtIndex:0];
+                // Next runloop turn: this completion still has a
+                // result to present for the file that just landed.
+                dispatch_async(dispatch_get_main_queue(), ^{
+                    [drainController importLocalFile:next];
+                });
+            }
+        }
         LCUpdaterTweaksViewController *controller = weakSelf;
         if (!controller) {
             return;
@@ -12062,8 +18811,8 @@ static void LCUpdaterOpenSourceManagement(UITabBarController *tabs) {
     }];
 }
 - (void)importFromURLTapped {
-    UIAlertController *alert = [UIAlertController alertControllerWithTitle:LCLocalized(@"从链接导入")
-                                                                   message:LCLocalized(@"粘贴 .dylib 或 .deb 的下载链接。")
+    UIAlertController *alert = [UIAlertController alertControllerWithTitle:LCLocalized(@"Import from URL")
+                                                                   message:LCLocalized(@"Paste a download link for a .dylib or .deb.")
                                                             preferredStyle:UIAlertControllerStyleAlert];
     [alert addTextFieldWithConfigurationHandler:^(UITextField *textField) {
         textField.placeholder = @"https://…/Tweak.dylib";
@@ -12072,9 +18821,9 @@ static void LCUpdaterOpenSourceManagement(UITabBarController *tabs) {
         textField.autocorrectionType = UITextAutocorrectionTypeNo;
         textField.clearButtonMode = UITextFieldViewModeWhileEditing;
     }];
-    [alert addAction:[UIAlertAction actionWithTitle:LCLocalized(@"取消") style:UIAlertActionStyleCancel handler:nil]];
+    [alert addAction:[UIAlertAction actionWithTitle:LCLocalized(@"Cancel") style:UIAlertActionStyleCancel handler:nil]];
     __weak typeof(self) weakSelf = self;
-    [alert addAction:[UIAlertAction actionWithTitle:LCLocalized(@"导入") style:UIAlertActionStyleDefault handler:^(__unused UIAlertAction *action) {
+    [alert addAction:[UIAlertAction actionWithTitle:LCLocalized(@"Import") style:UIAlertActionStyleDefault handler:^(__unused UIAlertAction *action) {
         NSString *text = [alert.textFields.firstObject.text stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
         NSURL *url = LCSafeURL(text, nil);
         // 1.5.14: a GitHub repo link is not a file link — a direct
@@ -12091,7 +18840,7 @@ static void LCUpdaterOpenSourceManagement(UITabBarController *tabs) {
             return;
         }
         if (!url) {
-            [weakSelf showErrorMessage:LCLocalized(@"不是有效的 URL。")];
+            [weakSelf showErrorMessage:LCLocalized(@"That is not a valid URL.")];
             return;
         }
         [weakSelf importFromURL:url];
@@ -12099,8 +18848,8 @@ static void LCUpdaterOpenSourceManagement(UITabBarController *tabs) {
     [self presentViewController:alert animated:YES completion:nil];
 }
 - (void)importFromGitHubTapped {
-    UIAlertController *alert = [UIAlertController alertControllerWithTitle:LCLocalized(@"从 GitHub 仓库导入")
-                                                                   message:LCLocalized(@"输入仓库名（owner/repo）或 GitHub 仓库链接。")
+    UIAlertController *alert = [UIAlertController alertControllerWithTitle:LCLocalized(@"Import from GitHub Repo")
+                                                                   message:LCLocalized(@"Enter the repo (owner/repo) or a GitHub repo link.")
                                                             preferredStyle:UIAlertControllerStyleAlert];
     [alert addTextFieldWithConfigurationHandler:^(UITextField *textField) {
         textField.placeholder = @"owner/repo";
@@ -12109,13 +18858,13 @@ static void LCUpdaterOpenSourceManagement(UITabBarController *tabs) {
         textField.autocorrectionType = UITextAutocorrectionTypeNo;
         textField.clearButtonMode = UITextFieldViewModeWhileEditing;
     }];
-    [alert addAction:[UIAlertAction actionWithTitle:LCLocalized(@"取消") style:UIAlertActionStyleCancel handler:nil]];
+    [alert addAction:[UIAlertAction actionWithTitle:LCLocalized(@"Cancel") style:UIAlertActionStyleCancel handler:nil]];
     __weak typeof(self) weakSelf = self;
-    [alert addAction:[UIAlertAction actionWithTitle:LCLocalized(@"下一步") style:UIAlertActionStyleDefault handler:^(__unused UIAlertAction *action) {
+    [alert addAction:[UIAlertAction actionWithTitle:LCLocalized(@"Next") style:UIAlertActionStyleDefault handler:^(__unused UIAlertAction *action) {
         NSString *text = [alert.textFields.firstObject.text stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
         NSString *owner = nil, *repo = nil;
         if (![LCGitHubRepo parseInput:text owner:&owner repo:&repo]) {
-            [weakSelf showErrorMessage:LCLocalized(@"仓库名无效，请填 owner/repo 或 GitHub 仓库链接。")];
+            [weakSelf showErrorMessage:LCLocalized(@"Invalid repository name. Enter owner/repo or a GitHub repository URL.")];
             return;
         }
         [weakSelf importFromGitHubRepo:[NSString stringWithFormat:@"%@/%@", owner, repo]];
@@ -12123,23 +18872,27 @@ static void LCUpdaterOpenSourceManagement(UITabBarController *tabs) {
     [self presentViewController:alert animated:YES completion:nil];
 }
 - (void)importFromGitHubRepo:(NSString *)repo {
-    UIAlertController *wait = [UIAlertController alertControllerWithTitle:LCLocalized(@"正在导入")
-                                                                  message:LCLocalized(@"正在获取 Release…")
-                                                           preferredStyle:UIAlertControllerStyleAlert];
+    UIViewController *wait = LCUpdaterMakeWaitingCard(LCLocalized(@"Importing"), LCLocalized(@"Fetching releases…"));
+    if (!LCUpdaterBeginWaitingOperation(
+            [NSString stringWithFormat:@"tweak-import-repo:%@", repo], wait)) {
+        [self showErrorMessage:LCLocalized(@"Another operation is in progress. Please try again later.")];
+        return;
+    }
     __weak typeof(self) weakSelf = self;
-    [self presentViewController:wait animated:YES completion:^{
+    LCUpdaterPresentWaitingAlert(self, wait, ^{
         [[LCUpdaterSelfUpdate sharedUpdater] fetchDylibAssetNamesForRepo:repo completion:^(NSArray<NSString *> *names, NSError *error) {
             LCUpdaterTweaksViewController *controller = weakSelf;
             if (!controller) {
+                LCUpdaterDismissWaitingAlert(wait, nil);
                 return;
             }
-            [wait dismissViewControllerAnimated:YES completion:^{
+            LCUpdaterDismissWaitingAlert(wait, ^{
                 if (error || !names) {
                     [controller showError:error];
                     return;
                 }
                 if (names.count == 0) {
-                    [controller showErrorMessage:LCLocalized(@"这个仓库的 Release 历史里没有 .dylib 产物。")];
+                    [controller showErrorMessage:LCLocalized(@"This repository's Release history has no .dylib asset.")];
                     return;
                 }
                 if (names.count == 1) {
@@ -12147,34 +18900,33 @@ static void LCUpdaterOpenSourceManagement(UITabBarController *tabs) {
                     return;
                 }
                 [controller pickGitHubAsset:names repo:repo];
-            }];
+            });
         }];
-    }];
+    }, ^{
+        // Waiting card never presented: work did not start.
+        [weakSelf showErrorMessage:LCLocalized(@"Another operation is in progress. Please try again later.")];
+    });
 }
 - (void)pickGitHubAsset:(NSArray<NSString *> *)names repo:(NSString *)repo {
-    UIAlertController *sheet = [UIAlertController alertControllerWithTitle:LCLocalized(@"选择资源")
-                                                                   message:LCLocalized(@"这个仓库的 Release 历史里有多个插件，请选择要导入的 .dylib。")
-                                                            preferredStyle:UIAlertControllerStyleActionSheet];
     __weak typeof(self) weakSelf = self;
-    for (NSString *name in names) {
-        [sheet addAction:[UIAlertAction actionWithTitle:name style:UIAlertActionStyleDefault handler:^(__unused UIAlertAction *action) {
-            [weakSelf importGitHubAsset:name repo:repo];
-        }]];
-    }
-    [sheet addAction:[UIAlertAction actionWithTitle:LCLocalized(@"取消") style:UIAlertActionStyleCancel handler:nil]];
-    sheet.popoverPresentationController.sourceView = self.tableView;
-    sheet.popoverPresentationController.sourceRect = CGRectMake(CGRectGetMidX(self.tableView.bounds), CGRectGetMidY(self.tableView.bounds), 1, 1);
-    [self presentViewController:sheet animated:YES completion:nil];
+    LCUpdaterPushChoiceWhenFree(self, LCLocalized(@"Choose Asset"), names, ^(NSInteger index) {
+        [weakSelf importGitHubAsset:names[(NSUInteger)index] repo:repo];
+    });
 }
 - (void)importGitHubAsset:(NSString *)assetName repo:(NSString *)repo {
-    UIAlertController *wait = [UIAlertController alertControllerWithTitle:LCLocalized(@"正在导入")
-                                                                  message:LCLocalized(@"正在下载…")
-                                                           preferredStyle:UIAlertControllerStyleAlert];
-    // Same as importFromURL: capture the folder before the block; do not
-    // read _folder through weakSelf inside it.
+    UIViewController *wait = LCUpdaterMakeWaitingCard(LCLocalized(@"Importing"), LCLocalized(@"Downloading…"));
+    // Capture the folder before the block; do not read _folder
+    // through weakSelf inside it. The import writes into this
+    // folder, so it takes the folder guard (conflicts with an
+    // install/rollback/sign touching the same destination).
     NSString *folder = _folder;
+    if (!LCUpdaterBeginWaitingOperation(
+            LCUpdaterFolderGuardKey(folder), wait)) {
+        [self showErrorMessage:LCLocalized(@"Another operation is in progress. Please try again later.")];
+        return;
+    }
     __weak typeof(self) weakSelf = self;
-    [self presentViewController:wait animated:YES completion:^{
+    LCUpdaterPresentWaitingAlert(self, wait, ^{
         [[LCUpdaterSelfUpdate sharedUpdater] fetchLatestReleaseForRepo:repo
                                                              assetName:assetName
                                                     preferredAssetName:nil
@@ -12182,19 +18934,20 @@ static void LCUpdaterOpenSourceManagement(UITabBarController *tabs) {
                                                             completion:^(LCUpdaterSelfUpdateInfo *info, NSError *error) {
             LCUpdaterTweaksViewController *controller = weakSelf;
             if (!controller) {
+                LCUpdaterDismissWaitingAlert(wait, nil);
                 return;
             }
             if (error || !info) {
-                [wait dismissViewControllerAnimated:YES completion:^{
+                LCUpdaterDismissWaitingAlert(wait, ^{
                     [controller showError:error];
-                }];
+                });
                 return;
             }
             NSURL *assetURL = info.apiAssetURL ?: info.browserDownloadURL;
             if (!assetURL) {
-                [wait dismissViewControllerAnimated:YES completion:^{
-                    [controller showErrorMessage:LCLocalized(@"没有找到可用的 .dylib Release。")];
-                }];
+                LCUpdaterDismissWaitingAlert(wait, ^{
+                    [controller showErrorMessage:LCLocalized(@"No usable .dylib Release was found.")];
+                });
                 return;
             }
             // Same URL/Accept choice as the tweak-update install
@@ -12206,22 +18959,23 @@ static void LCUpdaterOpenSourceManagement(UITabBarController *tabs) {
                 dispatch_async(dispatch_get_main_queue(), ^{
                     LCUpdaterTweaksViewController *controller = weakSelf;
                     if (!controller) {
+                        LCUpdaterDismissWaitingAlert(wait, nil);
                         return;
                     }
                     if (downloadError) {
-                        [wait dismissViewControllerAnimated:YES completion:^{
+                        LCUpdaterDismissWaitingAlert(wait, ^{
                             [controller showError:downloadError];
-                        }];
+                        });
                         return;
                     }
                     if (status >= 400 || !data.length) {
-                        [wait dismissViewControllerAnimated:YES completion:^{
-                            [controller showErrorMessage:LCLocalizedFormat(@"下载失败（HTTP %ld）。", (long)status)];
-                        }];
+                        LCUpdaterDismissWaitingAlert(wait, ^{
+                            [controller showErrorMessage:LCLocalizedFormat(@"Download failed (HTTP %ld).", (long)status)];
+                        });
                         return;
                     }
                     [[LCUpdaterTweakManager sharedManager] importDylibData:data fileName:assetName intoFolder:folder completion:^(LCUpdaterTweakItem *item, NSError *importError) {
-                        [wait dismissViewControllerAnimated:YES completion:^{
+                        LCUpdaterDismissWaitingAlert(wait, ^{
                             LCUpdaterTweaksViewController *controller = weakSelf;
                             if (!controller) {
                                 return;
@@ -12252,12 +19006,15 @@ static void LCUpdaterOpenSourceManagement(UITabBarController *tabs) {
                             [controller offerSaveGitHubSourceForItem:item repo:repo version:info.version completion:^{
                                 [weakController showImportFinishedForItems:@[item]];
                             }];
-                        }];
+                        });
                     }];
                 });
             }];
         }];
-    }];
+    }, ^{
+        // Waiting card never presented: work did not start.
+        [weakSelf showErrorMessage:LCLocalized(@"Another operation is in progress. Please try again later.")];
+    });
 }
 - (void)offerSaveGitHubSourceForItem:(LCUpdaterTweakItem *)item repo:(NSString *)repo version:(NSString *)version completion:(nullable void (^)(void))completion {
     if ([[LCUpdaterTweakManager sharedManager] sourceForRelativePath:item.relativePath]) {
@@ -12266,32 +19023,35 @@ static void LCUpdaterOpenSourceManagement(UITabBarController *tabs) {
         }
         return;
     }
-    UIAlertController *alert = [UIAlertController alertControllerWithTitle:LCLocalized(@"保存更新源？")
-                                                                   message:LCLocalizedFormat(@"是否为 %@ 保存更新源？以后可以直接检查更新。", item.displayName)
+    UIAlertController *alert = [UIAlertController alertControllerWithTitle:LCLocalized(@"Save Update Source?")
+                                                                   message:LCLocalizedFormat(@"Save an update source for %@? You can then check for updates directly.", item.displayName)
                                                             preferredStyle:UIAlertControllerStyleAlert];
-    [alert addAction:[UIAlertAction actionWithTitle:LCLocalized(@"不用") style:UIAlertActionStyleCancel handler:^(__unused UIAlertAction *action) {
+    [alert addAction:[UIAlertAction actionWithTitle:LCLocalized(@"Not Now") style:UIAlertActionStyleCancel handler:^(__unused UIAlertAction *action) {
         if (completion) {
             completion();
         }
     }]];
     __weak typeof(self) weakSelf = self;
-    [alert addAction:[UIAlertAction actionWithTitle:LCLocalized(@"保存") style:UIAlertActionStyleDefault handler:^(__unused UIAlertAction *action) {
+    [alert addAction:[UIAlertAction actionWithTitle:LCLocalized(@"Save") style:UIAlertActionStyleDefault handler:^(__unused UIAlertAction *action) {
         [weakSelf openSourceEditorForItem:item presetKind:@"github" presetURL:nil presetRepo:repo presetVersion:version afterEditorDismissed:completion];
     }]];
-    [self presentViewController:alert animated:YES completion:nil];
+    LCUpdaterPresentResult(self, alert);
 }
 - (void)importFromURL:(NSURL *)url {
-    UIAlertController *wait = [UIAlertController alertControllerWithTitle:LCLocalized(@"正在导入")
-                                                                  message:LCLocalized(@"正在下载…")
-                                                           preferredStyle:UIAlertControllerStyleAlert];
+    UIViewController *wait = LCUpdaterMakeWaitingCard(LCLocalized(@"Importing"), LCLocalized(@"Downloading…"));
     // Capture the folder now: _folder must not be read through weakSelf
     // inside the completion block (the compiler forbids dereferencing a
-    // __weak pointer's ivar).
+    // __weak pointer's ivar). Folder guard: see importGitHubAsset.
     NSString *folder = _folder;
+    if (!LCUpdaterBeginWaitingOperation(
+            LCUpdaterFolderGuardKey(folder), wait)) {
+        [self showErrorMessage:LCLocalized(@"Another operation is in progress. Please try again later.")];
+        return;
+    }
     __weak typeof(self) weakSelf = self;
-    [self presentViewController:wait animated:YES completion:^{
+    LCUpdaterPresentWaitingAlert(self, wait, ^{
         [[LCUpdaterTweakManager sharedManager] importFromURL:url intoFolder:folder completion:^(NSArray<LCUpdaterTweakItem *> *items, NSString *kind, NSError *error) {
-            [wait dismissViewControllerAnimated:YES completion:^{
+            LCUpdaterDismissWaitingAlert(wait, ^{
                 LCUpdaterTweaksViewController *controller = weakSelf;
                 if (!controller) {
                     return;
@@ -12324,9 +19084,12 @@ static void LCUpdaterOpenSourceManagement(UITabBarController *tabs) {
                 } else {
                     afterOffer();
                 }
-            }];
+            });
         }];
-    }];
+    }, ^{
+        // Waiting card never presented: work did not start.
+        [weakSelf showErrorMessage:LCLocalized(@"Another operation is in progress. Please try again later.")];
+    });
 }
 - (void)offerSaveSourceForItem:(LCUpdaterTweakItem *)item kind:(NSString *)kind urlString:(NSString *)urlString completion:(nullable void (^)(void))completion {
     if ([[LCUpdaterTweakManager sharedManager] sourceForRelativePath:item.relativePath]) {
@@ -12335,19 +19098,19 @@ static void LCUpdaterOpenSourceManagement(UITabBarController *tabs) {
         }
         return;
     }
-    UIAlertController *alert = [UIAlertController alertControllerWithTitle:LCLocalized(@"保存更新源？")
-                                                                   message:LCLocalizedFormat(@"是否为 %@ 保存更新源？以后可以直接检查更新。", item.displayName)
+    UIAlertController *alert = [UIAlertController alertControllerWithTitle:LCLocalized(@"Save Update Source?")
+                                                                   message:LCLocalizedFormat(@"Save an update source for %@? You can then check for updates directly.", item.displayName)
                                                             preferredStyle:UIAlertControllerStyleAlert];
-    [alert addAction:[UIAlertAction actionWithTitle:LCLocalized(@"不用") style:UIAlertActionStyleCancel handler:^(__unused UIAlertAction *action) {
+    [alert addAction:[UIAlertAction actionWithTitle:LCLocalized(@"Not Now") style:UIAlertActionStyleCancel handler:^(__unused UIAlertAction *action) {
         if (completion) {
             completion();
         }
     }]];
     __weak typeof(self) weakSelf = self;
-    [alert addAction:[UIAlertAction actionWithTitle:LCLocalized(@"保存") style:UIAlertActionStyleDefault handler:^(__unused UIAlertAction *action) {
+    [alert addAction:[UIAlertAction actionWithTitle:LCLocalized(@"Save") style:UIAlertActionStyleDefault handler:^(__unused UIAlertAction *action) {
         [weakSelf openSourceEditorForItem:item presetKind:kind presetURL:urlString presetRepo:nil presetVersion:nil afterEditorDismissed:completion];
     }]];
-    [self presentViewController:alert animated:YES completion:nil];
+    LCUpdaterPresentResult(self, alert);
 }
 - (void)openSourceEditorForItem:(LCUpdaterTweakItem *)item presetKind:(NSString *)kind presetURL:(NSString *)url presetRepo:(NSString *)repo presetVersion:(NSString *)version afterEditorDismissed:(nullable void (^)(void))afterDismissed {
     LCUpdaterTweakSourceViewController *page = [[LCUpdaterTweakSourceViewController alloc] initWithItem:item presetKind:kind presetURL:url presetRepo:repo];
@@ -12367,31 +19130,35 @@ static void LCUpdaterOpenSourceManagement(UITabBarController *tabs) {
         [controller checkUpdateForItem:item];
     };
     UINavigationController *nav = [[UINavigationController alloc] initWithRootViewController:page];
-    [self presentViewController:nav animated:YES completion:nil];
+    LCUpdaterPresentResult(self, nav);
 }
 - (void)signAllTapped {
-    UIAlertController *wait = [UIAlertController alertControllerWithTitle:LCLocalized(@"正在签名")
-                                                                  message:LCLocalized(@"正在为当前文件夹的插件签名…")
-                                                           preferredStyle:UIAlertControllerStyleAlert];
-    // Same as importFromURL: capture the folder before the block; do not
-    // read _folder through weakSelf inside it.
+    UIViewController *wait = LCUpdaterMakeWaitingCard(LCLocalized(@"Signing"), LCLocalized(@"Signing tweaks in this folder…"));
     NSString *folder = _folder;
+    if (!LCUpdaterBeginWaitingOperation(
+            LCUpdaterFolderGuardKey(folder), wait)) {
+        [self showErrorMessage:LCLocalized(@"Another operation is in progress. Please try again later.")];
+        return;
+    }
     __weak typeof(self) weakSelf = self;
-    [self presentViewController:wait animated:YES completion:^{
+    LCUpdaterPresentWaitingAlert(self, wait, ^{
         [[LCUpdaterTweakManager sharedManager] signAllInFolder:folder completion:^(BOOL success, NSString *message) {
-            [wait dismissViewControllerAnimated:YES completion:^{
+            LCUpdaterDismissWaitingAlert(wait, ^{
                 LCUpdaterTweaksViewController *controller = weakSelf;
                 if (!controller) {
                     return;
                 }
-                UIAlertController *result = [UIAlertController alertControllerWithTitle:success ? LCLocalized(@"签名完成") : LCLocalized(@"签名失败")
+                UIAlertController *result = [UIAlertController alertControllerWithTitle:success ? LCLocalized(@"Signing Complete") : LCLocalized(@"Signing Failed")
                                                                                 message:message
                                                                          preferredStyle:UIAlertControllerStyleAlert];
-                [result addAction:[UIAlertAction actionWithTitle:LCLocalized(@"好") style:UIAlertActionStyleDefault handler:nil]];
-                [controller presentViewController:result animated:YES completion:nil];
-            }];
+                [result addAction:[UIAlertAction actionWithTitle:LCLocalized(@"OK") style:UIAlertActionStyleDefault handler:nil]];
+                LCUpdaterPresentResult(controller, result);
+            });
         }];
-    }];
+    }, ^{
+        // Waiting card never presented: work did not start.
+        [weakSelf showErrorMessage:LCLocalized(@"Another operation is in progress. Please try again later.")];
+    });
 }
 @end
 
@@ -12438,26 +19205,26 @@ static NSString *LCUpdaterTweakSourceKindName(LCUpdaterTweakSource *source) {
         return @"GitHub";
     }
     if ([source.kind isEqualToString:@"direct"]) {
-        return LCLocalized(@"直链");
+        return LCLocalized(@"Direct URL");
     }
     if ([source.kind isEqualToString:@"deb"]) {
         return @".deb";
     }
-    return LCLocalized(@"未知的更新源类型。");
+    return LCLocalized(@"Unknown update source type.");
 }
 
 static NSString *LCUpdaterTweakSourceDescription(LCUpdaterTweakSource *source) {
     if (!source) {
-        return LCLocalized(@"未设置更新源");
+        return LCLocalized(@"No update source");
     }
     NSString *kind = LCUpdaterTweakSourceKindName(source);
     if ([source.kind isEqualToString:@"github"]) {
-        NSString *repo = source.repo.length ? source.repo : LCLocalized(@"未知");
+        NSString *repo = source.repo.length ? source.repo : LCLocalized(@"Unknown");
         return source.assetName.length
             ? [NSString stringWithFormat:@"%@ · %@ · %@", kind, repo, source.assetName]
             : [NSString stringWithFormat:@"%@ · %@", kind, repo];
     }
-    NSString *url = source.urlString.length ? source.urlString : LCLocalized(@"未知");
+    NSString *url = source.urlString.length ? source.urlString : LCLocalized(@"Unknown");
     return [NSString stringWithFormat:@"%@ · %@", kind, url];
 }
 
@@ -12517,29 +19284,29 @@ static UIView *LCMakeTweakSummaryHeader(CGFloat width,
     status.adjustsFontForContentSizeCategory = YES;
     status.numberOfLines = 2;
     if (item.isFolder) {
-        status.text = LCLocalizedFormat(@"%lu 个插件", (unsigned long)folderCount);
+        status.text = LCLocalizedFormat(@"Tweaks: %lu", (unsigned long)folderCount);
         status.textColor = [UIColor secondaryLabelColor];
     } else if (item.isTweakLoader) {
-        status.text = LCLocalized(@"LiveContainer 自带");
+        status.text = LCLocalized(@"Built into LiveContainer");
         status.textColor = [UIColor secondaryLabelColor];
     } else if (!item.isEnabled) {
-        status.text = LCLocalized(@"已停用");
+        status.text = LCLocalized(@"Disabled");
         status.textColor = [UIColor systemOrangeColor];
     } else if (updateInfo.available) {
-        NSString *version = updateInfo.version.length ? updateInfo.version : LCLocalized(@"新版本");
-        status.text = LCLocalizedFormat(@"可更新到 %@", version);
+        NSString *version = updateInfo.version.length ? updateInfo.version : LCLocalized(@"new version");
+        status.text = LCLocalizedFormat(@"Update available: %@", version);
         status.textColor = [UIColor systemBlueColor];
     } else if (updateInfo) {
-        status.text = LCLocalized(@"已是最新版本");
+        status.text = LCLocalized(@"Up to Date");
         status.textColor = [UIColor systemGreenColor];
     } else if (source) {
-        status.text = LCLocalized(@"已启用");
+        status.text = LCLocalized(@"Enabled");
         status.textColor = [UIColor secondaryLabelColor];
     } else if (item.isFramework) {
         status.text = LCLocalized(@"Framework");
         status.textColor = [UIColor secondaryLabelColor];
     } else {
-        status.text = LCLocalized(@"未设置更新源");
+        status.text = LCLocalized(@"No update source");
         status.textColor = [UIColor systemOrangeColor];
     }
 
@@ -12593,7 +19360,7 @@ static UIView *LCMakeTweakSummaryHeader(CGFloat width,
 
 - (void)viewDidLoad {
     [super viewDidLoad];
-    self.title = LCLocalized(@"管理");
+    self.title = LCLocalized(@"Manage");
     self.navigationItem.largeTitleDisplayMode = UINavigationItemLargeTitleDisplayModeNever;
     self.view.backgroundColor = [UIColor systemGroupedBackgroundColor];
     self.tableView.rowHeight = UITableViewAutomaticDimension;
@@ -12725,21 +19492,21 @@ static UIView *LCMakeTweakSummaryHeader(CGFloat width,
 
 - (NSString *)updateStatusText {
     if (!_source) {
-        return LCLocalized(@"未设置更新源");
+        return LCLocalized(@"No update source");
     }
     if (!_updateInfo) {
-        return LCLocalized(@"尚未检查");
+        return LCLocalized(@"Not checked yet");
     }
     if (_updateInfo.available) {
-        NSString *version = _updateInfo.version.length ? _updateInfo.version : LCLocalized(@"新版本");
-        return LCLocalizedFormat(@"可更新到 %@", version);
+        NSString *version = _updateInfo.version.length ? _updateInfo.version : LCLocalized(@"new version");
+        return LCLocalizedFormat(@"Update available: %@", version);
     }
-    return LCLocalized(@"已是最新版本");
+    return LCLocalized(@"Up to Date");
 }
 
 - (NSString *)typeText {
     if (_item.isFolder) {
-        return LCLocalized(@"文件夹");
+        return LCLocalized(@"Folder");
     }
     if (_item.isTweakLoader) {
         return @"TweakLoader";
@@ -12747,7 +19514,7 @@ static UIView *LCMakeTweakSummaryHeader(CGFloat width,
     if (_item.isFramework) {
         return LCLocalized(@"Framework");
     }
-    return _item.isGlobal ? LCLocalized(@"全局插件") : LCLocalized(@"文件夹插件");
+    return _item.isGlobal ? LCLocalized(@"Global Tweak") : LCLocalized(@"Folder Tweak");
 }
 
 - (NSInteger)numberOfSectionsInTableView:(UITableView *)tableView {
@@ -12774,38 +19541,19 @@ static UIView *LCMakeTweakSummaryHeader(CGFloat width,
     (void)tableView;
     switch ([self sectionKind:section]) {
         case LCUpdaterTweakManageSectionUpdates:
-            return LCLocalized(@"更新");
+            return LCLocalized(@"Update");
         case LCUpdaterTweakManageSectionSource:
-            return LCLocalized(@"更新源");
+            return LCLocalized(@"Update Source");
         case LCUpdaterTweakManageSectionInfo:
-            return _item.isFolder ? LCLocalized(@"文件夹信息") : LCLocalized(@"插件信息");
+            return _item.isFolder ? LCLocalized(@"Folder Info") : LCLocalized(@"Tweak Info");
         case LCUpdaterTweakManageSectionActions:
-            return LCLocalized(@"危险操作");
+            return LCLocalized(@"Danger Zone");
     }
     return nil;
 }
 
 - (NSString *)tableView:(UITableView *)tableView titleForFooterInSection:(NSInteger)section {
-    (void)tableView;
-    switch ([self sectionKind:section]) {
-        case LCUpdaterTweakManageSectionUpdates:
-            return LCLocalized(@"检查会使用当前更新源比较版本和文件哈希。");
-        case LCUpdaterTweakManageSectionSource:
-            return LCLocalized(@"设置更新源后可以检查并安装新版本。");
-        case LCUpdaterTweakManageSectionInfo:
-            if (_item.isTweakLoader) {
-                return LCLocalized(@"TweakLoader.dylib 是 LiveContainer 自带的加载器，不能停用、删除或更新。");
-            }
-            if (_item.isFolder) {
-                return LCLocalized(@"这个文件夹里的插件只会在使用它的 App 启动时加载。");
-            }
-            if (_item.isGlobal) {
-                return LCLocalized(@"全局插件会加载到所有 App。停用只是改名（加 .disabled 后缀），不会删除文件。");
-            }
-            return LCLocalized(@"文件夹插件只会在使用这个文件夹的 App 启动时加载。");
-        case LCUpdaterTweakManageSectionActions:
-            return nil;
-    }
+    (void)tableView; (void)section;
     return nil;
 }
 
@@ -12817,7 +19565,7 @@ static UIView *LCMakeTweakSummaryHeader(CGFloat width,
     }
     if (row == LCUpdaterTweakManageUpdateStatus) {
         LCUpdaterStyleManageCell(cell, @"arrow.triangle.2.circlepath", [UIColor secondaryLabelColor], [UIColor labelColor]);
-        cell.textLabel.text = LCLocalized(@"更新状态");
+        cell.textLabel.text = LCLocalized(@"Update Status");
         cell.detailTextLabel.text = [self updateStatusText];
         cell.accessoryView = nil;
         cell.selectionStyle = UITableViewCellSelectionStyleNone;
@@ -12825,17 +19573,17 @@ static UIView *LCMakeTweakSummaryHeader(CGFloat width,
     }
     if (row == LCUpdaterTweakManageUpdateCheck) {
         LCUpdaterStyleManageCell(cell, @"magnifyingglass", [UIColor systemBlueColor], [UIColor systemBlueColor]);
-        cell.textLabel.text = LCLocalized(@"检查更新");
+        cell.textLabel.text = LCLocalized(@"Check for Updates");
         if (_checking) {
             UIActivityIndicatorView *spinner =
                 [[UIActivityIndicatorView alloc] initWithActivityIndicatorStyle:UIActivityIndicatorViewStyleMedium];
             [spinner startAnimating];
             cell.accessoryView = spinner;
-            cell.detailTextLabel.text = LCLocalized(@"正在检查更新");
+            cell.detailTextLabel.text = LCLocalized(@"Checking for Updates");
             cell.selectionStyle = UITableViewCellSelectionStyleNone;
         } else {
             cell.accessoryView = nil;
-            cell.detailTextLabel.text = LCLocalized(@"使用当前更新源检查新版本");
+            cell.detailTextLabel.text = nil;
         }
         return cell;
     }
@@ -12843,21 +19591,21 @@ static UIView *LCMakeTweakSummaryHeader(CGFloat width,
         // 1.5.16: roll back to the newest pre-update backup.
         LCUpdaterStyleManageCell(cell, @"arrow.uturn.backward", [UIColor systemBlueColor], [UIColor systemBlueColor]);
         cell.accessoryView = nil;
-        cell.textLabel.text = LCLocalized(@"回退到上一版本");
-        cell.detailTextLabel.text = LCLocalizedFormat(@"备份于 %@", LCFormatDateTime(_latestBackupDate));
+        cell.textLabel.text = LCLocalized(@"Roll Back to Previous Version");
+        cell.detailTextLabel.text = LCLocalizedFormat(@"Backed up on %@", LCFormatDateTime(_latestBackupDate));
         return cell;
     }
     LCUpdaterStyleManageCell(cell, @"arrow.down.circle", [UIColor systemBlueColor], [UIColor systemBlueColor]);
     cell.accessoryView = nil;
-    NSString *version = _updateInfo.version.length ? _updateInfo.version : LCLocalized(@"新版本");
-    cell.textLabel.text = LCLocalizedFormat(@"更新到 %@", version);
+    NSString *version = _updateInfo.version.length ? _updateInfo.version : LCLocalized(@"new version");
+    cell.textLabel.text = LCLocalizedFormat(@"Update to %@", version);
     NSMutableArray<NSString *> *meta = [NSMutableArray array];
     NSString *size = LCFormatSize(_updateInfo.size);
     if (size.length) {
         [meta addObject:size];
     }
     if (_updateInfo.unknownInstalled) {
-        [meta addObject:LCLocalized(@"当前版本未知")];
+        [meta addObject:LCLocalized(@"Current version unknown")];
     }
     cell.detailTextLabel.text = [meta componentsJoinedByString:@" · "];
     return cell;
@@ -12871,15 +19619,15 @@ static UIView *LCMakeTweakSummaryHeader(CGFloat width,
     }
     if (row == LCUpdaterTweakManageSourceStatus) {
         LCUpdaterStyleManageCell(cell, @"link", [UIColor secondaryLabelColor], [UIColor labelColor]);
-        cell.textLabel.text = LCLocalized(@"当前更新源");
+        cell.textLabel.text = LCLocalized(@"Current Update Source");
         cell.detailTextLabel.text = LCUpdaterTweakSourceDescription(_source);
         cell.selectionStyle = UITableViewCellSelectionStyleNone;
         return cell;
     }
     LCUpdaterStyleManageCell(cell, _source ? @"pencil" : @"plus.circle",
                              [UIColor systemBlueColor], [UIColor systemBlueColor]);
-    cell.textLabel.text = _source ? LCLocalized(@"编辑更新源") : LCLocalized(@"设置更新源");
-    cell.detailTextLabel.text = LCUpdaterTweakSourceKindName(_source) ?: LCLocalized(@"GitHub / 直链 / .deb");
+    cell.textLabel.text = _source ? LCLocalized(@"Edit Update Source") : LCLocalized(@"Set Update Source");
+    cell.detailTextLabel.text = nil;
     return cell;
 }
 
@@ -12895,43 +19643,43 @@ static UIView *LCMakeTweakSummaryHeader(CGFloat width,
     switch (row) {
         case LCUpdaterTweakManageInfoVersion:
             symbol = @"tag";
-            title = LCLocalized(@"当前版本");
-            detail = _source.installedVersion.length ? _source.installedVersion : LCLocalized(@"未知版本");
+            title = LCLocalized(@"Current Version");
+            detail = _source.installedVersion.length ? _source.installedVersion : LCLocalized(@"Unknown Version");
             break;
         case LCUpdaterTweakManageInfoFileName:
             symbol = @"doc";
-            title = LCLocalized(@"文件名称");
+            title = LCLocalized(@"File Name");
             detail = _item.fileName;
             break;
         case LCUpdaterTweakManageInfoPath:
             symbol = @"folder";
-            title = _item.isFolder ? LCLocalized(@"路径") : LCLocalized(@"文件路径");
+            title = _item.isFolder ? LCLocalized(@"Path") : LCLocalized(@"File Path");
             detail = _item.relativePath;
             break;
         case LCUpdaterTweakManageInfoSize:
             symbol = @"internaldrive";
-            title = LCLocalized(@"文件大小");
+            title = LCLocalized(@"File Size");
             detail = LCFormatSize(_item.size) ?: @"—";
             break;
         case LCUpdaterTweakManageInfoModified:
             symbol = @"clock";
-            title = LCLocalized(@"修改时间");
+            title = LCLocalized(@"Modified");
             detail = LCFormatDate(_item.modificationDate) ?: @"—";
             break;
         case LCUpdaterTweakManageInfoState:
             symbol = @"power";
-            title = LCLocalized(@"启用状态");
-            detail = _item.isEnabled ? LCLocalized(@"已启用") : LCLocalized(@"已停用");
+            title = LCLocalized(@"Enabled State");
+            detail = _item.isEnabled ? LCLocalized(@"Enabled") : LCLocalized(@"Disabled");
             break;
         case LCUpdaterTweakManageInfoType:
             symbol = @"square.stack.3d.up";
-            title = LCLocalized(@"类型");
+            title = LCLocalized(@"Type");
             detail = [self typeText];
             break;
         case LCUpdaterTweakManageInfoFolderCount:
             symbol = @"square.grid.2x2";
-            title = LCLocalized(@"包含插件");
-            detail = LCLocalizedFormat(@"%lu 个插件", (unsigned long)_folderCount);
+            title = LCLocalized(@"Tweaks Inside");
+            detail = LCLocalizedFormat(@"Tweaks: %lu", (unsigned long)_folderCount);
             break;
     }
     LCUpdaterStyleManageCell(cell, symbol, [UIColor secondaryLabelColor], [UIColor labelColor]);
@@ -12952,16 +19700,9 @@ static UIView *LCMakeTweakSummaryHeader(CGFloat width,
                              deleteRow ? @"trash" : @"pencil",
                              deleteRow ? [UIColor systemRedColor] : [UIColor systemBlueColor],
                              deleteRow ? [UIColor systemRedColor] : [UIColor systemBlueColor]);
-    cell.textLabel.text = deleteRow ? LCLocalized(@"删除") : LCLocalized(@"重命名");
-    if (deleteRow) {
-        cell.detailTextLabel.text = _item.isFolder
-            ? LCLocalized(@"会删除整个文件夹及里面的插件。")
-            : LCLocalized(@"会从 Tweaks 文件夹删除这个插件。");
-    } else {
-        cell.detailTextLabel.text = _item.isFolder
-            ? LCLocalized(@"重命名文件夹后，使用它的 App 需要重新选择文件夹。")
-            : nil;
-    }
+    cell.textLabel.text = deleteRow ? LCLocalized(@"Delete") : LCLocalized(@"Rename");
+    // Warnings live in the confirmation alerts, not repeated here.
+    cell.detailTextLabel.text = nil;
     return cell;
 }
 
@@ -13019,6 +19760,17 @@ static UIView *LCMakeTweakSummaryHeader(CGFloat width,
     }
 }
 
+- (UIContextMenuConfiguration *)tableView:(UITableView *)tableView
+    contextMenuConfigurationForRowAtIndexPath:(NSIndexPath *)indexPath
+                                        point:(CGPoint)point {
+    (void)tableView; (void)point;
+    if ([self sectionKind:indexPath.section] != LCUpdaterTweakManageSectionSource ||
+        indexPath.row != LCUpdaterTweakManageSourceStatus) {
+        return nil;
+    }
+    return LCUpdaterTweakSourceCopyMenu(_source);
+}
+
 - (void)notifyChange {
     if (_onChange) {
         _onChange();
@@ -13029,22 +19781,21 @@ static UIView *LCMakeTweakSummaryHeader(CGFloat width,
     UIAlertController *alert = [UIAlertController alertControllerWithTitle:title
                                                                    message:message
                                                             preferredStyle:UIAlertControllerStyleAlert];
-    [alert addAction:[UIAlertAction actionWithTitle:LCLocalized(@"好")
+    [alert addAction:[UIAlertAction actionWithTitle:LCLocalized(@"OK")
                                              style:UIAlertActionStyleDefault
                                            handler:nil]];
-    UIViewController *host = self.presentedViewController ?: self;
-    [host presentViewController:alert animated:YES completion:nil];
+    LCUpdaterPresentResult(self, alert);
 }
 
 - (void)showError:(NSError *)error {
-    [self showAlertWithTitle:LCLocalized(@"操作失败")
-                     message:error.localizedDescription ?: LCLocalized(@"未知错误")];
+    [self showAlertWithTitle:LCLocalized(@"Operation Failed")
+                     message:error.localizedDescription ?: LCLocalized(@"Unknown Error")];
 }
 
 - (void)checkForUpdates {
     if (!_source) {
-        [self showAlertWithTitle:LCLocalized(@"未设置更新源")
-                         message:LCLocalized(@"请先设置更新源。")];
+        [self showAlertWithTitle:LCLocalized(@"No update source")
+                         message:LCLocalized(@"Set an update source first.")];
         return;
     }
     if (_checking) {
@@ -13094,11 +19845,11 @@ static UIView *LCMakeTweakSummaryHeader(CGFloat width,
     NSString *currentFingerprint = [LCUpdaterTweakManager fingerprintForSource:source];
     if (info.sourceFingerprint.length && ![info.sourceFingerprint isEqualToString:currentFingerprint]) {
         [[LCUpdaterTweakManager sharedManager] discardCachedUpdateResultsForRelativePath:item.relativePath];
-        UIAlertController *changed = [UIAlertController alertControllerWithTitle:LCLocalized(@"操作失败")
-                                                                        message:LCLocalized(@"这个插件的更新源已更改，请重新检查更新。")
+        UIAlertController *changed = [UIAlertController alertControllerWithTitle:LCLocalized(@"Operation Failed")
+                                                                        message:LCLocalized(@"This tweak's update source changed. Please check for updates again.")
                                                                  preferredStyle:UIAlertControllerStyleAlert];
         __weak typeof(self) weakSelf = self;
-        [changed addAction:[UIAlertAction actionWithTitle:LCLocalized(@"好")
+        [changed addAction:[UIAlertAction actionWithTitle:LCLocalized(@"OK")
                                                    style:UIAlertActionStyleDefault
                                                  handler:^(__unused UIAlertAction *action) {
             [weakSelf checkForUpdates];
@@ -13106,48 +19857,92 @@ static UIView *LCMakeTweakSummaryHeader(CGFloat width,
         [self presentViewController:changed animated:YES completion:nil];
         return;
     }
-    NSString *oldLabel = source.installedVersion.length ? source.installedVersion : LCLocalized(@"未知版本");
-    NSString *newLabel = info.version.length ? info.version : LCLocalized(@"新版本");
-    if (info.sha256.length && !info.version.length) {
-        newLabel = [NSString stringWithFormat:@"%@…", [info.sha256 substringToIndex:MIN(8, info.sha256.length)]];
-    }
-    NSMutableArray<NSString *> *lines = [NSMutableArray array];
-    [lines addObject:LCLocalizedFormat(@"%@：%@ → %@", item.displayName, oldLabel, newLabel)];
-    if (info.size) {
-        [lines addObject:LCLocalizedFormat(@"大小：%@", LCFormatSize(info.size))];
-    }
-    if (info.unknownInstalled) {
-        [lines addObject:LCLocalized(@"当前版本未知，将直接安装最新版。")];
-    }
-    UIAlertController *alert = [UIAlertController alertControllerWithTitle:LCLocalized(@"更新插件")
-                                                                   message:[lines componentsJoinedByString:@"\n"]
-                                                            preferredStyle:UIAlertControllerStyleAlert];
+    // Download first, confirm after, then replace — same flow as
+    // the Tweaks list. The Manage page used to confirm first with a
+    // plain alert and only then download, so cancelling after a
+    // long download was impossible and the sheet/notes never showed.
     [[LCUpdaterTweakManager sharedManager] pinUpdateResult:info];
     __weak typeof(self) weakSelf = self;
-    [alert addAction:[UIAlertAction actionWithTitle:LCLocalized(@"取消")
-                                             style:UIAlertActionStyleCancel
-                                           handler:^(__unused UIAlertAction *action) {
-        [[LCUpdaterTweakManager sharedManager] unpinUpdateResult:info];
-    }]];
-    [alert addAction:[UIAlertAction actionWithTitle:LCLocalized(@"更新")
-                                             style:UIAlertActionStyleDefault
-                                           handler:^(__unused UIAlertAction *action) {
-        [weakSelf startInstallForItem:item info:info];
-    }]];
-    [self presentViewController:alert animated:YES completion:nil];
+    void (^presentSheet)(void) = ^{
+        LCUpdaterTweakManageViewController *controller = weakSelf;
+        if (!controller) {
+            [[LCUpdaterTweakManager sharedManager] unpinUpdateResult:info];
+            return;
+        }
+        NSString *oldLabel = source.installedVersion.length ? source.installedVersion : LCLocalized(@"Unknown Version");
+        NSString *newLabel = info.version.length ? info.version : LCLocalized(@"new version");
+        if (info.sha256.length && !info.version.length) {
+            newLabel = [NSString stringWithFormat:@"%@…", [info.sha256 substringToIndex:MIN(8, info.sha256.length)]];
+        }
+        LCUpdaterConfirmInstallViewController *sheet =
+            [[LCUpdaterConfirmInstallViewController alloc] init];
+        sheet.appName = item.displayName;
+        sheet.subtitle = LCUpdaterTweakSourceDescription(source);
+        sheet.fromVersion = oldLabel;
+        sheet.toVersion = newLabel;
+        sheet.metaLine = info.size
+            ? LCLocalizedFormat(@"Size: %@", LCFormatSize(info.size)) : nil;
+        sheet.notesText = LCUpdaterConfirmNotesText(info.notes);
+        sheet.notesRawText = info.notes;
+        sheet.footnote = info.unknownInstalled
+            ? LCLocalized(@"Current version is unknown; the latest version will be installed.") : nil;
+        sheet.confirmTitle = LCLocalized(@"Update");
+        sheet.iconImage = LCUpdaterTweakSymbol(item);
+        sheet.placeholderSymbol = @"puzzlepiece";
+        sheet.onCancel = ^{
+            [[LCUpdaterTweakManager sharedManager] unpinUpdateResult:info];
+        };
+        sheet.onConfirm = ^{
+            [weakSelf startInstallForItem:item info:info];
+        };
+        LCUpdaterPresentConfirmSheet(controller, sheet);
+    };
+    if ([source.kind isEqualToString:@"github"] && !info.downloadedData.length) {
+        UIViewController *wait = LCUpdaterMakeWaitingCard(LCLocalized(@"Downloading Tweak"), LCLocalized(@"Downloading and verifying…"));
+        if (!LCUpdaterBeginWaitingOperation(
+                LCUpdaterFileGuardKey(item.relativePath), wait)) {
+            [[LCUpdaterTweakManager sharedManager] unpinUpdateResult:info];
+            [self showAlertWithTitle:LCLocalized(@"Operation Failed") message:LCLocalized(@"Another operation is in progress. Please try again later.")];
+            return;
+        }
+        LCUpdaterPresentWaitingAlert(self, wait, ^{
+            [[LCUpdaterTweakManager sharedManager] prepareUpdateForItem:item updateInfo:info
+                                                             completion:^(BOOL prepared, NSString *message) {
+                LCUpdaterDismissWaitingAlert(wait, ^{
+                    if (!prepared) {
+                        [[LCUpdaterTweakManager sharedManager] unpinUpdateResult:info];
+                        [weakSelf showAlertWithTitle:LCLocalized(@"Operation Failed")
+                                             message:message ?: LCLocalized(@"Download Failed")];
+                        return;
+                    }
+                    presentSheet();
+                });
+            }];
+        }, ^{
+            [[LCUpdaterTweakManager sharedManager] unpinUpdateResult:info];
+            [weakSelf showAlertWithTitle:LCLocalized(@"Operation Failed")
+                                 message:LCLocalized(@"Another operation is in progress. Please try again later.")];
+        });
+        return;
+    }
+    presentSheet();
 }
 
 - (void)startInstallForItem:(LCUpdaterTweakItem *)item info:(LCUpdaterTweakUpdateInfo *)info {
-    UIAlertController *wait = [UIAlertController alertControllerWithTitle:LCLocalized(@"正在更新插件")
-                                                                  message:LCLocalized(@"正在下载、校验并重新签名…")
-                                                           preferredStyle:UIAlertControllerStyleAlert];
+    UIViewController *wait = LCUpdaterMakeWaitingCard(LCLocalized(@"Updating Tweak"), LCLocalized(@"Downloading, verifying and re-signing…"));
+    if (!LCUpdaterBeginWaitingOperation(
+            LCUpdaterFileGuardKey(item.relativePath), wait)) {
+        [[LCUpdaterTweakManager sharedManager] unpinUpdateResult:info];
+        [self showAlertWithTitle:LCLocalized(@"Operation Failed") message:LCLocalized(@"Another operation is in progress. Please try again later.")];
+        return;
+    }
     void (^onChange)(void) = _onChange;
     __weak typeof(self) weakSelf = self;
-    [self presentViewController:wait animated:YES completion:^{
+    LCUpdaterPresentWaitingAlert(self, wait, ^{
         [[LCUpdaterTweakManager sharedManager] installUpdateForItem:item updateInfo:info completion:^(BOOL success, NSString *message, BOOL needsRestart) {
             [[LCUpdaterTweakManager sharedManager] unpinUpdateResult:info];
             [[LCUpdaterTweakManager sharedManager] discardCachedUpdateResultsForRelativePath:item.relativePath];
-            [wait dismissViewControllerAnimated:YES completion:^{
+            LCUpdaterDismissWaitingAlert(wait, ^{
                 LCUpdaterTweakManageViewController *controller = weakSelf;
                 if (!controller) {
                     if (onChange) {
@@ -13163,11 +19958,15 @@ static UIView *LCMakeTweakSummaryHeader(CGFloat width,
                     }
                     return;
                 }
-                [controller showAlertWithTitle:success ? LCLocalized(@"更新完成") : LCLocalized(@"更新失败")
+                [controller showAlertWithTitle:success ? LCLocalized(@"Update Complete") : LCLocalized(@"Update Failed")
                                       message:message];
-            }];
+            });
         }];
-    }];
+    }, ^{
+        [[LCUpdaterTweakManager sharedManager] unpinUpdateResult:info];
+        [weakSelf showAlertWithTitle:LCLocalized(@"Operation Failed")
+                             message:LCLocalized(@"Another operation is in progress. Please try again later.")];
+    });
 }
 
 /// 1.5.16: roll back to the newest pre-update backup. The current file is
@@ -13179,14 +19978,14 @@ static UIView *LCMakeTweakSummaryHeader(CGFloat width,
     }
     LCUpdaterTweakItem *item = _item;
     NSString *dateLabel = LCFormatDateTime(_latestBackupDate);
-    UIAlertController *alert = [UIAlertController alertControllerWithTitle:LCLocalized(@"回退插件")
-                                                                   message:LCLocalizedFormat(@"将恢复到 %@ 的备份，当前版本会先备份起来，之后还可以再回退回来。", dateLabel)
+    UIAlertController *alert = [UIAlertController alertControllerWithTitle:LCLocalized(@"Roll Back Tweak")
+                                                                   message:LCLocalizedFormat(@"This will restore the backup from %@. The current version will be backed up first, so you can roll back again afterwards.", dateLabel)
                                                             preferredStyle:UIAlertControllerStyleAlert];
     __weak typeof(self) weakSelf = self;
-    [alert addAction:[UIAlertAction actionWithTitle:LCLocalized(@"取消")
+    [alert addAction:[UIAlertAction actionWithTitle:LCLocalized(@"Cancel")
                                              style:UIAlertActionStyleCancel
                                            handler:nil]];
-    [alert addAction:[UIAlertAction actionWithTitle:LCLocalized(@"回退")
+    [alert addAction:[UIAlertAction actionWithTitle:LCLocalized(@"Roll Back")
                                              style:UIAlertActionStyleDefault
                                            handler:^(__unused UIAlertAction *action) {
         [weakSelf startRollbackForItem:item];
@@ -13195,15 +19994,18 @@ static UIView *LCMakeTweakSummaryHeader(CGFloat width,
 }
 
 - (void)startRollbackForItem:(LCUpdaterTweakItem *)item {
-    UIAlertController *wait = [UIAlertController alertControllerWithTitle:LCLocalized(@"正在回退插件")
-                                                                  message:LCLocalized(@"正在恢复备份并重新签名…")
-                                                           preferredStyle:UIAlertControllerStyleAlert];
+    UIViewController *wait = LCUpdaterMakeWaitingCard(LCLocalized(@"Rolling Back Tweak"), LCLocalized(@"Restoring the backup and re-signing…"));
+    if (!LCUpdaterBeginWaitingOperation(
+            LCUpdaterFileGuardKey(item.relativePath), wait)) {
+        [self showAlertWithTitle:LCLocalized(@"Operation Failed") message:LCLocalized(@"Another operation is in progress. Please try again later.")];
+        return;
+    }
     void (^onChange)(void) = _onChange;
     __weak typeof(self) weakSelf = self;
-    [self presentViewController:wait animated:YES completion:^{
+    LCUpdaterPresentWaitingAlert(self, wait, ^{
         [[LCUpdaterTweakManager sharedManager] rollbackItem:item completion:^(BOOL success, NSString *message, BOOL needsRestart) {
             [[LCUpdaterTweakManager sharedManager] discardCachedUpdateResultsForRelativePath:item.relativePath];
-            [wait dismissViewControllerAnimated:YES completion:^{
+            LCUpdaterDismissWaitingAlert(wait, ^{
                 LCUpdaterTweakManageViewController *controller = weakSelf;
                 if (!controller) {
                     if (onChange) {
@@ -13219,11 +20021,15 @@ static UIView *LCMakeTweakSummaryHeader(CGFloat width,
                     }
                     return;
                 }
-                [controller showAlertWithTitle:success ? LCLocalized(@"回退完成") : LCLocalized(@"回退失败")
+                [controller showAlertWithTitle:success ? LCLocalized(@"Rollback Complete") : LCLocalized(@"Rollback Failed")
                                       message:message];
-            }];
+            });
         }];
-    }];
+    }, ^{
+        // Waiting card never presented: rollback did not run.
+        [weakSelf showAlertWithTitle:LCLocalized(@"Operation Failed")
+                             message:LCLocalized(@"Another operation is in progress. Please try again later.")];
+    });
 }
 
 - (void)openSourceEditor {
@@ -13249,17 +20055,25 @@ static UIView *LCMakeTweakSummaryHeader(CGFloat width,
 
 - (void)renameCurrentItem {
     LCUpdaterTweakItem *item = _item;
-    UIAlertController *alert = [UIAlertController alertControllerWithTitle:LCLocalized(@"重命名")
-                                                                   message:item.isFolder ? LCLocalized(@"重命名文件夹后，使用它的 App 需要重新选择文件夹。") : nil
+    UIAlertController *alert = [UIAlertController alertControllerWithTitle:LCLocalized(@"Rename")
+                                                                   message:item.isFolder ? LCLocalized(@"After renaming a folder, apps using it need to pick the folder again.") : nil
                                                             preferredStyle:UIAlertControllerStyleAlert];
     [alert addTextFieldWithConfigurationHandler:^(UITextField *textField) {
         textField.text = item.displayName;
         textField.clearButtonMode = UITextFieldViewModeWhileEditing;
         textField.autocapitalizationType = UITextAutocapitalizationTypeNone;
     }];
-    [alert addAction:[UIAlertAction actionWithTitle:LCLocalized(@"取消") style:UIAlertActionStyleCancel handler:nil]];
+    [alert addAction:[UIAlertAction actionWithTitle:LCLocalized(@"Cancel") style:UIAlertActionStyleCancel handler:nil]];
     __weak typeof(self) weakSelf = self;
-    [alert addAction:[UIAlertAction actionWithTitle:LCLocalized(@"重命名") style:UIAlertActionStyleDefault handler:^(__unused UIAlertAction *action) {
+    [alert addAction:[UIAlertAction actionWithTitle:LCLocalized(@"Rename") style:UIAlertActionStyleDefault handler:^(__unused UIAlertAction *action) {
+        NSString *guardKey = item.isFolder
+            ? LCUpdaterFolderGuardKey(item.relativePath)
+            : LCUpdaterFileGuardKey(item.relativePath);
+        if (LCUpdaterOperationGuardBusy(guardKey)) {
+            [weakSelf showAlertWithTitle:LCLocalized(@"Operation Failed")
+                                 message:LCLocalized(@"Another operation is in progress. Please try again later.")];
+            return;
+        }
         NSError *error = nil;
         LCUpdaterTweakItem *renamed = [[LCUpdaterTweakManager sharedManager] renameItem:item
                                                                                toName:alert.textFields.firstObject.text
@@ -13282,14 +20096,22 @@ static UIView *LCMakeTweakSummaryHeader(CGFloat width,
 - (void)deleteCurrentItem {
     LCUpdaterTweakItem *item = _item;
     NSString *message = item.isFolder
-        ? LCLocalized(@"会删除整个文件夹及里面的插件。")
-        : LCLocalized(@"会从 Tweaks 文件夹删除这个插件。");
-    UIAlertController *alert = [UIAlertController alertControllerWithTitle:LCLocalizedFormat(@"删除 %@？", item.displayName)
+        ? LCLocalized(@"This will delete the whole folder and the tweaks inside it.")
+        : LCLocalized(@"This will delete the tweak from the Tweaks folder.");
+    UIAlertController *alert = [UIAlertController alertControllerWithTitle:LCLocalizedFormat(@"Delete %@?", item.displayName)
                                                                    message:message
                                                             preferredStyle:UIAlertControllerStyleAlert];
-    [alert addAction:[UIAlertAction actionWithTitle:LCLocalized(@"取消") style:UIAlertActionStyleCancel handler:nil]];
+    [alert addAction:[UIAlertAction actionWithTitle:LCLocalized(@"Cancel") style:UIAlertActionStyleCancel handler:nil]];
     __weak typeof(self) weakSelf = self;
-    [alert addAction:[UIAlertAction actionWithTitle:LCLocalized(@"删除") style:UIAlertActionStyleDestructive handler:^(__unused UIAlertAction *action) {
+    [alert addAction:[UIAlertAction actionWithTitle:LCLocalized(@"Delete") style:UIAlertActionStyleDestructive handler:^(__unused UIAlertAction *action) {
+        NSString *guardKey = item.isFolder
+            ? LCUpdaterFolderGuardKey(item.relativePath)
+            : LCUpdaterFileGuardKey(item.relativePath);
+        if (LCUpdaterOperationGuardBusy(guardKey)) {
+            [weakSelf showAlertWithTitle:LCLocalized(@"Operation Failed")
+                                 message:LCLocalized(@"Another operation is in progress. Please try again later.")];
+            return;
+        }
         NSError *error = nil;
         if (![[LCUpdaterTweakManager sharedManager] deleteItem:item error:&error]) {
             [weakSelf showError:error];
@@ -13354,11 +20176,11 @@ static UIView *LCMakeTweakSummaryHeader(CGFloat width,
     [super viewDidLoad];
     self.title = _item.displayName;
     self.view.backgroundColor = [UIColor systemGroupedBackgroundColor];
-    self.navigationItem.leftBarButtonItem = [[UIBarButtonItem alloc] initWithTitle:LCLocalized(@"取消")
+    self.navigationItem.leftBarButtonItem = [[UIBarButtonItem alloc] initWithTitle:LCLocalized(@"Cancel")
                                                                              style:UIBarButtonItemStylePlain
                                                                             target:self
                                                                             action:@selector(cancel)];
-    self.navigationItem.rightBarButtonItem = [[UIBarButtonItem alloc] initWithTitle:LCLocalized(@"保存")
+    self.navigationItem.rightBarButtonItem = [[UIBarButtonItem alloc] initWithTitle:LCLocalized(@"Save")
                                                                               style:UIBarButtonItemStyleDone
                                                                              target:self
                                                                              action:@selector(saveTapped)];
@@ -13424,30 +20246,22 @@ static UIView *LCMakeTweakSummaryHeader(CGFloat width,
 }
 - (NSString *)tableView:(UITableView *)tableView titleForHeaderInSection:(NSInteger)section {
     if (section == 0) {
-        return LCLocalized(@"来源类型");
+        return LCLocalized(@"Update Source Type");
     }
     if (section == 1) {
-        return _kindIndex == 0 ? LCLocalized(@"GitHub 仓库") : LCLocalized(@"下载链接");
+        return _kindIndex == 0 ? LCLocalized(@"GitHub Repository") : LCLocalized(@"Download URL");
     }
-    return LCLocalized(@"预览");
+    return LCLocalized(@"Preview");
 }
 - (NSString *)tableView:(UITableView *)tableView titleForFooterInSection:(NSInteger)section {
-    if (section == 1 && _kindIndex == 0) {
-        return LCLocalized(@"仓库名填 owner/repo 或完整链接。资源名可留空，会按插件文件名在 Release 历史中匹配。");
-    }
-    if (section == 1 && _kindIndex == 2) {
-        return LCLocalized(@"只支持 data.tar.gz 或 data.tar 的 .deb；tar.xz / tar.zst 不支持。");
-    }
-    if (section == 2) {
-        return LCLocalized(@"保存后会立即检查一次更新。");
-    }
+    (void)tableView; (void)section;
     return nil;
 }
 - (UITableViewCell *)tableView:(UITableView *)tableView cellForRowAtIndexPath:(NSIndexPath *)indexPath {
     if (indexPath.section == 0) {
         UITableViewCell *cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleDefault reuseIdentifier:@"kind"];
         cell.selectionStyle = UITableViewCellSelectionStyleNone;
-        UISegmentedControl *control = [[UISegmentedControl alloc] initWithItems:@[LCLocalized(@"GitHub"), LCLocalized(@"直链"), @".deb"]];
+        UISegmentedControl *control = [[UISegmentedControl alloc] initWithItems:@[LCLocalized(@"GitHub"), LCLocalized(@"Direct URL"), @".deb"]];
         control.selectedSegmentIndex = _kindIndex;
         [control addTarget:self action:@selector(kindChanged:) forControlEvents:UIControlEventValueChanged];
         control.translatesAutoresizingMaskIntoConstraints = NO;
@@ -13482,7 +20296,7 @@ static UIView *LCMakeTweakSummaryHeader(CGFloat width,
                 field.text = _repoField ? _repoField.text : (_existing.repo.length ? _existing.repo : _presetRepo);
                 _repoField = field;
             } else {
-                field.placeholder = LCLocalized(@"资源名（可选，默认 .dylib）");
+                field.placeholder = LCLocalized(@"Asset name (optional, defaults to .dylib)");
                 field.text = _assetField ? _assetField.text : _existing.assetName;
                 _assetField = field;
             }
@@ -13503,13 +20317,13 @@ static UIView *LCMakeTweakSummaryHeader(CGFloat width,
     label.adjustsFontForContentSizeCategory = YES;
     label.translatesAutoresizingMaskIntoConstraints = NO;
     if (_matchingSHA) {
-        label.text = LCLocalized(@"正在匹配 SHA…");
+        label.text = LCLocalized(@"Matching SHA…");
     } else if (_kindIndex == 0) {
-        label.text = _previewing ? LCLocalized(@"正在读取 Release 历史…") : LCLocalized(@"点「保存」后会在 Release 历史中匹配资源。");
+        label.text = _previewing ? LCLocalized(@"Reading Release history…") : LCLocalized(@"Saving will match the asset across Release history.");
     } else if (_kindIndex == 1) {
-        label.text = LCLocalized(@"保存后会下载链接并对比文件哈希来判断是否有更新。");
+        label.text = LCLocalized(@"After saving, the file will be downloaded and its hash compared to check for updates.");
     } else {
-        label.text = LCLocalized(@"保存后会下载 .deb 并对比其中 .dylib 的哈希来判断是否有更新。");
+        label.text = LCLocalized(@"After saving, the .deb will be downloaded and the hash of its .dylib compared to check for updates.");
     }
     [cell.contentView addSubview:label];
     [NSLayoutConstraint activateConstraints:@[
@@ -13526,10 +20340,10 @@ static UIView *LCMakeTweakSummaryHeader(CGFloat width,
     [self.tableView reloadData];
 }
 - (void)showErrorMessage:(NSString *)message {
-    UIAlertController *alert = [UIAlertController alertControllerWithTitle:LCLocalized(@"保存失败")
+    UIAlertController *alert = [UIAlertController alertControllerWithTitle:LCLocalized(@"Save Failed")
                                                                    message:message
                                                             preferredStyle:UIAlertControllerStyleAlert];
-    [alert addAction:[UIAlertAction actionWithTitle:LCLocalized(@"好") style:UIAlertActionStyleDefault handler:nil]];
+    [alert addAction:[UIAlertAction actionWithTitle:LCLocalized(@"OK") style:UIAlertActionStyleDefault handler:nil]];
     [self presentViewController:alert animated:YES completion:nil];
 }
 - (void)saveTapped {
@@ -13541,7 +20355,7 @@ static UIView *LCMakeTweakSummaryHeader(CGFloat width,
         NSString *repo = nil;
         NSString *input = [_repoField.text stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
         if (![LCGitHubRepo parseInput:input owner:&owner repo:&repo]) {
-            [self showErrorMessage:LCLocalized(@"仓库名无效，请填 owner/repo 或 GitHub 仓库链接。")];
+            [self showErrorMessage:LCLocalized(@"Invalid repository name. Enter owner/repo or a GitHub repository URL.")];
             return;
         }
         source.kind = @"github";
@@ -13552,12 +20366,12 @@ static UIView *LCMakeTweakSummaryHeader(CGFloat width,
         NSString *text = [_urlField.text stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
         NSURL *url = LCSafeURL(text, nil);
         if (!url) {
-            [self showErrorMessage:LCLocalized(@"不是有效的 URL。")];
+            [self showErrorMessage:LCLocalized(@"That is not a valid URL.")];
             return;
         }
         NSString *suffix = _kindIndex == 1 ? @"dylib" : @"deb";
         if (![[url.path.pathExtension lowercaseString] isEqualToString:suffix]) {
-            [self showErrorMessage:LCLocalizedFormat(@"链接必须以 .%@ 结尾。", suffix)];
+            [self showErrorMessage:LCLocalizedFormat(@"The link must end with .%@.", suffix)];
             return;
         }
         source.kind = _kindIndex == 1 ? @"direct" : @"deb";
@@ -13668,30 +20482,16 @@ static UIView *LCMakeTweakSummaryHeader(CGFloat width,
             return;
         }
         if (names.count == 0) {
-            [strongSelf showErrorMessage:LCLocalized(@"这个仓库的 Release 历史里没有 .dylib 产物。")];
+            [strongSelf showErrorMessage:LCLocalized(@"This repository's Release history has no .dylib asset.")];
             return;
         }
-        UIAlertController *sheet = [UIAlertController alertControllerWithTitle:LCLocalized(@"选择资源")
-                                                                       message:LCLocalized(@"这个仓库的 Release 历史里有多个插件，请选择这一个要用的 .dylib。")
-                                                                preferredStyle:UIAlertControllerStyleActionSheet];
-        for (NSString *name in names) {
-            [sheet addAction:[UIAlertAction actionWithTitle:name style:UIAlertActionStyleDefault handler:^(__unused UIAlertAction *action) {
-                LCUpdaterTweakSourceViewController *strongSelf = weakSelf;
-                if (!strongSelf) {
-                    return;
-                }
-                if (strongSelf->_cancelled) {
-                    return;
-                }
-                source.assetName = name;
-                strongSelf->_assetField.text = name;
-                [strongSelf finishSavingSource:source];
-            }]];
-        }
-        [sheet addAction:[UIAlertAction actionWithTitle:LCLocalized(@"取消") style:UIAlertActionStyleCancel handler:nil]];
-        sheet.popoverPresentationController.sourceView = strongSelf.tableView;
-        sheet.popoverPresentationController.sourceRect = CGRectMake(CGRectGetMidX(strongSelf.tableView.bounds), CGRectGetMidY(strongSelf.tableView.bounds), 1, 1);
-        [strongSelf presentViewController:sheet animated:YES completion:nil];
+        LCUpdaterPushChoice(strongSelf, LCLocalized(@"Choose Asset"), names, ^(NSInteger index) {
+            LCUpdaterTweakSourceViewController *controller = weakSelf;
+            if (!controller || controller->_cancelled) return;
+            source.assetName = names[(NSUInteger)index];
+            controller->_assetField.text = source.assetName;
+            [controller finishSavingSource:source];
+        });
     }];
 }
 - (void)matchSHAAndFinishSaving:(LCUpdaterTweakSource *)source {
@@ -13719,10 +20519,10 @@ static UIView *LCMakeTweakSummaryHeader(CGFloat width,
             // The source is saved; only the SHA match failed. Tell the
             // user, then dismiss — the re-check may still report an
             // update until the file is reinstalled once.
-            UIAlertController *alert = [UIAlertController alertControllerWithTitle:LCLocalized(@"匹配 SHA 失败")
+            UIAlertController *alert = [UIAlertController alertControllerWithTitle:LCLocalized(@"SHA Match Failed")
                                                                            message:message
                                                                     preferredStyle:UIAlertControllerStyleAlert];
-            [alert addAction:[UIAlertAction actionWithTitle:LCLocalized(@"好") style:UIAlertActionStyleDefault handler:^(__unused UIAlertAction *action) {
+            [alert addAction:[UIAlertAction actionWithTitle:LCLocalized(@"OK") style:UIAlertActionStyleDefault handler:^(__unused UIAlertAction *action) {
                 [weakSelf dismissAndNotifySaved];
             }]];
             [strongSelf presentViewController:alert animated:YES completion:nil];

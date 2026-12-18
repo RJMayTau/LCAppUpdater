@@ -1,0 +1,43 @@
+// LCAppUpdater — GitHub token storage (Keychain, UserDefaults fallback).
+// Copyright (c) 2026 LCAppUpdater contributors. MIT License.
+//
+// The token used to live in LiveContainer's UserDefaults
+// (LCAppUpdaterGitHubToken). It now lives in the Keychain as a generic
+// password (service "LCAppUpdater", account "GitHubToken",
+// AfterFirstUnlockThisDeviceOnly so background checks work after the
+// first unlock and the token never leaves this device via backup).
+//
+// Migration is lazy, on first read: a legacy UserDefaults token is
+// written to the Keychain and the defaults copy deleted only after
+// that write succeeds. Fallback: this dylib runs inside the
+// LiveContainer host process, whose keychain entitlements it does not
+// control — if any Keychain operation fails (e.g.
+// errSecMissingEntitlement), the token stays in / returns to
+// UserDefaults exactly as before, so it is never lost and checks keep
+// working; migration is retried on the next launch. When both copies
+// exist and differ, the UserDefaults copy is the newer write (a
+// fallback save after a failed Keychain write, or a downgrade
+// re-saving there) and wins; identical copies just drop the legacy
+// one. Clearing with a failing Keychain delete leaves an empty-string
+// tombstone in UserDefaults so the token cannot resurrect on the
+// next launch. A transient Keychain read failure (device still
+// locked) is not cached for the process lifetime: the next read
+// retries.
+//
+// The resolved token is cached in memory after first read: callers
+// include the log redactor, which runs on every log line and must not
+// hit the Keychain each time.
+
+#import <Foundation/Foundation.h>
+
+NS_ASSUME_NONNULL_BEGIN
+
+/// Current token (trimmed), or nil when none is saved. Triggers the
+/// one-time UserDefaults → Keychain migration described above.
+NSString * _Nullable LCUpdaterGitHubTokenRead(void);
+
+/// Save a token (nil/empty clears both stores). Falls back to
+/// UserDefaults when the Keychain write fails.
+void LCUpdaterGitHubTokenWrite(NSString * _Nullable token);
+
+NS_ASSUME_NONNULL_END
