@@ -2503,7 +2503,7 @@ static LCUpdaterAppDownloadRequest *LCUpdaterDownloadRequestForVersion(NSString 
 }
 
 
-/// Compact download card: ring + bar progress, small Pause/Cancel
+/// Compact download card: ring progress only, small Pause/Cancel
 /// side by side. Replaces the old alert whose two actions stacked
 /// into giant full-width rows.
 @interface LCUpdaterDownloadProgressViewController : UIViewController
@@ -2525,7 +2525,6 @@ static LCUpdaterAppDownloadRequest *LCUpdaterDownloadRequestForVersion(NSString 
     UILabel *_percentLabel;
     UILabel *_titleLabel;
     UILabel *_detailLabel;
-    UIProgressView *_bar;
     NSTimer *_timer;
     BOOL _userDismissed;
     BOOL _finished;
@@ -2563,7 +2562,7 @@ static LCUpdaterAppDownloadRequest *LCUpdaterDownloadRequestForVersion(NSString 
     [ring.layer addSublayer:_ringLayer];
     _percentLabel = [[UILabel alloc] init];
     _percentLabel.translatesAutoresizingMaskIntoConstraints = NO;
-    _percentLabel.font = LCScaledFont(15, UIFontWeightSemibold);
+    _percentLabel.font = LCScaledFont(17, UIFontWeightSemibold);
     _percentLabel.textColor = [UIColor labelColor];
     _percentLabel.textAlignment = NSTextAlignmentCenter;
     _percentLabel.adjustsFontSizeToFitWidth = YES;
@@ -2574,15 +2573,16 @@ static LCUpdaterAppDownloadRequest *LCUpdaterDownloadRequestForVersion(NSString 
         [_percentLabel.centerYAnchor constraintEqualToAnchor:ring.centerYAnchor],
         [_percentLabel.leadingAnchor constraintGreaterThanOrEqualToAnchor:ring.leadingAnchor constant:8],
         [_percentLabel.trailingAnchor constraintLessThanOrEqualToAnchor:ring.trailingAnchor constant:-8],
-        [ring.widthAnchor constraintEqualToConstant:64],
-        [ring.heightAnchor constraintEqualToConstant:64],
+        [ring.widthAnchor constraintEqualToConstant:88],
+        [ring.heightAnchor constraintEqualToConstant:88],
     ]];
 
     _titleLabel = [[UILabel alloc] init];
     _titleLabel.translatesAutoresizingMaskIntoConstraints = NO;
     _titleLabel.font = LCScaledFont(16, UIFontWeightSemibold);
     _titleLabel.textColor = [UIColor labelColor];
-    _titleLabel.numberOfLines = 1;
+    _titleLabel.numberOfLines = 2;
+    _titleLabel.textAlignment = NSTextAlignmentCenter;
     _titleLabel.lineBreakMode = NSLineBreakByTruncatingTail;
     _titleLabel.adjustsFontForContentSizeCategory = YES;
     _titleLabel.text = self.download.appName.length
@@ -2592,27 +2592,21 @@ static LCUpdaterAppDownloadRequest *LCUpdaterDownloadRequestForVersion(NSString 
     _detailLabel.font = LCScaledFont(13, UIFontWeightRegular);
     _detailLabel.textColor = [UIColor secondaryLabelColor];
     _detailLabel.numberOfLines = 1;
+    _detailLabel.textAlignment = NSTextAlignmentCenter;
     _detailLabel.lineBreakMode = NSLineBreakByTruncatingTail;
     _detailLabel.adjustsFontForContentSizeCategory = YES;
     UIStackView *textStack = [[UIStackView alloc]
         initWithArrangedSubviews:@[_titleLabel, _detailLabel]];
     textStack.axis = UILayoutConstraintAxisVertical;
-    textStack.spacing = 3;
+    textStack.spacing = 4;
+    textStack.alignment = UIStackViewAlignmentCenter;
     textStack.translatesAutoresizingMaskIntoConstraints = NO;
     UIStackView *header = [[UIStackView alloc]
         initWithArrangedSubviews:@[ring, textStack]];
-    header.axis = UILayoutConstraintAxisHorizontal;
-    header.spacing = 14;
+    header.axis = UILayoutConstraintAxisVertical;
+    header.spacing = 12;
     header.alignment = UIStackViewAlignmentCenter;
     header.translatesAutoresizingMaskIntoConstraints = NO;
-
-    _bar = [[UIProgressView alloc] initWithProgressViewStyle:UIProgressViewStyleDefault];
-    _bar.translatesAutoresizingMaskIntoConstraints = NO;
-    _bar.progressTintColor = [UIColor systemBlueColor];
-    _bar.trackTintColor = [[UIColor systemBlueColor] colorWithAlphaComponent:0.15];
-    _bar.layer.cornerRadius = 3;
-    _bar.clipsToBounds = YES;
-    [_bar.heightAnchor constraintEqualToConstant:6].active = YES;
 
     UIButton *pause = [UIButton buttonWithType:UIButtonTypeSystem];
     pause.translatesAutoresizingMaskIntoConstraints = NO;
@@ -2645,20 +2639,20 @@ static LCUpdaterAppDownloadRequest *LCUpdaterDownloadRequestForVersion(NSString 
     buttons.spacing = 10;
     buttons.distribution = UIStackViewDistributionFillEqually;
     buttons.translatesAutoresizingMaskIntoConstraints = NO;
-    [buttons.heightAnchor constraintEqualToConstant:40].active = YES;
+    [buttons.heightAnchor constraintEqualToConstant:44].active = YES;
 
     UIStackView *stack = [[UIStackView alloc]
-        initWithArrangedSubviews:@[header, _bar, buttons]];
+        initWithArrangedSubviews:@[header, buttons]];
     stack.axis = UILayoutConstraintAxisVertical;
-    stack.spacing = 14;
+    stack.spacing = 18;
     stack.translatesAutoresizingMaskIntoConstraints = NO;
     [self.view addSubview:stack];
     UILayoutGuide *safe = self.view.safeAreaLayoutGuide;
     [NSLayoutConstraint activateConstraints:@[
-        [stack.topAnchor constraintEqualToAnchor:safe.topAnchor constant:16],
+        [stack.topAnchor constraintEqualToAnchor:safe.topAnchor constant:20],
         [stack.leadingAnchor constraintEqualToAnchor:safe.leadingAnchor constant:20],
         [stack.trailingAnchor constraintEqualToAnchor:safe.trailingAnchor constant:-20],
-        [stack.bottomAnchor constraintEqualToAnchor:safe.bottomAnchor constant:-16],
+        [stack.bottomAnchor constraintEqualToAnchor:safe.bottomAnchor constant:-20],
     ]];
     [self refreshProgress];
     __weak typeof(self) weakSelf = self;
@@ -2680,7 +2674,8 @@ static LCUpdaterAppDownloadRequest *LCUpdaterDownloadRequestForVersion(NSString 
         return;
     }
     CGFloat radius = (MIN(CGRectGetWidth(ring.bounds),
-                          CGRectGetHeight(ring.bounds)) - 6) / 2.0;
+                          CGRectGetHeight(ring.bounds)) -
+                      _ringLayer.lineWidth) / 2.0;
     if (radius <= 0) {
         return;
     }
@@ -2745,14 +2740,12 @@ static LCUpdaterAppDownloadRequest *LCUpdaterDownloadRequestForVersion(NSString 
             [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionEaseOut]];
         _ringLayer.strokeEnd = value;
         [CATransaction commit];
-        [_bar setProgress:(float)value animated:YES];
         _percentLabel.text = [NSString stringWithFormat:@"%ld%%",
             (long)lround(progress * 100)];
         _percentLabel.superview.accessibilityValue = _percentLabel.text;
     } else {
         _percentLabel.text = @"…";
         _percentLabel.superview.accessibilityValue = received;
-        [_bar setProgress:0 animated:NO];
         if (!_indeterminate) {
             _indeterminate = YES;
             _ringLayer.strokeEnd = 0.25;
