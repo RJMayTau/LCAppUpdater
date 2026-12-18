@@ -12273,6 +12273,7 @@ static void LCUpdaterOpenSourceManagement(UITabBarController *tabs) {
 @property (nonatomic, copy, nullable) NSString *badgePollTargetVersion;
 @property (nonatomic, copy, nullable) NSString *badgePollTargetBuildVersion;
 @property (nonatomic, assign) NSUInteger badgePollPresentForcedGeneration;
+@property (nonatomic, assign) NSTimeInterval lastPillLongPressTime;
 @property (nonatomic, weak, nullable) UIView *overlayHostView;
 @property (nonatomic, assign) CGSize overlayHostBoundsSize;
 @end
@@ -12577,7 +12578,9 @@ static void LCUpdaterOpenSourceManagement(UITabBarController *tabs) {
         [[UILongPressGestureRecognizer alloc] initWithTarget:self
                                                       action:@selector(handlePillLongPress:)];
     longPress.minimumPressDuration = 0.5;
-    [tap requireGestureRecognizerToFail:longPress];
+    // No requireGestureRecognizerToFail: that delayed every tap by
+    // the long-press duration. Long-press suppresses the tap that
+    // follows it via lastPillLongPressTime instead.
     [pill addGestureRecognizer:tap];
     [pill addGestureRecognizer:pan];
     [pill addGestureRecognizer:longPress];
@@ -12625,6 +12628,7 @@ static void LCUpdaterOpenSourceManagement(UITabBarController *tabs) {
 
 - (void)handlePillLongPress:(UILongPressGestureRecognizer *)gesture {
     if (gesture.state != UIGestureRecognizerStateBegan) return;
+    _lastPillLongPressTime = [NSDate timeIntervalSinceReferenceDate];
     LCUpdaterLightHaptic();
     [self refreshBadgeAfterInstall];
 }
@@ -12830,6 +12834,10 @@ static void LCUpdaterOpenSourceManagement(UITabBarController *tabs) {
 }
 
 - (void)presentManager {
+    // A tap that ends a long-press must not also open the manager.
+    if ([NSDate timeIntervalSinceReferenceDate] - _lastPillLongPressTime < 1.0) {
+        return;
+    }
     if (![NSThread isMainThread]) {
         dispatch_async(dispatch_get_main_queue(), ^{
             [self presentManager];
