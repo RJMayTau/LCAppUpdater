@@ -2530,12 +2530,9 @@ static LCUpdaterAppDownloadRequest *LCUpdaterDownloadRequestForVersion(NSString 
 - (void)viewDidLoad {
     [super viewDidLoad];
     self.view.backgroundColor = [UIColor systemGroupedBackgroundColor];
-    self.isModalInPresentation = YES;
 
     UIView *ring = [[UIView alloc] init];
     ring.translatesAutoresizingMaskIntoConstraints = NO;
-    ring.isAccessibilityElement = YES;
-    ring.accessibilityLabel = LCLocalized(@"Downloading…");
     _ringTrackLayer = [CAShapeLayer layer];
     _ringTrackLayer.fillColor = [UIColor clearColor].CGColor;
     _ringTrackLayer.strokeColor =
