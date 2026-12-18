@@ -2516,10 +2516,154 @@ static LCUpdaterAppDownloadRequest *LCUpdaterDownloadRequestForVersion(NSString 
 @end
 
 @implementation LCUpdaterDownloadProgressViewController {
+    CAShapeLayer *_ringLayer;
+    CAShapeLayer *_ringTrackLayer;
+    UILabel *_percentLabel;
+    UILabel *_titleLabel;
+    UILabel *_detailLabel;
+    UIProgressView *_bar;
+    NSTimer *_timer;
     BOOL _userDismissed;
+    BOOL _indeterminate;
 }
 - (BOOL)userDismissed { return _userDismissed; }
+- (void)viewDidLoad {
+    [super viewDidLoad];
+    self.view.backgroundColor = [UIColor systemGroupedBackgroundColor];
+    self.isModalInPresentation = YES;
+
+    UIView *ring = [[UIView alloc] init];
+    ring.translatesAutoresizingMaskIntoConstraints = NO;
+    ring.isAccessibilityElement = YES;
+    ring.accessibilityLabel = LCLocalized(@"Downloading…");
+    _ringTrackLayer = [CAShapeLayer layer];
+    _ringTrackLayer.fillColor = [UIColor clearColor].CGColor;
+    _ringTrackLayer.strokeColor =
+        [[UIColor systemBlueColor] colorWithAlphaComponent:0.15].CGColor;
+    _ringTrackLayer.lineWidth = 6;
+    _ringTrackLayer.lineCap = kCALineCapRound;
+    [ring.layer addSublayer:_ringTrackLayer];
+    _ringLayer = [CAShapeLayer layer];
+    _ringLayer.fillColor = [UIColor clearColor].CGColor;
+    _ringLayer.strokeColor = [UIColor systemBlueColor].CGColor;
+    _ringLayer.lineWidth = 6;
+    _ringLayer.lineCap = kCALineCapRound;
+    _ringLayer.strokeEnd = 0;
+    [ring.layer addSublayer:_ringLayer];
+    _percentLabel = [[UILabel alloc] init];
+    _percentLabel.translatesAutoresizingMaskIntoConstraints = NO;
+    _percentLabel.font = LCScaledFont(15, UIFontWeightSemibold);
+    _percentLabel.textColor = [UIColor labelColor];
+    _percentLabel.textAlignment = NSTextAlignmentCenter;
+    _percentLabel.adjustsFontSizeToFitWidth = YES;
+    _percentLabel.minimumScaleFactor = 0.7;
+    [ring addSubview:_percentLabel];
+    [NSLayoutConstraint activateConstraints:@[
+        [_percentLabel.centerXAnchor constraintEqualToAnchor:ring.centerXAnchor],
+        [_percentLabel.centerYAnchor constraintEqualToAnchor:ring.centerYAnchor],
+        [_percentLabel.leadingAnchor constraintGreaterThanOrEqualToAnchor:ring.leadingAnchor constant:8],
+        [_percentLabel.trailingAnchor constraintLessThanOrEqualToAnchor:ring.trailingAnchor constant:-8],
+        [ring.widthAnchor constraintEqualToConstant:64],
+        [ring.heightAnchor constraintEqualToConstant:64],
+    ]];
+
+    _titleLabel = [[UILabel alloc] init];
+    _titleLabel.translatesAutoresizingMaskIntoConstraints = NO;
+    _titleLabel.font = LCScaledFont(16, UIFontWeightSemibold);
+    _titleLabel.textColor = [UIColor labelColor];
+    _titleLabel.numberOfLines = 1;
+    _titleLabel.lineBreakMode = NSLineBreakByTruncatingTail;
+    _titleLabel.adjustsFontForContentSizeCategory = YES;
+    _titleLabel.text = self.download.appName.length
+        ? self.download.appName : LCLocalized(@"Download App");
+    _detailLabel = [[UILabel alloc] init];
+    _detailLabel.translatesAutoresizingMaskIntoConstraints = NO;
+    _detailLabel.font = LCScaledFont(13, UIFontWeightRegular);
+    _detailLabel.textColor = [UIColor secondaryLabelColor];
+    _detailLabel.numberOfLines = 1;
+    _detailLabel.lineBreakMode = NSLineBreakByTruncatingTail;
+    _detailLabel.adjustsFontForContentSizeCategory = YES;
+    UIStackView *textStack = [[UIStackView alloc]
+        initWithArrangedSubviews:@[_titleLabel, _detailLabel]];
+    textStack.axis = UILayoutConstraintAxisVertical;
+    textStack.spacing = 3;
+    textStack.translatesAutoresizingMaskIntoConstraints = NO;
+    UIStackView *header = [[UIStackView alloc]
+        initWithArrangedSubviews:@[ring, textStack]];
+    header.axis = UILayoutConstraintAxisHorizontal;
+    header.spacing = 14;
+    header.alignment = UIStackViewAlignmentCenter;
+    header.translatesAutoresizingMaskIntoConstraints = NO;
+
+    _bar = [[UIProgressView alloc] initWithProgressViewStyle:UIProgressViewStyleDefault];
+    _bar.translatesAutoresizingMaskIntoConstraints = NO;
+    _bar.progressTintColor = [UIColor systemBlueColor];
+    _bar.trackTintColor = [[UIColor systemBlueColor] colorWithAlphaComponent:0.15];
+    _bar.layer.cornerRadius = 3;
+    _bar.clipsToBounds = YES;
+    [_bar.heightAnchor constraintEqualToConstant:6].active = YES;
+
+    UIButton *pause = [UIButton buttonWithType:UIButtonTypeSystem];
+    pause.translatesAutoresizingMaskIntoConstraints = NO;
+    UIButtonConfiguration *pauseConfig = [UIButtonConfiguration grayButtonConfiguration];
+    pauseConfig.cornerStyle = UIButtonConfigurationCornerStyleFixed;
+    pauseConfig.background.cornerRadius = 12;
+    pauseConfig.title = LCLocalized(@"Pause");
+    pauseConfig.image = [UIImage systemImageNamed:@"pause.fill"];
+    pauseConfig.imagePadding = 6;
+    pause.configuration = pauseConfig;
+    pause.titleLabel.font = LCScaledFont(15, UIFontWeightSemibold);
+    pause.accessibilityLabel = LCLocalized(@"Pause");
+    [pause addTarget:self action:@selector(pauseTapped)
+        forControlEvents:UIControlEventTouchUpInside];
+    UIButton *cancel = [UIButton buttonWithType:UIButtonTypeSystem];
+    cancel.translatesAutoresizingMaskIntoConstraints = NO;
+    UIButtonConfiguration *cancelConfig = [UIButtonConfiguration grayButtonConfiguration];
+    cancelConfig.cornerStyle = UIButtonConfigurationCornerStyleFixed;
+    cancelConfig.background.cornerRadius = 12;
+    cancelConfig.title = LCLocalized(@"Cancel");
+    cancelConfig.baseForegroundColor = [UIColor systemRedColor];
+    cancel.configuration = cancelConfig;
+    cancel.titleLabel.font = LCScaledFont(15, UIFontWeightSemibold);
+    cancel.accessibilityLabel = LCLocalized(@"Cancel Download");
+    [cancel addTarget:self action:@selector(cancelTapped)
+        forControlEvents:UIControlEventTouchUpInside];
+    UIStackView *buttons = [[UIStackView alloc]
+        initWithArrangedSubviews:@[pause, cancel]];
+    buttons.axis = UILayoutConstraintAxisHorizontal;
+    buttons.spacing = 10;
+    buttons.distribution = UIStackViewDistributionFillEqually;
+    buttons.translatesAutoresizingMaskIntoConstraints = NO;
+    [buttons.heightAnchor constraintEqualToConstant:40].active = YES;
+
+    UIStackView *stack = [[UIStackView alloc]
+        initWithArrangedSubviews:@[header, _bar, buttons]];
+    stack.axis = UILayoutConstraintAxisVertical;
+    stack.spacing = 14;
+    stack.translatesAutoresizingMaskIntoConstraints = NO;
+    [self.view addSubview:stack];
+    UILayoutGuide *safe = self.view.safeAreaLayoutGuide;
+    [NSLayoutConstraint activateConstraints:@[
+        [stack.topAnchor constraintEqualToAnchor:safe.topAnchor constant:16],
+        [stack.leadingAnchor constraintEqualToAnchor:safe.leadingAnchor constant:20],
+        [stack.trailingAnchor constraintEqualToAnchor:safe.trailingAnchor constant:-20],
+        [stack.bottomAnchor constraintEqualToAnchor:safe.bottomAnchor constant:-16],
+    ]];
+    [self refreshProgress];
+    __weak typeof(self) weakSelf = self;
+    _timer = [NSTimer scheduledTimerWithTimeInterval:0.25 repeats:YES
+        block:^(__unused NSTimer *timer) {
+            LCUpdaterDownloadProgressViewController *controller = weakSelf;
+            if (!controller || controller.userDismissed) {
+                [timer invalidate];
+                return;
+            }
+            [controller refreshProgress];
+        }];
+}
 - (void)refreshProgress {}
+- (void)pauseTapped {}
+- (void)cancelTapped {}
 @end
 
 /// One-line progress text for the download alert ("正在下载… 42% ·
