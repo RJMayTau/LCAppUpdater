@@ -5467,7 +5467,6 @@ typedef NS_ENUM(NSInteger, LCUpdaterVersionsSectionKind) {
     NSMutableSet<NSNumber *> *_expandedRows;
     BOOL _showAllVersions;
     NSArray<NSNumber *> *_collapsedVersionIndexes;
-    NSArray<LCSourceApp *> *_sourceApps;
     NSInteger _selectedSourceIndex;
 }
 - (instancetype)initWithTitle:(NSString *)title
@@ -10527,8 +10526,9 @@ measuredSourceHeadsForCurrentSurfacesWithViewport:(CGFloat)viewport {
         ^NSString *(LCSourceApp *app) { return app.name; },
         ^NSDate *(LCSourceApp *app) {
             NSDate *latest = app.latestVersion.releaseDate;
+            NSString *bundle = app.bundleIdentifier.lowercaseString;
             for (LCSourceApp *member in
-                     mergedGroups[app.bundleIdentifier.lowercaseString] ?: @[]) {
+                     (bundle.length ? mergedGroups[bundle] : nil) ?: @[]) {
                 NSDate *date = member.latestVersion.releaseDate;
                 if (date && (!latest || [date compare:latest] == NSOrderedDescending)) {
                     latest = date;
