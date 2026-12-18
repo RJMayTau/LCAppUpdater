@@ -8,7 +8,7 @@ Chinese, kept in the language they were originally written in.
 
 ## Unreleased (development) / 未发布（开发版）
 
-- Current development version: 1.5.23-beta.10. Latest stable release: 1.5.22.
+- Current development version: 1.5.23-beta.11. Latest stable release: 1.5.22.
 - Beta builds are published as GitHub prereleases and are only offered to
   users who enable the beta channel in Settings (see README).
 
@@ -25,6 +25,11 @@ Chinese, kept in the language they were originally written in.
 > addresses.
 
 开发版变更（随 1.5.23 测试版迭代，最新在前）：
+
+- **1.5.23-beta.11**：修复更新通知把 LCAppUpdater 自身重复计数
+  （同时出现在「应用更新」与插件更新里）；下载完成后的安装确认页
+  更新日志同样自动翻译（已配置 Key 且语言不同时），插件自更新与
+  Tweaks 更新确认页一致。
 
 - **1.5.23-beta.10**：修复深色模式下下载卡片被系统 Liquid Glass 材质透白、
   背后页面透出的问题，下载 / 等待 / 安装确认卡片改用实色背景；

@@ -37,6 +37,14 @@ BOOL LCUpdaterBadgeKeyIsSelfPlugin(NSString *relativePath,
 
 /// Badge contribution of the cached results: available, non-stale,
 /// and not the plugin itself.
+/// Whether an app-update match is LCAppUpdater itself (its own GitHub
+/// repo added/bound as an app source). The self-update check already
+/// announces it separately, so it must not also count as an app update
+/// in notifications. Name alone is not enough (another app could share
+/// it); the repo identity must match.
+BOOL LCUpdaterAppMatchIsSelfPlugin(NSString *_Nullable gitHubFullName,
+                                   NSString *_Nullable sourceURLString);
+
 NSUInteger LCUpdaterBadgeTweakUpdateCount(
     NSArray<LCUpdaterBadgePolicyEntry *> *entries,
     NSString *_Nullable ownRelativePath);

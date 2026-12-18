@@ -2332,6 +2332,7 @@ static NSString * const kOnboardingSeenKey = @"LCAppUpdaterOnboardingSeen";
 }
 @end
 
+static NSAttributedString *LCUpdaterConfirmNotesText(NSString *rawNotes);
 @interface LCUpdaterConfirmInstallViewController : UIViewController <UIAdaptivePresentationControllerDelegate>
 @property (nonatomic, copy) NSString *appName;
 @property (nonatomic, copy, nullable) NSString *subtitle;
@@ -2341,6 +2342,10 @@ static NSString * const kOnboardingSeenKey = @"LCAppUpdaterOnboardingSeen";
 @property (nonatomic, copy, nullable) NSString *ipaInfoLine;
 @property (nonatomic, assign) BOOL ipaInfoWarning;
 @property (nonatomic, strong, nullable) NSAttributedString *notesText;
+/// Raw (untranslated) notes behind notesText; when set, the sheet
+/// auto-translates them like detail/full-notes do (key configured +
+/// language differs), replacing the excerpt in place.
+@property (nonatomic, copy, nullable) NSString *notesRawText;
 @property (nonatomic, copy, nullable) NSString *footnote;
 @property (nonatomic, copy) NSString *confirmTitle;
 @property (nonatomic, strong, nullable) UIImage *iconImage;
@@ -2358,6 +2363,31 @@ static NSString * const kOnboardingSeenKey = @"LCAppUpdaterOnboardingSeen";
     BOOL _resolved;
     UITextView *_notesView;
     NSLayoutConstraint *_notesHeight;
+}
+- (void)autoTranslateNotesIfNeeded {
+    NSString *raw = self.notesRawText;
+    NSString *language = LCUpdaterUsesEnglish()
+        ? @"English" : @"Simplified Chinese";
+    if (!raw.length || !LCUpdaterTranslationAPIKeyRead() ||
+        !LCUpdaterTextNeedsTranslation(raw, language)) {
+        return;
+    }
+    // Translate the full raw notes: the translation layer caches by
+    // text, so notes already auto-translated on the detail page hit
+    // the cache instantly; the excerpt renderer caps display anyway.
+    __weak typeof(self) weakSelf = self;
+    LCUpdaterTranslateText(raw, language,
+        ^(NSString *result, NSString *error) {
+        LCUpdaterConfirmInstallViewController *sheet = weakSelf;
+        if (!sheet || !result.length || sheet->_resolved) {
+            return; // failure keeps the original excerpt, silently
+        }
+        NSAttributedString *rendered = LCUpdaterConfirmNotesText(result);
+        if (rendered.length) {
+            sheet->_notesView.attributedText = rendered;
+            [sheet.view setNeedsLayout];
+        }
+    });
 }
 - (UIView *)versionChip:(NSString *)text highlighted:(BOOL)highlighted {
     UIView *chip = [[UIView alloc] init];
@@ -2561,6 +2591,7 @@ static NSString * const kOnboardingSeenKey = @"LCAppUpdaterOnboardingSeen";
         notes.accessibilityLabel = LCLocalized(@"Release Notes");
         _notesView = notes;
         [rows addObject:notes];
+        [self autoTranslateNotesIfNeeded];
     }
     if (self.footnote.length) {
         UILabel *footnote = [[UILabel alloc] init];
@@ -2856,6 +2887,7 @@ static void LCUpdaterConfirmInstall(UIViewController *host,
     sheet.toVersion = toVersion.length ? toVersion : @"?";
     sheet.metaLine = meta.count ? [meta componentsJoinedByString:@" · "] : nil;
     sheet.notesText = version ? LCUpdaterConfirmNotesText(version.localizedDescription) : nil;
+    sheet.notesRawText = version.localizedDescription;
     sheet.footnote = LCLocalized(@"Download complete. Confirm to hand off to LiveContainer; the result is up to LiveContainer. Cancel to keep it in Settings > Download Manager.");
     sheet.confirmTitle = confirmTitle.length ? confirmTitle : LCLocalized(@"Update");
     sheet.iconURL = iconURL;
@@ -13782,6 +13814,7 @@ static void LCUpdaterPresentPluginUpdate(UIViewController *host) {
         ? LCLocalizedFormat(@"Size: %@", LCFormatSize(info.size)) : nil;
     sheet.notesText = LCUpdaterConfirmNotesText(info.notes)
         ?: LCUpdaterConfirmNotesText(LCLocalized(@"This release did not include update notes."));
+    sheet.notesRawText = info.notes;
     sheet.footnote = notesTruncated
         ? LCLocalized(@"Notes truncated; see Settings for the full text.") : nil;
     sheet.confirmTitle = LCLocalized(@"Update Now");
@@ -18290,6 +18323,7 @@ static UIContextMenuConfiguration *LCUpdaterTweakSourceCopyMenu(LCUpdaterTweakSo
         sheet.metaLine = info.size
             ? LCLocalizedFormat(@"Size: %@", LCFormatSize(info.size)) : nil;
         sheet.notesText = LCUpdaterConfirmNotesText(info.notes);
+        sheet.notesRawText = info.notes;
         sheet.footnote = info.unknownInstalled
             ? LCLocalized(@"Current version is unknown; the latest version will be installed.") : nil;
         sheet.confirmTitle = LCLocalized(@"Update");
@@ -19579,6 +19613,7 @@ static UIView *LCMakeTweakSummaryHeader(CGFloat width,
         sheet.metaLine = info.size
             ? LCLocalizedFormat(@"Size: %@", LCFormatSize(info.size)) : nil;
         sheet.notesText = LCUpdaterConfirmNotesText(info.notes);
+        sheet.notesRawText = info.notes;
         sheet.footnote = info.unknownInstalled
             ? LCLocalized(@"Current version is unknown; the latest version will be installed.") : nil;
         sheet.confirmTitle = LCLocalized(@"Update");

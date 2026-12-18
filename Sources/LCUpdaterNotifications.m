@@ -2,6 +2,7 @@
 // checks. Copyright (c) 2026 LCAppUpdater contributors. MIT License.
 
 #import "LCUpdaterNotifications.h"
+#import "LCUpdaterBadgePolicy.h"
 #import "LCUpdaterBatchPolicy.h"
 #import "LCUpdaterLocalization.h"
 #import "LCUpdaterLog.h"
@@ -329,7 +330,12 @@ static void LCUpdaterEvaluateUpdateNotificationNow(void) {
     NSMutableArray<NSString *> *identifiers = [NSMutableArray array];
     NSUInteger appCount = 0;
     for (LCAppUpdateMatch *match in snapshot.updates ?: @[]) {
-        if (match.ignored) {
+        if (match.ignored ||
+            LCUpdaterAppMatchIsSelfPlugin(match.sourceApp.gitHubFullName,
+                match.sourceApp.sourceURL.absoluteString)) {
+            // LCAppUpdater bound/added as an app source is announced
+            // once below as the plugin update, never also as an
+            // "App updates: 1" (double count seen on device).
             continue;
         }
         NSString *bundleID = match.installed.bundleIdentifier ?: @"";

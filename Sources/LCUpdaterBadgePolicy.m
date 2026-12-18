@@ -28,6 +28,18 @@ BOOL LCUpdaterBadgeKeyIsSelfPlugin(NSString *relativePath,
         [base isEqualToString:@"lcappupdater.dylib.disabled"];
 }
 
+BOOL LCUpdaterAppMatchIsSelfPlugin(NSString *gitHubFullName,
+                                   NSString *sourceURLString) {
+    NSString *repo = [gitHubFullName stringByTrimmingCharactersInSet:
+        [NSCharacterSet whitespaceAndNewlineCharacterSet]].lowercaseString;
+    if ([repo isEqualToString:@"rainhuih/lcappupdater"]) {
+        return YES;
+    }
+    NSString *url = sourceURLString.lowercaseString ?: @"";
+    return [url containsString:@"github.com/rainhuih/lcappupdater"] ||
+        [url containsString:@"api.github.com/repos/rainhuih/lcappupdater"];
+}
+
 NSUInteger LCUpdaterBadgeTweakUpdateCount(
     NSArray<LCUpdaterBadgePolicyEntry *> *entries,
     NSString *ownRelativePath) {

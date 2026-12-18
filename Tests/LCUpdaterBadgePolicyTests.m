@@ -99,6 +99,20 @@ int main(void) {
                 nil) == 0,
             @"top-level plugin name excluded when own unresolved");
 
+        // Self plugin as app source: repo identity matches, name-like
+        // other repos do not.
+        failures += LCExpect(
+            LCUpdaterAppMatchIsSelfPlugin(@"RainHuih/LCAppUpdater", nil),
+            @"self repo app match excluded");
+        failures += LCExpect(
+            LCUpdaterAppMatchIsSelfPlugin(nil,
+                @"https://github.com/RainHuih/LCAppUpdater/releases"),
+            @"self repo URL app match excluded");
+        failures += LCExpect(
+            !LCUpdaterAppMatchIsSelfPlugin(@"someone/LCAppUpdater",
+                @"https://example.com/source.json"),
+            @"other repo same name counts");
+
         // Aggregation across a mixed cache.
         failures += LCExpect(
             LCUpdaterBadgeTweakUpdateCount(
