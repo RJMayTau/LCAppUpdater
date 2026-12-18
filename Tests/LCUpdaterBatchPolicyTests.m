@@ -252,6 +252,78 @@ int main(void) {
             @"https://quarksources.github.io/quantumsource%2F%2F.json")],
         @"percent-encoded recommended source dedupes, %2F stays distinct");
 
+    // Canonical source identity: spellings of the same source
+    // share one key (the AltGallery duplicate: recommended raw URL
+    // vs an earlier spelling of the same file).
+    NSString *altGallery = LCUpdaterCanonicalJSONSourceKey(
+        @"https://raw.githubusercontent.com/bebound/AltGallery/master/all-apps-proxy.json");
+    failures += LCCheck(
+        [altGallery isEqualToString:LCUpdaterCanonicalJSONSourceKey(
+            @"http://raw.githubusercontent.com/bebound/AltGallery/refs/heads/master/all-apps-proxy.json/")] &&
+        [altGallery isEqualToString:LCUpdaterCanonicalJSONSourceKey(
+            @"https://github.com/bebound/AltGallery/raw/master/all-apps-proxy.json")] &&
+        [altGallery isEqualToString:LCUpdaterCanonicalJSONSourceKey(
+            @"https://cdn.jsdelivr.net/gh/bebound/AltGallery@master/all-apps-proxy.json")] &&
+        [altGallery isEqualToString:LCUpdaterCanonicalJSONSourceKey(
+            @"https://gh-proxy.example/https://raw.githubusercontent.com/bebound/AltGallery/master/all-apps-proxy.json")] &&
+        [altGallery isEqualToString:LCUpdaterSourceEntryKey(
+            LCUpdaterSourceEntryKindJSON,
+            @"https://github.com/bebound/AltGallery/raw/master/all-apps-proxy.json")],
+        @"github raw spellings of one source dedupe");
+    failures += LCCheck(
+        [LCUpdaterCanonicalJSONSourceKey(@"https://www.Example.com:443/a//b/../apps.json#frag")
+            isEqualToString:LCUpdaterCanonicalJSONSourceKey(
+                @"http://example.com/a/apps.json")] &&
+        [LCUpdaterCanonicalJSONSourceKey(@"https://example.com/apps.json?b=2&a=1")
+            isEqualToString:LCUpdaterCanonicalJSONSourceKey(
+                @"https://example.com/apps.json?a=1&b=2")] &&
+        ![LCUpdaterCanonicalJSONSourceKey(@"https://example.com/apps.json?token=1")
+            isEqualToString:LCUpdaterCanonicalJSONSourceKey(
+                @"https://example.com/apps.json?token=2")] &&
+        ![LCUpdaterCanonicalJSONSourceKey(@"https://example.com/Apps.json")
+            isEqualToString:LCUpdaterCanonicalJSONSourceKey(
+                @"https://example.com/apps.json")] &&
+        LCUpdaterCanonicalJSONSourceKey(@"file:///tmp/apps.json") == nil &&
+        LCUpdaterCanonicalJSONSourceKey(@"not a url") == nil,
+        @"canonical key normalizes spelling, keeps path/query identity");
+
+    // Merge existing duplicates on load: first spelling wins,
+    // unknown entries preserved, exact local-file repeats merge.
+    BOOL mergedChanged = NO;
+    NSArray *mergedJSON = LCUpdaterMergedJSONSourceEntries(@[
+        @"https://raw.githubusercontent.com/bebound/AltGallery/master/all-apps-proxy.json",
+        @"https://github.com/bebound/AltGallery/raw/master/all-apps-proxy.json",
+        @"http://ipa.cypwn.xyz/cypwn.json",
+        @"https://ipa.cypwn.xyz/cypwn.json/",
+        @"file:///tmp/local.json",
+        @"file:///tmp/local.json",
+        @42,
+        @"https://example.com/other.json",
+    ], &mergedChanged);
+    failures += LCCheck(
+        mergedChanged && mergedJSON.count == 5 &&
+        [mergedJSON[0] isEqualToString:
+            @"https://raw.githubusercontent.com/bebound/AltGallery/master/all-apps-proxy.json"] &&
+        [mergedJSON[3] isEqual:@42],
+        @"stored duplicate sources merge on load, unknown preserved");
+    BOOL cleanChanged = YES;
+    NSArray *cleanJSON = LCUpdaterMergedJSONSourceEntries(
+        @[@"https://example.com/a.json"], &cleanChanged);
+    failures += LCCheck(!cleanChanged && cleanJSON.count == 1,
+                        @"clean stored list is unchanged");
+    BOOL reposChanged = NO;
+    NSArray *mergedRepos = LCUpdaterMergedGitHubRepoEntries(@[
+        @{@"owner": @"Acme", @"repo": @"App", @"displayName": @"App"},
+        @{@"owner": @"acme", @"repo": @"app.git"},
+        @{@"owner": @"acme", @"repo": @"other"},
+        @"junk",
+    ], &reposChanged);
+    failures += LCCheck(
+        reposChanged && mergedRepos.count == 3 &&
+        [mergedRepos[0][@"displayName"] isEqualToString:@"App"] &&
+        [mergedRepos[2] isEqualToString:@"junk"],
+        @"stored duplicate repos merge on load, malformed preserved");
+
     if (failures > 0) {
         fprintf(stderr, "%d batch policy tests failed\n", failures);
         return 1;

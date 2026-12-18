@@ -154,43 +154,261 @@ static NSString *LCBatchNormalizedPercentEncoding(NSString *text,
     return out;
 }
 
-static NSDictionary<NSString *, NSString *> *LCBatchJSONEntry(NSURL *url) {
+/// Path segments of a percent-encoded path, normalized: empty
+/// (duplicate slashes) and "." segments dropped, ".." pops the
+/// previous segment. %2F stays inside its segment, so encoded
+/// slashes never become separators.
+static NSArray<NSString *> *LCBatchPathSegments(NSString *percentEncodedPath) {
+    NSMutableArray<NSString *> *segments = [NSMutableArray array];
+    for (NSString *raw in [percentEncodedPath componentsSeparatedByString:@"/"]) {
+        NSString *segment = LCBatchNormalizedPercentEncoding(raw, YES);
+        if (segment.length == 0 || [segment isEqualToString:@"."]) {
+            continue;
+        }
+        if ([segment isEqualToString:@".."]) {
+            if (segments.count) {
+                [segments removeLastObject];
+            }
+            continue;
+        }
+        [segments addObject:segment];
+    }
+    return segments;
+}
+
+/// GitHub-raw canonical form "ghraw:owner/repo/ref/path" for the
+/// spellings that serve the same file, or nil when the host/path
+/// is not one of them. Owner/repo are case-insensitive on GitHub;
+/// ref and path keep their case.
+static NSString *LCBatchGitHubRawKey(NSString *host,
+                                     NSArray<NSString *> *segments) {
+    NSString *owner = nil;
+    NSString *repo = nil;
+    NSArray<NSString *> *rest = nil;
+    if ([host isEqualToString:@"raw.githubusercontent.com"] &&
+        segments.count >= 4) {
+        owner = segments[0];
+        repo = segments[1];
+        rest = [segments subarrayWithRange:NSMakeRange(2, segments.count - 2)];
+    } else if (([host isEqualToString:@"github.com"] ||
+                [host isEqualToString:@"www.github.com"]) &&
+               segments.count >= 5 &&
+               [segments[2] isEqualToString:@"raw"]) {
+        owner = segments[0];
+        repo = segments[1];
+        rest = [segments subarrayWithRange:NSMakeRange(3, segments.count - 3)];
+    } else if (([host isEqualToString:@"cdn.jsdelivr.net"] ||
+                [host isEqualToString:@"fastly.jsdelivr.net"] ||
+                [host isEqualToString:@"gcore.jsdelivr.net"] ||
+                [host isEqualToString:@"testingcf.jsdelivr.net"]) &&
+               segments.count >= 4 &&
+               [segments[0] isEqualToString:@"gh"]) {
+        // /gh/owner/repo@ref/path — without a ref jsDelivr serves
+        // its own "latest" resolution, which is not a fixed file,
+        // so only the @ref spelling merges.
+        NSArray<NSString *> *repoRef =
+            [segments[2] componentsSeparatedByString:@"@"];
+        if (repoRef.count != 2 || repoRef[0].length == 0 ||
+            repoRef[1].length == 0) {
+            return nil;
+        }
+        owner = segments[1];
+        repo = repoRef[0];
+        NSMutableArray<NSString *> *tail =
+            [NSMutableArray arrayWithObject:repoRef[1]];
+        [tail addObjectsFromArray:
+            [segments subarrayWithRange:NSMakeRange(3, segments.count - 3)]];
+        rest = tail;
+    } else {
+        return nil;
+    }
+    if (owner.length == 0 || repo.length == 0 || rest.count < 2) {
+        return nil;
+    }
+    if ([repo.lowercaseString hasSuffix:@".git"]) {
+        repo = [repo substringToIndex:repo.length - 4];
+    }
+    // refs/heads/<branch> and refs/tags/<tag> spell the same ref
+    // as the bare name in a raw URL.
+    if (rest.count >= 4 && [rest[0] isEqualToString:@"refs"] &&
+        ([rest[1] isEqualToString:@"heads"] ||
+         [rest[1] isEqualToString:@"tags"])) {
+        rest = [rest subarrayWithRange:NSMakeRange(2, rest.count - 2)];
+    }
+    return [NSString stringWithFormat:@"ghraw:%@/%@/%@",
+        owner.lowercaseString, repo.lowercaseString,
+        [rest componentsJoinedByString:@"/"]];
+}
+
+NSString *LCUpdaterCanonicalJSONSourceKey(NSString *value) {
+    NSString *text = LCBatchTrimmed(value);
+    if (text.length == 0) {
+        return nil;
+    }
+    // Literal spaces are how some source URLs are copied around;
+    // NSURL rejects them, so encode first (existing %20 untouched).
+    text = [text stringByReplacingOccurrencesOfString:@" "
+                                           withString:@"%20"];
+    NSURL *url = [NSURL URLWithString:text];
     NSString *scheme = url.scheme.lowercaseString;
-    if (!([scheme isEqualToString:@"http"] || [scheme isEqualToString:@"https"]) ||
+    if (!([scheme isEqualToString:@"http"] ||
+          [scheme isEqualToString:@"https"]) ||
         url.host.length == 0) {
         return nil;
     }
-    // Dedupe key: scheme/host lowercased, default port dropped,
-    // trailing path slash ignored, percent-encoding normalized
-    // (%2B%2B == ++); path/query otherwise exact so two tokenized
-    // URLs stay distinct.
     NSURLComponents *components =
         [NSURLComponents componentsWithURL:url resolvingAgainstBaseURL:NO];
     if (!components) {
         return nil;
     }
-    components.scheme = scheme;
-    components.host = url.host.lowercaseString;
-    components.percentEncodedPath = LCBatchNormalizedPercentEncoding(
-        components.percentEncodedPath ?: @"", YES);
-    if (components.percentEncodedQuery) {
-        components.percentEncodedQuery = LCBatchNormalizedPercentEncoding(
-            components.percentEncodedQuery, NO);
+    NSString *host = url.host.lowercaseString;
+    while ([host hasSuffix:@"."]) {
+        host = [host substringToIndex:host.length - 1];
     }
-    if (([scheme isEqualToString:@"http"] && components.port.integerValue == 80) ||
-        ([scheme isEqualToString:@"https"] && components.port.integerValue == 443)) {
-        components.port = nil;
+    NSArray<NSString *> *segments =
+        LCBatchPathSegments(components.percentEncodedPath ?: @"");
+    // Proxy-prefixed URL (https://gh-proxy.example/https://…):
+    // the embedded URL is the source; the proxy is transport.
+    // Only unwrap when the whole path is one embedded http(s) URL.
+    NSString *path = components.percentEncodedPath ?: @"";
+    NSString *embedded = [path hasPrefix:@"/"]
+        ? [path substringFromIndex:1] : path;
+    NSString *embeddedLower = embedded.lowercaseString;
+    if ([embeddedLower hasPrefix:@"http://"] ||
+        [embeddedLower hasPrefix:@"https://"]) {
+        NSString *inner = LCUpdaterCanonicalJSONSourceKey(embedded);
+        if (inner.length) {
+            return inner;
+        }
     }
-    components.fragment = nil;
-    NSString *key = components.string ?: url.absoluteString;
-    while (key.length > 1 && [key hasSuffix:@"/"] &&
-           ![key hasSuffix:@"://"]) {
-        key = [key substringToIndex:key.length - 1];
+    NSString *rawKey = LCBatchGitHubRawKey(host, segments);
+    if (rawKey.length) {
+        // A query on a raw file (cache-buster / token) still
+        // distinguishes it, same as any other source URL.
+        NSString *query = components.percentEncodedQuery;
+        if (query.length) {
+            return [NSString stringWithFormat:@"json:%@?%@",
+                rawKey, LCBatchNormalizedPercentEncoding(query, NO)];
+        }
+        return [@"json:" stringByAppendingString:rawKey];
+    }
+    if ([host hasPrefix:@"www."]) {
+        host = [host substringFromIndex:4];
+    }
+    NSMutableString *key = [NSMutableString stringWithString:@"json:https://"];
+    NSString *user = components.percentEncodedUser;
+    if (user.length) {
+        [key appendString:LCBatchNormalizedPercentEncoding(user, NO)];
+        NSString *password = components.percentEncodedPassword;
+        if (password.length) {
+            [key appendFormat:@":%@",
+                LCBatchNormalizedPercentEncoding(password, NO)];
+        }
+        [key appendString:@"@"];
+    }
+    [key appendString:host];
+    NSInteger port = components.port.integerValue;
+    if (port > 0 && port != 80 && port != 443) {
+        [key appendFormat:@":%ld", (long)port];
+    }
+    if (segments.count) {
+        [key appendFormat:@"/%@", [segments componentsJoinedByString:@"/"]];
+    }
+    NSString *query = components.percentEncodedQuery;
+    if (query.length) {
+        NSMutableArray<NSString *> *items = [NSMutableArray array];
+        for (NSString *item in [query componentsSeparatedByString:@"&"]) {
+            if (item.length) {
+                [items addObject:
+                    LCBatchNormalizedPercentEncoding(item, NO)];
+            }
+        }
+        [items sortUsingSelector:@selector(compare:)];
+        if (items.count) {
+            [key appendFormat:@"?%@",
+                [items componentsJoinedByString:@"&"]];
+        }
+    }
+    return key;
+}
+
+NSArray *LCUpdaterMergedJSONSourceEntries(NSArray *stored, BOOL *changed) {
+    NSMutableArray *merged = [NSMutableArray array];
+    NSMutableSet<NSString *> *seen = [NSMutableSet set];
+    BOOL dropped = NO;
+    for (id item in [stored isKindOfClass:[NSArray class]] ? stored : @[]) {
+        NSString *key = nil;
+        if ([item isKindOfClass:[NSString class]]) {
+            NSString *text = LCBatchTrimmed(item);
+            key = LCUpdaterCanonicalJSONSourceKey(text);
+            if (!key.length && text.length) {
+                // Local-file and other non-http entries: exact
+                // repeats merge, distinct entries are preserved.
+                key = [@"raw:" stringByAppendingString:text];
+            }
+        }
+        if (key.length) {
+            if ([seen containsObject:key]) {
+                dropped = YES;
+                continue;
+            }
+            [seen addObject:key];
+        }
+        [merged addObject:item];
+    }
+    if (changed) {
+        *changed = dropped;
+    }
+    return merged;
+}
+
+NSArray *LCUpdaterMergedGitHubRepoEntries(NSArray *stored, BOOL *changed) {
+    NSMutableArray *merged = [NSMutableArray array];
+    NSMutableSet<NSString *> *seen = [NSMutableSet set];
+    BOOL dropped = NO;
+    for (id item in [stored isKindOfClass:[NSArray class]] ? stored : @[]) {
+        NSString *key = nil;
+        if ([item isKindOfClass:[NSDictionary class]]) {
+            id owner = ((NSDictionary *)item)[@"owner"];
+            id repo = ((NSDictionary *)item)[@"repo"];
+            if ([owner isKindOfClass:[NSString class]] &&
+                [repo isKindOfClass:[NSString class]] &&
+                LCBatchTrimmed(owner).length &&
+                LCBatchTrimmed(repo).length) {
+                NSString *repoText = LCBatchTrimmed(repo);
+                if ([repoText.lowercaseString hasSuffix:@".git"]) {
+                    repoText = [repoText substringToIndex:
+                        repoText.length - 4];
+                }
+                key = [NSString stringWithFormat:@"github:%@/%@",
+                    LCBatchTrimmed(owner).lowercaseString,
+                    repoText.lowercaseString];
+            }
+        }
+        if (key.length) {
+            if ([seen containsObject:key]) {
+                dropped = YES;
+                continue;
+            }
+            [seen addObject:key];
+        }
+        [merged addObject:item];
+    }
+    if (changed) {
+        *changed = dropped;
+    }
+    return merged;
+}
+
+static NSDictionary<NSString *, NSString *> *LCBatchJSONEntry(NSURL *url) {
+    NSString *key = LCUpdaterCanonicalJSONSourceKey(url.absoluteString);
+    if (!key.length) {
+        return nil;
     }
     return @{
         LCUpdaterSourceEntryKindKey: LCUpdaterSourceEntryKindJSON,
         LCUpdaterSourceEntryValueKey: url.absoluteString,
-        LCUpdaterSourceEntryKeyKey: [@"json:" stringByAppendingString:key],
+        LCUpdaterSourceEntryKeyKey: key,
     };
 }
 
@@ -227,6 +445,10 @@ NSDictionary<NSString *, NSString *> *LCUpdaterSourceEntryFromString(
                 if (part.length) {
                     [parts addObject:part];
                 }
+            }
+            // A raw file URL is a JSON source, not a repo source.
+            if (parts.count >= 5 && [parts[2] isEqualToString:@"raw"]) {
+                return LCBatchJSONEntry(url);
             }
             // Only a bare repo URL is a GitHub source; deeper paths
             // (releases, blob, …) are not silently truncated.

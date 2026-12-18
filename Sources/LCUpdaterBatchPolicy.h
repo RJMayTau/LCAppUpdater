@@ -39,6 +39,38 @@ LCUpdaterSourceEntryFromString(NSString * _Nullable candidate);
 FOUNDATION_EXPORT NSString * _Nullable LCUpdaterSourceEntryKey(
     NSString *kind, NSString *value);
 
+/// Canonical identity key for a JSON source URL, or nil when the
+/// value is not an http/https URL. Spellings of the same source
+/// share one key: http/https, host case and a leading "www.",
+/// default ports, fragments, trailing slashes, dot segments,
+/// duplicate slashes, percent-encoding variants, query ordering,
+/// GitHub raw spellings (raw.githubusercontent.com vs
+/// github.com/…/raw/…, refs/heads/ prefixes, jsDelivr /gh/ mirrors)
+/// and proxy-prefixed URLs (https://proxy.example/https://…).
+/// Path case and the query itself still distinguish sources, so
+/// tokenized URLs stay distinct. This is the one key every add /
+/// import / recommended / load path dedupes by.
+FOUNDATION_EXPORT NSString * _Nullable LCUpdaterCanonicalJSONSourceKey(
+    NSString * _Nullable value);
+
+/// Merge a stored JSON-source list (the LCAltStoreSourceURLs
+/// shape): first occurrence of each canonical source wins, later
+/// duplicates are dropped. Entries that are not usable source
+/// strings (non-strings, blanks, non-http URLs such as local
+/// files) are preserved verbatim — the list is shared with
+/// LiveContainer, so merging must never delete data it does not
+/// understand; exact repeats of a non-http string still merge.
+/// `changed` (when non-NULL) reports whether anything was dropped.
+FOUNDATION_EXPORT NSArray *LCUpdaterMergedJSONSourceEntries(
+    NSArray * _Nullable stored, BOOL * _Nullable changed);
+
+/// Merge a stored GitHub-repo list (the LCAppUpdaterGitHubRepos
+/// shape, [{owner, repo, …}]): first occurrence of each
+/// owner/repo (case-insensitive) wins, later duplicates are
+/// dropped, malformed entries are preserved verbatim.
+FOUNDATION_EXPORT NSArray *LCUpdaterMergedGitHubRepoEntries(
+    NSArray * _Nullable stored, BOOL * _Nullable changed);
+
 /// Parse clipboard text: a JSON array of strings/objects, a JSON
 /// object carrying a sources array (including this plugin's config
 /// backup shape), or plain lines/tokens. Unparseable items count as

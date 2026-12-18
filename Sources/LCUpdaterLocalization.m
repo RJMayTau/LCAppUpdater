@@ -215,6 +215,7 @@ static NSDictionary<NSString *, NSString *> *LCUpdaterChineseStrings(void) {
             @"Source removed. Showing all sources.": @"软件源已移除，显示全部软件源。",
             @"Source URLs are copied as configured.": @"软件源地址按当前配置复制。",
             @"Sources": @"软件源",
+            @"%lu sources": @"%lu 个源",
             @"Sources added: %lu": @"已添加软件源：%lu",
             @"Sources are empty": @"软件源还是空的",
             @"Sources copied: %lu": @"已复制软件源：%lu",

@@ -385,52 +385,102 @@ static UIImage *LCLoadAppIcon(NSString *bundlePath, NSDictionary *info) {
 
 - (NSArray<NSURL *> *)jsonSourceURLs {
     NSArray *stored = LCSafeArray([[self defaults] arrayForKey:LCUpdaterJSONSourceDefaultsKey]);
+    BOOL changed = NO;
+    NSArray *merged = LCUpdaterMergedJSONSourceEntries(stored, &changed);
+    if (changed) {
+        // Merge existing duplicates on load and write the cleaned
+        // list back, so the duplicate does not reappear next launch
+        // (or in LiveContainer's own Sources page, which shares
+        // this defaults key). Unknown entries survive verbatim.
+        @synchronized (_persistLock) {
+            [[self defaults] setObject:merged forKey:LCUpdaterJSONSourceDefaultsKey];
+            [[self defaults] synchronize];
+        }
+    }
     NSMutableArray<NSURL *> *urls = [NSMutableArray array];
-    NSMutableSet<NSString *> *seen = [NSMutableSet set];
-    for (id item in stored ?: @[]) {
-        NSString *text = LCSafeString(item);
-        NSURL *url = LCSafeURL(text, nil);
-        if (!url) {
-            continue;
+    for (id item in merged) {
+        NSURL *url = LCSafeURL(LCSafeString(item), nil);
+        if (url) {
+            [urls addObject:url];
         }
-        NSString *key = url.absoluteString;
-        if ([seen containsObject:key]) {
-            continue;
-        }
-        [seen addObject:key];
-        [urls addObject:url];
     }
     return urls;
 }
 
 - (void)persistJSONSourceURLs:(NSArray<NSURL *> *)urls {
     @synchronized (_persistLock) {
+        // Dedupe at the write choke point too, and preserve stored
+        // entries this plugin does not understand (the defaults key
+        // is shared with LiveContainer) instead of rewriting the
+        // list from parsed URLs alone.
+        NSMutableSet<NSString *> *desired = [NSMutableSet set];
         NSMutableArray<NSString *> *strings = [NSMutableArray array];
         for (NSURL *url in urls) {
-            if ([url isKindOfClass:[NSURL class]] && url.absoluteString.length) {
-                [strings addObject:url.absoluteString];
+            if (![url isKindOfClass:[NSURL class]] ||
+                url.absoluteString.length == 0) {
+                continue;
+            }
+            NSString *key = LCUpdaterCanonicalJSONSourceKey(url.absoluteString)
+                ?: [@"raw:" stringByAppendingString:url.absoluteString];
+            if ([desired containsObject:key]) {
+                continue;
+            }
+            [desired addObject:key];
+            [strings addObject:url.absoluteString];
+        }
+        NSArray *stored = LCSafeArray([[self defaults]
+            arrayForKey:LCUpdaterJSONSourceDefaultsKey]);
+        NSMutableArray *next = [NSMutableArray array];
+        NSMutableSet<NSString *> *written = [NSMutableSet set];
+        for (id item in LCUpdaterMergedJSONSourceEntries(stored, NULL)) {
+            NSString *key = nil;
+            if ([item isKindOfClass:[NSString class]]) {
+                NSString *text = [(NSString *)item
+                    stringByTrimmingCharactersInSet:
+                        [NSCharacterSet whitespaceAndNewlineCharacterSet]];
+                key = LCUpdaterCanonicalJSONSourceKey(text)
+                    ?: (text.length
+                        ? [@"raw:" stringByAppendingString:text] : nil);
+            }
+            if (!key.length) {
+                [next addObject:item]; // unknown entry: preserve
+                continue;
+            }
+            if ([desired containsObject:key] &&
+                ![written containsObject:key]) {
+                [written addObject:key];
+                [next addObject:item];
             }
         }
-        [[self defaults] setObject:strings forKey:LCUpdaterJSONSourceDefaultsKey];
+        for (NSString *string in strings) {
+            NSString *key = LCUpdaterCanonicalJSONSourceKey(string)
+                ?: [@"raw:" stringByAppendingString:string];
+            if (![written containsObject:key]) {
+                [written addObject:key];
+                [next addObject:string];
+            }
+        }
+        [[self defaults] setObject:next forKey:LCUpdaterJSONSourceDefaultsKey];
         [[self defaults] synchronize];
     }
 }
 
 - (NSArray<LCGitHubRepo *> *)gitHubRepos {
     NSArray *stored = LCSafeArray([[self defaults] arrayForKey:LCUpdaterGitHubReposDefaultsKey]);
+    BOOL changed = NO;
+    NSArray *merged = LCUpdaterMergedGitHubRepoEntries(stored, &changed);
+    if (changed) {
+        @synchronized (_persistLock) {
+            [[self defaults] setObject:merged forKey:LCUpdaterGitHubReposDefaultsKey];
+            [[self defaults] synchronize];
+        }
+    }
     NSMutableArray<LCGitHubRepo *> *repos = [NSMutableArray array];
-    NSMutableSet<NSString *> *seen = [NSMutableSet set];
-    for (id item in stored ?: @[]) {
+    for (id item in merged) {
         LCGitHubRepo *repo = [LCGitHubRepo fromDictionary:item];
-        if (!repo) {
-            continue;
+        if (repo) {
+            [repos addObject:repo];
         }
-        NSString *key = repo.fullName.lowercaseString;
-        if ([seen containsObject:key]) {
-            continue;
-        }
-        [seen addObject:key];
-        [repos addObject:repo];
     }
     return repos;
 }
@@ -443,7 +493,18 @@ static UIImage *LCLoadAppIcon(NSString *bundlePath, NSDictionary *info) {
                 [list addObject:[repo dictionaryValue]];
             }
         }
-        [[self defaults] setObject:list forKey:LCUpdaterGitHubReposDefaultsKey];
+        // Dedupe at the write choke point; preserve stored entries
+        // that do not parse as repos instead of dropping them.
+        NSArray *stored = LCSafeArray([[self defaults]
+            arrayForKey:LCUpdaterGitHubReposDefaultsKey]);
+        NSMutableArray *next =
+            [LCUpdaterMergedGitHubRepoEntries(list, NULL) mutableCopy];
+        for (id item in LCUpdaterMergedGitHubRepoEntries(stored, NULL)) {
+            if (![LCGitHubRepo fromDictionary:item]) {
+                [next addObject:item];
+            }
+        }
+        [[self defaults] setObject:next forKey:LCUpdaterGitHubReposDefaultsKey];
         [[self defaults] synchronize];
     }
 }
@@ -501,8 +562,13 @@ static UIImage *LCLoadAppIcon(NSString *bundlePath, NSDictionary *info) {
         return [self errorWithCode:2 message:LCLocalized(@"That is not a valid URL.")];
     }
     NSArray<NSURL *> *existing = [self jsonSourceURLs];
+    NSString *key = LCUpdaterCanonicalJSONSourceKey(url.absoluteString);
     for (NSURL *item in existing) {
-        if ([item.absoluteString isEqualToString:url.absoluteString]) {
+        BOOL duplicate = key.length
+            ? [key isEqualToString:
+                LCUpdaterCanonicalJSONSourceKey(item.absoluteString) ?: @""]
+            : [item.absoluteString isEqualToString:url.absoluteString];
+        if (duplicate) {
             return [self errorWithCode:3 message:LCLocalized(@"This JSON source has already been added.")];
         }
     }
@@ -516,16 +582,26 @@ static UIImage *LCLoadAppIcon(NSString *bundlePath, NSDictionary *info) {
     if (!url) {
         return;
     }
+    NSString *key = LCUpdaterCanonicalJSONSourceKey(url.absoluteString);
     NSMutableArray<NSURL *> *next = [NSMutableArray array];
+    NSMutableArray<NSURL *> *removed = [NSMutableArray array];
     for (NSURL *item in [self jsonSourceURLs]) {
-        if (![item.absoluteString isEqualToString:url.absoluteString]) {
+        BOOL match = key.length
+            ? [key isEqualToString:
+                LCUpdaterCanonicalJSONSourceKey(item.absoluteString) ?: @""]
+            : [item.absoluteString isEqualToString:url.absoluteString];
+        if (match) {
+            [removed addObject:item];
+        } else {
             [next addObject:item];
         }
     }
     [self persistJSONSourceURLs:next];
-    NSURL *cache = [self cacheFileURLForJSONSource:url];
-    if (cache) {
-        [[NSFileManager defaultManager] removeItemAtURL:cache error:nil];
+    for (NSURL *item in removed.count ? removed : @[url]) {
+        NSURL *cache = [self cacheFileURLForJSONSource:item];
+        if (cache) {
+            [[NSFileManager defaultManager] removeItemAtURL:cache error:nil];
+        }
     }
 }
 
@@ -818,6 +894,34 @@ static NSString * const kSourceHealthDefaultsKey =
                                           sourceApp.sourceURL,
                                           sourceApp.name)) {
             return sourceApp;
+        }
+    }
+    // A binding recorded against a duplicate spelling of a source
+    // (http vs https, raw vs proxy, …) must keep matching after
+    // the duplicates merge into the first spelling.
+    if ([binding[@"kind"] isEqualToString:@"json"] &&
+        [binding[@"url"] isKindOfClass:[NSString class]]) {
+        NSString *boundKey =
+            LCUpdaterCanonicalJSONSourceKey(binding[@"url"]);
+        NSString *boundName = [binding[@"appName"]
+            isKindOfClass:[NSString class]] ? binding[@"appName"] : @"";
+        if (boundKey.length) {
+            for (LCSourceApp *sourceApp in library) {
+                if (sourceApp.isGitHub) {
+                    continue;
+                }
+                if (![boundKey isEqualToString:
+                        LCUpdaterCanonicalJSONSourceKey(
+                            sourceApp.sourceURL.absoluteString) ?: @""]) {
+                    continue;
+                }
+                if (boundName.length == 0 ||
+                    (sourceApp.name.length &&
+                     [sourceApp.name caseInsensitiveCompare:boundName] ==
+                         NSOrderedSame)) {
+                    return sourceApp;
+                }
+            }
         }
     }
     return nil;
@@ -2068,6 +2172,11 @@ static NSString * const kSourceHealthDefaultsKey =
         return a.isGitHub == b.isGitHub &&
             [a.gitHubFullName caseInsensitiveCompare:b.gitHubFullName ?: @""] == NSOrderedSame;
     }
+    NSString *aKey = LCUpdaterCanonicalJSONSourceKey(a.url.absoluteString);
+    NSString *bKey = LCUpdaterCanonicalJSONSourceKey(b.url.absoluteString);
+    if (aKey.length && bKey.length) {
+        return [aKey isEqualToString:bKey];
+    }
     return [a.url.absoluteString isEqualToString:b.url.absoluteString ?: @""];
 }
 
@@ -2160,8 +2269,14 @@ static NSString * const kSourceHealthDefaultsKey =
     } else {
         NSURL *probe = LCSafeURL(text, nil) ?: LCSafeURL([@"https://" stringByAppendingString:text], nil);
         if (probe) {
+            NSString *probeKey =
+                LCUpdaterCanonicalJSONSourceKey(probe.absoluteString);
             for (NSURL *existing in [self jsonSourceURLs]) {
-                if ([existing.absoluteString isEqualToString:probe.absoluteString]) {
+                BOOL duplicate = probeKey.length
+                    ? [probeKey isEqualToString:
+                        LCUpdaterCanonicalJSONSourceKey(existing.absoluteString) ?: @""]
+                    : [existing.absoluteString isEqualToString:probe.absoluteString];
+                if (duplicate) {
                     done(nil, nil, [self errorWithCode:3 message:LCLocalized(@"This JSON source has already been added.")]);
                     return;
                 }
