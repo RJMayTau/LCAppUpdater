@@ -21,6 +21,7 @@
 #import "LCUpdaterService.h"
 #import "LCUpdaterSelfUpdate.h"
 #import "LCUpdaterTargetAdapter.h"
+#import "LCUpdaterTranslation.h"
 #import "LCUpdaterTweaks.h"
 #import "LCUpdaterUserDefaultsStorage.h"
 #import "LCUpdaterVersionOrder.h"
@@ -3357,6 +3358,14 @@ static void LCUpdaterDownloadThenInstallWithOptions(UIViewController *host,
 }
 
 
+
+/// Translation target follows the UI language: Chinese UI gets
+/// Simplified Chinese, English UI gets English.
+static NSString *LCUpdaterTranslationTargetLanguage(void) {
+    return LCUpdaterUsesEnglish() ? @"English" : @"Simplified Chinese";
+}
+@class LCUpdaterTranslationSettingsViewController;
+
 // Full release notes in a scrollable view — never truncated to a footer.
 // markdown=YES renders GitHub release bodies as Markdown (headings,
 // bold, lists, links); NO keeps plain prose (e.g. the Token help).
@@ -3396,6 +3405,71 @@ static void LCUpdaterPresentFullNotes(UIViewController *host, NSString *title, N
                                                                                      primaryAction:[UIAction actionWithHandler:^(__unused UIAction *action) {
         [weakPage dismissViewControllerAnimated:YES completion:nil];
     }]];
+    if (markdown && notes.length) {
+        __block BOOL showingTranslation = NO;
+        __block NSString *translated = nil;
+        __weak UITextView *weakText = textView;
+        void (^applyText)(NSString *) = ^(NSString *text) {
+            NSAttributedString *parsed =
+                LCMarkdownAttributedString(text, 0, [UIColor labelColor]);
+            if (parsed) {
+                weakText.attributedText = parsed;
+            } else {
+                weakText.text = text;
+            }
+        };
+        UIBarButtonItem *translateItem = [[UIBarButtonItem alloc]
+            initWithTitle:LCLocalized(@"Translate")
+                    style:UIBarButtonItemStylePlain
+                   target:nil action:nil];
+        __weak UIBarButtonItem *weakItem = translateItem;
+        translateItem.primaryAction = [UIAction actionWithHandler:^(__unused UIAction *action) {
+            if (showingTranslation) {
+                showingTranslation = NO;
+                weakItem.title = LCLocalized(@"Translate");
+                applyText(plain);
+                return;
+            }
+            if (translated.length) {
+                showingTranslation = YES;
+                weakItem.title = LCLocalized(@"Original");
+                applyText(translated);
+                return;
+            }
+            if (!LCUpdaterTranslationAPIKeyRead()) {
+                UIViewController *settings =
+                    [[LCUpdaterTranslationSettingsViewController alloc]
+                        initWithStyle:UITableViewStyleInsetGrouped];
+                [weakPage.navigationController pushViewController:settings
+                                                         animated:YES];
+                return;
+            }
+            weakItem.enabled = NO;
+            weakItem.title = LCLocalized(@"Translating…");
+            LCUpdaterTranslateText(plain, LCUpdaterTranslationTargetLanguage(),
+                ^(NSString *result, NSString *error) {
+                weakItem.enabled = YES;
+                if (result.length) {
+                    translated = result;
+                    showingTranslation = YES;
+                    weakItem.title = LCLocalized(@"Original");
+                    applyText(result);
+                } else {
+                    weakItem.title = LCLocalized(@"Translate");
+                    UIAlertController *alert = [UIAlertController
+                        alertControllerWithTitle:LCLocalized(@"Translation Failed")
+                                         message:error
+                                  preferredStyle:UIAlertControllerStyleAlert];
+                    [alert addAction:[UIAlertAction
+                        actionWithTitle:LCLocalized(@"OK")
+                                  style:UIAlertActionStyleDefault handler:nil]];
+                    [weakPage presentViewController:alert animated:YES
+                                         completion:nil];
+                }
+            });
+        }];
+        page.navigationItem.leftBarButtonItem = translateItem;
+    }
     UINavigationController *nav = [[UINavigationController alloc] initWithRootViewController:page];
     [presenter presentViewController:nav animated:YES completion:nil];
 }
@@ -3883,9 +3957,12 @@ static UIView *LCMakeTabHeader(CGFloat width,
 @property (nonatomic, strong) UILabel *notesLabel;
 @property (nonatomic, strong) UIButton *actionButton;
 @property (nonatomic, strong) UIButton *expandButton;
+@property (nonatomic, strong) UIButton *translateButton;
 @property (nonatomic, copy) void (^actionHandler)(void);
 @property (nonatomic, copy) void (^expandHandler)(void);
+@property (nonatomic, copy) void (^translateHandler)(void);
 - (void)setNotesExpanded:(BOOL)expanded hasMore:(BOOL)hasMore;
+- (void)setTranslateTitle:(nullable NSString *)title;
 @end
 
 @implementation LCUpdaterVersionCell
@@ -3929,6 +4006,21 @@ static UIView *LCMakeTabHeader(CGFloat width,
         _expandButton.titleLabel.font = LCScaledFont(13, UIFontWeightSemibold);
         _expandButton.hidden = YES;
         [_expandButton addTarget:self action:@selector(handleExpand) forControlEvents:UIControlEventTouchUpInside];
+        _translateButton = [LCUpdaterExpandedHitButton buttonWithType:UIButtonTypeSystem];
+        _translateButton.translatesAutoresizingMaskIntoConstraints = NO;
+        _translateButton.contentHorizontalAlignment = UIControlContentHorizontalAlignmentLeading;
+        UIButtonConfiguration *translateConfig = [UIButtonConfiguration plainButtonConfiguration];
+        translateConfig.contentInsets = NSDirectionalEdgeInsetsMake(4, 0, 4, 8);
+        translateConfig.baseForegroundColor = [UIColor systemBlueColor];
+        translateConfig.title = LCLocalized(@"Translate");
+        _translateButton.configuration = translateConfig;
+        _translateButton.titleLabel.font = LCScaledFont(13, UIFontWeightSemibold);
+        _translateButton.hidden = YES;
+        [_translateButton addTarget:self action:@selector(handleTranslate) forControlEvents:UIControlEventTouchUpInside];
+        UIStackView *notesActions = [[UIStackView alloc] initWithArrangedSubviews:@[_expandButton, _translateButton]];
+        notesActions.axis = UILayoutConstraintAxisHorizontal;
+        notesActions.spacing = 16;
+        notesActions.translatesAutoresizingMaskIntoConstraints = NO;
         UIStackView *header = [[UIStackView alloc] initWithArrangedSubviews:@[_versionLabel, _badgeLabel]];
         header.axis = UILayoutConstraintAxisHorizontal;
         header.alignment = UIStackViewAlignmentCenter;
@@ -3937,7 +4029,7 @@ static UIView *LCMakeTabHeader(CGFloat width,
         [_versionLabel setContentHuggingPriority:UILayoutPriorityDefaultLow forAxis:UILayoutConstraintAxisHorizontal];
         [_versionLabel setContentCompressionResistancePriority:UILayoutPriorityDefaultLow forAxis:UILayoutConstraintAxisHorizontal];
         [self.contentView addSubview:header];
-        UIStackView *body = [[UIStackView alloc] initWithArrangedSubviews:@[_metaLabel, _notesLabel, _expandButton]];
+        UIStackView *body = [[UIStackView alloc] initWithArrangedSubviews:@[_metaLabel, _notesLabel, notesActions]];
         body.axis = UILayoutConstraintAxisVertical;
         body.alignment = UIStackViewAlignmentLeading;
         body.spacing = 6;
@@ -3972,6 +4064,21 @@ static UIView *LCMakeTabHeader(CGFloat width,
         self.expandHandler();
     }
 }
+- (void)handleTranslate {
+    if (self.translateHandler) {
+        self.translateHandler();
+    }
+}
+- (void)setTranslateTitle:(NSString *)title {
+    _translateButton.hidden = !title.length;
+    if (title.length) {
+        UIButtonConfiguration *config = _translateButton.configuration;
+        config.title = title;
+        _translateButton.configuration = config;
+        _translateButton.accessibilityLabel = title;
+        _translateButton.enabled = ![title isEqualToString:LCLocalized(@"Translating…")];
+    }
+}
 - (void)setNotesExpanded:(BOOL)expanded hasMore:(BOOL)hasMore {
     _notesLabel.numberOfLines = expanded ? 0 : 3;
     _expandButton.hidden = !hasMore;
@@ -3984,6 +4091,8 @@ static UIView *LCMakeTabHeader(CGFloat width,
     [super prepareForReuse];
     self.actionHandler = nil;
     self.expandHandler = nil;
+    self.translateHandler = nil;
+    [self setTranslateTitle:nil];
     [self setNotesExpanded:NO hasMore:NO];
     self.actionButton.transform = CGAffineTransformIdentity;
     self.actionButton.alpha = 1.0;
@@ -5731,6 +5840,9 @@ typedef NS_ENUM(NSInteger, LCUpdaterVersionsSectionKind) {
     NSDictionary<NSString *, LCUpdaterSourceDisplayIdentity *> *_displayMap;
     BOOL _directSource;
     NSMutableSet<NSNumber *> *_expandedRows;
+    NSMutableDictionary<NSNumber *, NSString *> *_translatedNotes;
+    NSMutableSet<NSNumber *> *_translationHidden;
+    NSMutableSet<NSNumber *> *_translatingRows;
     BOOL _showAllVersions;
     NSArray<NSNumber *> *_collapsedVersionIndexes;
     NSInteger _selectedSourceIndex;
@@ -5750,6 +5862,9 @@ typedef NS_ENUM(NSInteger, LCUpdaterVersionsSectionKind) {
         _bundleIdentifier = [LCTrimmedBundleIdentifier(bundleIdentifier) copy];
         _iconURL = iconURL;
         _expandedRows = [NSMutableSet set];
+        _translatedNotes = [NSMutableDictionary dictionary];
+        _translationHidden = [NSMutableSet set];
+        _translatingRows = [NSMutableSet set];
     }
     return self;
 }
@@ -5911,6 +6026,9 @@ typedef NS_ENUM(NSInteger, LCUpdaterVersionsSectionKind) {
     self.appDescription = app.appDescription;
     self.appSubtitle = app.subtitle;
     [_expandedRows removeAllObjects];
+    [_translatedNotes removeAllObjects];
+    [_translationHidden removeAllObjects];
+    [_translatingRows removeAllObjects];
     _showAllVersions = NO;
     _collapsedVersionIndexes = nil;
     LCUpdaterLightHaptic();
@@ -6311,7 +6429,11 @@ typedef NS_ENUM(NSInteger, LCUpdaterVersionsSectionKind) {
     }
     cell.metaLabel.text = [meta componentsJoinedByString:@" · "];
     cell.metaLabel.hidden = meta.count == 0;
-    NSAttributedString *notes = LCNotesAttributedString(version.localizedDescription);
+    NSString *translatedNotes = _translatedNotes[@(versionIndex)];
+    BOOL showingTranslation = translatedNotes.length &&
+        ![_translationHidden containsObject:@(versionIndex)];
+    NSAttributedString *notes = LCNotesAttributedString(
+        showingTranslation ? translatedNotes : version.localizedDescription);
     cell.notesLabel.attributedText = notes;
     cell.notesLabel.hidden = notes.length == 0;
     // Compact rows: notes preview ~3 lines, expand on demand. "Has more"
@@ -6323,6 +6445,20 @@ typedef NS_ENUM(NSInteger, LCUpdaterVersionsSectionKind) {
     cell.expandHandler = ^{
         [weakSelfForExpand toggleNotesExpandedForRow:expandRow];
     };
+    if (version.localizedDescription.length) {
+        [cell setTranslateTitle:[_translatingRows containsObject:@(versionIndex)]
+            ? LCLocalized(@"Translating…")
+            : (showingTranslation ? LCLocalized(@"Original")
+                                  : LCLocalized(@"Translate"))];
+        LCSourceVersion *translateVersion = version;
+        cell.translateHandler = ^{
+            [weakSelfForExpand translateNotesForRow:expandRow
+                                            version:translateVersion];
+        };
+    } else {
+        [cell setTranslateTitle:nil];
+        cell.translateHandler = nil;
+    }
     BOOL hasAction = rowResolution.hasAllowedDownload;
     cell.actionButton.hidden = !hasAction;
     cell.actionButton.enabled = hasAction;
@@ -6383,6 +6519,69 @@ typedef NS_ENUM(NSInteger, LCUpdaterVersionsSectionKind) {
 - (void)copyText:(NSString *)text {
     [self copyText:text context:nil];
 }
+
+- (void)reloadVersionRow:(NSInteger)versionIndex {
+    NSInteger row = versionIndex;
+    if ([self versionsCollapsed]) {
+        row = (NSInteger)[[self collapsedVersionIndexes]
+            indexOfObject:@(versionIndex)];
+        if (row == NSNotFound) {
+            return;
+        }
+    }
+    [self.tableView reloadRowsAtIndexPaths:@[[NSIndexPath indexPathForRow:row
+        inSection:[self versionsSectionIndex]]]
+                          withRowAnimation:UITableViewRowAnimationAutomatic];
+}
+
+- (void)translateNotesForRow:(NSInteger)versionIndex
+                     version:(LCSourceVersion *)version {
+    NSNumber *key = @(versionIndex);
+    if (_translatedNotes[key].length) {
+        if ([_translationHidden containsObject:key]) {
+            [_translationHidden removeObject:key];
+        } else {
+            [_translationHidden addObject:key];
+        }
+        [self reloadVersionRow:versionIndex];
+        return;
+    }
+    if (!LCUpdaterTranslationAPIKeyRead()) {
+        LCUpdaterTranslationSettingsViewController *settings =
+            [[LCUpdaterTranslationSettingsViewController alloc]
+                initWithStyle:UITableViewStyleInsetGrouped];
+        [self.navigationController pushViewController:settings animated:YES];
+        return;
+    }
+    [_translatingRows addObject:key];
+    [self reloadVersionRow:versionIndex];
+    __weak typeof(self) weakSelf = self;
+    LCUpdaterTranslateText(version.localizedDescription,
+        LCUpdaterTranslationTargetLanguage(),
+        ^(NSString *result, NSString *error) {
+        LCUpdaterVersionsViewController *controller = weakSelf;
+        if (!controller) {
+            return;
+        }
+        [controller->_translatingRows removeObject:key];
+        if (result.length) {
+            controller->_translatedNotes[key] = result;
+            [controller->_translationHidden removeObject:key];
+            [controller->_expandedRows addObject:key];
+        } else {
+            UIAlertController *alert = [UIAlertController
+                alertControllerWithTitle:LCLocalized(@"Translation Failed")
+                                 message:error
+                          preferredStyle:UIAlertControllerStyleAlert];
+            [alert addAction:[UIAlertAction
+                actionWithTitle:LCLocalized(@"OK")
+                          style:UIAlertActionStyleDefault handler:nil]];
+            [controller presentViewController:alert animated:YES completion:nil];
+        }
+        [controller reloadVersionRow:versionIndex];
+    });
+}
+
 /// `versionIndex` indexes _versions, not the display row (the two
 /// differ while the list is collapsed to the latest few + pinned).
 - (void)toggleNotesExpandedForRow:(NSInteger)versionIndex {
@@ -12025,6 +12224,11 @@ static NSDictionary<NSString *, Class> *LCConfigBackupWhitelist(void) {
             // fingerprint is transient state and stays out, as does
             // the GitHub token above.
             LCUpdaterNotifyUpdatesDefaultsKey: [NSNumber class],
+            // Translation provider/base/model are preferences; the
+            // API key itself is a credential and stays out.
+            @"LCAppUpdaterTranslationProvider": [NSString class],
+            @"LCAppUpdaterTranslationBaseURL": [NSString class],
+            @"LCAppUpdaterTranslationModel": [NSString class],
             kPillSideKey: [NSNumber class],
             kPillYKey: [NSNumber class],
         };
@@ -12223,6 +12427,231 @@ static NSDictionary<NSString *, Class> *LCConfigBackupWhitelist(void) {
 
 @end
 
+#pragma mark - Translation settings
+
+@interface LCUpdaterTranslationSettingsViewController : UITableViewController
+@end
+
+@implementation LCUpdaterTranslationSettingsViewController {
+    BOOL _fetchingModels;
+}
+
+- (void)viewDidLoad {
+    [super viewDidLoad];
+    self.title = LCLocalized(@"Translation");
+    self.navigationItem.largeTitleDisplayMode = UINavigationItemLargeTitleDisplayModeNever;
+    self.tableView.rowHeight = UITableViewAutomaticDimension;
+    self.tableView.estimatedRowHeight = 52;
+}
+
+- (void)viewWillAppear:(BOOL)animated {
+    [super viewWillAppear:animated];
+    [self.tableView reloadData];
+}
+
+- (NSInteger)numberOfSectionsInTableView:(UITableView *)tableView {
+    return 2;
+}
+
+- (NSInteger)tableView:(UITableView *)tableView numberOfRowsInSection:(NSInteger)section {
+    return section == 0 ? 4 : 1;
+}
+
+- (NSString *)providerDisplayName:(NSString *)provider {
+    if ([provider isEqualToString:@"deepseek"]) { return @"DeepSeek"; }
+    if ([provider isEqualToString:@"qwen"]) { return LCLocalized(@"Qwen"); }
+    if ([provider isEqualToString:@"openai"]) { return @"OpenAI"; }
+    return LCLocalized(@"Custom");
+}
+
+- (UITableViewCell *)tableView:(UITableView *)tableView
+         cellForRowAtIndexPath:(NSIndexPath *)indexPath {
+    UITableViewCell *cell = [tableView dequeueReusableCellWithIdentifier:@"tr"];
+    if (!cell) {
+        cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleValue1
+                                      reuseIdentifier:@"tr"];
+    }
+    cell.textLabel.font = LCScaledFont(16, UIFontWeightRegular);
+    cell.textLabel.adjustsFontForContentSizeCategory = YES;
+    cell.detailTextLabel.font = LCScaledFont(13, UIFontWeightRegular);
+    cell.detailTextLabel.adjustsFontForContentSizeCategory = YES;
+    cell.detailTextLabel.textColor = [UIColor secondaryLabelColor];
+    cell.detailTextLabel.lineBreakMode = NSLineBreakByTruncatingMiddle;
+    cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
+    cell.textLabel.textColor = [UIColor labelColor];
+    cell.selectionStyle = UITableViewCellSelectionStyleDefault;
+    if (indexPath.section == 1) {
+        cell.textLabel.text = LCLocalized(@"Clear Translation Cache");
+        cell.textLabel.textColor = [UIColor systemRedColor];
+        cell.detailTextLabel.text = nil;
+        cell.accessoryType = UITableViewCellAccessoryNone;
+    } else if (indexPath.row == 0) {
+        cell.textLabel.text = LCLocalized(@"Provider");
+        cell.detailTextLabel.text =
+            [self providerDisplayName:LCUpdaterTranslationProvider()];
+    } else if (indexPath.row == 1) {
+        cell.textLabel.text = @"API Key";
+        cell.detailTextLabel.text = LCUpdaterTranslationAPIKeyRead()
+            ? LCLocalized(@"Saved") : LCLocalized(@"Not configured");
+    } else if (indexPath.row == 2) {
+        cell.textLabel.text = LCLocalized(@"API Base URL");
+        cell.detailTextLabel.text = LCUpdaterTranslationBaseURL();
+    } else {
+        cell.textLabel.text = LCLocalized(@"Model");
+        cell.detailTextLabel.text = _fetchingModels
+            ? LCLocalized(@"Loading Models…") : LCUpdaterTranslationModel();
+        cell.selectionStyle = _fetchingModels
+            ? UITableViewCellSelectionStyleNone
+            : UITableViewCellSelectionStyleDefault;
+    }
+    return cell;
+}
+
+- (void)editTextWithTitle:(NSString *)title
+                    value:(NSString *)value
+                   secure:(BOOL)secure
+                     save:(void (^)(NSString *))save {
+    UIAlertController *alert = [UIAlertController
+        alertControllerWithTitle:title message:nil
+                  preferredStyle:UIAlertControllerStyleAlert];
+    [alert addTextFieldWithConfigurationHandler:^(UITextField *field) {
+        field.text = value;
+        field.secureTextEntry = secure;
+        field.autocapitalizationType = UITextAutocapitalizationTypeNone;
+        field.autocorrectionType = UITextAutocorrectionTypeNo;
+        field.keyboardType = secure ? UIKeyboardTypeASCIICapable
+                                    : UIKeyboardTypeURL;
+        field.clearButtonMode = UITextFieldViewModeWhileEditing;
+    }];
+    __weak typeof(self) weakSelf = self;
+    [alert addAction:[UIAlertAction actionWithTitle:LCLocalized(@"Cancel")
+                                              style:UIAlertActionStyleCancel
+                                            handler:nil]];
+    [alert addAction:[UIAlertAction actionWithTitle:LCLocalized(@"Save")
+                                              style:UIAlertActionStyleDefault
+                                            handler:^(__unused UIAlertAction *action) {
+        save(alert.textFields.firstObject.text ?: @"");
+        [weakSelf.tableView reloadData];
+    }]];
+    [self presentViewController:alert animated:YES completion:nil];
+}
+
+/// Fetch /models with the saved key and let the user pick; falls
+/// back to manual entry when the list cannot be loaded.
+- (void)pickModel {
+    if (_fetchingModels) {
+        return;
+    }
+    if (!LCUpdaterTranslationAPIKeyRead()) {
+        [self editAPIKey];
+        return;
+    }
+    _fetchingModels = YES;
+    [self.tableView reloadData];
+    __weak typeof(self) weakSelf = self;
+    LCUpdaterTranslationFetchModels(^(NSArray<NSString *> *models,
+                                      NSString *error) {
+        LCUpdaterTranslationSettingsViewController *controller = weakSelf;
+        if (!controller) {
+            return;
+        }
+        controller->_fetchingModels = NO;
+        [controller.tableView reloadData];
+        if (!models.count) {
+            UIAlertController *alert = [UIAlertController
+                alertControllerWithTitle:LCLocalized(@"Could Not Load Models")
+                                 message:error
+                          preferredStyle:UIAlertControllerStyleAlert];
+            [alert addAction:[UIAlertAction
+                actionWithTitle:LCLocalized(@"Enter Manually")
+                          style:UIAlertActionStyleDefault
+                        handler:^(__unused UIAlertAction *action) {
+                [controller editModelManually];
+            }]];
+            [alert addAction:[UIAlertAction
+                actionWithTitle:LCLocalized(@"Cancel")
+                          style:UIAlertActionStyleCancel handler:nil]];
+            [controller presentViewController:alert animated:YES completion:nil];
+            return;
+        }
+        NSMutableArray<NSString *> *options = [models mutableCopy];
+        [options addObject:LCLocalized(@"Custom…")];
+        LCUpdaterPushChoice(controller, LCLocalized(@"Model"), options,
+            ^(NSInteger index) {
+            if (index < (NSInteger)models.count) {
+                LCUpdaterTranslationSetModel(models[(NSUInteger)index]);
+                [controller.tableView reloadData];
+            } else {
+                [controller editModelManually];
+            }
+        });
+    });
+}
+
+- (void)editModelManually {
+    [self editTextWithTitle:LCLocalized(@"Model")
+                      value:LCUpdaterTranslationModel()
+                     secure:NO
+                       save:^(NSString *value) {
+        LCUpdaterTranslationSetModel(value);
+    }];
+}
+
+- (void)editAPIKey {
+    __weak typeof(self) weakSelf = self;
+    [self editTextWithTitle:@"API Key"
+                      value:LCUpdaterTranslationAPIKeyRead()
+                     secure:YES
+                       save:^(NSString *value) {
+        LCUpdaterTranslationAPIKeyWrite(value);
+        // Key entered: fetch the model list right away so the user
+        // picks a model the key can actually use.
+        if (value.length) {
+            [weakSelf pickModel];
+        }
+    }];
+}
+
+- (void)tableView:(UITableView *)tableView
+    didSelectRowAtIndexPath:(NSIndexPath *)indexPath {
+    [tableView deselectRowAtIndexPath:indexPath animated:YES];
+    if (indexPath.section == 1) {
+        LCUpdaterTranslationClearCache();
+        LCUpdaterLightHaptic();
+        return;
+    }
+    if (indexPath.row == 0) {
+        NSArray<NSString *> *providers = @[@"deepseek", @"openai", @"qwen", @"custom"];
+        NSMutableArray<NSString *> *names = [NSMutableArray array];
+        for (NSString *provider in providers) {
+            [names addObject:[self providerDisplayName:provider]];
+        }
+        __weak typeof(self) weakSelf = self;
+        LCUpdaterPushChoice(self, LCLocalized(@"Provider"), names,
+            ^(NSInteger index) {
+            LCUpdaterTranslationSetProvider(providers[(NSUInteger)index]);
+            [weakSelf.tableView reloadData];
+        });
+        return;
+    }
+    if (indexPath.row == 1) {
+        [self editAPIKey];
+        return;
+    }
+    if (indexPath.row == 2) {
+        [self editTextWithTitle:LCLocalized(@"API Base URL")
+                          value:LCUpdaterTranslationBaseURL()
+                         secure:NO
+                           save:^(NSString *value) {
+            LCUpdaterTranslationSetBaseURL(value);
+        }];
+        return;
+    }
+    [self pickModel];
+}
+
+@end
+
 @implementation LCUpdaterTokenViewController {
     NSString *_statusMessage;
     BOOL _checkingUpdate;
@@ -12394,7 +12823,7 @@ static NSDictionary<NSString *, Class> *LCConfigBackupWhitelist(void) {
         case 0: { NSInteger logical[] = {9, 7, 8}; section = logical[MIN(row, 2)]; row = 0; break; }
         case 1: section = 0; break;
         case 2: section = 3; break;
-        case 3: section = 4; row = 0; break;
+        case 3: if (row == 0) { section = 4; } else { section = 10; } row = 0; break;
         case 4: section = 1; break;
         case 5: section = 2; break;
         default: if (row < 2) { section = 5; } else { section = 6; row = 0; } break;
@@ -12407,7 +12836,7 @@ static NSDictionary<NSString *, Class> *LCConfigBackupWhitelist(void) {
         case 0: return 3;
         case 1: return 4;
         case 2: return 2;
-        case 3: return 1;
+        case 3: return 2;
         case 4: {
             LCUpdaterSelfUpdateInfo *info = [LCUpdaterSelfUpdate sharedUpdater].latestInfo;
             return ((info.isNewer && info.notes.length) ? 2 : 1) + 1;
@@ -12695,6 +13124,19 @@ static NSDictionary<NSString *, Class> *LCConfigBackupWhitelist(void) {
         cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
         return cell;
     }
+    if (indexPath.section == 10) {
+        UITableViewCell *cell = [tableView dequeueReusableCellWithIdentifier:@"translation"];
+        if (!cell) {
+            cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleValue1 reuseIdentifier:@"translation"];
+        }
+        [self styleSettingsCell:cell];
+        [self setSettingsRowIcon:cell symbol:@"character.book.closed" tint:[UIColor systemBlueColor]];
+        cell.textLabel.text = LCLocalized(@"Translation");
+        cell.detailTextLabel.text = LCUpdaterTranslationAPIKeyRead()
+            ? LCUpdaterTranslationModel() : LCLocalized(@"Not configured");
+        cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
+        return cell;
+    }
     if (indexPath.section == 5) {
         // 1.5.6: no subtitles — the row titles are the actions. Tapping a
         // row shows a short explanation alert first, then the file picker
@@ -12807,6 +13249,13 @@ static NSDictionary<NSString *, Class> *LCConfigBackupWhitelist(void) {
     }
     if (indexPath.section == 4 && indexPath.row == 0) {
         [self pickFloatingPageMode];
+        return;
+    }
+    if (indexPath.section == 10) {
+        LCUpdaterTranslationSettingsViewController *page =
+            [[LCUpdaterTranslationSettingsViewController alloc]
+                initWithStyle:UITableViewStyleInsetGrouped];
+        [self.navigationController pushViewController:page animated:YES];
         return;
     }
     if (indexPath.section == 6) {

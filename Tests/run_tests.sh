@@ -205,3 +205,16 @@ xcrun clang \
   -o "$GITHUB_SEARCH_OUT"
 
 "$GITHUB_SEARCH_OUT"
+
+TRANSLATION_OUT="${TMPDIR:-/tmp}/lcappupdater-translation-tests"
+
+xcrun clang \
+  -fobjc-arc \
+  -framework Foundation \
+  -framework Security \
+  -I "$ROOT/Sources" \
+  "$ROOT/Sources/LCUpdaterTranslation.m" \
+  "$ROOT/Tests/LCUpdaterTranslationTests.m" \
+  -o "$TRANSLATION_OUT"
+
+"$TRANSLATION_OUT"
