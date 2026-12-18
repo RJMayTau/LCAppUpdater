@@ -284,7 +284,7 @@ static NSDictionary<NSString *, NSString *> *LCUpdaterChineseStrings(void) {
             @"Enter manually…": @"手动输入…",
             @"Fork": @"复刻仓库",
             @"GitHub search failed. Check the network and try again.": @"GitHub 搜索失败，请检查网络后重试。",
-            @"GitHub search rate limit reached. Wait a minute, or add a token in Settings > GitHub Access to raise the limit.": @"已达到 GitHub 搜索频率限制。请稍等一分钟，或在「设置 > GitHub 访问」中添加令牌以提高上限。",
+            @"GitHub search rate limit reached. Try again later, or add a token in Settings > GitHub Access to raise the limit.": @"已达到 GitHub 搜索频率限制。请稍后再试，或在「设置 > GitHub 访问」中添加令牌以提高上限。",
             @"GitHub Search Failed": @"GitHub 搜索失败",
             @"Install %@ %@ from %@": @"安装 %@ %@，来源 %@",
             @"Install App": @"安装应用",

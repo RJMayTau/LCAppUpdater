@@ -301,11 +301,24 @@ NSString *LCUpdaterHomePath(void) {
 }
 
 - (void)refreshInBackground {
+    [self refreshInBackgroundBypassingThrottle:NO];
+}
+
+/// Settings interval change: the user just shortened the interval (or
+/// left manual), so the apps leg must re-evaluate its gate now, not
+/// whenever the 120 s foreground throttle next lets a refresh
+/// through. The interval gate itself still applies.
+- (void)refreshInBackgroundAfterIntervalChange {
+    [self refreshInBackgroundBypassingThrottle:YES];
+}
+
+- (void)refreshInBackgroundBypassingThrottle:(BOOL)bypassThrottle {
     if (!LCUpdaterIsHostUI()) {
         return;
     }
     NSDate *last = _lastBackgroundRefresh;
-    if (last && [[NSDate date] timeIntervalSinceDate:last] < 120) {
+    if (!bypassThrottle && last &&
+        [[NSDate date] timeIntervalSinceDate:last] < 120) {
         return;
     }
     _lastBackgroundRefresh = [NSDate date];
@@ -319,10 +332,30 @@ NSString *LCUpdaterHomePath(void) {
         LCUpdaterAutoCheckMarkChecked(LCUpdaterAutoCheckLegApps);
     }
     __weak typeof(self) weakSelf = self;
-    void (^completion)(LCUpdaterSnapshot *) = ^(__unused LCUpdaterSnapshot *snapshot) {
+    void (^completion)(LCUpdaterSnapshot *) = ^(LCUpdaterSnapshot *snapshot) {
         LCUpdaterCore *core = weakSelf;
         if (!core) {
             return;
+        }
+        if (autoCheckDue) {
+            // Every configured source errored (offline at launch):
+            // backdate the attempt stamp so the next automatic
+            // attempt is one retry delay later, not a full interval.
+            // A partial success, a fresh-cache serve, or no sources
+            // at all keeps the attempt stamp.
+            NSArray<LCSourceStatus *> *statuses =
+                [(snapshot.jsonStatuses ?: @[])
+                    arrayByAddingObjectsFromArray:snapshot.gitHubStatuses ?: @[]];
+            BOOL allFailed = statuses.count > 0;
+            for (LCSourceStatus *status in statuses) {
+                if (!status.errorMessage.length) {
+                    allFailed = NO;
+                    break;
+                }
+            }
+            if (allFailed) {
+                LCUpdaterAutoCheckMarkFailed(LCUpdaterAutoCheckLegApps);
+            }
         }
         [[LCUpdaterUI sharedUI] updateBadgeWithSnapshot:snapshot];
         LCUpdaterEvaluateUpdateNotification();

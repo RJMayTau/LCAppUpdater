@@ -220,8 +220,20 @@ BOOL LCVersionIsOlder(NSString *installed, NSString *installedBuild, NSString *l
 
 @implementation LCSourceVersion
 - (NSString *)displayVersion {
-    NSMutableString *text = [NSMutableString stringWithString:self.version.length ? self.version : @"?"];
-    if (self.buildVersion.length) {
+    NSString *base = self.absoluteVersion.length ? self.absoluteVersion
+        : (self.version.length ? self.version : @"?");
+    NSMutableString *text = [NSMutableString stringWithString:base];
+    // Absolute versions often already encode the build
+    // ("0.8.11.2" for 0.8.11 build 2, or build == version), so
+    // appending it again would read "0.8.11.2 (2)".
+    BOOL buildAlreadyShown = self.buildVersion.length &&
+        ([base isEqualToString:self.buildVersion] ||
+         (self.absoluteVersion.length &&
+          ![self.absoluteVersion isEqualToString:self.version] &&
+          ([base hasSuffix:[@"." stringByAppendingString:self.buildVersion]] ||
+           [base hasSuffix:[@"-" stringByAppendingString:self.buildVersion]] ||
+           [base hasSuffix:[@"_" stringByAppendingString:self.buildVersion]])));
+    if (self.buildVersion.length && !buildAlreadyShown) {
         [text appendFormat:@" (%@)", self.buildVersion];
     }
     if (self.assetName.length) {

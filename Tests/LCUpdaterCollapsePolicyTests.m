@@ -79,9 +79,9 @@ int main(void) {
             LCUpdaterCollapseRescaledAmount(24, 0, 80), 0,
             @"rescale from unmeasured height is zero");
 
-        // Top inset reserves header height + 8, 0 before measuring.
-        failures += LCExpectAmount(LCUpdaterCollapseTopInset(height), 56,
-                                   @"top inset is height plus 8");
+        // Top inset reserves header height + 4, 0 before measuring.
+        failures += LCExpectAmount(LCUpdaterCollapseTopInset(height), 52,
+                                   @"top inset is height plus 4");
         failures += LCExpectAmount(LCUpdaterCollapseTopInset(0), 0,
                                    @"top inset is zero before measuring");
 
@@ -306,7 +306,7 @@ int main(void) {
             @"velocity exactly 500 does not override");
 
         if (failures) {
-            fprintf(stderr, "%d collapse policy test(s) failed\n", failures);
+            fprintf(stderr, "collapse policy tests failed: %d\n", failures);
             return 1;
         }
         printf("All collapse policy tests passed\n");

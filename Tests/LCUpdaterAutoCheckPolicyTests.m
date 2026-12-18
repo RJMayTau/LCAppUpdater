@@ -77,6 +77,27 @@ int main(void) {
                                                      [now dateByAddingTimeInterval:3600], now),
                              @"future last-check (clock skew) is due, not locked out");
 
+        // Failure stamp: due again after the 15-minute retry delay,
+        // not a full interval later; manual never schedules a retry.
+        NSDate *failed24 = LCUpdaterAutoCheckFailureStampDate(86400, now);
+        failures += LCExpect(!LCUpdaterAutoCheckIsDue(
+                                 86400, failed24,
+                                 [now dateByAddingTimeInterval:899]),
+                             @"failed 24h check is not due before the retry delay");
+        failures += LCExpect(LCUpdaterAutoCheckIsDue(
+                                 86400, failed24,
+                                 [now dateByAddingTimeInterval:900]),
+                             @"failed 24h check is due after the retry delay");
+        NSDate *failed1 = LCUpdaterAutoCheckFailureStampDate(3600, now);
+        failures += LCExpect(LCUpdaterAutoCheckIsDue(
+                                 3600, failed1,
+                                 [now dateByAddingTimeInterval:900]),
+                             @"failed 1h check is due after the retry delay");
+        failures += LCExpect([LCUpdaterAutoCheckFailureStampDate(
+                                  LCUpdaterAutoCheckManualInterval, now)
+                                 isEqualToDate:now],
+                             @"manual failure stamp is now (no auto retry)");
+
         if (failures) {
             fprintf(stderr, "%d failure(s)\n", failures);
             return 1;

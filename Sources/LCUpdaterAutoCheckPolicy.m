@@ -42,6 +42,17 @@ BOOL LCUpdaterAutoCheckIsDue(NSTimeInterval interval,
     return elapsed >= interval;
 }
 
+NSDate *LCUpdaterAutoCheckFailureStampDate(NSTimeInterval interval,
+                                           NSDate *now) {
+    NSTimeInterval resolved =
+        LCUpdaterAutoCheckIntervalFromStoredValue(@(interval));
+    if (resolved == LCUpdaterAutoCheckManualInterval) {
+        return now;
+    }
+    NSTimeInterval retryDelay = MIN(15 * 60, resolved);
+    return [now dateByAddingTimeInterval:-(resolved - retryDelay)];
+}
+
 static NSString *LCUpdaterAutoCheckLastCheckKey(LCUpdaterAutoCheckLeg leg) {
     switch (leg) {
         case LCUpdaterAutoCheckLegSelfUpdate:
@@ -75,6 +86,17 @@ NSDate *LCUpdaterAutoCheckLastCheckDate(LCUpdaterAutoCheckLeg leg) {
 
 void LCUpdaterAutoCheckMarkChecked(LCUpdaterAutoCheckLeg leg) {
     [[NSUserDefaults standardUserDefaults] setObject:[NSDate date]
+                                              forKey:LCUpdaterAutoCheckLastCheckKey(leg)];
+}
+
+void LCUpdaterAutoCheckMarkFailed(LCUpdaterAutoCheckLeg leg) {
+    NSDate *stamp = LCUpdaterAutoCheckFailureStampDate(
+        LCUpdaterAutoCheckInterval(), [NSDate date]);
+    NSDate *existing = LCUpdaterAutoCheckLastCheckDate(leg);
+    if (existing && [existing compare:stamp] != NSOrderedDescending) {
+        return; // already due at or before the retry time
+    }
+    [[NSUserDefaults standardUserDefaults] setObject:stamp
                                               forKey:LCUpdaterAutoCheckLastCheckKey(leg)];
 }
 

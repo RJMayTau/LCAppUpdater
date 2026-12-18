@@ -65,8 +65,40 @@ NSTimeInterval LCUpdaterSourceCacheTTL(void) {
     return 15 * 60;
 }
 
+/// Redirect guard for the shared service session (GitHub search,
+/// release checks, token check, GitHub sources, JSON sources): the
+/// Authorization header only ever travels to https://api.github.com.
+/// NSURLSession's default redirect handling cannot be relied on to
+/// strip it cross-host, so — same rule as the self-update and
+/// download sessions — keep the original header only when the
+/// redirect target is the GitHub API, strip it otherwise. A request
+/// that started without Authorization never gains one here.
+@interface LCUpdaterServiceRedirector : NSObject <NSURLSessionTaskDelegate>
+@end
+
+@implementation LCUpdaterServiceRedirector
+- (void)URLSession:(__unused NSURLSession *)session
+              task:(NSURLSessionTask *)task
+willPerformHTTPRedirection:(__unused NSHTTPURLResponse *)response
+        newRequest:(NSURLRequest *)request
+ completionHandler:(void (^)(NSURLRequest * _Nullable))completionHandler {
+    NSMutableURLRequest *next = [request mutableCopy];
+    BOOL api = [next.URL.scheme.lowercaseString isEqualToString:@"https"] &&
+               [next.URL.host.lowercaseString isEqualToString:@"api.github.com"];
+    NSString *authorization =
+        [task.originalRequest valueForHTTPHeaderField:@"Authorization"];
+    if (api && authorization.length) {
+        [next setValue:authorization forHTTPHeaderField:@"Authorization"];
+    } else {
+        [next setValue:nil forHTTPHeaderField:@"Authorization"];
+    }
+    completionHandler(next);
+}
+@end
+
 @implementation LCUpdaterService {
     NSURLSession *_session;
+    LCUpdaterServiceRedirector *_redirector;
     NSObject *_persistLock;
     dispatch_queue_t _refreshStateQueue;
     BOOL _refreshing;
@@ -92,7 +124,10 @@ NSTimeInterval LCUpdaterSourceCacheTTL(void) {
         config.timeoutIntervalForRequest = kRequestTimeout;
         config.timeoutIntervalForResource = 60.0;
         config.HTTPAdditionalHeaders = @{@"User-Agent": kUserAgent};
-        _session = [NSURLSession sessionWithConfiguration:config];
+        _redirector = [[LCUpdaterServiceRedirector alloc] init];
+        _session = [NSURLSession sessionWithConfiguration:config
+                                                 delegate:_redirector
+                                            delegateQueue:nil];
         _persistLock = [[NSObject alloc] init];
         _refreshStateQueue = dispatch_queue_create("com.lcappupdater.refresh", DISPATCH_QUEUE_SERIAL);
         _refreshWaiters = [NSMutableArray array];
@@ -994,7 +1029,15 @@ static NSString * const kSourceHealthDefaultsKey =
         dispatch_semaphore_signal(sem);
     }];
     [task resume];
-    dispatch_semaphore_wait(sem, dispatch_time(DISPATCH_TIME_NOW, (int64_t)((kRequestTimeout + 10) * NSEC_PER_SEC)));
+    if (dispatch_semaphore_wait(sem, dispatch_time(DISPATCH_TIME_NOW, (int64_t)((kRequestTimeout + 10) * NSEC_PER_SEC))) != 0) {
+        // Timed out: cancel and wait for the completion handler
+        // before reading the __block results. Returning here would
+        // race the handler's writes (and leave the request running
+        // against the rate limit); a cancelled task always calls
+        // its handler.
+        [task cancel];
+        dispatch_semaphore_wait(sem, DISPATCH_TIME_FOREVER);
+    }
     if (outResponse && [response isKindOfClass:[NSHTTPURLResponse class]]) {
         *outResponse = (NSHTTPURLResponse *)response;
     } else if (outResponse) {
@@ -1011,7 +1054,16 @@ static NSString * const kSourceHealthDefaultsKey =
     request.timeoutInterval = kRequestTimeout;
     [request setValue:kUserAgent forHTTPHeaderField:@"User-Agent"];
     [request setValue:@"application/json" forHTTPHeaderField:@"Accept"];
+    // Token rule, enforced at the choke point: Authorization only
+    // ever goes to https://api.github.com, whatever a caller built.
+    // (Redirects are guarded by LCUpdaterServiceRedirector.)
+    BOOL gitHubAPI = [url.scheme.lowercaseString isEqualToString:@"https"] &&
+                     [url.host.lowercaseString isEqualToString:@"api.github.com"];
     [headers enumerateKeysAndObjectsUsingBlock:^(NSString *key, NSString *value, BOOL *stop) {
+        if (!gitHubAPI &&
+            [key caseInsensitiveCompare:@"Authorization"] == NSOrderedSame) {
+            return;
+        }
         if (LCSafeString(key).length && LCSafeString(value).length) {
             [request setValue:value forHTTPHeaderField:key];
         }
@@ -1029,13 +1081,20 @@ static NSString * const kSourceHealthDefaultsKey =
         if (!dict) {
             continue;
         }
-        // absoluteVersion, when present, is the full version identity:
-        // prefer it over the marketing `version` for display, sorting,
-        // and installed-version comparison (all flow from entry.version).
-        NSString *version = [LCSafeString(dict[@"absoluteVersion"])
+        // `version` is the bundle version an installed app reports;
+        // `absoluteVersion` is display identity only (a tweak version
+        // like Emnity 2.2.6 on Discord 177.1, or version.build like
+        // Paperback 0.8.11.2). Putting absoluteVersion in entry.version
+        // breaks installed comparison both ways: 177.1 installed vs
+        // 2.2.6 latest never updates, 0.8.11 (2) installed vs 0.8.11.2
+        // latest updates forever. It only stands in when the source
+        // omits `version` entirely.
+        NSString *absoluteVersion = [LCSafeString(dict[@"absoluteVersion"])
+            stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+        NSString *version = [LCSafeString(dict[@"version"])
             stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
         if (version.length == 0) {
-            version = LCSafeString(dict[@"version"]);
+            version = absoluteVersion;
         }
         if (version.length == 0) {
             continue;
@@ -1045,6 +1104,7 @@ static NSString * const kSourceHealthDefaultsKey =
         NSURL *download = downloadPolicy.resolvedURL;
         LCSourceVersion *entry = [[LCSourceVersion alloc] init];
         entry.version = version;
+        entry.absoluteVersion = absoluteVersion.length ? absoluteVersion : nil;
         entry.buildVersion = LCSafeString(dict[@"buildVersion"]);
         entry.releaseDate = LCSafeDate(dict[@"date"]);
         entry.localizedDescription = LCSafeString(dict[@"localizedDescription"]);
@@ -1059,13 +1119,23 @@ static NSString * const kSourceHealthDefaultsKey =
         [versions addObject:entry];
     }
     if (versions.count == 0) {
-        NSString *version = LCSafeString(response[@"version"]);
+        // Legacy app-level shape mirrors the versions[] fields,
+        // absoluteVersion/buildVersion included (SideStore Community).
+        NSString *absoluteVersion = [LCSafeString(response[@"absoluteVersion"])
+            stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+        NSString *version = [LCSafeString(response[@"version"])
+            stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+        if (version.length == 0) {
+            version = absoluteVersion;
+        }
         if (version.length) {
             LCUpdaterDownloadURLPolicyResult *downloadPolicy =
                 LCUpdaterEvaluateRawArchiveDownloadURL(response[@"downloadURL"], baseURL, NO);
             NSURL *download = downloadPolicy.resolvedURL;
             LCSourceVersion *entry = [[LCSourceVersion alloc] init];
             entry.version = version;
+            entry.absoluteVersion = absoluteVersion.length ? absoluteVersion : nil;
+            entry.buildVersion = LCSafeString(response[@"buildVersion"]);
             entry.releaseDate = LCSafeDate(response[@"versionDate"]);
             NSString *desc = LCSafeString(response[@"versionDescription"]);
             if (desc.length == 0) {
@@ -1090,7 +1160,14 @@ static NSString * const kSourceHealthDefaultsKey =
                 return date;
             }
         }
-        return LCCompareVersions(b.version, b.buildVersion, a.version, a.buildVersion);
+        NSComparisonResult bundle =
+            LCCompareVersions(b.version, b.buildVersion, a.version, a.buildVersion);
+        if (bundle != NSOrderedSame) {
+            return bundle;
+        }
+        // Same bundle version/build: a tweak-only bump is visible
+        // only in absoluteVersion, so it breaks the tie.
+        return LCCompareVersions(b.absoluteVersion, nil, a.absoluteVersion, nil);
     }];
     return versions;
 }
@@ -2243,8 +2320,10 @@ static NSString * const kSourceHealthDefaultsKey =
          [LCUpdaterSelfUpdate responseIndicatesGitHubRateLimit:response data:data]);
     if (rateLimited) {
         [LCUpdaterSelfUpdate noteGitHubRateLimited];
+        // noteGitHubRateLimited pauses GitHub checks for 15 minutes,
+        // so the message must not promise a one-minute wait.
         return [self errorWithCode:429
-                           message:LCLocalized(@"GitHub search rate limit reached. Wait a minute, or add a token in Settings > GitHub Access to raise the limit.")];
+                           message:LCLocalized(@"GitHub search rate limit reached. Try again later, or add a token in Settings > GitHub Access to raise the limit.")];
     }
     if (status == 401) {
         return [self errorWithCode:401
@@ -2253,6 +2332,12 @@ static NSString * const kSourceHealthDefaultsKey =
     if (status >= 400) {
         return [self errorWithCode:status
                            message:[NSString stringWithFormat:@"GitHub HTTP %ld", (long)status]];
+    }
+    if ([fetchError.domain isEqualToString:NSURLErrorDomain] &&
+        fetchError.code == NSURLErrorCancelled) {
+        // Our own timeout-cancel in sendRequest, not a user cancel:
+        // don't surface a bare "cancelled" to the user.
+        fetchError = nil;
     }
     return fetchError ?: [self errorWithCode:0
                                      message:LCLocalized(@"GitHub search failed. Check the network and try again.")];
@@ -2297,7 +2382,10 @@ static NSString * const kSourceHealthDefaultsKey =
                 firstError = firstError ?: error;
             }
         }
-        if (nameQuery) {
+        // A rate limit (or a rejected token) on the first query will
+        // not heal by spending a second request — stop here. The
+        // error is then reported instead of an empty result.
+        if (nameQuery && firstError.code != 429 && firstError.code != 401) {
             NSError *error = nil;
             NSArray *results = [self gitHubSearchCandidatesForQuery:nameQuery
                                                           matchedVia:LCUpdaterGitHubMatchViaAppName
@@ -2335,8 +2423,18 @@ static NSString * const kSourceHealthDefaultsKey =
             dispatch_group_async(group,
                 dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
                 dispatch_semaphore_wait(slots, DISPATCH_TIME_FOREVER);
+                if ([LCUpdaterSelfUpdate isGitHubRateLimited]) {
+                    // A sibling check (or a concurrent refresh) hit
+                    // the rate limit: don't spend the remaining
+                    // checks against it. releasesChecked stays NO —
+                    // unknown, never shown as "no IPA".
+                    dispatch_semaphore_signal(slots);
+                    return;
+                }
+                // per_page=20 matches loadGitHubRepo, so the search
+                // verdict cannot contradict what binding would find.
                 NSString *path = [NSString stringWithFormat:
-                    @"https://api.github.com/repos/%@/%@/releases?per_page=10",
+                    @"https://api.github.com/repos/%@/%@/releases?per_page=20",
                     [candidate.owner stringByAddingPercentEncodingWithAllowedCharacters:
                         [NSCharacterSet URLPathAllowedCharacterSet]],
                     [candidate.repo stringByAddingPercentEncodingWithAllowedCharacters:

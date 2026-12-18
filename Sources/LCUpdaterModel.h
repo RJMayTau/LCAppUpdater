@@ -67,7 +67,16 @@ BOOL LCVersionsAreComparable(NSString * _Nullable a, NSString * _Nullable b);
 @end
 
 @interface LCSourceVersion : NSObject
+/// Bundle version (`version`, matching CFBundleShortVersionString):
+/// the identity for installed comparison, target ranking, ignore and
+/// archive naming. Never replace it with `absoluteVersion` — sources
+/// use that for a tweak version (Emnity 2.2.6 on Discord 177.1) or
+/// version.build (Paperback 0.8.11.2 = 0.8.11 build 2), neither of
+/// which an installed bundle ever reports as its version.
 @property (nonatomic, copy) NSString *version;
+/// Source `absoluteVersion`, when present: display text (and a
+/// version-sort tiebreaker) only.
+@property (nonatomic, copy, nullable) NSString *absoluteVersion;
 @property (nonatomic, copy, nullable) NSString *buildVersion;
 @property (nonatomic, strong, nullable) NSDate *releaseDate;
 @property (nonatomic, copy, nullable) NSString *localizedDescription;

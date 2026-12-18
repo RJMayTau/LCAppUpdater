@@ -4256,6 +4256,7 @@ static void LCUpdaterSigVersion(NSMutableString *sig,
         return;
     }
     LCUpdaterSigField(sig, version.version);
+    LCUpdaterSigField(sig, version.absoluteVersion);
     LCUpdaterSigField(sig, version.buildVersion);
     LCUpdaterSigDate(sig, version.releaseDate);
     LCUpdaterSigField(sig, version.localizedDescription);
@@ -4688,8 +4689,12 @@ static NSString *LCUpdaterResolutionHeaderStatus(LCUpdaterTargetResolution *reso
 static NSString *LCUpdaterGridPlainVersion(LCUpdaterTargetResolution *resolution,
                                            NSString * _Nullable fallback) {
     LCSourceVersion *target = LCUpdaterTargetVersionForResolution(resolution);
-    NSString *version = target.version.length ? target.version
-        : resolution.targetCandidate.version;
+    // Plain display version: absoluteVersion when the source gave
+    // one, matching displayVersion in list/detail (target.version
+    // stays the bundle identity for comparison).
+    NSString *version = target.absoluteVersion.length ? target.absoluteVersion
+        : (target.version.length ? target.version
+           : resolution.targetCandidate.version);
     if (version.length == 0) { version = fallback; }
     return version.length ? version : @"?";
 }
@@ -12208,7 +12213,7 @@ static NSDictionary<NSString *, Class> *LCConfigBackupWhitelist(void) {
              onSelect:^(NSInteger index) {
                  LCUpdaterSetAutoCheckInterval(values[(NSUInteger)index].doubleValue);
                  [weakSelf.tableView reloadData];
-                 [[LCUpdaterCore sharedCore] refreshInBackground];
+                 [[LCUpdaterCore sharedCore] refreshInBackgroundAfterIntervalChange];
                  [[LCUpdaterSelfUpdate sharedUpdater] checkForUpdateForced:NO completion:nil];
                  [[LCUpdaterTweakManager sharedManager] checkAllTweakUpdatesInBackgroundIfNeeded];
              }];

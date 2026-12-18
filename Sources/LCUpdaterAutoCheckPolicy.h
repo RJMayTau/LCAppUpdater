@@ -45,6 +45,15 @@ BOOL LCUpdaterAutoCheckIsDue(NSTimeInterval interval,
                              NSDate * _Nullable lastCheck,
                              NSDate *now);
 
+/// Stamp to persist after a check that failed outright (offline,
+/// every source errored): backdated so the leg is due again after a
+/// short retry delay (15 minutes, capped by the interval) instead of
+/// a full interval later — one offline foreground must not suppress
+/// a 24-hour setting's checks for a day. Manual (or invalid) stamps
+/// `now`: no automatic retry is ever scheduled under manual.
+NSDate *LCUpdaterAutoCheckFailureStampDate(NSTimeInterval interval,
+                                           NSDate *now);
+
 /// The three background-check legs, each with its own persisted
 /// last-check date.
 typedef NS_ENUM(NSInteger, LCUpdaterAutoCheckLeg) {
@@ -62,6 +71,12 @@ void LCUpdaterSetAutoCheckInterval(NSTimeInterval interval);
 NSDate * _Nullable LCUpdaterAutoCheckLastCheckDate(LCUpdaterAutoCheckLeg leg);
 /// Stamp a leg as checked now (automatic or manual network check).
 void LCUpdaterAutoCheckMarkChecked(LCUpdaterAutoCheckLeg leg);
+/// Re-stamp a leg after its check failed outright, so the next
+/// automatic attempt is one retry delay later (see
+/// LCUpdaterAutoCheckFailureStampDate). Never moves an existing
+/// stamp forwards: a stamp already older than the failure stamp
+/// (already due sooner) is left alone.
+void LCUpdaterAutoCheckMarkFailed(LCUpdaterAutoCheckLeg leg);
 /// Whether a leg's automatic check is due right now.
 BOOL LCUpdaterAutoCheckDueForLeg(LCUpdaterAutoCheckLeg leg);
 

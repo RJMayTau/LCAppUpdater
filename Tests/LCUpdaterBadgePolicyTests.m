@@ -133,7 +133,7 @@ int main(void) {
                              @"no notify after empty prune");
 
         if (failures) {
-            fprintf(stderr, "%d badge policy test(s) failed\n", failures);
+            fprintf(stderr, "badge policy tests failed: %d\n", failures);
             return 1;
         }
         printf("All badge policy tests passed\n");

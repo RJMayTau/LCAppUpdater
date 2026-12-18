@@ -1,0 +1,292 @@
+// LCAppUpdater — macOS tests for GitHub-wide candidate search policy.
+//
+// Covers query construction, search-item parsing, merge/dedupe,
+// release IPA scanning, and the scoring order the Manage page's
+// "Search GitHub" choice list relies on.
+
+#import <Foundation/Foundation.h>
+#import "LCUpdaterGitHubSearchPolicy.h"
+
+static int LCFail(NSString *name) {
+    fprintf(stderr, "FAIL: %s\n", name.UTF8String);
+    return 1;
+}
+
+static int LCPass(NSString *name) {
+    printf("PASS: %s\n", name.UTF8String);
+    return 0;
+}
+
+static int LCExpect(BOOL condition, NSString *name) {
+    return condition ? LCPass(name) : LCFail(name);
+}
+
+static NSDictionary *LCItem(NSString *owner, NSString *repo,
+                            NSString *description, NSInteger stars,
+                            NSString *pushedAt, BOOL fork, BOOL archived) {
+    return @{
+        @"full_name": [NSString stringWithFormat:@"%@/%@", owner, repo],
+        @"name": repo,
+        @"owner": @{@"login": owner},
+        @"description": description ?: [NSNull null],
+        @"stargazers_count": @(stars),
+        @"pushed_at": pushedAt ?: [NSNull null],
+        @"fork": @(fork),
+        @"archived": @(archived),
+        @"topics": @[@"ios"],
+    };
+}
+
+int main(void) {
+    @autoreleasepool {
+        int failures = 0;
+        NSDate *now = [NSDate dateWithTimeIntervalSince1970:1767225600]; // 2026-01-01
+
+        // Queries: phrase-quoted, fork-inclusive; junk rejected.
+        failures += LCExpect(
+            [LCUpdaterGitHubBundleIdentifierQuery(@"com.example.MyApp")
+                isEqualToString:@"\"com.example.MyApp\" in:name,description,readme fork:true"],
+            @"bundle ID query");
+        failures += LCExpect(
+            LCUpdaterGitHubBundleIdentifierQuery(@"nodots") == nil &&
+            LCUpdaterGitHubBundleIdentifierQuery(@"com.ex\"ample.app") == nil &&
+            LCUpdaterGitHubBundleIdentifierQuery(nil) == nil,
+            @"bundle ID query rejects junk");
+        failures += LCExpect(
+            [LCUpdaterGitHubAppNameQuery(@"My App")
+                isEqualToString:@"\"My App\" in:name,description fork:true"],
+            @"app name query");
+        failures += LCExpect(
+            LCUpdaterGitHubAppNameQuery(@"a") == nil &&
+            LCUpdaterGitHubAppNameQuery(@"  ") == nil &&
+            LCUpdaterGitHubAppNameQuery(nil) == nil,
+            @"app name query rejects too-short names");
+        NSURL *url = LCUpdaterGitHubSearchURL(
+            LCUpdaterGitHubBundleIdentifierQuery(@"com.example.MyApp"));
+        failures += LCExpect(
+            [url.host isEqualToString:@"api.github.com"] &&
+            [url.path isEqualToString:@"/search/repositories"] &&
+            [url.query containsString:@"per_page=20"],
+            @"search URL shape");
+
+        // Parsing: full item, null description, malformed entries.
+        LCUpdaterGitHubCandidate *parsed = LCUpdaterGitHubCandidateFromSearchItem(
+            LCItem(@"alice", @"MyApp", @"com.example.MyApp IPA builds",
+                   1200, @"2025-12-20T00:00:00Z", NO, NO),
+            LCUpdaterGitHubMatchViaBundleIdentifier);
+        failures += LCExpect(
+            [parsed.fullName isEqualToString:@"alice/MyApp"] &&
+            parsed.stars == 1200 && parsed.pushedAt != nil &&
+            parsed.matchedVia == LCUpdaterGitHubMatchViaBundleIdentifier,
+            @"search item parses");
+        failures += LCExpect(
+            LCUpdaterGitHubCandidateFromSearchItem(@{@"name": @"x"},
+                LCUpdaterGitHubMatchViaAppName) == nil &&
+            LCUpdaterGitHubCandidateFromSearchItem(@"junk",
+                LCUpdaterGitHubMatchViaAppName) == nil &&
+            LCUpdaterGitHubCandidateFromSearchItem(nil,
+                LCUpdaterGitHubMatchViaAppName) == nil,
+            @"malformed search items rejected");
+        LCUpdaterGitHubCandidate *fallback =
+            LCUpdaterGitHubCandidateFromSearchItem(
+                @{@"full_name": @"bob/Thing"}, LCUpdaterGitHubMatchViaAppName);
+        failures += LCExpect(
+            [fallback.fullName isEqualToString:@"bob/Thing"],
+            @"full_name fallback parses");
+
+        // Merge: same repo from both queries collapses, flags OR-ed.
+        LCUpdaterGitHubCandidate *byName = LCUpdaterGitHubCandidateFromSearchItem(
+            LCItem(@"Alice", @"myapp", nil, 1300,
+                   @"2025-12-21T00:00:00Z", NO, NO),
+            LCUpdaterGitHubMatchViaAppName);
+        NSArray *merged = LCUpdaterMergeGitHubCandidates(@[parsed, byName, fallback]);
+        failures += LCExpect(
+            merged.count == 2 &&
+            ((LCUpdaterGitHubCandidate *)merged[0]).matchedVia ==
+                (LCUpdaterGitHubMatchViaBundleIdentifier |
+                 LCUpdaterGitHubMatchViaAppName) &&
+            ((LCUpdaterGitHubCandidate *)merged[0]).stars == 1300,
+            @"merge dedupes and ORs matchedVia");
+
+        // Release scan: drafts skipped, .tipa counts, newest IPA wins.
+        LCUpdaterApplyGitHubReleasesToCandidate(parsed, @[
+            @{@"tag_name": @"v3-draft", @"draft": @YES,
+              @"published_at": @"2025-12-25T00:00:00Z",
+              @"assets": @[@{@"name": @"MyApp.ipa"}]},
+            @{@"tag_name": @"v2", @"draft": @NO,
+              @"published_at": @"2025-12-20T00:00:00Z",
+              @"assets": @[@{@"name": @"notes.txt"},
+                           @{@"name": @"MyApp.tipa"}]},
+            @{@"tag_name": @"v1", @"draft": @NO,
+              @"published_at": @"2025-11-01T00:00:00Z",
+              @"assets": @[@{@"name": @"MyApp.ipa"}]},
+        ]);
+        failures += LCExpect(
+            parsed.releasesChecked && parsed.hasIPAAsset &&
+            [parsed.latestIPATag isEqualToString:@"v2"],
+            @"release scan finds latest non-draft IPA");
+        LCUpdaterGitHubCandidate *noIPA = LCUpdaterGitHubCandidateFromSearchItem(
+            LCItem(@"carol", @"MyApp", @"My App source", 5,
+                   @"2024-01-01T00:00:00Z", NO, NO),
+            LCUpdaterGitHubMatchViaAppName);
+        LCUpdaterApplyGitHubReleasesToCandidate(noIPA, @[
+            @{@"tag_name": @"v1", @"assets": @[@{@"name": @"src.zip"}]},
+        ]);
+        failures += LCExpect(
+            noIPA.releasesChecked && !noIPA.hasIPAAsset,
+            @"release scan reports no IPA");
+
+        // Scoring: identity + IPA beats name-only without IPA; fork
+        // and archived are penalized; reasons explain the score.
+        LCUpdaterScoreGitHubCandidate(parsed, @"My App",
+                                      @"com.example.MyApp", now);
+        LCUpdaterScoreGitHubCandidate(noIPA, @"My App",
+                                      @"com.example.MyApp", now);
+        failures += LCExpect(
+            parsed.score > noIPA.score && parsed.score <= 100 &&
+            (parsed.reasons &
+             LCUpdaterGitHubCandidateReasonBundleIdentifierInMetadata) &&
+            (parsed.reasons & LCUpdaterGitHubCandidateReasonHasIPA) &&
+            (noIPA.reasons & LCUpdaterGitHubCandidateReasonNoIPA),
+            @"bundle ID + IPA outscores name-only without IPA");
+
+        LCUpdaterGitHubCandidate *readmeOnly =
+            LCUpdaterGitHubCandidateFromSearchItem(
+                LCItem(@"dave", @"unrelated", @"some tool", 0,
+                       @"2025-12-01T00:00:00Z", NO, NO),
+                LCUpdaterGitHubMatchViaBundleIdentifier);
+        LCUpdaterScoreGitHubCandidate(readmeOnly, @"My App",
+                                      @"com.example.MyApp", now);
+        failures += LCExpect(
+            (readmeOnly.reasons &
+             LCUpdaterGitHubCandidateReasonBundleIdentifierInReadme) &&
+            readmeOnly.score < parsed.score,
+            @"README-only bundle match is weaker than metadata match");
+
+        LCUpdaterGitHubCandidate *archivedFork =
+            LCUpdaterGitHubCandidateFromSearchItem(
+                LCItem(@"erin", @"MyApp", @"com.example.MyApp", 10,
+                       @"2025-12-20T00:00:00Z", YES, YES),
+                LCUpdaterGitHubMatchViaBundleIdentifier);
+        LCUpdaterApplyGitHubReleasesToCandidate(archivedFork, @[
+            @{@"tag_name": @"v1", @"assets": @[@{@"name": @"MyApp.ipa"}]},
+        ]);
+        LCUpdaterScoreGitHubCandidate(archivedFork, @"My App",
+                                      @"com.example.MyApp", now);
+        failures += LCExpect(
+            archivedFork.score < parsed.score &&
+            (archivedFork.reasons & LCUpdaterGitHubCandidateReasonFork) &&
+            (archivedFork.reasons & LCUpdaterGitHubCandidateReasonArchived),
+            @"fork/archived penalized with reasons");
+
+        // Crafted owner/repo must not smuggle path segments into
+        // the releases URL or change which repo gets bound.
+        failures += LCExpect(
+            LCUpdaterGitHubCandidateFromSearchItem(
+                LCItem(@"..", @"MyApp", nil, 0, nil, NO, NO),
+                LCUpdaterGitHubMatchViaAppName) == nil &&
+            LCUpdaterGitHubCandidateFromSearchItem(
+                LCItem(@"alice", @"a/b", nil, 0, nil, NO, NO),
+                LCUpdaterGitHubMatchViaAppName) == nil &&
+            LCUpdaterGitHubCandidateFromSearchItem(
+                @{@"full_name": @"alice/My App"},
+                LCUpdaterGitHubMatchViaAppName) == nil &&
+            LCUpdaterGitHubCandidateFromSearchItem(
+                LCItem(@"alice", @".github", nil, 0, nil, NO, NO),
+                LCUpdaterGitHubMatchViaAppName) != nil,
+            @"crafted owner/repo rejected, .github kept");
+
+        // Bundle ID must match as a whole identifier: a longer ID
+        // that merely contains it is not metadata proof, while
+        // sentence punctuation after it still counts.
+        LCUpdaterGitHubCandidate *longerID =
+            LCUpdaterGitHubCandidateFromSearchItem(
+                LCItem(@"gina", @"other",
+                       @"for com.example.application and com.example.app.beta",
+                       0, @"2025-12-01T00:00:00Z", NO, NO),
+                LCUpdaterGitHubMatchViaBundleIdentifier);
+        LCUpdaterScoreGitHubCandidate(longerID, @"My App",
+                                      @"com.example.app", now);
+        failures += LCExpect(
+            !(longerID.reasons &
+              LCUpdaterGitHubCandidateReasonBundleIdentifierInMetadata) &&
+            (longerID.reasons &
+             LCUpdaterGitHubCandidateReasonBundleIdentifierInReadme),
+            @"longer bundle ID is not a metadata match");
+        LCUpdaterGitHubCandidate *punctuated =
+            LCUpdaterGitHubCandidateFromSearchItem(
+                LCItem(@"hank", @"other",
+                       @"Bundle ID: com.example.app. IPA builds",
+                       0, @"2025-12-01T00:00:00Z", NO, NO),
+                LCUpdaterGitHubMatchViaBundleIdentifier);
+        LCUpdaterScoreGitHubCandidate(punctuated, @"My App",
+                                      @"com.example.app", now);
+        failures += LCExpect(
+            (punctuated.reasons &
+             LCUpdaterGitHubCandidateReasonBundleIdentifierInMetadata) != 0,
+            @"bundle ID before sentence punctuation matches");
+
+        // Short-name containment is not similarity, and a name
+        // inside a longer ASCII word is not a description match;
+        // CJK containment still counts.
+        LCUpdaterGitHubCandidate *apple =
+            LCUpdaterGitHubCandidateFromSearchItem(
+                LCItem(@"ivan", @"Apple", @"going places", 0,
+                       @"2025-12-01T00:00:00Z", NO, NO),
+                LCUpdaterGitHubMatchViaAppName);
+        LCUpdaterScoreGitHubCandidate(apple, @"App",
+                                      @"com.example.app", now);
+        LCUpdaterGitHubCandidate *going =
+            LCUpdaterGitHubCandidateFromSearchItem(
+                LCItem(@"judy", @"runner", @"going places", 0,
+                       @"2025-12-01T00:00:00Z", NO, NO),
+                LCUpdaterGitHubMatchViaAppName);
+        LCUpdaterScoreGitHubCandidate(going, @"Go",
+                                      @"com.example.go", now);
+        LCUpdaterGitHubCandidate *similar =
+            LCUpdaterGitHubCandidateFromSearchItem(
+                LCItem(@"kate", @"MyAppIOS", nil, 0,
+                       @"2025-12-01T00:00:00Z", NO, NO),
+                LCUpdaterGitHubMatchViaAppName);
+        LCUpdaterScoreGitHubCandidate(similar, @"My App",
+                                      @"com.example.myapp", now);
+        LCUpdaterGitHubCandidate *cjk =
+            LCUpdaterGitHubCandidateFromSearchItem(
+                LCItem(@"li", @"helper", @"微信助手工具", 0,
+                       @"2025-12-01T00:00:00Z", NO, NO),
+                LCUpdaterGitHubMatchViaAppName);
+        LCUpdaterScoreGitHubCandidate(cjk, @"微信",
+                                      @"com.tencent.xin", now);
+        failures += LCExpect(
+            !(apple.reasons & LCUpdaterGitHubCandidateReasonSimilarName) &&
+            !(going.reasons &
+              LCUpdaterGitHubCandidateReasonNameInDescription) &&
+            (similar.reasons & LCUpdaterGitHubCandidateReasonSimilarName) &&
+            (cjk.reasons &
+             LCUpdaterGitHubCandidateReasonNameInDescription),
+            @"short containment rejected, real similarity kept");
+
+        // Ranking: best first, minimum score and limit honored.
+        LCUpdaterGitHubCandidate *weak = LCUpdaterGitHubCandidateFromSearchItem(
+            LCItem(@"frank", @"other", @"nothing alike", 0,
+                   @"2020-01-01T00:00:00Z", NO, NO),
+            LCUpdaterGitHubMatchViaAppName);
+        NSArray *ranked = LCUpdaterRankGitHubCandidates(
+            @[weak, noIPA, parsed], @"My App", @"com.example.MyApp",
+            now, 10, 10);
+        failures += LCExpect(
+            ranked.count == 2 && ranked[0] == parsed && ranked[1] == noIPA,
+            @"ranking sorts best-first and drops weak candidates");
+        NSArray *capped = LCUpdaterRankGitHubCandidates(
+            @[parsed, noIPA], @"My App", @"com.example.MyApp", now, 0, 1);
+        failures += LCExpect(capped.count == 1 && capped[0] == parsed,
+                             @"ranking honors limit");
+
+        if (failures) {
+            fprintf(stderr, "%d failure(s)\n", failures);
+            return 1;
+        }
+        printf("All GitHub search policy tests passed.\n");
+        return 0;
+    }
+}

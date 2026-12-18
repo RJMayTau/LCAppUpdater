@@ -52,6 +52,10 @@ NSString *LCUpdaterHomePath(void);
 + (instancetype)sharedCore;
 - (void)start;
 - (void)refreshInBackground;
+/// Re-evaluate the apps auto-check gate immediately after the
+/// Settings interval changes, bypassing the 120 s foreground
+/// throttle (the interval gate itself still applies).
+- (void)refreshInBackgroundAfterIntervalChange;
 @end
 
 NS_ASSUME_NONNULL_END

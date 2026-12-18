@@ -1218,13 +1218,19 @@ static NSString *LCUpdaterVersionFromFileName(NSString *fileName) {
     _backgroundTweakCheckRunning = YES;
     LCUpdaterAutoCheckMarkChecked(LCUpdaterAutoCheckLegTweaks);
     __weak typeof(self) weakSelf = self;
-    [self checkAllUpdatesForItems:all preserveCachedResultsOnFailure:YES completion:^(NSDictionary<NSString *, LCUpdaterTweakUpdateInfo *> *results, __unused NSDictionary<NSString *, NSError *> *errors) {
+    [self checkAllUpdatesForItems:all preserveCachedResultsOnFailure:YES completion:^(NSDictionary<NSString *, LCUpdaterTweakUpdateInfo *> *results, NSDictionary<NSString *, NSError *> *errors) {
         LCUpdaterTweakManager *manager = weakSelf;
         if (!manager) {
             return;
         }
         manager->_backgroundTweakCheckRunning = NO;
         manager->_backgroundTweakCheckCompleted = YES;
+        if (errors.count && !results.count) {
+            // Every checkable tweak failed (offline, rate limit):
+            // backdate the attempt stamp so the next automatic
+            // attempt is one retry delay later, not a full interval.
+            LCUpdaterAutoCheckMarkFailed(LCUpdaterAutoCheckLegTweaks);
+        }
         // The tweak may have been deleted, renamed, or re-sourced
         // while the check ran; storing its result would leave a
         // ghost badge count with no row to act on. The store/drop

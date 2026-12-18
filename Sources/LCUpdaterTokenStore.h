@@ -15,7 +15,14 @@
 // errSecMissingEntitlement), the token stays in / returns to
 // UserDefaults exactly as before, so it is never lost and checks keep
 // working; migration is retried on the next launch. When both copies
-// exist, the Keychain copy wins and the legacy copy is deleted.
+// exist and differ, the UserDefaults copy is the newer write (a
+// fallback save after a failed Keychain write, or a downgrade
+// re-saving there) and wins; identical copies just drop the legacy
+// one. Clearing with a failing Keychain delete leaves an empty-string
+// tombstone in UserDefaults so the token cannot resurrect on the
+// next launch. A transient Keychain read failure (device still
+// locked) is not cached for the process lifetime: the next read
+// retries.
 //
 // The resolved token is cached in memory after first read: callers
 // include the log redactor, which runs on every log line and must not

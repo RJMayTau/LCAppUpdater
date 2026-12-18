@@ -694,6 +694,11 @@ static NSArray<NSDictionary *> *LCUpdaterDylibAssetsInReleaseJSON(NSDictionary *
             // on the same channel: it was not revalidated.
             self->_latestInfo = nil;
             self->_lastCheckSucceeded = NO;
+            // The leg was stamped at attempt time; backdate it so a
+            // transient failure (offline at launch) retries after a
+            // short delay instead of suppressing automatic checks
+            // for the full Settings interval.
+            LCUpdaterAutoCheckMarkFailed(LCUpdaterAutoCheckLegSelfUpdate);
         }
         NSArray *blocks = [self->_pending copy];
         [self->_pending removeAllObjects];

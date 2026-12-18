@@ -184,6 +184,74 @@ int main(void) {
         !LCUpdaterVersionIsIgnored(nil, nil, @"2.0", nil),
         @"no ignored entry never ignores");
 
+    // Recommended sources: the exact built-in list, in order, every
+    // URL parsing as a JSON source (the raw.githubusercontent.com
+    // one included — it is not a GitHub repo source).
+    NSArray<NSDictionary<NSString *, NSString *> *> *recommended =
+        LCUpdaterRecommendedSources();
+    NSArray<NSArray<NSString *> *> *expectedRecommended = @[
+        @[@"SideStore Community",
+          @"https://community-apps.sidestore.io/sidecommunity.json"],
+        @[@"AltGallery",
+          @"https://raw.githubusercontent.com/bebound/AltGallery/master/all-apps-proxy.json"],
+        @[@"CyPwn", @"https://ipa.cypwn.xyz/cypwn.json"],
+        @[@"Quantum Source++",
+          @"https://quarksources.github.io/quantumsource++.json"],
+        @[@"WuXu", @"https://wuxu1.github.io/wuxu-complete-plus.json"],
+    ];
+    BOOL recommendedMatches = recommended.count == expectedRecommended.count;
+    NSMutableArray<NSDictionary *> *recommendedEntries = [NSMutableArray array];
+    for (NSUInteger i = 0; i < recommended.count && recommendedMatches; i++) {
+        NSDictionary<NSString *, NSString *> *source = recommended[i];
+        recommendedMatches =
+            [source[LCUpdaterRecommendedSourceNameKey]
+                isEqualToString:expectedRecommended[i][0]] &&
+            [source[LCUpdaterRecommendedSourceURLKey]
+                isEqualToString:expectedRecommended[i][1]];
+        NSDictionary *entry = LCUpdaterSourceEntryFromString(
+            source[LCUpdaterRecommendedSourceURLKey]);
+        recommendedMatches = recommendedMatches &&
+            [entry[LCUpdaterSourceEntryKindKey]
+                isEqualToString:LCUpdaterSourceEntryKindJSON];
+        if (entry) {
+            [recommendedEntries addObject:entry];
+        }
+    }
+    failures += LCCheck(recommendedMatches,
+                        @"recommended sources are the exact built-in list");
+    // Add All dedupe: none configured -> all five are new; one
+    // already configured (host-case variant) -> four new, one dup.
+    LCUpdaterSourceListClassification *addAll =
+        LCUpdaterClassifySourceEntries(recommendedEntries, [NSSet set]);
+    failures += LCCheck(addAll.addedEntries.count == 5 &&
+                        addAll.duplicateCount == 0,
+                        @"add all adds every recommended source once");
+    NSString *cypwnKey = LCUpdaterSourceEntryKey(
+        LCUpdaterSourceEntryKindJSON, @"https://IPA.CYPWN.XYZ/cypwn.json/");
+    LCUpdaterSourceListClassification *addAllPartial =
+        LCUpdaterClassifySourceEntries(recommendedEntries,
+                                       [NSSet setWithObject:cypwnKey]);
+    failures += LCCheck(addAllPartial.addedEntries.count == 4 &&
+                        addAllPartial.duplicateCount == 1,
+                        @"already-added recommended source dedupes");
+    // Percent-encoded variants of a recommended URL (the Quantum
+    // Source++ "++" is commonly copied as %2B%2B) are the same
+    // source, while a reserved triplet stays a different URL.
+    NSString *quantumKey = LCUpdaterSourceEntryKey(
+        LCUpdaterSourceEntryKindJSON,
+        @"https://quarksources.github.io/quantumsource++.json");
+    failures += LCCheck(
+        [quantumKey isEqualToString:LCUpdaterSourceEntryKey(
+            LCUpdaterSourceEntryKindJSON,
+            @"https://quarksources.github.io/quantumsource%2b%2B.json")] &&
+        [cypwnKey isEqualToString:LCUpdaterSourceEntryKey(
+            LCUpdaterSourceEntryKindJSON,
+            @"https://ipa.cypwn.xyz/%63ypwn.json")] &&
+        ![quantumKey isEqualToString:LCUpdaterSourceEntryKey(
+            LCUpdaterSourceEntryKindJSON,
+            @"https://quarksources.github.io/quantumsource%2F%2F.json")],
+        @"percent-encoded recommended source dedupes, %2F stays distinct");
+
     if (failures > 0) {
         fprintf(stderr, "%d batch policy tests failed\n", failures);
         return 1;

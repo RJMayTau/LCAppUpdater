@@ -38,6 +38,125 @@ static NSDate *LCGHSearchSafeDate(id value) {
     return [formatter dateFromString:text];
 }
 
+/// GitHub owner/repo charset (same rule LCGitHubRepo parseInput
+/// enforces at bind time). Validating at parse time keeps a crafted
+/// search item from smuggling path segments ("../", "a/b") into the
+/// token-bearing releases URL, and keeps the repo shown in the
+/// confirm dialog identical to the repo that gets bound.
+static BOOL LCGHSearchValidRepoComponent(NSString *value) {
+    if (!value.length || [value isEqualToString:@"."] ||
+        [value isEqualToString:@".."]) {
+        return NO;
+    }
+    NSCharacterSet *allowed = [NSCharacterSet characterSetWithCharactersInString:
+        @"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789._-"];
+    return [value rangeOfCharacterFromSet:allowed.invertedSet].location ==
+        NSNotFound;
+}
+
+static BOOL LCGHSearchIsASCIIAlphanumeric(unichar c) {
+    return (c >= '0' && c <= '9') || (c >= 'A' && c <= 'Z') ||
+        (c >= 'a' && c <= 'z');
+}
+
+static BOOL LCGHSearchIsIdentifierChar(unichar c) {
+    return LCGHSearchIsASCIIAlphanumeric(c) || c == '-' || c == '_';
+}
+
+/// YES when `needle` (a bundle ID) occurs in `haystack` as a whole
+/// identifier, not as a substring of a longer one: a description
+/// naming com.example.application or com.example.app.beta must not
+/// count as naming com.example.app — that is the strongest scoring
+/// signal, so a substring false positive can rank the wrong repo
+/// first. A trailing/leading dot only disqualifies when an
+/// identifier character sits beyond it, so "Bundle ID:
+/// com.example.app." (sentence punctuation) still counts.
+static BOOL LCGHSearchContainsIdentifier(NSString *haystack,
+                                         NSString *needle) {
+    if (!haystack.length || !needle.length) {
+        return NO;
+    }
+    NSRange search = NSMakeRange(0, haystack.length);
+    while (search.length) {
+        NSRange found = [haystack rangeOfString:needle
+                                        options:NSCaseInsensitiveSearch
+                                          range:search];
+        if (found.location == NSNotFound) {
+            return NO;
+        }
+        BOOL beforeOK = YES;
+        BOOL afterOK = YES;
+        if (found.location > 0) {
+            unichar c = [haystack characterAtIndex:found.location - 1];
+            if (LCGHSearchIsIdentifierChar(c) ||
+                (c == '.' && found.location >= 2 &&
+                 LCGHSearchIsIdentifierChar(
+                     [haystack characterAtIndex:found.location - 2]))) {
+                beforeOK = NO;
+            }
+        }
+        NSUInteger end = NSMaxRange(found);
+        if (end < haystack.length) {
+            unichar c = [haystack characterAtIndex:end];
+            if (LCGHSearchIsIdentifierChar(c) ||
+                (c == '.' && end + 1 < haystack.length &&
+                 LCGHSearchIsIdentifierChar(
+                     [haystack characterAtIndex:end + 1]))) {
+                afterOK = NO;
+            }
+        }
+        if (beforeOK && afterOK) {
+            return YES;
+        }
+        NSUInteger next = found.location + 1;
+        if (next >= haystack.length) {
+            return NO;
+        }
+        search = NSMakeRange(next, haystack.length - next);
+    }
+    return NO;
+}
+
+/// YES when the app name occurs in the description as a name, not
+/// inside a longer ASCII word ("Go" in "going", "My App" in
+/// "My Application"). The boundary check only applies where both
+/// edge characters are ASCII alphanumeric, so CJK names still match
+/// inside a longer CJK description, where containment is meaningful.
+static BOOL LCGHSearchContainsName(NSString *haystack, NSString *needle) {
+    if (!haystack.length || !needle.length) {
+        return NO;
+    }
+    BOOL firstASCII = LCGHSearchIsASCIIAlphanumeric(
+        [needle characterAtIndex:0]);
+    BOOL lastASCII = LCGHSearchIsASCIIAlphanumeric(
+        [needle characterAtIndex:needle.length - 1]);
+    NSRange search = NSMakeRange(0, haystack.length);
+    while (search.length) {
+        NSRange found = [haystack rangeOfString:needle
+                                        options:NSCaseInsensitiveSearch
+                                          range:search];
+        if (found.location == NSNotFound) {
+            return NO;
+        }
+        BOOL beforeOK = !(firstASCII && found.location > 0 &&
+            LCGHSearchIsASCIIAlphanumeric(
+                [haystack characterAtIndex:found.location - 1]));
+        NSUInteger end = NSMaxRange(found);
+        BOOL afterOK = !(lastASCII && end < haystack.length &&
+            LCGHSearchIsASCIIAlphanumeric(
+                [haystack characterAtIndex:end]));
+        if (beforeOK && afterOK) {
+            return YES;
+        }
+        NSUInteger next = found.location + 1;
+        if (next >= haystack.length) {
+            return NO;
+        }
+        search = NSMakeRange(next, haystack.length - next);
+    }
+    return NO;
+}
+
 /// Lowercase alphanumeric-only form, so "My App", "my-app" and
 /// "MyApp" compare equal. Same rule the bind picker already uses.
 static NSString *LCGHSearchNormalizedName(NSString *name) {
@@ -127,6 +246,10 @@ LCUpdaterGitHubCandidate *LCUpdaterGitHubCandidateFromSearchItem(
         } else {
             return nil;
         }
+    }
+    if (!LCGHSearchValidRepoComponent(owner) ||
+        !LCGHSearchValidRepoComponent(name)) {
+        return nil;
     }
     LCUpdaterGitHubCandidate *candidate = [[LCUpdaterGitHubCandidate alloc] init];
     candidate.owner = owner;
@@ -254,10 +377,8 @@ void LCUpdaterScoreGitHubCandidate(LCUpdaterGitHubCandidate *candidate,
     NSString *description = candidate.repoDescription ?: @"";
     BOOL bundleInMetadata = NO;
     if (bundleID.length) {
-        if ([description rangeOfString:bundleID
-                               options:NSCaseInsensitiveSearch].location != NSNotFound ||
-            [candidate.repo rangeOfString:bundleID
-                                  options:NSCaseInsensitiveSearch].location != NSNotFound) {
+        if (LCGHSearchContainsIdentifier(description, bundleID) ||
+            LCGHSearchContainsIdentifier(candidate.repo, bundleID)) {
             bundleInMetadata = YES;
         } else {
             for (NSString *topic in candidate.topics ?: @[]) {
@@ -285,16 +406,23 @@ void LCUpdaterScoreGitHubCandidate(LCUpdaterGitHubCandidate *candidate,
         if ([repoName isEqualToString:wantedName]) {
             score += 35;
             reasons |= LCUpdaterGitHubCandidateReasonExactName;
-        } else if ([repoName containsString:wantedName] ||
-                   [wantedName containsString:repoName]) {
+        } else if (MIN(wantedName.length, repoName.length) >= 4 &&
+                   ([repoName containsString:wantedName] ||
+                    [wantedName containsString:repoName])) {
+            // Containment with a very short contained side is noise,
+            // not similarity: app "App" vs repo "Apple", repo "my"
+            // inside app "MyApp Pro". Exact matches above are
+            // unaffected, so short-named apps still rank.
             score += 20;
             reasons |= LCUpdaterGitHubCandidateReasonSimilarName;
         }
     }
+    NSString *trimmedAppName = [LCGHSearchSafeString(appName)
+        stringByTrimmingCharactersInSet:
+            [NSCharacterSet whitespaceAndNewlineCharacterSet]];
     if (!(reasons & LCUpdaterGitHubCandidateReasonExactName) &&
-        LCGHSearchSafeString(appName).length &&
-        [description rangeOfString:appName
-                           options:NSCaseInsensitiveSearch].location != NSNotFound) {
+        trimmedAppName.length &&
+        LCGHSearchContainsName(description, trimmedAppName)) {
         score += 10;
         reasons |= LCUpdaterGitHubCandidateReasonNameInDescription;
     }

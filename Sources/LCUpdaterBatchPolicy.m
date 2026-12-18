@@ -109,6 +109,51 @@ static NSDictionary<NSString *, NSString *> *LCBatchGitHubEntry(
     };
 }
 
+/// Percent-encoding normalization for dedupe keys: decode triplets
+/// that name a character allowed literally in the component
+/// (unreserved everywhere; path sub-delims/":"/"@" in paths, so
+/// quantumsource%2B%2B.json keys the same as quantumsource++.json)
+/// and uppercase the hex of the rest. Reserved triplets (%2F, %3F,
+/// %26 in a query, …) stay encoded, so distinct URLs stay distinct.
+static NSString *LCBatchNormalizedPercentEncoding(NSString *text,
+                                                  BOOL decodePathChars) {
+    if (![text containsString:@"%"]) {
+        return text ?: @"";
+    }
+    NSMutableString *out = [NSMutableString stringWithCapacity:text.length];
+    NSUInteger i = 0;
+    while (i < text.length) {
+        unichar ch = [text characterAtIndex:i];
+        if (ch == '%' && i + 2 < text.length) {
+            NSString *hex = [text substringWithRange:NSMakeRange(i + 1, 2)];
+            NSScanner *scanner = [NSScanner scannerWithString:hex];
+            unsigned int value = 0;
+            if ([scanner scanHexInt:&value] && scanner.atEnd && value < 128) {
+                char decoded = (char)value;
+                BOOL unreserved =
+                    (decoded >= 'A' && decoded <= 'Z') ||
+                    (decoded >= 'a' && decoded <= 'z') ||
+                    (decoded >= '0' && decoded <= '9') ||
+                    decoded == '-' || decoded == '.' ||
+                    decoded == '_' || decoded == '~';
+                BOOL pathChar = decodePathChars &&
+                    [@"!$&'()*+,;=:@" containsString:
+                        [NSString stringWithFormat:@"%c", decoded]];
+                if (unreserved || pathChar) {
+                    [out appendFormat:@"%c", decoded];
+                } else {
+                    [out appendFormat:@"%%%02X", value];
+                }
+                i += 3;
+                continue;
+            }
+        }
+        [out appendFormat:@"%C", ch];
+        i++;
+    }
+    return out;
+}
+
 static NSDictionary<NSString *, NSString *> *LCBatchJSONEntry(NSURL *url) {
     NSString *scheme = url.scheme.lowercaseString;
     if (!([scheme isEqualToString:@"http"] || [scheme isEqualToString:@"https"]) ||
@@ -116,8 +161,9 @@ static NSDictionary<NSString *, NSString *> *LCBatchJSONEntry(NSURL *url) {
         return nil;
     }
     // Dedupe key: scheme/host lowercased, default port dropped,
-    // trailing path slash ignored; path/query otherwise exact so two
-    // tokenized URLs stay distinct.
+    // trailing path slash ignored, percent-encoding normalized
+    // (%2B%2B == ++); path/query otherwise exact so two tokenized
+    // URLs stay distinct.
     NSURLComponents *components =
         [NSURLComponents componentsWithURL:url resolvingAgainstBaseURL:NO];
     if (!components) {
@@ -125,6 +171,12 @@ static NSDictionary<NSString *, NSString *> *LCBatchJSONEntry(NSURL *url) {
     }
     components.scheme = scheme;
     components.host = url.host.lowercaseString;
+    components.percentEncodedPath = LCBatchNormalizedPercentEncoding(
+        components.percentEncodedPath ?: @"", YES);
+    if (components.percentEncodedQuery) {
+        components.percentEncodedQuery = LCBatchNormalizedPercentEncoding(
+            components.percentEncodedQuery, NO);
+    }
     if (([scheme isEqualToString:@"http"] && components.port.integerValue == 80) ||
         ([scheme isEqualToString:@"https"] && components.port.integerValue == 443)) {
         components.port = nil;

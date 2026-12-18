@@ -83,7 +83,7 @@ int main(void) {
                              @"list touch never stolen");
 
         if (failures) {
-            fprintf(stderr, "%d hit policy test(s) failed\n", failures);
+            fprintf(stderr, "hit policy tests failed: %d\n", failures);
             return 1;
         }
         printf("All hit policy tests passed\n");
