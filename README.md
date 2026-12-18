@@ -29,9 +29,9 @@ by one from the Installed tab.
   version history. In the list, swipe right and tap **Update**, or swipe
   left for **Manage** / **Ignore**; in the grid, long-press for **Manage**
   (update, reinstall, update-source linking, uninstall) and
-  **Ignore This Version**. An ignored version leaves the badge and the
-  Updates filter (still shown in All with an Ignored badge) until a newer
-  version appears.
+  **Ignore This App**. Ignoring is per-app, not per-version: all updates
+  for the app leave the badge and the Updates filter (still shown in All
+  with an Ignored badge) until you stop ignoring it.
 - **Sources** — browse apps from all JSON and GitHub repository sources.
   Source pills switch between all sources and a single source; layouts
   match the Installed tab (list / 3-column / 4-column grid), sorting is
@@ -60,7 +60,7 @@ by one from the Installed tab.
   page selection, update notifications (off by default; permission is
   requested only when enabled, and the same update set is not renotified),
   ignored-versions list with restore, config backup/restore (sources, tweak
-  update sources, links, ignored versions, and settings; the GitHub token
+  update sources, links, ignored apps, and settings; the GitHub token
   is never exported), and diagnostic logs.
 - **Floating button** — a compact icon button on LiveContainer's Apps page
   (optionally the Sources page, or both), draggable and edge-snapping, with a
@@ -117,9 +117,10 @@ delete or rename (`*.dylib.disabled`) the offending file under
   **Auto-Link**: it first refreshes every configured source, then links
   exact bundle-ID matches in batch, skipping ambiguous apps and reporting
   sources that could not be loaded.
-- **Ignore a version** — long-press an app (or use its detail / Manage page)
-  to ignore the target version. Restore it from the Manage page or
-  Settings → Ignored Versions.
+- **Ignore an app** — long-press an app (or use its detail / Manage page)
+  to ignore all its updates, whatever version appears. Stop ignoring it
+  from the Manage page or Settings → Ignored Apps. Ignores saved by older
+  versions (per-version) migrate to per-app automatically.
 - **GitHub token (optional)** — Settings → GitHub Access. A
   fine-grained token (Contents: Read for private repos) avoids the anonymous
   API rate limit. It is stored in the Keychain (a token saved by an older

@@ -926,83 +926,84 @@ static NSString * const kUnlockedSourcesKey = @"LCAppUpdaterUnlockedSources";
     [self persistGitHubRepos:next];
 }
 
-#pragma mark - Ignored update versions
+#pragma mark - Ignored apps
 
-- (NSDictionary<NSString *, NSDictionary *> *)ignoredVersions {
-    NSDictionary *stored = LCSafeDictionary(
-        [[self defaults] dictionaryForKey:LCUpdaterIgnoredVersionsDefaultsKey]);
-    NSMutableDictionary *clean = [NSMutableDictionary dictionary];
-    for (NSString *key in stored ?: @{}) {
-        NSDictionary *entry = LCSafeDictionary(stored[key]);
-        NSString *version = LCSafeString(entry[@"version"]);
-        if (![key isKindOfClass:[NSString class]] || !version.length) {
-            continue;
+- (NSDictionary<NSString *, NSDictionary *> *)ignoredApps {
+    @synchronized (_persistLock) {
+        NSUserDefaults *defaults = [self defaults];
+        NSDictionary *current = LCSafeDictionary(
+            [defaults dictionaryForKey:LCUpdaterIgnoredAppsDefaultsKey]);
+        id legacyObject =
+            [defaults objectForKey:LCUpdaterLegacyIgnoredVersionsDefaultsKey];
+        NSDictionary *merged = LCUpdaterMergedIgnoredApps(
+            current, LCSafeDictionary(legacyObject));
+        if (legacyObject) {
+            // One-time migration (also covers a restored old
+            // backup): per-version records become whole-app
+            // ignores and the legacy key goes away.
+            if (merged.count) {
+                [defaults setObject:merged
+                             forKey:LCUpdaterIgnoredAppsDefaultsKey];
+            } else {
+                [defaults removeObjectForKey:LCUpdaterIgnoredAppsDefaultsKey];
+            }
+            [defaults removeObjectForKey:
+                LCUpdaterLegacyIgnoredVersionsDefaultsKey];
+            [defaults synchronize];
         }
-        NSMutableDictionary *value = [NSMutableDictionary dictionary];
-        value[@"version"] = version;
-        NSString *build = LCSafeString(entry[@"buildVersion"]);
-        if (build.length) {
-            value[@"buildVersion"] = build;
-        }
-        NSString *appName = LCSafeString(entry[@"appName"]);
-        if (appName.length) {
-            value[@"appName"] = appName;
-        }
-        clean[LCTrimmedBundleIdentifier(key).lowercaseString] = value;
+        return merged;
     }
-    return clean;
 }
 
 - (nullable NSDictionary *)ignoredEntryForBundleIdentifier:(NSString *)bundleIdentifier {
     NSString *key = LCTrimmedBundleIdentifier(LCSafeString(bundleIdentifier)).lowercaseString;
-    return key.length ? [self ignoredVersions][key] : nil;
+    return key.length ? [self ignoredApps][key] : nil;
 }
 
-- (void)ignoreVersion:(NSString *)version
-         buildVersion:(NSString *)buildVersion
-              appName:(NSString *)appName
+- (void)ignoreAppName:(NSString *)appName
     forBundleIdentifier:(NSString *)bundleIdentifier {
-    NSString *key = LCTrimmedBundleIdentifier(LCSafeString(bundleIdentifier)).lowercaseString;
-    if (!key.length || !version.length) {
-        return;
-    }
-    @synchronized (_persistLock) {
-        NSMutableDictionary *all = [[self ignoredVersions] mutableCopy];
-        NSMutableDictionary *entry = [NSMutableDictionary dictionary];
-        entry[@"version"] = version;
-        if (buildVersion.length) {
-            entry[@"buildVersion"] = buildVersion;
-        }
-        if (appName.length) {
-            entry[@"appName"] = appName;
-        }
-        all[key] = entry;
-        [[self defaults] setObject:all
-                            forKey:LCUpdaterIgnoredVersionsDefaultsKey];
-        [[self defaults] synchronize];
-    }
-}
-
-- (void)removeIgnoredVersionForBundleIdentifier:(NSString *)bundleIdentifier {
     NSString *key = LCTrimmedBundleIdentifier(LCSafeString(bundleIdentifier)).lowercaseString;
     if (!key.length) {
         return;
     }
     @synchronized (_persistLock) {
-        NSMutableDictionary *all = [[self ignoredVersions] mutableCopy];
-        if (!all[key]) {
-            return;
-        }
-        [all removeObjectForKey:key];
+        NSMutableDictionary *all = [[self ignoredApps] mutableCopy];
+        NSString *name = [LCSafeString(appName)
+            stringByTrimmingCharactersInSet:
+                [NSCharacterSet whitespaceAndNewlineCharacterSet]];
+        all[key] = name.length ? @{@"appName": name} : @{};
         [[self defaults] setObject:all
-                            forKey:LCUpdaterIgnoredVersionsDefaultsKey];
+                            forKey:LCUpdaterIgnoredAppsDefaultsKey];
         [[self defaults] synchronize];
     }
 }
 
-- (void)removeAllIgnoredVersions {
+- (void)removeIgnoredAppForBundleIdentifier:(NSString *)bundleIdentifier {
+    NSString *key = LCTrimmedBundleIdentifier(LCSafeString(bundleIdentifier)).lowercaseString;
+    if (!key.length) {
+        return;
+    }
     @synchronized (_persistLock) {
-        [[self defaults] removeObjectForKey:LCUpdaterIgnoredVersionsDefaultsKey];
+        NSMutableDictionary *all = [[self ignoredApps] mutableCopy];
+        if (!all[key]) {
+            return;
+        }
+        [all removeObjectForKey:key];
+        if (all.count) {
+            [[self defaults] setObject:all
+                                forKey:LCUpdaterIgnoredAppsDefaultsKey];
+        } else {
+            [[self defaults] removeObjectForKey:LCUpdaterIgnoredAppsDefaultsKey];
+        }
+        [[self defaults] synchronize];
+    }
+}
+
+- (void)removeAllIgnoredApps {
+    @synchronized (_persistLock) {
+        [[self defaults] removeObjectForKey:LCUpdaterIgnoredAppsDefaultsKey];
+        [[self defaults] removeObjectForKey:
+            LCUpdaterLegacyIgnoredVersionsDefaultsKey];
         [[self defaults] synchronize];
     }
 }
@@ -2466,15 +2467,10 @@ static NSString * const kSourceHealthDefaultsKey =
         match.bound = boundDerived;
         match.targetResolution = resolution;
         match.hasUpdate = resolution.hasUpdate;
-        if (resolution.hasUpdate) {
-            NSDictionary *ignored = [self
-                ignoredEntryForBundleIdentifier:app.bundleIdentifier];
-            match.ignored = LCUpdaterVersionIsIgnored(
-                LCSafeString(ignored[@"version"]),
-                LCSafeString(ignored[@"buildVersion"]),
-                resolution.targetCandidate.version,
-                resolution.targetCandidate.buildVersion);
-        }
+        // Per-app ignore: any version, however new, stays ignored
+        // until the user restores the app.
+        match.ignored = [self ignoredEntryForBundleIdentifier:
+            app.bundleIdentifier] != nil;
         if (resolution.hasUpdate) {
             [updates addObject:match];
         } else {

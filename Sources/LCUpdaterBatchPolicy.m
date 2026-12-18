@@ -907,26 +907,66 @@ LCUpdaterAutoLinkPlan *LCUpdaterPlanAutoLinks(
     return plan;
 }
 
-BOOL LCUpdaterVersionIsIgnored(NSString *ignoredVersion,
-                               NSString *ignoredBuildVersion,
-                               NSString *targetVersion,
-                               NSString *targetBuildVersion) {
-    if (!ignoredVersion.length || !targetVersion.length) {
-        return NO;
+static NSString *LCBatchIgnoredAppKey(id key) {
+    if (![key isKindOfClass:[NSString class]]) {
+        return nil;
     }
-    if (LCUpdaterVersionsAreComparable(ignoredVersion, targetVersion)) {
-        return LCUpdaterVersionCompare(targetVersion, targetBuildVersion,
-                                       ignoredVersion, ignoredBuildVersion)
-            != NSOrderedDescending;
+    NSString *trimmed = [(NSString *)key
+        stringByTrimmingCharactersInSet:
+            [NSCharacterSet whitespaceAndNewlineCharacterSet]];
+    return trimmed.length ? trimmed.lowercaseString : nil;
+}
+
+static NSString *LCBatchIgnoredAppName(id entry) {
+    if ([entry isKindOfClass:[NSString class]]) {
+        NSString *name = [(NSString *)entry
+            stringByTrimmingCharactersInSet:
+                [NSCharacterSet whitespaceAndNewlineCharacterSet]];
+        return name.length ? name : nil;
     }
-    if ([targetVersion caseInsensitiveCompare:ignoredVersion] != NSOrderedSame) {
-        return NO;
+    if ([entry isKindOfClass:[NSDictionary class]]) {
+        id name = entry[@"appName"];
+        if ([name isKindOfClass:[NSString class]]) {
+            NSString *trimmed = [(NSString *)name
+                stringByTrimmingCharactersInSet:
+                    [NSCharacterSet whitespaceAndNewlineCharacterSet]];
+            return trimmed.length ? trimmed : nil;
+        }
     }
-    if (!ignoredBuildVersion.length && !targetBuildVersion.length) {
-        return YES;
+    return nil;
+}
+
+NSDictionary<NSString *, NSDictionary *> *
+LCUpdaterMergedIgnoredApps(NSDictionary *current, NSDictionary *legacy) {
+    NSMutableDictionary *merged = [NSMutableDictionary dictionary];
+    // Legacy first so a current per-app entry wins on conflict.
+    for (id key in legacy ?: @{}) {
+        NSString *bundleID = LCBatchIgnoredAppKey(key);
+        id entry = legacy[key];
+        // Old records only counted with a version; anything else
+        // was ignored by the old reader and must not resurrect.
+        BOOL valid = [entry isKindOfClass:[NSDictionary class]] &&
+            [entry[@"version"] isKindOfClass:[NSString class]] &&
+            [(NSString *)entry[@"version"] length] > 0;
+        if (!bundleID.length || !valid) {
+            continue;
+        }
+        NSString *name = LCBatchIgnoredAppName(entry);
+        merged[bundleID] = name.length ? @{@"appName": name} : @{};
     }
-    return [targetBuildVersion ?: @"" caseInsensitiveCompare:
-        ignoredBuildVersion ?: @""] == NSOrderedSame;
+    for (id key in current ?: @{}) {
+        NSString *bundleID = LCBatchIgnoredAppKey(key);
+        id entry = current[key];
+        if (!bundleID.length ||
+            (![entry isKindOfClass:[NSDictionary class]] &&
+             ![entry isKindOfClass:[NSString class]] &&
+             ![entry isKindOfClass:[NSNumber class]])) {
+            continue;
+        }
+        NSString *name = LCBatchIgnoredAppName(entry);
+        merged[bundleID] = name.length ? @{@"appName": name} : @{};
+    }
+    return merged;
 }
 
 NSString *LCUpdaterUpdateSetFingerprint(NSArray<NSString *> *identifiers) {

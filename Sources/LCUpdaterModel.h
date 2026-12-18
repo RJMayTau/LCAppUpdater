@@ -11,7 +11,8 @@ FOUNDATION_EXPORT NSString * const LCUpdaterVersion;
 FOUNDATION_EXPORT NSString * const LCUpdaterJSONSourceDefaultsKey;   // LCAltStoreSourceURLs
 FOUNDATION_EXPORT NSString * const LCUpdaterGitHubReposDefaultsKey;  // LCAppUpdaterGitHubRepos
 FOUNDATION_EXPORT NSString * const LCUpdaterAppBindingsDefaultsKey;  // LCAppUpdaterAppBindings
-FOUNDATION_EXPORT NSString * const LCUpdaterIgnoredVersionsDefaultsKey; // LCAppUpdaterIgnoredVersions
+FOUNDATION_EXPORT NSString * const LCUpdaterIgnoredAppsDefaultsKey; // LCAppUpdaterIgnoredApps
+FOUNDATION_EXPORT NSString * const LCUpdaterLegacyIgnoredVersionsDefaultsKey; // LCAppUpdaterIgnoredVersions (pre per-app ignore, migrated on read)
 FOUNDATION_EXPORT NSString * const LCUpdaterGitHubTokenDefaultsKey;  // LCAppUpdaterGitHubToken
 FOUNDATION_EXPORT NSString * const LCUpdaterGitHubAccountDefaultsKey;  // LCAppUpdaterGitHubAccount (1.5.9: optional display name for the token owner)
 FOUNDATION_EXPORT NSString * const LCUpdaterInstallNotificationName; // InstallAppNotification
@@ -143,9 +144,10 @@ BOOL LCVersionsAreComparable(NSString * _Nullable a, NSString * _Nullable b);
 /// YES when this match comes from a manual app binding
 /// (LCAppUpdaterAppBindings) rather than a bundle-ID match.
 @property (nonatomic, assign) BOOL bound;
-/// YES when the user ignored this target version (or a newer one
-/// has not appeared yet): excluded from badge/Updates filter,
-/// still listed in All with an Ignored badge.
+/// YES when the user ignored updates for this app (per-app, any
+/// version). Excluded from the badge/Updates filter and update
+/// notifications until restored; still listed in All with an
+/// Ignored badge.
 @property (nonatomic, assign) BOOL ignored;
 @end
 

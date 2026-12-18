@@ -17,6 +17,9 @@ kept in the language they were originally written in (Chinese).
   输入 UDID + 解锁码兑换（unlockURL + udid/code），成功后带 UDID 刷新源并
   直接下载；源详情新增启用/禁用开关，禁用源不刷新、不浏览、不计角标；
   修复翻译设置点 Model 误弹 API Key 输入框。
+  忽略改为按应用而非按版本：忽略后该应用任何新版本都不计角标、不进
+  可更新筛选、不通知，取消忽略才恢复；旧版按版本忽略记录自动迁移为
+  按应用忽略（旧备份恢复同样迁移）。
 
 - **beta.7 审查修复**：翻译 Key 改为绑定完整 origin（协议/主机/端口/路径），
   配置恢复把同主机降级为 http 或改端口/路径时不再发送 Key；Keychain 写入失败

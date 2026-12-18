@@ -1460,7 +1460,7 @@ static UIImage *LCUpdaterTweakSymbol(LCUpdaterTweakItem *item);
 - (instancetype)initWithFolder:(nullable NSString *)relativeFolderPath;
 @end
 
-@interface LCUpdaterIgnoredVersionsViewController : UITableViewController
+@interface LCUpdaterIgnoredAppsViewController : UITableViewController
 @end
 
 @interface LCUpdaterInstalledManageViewController : UITableViewController
@@ -4031,24 +4031,25 @@ static void LCUpdaterRefreshAfterIgnoreChange(void) {
     }];
 }
 
-static BOOL LCUpdaterIgnoreMatch(LCAppUpdateMatch *match) {
-    LCUpdaterTargetCandidate *target = match.targetResolution.targetCandidate;
-    if (!match.hasUpdate || !target.version.length ||
-        !match.installed.bundleIdentifier.length) {
+static BOOL LCUpdaterIgnoreApp(NSString *appName, NSString *bundleIdentifier) {
+    if (!bundleIdentifier.length) {
         return NO;
     }
-    [[LCUpdaterService sharedService] ignoreVersion:target.version
-                                       buildVersion:target.buildVersion
-                                            appName:match.installed.displayName
-                                  forBundleIdentifier:match.installed.bundleIdentifier];
+    [[LCUpdaterService sharedService] ignoreAppName:appName
+                                  forBundleIdentifier:bundleIdentifier];
     LCUpdaterNotifyHaptic(YES);
     LCUpdaterRefreshAfterIgnoreChange();
     return YES;
 }
 
+static BOOL LCUpdaterIgnoreMatch(LCAppUpdateMatch *match) {
+    return LCUpdaterIgnoreApp(match.installed.displayName,
+                              match.installed.bundleIdentifier);
+}
+
 static void LCUpdaterRestoreIgnoredBundle(NSString *bundleIdentifier) {
     [[LCUpdaterService sharedService]
-        removeIgnoredVersionForBundleIdentifier:bundleIdentifier];
+        removeIgnoredAppForBundleIdentifier:bundleIdentifier];
     LCUpdaterNotifyHaptic(YES);
     LCUpdaterRefreshAfterIgnoreChange();
 }
@@ -6418,17 +6419,17 @@ typedef NS_ENUM(NSInteger, LCUpdaterVersionsSectionKind) {
         LCSymbolBarItem(@"gearshape", LCLocalized(@"Manage"), self, @selector(openManage))];
     NSDictionary *ignoredEntry = [[LCUpdaterService sharedService]
         ignoredEntryForBundleIdentifier:_bundleIdentifier];
-    if (_match.hasUpdate || ignoredEntry) {
+    if (_installed.bundleIdentifier.length) {
         __weak typeof(self) weakSelf = self;
         NSMutableArray<UIMenuElement *> *actions = [NSMutableArray array];
-        if (_match.hasUpdate && !_match.ignored) {
+        if (!ignoredEntry) {
             [actions addObject:[UIAction
-                actionWithTitle:LCLocalized(@"Ignore This Version")
+                actionWithTitle:LCLocalized(@"Ignore This App")
                           image:[UIImage systemImageNamed:@"bell.slash"]
                      identifier:nil
                         handler:^(__unused UIAction *action) {
                             LCUpdaterVersionsViewController *controller = weakSelf;
-                            if (controller && LCUpdaterIgnoreMatch(controller->_match)) {
+                            if (controller && LCUpdaterIgnoreApp(controller->_installed.displayName, controller->_installed.bundleIdentifier)) {
                                 controller->_match.ignored = YES;
                                 [controller refreshDetailNavigationButtons];
                                 [controller.tableView reloadData];
@@ -6437,7 +6438,7 @@ typedef NS_ENUM(NSInteger, LCUpdaterVersionsSectionKind) {
         }
         if (ignoredEntry) {
             [actions addObject:[UIAction
-                actionWithTitle:LCLocalized(@"Restore Ignored Version")
+                actionWithTitle:LCLocalized(@"Stop Ignoring")
                           image:[UIImage systemImageNamed:@"bell"]
                      identifier:nil
                         handler:^(__unused UIAction *action) {
@@ -6880,7 +6881,7 @@ typedef NS_ENUM(NSInteger, LCUpdaterVersionsSectionKind) {
         versionIndex != 0;
     cell.versionLabel.text = [version displayVersion];
     BOOL latest = versionIndex == 0 && !current;
-    BOOL ignoredRow = _match.ignored &&
+    BOOL ignoredRow = _match.ignored && _match.hasUpdate &&
         [version.version isEqualToString:
             _match.targetResolution.targetCandidate.version];
     cell.badgeLabel.hidden = !(targetNotFirst || current || latest || ignoredRow);
@@ -8807,9 +8808,9 @@ static void LCUpdaterApplySearchSuggestions(UISearchController *search) {
                                              handler:^(__unused UIAction *action) {
             [weakSelf showManagePageForApp:installed match:match];
         }]];
-        if (match.hasUpdate && !match.ignored) {
+        if (match && !match.ignored) {
             [children addObject:[UIAction
-                actionWithTitle:LCLocalized(@"Ignore This Version")
+                actionWithTitle:LCLocalized(@"Ignore This App")
                           image:[UIImage systemImageNamed:@"bell.slash"]
                      identifier:nil
                         handler:^(__unused UIAction *action) {
@@ -8818,7 +8819,7 @@ static void LCUpdaterApplySearchSuggestions(UISearchController *search) {
         }
         if (match.ignored) {
             [children addObject:[UIAction
-                actionWithTitle:LCLocalized(@"Restore Ignored Version")
+                actionWithTitle:LCLocalized(@"Stop Ignoring")
                           image:[UIImage systemImageNamed:@"bell"]
                      identifier:nil
                         handler:^(__unused UIAction *action) {
@@ -8883,7 +8884,7 @@ static void LCUpdaterApplySearchSuggestions(UISearchController *search) {
     manage.backgroundColor = [UIColor systemGrayColor];
     manage.image = [UIImage systemImageNamed:@"gearshape"];
     [actions addObject:manage];
-    if (match.hasUpdate && !match.ignored) {
+    if (match && !match.ignored) {
         UIContextualAction *ignore = [UIContextualAction
             contextualActionWithStyle:UIContextualActionStyleNormal
                                 title:LCLocalized(@"Ignore")
@@ -9374,7 +9375,7 @@ static BOOL LCManageHasDescription(LCAppUpdateMatch *match) {
     }
     NSDictionary *ignoredEntry = [[LCUpdaterService sharedService]
         ignoredEntryForBundleIdentifier:_app.bundleIdentifier];
-    if (_match.hasUpdate && !_match.ignored) {
+    if (!ignoredEntry && _app.bundleIdentifier.length) {
         [rows addObject:@(LCUpdaterManageActionIgnore)];
     }
     if (ignoredEntry) {
@@ -9555,10 +9556,6 @@ static BOOL LCManageHasDescription(LCAppUpdateMatch *match) {
             cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleSubtitle
                                           reuseIdentifier:@"manage-ignore"];
         }
-        NSDictionary *ignoredEntry = [[LCUpdaterService sharedService]
-            ignoredEntryForBundleIdentifier:_app.bundleIdentifier];
-        NSString *ignoredVersion = ignoredEntry[@"version"] ?:
-            _match.targetResolution.targetCandidate.version;
         BOOL restore = row == LCUpdaterManageActionRestoreIgnored;
         LCUpdaterStyleManageCell(cell,
                                  restore ? @"bell" : @"bell.slash",
@@ -9567,11 +9564,11 @@ static BOOL LCManageHasDescription(LCAppUpdateMatch *match) {
                                  restore ? [UIColor systemGreenColor]
                                          : [UIColor systemOrangeColor]);
         cell.textLabel.text = restore
-            ? LCLocalized(@"Restore Ignored Version")
-            : LCLocalized(@"Ignore This Version");
+            ? LCLocalized(@"Stop Ignoring")
+            : LCLocalized(@"Ignore This App");
         cell.detailTextLabel.text = restore
-            ? LCLocalizedFormat(@"Ignored version: %@", ignoredVersion ?: @"")
-            : LCLocalized(@"Excluded from the badge and Updates filter until a newer version appears.");
+            ? LCLocalized(@"Updates for this app are ignored.")
+            : LCLocalized(@"Ignore all updates for this app.");
         return cell;
     }
     LCSourceVersion *version = row == LCUpdaterManageActionUpdate
@@ -9738,7 +9735,7 @@ static BOOL LCManageHasDescription(LCAppUpdateMatch *match) {
             LCUpdaterManageActionRow row =
                 (LCUpdaterManageActionRow)rows[indexPath.row].integerValue;
             if (row == LCUpdaterManageActionIgnore) {
-                if (LCUpdaterIgnoreMatch(_match)) {
+                if (LCUpdaterIgnoreApp(_app.displayName, _app.bundleIdentifier)) {
                     _match.ignored = YES;
                     [self rebuildSections];
                     [self.tableView reloadData];
@@ -10207,15 +10204,15 @@ static BOOL LCManageHasDescription(LCAppUpdateMatch *match) {
 
 @end
 
-#pragma mark - Ignored versions list
+#pragma mark - Ignored apps list
 
-@implementation LCUpdaterIgnoredVersionsViewController {
+@implementation LCUpdaterIgnoredAppsViewController {
     NSArray<NSString *> *_bundleIdentifiers;
     NSDictionary<NSString *, NSDictionary *> *_entries;
 }
 - (void)viewDidLoad {
     [super viewDidLoad];
-    self.title = LCLocalized(@"Ignored Versions");
+    self.title = LCLocalized(@"Ignored Apps");
     self.navigationItem.largeTitleDisplayMode = UINavigationItemLargeTitleDisplayModeNever;
     self.view.backgroundColor = [UIColor systemGroupedBackgroundColor];
     [self.tableView registerClass:[LCUpdaterEmptyCell class]
@@ -10235,7 +10232,7 @@ static BOOL LCManageHasDescription(LCAppUpdateMatch *match) {
     [self reloadEntries];
 }
 - (void)reloadEntries {
-    _entries = [[LCUpdaterService sharedService] ignoredVersions];
+    _entries = [[LCUpdaterService sharedService] ignoredApps];
     _bundleIdentifiers = [_entries.allKeys sortedArrayUsingComparator:
         ^NSComparisonResult(NSString *a, NSString *b) {
             NSString *nameA = _entries[a][@"appName"] ?: a;
@@ -10252,8 +10249,8 @@ static BOOL LCManageHasDescription(LCAppUpdateMatch *match) {
 }
 - (void)confirmRestoreAll {
     UIAlertController *alert = [UIAlertController
-        alertControllerWithTitle:LCLocalized(@"Restore All Ignored Versions?")
-        message:LCLocalizedFormat(@"Ignored versions: %lu",
+        alertControllerWithTitle:LCLocalized(@"Stop Ignoring All Apps?")
+        message:LCLocalizedFormat(@"Ignored apps: %lu",
             (unsigned long)_bundleIdentifiers.count)
         preferredStyle:UIAlertControllerStyleAlert];
     [alert addAction:[UIAlertAction actionWithTitle:LCLocalized(@"Cancel")
@@ -10262,7 +10259,7 @@ static BOOL LCManageHasDescription(LCAppUpdateMatch *match) {
     [alert addAction:[UIAlertAction actionWithTitle:LCLocalized(@"Restore All")
         style:UIAlertActionStyleDestructive
         handler:^(__unused UIAlertAction *action) {
-            [[LCUpdaterService sharedService] removeAllIgnoredVersions];
+            [[LCUpdaterService sharedService] removeAllIgnoredApps];
             LCUpdaterNotifyHaptic(YES);
             LCUpdaterRefreshAfterIgnoreChange();
             [weakSelf reloadEntries];
@@ -10281,7 +10278,7 @@ static BOOL LCManageHasDescription(LCAppUpdateMatch *match) {
             [tableView dequeueReusableCellWithIdentifier:@"empty"
                                             forIndexPath:indexPath];
         [empty configureSymbol:@"bell.slash"
-                         title:LCLocalized(@"No Ignored Versions")
+                         title:LCLocalized(@"No Ignored Apps")
                         detail:nil
                    actionTitle:nil];
         return empty;
@@ -10300,9 +10297,7 @@ static BOOL LCManageHasDescription(LCAppUpdateMatch *match) {
     cell.detailTextLabel.adjustsFontForContentSizeCategory = YES;
     cell.detailTextLabel.textColor = [UIColor secondaryLabelColor];
     cell.detailTextLabel.numberOfLines = 2;
-    cell.detailTextLabel.text = [NSString stringWithFormat:@"%@ · %@",
-        bundleID,
-        LCLocalizedFormat(@"Ignored version: %@", entry[@"version"] ?: @"")];
+    cell.detailTextLabel.text = bundleID;
     cell.selectionStyle = UITableViewCellSelectionStyleNone;
     return cell;
 }
@@ -12769,7 +12764,10 @@ static NSDictionary<NSString *, Class> *LCConfigBackupWhitelist(void) {
             LCUpdaterGitHubReposDefaultsKey: [NSArray class],
             LCUpdaterTweakSourcesDefaultsKey: [NSDictionary class],
             LCUpdaterAppBindingsDefaultsKey: [NSDictionary class],
-            LCUpdaterIgnoredVersionsDefaultsKey: [NSDictionary class],
+            LCUpdaterIgnoredAppsDefaultsKey: [NSDictionary class],
+            // Legacy per-version ignores: accepted on restore so
+            // old backups migrate to per-app ignores on read.
+            LCUpdaterLegacyIgnoredVersionsDefaultsKey: [NSDictionary class],
             // 1.5.9: the GitHub account name is a public username, not a
             // credential, so it may be backed up. The token stays out.
             LCUpdaterGitHubAccountDefaultsKey: [NSString class],
@@ -13829,8 +13827,8 @@ static NSDictionary<NSString *, Class> *LCConfigBackupWhitelist(void) {
         }
         [self styleSettingsCell:cell];
         [self setSettingsRowIcon:cell symbol:@"bell.slash" tint:[UIColor systemOrangeColor]];
-        cell.textLabel.text = LCLocalized(@"Ignored Versions");
-        cell.detailTextLabel.text = [NSString stringWithFormat:@"%lu", (unsigned long)[[LCUpdaterService sharedService] ignoredVersions].count];
+        cell.textLabel.text = LCLocalized(@"Ignored Apps");
+        cell.detailTextLabel.text = [NSString stringWithFormat:@"%lu", (unsigned long)[[LCUpdaterService sharedService] ignoredApps].count];
         cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
         return cell;
     }
@@ -13920,8 +13918,8 @@ static NSDictionary<NSString *, Class> *LCConfigBackupWhitelist(void) {
         return;
     }
     if (indexPath.section == 8) {
-        LCUpdaterIgnoredVersionsViewController *page =
-            [[LCUpdaterIgnoredVersionsViewController alloc]
+        LCUpdaterIgnoredAppsViewController *page =
+            [[LCUpdaterIgnoredAppsViewController alloc]
                 initWithStyle:UITableViewStyleInsetGrouped];
         [self.navigationController pushViewController:page animated:YES];
         return;
@@ -14242,7 +14240,7 @@ static NSDictionary<NSString *, Class> *LCConfigBackupWhitelist(void) {
 /// the Export tap.
 - (void)confirmExportConfigBackup {
     UIAlertController *alert = [UIAlertController alertControllerWithTitle:LCLocalized(@"Back Up")
-                                                                   message:LCLocalized(@"Exports sources, tweak update sources, links and ignored versions to a JSON file. The token is never included in backups.")
+                                                                   message:LCLocalized(@"Exports sources, tweak update sources, links and ignored apps to a JSON file. The token is never included in backups.")
                                                             preferredStyle:UIAlertControllerStyleAlert];
     [alert addAction:[UIAlertAction actionWithTitle:LCLocalized(@"Cancel") style:UIAlertActionStyleCancel handler:nil]];
     __weak typeof(self) weakSelf = self;
@@ -14255,7 +14253,7 @@ static NSDictionary<NSString *, Class> *LCConfigBackupWhitelist(void) {
 }
 - (void)confirmImportConfigBackup {
     UIAlertController *alert = [UIAlertController alertControllerWithTitle:LCLocalized(@"Restore")
-                                                                   message:LCLocalized(@"Restores sources, tweak update sources, links and ignored versions from a backup JSON file. Backups never include the token, so your token stays unchanged.")
+                                                                   message:LCLocalized(@"Restores sources, tweak update sources, links and ignored apps from a backup JSON file. Backups never include the token, so your token stays unchanged.")
                                                             preferredStyle:UIAlertControllerStyleAlert];
     [alert addAction:[UIAlertAction actionWithTitle:LCLocalized(@"Cancel") style:UIAlertActionStyleCancel handler:nil]];
     __weak typeof(self) weakSelf = self;
@@ -14275,7 +14273,13 @@ static NSDictionary<NSString *, Class> *LCConfigBackupWhitelist(void) {
     NSUserDefaults *defaults = [NSUserDefaults standardUserDefaults];
     NSMutableDictionary *prefs = [NSMutableDictionary dictionary];
     NSDictionary<NSString *, Class> *allowed = LCConfigBackupWhitelist();
+    // Migrate any legacy per-version ignores before collecting, so
+    // the backup carries per-app ignores only.
+    (void)[[LCUpdaterService sharedService] ignoredApps];
     for (NSString *key in allowed) {
+        if ([key isEqualToString:LCUpdaterLegacyIgnoredVersionsDefaultsKey]) {
+            continue;
+        }
         id value = [defaults objectForKey:key];
         Class expected = allowed[key];
         if (!value || ![value isKindOfClass:expected]) { continue; }
@@ -14410,6 +14414,9 @@ static NSDictionary<NSString *, Class> *LCConfigBackupWhitelist(void) {
         [self showConfigBackupAlertWithTitle:LCLocalized(@"Restore Failed") message:LCLocalized(@"Not a valid LCAppUpdater backup file") success:NO];
         return;
     }
+    // A restored legacy per-version ignore store migrates to
+    // per-app ignores now (merged with any restored per-app store).
+    (void)[[LCUpdaterService sharedService] ignoredApps];
     // Sources, tweak sources and bindings are read from defaults on
     // demand, so they take effect as soon as the snapshot refreshes.
     // Floating-button page mode applies now; language and the saved pill

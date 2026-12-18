@@ -151,14 +151,18 @@ FOUNDATION_EXPORT LCUpdaterAutoLinkPlan *LCUpdaterPlanAutoLinks(
     NSArray<NSDictionary *> *candidates,
     NSSet<NSString *> *alreadyLinkedBundleIdentifiers);
 
-/// YES when `targetVersion` is at or below the ignored version, so
-/// the update stays ignored; a strictly newer target reappears.
-/// Non-comparable versions ignore only on exact match.
-FOUNDATION_EXPORT BOOL LCUpdaterVersionIsIgnored(
-    NSString * _Nullable ignoredVersion,
-    NSString * _Nullable ignoredBuildVersion,
-    NSString * _Nullable targetVersion,
-    NSString * _Nullable targetBuildVersion);
+/// Merge stored ignored-app records into the canonical per-app
+/// form: keyed by trimmed lowercase bundle ID, value {appName}
+/// (appName omitted when unknown). `current` is the per-app store;
+/// `legacy` is the old per-version store ({version, buildVersion,
+/// appName} per bundle ID) — every legacy entry migrates to a
+/// whole-app ignore, dropping the version threshold, so a newer
+/// version no longer reappears. Current entries win on conflict.
+/// Malformed keys/entries are dropped; a legacy entry without a
+/// version was never a valid ignore and is dropped too.
+FOUNDATION_EXPORT NSDictionary<NSString *, NSDictionary *> *
+LCUpdaterMergedIgnoredApps(NSDictionary * _Nullable current,
+                           NSDictionary * _Nullable legacy);
 
 /// Stable fingerprint of an update-identifier set (order-free).
 /// Empty set fingerprints as the empty string.

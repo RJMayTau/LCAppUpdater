@@ -163,26 +163,38 @@ int main(void) {
         !LCUpdaterShouldNotifyUpdateSet(YES, @[], nil),
         @"empty set never notifies");
 
-    // Ignored-version comparison.
+    // Per-app ignore migration: legacy per-version records become
+    // whole-app ignores (version threshold dropped), current
+    // per-app records win, malformed records drop.
+    NSDictionary *migrated = LCUpdaterMergedIgnoredApps(
+        @{@" Com.Example.Current ": @{@"appName": @"Current"},
+          @"com.example.both": @{@"appName": @"New Name"},
+          @"": @{@"appName": @"No Bundle"},
+          @"com.example.bad": @42},
+        @{@"com.example.legacy": @{@"version": @"2.0",
+                                    @"buildVersion": @"100",
+                                    @"appName": @"Legacy"},
+          @"COM.EXAMPLE.BOTH": @{@"version": @"1.0",
+                                  @"appName": @"Old Name"},
+          @"com.example.noversion": @{@"appName": @"Never Valid"},
+          @"com.example.emptyversion": @{@"version": @""}});
     failures += LCCheck(
-        LCUpdaterVersionIsIgnored(@"2.0", nil, @"2.0", nil),
-        @"ignored target stays ignored");
+        [migrated[@"com.example.legacy"] isEqual:@{@"appName": @"Legacy"}],
+        @"legacy per-version ignore migrates to per-app");
     failures += LCCheck(
-        LCUpdaterVersionIsIgnored(@"2.0", nil, @"1.9", nil),
-        @"older target stays ignored");
+        [migrated[@"com.example.current"] isEqual:@{@"appName": @"Current"}],
+        @"current per-app ignore kept, key normalized");
     failures += LCCheck(
-        !LCUpdaterVersionIsIgnored(@"2.0", nil, @"2.1", nil),
-        @"newer target reappears");
+        [migrated[@"com.example.both"] isEqual:@{@"appName": @"New Name"}],
+        @"current entry wins over legacy on conflict");
     failures += LCCheck(
-        !LCUpdaterVersionIsIgnored(@"2.0", @"100", @"2.0", @"101"),
-        @"newer build reappears");
+        migrated.count == 3 && !migrated[@"com.example.noversion"] &&
+            !migrated[@"com.example.emptyversion"] &&
+            !migrated[@"com.example.bad"],
+        @"malformed ignore records dropped");
     failures += LCCheck(
-        LCUpdaterVersionIsIgnored(@"nightly", nil, @"nightly", nil) &&
-        !LCUpdaterVersionIsIgnored(@"nightly", nil, @"beta", nil),
-        @"non-comparable versions ignore only on exact match");
-    failures += LCCheck(
-        !LCUpdaterVersionIsIgnored(nil, nil, @"2.0", nil),
-        @"no ignored entry never ignores");
+        LCUpdaterMergedIgnoredApps(nil, nil).count == 0,
+        @"no ignore records merge to empty");
 
     // Recommended sources: the exact built-in list, in order, every
     // URL parsing as a JSON source (the raw.githubusercontent.com
