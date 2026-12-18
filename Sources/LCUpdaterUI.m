@@ -1919,6 +1919,195 @@ static void LCDismissAndInstall(UIViewController *from, NSURL *url,
 /// detent with grabber. onCancel fires on Cancel tap and on swipe-down
 /// dismissal (tweak pin release depends on it); onConfirm fires after
 /// dismissal so callers can present progress / hand off.
+#pragma mark - First-use onboarding
+
+static NSString * const kOnboardingSeenKey = @"LCAppUpdaterOnboardingSeen";
+
+/// Three steps (add source / link apps / update), skippable, shown
+/// once on the first manager presentation. Existing users (bindings,
+/// GitHub repos, search history, or a saved layout from a previous
+/// version) are marked seen silently instead of being onboarded.
+@interface LCUpdaterOnboardingViewController : UIViewController
+@property (nonatomic, copy, nullable) void (^onFinish)(BOOL goToSources);
+@end
+
+@implementation LCUpdaterOnboardingViewController {
+    NSInteger _step;
+    UIImageView *_iconView;
+    UILabel *_titleLabel;
+    UILabel *_bodyLabel;
+    UIPageControl *_dots;
+    UIButton *_nextButton;
+    UIButton *_skipButton;
+}
+
+- (NSArray<NSDictionary *> *)steps {
+    return @[
+        @{@"symbol": @"tray.full.fill",
+          @"title": LCLocalized(@"Add Source"),
+          @"body": LCLocalized(@"In Sources, add a JSON source or GitHub repository, or pick a recommended source.")},
+        @{@"symbol": @"link",
+          @"title": LCLocalized(@"Link Your Apps"),
+          @"body": LCLocalized(@"Apps that don't match automatically can be linked in Installed, or with Auto-Link.")},
+        @{@"symbol": @"arrow.down.circle.fill",
+          @"title": LCLocalized(@"Update in One Tap"),
+          @"body": LCLocalized(@"Tap Update to download first, then confirm before installing.")},
+    ];
+}
+
+- (void)viewDidLoad {
+    [super viewDidLoad];
+    self.view.backgroundColor = [UIColor systemGroupedBackgroundColor];
+    self.modalInPresentation = NO;
+
+    _skipButton = [UIButton buttonWithType:UIButtonTypeSystem];
+    _skipButton.translatesAutoresizingMaskIntoConstraints = NO;
+    [_skipButton setTitle:LCLocalized(@"Skip") forState:UIControlStateNormal];
+    _skipButton.titleLabel.font = LCScaledFont(16, UIFontWeightRegular);
+    _skipButton.titleLabel.adjustsFontForContentSizeCategory = YES;
+    [_skipButton addTarget:self action:@selector(skipTapped)
+          forControlEvents:UIControlEventTouchUpInside];
+
+    UIView *iconCircle = [[UIView alloc] init];
+    iconCircle.translatesAutoresizingMaskIntoConstraints = NO;
+    iconCircle.backgroundColor = [[UIColor systemBlueColor] colorWithAlphaComponent:0.12];
+    iconCircle.layer.cornerRadius = 44;
+    iconCircle.layer.cornerCurve = kCACornerCurveContinuous;
+    _iconView = [[UIImageView alloc] init];
+    _iconView.translatesAutoresizingMaskIntoConstraints = NO;
+    _iconView.tintColor = [UIColor systemBlueColor];
+    _iconView.contentMode = UIViewContentModeScaleAspectFit;
+    [iconCircle addSubview:_iconView];
+
+    _titleLabel = [[UILabel alloc] init];
+    _titleLabel.translatesAutoresizingMaskIntoConstraints = NO;
+    _titleLabel.font = LCScaledFont(24, UIFontWeightBold);
+    _titleLabel.adjustsFontForContentSizeCategory = YES;
+    _titleLabel.textAlignment = NSTextAlignmentCenter;
+    _titleLabel.numberOfLines = 0;
+
+    _bodyLabel = [[UILabel alloc] init];
+    _bodyLabel.translatesAutoresizingMaskIntoConstraints = NO;
+    _bodyLabel.font = LCScaledFont(16, UIFontWeightRegular);
+    _bodyLabel.adjustsFontForContentSizeCategory = YES;
+    _bodyLabel.textColor = [UIColor secondaryLabelColor];
+    _bodyLabel.textAlignment = NSTextAlignmentCenter;
+    _bodyLabel.numberOfLines = 0;
+
+    _dots = [[UIPageControl alloc] init];
+    _dots.translatesAutoresizingMaskIntoConstraints = NO;
+    _dots.numberOfPages = (NSInteger)[self steps].count;
+    _dots.currentPageIndicatorTintColor = [UIColor systemBlueColor];
+    _dots.pageIndicatorTintColor = [UIColor tertiaryLabelColor];
+    _dots.userInteractionEnabled = NO;
+
+    _nextButton = [LCUpdaterActionButton buttonWithType:UIButtonTypeCustom];
+    _nextButton.translatesAutoresizingMaskIntoConstraints = NO;
+    _nextButton.backgroundColor = [UIColor systemBlueColor];
+    [_nextButton setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
+    _nextButton.titleLabel.font = LCScaledFont(17, UIFontWeightSemibold);
+    _nextButton.titleLabel.adjustsFontForContentSizeCategory = YES;
+    _nextButton.layer.cornerRadius = 14;
+    _nextButton.layer.cornerCurve = kCACornerCurveContinuous;
+    [_nextButton addTarget:self action:@selector(nextTapped)
+          forControlEvents:UIControlEventTouchUpInside];
+
+    UIStackView *stack = [[UIStackView alloc] initWithArrangedSubviews:
+        @[iconCircle, _titleLabel, _bodyLabel]];
+    stack.translatesAutoresizingMaskIntoConstraints = NO;
+    stack.axis = UILayoutConstraintAxisVertical;
+    stack.alignment = UIStackViewAlignmentCenter;
+    stack.spacing = 18;
+
+    [self.view addSubview:_skipButton];
+    [self.view addSubview:stack];
+    [self.view addSubview:_dots];
+    [self.view addSubview:_nextButton];
+    UILayoutGuide *safe = self.view.safeAreaLayoutGuide;
+    [NSLayoutConstraint activateConstraints:@[
+        [_skipButton.topAnchor constraintEqualToAnchor:safe.topAnchor constant:8],
+        [_skipButton.trailingAnchor constraintEqualToAnchor:safe.trailingAnchor constant:-20],
+        [_skipButton.heightAnchor constraintGreaterThanOrEqualToConstant:44],
+        [iconCircle.widthAnchor constraintEqualToConstant:88],
+        [iconCircle.heightAnchor constraintEqualToConstant:88],
+        [_iconView.centerXAnchor constraintEqualToAnchor:iconCircle.centerXAnchor],
+        [_iconView.centerYAnchor constraintEqualToAnchor:iconCircle.centerYAnchor],
+        [_iconView.widthAnchor constraintEqualToConstant:44],
+        [_iconView.heightAnchor constraintEqualToConstant:44],
+        [_bodyLabel.widthAnchor constraintLessThanOrEqualToConstant:320],
+        [stack.centerYAnchor constraintEqualToAnchor:self.view.centerYAnchor constant:-40],
+        [stack.leadingAnchor constraintGreaterThanOrEqualToAnchor:safe.leadingAnchor constant:32],
+        [stack.trailingAnchor constraintLessThanOrEqualToAnchor:safe.trailingAnchor constant:-32],
+        [stack.centerXAnchor constraintEqualToAnchor:self.view.centerXAnchor],
+        [_dots.bottomAnchor constraintEqualToAnchor:_nextButton.topAnchor constant:-20],
+        [_dots.centerXAnchor constraintEqualToAnchor:self.view.centerXAnchor],
+        [_nextButton.leadingAnchor constraintEqualToAnchor:safe.leadingAnchor constant:24],
+        [_nextButton.trailingAnchor constraintEqualToAnchor:safe.trailingAnchor constant:-24],
+        [_nextButton.bottomAnchor constraintEqualToAnchor:safe.bottomAnchor constant:-24],
+        [_nextButton.heightAnchor constraintGreaterThanOrEqualToConstant:50],
+    ]];
+
+    UISwipeGestureRecognizer *left = [[UISwipeGestureRecognizer alloc]
+        initWithTarget:self action:@selector(nextTapped)];
+    left.direction = UISwipeGestureRecognizerDirectionLeft;
+    [self.view addGestureRecognizer:left];
+    UISwipeGestureRecognizer *right = [[UISwipeGestureRecognizer alloc]
+        initWithTarget:self action:@selector(backTapped)];
+    right.direction = UISwipeGestureRecognizerDirectionRight;
+    [self.view addGestureRecognizer:right];
+
+    [self showStep:0 animated:NO];
+}
+
+- (void)showStep:(NSInteger)step animated:(BOOL)animated {
+    _step = step;
+    NSDictionary *info = [self steps][(NSUInteger)step];
+    void (^apply)(void) = ^{
+        self->_iconView.image = [UIImage systemImageNamed:info[@"symbol"]];
+        self->_titleLabel.text = info[@"title"];
+        self->_bodyLabel.text = info[@"body"];
+        self->_dots.currentPage = step;
+        BOOL last = step == (NSInteger)[self steps].count - 1;
+        [self->_nextButton setTitle:LCLocalized(last ? @"Get Started" : @"Next")
+                           forState:UIControlStateNormal];
+        self->_skipButton.hidden = last;
+        self.view.accessibilityLabel = LCLocalizedFormat(@"Step %lu of %lu",
+            (unsigned long)(step + 1), (unsigned long)[self steps].count);
+    };
+    if (animated) {
+        [UIView transitionWithView:self.view duration:0.25
+                           options:UIViewAnimationOptionTransitionCrossDissolve
+                        animations:apply completion:nil];
+    } else {
+        apply();
+    }
+}
+
+- (void)nextTapped {
+    if (_step >= (NSInteger)[self steps].count - 1) {
+        void (^finish)(BOOL) = self.onFinish;
+        [self dismissViewControllerAnimated:YES completion:^{
+            if (finish) { finish(YES); }
+        }];
+        return;
+    }
+    [self showStep:_step + 1 animated:YES];
+}
+
+- (void)backTapped {
+    if (_step > 0) {
+        [self showStep:_step - 1 animated:YES];
+    }
+}
+
+- (void)skipTapped {
+    void (^finish)(BOOL) = self.onFinish;
+    [self dismissViewControllerAnimated:YES completion:^{
+        if (finish) { finish(NO); }
+    }];
+}
+@end
+
 @interface LCUpdaterConfirmInstallViewController : UIViewController <UIAdaptivePresentationControllerDelegate>
 @property (nonatomic, copy) NSString *appName;
 @property (nonatomic, copy, nullable) NSString *subtitle;
@@ -14670,7 +14859,9 @@ static void LCUpdaterOpenSourceManagement(UITabBarController *tabs) {
             tabs.sheetPresentationController.prefersGrabberVisible = YES;
         }
     }
-    [host presentViewController:tabs animated:YES completion:nil];
+    [host presentViewController:tabs animated:YES completion:^{
+        [self presentOnboardingIfNeededFrom:tabs];
+    }];
     if (_badgeRefreshPending &&
         _badgePollPresentForcedGeneration != _badgePollGeneration) {
         // Opening the manager right after an install: one full forced
@@ -14696,6 +14887,39 @@ static void LCUpdaterOpenSourceManagement(UITabBarController *tabs) {
         autoCheckedPluginUpdate = YES;
         [[LCUpdaterSelfUpdate sharedUpdater] checkForUpdateForced:NO completion:nil];
     }
+}
+
+- (void)presentOnboardingIfNeededFrom:(UITabBarController *)tabs {
+    NSUserDefaults *defaults = [NSUserDefaults standardUserDefaults];
+    if ([defaults boolForKey:kOnboardingSeenKey]) {
+        return;
+    }
+    // Upgrading users already have plugin state; don't onboard them.
+    BOOL existingUser =
+        [defaults objectForKey:@"LCAppUpdaterAppBindings"] != nil ||
+        [defaults objectForKey:@"LCAppUpdaterGitHubRepos"] != nil ||
+        [defaults objectForKey:@"LCAppUpdaterSearchHistory"] != nil ||
+        [defaults objectForKey:@"LCAppUpdaterBrowseLayout"] != nil;
+    [defaults setBool:YES forKey:kOnboardingSeenKey];
+    if (existingUser || tabs.presentedViewController ||
+        !tabs.view.window) {
+        return;
+    }
+    LCUpdaterOnboardingViewController *onboarding =
+        [[LCUpdaterOnboardingViewController alloc] init];
+    onboarding.modalPresentationStyle = UIModalPresentationPageSheet;
+    if (@available(iOS 15.0, *)) {
+        onboarding.sheetPresentationController.detents =
+            @[UISheetPresentationControllerDetent.largeDetent];
+        onboarding.sheetPresentationController.prefersGrabberVisible = YES;
+    }
+    __weak UITabBarController *weakTabs = tabs;
+    onboarding.onFinish = ^(BOOL goToSources) {
+        if (goToSources) {
+            weakTabs.selectedIndex = 1; // Sources: add the first source
+        }
+    };
+    [tabs presentViewController:onboarding animated:YES completion:nil];
 }
 
 - (UITabBarController *)makeTabBar {

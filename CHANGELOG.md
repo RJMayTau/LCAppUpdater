@@ -7,12 +7,13 @@ kept in the language they were originally written in (Chinese).
 
 ## Unreleased (development)
 
-- Current development version: 1.5.23-beta.6. Latest stable release: 1.5.22.
+- Current development version: 1.5.23-beta.7. Latest stable release: 1.5.22.
 - Beta builds are published as GitHub prereleases and are only offered to
   users who enable the beta channel in Settings (see README).
 
 开发版变更（未发布，随 1.5.23 测试版迭代）：
 
+- **1.5.23-beta.7**：首次使用引导（添加软件源 / 关联应用 / 一键更新三步，可跳过，只出现一次；老用户不显示，完成后直达软件源页）。
 - **1.5.23-beta.6**：下载卡片去掉与环形重复的进度条，只保留环形进度；
   布局改居中纵向（环形放大居中，名称/详情居中其下，暂停/取消并排）。
 - **1.5.23-beta.5**：加密源解码（appstore XOR，仅内置 128 KB keystream，
