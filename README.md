@@ -22,18 +22,21 @@ Update tab and no "Update All" — updatable apps are filtered and updated one
 by one from the Installed tab.
 
 - **Installed** — all installed apps, with pill filters
-  (All / Updatable / Up to date / Unmatched), search, sorting, and
-  list / 3-column / 4-column grid layouts. The pill row collapses with an
-  animation when you scroll up and returns when you scroll down; search stays
-  pinned. Tap an app for details, version history, update-source linking,
-  reinstall, or uninstall. Swipe right to update, swipe left for Manage /
-  Ignore; long-press also offers Ignore This Version. An ignored version
-  leaves the badge and the Updatable filter (still shown in All with an
-  Ignored badge) until a newer version appears.
+  (All / Updates / Up to date / No matching source), search, sorting
+  (Default Order / Name A–Z), and list / 3-column / 4-column grid layouts.
+  The pill row collapses with an animation when you scroll up and returns
+  when you scroll down; search stays pinned. Tap an app for details and
+  version history. In the list, swipe right and tap **Update**, or swipe
+  left for **Manage** / **Ignore**; in the grid, long-press for **Manage**
+  (update, reinstall, update-source linking, uninstall) and
+  **Ignore This Version**. An ignored version leaves the badge and the
+  Updates filter (still shown in All with an Ignored badge) until a newer
+  version appears.
 - **Sources** — browse apps from all JSON and GitHub repository sources.
-  Source pills switch between all sources and a single source; layouts and
-  sorting (default / recently updated / name A–Z) match the Installed tab,
-  including the collapsing pill header. Source Management shows each
+  Source pills switch between all sources and a single source; layouts
+  match the Installed tab (list / 3-column / 4-column grid), sorting is
+  Default Order / Recently Updated / Name A–Z, and the pill header
+  collapses the same way. Source Management shows each
   source's health status, app count, and last successful refresh; the
   detail page shows full last-success / last-failure times and the error.
   The source list can be copied to / imported from the clipboard in batch
@@ -52,8 +55,8 @@ by one from the Installed tab.
   delete, import (`.dylib` / `.deb` / `.framework`, direct link, or GitHub
   repository), per-tweak update sources, update checks, pre-update backups
   with rollback, and re-signing.
-- **Settings** — source management, plugin self-update (including the beta
-  channel toggle), GitHub authorization, Download Manager, floating-button
+- **Settings** — Source Management, LCAppUpdater Update (including the
+  Receive Beta Updates toggle), GitHub Access, Download Manager, floating-button
   page selection, update notifications (off by default; permission is
   requested only when enabled, and the same update set is not renotified),
   ignored-versions list with restore, config backup/restore (sources, tweak
@@ -94,28 +97,36 @@ delete or rename (`*.dylib.disabled`) the offending file under
 ## Usage
 
 - **Open the plugin** — tap the floating button (or long-press the tab bar).
-  It opens on Installed, switching to the Updatable filter when updates are
+- **Open the plugin** — tap the floating button (or long-press the tab bar).
+  It opens on Installed, switching to the Updates filter when updates are
   available.
-- **Update an app** — in Installed → Updatable, tap Update. The IPA downloads
-  first; confirm on the sheet that follows, and LiveContainer performs the
-  install (choose "Replace" to keep the app's data container). The badge
-  refreshes automatically afterwards.
+- **Update an app** — in Installed → Updates, swipe right on the app's row
+  and tap **Update** (list layout), or open the app and use the update
+  button on its version row, or swipe left / long-press → **Manage** →
+  **Update to …**. The IPA downloads first; confirm on the sheet that
+  follows, and LiveContainer performs the install (choose "Replace" to keep
+  the app's data container). The badge refreshes automatically afterwards.
 - **Add a source** — Settings → Source Management → `+` (or from an empty
-  Sources tab). Paste a JSON source URL or a GitHub repository; the type is
-  detected automatically, with a preview before confirming.
-- **Link an update source** — if an installed app is unmatched, link it to a
-  source app or a GitHub repository from its manage page for accurate update
-  checks. The Unmatched filter also has Auto-Link, which links exact
-  bundle-ID matches in batch and skips ambiguous apps.
+  Sources tab). The Add Source sheet has **Manual** / **Pasteboard**
+  segments and a multiline field: one JSON source URL or GitHub repository
+  per line, multiple at once. Detected sources are previewed as a count and
+  list (duplicates and invalid lines counted separately), and **Add** is
+  enabled when at least one new valid source is detected.
+- **Link an update source** — if an installed app has no matching source,
+  link it to a source app or a GitHub repository from its Manage page for
+  accurate update checks. The No matching source filter also has
+  **Auto-Link**: it first refreshes every configured source, then links
+  exact bundle-ID matches in batch, skipping ambiguous apps and reporting
+  sources that could not be loaded.
 - **Ignore a version** — long-press an app (or use its detail / Manage page)
   to ignore the target version. Restore it from the Manage page or
   Settings → Ignored Versions.
-- **GitHub token (optional)** — Settings → GitHub Authorization. A
+- **GitHub token (optional)** — Settings → GitHub Access. A
   fine-grained token (Contents: Read for private repos) avoids the anonymous
   API rate limit. It is stored in LiveContainer's `UserDefaults`, not the
   keychain, and never included in config backups.
-- **Update the plugin itself** — Settings → Plugin Update → Check for
-  Updates; restart LiveContainer after installing.
+- **Update the plugin itself** — Settings → LCAppUpdater Update →
+  Check for LCAppUpdater Updates; restart LiveContainer after installing.
 
 ## Sources format
 
@@ -159,7 +170,7 @@ repository (optional asset name), a direct `.dylib` link, or a `.deb` link.
 
 ## Beta channel
 
-Settings → Plugin Update → **Receive Beta Updates** (off by default). When
+Settings → LCAppUpdater Update → **Receive Beta Updates** (off by default). When
 enabled, self-update also offers GitHub prerelease builds (e.g.
 `1.5.23-beta.1`); when disabled, only stable releases are offered. Beta
 builds are for testing and may be less stable.

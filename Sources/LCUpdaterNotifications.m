@@ -59,11 +59,38 @@ void LCUpdaterRequestUpdateNotificationPermission(
 static BOOL kNotificationEvaluationInFlight = NO;
 static BOOL kNotificationEvaluationPending = NO;
 
+/// Coalescing: a background wave lands in legs — app refresh,
+/// plugin check and tweak check each call LCUpdaterEvaluate… as
+/// they finish, seconds apart. Evaluating each leg immediately
+/// posted one notification per growing set (fingerprint changed
+/// every leg). Instead every call (re)arms a ~3s debounce; only
+/// the quiet-period expiry evaluates, once, against the whole set.
+/// If a leg is still running at expiry, wait another interval
+/// (bounded, so a hung check cannot suppress notifications
+/// forever) rather than announcing a partial set.
+static NSTimer *kNotificationDebounceTimer = nil;
+static NSUInteger kNotificationDebounceWaits = 0;
+static const NSTimeInterval kNotificationDebounceInterval = 3.0;
+static const NSUInteger kNotificationDebounceMaxWaits = 10;
+
+static void LCUpdaterEvaluateUpdateNotificationNow(void);
+
+static void LCUpdaterArmNotificationDebounce(void) {
+    [kNotificationDebounceTimer invalidate];
+    kNotificationDebounceTimer = [NSTimer
+        scheduledTimerWithTimeInterval:kNotificationDebounceInterval
+                               repeats:NO
+                                 block:^(__unused NSTimer *timer) {
+        kNotificationDebounceTimer = nil;
+        LCUpdaterEvaluateUpdateNotificationNow();
+    }];
+}
+
 static void LCUpdaterFinishNotificationEvaluation(void) {
     kNotificationEvaluationInFlight = NO;
     if (kNotificationEvaluationPending) {
         kNotificationEvaluationPending = NO;
-        LCUpdaterEvaluateUpdateNotification();
+        LCUpdaterArmNotificationDebounce();
     }
 }
 
@@ -78,6 +105,57 @@ void LCUpdaterEvaluateUpdateNotification(void) {
         kNotificationEvaluationPending = YES;
         return;
     }
+    LCUpdaterArmNotificationDebounce();
+}
+
+/// YES when an empty update set can be trusted as "nothing
+/// pending": every leg of the wave has finished successfully.
+/// A partial/failed empty (source error, tweak/plugin check not
+/// run yet or failed) must not clear the dedupe fingerprint —
+/// clearing would renotify the same updates once the missing leg
+/// lands.
+static BOOL LCUpdaterUpdateSetIsAuthoritative(
+    LCUpdaterSnapshot *snapshot) {
+    if (!snapshot) {
+        return NO;
+    }
+    for (LCSourceStatus *status in snapshot.jsonStatuses ?: @[]) {
+        if (status.errorMessage.length) {
+            return NO;
+        }
+    }
+    for (LCSourceStatus *status in snapshot.gitHubStatuses ?: @[]) {
+        if (status.errorMessage.length) {
+            return NO;
+        }
+    }
+    LCUpdaterTweakManager *tweaks = [LCUpdaterTweakManager sharedManager];
+    if (tweaks.backgroundUpdateCheckRunning ||
+        !tweaks.backgroundUpdateCheckCompleted) {
+        return NO;
+    }
+    LCUpdaterSelfUpdate *plugin = [LCUpdaterSelfUpdate sharedUpdater];
+    if (plugin.updateCheckInFlight || !plugin.lastUpdateCheckSucceeded) {
+        return NO;
+    }
+    return YES;
+}
+
+static void LCUpdaterEvaluateUpdateNotificationNow(void) {
+    if (kNotificationEvaluationInFlight) {
+        kNotificationEvaluationPending = YES;
+        return;
+    }
+    LCUpdaterTweakManager *tweaks = [LCUpdaterTweakManager sharedManager];
+    LCUpdaterSelfUpdate *pluginUpdater = [LCUpdaterSelfUpdate sharedUpdater];
+    if ((tweaks.backgroundUpdateCheckRunning ||
+         pluginUpdater.updateCheckInFlight) &&
+        kNotificationDebounceWaits < kNotificationDebounceMaxWaits) {
+        kNotificationDebounceWaits++;
+        LCUpdaterArmNotificationDebounce();
+        return;
+    }
+    kNotificationDebounceWaits = 0;
     NSUserDefaults *defaults = [NSUserDefaults standardUserDefaults];
     LCUpdaterSnapshot *snapshot =
         [LCUpdaterService sharedService].latestSnapshot;
@@ -127,8 +205,12 @@ void LCUpdaterEvaluateUpdateNotification(void) {
     if (fingerprint.length == 0) {
         // Nothing pending: forget the last set so the same updates
         // reappearing later (after an install/uninstall cycle)
-        // notify again instead of being deduped forever.
-        [defaults removeObjectForKey:kLastNotifiedFingerprintKey];
+        // notify again instead of being deduped forever — but only
+        // when this empty is authoritative. A partial/failed empty
+        // keeps the fingerprint.
+        if (LCUpdaterUpdateSetIsAuthoritative(snapshot)) {
+            [defaults removeObjectForKey:kLastNotifiedFingerprintKey];
+        }
         return;
     }
     if (!LCUpdaterShouldNotifyUpdateSet(

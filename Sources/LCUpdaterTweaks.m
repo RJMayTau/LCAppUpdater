@@ -99,6 +99,7 @@ static void LCTweakTryPatchRPath(NSString *path) {
     // 1.5.21: background badge check throttle / re-entry guard.
     NSDate *_lastBackgroundTweakCheck;
     BOOL _backgroundTweakCheckRunning;
+    BOOL _backgroundTweakCheckCompleted;
 }
 
 + (instancetype)sharedManager {
@@ -1146,6 +1147,14 @@ static NSString *LCUpdaterVersionFromFileName(NSString *fileName) {
     return identifiers;
 }
 
+- (BOOL)backgroundUpdateCheckRunning {
+    return _backgroundTweakCheckRunning;
+}
+
+- (BOOL)backgroundUpdateCheckCompleted {
+    return _backgroundTweakCheckCompleted;
+}
+
 - (void)checkAllTweakUpdatesInBackgroundIfNeeded {
     [self checkAllTweakUpdatesInBackgroundForced:NO];
 }
@@ -1179,6 +1188,7 @@ static NSString *LCUpdaterVersionFromFileName(NSString *fileName) {
         }
     }
     if (!anyCheckable) {
+        _backgroundTweakCheckCompleted = YES;
         return;
     }
     _backgroundTweakCheckRunning = YES;
@@ -1190,6 +1200,7 @@ static NSString *LCUpdaterVersionFromFileName(NSString *fileName) {
             return;
         }
         manager->_backgroundTweakCheckRunning = NO;
+        manager->_backgroundTweakCheckCompleted = YES;
         // The tweak may have been deleted, renamed, or re-sourced
         // while the check ran; storing its result would leave a
         // ghost badge count with no row to act on. The store/drop
