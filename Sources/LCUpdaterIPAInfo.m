@@ -53,7 +53,7 @@ LCUpdaterIPAInfo *LCUpdaterReadIPAInfo(NSString *path) {
             const uint8_t *nb = p + 46;
             BOOL match = nameLen > 21 && memcmp(nb, "Payload/", 8) == 0 &&
                 memcmp(nb + nameLen - 11, "/Info.plist", 11) == 0 &&
-                memchr(nb + 8, '/', nameLen - 19) == nb + nameLen - 11 &&
+                memchr(nb + 8, '/', nameLen - 18) == nb + nameLen - 11 &&
                 nameLen >= 15 && memcmp(nb + nameLen - 15, ".app", 4) == 0;
             if (match) {
                 if (bestName) return nil; // duplicate app plist: ambiguous
