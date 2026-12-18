@@ -100,7 +100,97 @@ static void LCTweakTryPatchRPath(NSString *path) {
     NSMutableSet<LCUpdaterTweakUpdateInfo *> *_pinnedUpdateResults;
     // 1.5.21: background badge check throttle / re-entry guard.
     BOOL _backgroundTweakCheckRunning;
-    BOOL _backgroundTweakCheckCompleted;
+    // YES only when the last finished background check succeeded
+    // (no errors; nothing checkable counts), including a persisted
+    // result restored after relaunch. An interval-skip with no
+    // restored result and a check with errors both leave it NO, so
+    // an empty update set is never mistaken for authoritative.
+    BOOL _backgroundTweakCheckSucceeded;
+    // Identifiers from the persisted last successful check, used
+    // until a real check in this launch replaces them.
+    NSArray<NSString *> *_restoredTweakUpdateIdentifiers;
+    BOOL _restoredTweakCheckResultLoaded;
+}
+
+static NSString * const kLastTweakCheckResultKey =
+    @"LCAppUpdaterLastTweakCheckResult";
+
+/// Restore the persisted last background-check result once: the
+/// succeeded flag and its available-update identifiers. Without
+/// this, an interval-skip after relaunch had no result at all —
+/// marking the leg completed anyway false-cleared the notification
+/// dedupe fingerprint.
+- (void)restorePersistedTweakCheckResultIfNeeded {
+    if (_restoredTweakCheckResultLoaded) {
+        return;
+    }
+    _restoredTweakCheckResultLoaded = YES;
+    NSDictionary *stored = [[NSUserDefaults standardUserDefaults]
+        dictionaryForKey:kLastTweakCheckResultKey];
+    if (![stored[@"succeeded"] respondsToSelector:@selector(boolValue)] ||
+        ![stored[@"succeeded"] boolValue]) {
+        return;
+    }
+    _backgroundTweakCheckSucceeded = YES;
+    NSMutableArray<NSString *> *identifiers = [NSMutableArray array];
+    for (id item in [stored[@"identifiers"] isKindOfClass:[NSArray class]]
+             ? stored[@"identifiers"] : @[]) {
+        if ([item isKindOfClass:[NSString class]] &&
+            [(NSString *)item hasPrefix:@"tweak:"]) {
+            [identifiers addObject:item];
+        }
+    }
+    _restoredTweakUpdateIdentifiers = [identifiers copy];
+}
+
+- (void)persistTweakCheckResultSucceeded:(BOOL)succeeded
+                             identifiers:(NSArray<NSString *> *)identifiers {
+    [[NSUserDefaults standardUserDefaults] setObject:@{
+        @"succeeded": @(succeeded),
+        @"identifiers": succeeded ? (identifiers ?: @[]) : @[],
+    } forKey:kLastTweakCheckResultKey];
+}
+
+/// Enabled/disabled tweak paths (".disabled" stripped, lowercase)
+/// across root + per-app folders, for filtering cached results of
+/// tweaks the user has since disabled.
+- (void)scanEnabledPaths:(NSMutableSet<NSString *> **)enabledOut
+           disabledPaths:(NSMutableSet<NSString *> **)disabledOut {
+    NSMutableSet<NSString *> *enabled = [NSMutableSet set];
+    NSMutableSet<NSString *> *disabled = [NSMutableSet set];
+    NSMutableArray<LCUpdaterTweakItem *> *all = [NSMutableArray array];
+    for (LCUpdaterTweakItem *item in [self scanRootItems]) {
+        if (item.isFolder) {
+            [all addObjectsFromArray:[self scanFolderItems:item.relativePath]];
+        } else {
+            [all addObject:item];
+        }
+    }
+    for (LCUpdaterTweakItem *item in all) {
+        NSString *path = LCUpdaterTweakPathByStrippingDisabled(
+            item.relativePath).lowercaseString;
+        if (item.isEnabled) {
+            [enabled addObject:path];
+        } else {
+            [disabled addObject:path];
+        }
+    }
+    if (enabledOut) { *enabledOut = enabled; }
+    if (disabledOut) { *disabledOut = disabled; }
+}
+
+- (BOOL)pathIsDisabled:(NSString *)relativePath
+          enabledPaths:(NSSet<NSString *> *)enabled
+         disabledPaths:(NSSet<NSString *> *)disabled {
+    if ([relativePath.lowercaseString hasSuffix:@".disabled"]) {
+        return YES;
+    }
+    NSString *path = LCUpdaterTweakPathByStrippingDisabled(
+        relativePath).lowercaseString;
+    // Conflict pair (Foo.dylib + Foo.dylib.disabled): the enabled
+    // file is the live tweak, so it still counts.
+    return [disabled containsObject:path] &&
+           ![enabled containsObject:path];
 }
 
 + (instancetype)sharedManager {
@@ -1102,12 +1192,18 @@ static NSString *LCUpdaterVersionFromFileName(NSString *fileName) {
 
 - (NSArray<LCUpdaterBadgePolicyEntry *> *)badgePolicyEntriesForResults:
     (NSDictionary<NSString *, LCUpdaterTweakUpdateInfo *> *)results {
+    NSMutableSet<NSString *> *enabled = nil;
+    NSMutableSet<NSString *> *disabled = nil;
+    [self scanEnabledPaths:&enabled disabledPaths:&disabled];
     NSMutableArray<LCUpdaterBadgePolicyEntry *> *entries = [NSMutableArray array];
     for (NSString *key in results) {
         LCUpdaterTweakUpdateInfo *info = results[key];
         LCUpdaterBadgePolicyEntry *entry = [[LCUpdaterBadgePolicyEntry alloc] init];
         entry.relativePath = key;
         entry.available = info.available;
+        entry.disabled = [self pathIsDisabled:key
+                                 enabledPaths:enabled
+                                disabledPaths:disabled];
         entry.resultFingerprint = info.sourceFingerprint ?: @"";
         LCUpdaterTweakSource *current = [self sourceForRelativePath:key];
         entry.currentFingerprint = current
@@ -1130,27 +1226,58 @@ static NSString *LCUpdaterVersionFromFileName(NSString *fileName) {
 }
 
 - (NSUInteger)availableTweakUpdateCount {
-    return LCUpdaterBadgeTweakUpdateCount([self badgePolicyEntries],
-                                          [self ownRelativePath]);
+    // One set for badge and notifications, disabled tweaks and
+    // restored identifiers included consistently.
+    return [self availableTweakUpdateIdentifiers].count;
 }
 
 - (NSArray<NSString *> *)availableTweakUpdateIdentifiers {
+    [self restorePersistedTweakCheckResultIfNeeded];
     [self pruneStaleUpdateResults];
     NSString *own = [self ownRelativePath];
+    NSMutableSet<NSString *> *enabled = nil;
+    NSMutableSet<NSString *> *disabled = nil;
+    [self scanEnabledPaths:&enabled disabledPaths:&disabled];
     NSMutableArray<NSString *> *identifiers = [NSMutableArray array];
     for (NSString *key in self.sharedUpdateResults) {
         LCUpdaterTweakUpdateInfo *info = self.sharedUpdateResults[key];
         // Same self-exclusion as the badge count (own path, its
         // .disabled form, or the unresolved top-level plugin name):
         // the plugin update is announced separately, never also as
-        // a tweak update.
-        if (!info.available || LCUpdaterBadgeKeyIsSelfPlugin(key, own)) {
+        // a tweak update. Disabled tweaks are excluded too.
+        if (!info.available || LCUpdaterBadgeKeyIsSelfPlugin(key, own) ||
+            [self pathIsDisabled:key enabledPaths:enabled
+                        disabledPaths:disabled]) {
             continue;
         }
         NSString *version = info.version ?:
             info.releaseInfo.version ?: @"";
-        [identifiers addObject:
-            [NSString stringWithFormat:@"tweak:%@|%@", key, version]];
+        NSString *sha = info.sha256.length ? info.sha256
+            : info.releaseInfo.assetSHA256;
+        NSString *identifier =
+            LCUpdaterTweakUpdateIdentifier(key, version, sha);
+        if (![identifiers containsObject:identifier]) {
+            [identifiers addObject:identifier];
+        }
+    }
+    // Restored identifiers from the last successful check stand in
+    // until a real check this launch replaces them; a tweak
+    // disabled (or the plugin itself) since then drops out.
+    for (NSString *identifier in _restoredTweakUpdateIdentifiers ?: @[]) {
+        NSString *rest = [identifier substringFromIndex:@"tweak:".length];
+        NSString *path = [rest componentsSeparatedByString:@"|"].firstObject ?: @"";
+        if (LCUpdaterBadgeKeyIsSelfPlugin(path, own) ||
+            [self pathIsDisabled:path enabledPaths:enabled
+                        disabledPaths:disabled] ||
+            ![enabled containsObject:path.lowercaseString] ||
+            ![self sourceForRelativePath:path]) {
+            // Disabled, deleted, or source removed since the
+            // persisted check: not a live update anymore.
+            continue;
+        }
+        if (![identifiers containsObject:identifier]) {
+            [identifiers addObject:identifier];
+        }
     }
     return identifiers;
 }
@@ -1160,7 +1287,8 @@ static NSString *LCUpdaterVersionFromFileName(NSString *fileName) {
 }
 
 - (BOOL)backgroundUpdateCheckCompleted {
-    return _backgroundTweakCheckCompleted;
+    [self restorePersistedTweakCheckResultIfNeeded];
+    return _backgroundTweakCheckSucceeded;
 }
 
 - (void)checkAllTweakUpdatesInBackgroundIfNeeded {
@@ -1174,11 +1302,12 @@ static NSString *LCUpdaterVersionFromFileName(NSString *fileName) {
         return;
     }
     // Automatic checks obey the Settings auto-check interval
-    // (persisted across launches; manual = never). Marking the leg
-    // completed on a skip keeps notification coalescing from waiting
-    // on a check that will not run.
+    // (persisted across launches; manual = never). A skip is not a
+    // successful check: the leg counts as completed only when a
+    // persisted result was restored, otherwise an empty set would
+    // false-clear the notification dedupe fingerprint.
     if (!force && !LCUpdaterAutoCheckDueForLeg(LCUpdaterAutoCheckLegTweaks)) {
-        _backgroundTweakCheckCompleted = YES;
+        [self restorePersistedTweakCheckResultIfNeeded];
         return;
     }
     NSMutableArray<LCUpdaterTweakItem *> *all = [NSMutableArray array];
@@ -1189,30 +1318,39 @@ static NSString *LCUpdaterVersionFromFileName(NSString *fileName) {
             [all addObject:item];
         }
     }
-    // Nothing registered: do not burn the throttle window, a source may
-    // be bound a minute later.
-    BOOL anyCheckable = NO;
+    // Disabled tweaks are not checked in the background: their
+    // updates neither count nor notify until re-enabled.
+    NSMutableArray<LCUpdaterTweakItem *> *checkable = [NSMutableArray array];
     for (LCUpdaterTweakItem *item in all) {
-        if (!item.isFramework && !item.isTweakLoader &&
+        if (item.isEnabled && !item.isFramework && !item.isTweakLoader &&
             [self sourceForRelativePath:item.relativePath]) {
-            anyCheckable = YES;
-            break;
+            [checkable addObject:item];
         }
     }
-    if (!anyCheckable) {
-        _backgroundTweakCheckCompleted = YES;
+    if (checkable.count == 0) {
+        // Nothing checkable is an authoritative empty, not a
+        // failure. Do not burn the throttle window either: a source
+        // may be bound a minute later.
+        _backgroundTweakCheckSucceeded = YES;
+        _restoredTweakUpdateIdentifiers = nil;
+        _restoredTweakCheckResultLoaded = YES;
+        [self persistTweakCheckResultSucceeded:YES identifiers:@[]];
         return;
     }
     _backgroundTweakCheckRunning = YES;
     LCUpdaterAutoCheckMarkChecked(LCUpdaterAutoCheckLegTweaks);
     __weak typeof(self) weakSelf = self;
-    [self checkAllUpdatesForItems:all preserveCachedResultsOnFailure:YES completion:^(NSDictionary<NSString *, LCUpdaterTweakUpdateInfo *> *results, NSDictionary<NSString *, NSError *> *errors) {
+    [self checkAllUpdatesForItems:checkable preserveCachedResultsOnFailure:YES completion:^(NSDictionary<NSString *, LCUpdaterTweakUpdateInfo *> *results, NSDictionary<NSString *, NSError *> *errors) {
         LCUpdaterTweakManager *manager = weakSelf;
         if (!manager) {
             return;
         }
         manager->_backgroundTweakCheckRunning = NO;
-        manager->_backgroundTweakCheckCompleted = YES;
+        // Succeeded means every checkable tweak answered; any error
+        // makes the resulting set partial, never authoritative.
+        manager->_backgroundTweakCheckSucceeded = errors.count == 0;
+        manager->_restoredTweakUpdateIdentifiers = nil;
+        manager->_restoredTweakCheckResultLoaded = YES;
         if (errors.count && !results.count) {
             // Every checkable tweak failed (offline, rate limit):
             // backdate the attempt stamp so the next automatic
@@ -1231,6 +1369,9 @@ static NSString *LCUpdaterVersionFromFileName(NSString *fileName) {
         // Sources deleted/renamed/re-identified since their result was
         // cached must not keep contributing to the badge.
         [manager pruneStaleUpdateResults];
+        [manager persistTweakCheckResultSucceeded:
+                     manager->_backgroundTweakCheckSucceeded
+            identifiers:[manager availableTweakUpdateIdentifiers]];
         LCUpdaterLog(@"Background tweak update check: %lu available",
                      (unsigned long)[manager availableTweakUpdateCount]);
         LCUpdaterEvaluateUpdateNotification();

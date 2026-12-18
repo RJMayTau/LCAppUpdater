@@ -17,6 +17,19 @@ FOUNDATION_EXPORT NSString * const LCUpdaterNotifyUpdatesDefaultsKey;
 BOOL LCUpdaterNotifyUpdatesEnabled(void);
 void LCUpdaterSetNotifyUpdatesEnabled(BOOL enabled);
 
+/// Install the foreground-presentation delegate (banner/list/sound
+/// for this plugin's update alerts) if needed. A host delegate is
+/// never clobbered: it is kept and chained — its presentation
+/// decision stands for its own notifications and is augmented for
+/// ours, and responses/settings open forward to it.
+void LCUpdaterInstallUpdateNotificationDelegate(void);
+
+/// Current authorization: authorized (alerts allowed) and whether
+/// the user has determined it at all. Completion on the main queue.
+/// The Settings toggle reflects this instead of diverging from it.
+void LCUpdaterUpdateNotificationAuthorization(
+    void (^completion)(BOOL authorized, BOOL determined));
+
 /// Request UNUserNotificationCenter authorization. Call ONLY from
 /// the user enabling the toggle. Completion runs on the main queue
 /// with whether alerts are allowed.

@@ -33,7 +33,7 @@ NSUInteger LCUpdaterBadgeTweakUpdateCount(
     NSString *ownRelativePath) {
     NSUInteger count = 0;
     for (LCUpdaterBadgePolicyEntry *entry in entries) {
-        if (!entry.available ||
+        if (!entry.available || entry.disabled ||
             LCUpdaterBadgeKeyIsSelfPlugin(entry.relativePath, ownRelativePath) ||
             LCUpdaterBadgeEntryIsStale(entry)) {
             continue;
@@ -67,4 +67,20 @@ NSArray<NSString *> *LCUpdaterBadgeMergeStoreKeys(
 
 BOOL LCUpdaterBadgeShouldNotifyAfterPrune(NSArray<NSString *> *staleKeys) {
     return staleKeys.count > 0;
+}
+
+NSString *LCUpdaterTweakPathByStrippingDisabled(NSString *relativePath) {
+    NSString *path = relativePath ?: @"";
+    if ([path.lowercaseString hasSuffix:@".disabled"]) {
+        path = [path substringToIndex:path.length - @".disabled".length];
+    }
+    return path;
+}
+
+NSString *LCUpdaterTweakUpdateIdentifier(NSString *relativePath,
+                                         NSString *version,
+                                         NSString *sha256) {
+    return [NSString stringWithFormat:@"tweak:%@|%@|%@",
+        LCUpdaterTweakPathByStrippingDisabled(relativePath),
+        version ?: @"", (sha256 ?: @"").lowercaseString];
 }

@@ -40,6 +40,13 @@ static const NSUInteger LCUpdaterReleasePageCacheLimit = 200;
 /// 1.5.16: how long GitHub checks stay paused after a rate limit.
 static const NSTimeInterval LCUpdaterGitHubRateLimitBackoff = 15 * 60;
 static NSString * const LCUpdaterGitHubRateLimitedUntilKey = @"LCAppUpdaterGitHubRateLimitedUntil";
+/// Last finished plugin check (succeeded + offer fields), persisted
+/// so an interval-skip after relaunch restores the result instead
+/// of reporting "never checked" forever — without it an empty
+/// update set could never be authoritative and the notification
+/// dedupe fingerprint never cleared.
+static NSString * const kLastPluginCheckResultKey =
+    @"LCAppUpdaterLastPluginCheckResult";
 
 typedef void (^LCUpdaterReleasePageCompletion)(NSArray<NSDictionary *> * _Nullable releases,
                                                NSError * _Nullable error);
@@ -231,6 +238,7 @@ static NSString *LCStripTag(NSString *tag) {
     // the other channel must never be shown or installed.
     BOOL _latestInfoBetaChannel;
     BOOL _lastCheckSucceeded;
+    BOOL _lastCheckBetaChannel;
     // Explicit: the custom latestInfo getter stops ivar synthesis.
     LCUpdaterSelfUpdateInfo *_latestInfo;
     // 1.5.7: the download session for an in-flight self-update install,
@@ -285,6 +293,78 @@ static NSString *LCStripTag(NSString *tag) {
     return LCUpdaterResponseIndicatesRateLimit(response, json);
 }
 
+- (void)restorePersistedCheckResult {
+    NSDictionary *stored = [[NSUserDefaults standardUserDefaults]
+        dictionaryForKey:kLastPluginCheckResultKey];
+    if (![stored[@"succeeded"] respondsToSelector:@selector(boolValue)] ||
+        ![stored[@"succeeded"] boolValue]) {
+        return;
+    }
+    _lastCheckSucceeded = YES;
+    _lastCheckBetaChannel =
+        [stored[@"betaChannel"] respondsToSelector:@selector(boolValue)]
+            ? [stored[@"betaChannel"] boolValue]
+            : LCUpdaterBetaChannelEnabled();
+    NSString *version = [stored[@"version"] isKindOfClass:[NSString class]]
+        ? stored[@"version"] : nil;
+    if (!version.length) {
+        return;
+    }
+    LCUpdaterSelfUpdateInfo *info = [[LCUpdaterSelfUpdateInfo alloc] init];
+    info.version = version;
+    info.tagName = [stored[@"tagName"] isKindOfClass:[NSString class]]
+        ? stored[@"tagName"] : version;
+    info.notes = [stored[@"notes"] isKindOfClass:[NSString class]]
+        ? stored[@"notes"] : nil;
+    NSString *browser = [stored[@"browserDownloadURL"]
+        isKindOfClass:[NSString class]] ? stored[@"browserDownloadURL"] : nil;
+    NSString *api = [stored[@"apiAssetURL"] isKindOfClass:[NSString class]]
+        ? stored[@"apiAssetURL"] : nil;
+    info.browserDownloadURL = browser.length
+        ? [NSURL URLWithString:browser] : nil;
+    info.apiAssetURL = api.length ? [NSURL URLWithString:api] : nil;
+    info.size = [stored[@"size"] isKindOfClass:[NSNumber class]]
+        ? stored[@"size"] : nil;
+    info.isPrerelease =
+        [stored[@"isPrerelease"] respondsToSelector:@selector(boolValue)]
+            ? [stored[@"isPrerelease"] boolValue] : NO;
+    info.assetSHA256 = [stored[@"assetSHA256"]
+        isKindOfClass:[NSString class]] ? stored[@"assetSHA256"] : nil;
+    // Recompute against the now-installed version: the plugin may
+    // have been updated since the result was persisted.
+    info.isNewer = LCVersionIsOlder(self.installedVersion, nil,
+                                    version, nil);
+    _latestInfo = info;
+    _latestInfoBetaChannel = _lastCheckBetaChannel;
+}
+
+- (void)persistCheckResultWithInfo:(LCUpdaterSelfUpdateInfo *)info
+                         succeeded:(BOOL)succeeded
+                      betaChannel:(BOOL)betaChannel {
+    NSMutableDictionary *stored = [NSMutableDictionary dictionary];
+    stored[@"succeeded"] = @(succeeded);
+    stored[@"betaChannel"] = @(betaChannel);
+    if (succeeded && info.version.length) {
+        stored[@"version"] = info.version;
+        if (info.tagName.length) { stored[@"tagName"] = info.tagName; }
+        if (info.notes.length) { stored[@"notes"] = info.notes; }
+        if (info.browserDownloadURL.absoluteString.length) {
+            stored[@"browserDownloadURL"] =
+                info.browserDownloadURL.absoluteString;
+        }
+        if (info.apiAssetURL.absoluteString.length) {
+            stored[@"apiAssetURL"] = info.apiAssetURL.absoluteString;
+        }
+        if (info.size) { stored[@"size"] = info.size; }
+        stored[@"isPrerelease"] = @(info.isPrerelease);
+        if (info.assetSHA256.length) {
+            stored[@"assetSHA256"] = info.assetSHA256;
+        }
+    }
+    [[NSUserDefaults standardUserDefaults] setObject:stored
+                                              forKey:kLastPluginCheckResultKey];
+}
+
 - (instancetype)init {
     self = [super init];
     if (self) {
@@ -297,6 +377,7 @@ static NSString *LCStripTag(NSString *tag) {
         _pending = [NSMutableArray array];
         _releasePageCache = [NSMutableDictionary dictionary];
         _releasePageWaiters = [NSMutableDictionary dictionary];
+        [self restorePersistedCheckResult];
     }
     return self;
 }
@@ -310,7 +391,10 @@ static NSString *LCStripTag(NSString *tag) {
 }
 
 - (BOOL)lastUpdateCheckSucceeded {
-    return _lastCheckSucceeded;
+    // A result from the other beta channel is not this channel's
+    // authoritative answer.
+    return _lastCheckSucceeded &&
+        _lastCheckBetaChannel == LCUpdaterBetaChannelEnabled();
 }
 
 - (LCUpdaterSelfUpdateInfo *)latestInfo {
@@ -689,11 +773,17 @@ static NSArray<NSDictionary *> *LCUpdaterDylibAssetsInReleaseJSON(NSDictionary *
             self->_latestInfo = info;
             self->_latestInfoBetaChannel = channelAtStart;
             self->_lastCheckSucceeded = YES;
+            self->_lastCheckBetaChannel = channelAtStart;
+            [self persistCheckResultWithInfo:info succeeded:YES
+                                 betaChannel:channelAtStart];
         } else {
             // Any failed refresh invalidates the cached offer, even
             // on the same channel: it was not revalidated.
             self->_latestInfo = nil;
             self->_lastCheckSucceeded = NO;
+            self->_lastCheckBetaChannel = channelAtStart;
+            [self persistCheckResultWithInfo:nil succeeded:NO
+                                 betaChannel:channelAtStart];
             // The leg was stamped at attempt time; backdate it so a
             // transient failure (offline at launch) retries after a
             // short delay instead of suppressing automatic checks

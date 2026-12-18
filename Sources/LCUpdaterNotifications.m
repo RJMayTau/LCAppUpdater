@@ -8,6 +8,7 @@
 #import "LCUpdaterSelfUpdate.h"
 #import "LCUpdaterService.h"
 #import "LCUpdaterTweaks.h"
+#import <UIKit/UIKit.h>
 #import <UserNotifications/UserNotifications.h>
 
 NSString * const LCUpdaterNotifyUpdatesDefaultsKey =
@@ -30,8 +31,111 @@ void LCUpdaterSetNotifyUpdatesEnabled(BOOL enabled) {
         forKey:LCUpdaterNotifyUpdatesDefaultsKey];
 }
 
+/// Foreground presentation: without a delegate, iOS suppresses
+/// banners while LiveContainer is in the foreground, so an update
+/// alert scheduled from a foreground check was invisible. This
+/// delegate presents our alert (banner/list/sound) and chains any
+/// host delegate instead of clobbering it.
+@interface LCUpdaterNotificationDelegate
+    : NSObject <UNUserNotificationCenterDelegate>
+@property (nonatomic, weak, nullable) id<UNUserNotificationCenterDelegate> hostDelegate;
++ (instancetype)sharedDelegate;
+@end
+
+@implementation LCUpdaterNotificationDelegate
++ (instancetype)sharedDelegate {
+    static LCUpdaterNotificationDelegate *instance;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        instance = [[LCUpdaterNotificationDelegate alloc] init];
+    });
+    return instance;
+}
+- (void)userNotificationCenter:(UNUserNotificationCenter *)center
+       willPresentNotification:(UNNotification *)notification
+         withCompletionHandler:(void (^)(UNNotificationPresentationOptions))completionHandler {
+    BOOL ours = [notification.request.identifier
+        isEqualToString:kNotificationIdentifier];
+    UNNotificationPresentationOptions oursOptions =
+        UNNotificationPresentationOptionBanner |
+        UNNotificationPresentationOptionList |
+        UNNotificationPresentationOptionSound;
+    id<UNUserNotificationCenterDelegate> host = self.hostDelegate;
+    if ([host respondsToSelector:
+            @selector(userNotificationCenter:willPresentNotification:withCompletionHandler:)]) {
+        [host userNotificationCenter:center
+             willPresentNotification:notification
+               withCompletionHandler:^(UNNotificationPresentationOptions options) {
+            completionHandler(ours ? (options | oursOptions) : options);
+        }];
+        return;
+    }
+    // No host decision: present ours, preserve the system's
+    // foreground suppression for the host's own notifications.
+    completionHandler(ours ? oursOptions
+                           : UNNotificationPresentationOptionNone);
+}
+- (void)userNotificationCenter:(UNUserNotificationCenter *)center
+    didReceiveNotificationResponse:(UNNotificationResponse *)response
+             withCompletionHandler:(void (^)(void))completionHandler {
+    id<UNUserNotificationCenterDelegate> host = self.hostDelegate;
+    if ([host respondsToSelector:
+            @selector(userNotificationCenter:didReceiveNotificationResponse:withCompletionHandler:)]) {
+        [host userNotificationCenter:center
+            didReceiveNotificationResponse:response
+                     withCompletionHandler:completionHandler];
+        return;
+    }
+    completionHandler();
+}
+- (void)userNotificationCenter:(UNUserNotificationCenter *)center
+    openSettingsForNotification:(UNNotification *)notification {
+    id<UNUserNotificationCenterDelegate> host = self.hostDelegate;
+    if ([host respondsToSelector:
+            @selector(userNotificationCenter:openSettingsForNotification:)]) {
+        [host userNotificationCenter:center
+            openSettingsForNotification:notification];
+    }
+}
+@end
+
+void LCUpdaterInstallUpdateNotificationDelegate(void) {
+    UNUserNotificationCenter *center =
+        [UNUserNotificationCenter currentNotificationCenter];
+    LCUpdaterNotificationDelegate *delegate =
+        [LCUpdaterNotificationDelegate sharedDelegate];
+    if (center.delegate == delegate) {
+        return;
+    }
+    if (center.delegate != nil) {
+        // Chain the host delegate; never clobber it.
+        delegate.hostDelegate = center.delegate;
+    }
+    center.delegate = delegate;
+}
+
+void LCUpdaterUpdateNotificationAuthorization(
+    void (^completion)(BOOL authorized, BOOL determined)) {
+    [[UNUserNotificationCenter currentNotificationCenter]
+        getNotificationSettingsWithCompletionHandler:
+            ^(UNNotificationSettings *settings) {
+        UNAuthorizationStatus status = settings.authorizationStatus;
+        BOOL authorized =
+            status == UNAuthorizationStatusAuthorized ||
+            status == UNAuthorizationStatusProvisional ||
+            status == UNAuthorizationStatusEphemeral;
+        BOOL determined = status != UNAuthorizationStatusNotDetermined;
+        dispatch_async(dispatch_get_main_queue(), ^{
+            if (completion) {
+                completion(authorized, determined);
+            }
+        });
+    }];
+}
+
 void LCUpdaterRequestUpdateNotificationPermission(
     void (^completion)(BOOL granted)) {
+    LCUpdaterInstallUpdateNotificationDelegate();
     UNUserNotificationCenter *center =
         [UNUserNotificationCenter currentNotificationCenter];
     [center requestAuthorizationWithOptions:
@@ -75,19 +179,61 @@ static const NSUInteger kNotificationDebounceMaxWaits = 10;
 
 static void LCUpdaterEvaluateUpdateNotificationNow(void);
 
+/// Background task held across the debounce + evaluation, so
+/// backgrounding the app mid-debounce does not lose the alert.
+/// The timer also runs in common modes, so it fires while the
+/// run loop is tracking (scrolling, modal presentation).
+static UIBackgroundTaskIdentifier kNotificationBackgroundTask =
+    UIBackgroundTaskInvalid;
+
+static void LCUpdaterEndNotificationBackgroundTask(void) {
+    if (kNotificationBackgroundTask != UIBackgroundTaskInvalid) {
+        [[UIApplication sharedApplication]
+            endBackgroundTask:kNotificationBackgroundTask];
+        kNotificationBackgroundTask = UIBackgroundTaskInvalid;
+    }
+}
+
+static void LCUpdaterBeginNotificationBackgroundTask(void) {
+    if (kNotificationBackgroundTask != UIBackgroundTaskInvalid) {
+        return;
+    }
+    kNotificationBackgroundTask = [[UIApplication sharedApplication]
+        beginBackgroundTaskWithName:@"LCAppUpdater.UpdateAlerts"
+                  expirationHandler:^{
+        // Time is up: evaluate what we have now rather than losing
+        // the alert with the suspended debounce timer.
+        UIBackgroundTaskIdentifier expiring = kNotificationBackgroundTask;
+        kNotificationBackgroundTask = UIBackgroundTaskInvalid;
+        if (kNotificationDebounceTimer) {
+            [kNotificationDebounceTimer invalidate];
+            kNotificationDebounceTimer = nil;
+            kNotificationDebounceWaits = kNotificationDebounceMaxWaits;
+            LCUpdaterEvaluateUpdateNotificationNow();
+        }
+        if (expiring != UIBackgroundTaskInvalid) {
+            [[UIApplication sharedApplication] endBackgroundTask:expiring];
+        }
+    }];
+}
+
 static void LCUpdaterArmNotificationDebounce(void) {
+    LCUpdaterBeginNotificationBackgroundTask();
     [kNotificationDebounceTimer invalidate];
     kNotificationDebounceTimer = [NSTimer
-        scheduledTimerWithTimeInterval:kNotificationDebounceInterval
-                               repeats:NO
-                                 block:^(__unused NSTimer *timer) {
+        timerWithTimeInterval:kNotificationDebounceInterval
+                      repeats:NO
+                        block:^(__unused NSTimer *timer) {
         kNotificationDebounceTimer = nil;
         LCUpdaterEvaluateUpdateNotificationNow();
     }];
+    [[NSRunLoop mainRunLoop] addTimer:kNotificationDebounceTimer
+                              forMode:NSRunLoopCommonModes];
 }
 
 static void LCUpdaterFinishNotificationEvaluation(void) {
     kNotificationEvaluationInFlight = NO;
+    LCUpdaterEndNotificationBackgroundTask();
     if (kNotificationEvaluationPending) {
         kNotificationEvaluationPending = NO;
         LCUpdaterArmNotificationDebounce();
@@ -101,6 +247,7 @@ void LCUpdaterEvaluateUpdateNotification(void) {
         });
         return;
     }
+    LCUpdaterInstallUpdateNotificationDelegate();
     if (kNotificationEvaluationInFlight) {
         kNotificationEvaluationPending = YES;
         return;
@@ -116,7 +263,8 @@ void LCUpdaterEvaluateUpdateNotification(void) {
 /// lands.
 static BOOL LCUpdaterUpdateSetIsAuthoritative(
     LCUpdaterSnapshot *snapshot) {
-    if (!snapshot) {
+    if (!snapshot ||
+        [LCUpdaterService sharedService].refreshInFlight) {
         return NO;
     }
     for (LCSourceStatus *status in snapshot.jsonStatuses ?: @[]) {
@@ -146,10 +294,12 @@ static void LCUpdaterEvaluateUpdateNotificationNow(void) {
         kNotificationEvaluationPending = YES;
         return;
     }
+    LCUpdaterBeginNotificationBackgroundTask();
     LCUpdaterTweakManager *tweaks = [LCUpdaterTweakManager sharedManager];
     LCUpdaterSelfUpdate *pluginUpdater = [LCUpdaterSelfUpdate sharedUpdater];
     if ((tweaks.backgroundUpdateCheckRunning ||
-         pluginUpdater.updateCheckInFlight) &&
+         pluginUpdater.updateCheckInFlight ||
+         [LCUpdaterService sharedService].refreshInFlight) &&
         kNotificationDebounceWaits < kNotificationDebounceMaxWaits) {
         kNotificationDebounceWaits++;
         LCUpdaterArmNotificationDebounce();
@@ -165,6 +315,7 @@ static void LCUpdaterEvaluateUpdateNotificationNow(void) {
         // fingerprint — clearing here would renotify the same updates
         // once the refresh lands, and storing a plugin-only set would
         // double-notify. The refresh completion re-evaluates whole.
+        LCUpdaterEndNotificationBackgroundTask();
         return;
     }
     NSMutableArray<NSString *> *identifiers = [NSMutableArray array];
@@ -211,11 +362,13 @@ static void LCUpdaterEvaluateUpdateNotificationNow(void) {
         if (LCUpdaterUpdateSetIsAuthoritative(snapshot)) {
             [defaults removeObjectForKey:kLastNotifiedFingerprintKey];
         }
+        LCUpdaterEndNotificationBackgroundTask();
         return;
     }
     if (!LCUpdaterShouldNotifyUpdateSet(
             LCUpdaterNotifyUpdatesEnabled(), identifiers,
             [defaults stringForKey:kLastNotifiedFingerprintKey])) {
+        LCUpdaterEndNotificationBackgroundTask();
         return;
     }
 

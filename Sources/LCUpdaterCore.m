@@ -228,6 +228,9 @@ NSString *LCUpdaterHomePath(void) {
         return;
     }
     _started = YES;
+    // Foreground update alerts need a presentation delegate;
+    // installing chains (never clobbers) any host delegate.
+    LCUpdaterInstallUpdateNotificationDelegate();
     // 1.3.0: the pill can no longer be hidden, so a stale OFF can never lock
     // the user out again. Delete the old key on every start (cheap, idempotent).
     LCUpdaterClearLegacyFloatingButtonPreference();

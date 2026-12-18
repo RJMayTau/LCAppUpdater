@@ -149,6 +149,13 @@ BOOL LCVersionsAreComparable(NSString * _Nullable a, NSString * _Nullable b);
 /// notifications until restored; still listed in All with an
 /// Ignored badge.
 @property (nonatomic, assign) BOOL ignored;
+/// Real library source app carrying the lock when the aggregate
+/// match has no downloadable version because a source is locked
+/// (paid). The aggregate `sourceApp` is synthesized display
+/// metadata; unlock must redeem against this app's exact source
+/// URL / unlockURL, so it is preserved separately. nil when no
+/// matched source is locked without a download.
+@property (nonatomic, strong, nullable) LCSourceApp *lockedSourceApp;
 @end
 
 @interface LCSourceStatus : NSObject
@@ -172,6 +179,10 @@ BOOL LCVersionsAreComparable(NSString * _Nullable a, NSString * _Nullable b);
 @property (nonatomic, assign) BOOL enabled;
 @property (nonatomic, strong, nullable) NSURL *unlockURL;
 @property (nonatomic, strong, nullable) NSURL *payURL;
+/// YES when this status was fetched (or read from the unlocked
+/// disk cache) with the device UDID after a redeem. A pre-unlock
+/// status must never be reused as a post-unlock refresh result.
+@property (nonatomic, assign) BOOL unlockedFetch;
 @end
 
 @interface LCGitHubRepo : NSObject

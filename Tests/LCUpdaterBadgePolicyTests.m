@@ -132,6 +132,38 @@ int main(void) {
         failures += LCExpect(!LCUpdaterBadgeShouldNotifyAfterPrune(@[]),
                              @"no notify after empty prune");
 
+        // Disabled tweaks are not counted.
+        LCUpdaterBadgePolicyEntry *disabledEntry =
+            LCEntry(@"Off.dylib", YES, @"fp", @"fp");
+        disabledEntry.disabled = YES;
+        failures += LCExpect(
+            LCUpdaterBadgeTweakUpdateCount(
+                @[disabledEntry,
+                  LCEntry(@"On.dylib", YES, @"fp", @"fp")],
+                @"LCAppUpdater.dylib") == 1,
+            @"disabled tweak excluded from badge count");
+
+        // Identifier: .disabled stripped (toggle does not renotify),
+        // SHA distinguishes version-empty payloads.
+        failures += LCExpect(
+            [LCUpdaterTweakUpdateIdentifier(@"Foo.dylib.disabled", @"1.0", @"AB12")
+                isEqualToString:@"tweak:Foo.dylib|1.0|ab12"],
+            @"identifier strips .disabled and lowercases sha");
+        failures += LCExpect(
+            [LCUpdaterTweakUpdateIdentifier(@"Foo.dylib", @"1.0", @"ab12")
+                isEqualToString:
+                    LCUpdaterTweakUpdateIdentifier(@"Foo.dylib.disabled", @"1.0", @"ab12")],
+            @"toggle keeps the same identifier");
+        failures += LCExpect(
+            ![LCUpdaterTweakUpdateIdentifier(@"Foo.dylib", @"", @"aaaa")
+                isEqualToString:
+                    LCUpdaterTweakUpdateIdentifier(@"Foo.dylib", @"", @"bbbb")],
+            @"version-empty distinct SHAs are distinct identifiers");
+        failures += LCExpect(
+            [LCUpdaterTweakPathByStrippingDisabled(@"Dir/Foo.dylib.DISABLED")
+                isEqualToString:@"Dir/Foo.dylib"],
+            @"strip .disabled case-insensitively");
+
         if (failures) {
             fprintf(stderr, "badge policy tests failed: %d\n", failures);
             return 1;

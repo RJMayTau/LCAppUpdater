@@ -134,13 +134,16 @@ FOUNDATION_EXPORT NSString * const LCUpdaterTweakUpdatesDidChangeNotification;
 /// available, excluding LCAppUpdater itself (its update is counted
 /// separately by the self-update check). Main queue only (1.5.21).
 - (NSUInteger)availableTweakUpdateCount;
-/// Stable identifiers ("tweak:<path>|<version>") for the same set
+/// Stable identifiers ("tweak:<path>|<version>|<sha256>", path
+/// with ".disabled" stripped) for the same set
 /// availableTweakUpdateCount counts, for notification dedupe.
+/// Disabled tweaks are excluded from both.
 - (NSArray<NSString *> *)availableTweakUpdateIdentifiers;
 /// Advisory background-check state for notification coalescing:
-/// running now, and whether a background check has ever completed
-/// (including "nothing checkable", which is authoritatively empty).
-/// Main queue only.
+/// running now, and whether the last finished background check
+/// succeeded (no errors; "nothing checkable" is authoritatively
+/// empty; a persisted result restored after relaunch counts, an
+/// interval-skip without one does not). Main queue only.
 @property (nonatomic, readonly) BOOL backgroundUpdateCheckRunning;
 @property (nonatomic, readonly) BOOL backgroundUpdateCheckCompleted;
 /// Background check of every registered tweak (root + folders) for the

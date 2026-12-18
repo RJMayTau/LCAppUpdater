@@ -22,6 +22,7 @@
 #import "LCUpdaterSelfUpdate.h"
 #import "LCUpdaterTargetAdapter.h"
 #import "LCUpdaterTranslation.h"
+#import "LCUpdaterUnlockPolicy.h"
 #import "LCUpdaterTweaks.h"
 #import "LCUpdaterUserDefaultsStorage.h"
 #import "LCUpdaterVersionOrder.h"
@@ -3623,16 +3624,20 @@ static void LCUpdaterPresentUnlock(UIViewController *host,
                                    LCSourceApp *app,
                                    NSString *installedVersion,
                                    NSString *bundleIdentifier,
-                                   NSURL *iconURL, UIImage *iconImage) {
+                                   NSURL *iconURL, UIImage *iconImage,
+                                   LCSourceVersion *preferredVersion) {
     if (!host || !app) { return; }
     __weak UIViewController *weakHost = host;
-    if (!app.unlockURL) {
+    // payURL is opened as-is: https only, any other scheme refused.
+    NSURL *payURL = LCUpdaterPayURLIsAllowed(app.payURL) ? app.payURL : nil;
+    if (!LCUpdaterURLIsHTTPS(app.unlockURL)) {
         UIAlertController *alert = [UIAlertController
             alertControllerWithTitle:LCLocalized(@"Unlock")
-                             message:LCLocalized(@"This source did not provide an unlock address.")
+                             message:app.unlockURL
+                                 ? LCLocalized(@"Unlock requires an HTTPS address.")
+                                 : LCLocalized(@"This source did not provide an unlock address.")
                       preferredStyle:UIAlertControllerStyleAlert];
-        if (app.payURL) {
-            NSURL *payURL = app.payURL;
+        if (payURL) {
             [alert addAction:[UIAlertAction
                 actionWithTitle:LCLocalized(@"Buy Unlock Code")
                           style:UIAlertActionStyleDefault
@@ -3648,9 +3653,15 @@ static void LCUpdaterPresentUnlock(UIViewController *host,
         LCUpdaterPresentResult(host, alert);
         return;
     }
+    // Disclose exactly which host receives the UDID and code; the
+    // unlock host need not be the source host.
+    NSString *message = [NSString stringWithFormat:@"%@\n%@",
+        app.name ?: @"",
+        LCLocalizedFormat(@"Your UDID and unlock code will be sent to %@.",
+                          app.unlockURL.host ?: @"")];
     UIAlertController *alert = [UIAlertController
         alertControllerWithTitle:LCLocalized(@"Unlock")
-                         message:app.name
+                         message:message
                   preferredStyle:UIAlertControllerStyleAlert];
     NSString *storedUDID = [[LCUpdaterService sharedService] deviceUDID];
     [alert addTextFieldWithConfigurationHandler:^(UITextField *field) {
@@ -3669,8 +3680,7 @@ static void LCUpdaterPresentUnlock(UIViewController *host,
     [alert addAction:[UIAlertAction actionWithTitle:LCLocalized(@"Cancel")
                                               style:UIAlertActionStyleCancel
                                             handler:nil]];
-    if (app.payURL) {
-        NSURL *payURL = app.payURL;
+    if (payURL) {
         [alert addAction:[UIAlertAction
             actionWithTitle:LCLocalized(@"Buy Unlock Code")
                       style:UIAlertActionStyleDefault
@@ -3681,6 +3691,7 @@ static void LCUpdaterPresentUnlock(UIViewController *host,
         }]];
     }
     LCSourceApp *capturedApp = app;
+    LCSourceVersion *capturedPreferred = preferredVersion;
     [alert addAction:[UIAlertAction
         actionWithTitle:LCLocalized(@"Unlock")
                   style:UIAlertActionStyleDefault
@@ -3715,16 +3726,29 @@ static void LCUpdaterPresentUnlock(UIViewController *host,
                 }
                 // Redeemed: refresh only this source; the fetch now
                 // carries ?udid= so downloadURLs are filled in.
+                // Match the status by exact configured URL first —
+                // the authorization is exact, a canonical variant
+                // status would refresh without the UDID.
                 LCSourceStatus *status = nil;
                 NSString *key = LCUpdaterCanonicalJSONSourceKey(
                     capturedApp.sourceURL.absoluteString);
                 for (LCSourceStatus *item in
                      [LCUpdaterService sharedService].latestSnapshot.jsonStatuses) {
-                    NSString *itemKey = LCUpdaterCanonicalJSONSourceKey(
-                        item.url.absoluteString);
-                    if (key.length && [key isEqualToString:itemKey ?: @""]) {
+                    if ([item.url.absoluteString
+                            isEqualToString:capturedApp.sourceURL.absoluteString ?: @""]) {
                         status = item;
                         break;
+                    }
+                }
+                if (!status) {
+                    for (LCSourceStatus *item in
+                         [LCUpdaterService sharedService].latestSnapshot.jsonStatuses) {
+                        NSString *itemKey = LCUpdaterCanonicalJSONSourceKey(
+                            item.url.absoluteString);
+                        if (key.length && [key isEqualToString:itemKey ?: @""]) {
+                            status = item;
+                            break;
+                        }
                     }
                 }
                 if (!status) {
@@ -3738,26 +3762,69 @@ static void LCUpdaterPresentUnlock(UIViewController *host,
                     [[NSNotificationCenter defaultCenter]
                         postNotificationName:LCUpdaterSnapshotDidRefreshNotification
                                       object:snapshot];
-                    LCSourceApp *unlocked = nil;
+                    // Rebind to the refreshed app by exact source +
+                    // bundle identity (canonical source as fallback).
+                    NSMutableArray<LCSourceApp *> *candidates =
+                        [NSMutableArray array];
                     for (LCSourceApp *candidate in snapshot.library) {
-                        BOOL sameSource = key.length &&
+                        BOOL exactSource =
+                            [candidate.sourceURL.absoluteString
+                                isEqualToString:capturedApp.sourceURL.absoluteString ?: @""];
+                        BOOL sameSource = exactSource || (key.length &&
                             [key isEqualToString:LCUpdaterCanonicalJSONSourceKey(
-                                candidate.sourceURL.absoluteString) ?: @""];
+                                candidate.sourceURL.absoluteString) ?: @""]);
                         BOOL sameApp = bundleIdentifier.length
                             ? [candidate.bundleIdentifier
                                   caseInsensitiveCompare:bundleIdentifier] == NSOrderedSame
                             : [candidate.name isEqualToString:capturedApp.name];
                         if (sameSource && sameApp) {
+                            if (exactSource) {
+                                [candidates insertObject:candidate atIndex:0];
+                            } else {
+                                [candidates addObject:candidate];
+                            }
+                        }
+                    }
+                    // Continue with the version the user tapped (or
+                    // the aggregate target the caller resolved), not
+                    // merely the first URL-bearing row: match its
+                    // identity in the refreshed app and require the
+                    // download policy to allow it. Only with no
+                    // preferred version does the first policy-allowed
+                    // candidate win.
+                    LCSourceApp *unlocked = nil;
+                    LCSourceVersion *version = nil;
+                    for (LCSourceApp *candidate in candidates) {
+                        for (LCSourceVersion *item in candidate.versions) {
+                            BOOL allowed = item.downloadURL &&
+                                LCUpdaterEvaluateArchiveDownloadURL(
+                                    item.downloadURL,
+                                    item.sourceURL ?: candidate.sourceURL,
+                                    candidate.isGitHub).allowed;
+                            if (!allowed) {
+                                continue;
+                            }
+                            if (capturedPreferred) {
+                                BOOL sameVersion =
+                                    [item.version isEqualToString:capturedPreferred.version ?: @""] &&
+                                    [(item.buildVersion ?: @"")
+                                        isEqualToString:capturedPreferred.buildVersion ?: @""] &&
+                                    [(item.absoluteVersion ?: @"")
+                                        isEqualToString:capturedPreferred.absoluteVersion ?: @""];
+                                if (!sameVersion) {
+                                    continue;
+                                }
+                            }
                             unlocked = candidate;
+                            version = item;
+                            break;
+                        }
+                        if (version) {
                             break;
                         }
                     }
-                    LCSourceVersion *version = nil;
-                    for (LCSourceVersion *candidate in unlocked.versions) {
-                        if (candidate.downloadURL) {
-                            version = candidate;
-                            break;
-                        }
+                    if (!unlocked) {
+                        unlocked = candidates.firstObject;
                     }
                     LCUpdaterDismissWaitingAlert(wait, ^{
                         UIViewController *host3 = weakHost;
@@ -3784,7 +3851,32 @@ static void LCUpdaterPresentUnlock(UIViewController *host,
                     });
                 }];
             }];
-        }, nil);
+        }, ^{
+            // Waiting card could not be presented: the unlock never
+            // started. Say so, with a way to retry, instead of
+            // silently dropping it.
+            UIViewController *host2 = weakHost;
+            if (!host2) { return; }
+            UIAlertController *failed = [UIAlertController
+                alertControllerWithTitle:LCLocalized(@"Unlock Failed")
+                                 message:LCLocalized(@"Unlock could not start. Try again.")
+                          preferredStyle:UIAlertControllerStyleAlert];
+            [failed addAction:[UIAlertAction
+                actionWithTitle:LCLocalized(@"Cancel")
+                          style:UIAlertActionStyleCancel handler:nil]];
+            [failed addAction:[UIAlertAction
+                actionWithTitle:LCLocalized(@"Retry")
+                          style:UIAlertActionStyleDefault
+                        handler:^(__unused UIAlertAction *action) {
+                UIViewController *retryHost = weakHost;
+                if (retryHost) {
+                    LCUpdaterPresentUnlock(retryHost, capturedApp,
+                        installedVersion, bundleIdentifier,
+                        iconURL, iconImage, capturedPreferred);
+                }
+            }]];
+            LCUpdaterPresentResult(host2, failed);
+        });
     }]];
     LCUpdaterPresentResult(host, alert);
 }
@@ -5365,6 +5457,8 @@ static void LCUpdaterSigSourceApp(NSMutableString *sig, LCSourceApp *app) {
     LCUpdaterSigURL(sig, app.sourceURL);
     LCUpdaterSigBool(sig, app.isGitHub);
     LCUpdaterSigBool(sig, app.locked);
+    LCUpdaterSigURL(sig, app.unlockURL);
+    LCUpdaterSigURL(sig, app.payURL);
     LCUpdaterSigField(sig, app.gitHubFullName);
     LCUpdaterSigCount(sig, @"versions", app.versions.count);
     for (LCSourceVersion *version in app.versions ?: @[]) {
@@ -5486,6 +5580,8 @@ static void LCUpdaterSigMatch(NSMutableString *sig, LCAppUpdateMatch *match) {
         LCUpdaterSigVersion(sig, version);
     }
     LCUpdaterSigResolution(sig, match.targetResolution);
+    [sig appendString:@"<lockedSourceApp>"];
+    LCUpdaterSigSourceApp(sig, match.lockedSourceApp);
     LCUpdaterSigBool(sig, match.hasUpdate);
     LCUpdaterSigBool(sig, match.bound);
     LCUpdaterSigBool(sig, match.ignored);
@@ -5503,6 +5599,9 @@ static void LCUpdaterSigStatuses(NSMutableString *sig, NSString *section,
         LCUpdaterSigDate(sig, status.lastFailureAt);
         LCUpdaterSigBool(sig, status.isGitHub);
         LCUpdaterSigBool(sig, status.enabled);
+        LCUpdaterSigURL(sig, status.unlockURL);
+        LCUpdaterSigURL(sig, status.payURL);
+        LCUpdaterSigBool(sig, status.unlockedFetch);
         LCUpdaterSigField(sig, status.gitHubFullName);
         LCUpdaterSigField(sig, status.boundBundleIdentifier);
         LCUpdaterSigCount(sig, @"statusApps", status.apps.count);
@@ -6386,6 +6485,13 @@ typedef NS_ENUM(NSInteger, LCUpdaterVersionsSectionKind) {
                                              selector:@selector(contentSizeCategoryDidChange:)
                                                  name:UIContentSizeCategoryDidChangeNotification
                                                object:nil];
+    // A refresh (above all a post-unlock one) replaces the library
+    // objects this page captured; rebind instead of staying locked
+    // on the stale selectedSourceApp/_versions/_resolution.
+    [[NSNotificationCenter defaultCenter] addObserver:self
+                                             selector:@selector(snapshotDidRefresh:)
+                                                 name:LCUpdaterSnapshotDidRefreshNotification
+                                               object:nil];
     [self reloadAppHeader];
 }
 - (void)dealloc {
@@ -6413,6 +6519,142 @@ typedef NS_ENUM(NSInteger, LCUpdaterVersionsSectionKind) {
 }
 - (void)contentSizeCategoryDidChange:(__unused NSNotification *)note {
     [self reloadAppHeader];
+}
+- (NSString *)sourceIdentityKeyForApp:(LCSourceApp *)app {
+    if (!app) {
+        return nil;
+    }
+    if (app.isGitHub) {
+        return [@"gh:" stringByAppendingString:
+            app.gitHubFullName.lowercaseString ?: @""];
+    }
+    NSString *key = LCUpdaterCanonicalJSONSourceKey(
+        app.sourceURL.absoluteString);
+    return key.length ? key : (app.sourceURL.absoluteString ?: @"");
+}
+- (void)snapshotDidRefresh:(NSNotification *)note {
+    LCUpdaterSnapshot *snapshot =
+        [note.object isKindOfClass:[LCUpdaterSnapshot class]]
+            ? note.object
+            : [LCUpdaterService sharedService].latestSnapshot;
+    if (!snapshot || !self.isViewLoaded) {
+        return;
+    }
+    _displayMap = LCUpdaterSourceDisplayMap(snapshot);
+    NSString *bundle = LCTrimmedBundleIdentifier(
+        _bundleIdentifier.length ? _bundleIdentifier
+            : (_installed.bundleIdentifier.length
+                ? _installed.bundleIdentifier
+                : self.selectedSourceApp.bundleIdentifier)).lowercaseString;
+    LCAppUpdateMatch *newMatch = bundle.length
+        ? LCUpdaterMatchForBundleIdentifier(snapshot, bundle) : nil;
+    if (newMatch) {
+        _match = newMatch;
+        if (newMatch.installed) {
+            _installed = newMatch.installed;
+        }
+    } else if (!_directSource && bundle.length) {
+        _match = nil;
+    }
+    BOOL hadPicker = _sourceApps.count > 1;
+    if (_directSource || hadPicker) {
+        NSMutableArray<LCSourceApp *> *group = [NSMutableArray array];
+        if (hadPicker && bundle.length) {
+            for (LCSourceApp *candidate in snapshot.library) {
+                if ([LCTrimmedBundleIdentifier(candidate.bundleIdentifier)
+                        .lowercaseString isEqualToString:bundle]) {
+                    [group addObject:candidate];
+                }
+            }
+            _sourceApps = group.count > 1 ? [group copy] : nil;
+        }
+        // Rebind the picked source by exact source URL + bundle
+        // identity first, canonical source identity as fallback.
+        LCSourceApp *old = self.selectedSourceApp;
+        NSString *oldKey = [self sourceIdentityKeyForApp:old];
+        NSArray<LCSourceApp *> *pool = group.count ? group : snapshot.library;
+        LCSourceApp *rebound = nil;
+        for (NSUInteger pass = 0; pass < 2 && !rebound; pass++) {
+            for (LCSourceApp *candidate in pool) {
+                BOOL sameApp = bundle.length
+                    ? [LCTrimmedBundleIdentifier(candidate.bundleIdentifier)
+                          .lowercaseString isEqualToString:bundle]
+                    : [candidate.name isEqualToString:old.name ?: @""];
+                if (!sameApp) {
+                    continue;
+                }
+                BOOL sameSource = pass == 0
+                    ? [candidate.sourceURL.absoluteString
+                          isEqualToString:old.sourceURL.absoluteString ?: @""]
+                    : [oldKey isEqualToString:
+                          [self sourceIdentityKeyForApp:candidate] ?: @""];
+                if (sameSource) {
+                    rebound = candidate;
+                    break;
+                }
+            }
+        }
+        if (!rebound && group.count) {
+            id original = newMatch.targetResolution.targetSource.originalSource;
+            rebound = [original isKindOfClass:[LCSourceApp class]] &&
+                      [group containsObject:original]
+                ? original : group.firstObject;
+        }
+        if (rebound) {
+            self.selectedSourceApp = rebound;
+            _selectedSourceIndex = _sourceApps
+                ? (NSInteger)[_sourceApps indexOfObject:rebound] : -1;
+            if (_selectedSourceIndex == NSNotFound) {
+                _selectedSourceIndex = -1;
+            }
+            _versions = rebound.versions ?: @[];
+            _directSource = YES;
+            _resolution = LCUpdaterResolveSourceTarget(
+                LCUpdaterTargetSourceFromSourceApp(rebound),
+                _installed.version, _installed.buildVersion);
+            if (rebound.iconURL) {
+                _iconURL = rebound.iconURL;
+            }
+            self.appDescription = rebound.appDescription;
+            self.appSubtitle = rebound.subtitle;
+        } else {
+            // The source is gone from the refreshed library: do
+            // not keep showing (or unlocking) the stale capture.
+            self.selectedSourceApp = nil;
+            _sourceApps = nil;
+            _selectedSourceIndex = -1;
+            _directSource = NO;
+            _versions = newMatch.allVersions ?: @[];
+            _resolution = newMatch
+                ? LCUpdaterResolutionForMatch(newMatch)
+                : LCUpdaterResolveAggregateTarget(
+                      @[], _installed.version, _installed.buildVersion);
+        }
+    } else if (newMatch) {
+        // Aggregate installed page: follow the refreshed match,
+        // locked identity included.
+        _versions = newMatch.allVersions ?: @[];
+        _resolution = LCUpdaterResolutionForMatch(newMatch);
+        if (newMatch.sourceApp.iconURL) {
+            _iconURL = newMatch.sourceApp.iconURL;
+        }
+        self.appDescription = newMatch.sourceApp.appDescription;
+        self.appSubtitle = newMatch.sourceApp.subtitle;
+    } else if (bundle.length) {
+        _versions = @[];
+        _resolution = LCUpdaterResolveAggregateTarget(
+            @[], _installed.version, _installed.buildVersion);
+    }
+    [_expandedRows removeAllObjects];
+    [_translatedNotes removeAllObjects];
+    [_translationHidden removeAllObjects];
+    [_translatingRows removeAllObjects];
+    _collapsedVersionIndexes = nil;
+    if (_installed) {
+        [self refreshDetailNavigationButtons];
+    }
+    [self reloadAppHeader];
+    [self.tableView reloadData];
 }
 - (void)refreshDetailNavigationButtons {
     NSMutableArray<UIBarButtonItem *> *items = [NSMutableArray arrayWithObject:
@@ -6508,6 +6750,35 @@ typedef NS_ENUM(NSInteger, LCUpdaterVersionsSectionKind) {
     [self reloadAppHeader];
     [self.tableView reloadData];
 }
+/// The real locked source app behind this page, if unlocking is
+/// the way to a download: the picked source on a direct page, or
+/// the aggregate match's preserved locked source on the installed
+/// (aggregate) page, which has no selectedSourceApp.
+- (LCSourceApp *)lockedSourceApp {
+    if (_directSource) {
+        return LCUpdaterAppNeedsUnlock(self.selectedSourceApp)
+            ? self.selectedSourceApp : nil;
+    }
+    return LCUpdaterAppNeedsUnlock(_match.lockedSourceApp)
+        ? _match.lockedSourceApp : nil;
+}
+/// Locked app for one version row: on the aggregate page only
+/// rows belonging to the locked source offer Unlock.
+- (LCSourceApp *)lockedSourceAppForVersion:(LCSourceVersion *)version {
+    LCSourceApp *locked = [self lockedSourceApp];
+    if (!locked || _directSource) {
+        return locked;
+    }
+    if ([locked.versions containsObject:version]) {
+        return locked;
+    }
+    NSString *rowKey = LCUpdaterCanonicalJSONSourceKey(
+        version.sourceURL.absoluteString);
+    NSString *lockedKey = LCUpdaterCanonicalJSONSourceKey(
+        locked.sourceURL.absoluteString);
+    return rowKey.length && [rowKey isEqualToString:lockedKey ?: @""]
+        ? locked : nil;
+}
 - (void)reloadAppHeader {
     __weak typeof(self) weakSelf = self;
     void (^manageHandler)(void) = _installed ? ^{
@@ -6520,18 +6791,23 @@ typedef NS_ENUM(NSInteger, LCUpdaterVersionsSectionKind) {
     void (^primaryHandler)(void) = nil;
     NSString *latestLine = nil;
     LCSourceVersion *target = [self latestDownloadableVersion];
-    if (!target && _directSource &&
-        LCUpdaterAppNeedsUnlock(self.selectedSourceApp)) {
+    LCSourceApp *headerLockedApp = [self lockedSourceApp];
+    if (!target && headerLockedApp) {
         primaryTitle = LCLocalized(@"Unlock");
         __weak typeof(self) weakSelfUnlock = self;
-        LCSourceApp *lockedApp = self.selectedSourceApp;
+        LCSourceApp *lockedApp = headerLockedApp;
+        id targetOriginal = _resolution.targetCandidate.originalVersion;
+        LCSourceVersion *preferred =
+            [targetOriginal isKindOfClass:[LCSourceVersion class]]
+                ? targetOriginal : nil;
         primaryHandler = ^{
             LCUpdaterVersionsViewController *controller = weakSelfUnlock;
             if (!controller) return;
             LCUpdaterPresentUnlock(controller, lockedApp,
                 controller->_installed.version,
                 controller->_bundleIdentifier,
-                controller->_iconURL, controller->_installed.icon);
+                controller->_iconURL, controller->_installed.icon,
+                preferred);
         };
     } else if (target && (_directSource ||
                    _resolution.state == LCUpdaterTargetStateUpdate)) {
@@ -6945,8 +7221,9 @@ typedef NS_ENUM(NSInteger, LCUpdaterVersionsSectionKind) {
         [cell setTranslateTitle:nil];
         cell.translateHandler = nil;
     }
+    LCSourceApp *rowLockedApp = [self lockedSourceAppForVersion:version];
     BOOL needsUnlock = !rowResolution.hasAllowedDownload &&
-        LCUpdaterAppNeedsUnlock(self.selectedSourceApp);
+        rowLockedApp != nil;
     BOOL hasAction = rowResolution.hasAllowedDownload || needsUnlock;
     cell.actionButton.hidden = !hasAction;
     cell.actionButton.enabled = hasAction;
@@ -6970,7 +7247,7 @@ typedef NS_ENUM(NSInteger, LCUpdaterVersionsSectionKind) {
     NSString *capturedBundle = _bundleIdentifier;
     LCUpdaterSourceDisplayIdentity *capturedIdentity = sourceIdentity;
     NSURL *capturedIconURL = _iconURL;
-    LCSourceApp *capturedLockedApp = self.selectedSourceApp;
+    LCSourceApp *capturedLockedApp = rowLockedApp;
     BOOL capturedNeedsUnlock = needsUnlock;
     cell.actionHandler = ^{
         LCUpdaterVersionsViewController *controller = weakSelf;
@@ -6980,7 +7257,7 @@ typedef NS_ENUM(NSInteger, LCUpdaterVersionsSectionKind) {
         if (capturedNeedsUnlock) {
             LCUpdaterPresentUnlock(controller, capturedLockedApp,
                 capturedInstalled.version, capturedBundle,
-                capturedIconURL, capturedInstalled.icon);
+                capturedIconURL, capturedInstalled.icon, picked);
             return;
         }
         if (!capturedResolution.hasAllowedDownload) {
@@ -10361,8 +10638,12 @@ static void LCUpdaterConfigureSourceAppCellWithSourceLabel(
     LCSourceVersion *target = LCUpdaterTargetVersionForResolution(resolution);
     NSString *versionTo = LCUpdaterResolutionVersionString(
         resolution, app.latestVersion.displayVersion ?: LCLocalized(@"No Version Available"));
-    BOOL needsUnlock = !resolution.hasAllowedDownload &&
-        LCUpdaterAppNeedsUnlock(app);
+    // In the merged All view the representative may not be the
+    // locked member; the match preserves that identity.
+    LCSourceApp *unlockApp = LCUpdaterAppNeedsUnlock(app) ? app
+        : (showSourceName && LCUpdaterAppNeedsUnlock(match.lockedSourceApp)
+            ? match.lockedSourceApp : nil);
+    BOOL needsUnlock = !resolution.hasAllowedDownload && unlockApp != nil;
     NSString *actionTitle = needsUnlock ? LCLocalized(@"Unlock")
         : LCUpdaterResolutionActionTitle(resolution);
     NSString *secondary = nil;
@@ -10400,7 +10681,7 @@ static void LCUpdaterConfigureSourceAppCellWithSourceLabel(
     NSURL *capturedIconURL = app.iconURL;
     UIImage *capturedIcon = installed.icon;
     __weak UIViewController *weakController = controller;
-    LCSourceApp *capturedApp = app;
+    LCSourceApp *capturedApp = unlockApp ?: app;
     NSString *capturedInstalledVersion = installed.version;
     cell.actionHandler = needsUnlock
         ? ^{
@@ -10408,7 +10689,7 @@ static void LCUpdaterConfigureSourceAppCellWithSourceLabel(
             if (!host) { return; }
             LCUpdaterPresentUnlock(host, capturedApp,
                 capturedInstalledVersion, capturedBundle,
-                capturedIconURL, capturedIcon);
+                capturedIconURL, capturedIcon, capturedTarget);
         }
         : (capturedResolution.hasAllowedDownload
         ? ^{
@@ -11890,7 +12171,11 @@ measuredSourceHeadsForCurrentSurfacesWithViewport:(CGFloat)viewport {
                                                                               forIndexPath:indexPath];
     [cell configureName:app.name
                 version:LCUpdaterGridPlainVersion(resolution, version)
-                 status:(!resolution.hasAllowedDownload && LCUpdaterAppNeedsUnlock(app)) ? LCLocalized(@"Unlock")
+                 status:(!resolution.hasAllowedDownload &&
+                         (LCUpdaterAppNeedsUnlock(app) ||
+                          (showSource &&
+                           LCUpdaterAppNeedsUnlock(match.lockedSourceApp))))
+                     ? LCLocalized(@"Unlock")
                      : LCUpdaterResolutionGridStatus(resolution, installed)
                 iconURL:app.iconURL
                    icon:installed.icon];
@@ -13297,6 +13582,11 @@ static NSDictionary<NSString *, Class> *LCConfigBackupWhitelist(void) {
     // 1 = exporting a backup, 2 = importing one. Distinguishes the two
     // flows in the shared UIDocumentPickerDelegate callbacks below.
     NSInteger _configBackupMode;
+    // Update Alerts authorization as last read from the system, so
+    // the toggle reflects it instead of diverging (config restore
+    // ON-but-unauthorized, permission revoked in Settings).
+    BOOL _notifyAuthorizationKnown;
+    BOOL _notifyAuthorized;
 }
 - (void)viewDidLoad {
     [super viewDidLoad];
@@ -13319,6 +13609,28 @@ static NSDictionary<NSString *, Class> *LCConfigBackupWhitelist(void) {
     [super viewWillAppear:animated];
     [self refreshHeaderCard];
     [self.tableView reloadData];
+    [self refreshNotifyAuthorization];
+}
+- (void)refreshNotifyAuthorization {
+    __weak typeof(self) weakSelf = self;
+    LCUpdaterUpdateNotificationAuthorization(
+        ^(BOOL authorized, BOOL determined) {
+        (void)determined;
+        LCUpdaterTokenViewController *controller = weakSelf;
+        if (!controller ||
+            (controller->_notifyAuthorizationKnown &&
+             controller->_notifyAuthorized == authorized)) {
+            return;
+        }
+        controller->_notifyAuthorizationKnown = YES;
+        controller->_notifyAuthorized = authorized;
+        if (controller.isViewLoaded &&
+            [controller.tableView numberOfSections] > 7) {
+            [controller.tableView reloadRowsAtIndexPaths:
+                @[[NSIndexPath indexPathForRow:0 inSection:7]]
+                withRowAnimation:UITableViewRowAnimationNone];
+        }
+    });
 }
 - (void)viewDidLayoutSubviews {
     [super viewDidLayoutSubviews];
@@ -13811,8 +14123,15 @@ static NSDictionary<NSString *, Class> *LCConfigBackupWhitelist(void) {
         [self styleSettingsCell:cell];
         [self setSettingsRowIcon:cell symbol:@"bell.badge" tint:[UIColor systemOrangeColor]];
         cell.textLabel.text = LCLocalized(@"Update Alerts");
+        BOOL notifyEnabled = LCUpdaterNotifyUpdatesEnabled();
+        BOOL notifyUnauthorized = notifyEnabled &&
+            _notifyAuthorizationKnown && !_notifyAuthorized;
+        cell.detailTextLabel.text = notifyUnauthorized
+            ? LCLocalized(@"Notifications Are Off") : nil;
         UISwitch *toggle = [[UISwitch alloc] init];
-        toggle.on = LCUpdaterNotifyUpdatesEnabled();
+        // ON-but-unauthorized shows OFF: turning it on re-requests
+        // permission instead of silently staying enabled-but-dead.
+        toggle.on = notifyEnabled && !notifyUnauthorized;
         toggle.accessibilityLabel = LCLocalized(@"Update Alerts");
         [toggle addTarget:self action:@selector(notifyUpdatesToggled:)
          forControlEvents:UIControlEventValueChanged];
@@ -14163,9 +14482,16 @@ static NSDictionary<NSString *, Class> *LCConfigBackupWhitelist(void) {
     LCUpdaterRequestUpdateNotificationPermission(^(BOOL granted) {
         LCUpdaterTokenViewController *controller = weakSelf;
         LCUpdaterSetNotifyUpdatesEnabled(granted);
+        if (granted) {
+            // Enabling evaluates the current update set now instead
+            // of waiting for the next background wave.
+            LCUpdaterEvaluateUpdateNotification();
+        }
         if (!controller) {
             return;
         }
+        controller->_notifyAuthorizationKnown = YES;
+        controller->_notifyAuthorized = granted;
         [controller.tableView reloadData];
         if (!granted) {
             LCUpdaterNotifyHaptic(NO);
@@ -14428,6 +14754,13 @@ static NSDictionary<NSString *, Class> *LCConfigBackupWhitelist(void) {
         [[LCUpdaterAppDownloadManager sharedManager] pruneArchivesNow];
     }
     [[NSNotificationCenter defaultCenter] postNotificationName:LCUpdaterSourcesDidChangeNotification object:nil];
+    // A restored notify=ON reflects system authorization in the
+    // toggle (re-request on tap when unauthorized) and evaluates
+    // now when already authorized; it never prompts from restore.
+    [self refreshNotifyAuthorization];
+    if (LCUpdaterNotifyUpdatesEnabled()) {
+        LCUpdaterEvaluateUpdateNotification();
+    }
     __weak typeof(self) weakSelf = self;
     [[LCUpdaterService sharedService] refreshAllWithCompletion:^(LCUpdaterSnapshot *snapshot) {
         LCUpdaterTokenViewController *controller = weakSelf;

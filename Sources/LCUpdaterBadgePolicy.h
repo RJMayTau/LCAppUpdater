@@ -18,6 +18,9 @@ NS_ASSUME_NONNULL_BEGIN
 /// Fingerprint of the source currently registered for the path, or
 /// nil when no source is registered anymore (deleted/renamed).
 @property (nonatomic, copy, nullable) NSString *currentFingerprint;
+/// The tweak file is disabled (".disabled" rename): its updates
+/// are neither counted nor notified until it is re-enabled.
+@property (nonatomic, assign) BOOL disabled;
 @end
 
 /// A result is stale when its source is gone, or was re-identified
@@ -51,5 +54,17 @@ NSArray<NSString *> *LCUpdaterBadgeMergeStoreKeys(
 /// Badge observers are notified after pruning only when something
 /// was actually removed.
 BOOL LCUpdaterBadgeShouldNotifyAfterPrune(NSArray<NSString *> *staleKeys);
+
+/// Relative path with any trailing ".disabled" stripped, so toggling
+/// a tweak does not change its update identity.
+NSString *LCUpdaterTweakPathByStrippingDisabled(NSString *relativePath);
+
+/// Stable notification-dedupe identity for one tweak update:
+/// "tweak:<path>|<version>|<sha256>". The SHA is part of it because
+/// version-empty sources (direct/deb) can ship distinct payloads
+/// under the same empty version; without it they dedupe into one.
+NSString *LCUpdaterTweakUpdateIdentifier(NSString *relativePath,
+                                         NSString *_Nullable version,
+                                         NSString *_Nullable sha256);
 
 NS_ASSUME_NONNULL_END

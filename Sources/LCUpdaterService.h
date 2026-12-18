@@ -19,6 +19,10 @@ NSTimeInterval LCUpdaterSourceCacheTTL(void);
 + (instancetype)sharedService;
 
 @property (atomic, strong, nullable, readonly) LCUpdaterSnapshot *latestSnapshot;
+/// YES while a snapshot build (any refresh mode) is running.
+/// Notification coalescing waits on this leg like the tweak and
+/// plugin legs instead of announcing a partial set.
+@property (atomic, assign, readonly) BOOL refreshInFlight;
 
 - (NSArray<LCInstalledApp *> *)scanInstalledApps;
 
@@ -49,13 +53,16 @@ NSTimeInterval LCUpdaterSourceCacheTTL(void);
 - (void)setSourceEnabled:(BOOL)enabled forStatus:(LCSourceStatus *)status;
 
 /// Locked (paid) sources: the device UDID the user entered for
-/// unlocking (stored locally; sent only to sources the user
-/// unlocked, as ?udid= on refresh, and to their unlockURL).
+/// unlocking (stored locally; sent only over HTTPS, only to the
+/// exact configured source URL the user unlocked, as ?udid= on
+/// refresh, and to that source's unlockURL).
 - (nullable NSString *)deviceUDID;
-/// Redeem an unlock code: GET unlockURL + udid + &code=. On success
-/// the UDID is stored and the source is marked so refreshes carry
-/// ?udid= (which is what makes downloadURLs appear). Completion on
-/// the main queue; message is the server's msg when present.
+/// Redeem an unlock code: GET unlockURL + udid + &code= (HTTPS
+/// only). On success the UDID is stored and exactly sourceURL is
+/// authorized so its refreshes carry ?udid= (which is what makes
+/// downloadURLs appear); canonical variants (http/www/proxy) are
+/// not authorized, and removing the source revokes it. Completion
+/// on the main queue; message is the server's msg when present.
 - (void)redeemUnlockCode:(NSString *)code
                     udid:(NSString *)udid
                unlockURL:(NSURL *)unlockURL
