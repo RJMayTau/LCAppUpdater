@@ -9722,8 +9722,37 @@ measuredSourceHeadsForCurrentSurfacesWithViewport:(CGFloat)viewport {
                 if ([LCUpdaterSourceKeyForStatus(status) isEqualToString:key]) {
                     count = status.apps.count;
                     LCUpdaterSourceDisplayIdentity *identity = _displayMap[key];
-                    baseTitle = identity.wideDisplayName.length
-                        ? identity.wideDisplayName : status.name;
+                    if (status.isGitHub) {
+                        // Pill shows the repo name only ("CarCanvas (1)"),
+                        // not "CarCanvas · owner/CarCanvas". Owner is added
+                        // back only when another source has the same repo
+                        // name; accessibility keeps the full owner/repo.
+                        NSString *full = status.gitHubFullName.length
+                            ? status.gitHubFullName : status.name;
+                        NSArray<NSString *> *parts =
+                            [full componentsSeparatedByString:@"/"];
+                        NSString *repo = parts.lastObject.length
+                            ? parts.lastObject : full;
+                        NSUInteger sameRepo = 0;
+                        for (LCSourceStatus *other in _sources) {
+                            if (!other.isGitHub) {
+                                continue;
+                            }
+                            NSString *otherFull = other.gitHubFullName.length
+                                ? other.gitHubFullName : other.name;
+                            if ([otherFull.lastPathComponent
+                                    caseInsensitiveCompare:repo] == NSOrderedSame) {
+                                sameRepo++;
+                            }
+                        }
+                        baseTitle = (sameRepo > 1 && parts.count >= 2)
+                            ? [NSString stringWithFormat:@"%@ · %@",
+                               repo, parts[parts.count - 2]]
+                            : repo;
+                    } else {
+                        baseTitle = identity.wideDisplayName.length
+                            ? identity.wideDisplayName : status.name;
+                    }
                     accessibleBase = identity.accessibleLabel.length
                         ? identity.accessibleLabel
                         : [NSString stringWithFormat:@"%@, %@",
