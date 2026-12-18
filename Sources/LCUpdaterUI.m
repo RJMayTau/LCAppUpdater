@@ -17397,6 +17397,30 @@ static NSArray<LCUpdaterTweakItem *> *LCUpdaterAllTweakItemsOnDisk(void) {
     return all;
 }
 
+/// Long-press copy for a tweak's update source address (Hui
+/// 2026-12-18: Tweaks had no way to copy it, unlike the Sources
+/// list). GitHub sources copy owner/repo, direct/.deb copy the URL;
+/// nil when the tweak has no usable source.
+static UIContextMenuConfiguration *LCUpdaterTweakSourceCopyMenu(LCUpdaterTweakSource *source) {
+    BOOL github = [source.kind isEqualToString:@"github"];
+    NSString *value = github ? source.repo : source.urlString;
+    if (!value.length) {
+        return nil;
+    }
+    return [UIContextMenuConfiguration configurationWithIdentifier:nil
+        previewProvider:nil
+        actionProvider:^UIMenu *(__unused NSArray<UIMenuElement *> *suggestedActions) {
+            UIAction *copy = [UIAction actionWithTitle:github ? LCLocalized(@"Copy owner/repo") : LCLocalized(@"Copy URL")
+                image:[UIImage systemImageNamed:@"doc.on.doc"]
+                identifier:nil
+                handler:^(__unused UIAction *action) {
+                    [UIPasteboard generalPasteboard].string = value;
+                    LCUpdaterLightHaptic();
+                }];
+            return [UIMenu menuWithTitle:@"" children:@[copy]];
+        }];
+}
+
 @implementation LCUpdaterTweaksViewController {
     NSString *_folder; // nil = Tweaks root
     NSArray<LCUpdaterTweakItem *> *_tweaks;
@@ -17739,6 +17763,19 @@ static NSArray<LCUpdaterTweakItem *> *LCUpdaterAllTweakItemsOnDisk(void) {
             [weakSelf reload];
         }];
     [self.navigationController pushViewController:page animated:YES];
+}
+- (UIContextMenuConfiguration *)tableView:(UITableView *)tableView
+    contextMenuConfigurationForRowAtIndexPath:(NSIndexPath *)indexPath
+                                        point:(CGPoint)point {
+    (void)point;
+    if (tableView.isEditing || indexPath.section != 0 ||
+        indexPath.row >= (NSInteger)_tweaks.count) {
+        return nil;
+    }
+    LCUpdaterTweakItem *item = _tweaks[(NSUInteger)indexPath.row];
+    LCUpdaterTweakSource *source =
+        [[LCUpdaterTweakManager sharedManager] sourceForRelativePath:item.relativePath];
+    return LCUpdaterTweakSourceCopyMenu(source);
 }
 - (void)showErrorMessage:(NSString *)message completion:(nullable void (^)(void))completion {
     UIAlertController *alert = [UIAlertController alertControllerWithTitle:LCLocalized(@"Operation Failed")
@@ -19406,6 +19443,17 @@ static UIView *LCMakeTweakSummaryHeader(CGFloat width,
             }
             return;
     }
+}
+
+- (UIContextMenuConfiguration *)tableView:(UITableView *)tableView
+    contextMenuConfigurationForRowAtIndexPath:(NSIndexPath *)indexPath
+                                        point:(CGPoint)point {
+    (void)tableView; (void)point;
+    if ([self sectionKind:indexPath.section] != LCUpdaterTweakManageSectionSource ||
+        indexPath.row != LCUpdaterTweakManageSourceStatus) {
+        return nil;
+    }
+    return LCUpdaterTweakSourceCopyMenu(_source);
 }
 
 - (void)notifyChange {
