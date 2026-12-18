@@ -135,6 +135,12 @@ FOUNDATION_EXPORT NSString * const LCUpdaterTweakUpdatesDidChangeNotification;
 /// Stable identifiers ("tweak:<path>|<version>") for the same set
 /// availableTweakUpdateCount counts, for notification dedupe.
 - (NSArray<NSString *> *)availableTweakUpdateIdentifiers;
+/// Advisory background-check state for notification coalescing:
+/// running now, and whether a background check has ever completed
+/// (including "nothing checkable", which is authoritatively empty).
+/// Main queue only.
+@property (nonatomic, readonly) BOOL backgroundUpdateCheckRunning;
+@property (nonatomic, readonly) BOOL backgroundUpdateCheckCompleted;
 /// Background check of every registered tweak (root + folders) for the
 /// floating-button badge (1.5.21, Issue #26). Throttled to one run per
 /// 60 minutes and never overlapping; results land in sharedUpdateResults

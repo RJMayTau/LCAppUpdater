@@ -23,11 +23,13 @@ void LCUpdaterSetNotifyUpdatesEnabled(BOOL enabled);
 void LCUpdaterRequestUpdateNotificationPermission(
     void (^completion)(BOOL granted));
 
-/// Evaluate the currently known updates (latest snapshot + cached
-/// tweak results + plugin self-update) after a background check
-/// completes, and schedule one local notification when the set is
-/// new. No-op when disabled, empty, already notified, or when
-/// notification permission is not granted. Main queue only.
+/// Note that a background check leg (app refresh, tweak check, or
+/// plugin check) completed. Calls are coalesced with a ~3s
+/// debounce (waiting, bounded, for legs still running) so one wave
+/// posts at most one notification for the whole update set, when
+/// it is new. No-op when disabled, empty, already notified, or
+/// when notification permission is not granted; a partial/failed
+/// empty set never clears the dedupe fingerprint. Main queue only.
 void LCUpdaterEvaluateUpdateNotification(void);
 
 NS_ASSUME_NONNULL_END
