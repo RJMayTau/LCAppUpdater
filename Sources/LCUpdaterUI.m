@@ -2717,6 +2717,8 @@ static UIView *LCMakeTabHeader(CGFloat width,
 @property (nonatomic, copy) void (^actionHandler)(void);
 @property (nonatomic, copy) NSString *iconToken;
 @property (nonatomic, strong) UILabel *metaLabel; // size · date · notes first line
+@property (nonatomic, strong) NSLayoutConstraint *textTrailingToAction;
+@property (nonatomic, strong) NSLayoutConstraint *textTrailingToEdge;
 - (void)applyIcon:(UIImage *)icon;
 - (void)applyIconURL:(NSURL *)iconURL;
 - (void)setActionTitle:(NSString *)title style:(LCPillStyle)style;
@@ -2799,10 +2801,12 @@ static UIView *LCMakeTabHeader(CGFloat width,
             [text.leadingAnchor constraintEqualToAnchor:_iconView.trailingAnchor constant:kIconTextGap],
             [text.topAnchor constraintEqualToAnchor:self.contentView.topAnchor constant:kAppCellPaddingY],
             [text.bottomAnchor constraintEqualToAnchor:self.contentView.bottomAnchor constant:-kAppCellPaddingY],
-            [text.trailingAnchor constraintEqualToAnchor:_actionButton.leadingAnchor constant:-kTextButtonGap],
             [_actionButton.trailingAnchor constraintEqualToAnchor:self.contentView.trailingAnchor constant:-kCellMargin],
             [_actionButton.centerYAnchor constraintEqualToAnchor:self.contentView.centerYAnchor]
         ]];
+        _textTrailingToAction = [text.trailingAnchor constraintEqualToAnchor:_actionButton.leadingAnchor constant:-kTextButtonGap];
+        _textTrailingToEdge = [text.trailingAnchor constraintEqualToAnchor:self.contentView.trailingAnchor constant:-kCellMargin];
+        _textTrailingToAction.active = YES;
     }
     return self;
 }
@@ -2877,6 +2881,8 @@ static UIView *LCMakeTabHeader(CGFloat width,
         self.actionButton.enabled = NO;
     }
     self.actionButton.hidden = !hasAction;
+    _textTrailingToAction.active = hasAction;
+    _textTrailingToEdge.active = !hasAction;
     [self setMetaText:nil];
     self.actionButton.accessibilityLabel = nil;
     self.actionButton.accessibilityHint = hasAction
@@ -5286,7 +5292,7 @@ typedef NS_ENUM(NSInteger, LCUpdaterInstalledFilter) {
 /// Installed page, rebuilt to mirror Sources: status filter pills,
 /// one-row sort/layout/count toolbar, list/grid/card layouts sharing
 /// the browse layout preference. Tap opens version history; the list
-/// Manage pill and long-press context menu open the Manage page.
+/// Detail header gear and long-press context menu open the Manage page.
 @implementation LCUpdaterInstalledViewController {
     LCUpdaterSnapshot *_snapshot;
     NSString *_lastDisplaySignature;
@@ -5871,13 +5877,9 @@ typedef NS_ENUM(NSInteger, LCUpdaterInstalledFilter) {
            emphasizeNew:isUpdate
               secondary:nil
                  source:identity.wideDisplayName
-            actionTitle:LCLocalized(@"Manage")
+            actionTitle:nil
             actionStyle:LCPillStyleNeutral];
-    [cell setActionAccessibilityLabel:LCLocalizedFormat(@"Manage %@", installed.displayName)];
-    __weak typeof(self) weakSelf = self;
-    cell.actionHandler = ^{
-        [weakSelf showManagePageForApp:installed match:match];
-    };
+    cell.actionHandler = nil;
     return cell;
 }
 - (void)tableView:(UITableView *)tableView didSelectRowAtIndexPath:(NSIndexPath *)indexPath {
@@ -5913,13 +5915,13 @@ typedef NS_ENUM(NSInteger, LCUpdaterInstalledFilter) {
                    subtitle:status
                      source:identity.wideDisplayName
     detailsAccessibilityLabel:LCLocalizedFormat(@"%@, %@", installed.displayName, status)
-                actionTitle:LCLocalized(@"Manage")
+                actionTitle:nil
                 actionStyle:LCPillStyleNeutral
-    installAccessibilityLabel:LCLocalizedFormat(@"Manage %@", installed.displayName)
+    installAccessibilityLabel:nil
                     iconURL:installed.icon ? nil : match.sourceApp.iconURL
                        icon:installed.icon];
         cell.detailsHandler = ^{ [weakSelf openVersionsForItem:item]; };
-        cell.actionHandler = ^{ [weakSelf showManagePageForApp:installed match:match]; };
+        cell.actionHandler = nil;
         return cell;
     }
     NSString *gridStatus = status;

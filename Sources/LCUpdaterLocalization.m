@@ -143,7 +143,6 @@ static NSDictionary<NSString *, NSString *> *LCUpdaterChineseStrings(void) {
             @"Layout": @"布局",
             @"List": @"列表",
             @"Loading sources": @"正在加载软件源",
-            @"Manage %@": @"管理 %@",
             @"Name A–Z": @"名称 A–Z",
             @"Network request failed; using cache. %@": @"网络失败，已使用缓存。%@",
             @"No apps in this source": @"此源没有应用",
