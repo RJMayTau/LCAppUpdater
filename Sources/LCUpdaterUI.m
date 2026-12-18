@@ -2567,34 +2567,6 @@ static LCUpdaterAppDownloadRequest *LCUpdaterDownloadRequestForVersion(NSString 
         [ring.heightAnchor constraintEqualToConstant:64],
     ]];
 
-    _titleLabel = [[UILabel alloc] init];
-    _titleLabel.translatesAutoresizingMaskIntoConstraints = NO;
-    _titleLabel.font = LCScaledFont(16, UIFontWeightSemibold);
-    _titleLabel.textColor = [UIColor labelColor];
-    _titleLabel.numberOfLines = 1;
-    _titleLabel.lineBreakMode = NSLineBreakByTruncatingTail;
-    _titleLabel.adjustsFontForContentSizeCategory = YES;
-    _titleLabel.text = self.download.appName.length
-        ? self.download.appName : LCLocalized(@"Download App");
-    _detailLabel = [[UILabel alloc] init];
-    _detailLabel.translatesAutoresizingMaskIntoConstraints = NO;
-    _detailLabel.font = LCScaledFont(13, UIFontWeightRegular);
-    _detailLabel.textColor = [UIColor secondaryLabelColor];
-    _detailLabel.numberOfLines = 1;
-    _detailLabel.lineBreakMode = NSLineBreakByTruncatingTail;
-    _detailLabel.adjustsFontForContentSizeCategory = YES;
-    UIStackView *textStack = [[UIStackView alloc]
-        initWithArrangedSubviews:@[_titleLabel, _detailLabel]];
-    textStack.axis = UILayoutConstraintAxisVertical;
-    textStack.spacing = 3;
-    textStack.translatesAutoresizingMaskIntoConstraints = NO;
-    UIStackView *header = [[UIStackView alloc]
-        initWithArrangedSubviews:@[ring, textStack]];
-    header.axis = UILayoutConstraintAxisHorizontal;
-    header.spacing = 14;
-    header.alignment = UIStackViewAlignmentCenter;
-    header.translatesAutoresizingMaskIntoConstraints = NO;
-
 }
 - (void)refreshProgress {}
 - (void)pauseTapped {}
