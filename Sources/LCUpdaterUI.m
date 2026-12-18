@@ -268,6 +268,7 @@ static UIView *LCUpdaterPillRowWithControl(UIScrollView *pillScrollView,
     CGFloat _amount; // 0 = expanded, _expandedHeight = fully hidden
     BOOL _snapping;
     BOOL _snapTargetExpanded;
+    BOOL _restoreOnRelease;
 }
 - (instancetype)initWithStack:(UIView *)stack hostView:(UIView *)hostView {
     self = [super init];
@@ -496,7 +497,15 @@ static UIView *LCUpdaterPillRowWithControl(UIScrollView *pillScrollView,
     if (offset < -40) {
         // Deliberate pull-down past the top restores the header
         // (the way back when short content left it collapsed).
-        [self snapToAmount:0];
+        // While the finger is down, do not start (and on every
+        // scroll event restart) the snap animation — it fights
+        // the drag and the header crawls. Arm restore-on-release
+        // once; snapScrollView: settles it when the drag ends.
+        if (scrollView.isDragging) {
+            _restoreOnRelease = YES;
+        } else {
+            [self snapToAmount:0];
+        }
         return;
     }
     if (delta < 0 && !scrollView.isDragging && offset > maxOffset) {
@@ -517,6 +526,11 @@ static UIView *LCUpdaterPillRowWithControl(UIScrollView *pillScrollView,
     CGFloat maxOffset = scrollView.contentSize.height +
         scrollView.adjustedContentInset.top +
         scrollView.adjustedContentInset.bottom - scrollView.bounds.size.height;
+    if (_restoreOnRelease) {
+        _restoreOnRelease = NO;
+        [self snapToAmount:0];
+        return;
+    }
     if (offset <= 8 && (progress <= 0.5 || maxOffset > _expandedHeight)) {
         // Resting at the top: settle expanded, unless short
         // content was flicked mostly-collapsed (stays collapsed;
@@ -2756,7 +2770,7 @@ static UIView *LCMakeTabHeader(CGFloat width,
         [_actionButton addTarget:self action:@selector(handleAction) forControlEvents:UIControlEventTouchUpInside];
         // VoiceOver: the button is a separate element from the row itself.
         // Row tap opens version history; button tap installs/updates.
-        _actionButton.accessibilityHint = LCLocalized(@"会先确认，再下载并交给 LiveContainer");
+        _actionButton.accessibilityHint = LCLocalized(@"会先下载，下载完成后确认再交给 LiveContainer 安装");
         _metaLabel = [[UILabel alloc] init];
         _metaLabel.font = LCScaledFont(12, UIFontWeightRegular);
         _metaLabel.textColor = [UIColor secondaryLabelColor];
@@ -2865,7 +2879,7 @@ static UIView *LCMakeTabHeader(CGFloat width,
     [self setMetaText:nil];
     self.actionButton.accessibilityLabel = nil;
     self.actionButton.accessibilityHint = hasAction
-        ? LCLocalized(@"会先确认，再下载并交给 LiveContainer") : nil;
+        ? LCLocalized(@"会先下载，下载完成后确认再交给 LiveContainer 安装") : nil;
     self.actionButton.accessibilityElementsHidden = !hasAction;
 }
 - (void)prepareForReuse {
@@ -3470,7 +3484,7 @@ installAccessibilityLabel:(NSString * _Nullable)installLabel
         _sourceLabel.translatesAutoresizingMaskIntoConstraints = NO;
         _actionButton = LCMakePillButton(LCLocalized(@"安装"), LCPillStylePrimary);
         [_actionButton addTarget:self action:@selector(handleAction) forControlEvents:UIControlEventTouchUpInside];
-        _actionButton.accessibilityHint = LCLocalized(@"会先确认，再下载并交给 LiveContainer");
+        _actionButton.accessibilityHint = LCLocalized(@"会先下载，下载完成后确认再交给 LiveContainer 安装");
         [_actionButton setContentCompressionResistancePriority:UILayoutPriorityDefaultHigh
                                                        forAxis:UILayoutConstraintAxisHorizontal];
         UIStackView *text = [[UIStackView alloc] initWithArrangedSubviews:@[_nameLabel, _versionLabel, _subtitleLabel, _sourceLabel]];
@@ -3585,7 +3599,7 @@ installAccessibilityLabel:(NSString *)installLabel
     _actionButton.enabled = hasAction;
     _actionButton.accessibilityElementsHidden = !hasAction;
     _actionButton.accessibilityLabel = hasAction ? installLabel : nil;
-    _actionButton.accessibilityHint = hasAction ? LCLocalized(@"会先确认，再下载并交给 LiveContainer") : nil;
+    _actionButton.accessibilityHint = hasAction ? LCLocalized(@"会先下载，下载完成后确认再交给 LiveContainer 安装") : nil;
     [_detailsControl setDetailsAccessibilityLabel:detailsLabel];
     if (hasAction) {
         _detailsTrailingToEdge.active = NO;
@@ -3684,6 +3698,42 @@ LCUpdaterSourceDisplayMapWithMeasuredSurfaces(
 static NSDictionary<NSString *, LCUpdaterSourceDisplayIdentity *> *
 LCUpdaterSourceDisplayMap(LCUpdaterSnapshot *snapshot) {
     return LCUpdaterSourceDisplayMapWithMeasuredSurfaces(snapshot, nil, nil);
+}
+
+/// Display signature for snapshot dedupe: everything the Installed/
+/// Sources pages render, excluding refreshedAt/lastRefresh. Badge
+/// polling broadcasts a fresh snapshot every 4s; unchanged ticks
+/// must not rebuild pills or reloadData (visible churn while the
+/// manager is open).
+static NSString *LCUpdaterSnapshotDisplaySignature(LCUpdaterSnapshot *snapshot) {
+    if (!snapshot) { return nil; }
+    NSMutableString *sig = [NSMutableString string];
+    for (LCSourceStatus *status in LCUpdaterAllSourceStatuses(snapshot)) {
+        [sig appendFormat:@"S|%@|%@|%d|%@|%lu\n", status.name ?: @"",
+            status.url.absoluteString ?: @"", status.usedCache,
+            status.errorMessage ?: @"", (unsigned long)status.apps.count];
+        for (LCSourceApp *app in status.apps) {
+            [sig appendFormat:@"A|%@|%@|%@\n", app.bundleIdentifier ?: @"",
+                app.name ?: @"", app.latestVersion.version ?: @""];
+        }
+    }
+    for (LCInstalledApp *app in snapshot.installedApps) {
+        [sig appendFormat:@"I|%@|%@|%@|%@|%@\n", app.bundleIdentifier ?: @"",
+            app.version ?: @"", app.buildVersion ?: @"",
+            app.displayName ?: @"", app.remark ?: @""];
+    }
+    for (NSArray<LCAppUpdateMatch *> *matches in @[snapshot.updates ?: @[], snapshot.upToDate ?: @[]]) {
+        for (LCAppUpdateMatch *match in matches) {
+            [sig appendFormat:@"M|%@|%@|%@|%@\n",
+                match.installed.bundleIdentifier ?: @"",
+                match.installed.version ?: @"",
+                match.sourceApp.bundleIdentifier ?: @"",
+                match.sourceApp.latestVersion.version ?: @""];
+        }
+    }
+    [sig appendFormat:@"U|%lu|%lu\n", (unsigned long)snapshot.unmatchedApps.count,
+        (unsigned long)snapshot.updateCount];
+    return sig;
 }
 
 static NSString *LCUpdaterMeasuredVisibleHead(NSString *text, UIFont *font, CGFloat width) {
@@ -3964,7 +4014,7 @@ static LCPillStyle LCUpdaterResolutionActionStyle(LCUpdaterTargetResolution *res
 }
 
 static NSString *LCUpdaterInstallAccessibilityHint(void) {
-    return LCLocalized(@"会先确认，再下载并交给 LiveContainer");
+    return LCLocalized(@"会先下载，下载完成后确认再交给 LiveContainer 安装");
 }
 
 static NSString *LCUpdaterResolutionVersionString(LCUpdaterTargetResolution *resolution,
@@ -4997,6 +5047,9 @@ static void LCUpdaterPresentAlertFromController(UIViewController *preferred, UIA
         if (date.length) {
             [meta addObject:date];
         }
+        if (archived.sourceLabel.length) {
+            [meta addObject:archived.sourceLabel];
+        }
         [cell setMetaText:[meta componentsJoinedByString:@" · "]];
         [cell setActionAccessibilityLabel:LCLocalizedFormat(@"安装 %@ %@", archived.appName, archived.version)];
         __weak typeof(self) weakSelf = self;
@@ -5227,6 +5280,7 @@ typedef NS_ENUM(NSInteger, LCUpdaterInstalledFilter) {
 /// Manage pill and long-press context menu open the Manage page.
 @implementation LCUpdaterInstalledViewController {
     LCUpdaterSnapshot *_snapshot;
+    NSString *_lastDisplaySignature;
     NSDictionary<NSString *, LCUpdaterSourceDisplayIdentity *> *_displayMap;
     UISearchController *_search;
     LCUpdaterInstalledFilter _filter;
@@ -5432,10 +5486,18 @@ typedef NS_ENUM(NSInteger, LCUpdaterInstalledFilter) {
     }
 }
 - (void)applySnapshot:(LCUpdaterSnapshot *)snapshot {
-    _snapshot = snapshot;
-    _displayMap = LCUpdaterSourceDisplayMap(snapshot);
+    NSString *signature = LCUpdaterSnapshotDisplaySignature(snapshot);
     [_tableRefresh endRefreshing];
     [_collectionRefresh endRefreshing];
+    if (signature.length && [signature isEqualToString:_lastDisplaySignature]) {
+        // Badge-poll tick with no display change. Keep the old
+        // snapshot object: displayed items are its objects and
+        // statusOfItem: identity-checks against _snapshot.updates.
+        return;
+    }
+    _snapshot = snapshot;
+    _lastDisplaySignature = signature;
+    _displayMap = LCUpdaterSourceDisplayMap(snapshot);
     [self rebuildItems];
     [self refreshWarningHeader];
     [self reloadContent];
@@ -7059,6 +7121,7 @@ static NSString *LCUpdaterBrowseEntryStableKey(LCSourceApp *app) {
     LCUpdaterBrowseStateResolution *_browseState;
     NSDictionary<NSString *, LCUpdaterSourceDisplayIdentity *> *_displayMap;
     NSString *_displayMapSignature;
+    NSString *_lastDisplaySignature;
     NSUInteger _snapshotGeneration;
     NSMutableDictionary<NSString *, LCUpdaterTargetResolution *> *_resolutionCache;
     NSMutableDictionary<NSString *, NSValue *> *_sizeCache;
@@ -7451,6 +7514,14 @@ static NSString *LCUpdaterBrowseEntryStableKey(LCSourceApp *app) {
 }
 
 - (void)applySnapshot:(LCUpdaterSnapshot *)snapshot {
+    NSString *signature = LCUpdaterSnapshotDisplaySignature(snapshot);
+    if (!_retrying && signature.length &&
+        [signature isEqualToString:_lastDisplaySignature]) {
+        [_tableRefresh endRefreshing];
+        [_collectionRefresh endRefreshing];
+        return; // badge-poll tick with no display change
+    }
+    _lastDisplaySignature = signature;
     NSString *previousKey = [_selectedSourceKey copy];
     BOOL wasRetrying = _retrying;
     id focusedBefore = UIAccessibilityFocusedElement(
@@ -11388,7 +11459,7 @@ static void LCUpdaterOpenSourceManagement(UITabBarController *tabs) {
         _detailLabel.translatesAutoresizingMaskIntoConstraints = NO;
         _actionButton = LCMakePillButton(LCLocalized(@"更新"), LCPillStylePrimary);
         [_actionButton addTarget:self action:@selector(handleAction) forControlEvents:UIControlEventTouchUpInside];
-        _actionButton.accessibilityHint = LCLocalized(@"点按后会先确认，再更新这个插件");
+        _actionButton.accessibilityHint = LCLocalized(@"点按后会先下载，下载完成后确认再更新这个插件");
         _enableSwitch = [[UISwitch alloc] init];
         [_enableSwitch addTarget:self action:@selector(handleSwitch) forControlEvents:UIControlEventValueChanged];
         UIStackView *text = [[UIStackView alloc] initWithArrangedSubviews:@[_titleLabel, _detailLabel]];

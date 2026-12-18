@@ -852,6 +852,18 @@ willPerformHTTPRedirection:(NSHTTPURLResponse *)response
             (NSTimeInterval)fileStat.st_mtimespec.tv_sec +
             (NSTimeInterval)fileStat.st_mtimespec.tv_nsec / 1000000000.0];
         archived.bundleIdentifier = LCSafeString(entry[@"bundleIdentifier"]);
+        NSString *canonicalSource = LCSafeString(entry[@"canonicalSourceURL"]);
+        if (canonicalSource.length) {
+            NSURL *sourceURL = [NSURL URLWithString:canonicalSource];
+            NSString *host = sourceURL.host.lowercaseString;
+            if ([host isEqualToString:@"github.com"] &&
+                sourceURL.pathComponents.count >= 3) {
+                archived.sourceLabel = [NSString stringWithFormat:@"%@/%@",
+                    sourceURL.pathComponents[1], sourceURL.pathComponents[2]];
+            } else if (host.length) {
+                archived.sourceLabel = host;
+            }
+        }
         [out addObject:archived];
     }
     // Newest first.

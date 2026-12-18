@@ -54,6 +54,9 @@ typedef NS_ENUM(NSInteger, LCUpdaterAppDownloadState) {
 @property (nonatomic, assign) int64_t size;
 @property (nonatomic, strong, nullable) NSDate *modifiedDate;
 @property (nonatomic, copy, nullable) NSString *bundleIdentifier;
+/// Human-readable origin derived from the index canonical source
+/// URL (GitHub owner/repo, else host); nil for legacy archives.
+@property (nonatomic, copy, nullable) NSString *sourceLabel;
 @end
 
 /// One download (in progress, paused, failed, or finished).
