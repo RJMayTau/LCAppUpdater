@@ -1,0 +1,48 @@
+#import <Foundation/Foundation.h>
+#import "LCUpdaterDownloadSpeedPolicy.h"
+#import "LCUpdaterIPAInfo.h"
+#include <math.h>
+static int fails=0;
+#define CHECK(c) do{if(!(c)){NSLog(@"FAIL %s",#c);fails++;}}while(0)
+// Build a minimal stored-method zip with one entry.
+static NSData *MakeZip(NSString *name, NSData *data){
+ NSMutableData *out=[NSMutableData data];
+ uint32_t crc=0; // parser does not verify crc
+ struct __attribute__((packed)){uint32_t sig;uint16_t ver,flags,method,time,date;uint32_t crc,comp,uncomp;uint16_t nl,el;} lh={0x04034b50,20,0,0,0,0,crc,(uint32_t)data.length,(uint32_t)data.length,(uint16_t)name.length,0};
+ [out appendBytes:&lh length:sizeof(lh)];[out appendData:[name dataUsingEncoding:NSUTF8StringEncoding]];[out appendData:data];
+ NSUInteger cdOffset=out.length;
+ struct __attribute__((packed)){uint32_t sig;uint16_t vmade,vneed,flags,method,time,date;uint32_t crc,comp,uncomp;uint16_t nl,el,cl,disk;uint16_t iattr;uint32_t eattr,local;} cd={0x02014b50,20,20,0,0,0,0,crc,(uint32_t)data.length,(uint32_t)data.length,(uint16_t)name.length,0,0,0,0,0,0};
+ [out appendBytes:&cd length:sizeof(cd)];[out appendData:[name dataUsingEncoding:NSUTF8StringEncoding]];
+ NSUInteger cdSize=out.length-cdOffset;
+ struct __attribute__((packed)){uint32_t sig;uint16_t disk,cddisk,entries,total;uint32_t size,offset;uint16_t comment;} eo={0x06054b50,0,0,1,1,(uint32_t)cdSize,(uint32_t)cdOffset,0};
+ [out appendBytes:&eo length:sizeof(eo)];
+ return out;
+}
+int main(void){@autoreleasepool{
+ CHECK(fabs(LCUpdaterSmoothedSpeed(0,100)-100)<0.001);
+ CHECK(fabs(LCUpdaterSmoothedSpeed(100,200)-130)<0.001);
+ CHECK(LCUpdaterSmoothedSpeed(100,0)==100);
+ CHECK(LCUpdaterSmoothedSpeed(0,-5)==0);
+ CHECK(fabs(LCUpdaterDownloadETASeconds(50,150,10)-10)<0.001);
+ CHECK(LCUpdaterDownloadETASeconds(0,0,10)==-1);
+ CHECK(LCUpdaterDownloadETASeconds(0,100,0)==-1);
+ CHECK(LCUpdaterDownloadETASeconds(100,100,10)==0);
+ NSDictionary *plist=@{@"CFBundleIdentifier":@"com.example.app",@"CFBundleShortVersionString":@"2.3.4",@"CFBundleVersion":@"56",@"CFBundleDisplayName":@"Example",@"MinimumOSVersion":@"15.0"};
+ NSData *pd=[NSPropertyListSerialization dataWithPropertyList:plist format:NSPropertyListBinaryFormat_v1_0 options:0 error:nil];
+ NSString *path=[NSTemporaryDirectory() stringByAppendingPathComponent:@"lc-test.ipa"];
+ [MakeZip(@"Payload/Example.app/Info.plist",pd) writeToFile:path atomically:YES];
+ LCUpdaterIPAInfo *info=LCUpdaterReadIPAInfo(path);
+ CHECK(info!=nil);
+ CHECK([info.bundleIdentifier isEqualToString:@"com.example.app"]);
+ CHECK([info.version isEqualToString:@"2.3.4"]);
+ CHECK([info.buildVersion isEqualToString:@"56"]);
+ CHECK([info.minimumOSVersion isEqualToString:@"15.0"]);
+ CHECK(info.fileSize>0);
+ // Nested appex plist must not be picked; garbage nil.
+ [MakeZip(@"Payload/Example.app/PlugIns/X.appex/Info.plist",pd) writeToFile:path atomically:YES];
+ CHECK(LCUpdaterReadIPAInfo(path)==nil);
+ [@"not a zip" writeToFile:path atomically:YES encoding:NSUTF8StringEncoding error:nil];
+ CHECK(LCUpdaterReadIPAInfo(path)==nil);
+ if(fails){NSLog(@"%d failures",fails);return 1;}
+ NSLog(@"speed/ipa tests passed");return 0;
+}}

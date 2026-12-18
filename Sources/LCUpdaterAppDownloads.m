@@ -23,6 +23,7 @@
 // Copyright (c) 2026 LCAppUpdater contributors. MIT License.
 
 #import "LCUpdaterAppDownloads.h"
+#import "LCUpdaterDownloadSpeedPolicy.h"
 #import "LCUpdaterArchivePolicy.h"
 #import "LCUpdaterArchiveProvenance.h"
 #import "LCUpdaterArchiveStore.h"
@@ -456,6 +457,8 @@ static NSError *LCUpdaterDownloadCancelledError(void); // defined with the deleg
 /// also calls didCompleteWithError: for that cancel, which must not
 /// finalize the download — the resume-data block owns the transition.
 @property (nonatomic, assign) BOOL pausing;
+@property (nonatomic, assign) NSTimeInterval lastSpeedSampleTime;
+@property (nonatomic, assign) int64_t lastSpeedSampleBytes;
 @end
 
 @implementation LCUpdaterArchivedIPA
@@ -483,6 +486,7 @@ static NSError *LCUpdaterDownloadCancelledError(void); // defined with the deleg
     }
     return -1;
 }
+- (double)etaSeconds { return LCUpdaterDownloadETASeconds(self.receivedBytes,self.expectedBytes,self.speedBytesPerSecond); }
 - (BOOL)canResume {
     if (self.state != LCUpdaterAppDownloadStatePaused) {
         return NO;
@@ -1477,7 +1481,7 @@ willPerformHTTPRedirection:(NSHTTPURLResponse *)response
                     [self postChangeNotification];
                     return;
                 }
-                download.state = LCUpdaterAppDownloadStatePaused;
+                download.state = LCUpdaterAppDownloadStatePaused; download.speedBytesPerSecond = 0; download.lastSpeedSampleTime = 0;
                 if (resumeData.length) {
                     [self storeResumeData:resumeData forDownload:download];
                 } else {
@@ -1509,6 +1513,7 @@ willPerformHTTPRedirection:(NSHTTPURLResponse *)response
             resumeData = [self resumeDataForDownload:download];
         }
         download.state = LCUpdaterAppDownloadStateDownloading;
+        download.speedBytesPerSecond = 0; download.lastSpeedSampleTime = 0; download.lastSpeedSampleBytes = 0;
         download.errorMessage = nil;
         // Re-register: failed downloads left _byURL in completeDownload:,
         // and a resumed download must be findable again (a second
@@ -1743,6 +1748,19 @@ totalBytesExpectedToWrite:(int64_t)totalBytesExpectedToWrite {
         LCUpdaterAppDownload *download = self->_byTask[downloadTask];
         if (!download || download.state != LCUpdaterAppDownloadStateDownloading) {
             return;
+        }
+        NSTimeInterval now = [NSDate timeIntervalSinceReferenceDate];
+        if (download.lastSpeedSampleTime > 0 && now > download.lastSpeedSampleTime && totalBytesWritten >= download.lastSpeedSampleBytes) {
+            double dt = now - download.lastSpeedSampleTime;
+            if (dt >= 0.25) {
+                double sample = (double)(totalBytesWritten - download.lastSpeedSampleBytes) / dt;
+                download.speedBytesPerSecond = LCUpdaterSmoothedSpeed(download.speedBytesPerSecond, sample);
+                download.lastSpeedSampleTime = now;
+                download.lastSpeedSampleBytes = totalBytesWritten;
+            }
+        } else {
+            download.lastSpeedSampleTime = now;
+            download.lastSpeedSampleBytes = totalBytesWritten;
         }
         download.receivedBytes = totalBytesWritten;
         if (totalBytesExpectedToWrite > 0) {

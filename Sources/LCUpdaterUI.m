@@ -13,6 +13,8 @@
 #import "LCUpdaterArchivePolicy.h"
 #import "LCUpdaterCore.h"
 #import "LCUpdaterDownloadURLPolicy.h"
+#import "LCUpdaterDownloadSpeedPolicy.h"
+#import "LCUpdaterIPAInfo.h"
 #import "LCUpdaterLocalization.h"
 #import "LCUpdaterLog.h"
 #import "LCUpdaterNotifications.h"
@@ -1282,6 +1284,24 @@ static NSString *LCFormatSize(NSNumber *size) {
     return [NSString stringWithFormat:@"%.1f %@", rounded, units[unit - 1]];
 }
 
+static NSString *LCFormatSpeed(double bps) {
+    if (!(bps > 0)) return nil;
+    NSString *size = LCFormatSize(@((long long)llround(bps)));
+    return size.length ? [size stringByAppendingString:@"/s"] : nil;
+}
+static NSString *LCFormatETA(double seconds) {
+    if (!(seconds >= 0)) return nil;
+    long long s = llround(seconds);
+    if (s < 60) return LCLocalizedFormat(@"%lld sec left", s);
+    if (s < 3600) return LCLocalizedFormat(@"%lld min left", (s + 59) / 60);
+    return LCLocalizedFormat(@"%lld hr %lld min left", s / 3600, (s % 3600 + 59) / 60);
+}
+static NSString *LCUpdaterSpeedETAText(double bps, double eta) {
+    NSString *speed = LCFormatSpeed(bps);
+    if (!speed) return nil;
+    NSString *etaText = LCFormatETA(eta);
+    return etaText.length ? [NSString stringWithFormat:@"%@ · %@", speed, etaText] : speed;
+}
 static NSString *LCFormatDateTime(NSDate *date) {
     if (!date) { return nil; }
     static NSDateFormatter *fmt;
@@ -2267,6 +2287,8 @@ static NSString * const kOnboardingSeenKey = @"LCAppUpdaterOnboardingSeen";
 @property (nonatomic, copy, nullable) NSString *fromVersion;
 @property (nonatomic, copy, nullable) NSString *toVersion;
 @property (nonatomic, copy, nullable) NSString *metaLine;
+@property (nonatomic, copy, nullable) NSString *ipaInfoLine;
+@property (nonatomic, assign) BOOL ipaInfoWarning;
 @property (nonatomic, strong, nullable) NSAttributedString *notesText;
 @property (nonatomic, copy, nullable) NSString *footnote;
 @property (nonatomic, copy) NSString *confirmTitle;
@@ -2463,6 +2485,16 @@ static NSString * const kOnboardingSeenKey = @"LCAppUpdaterOnboardingSeen";
         meta.adjustsFontForContentSizeCategory = YES;
         meta.text = self.metaLine;
         [rows addObject:meta];
+    }
+    if (self.ipaInfoLine.length) {
+        UILabel *info = [[UILabel alloc] init];
+        info.translatesAutoresizingMaskIntoConstraints = NO;
+        info.font = LCScaledFont(12, UIFontWeightRegular);
+        info.textColor = self.ipaInfoWarning ? [UIColor systemOrangeColor] : [UIColor secondaryLabelColor];
+        info.numberOfLines = 0;
+        info.adjustsFontForContentSizeCategory = YES;
+        info.text = self.ipaInfoLine;
+        [rows addObject:info];
     }
     UITextView *notes = nil;
     if (self.notesText.length) {
@@ -2755,6 +2787,8 @@ static void LCUpdaterConfirmInstall(UIViewController *host,
                                     NSString *confirmTitle,
                                     NSURL * _Nullable iconURL,
                                     UIImage * _Nullable iconImage,
+                                    NSString * _Nullable ipaPath,
+                                    NSString * _Nullable expectedBundleIdentifier,
                                     void (^onConfirm)(void)) {
     NSMutableArray<NSString *> *meta = [NSMutableArray array];
     NSString *size = LCFormatSize(version.size);
@@ -2775,7 +2809,54 @@ static void LCUpdaterConfirmInstall(UIViewController *host,
     sheet.iconURL = iconURL;
     sheet.iconImage = iconImage;
     sheet.onConfirm = onConfirm;
-    LCUpdaterPresentConfirmSheet(host, sheet);
+    if (!ipaPath.length) {
+        LCUpdaterPresentConfirmSheet(host, sheet);
+        return;
+    }
+    // Pre-install IPA info: parse the actual package (bounded, off
+    // main) so bundle/version/size shown are the file's, not only
+    // what the source declared; flag mismatches.
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+        LCUpdaterIPAInfo *info = LCUpdaterReadIPAInfo(ipaPath);
+        dispatch_async(dispatch_get_main_queue(), ^{
+            if (info) {
+                NSMutableArray<NSString *> *lines = [NSMutableArray array];
+                if (info.bundleIdentifier.length) {
+                    [lines addObject:LCLocalizedFormat(@"Bundle ID: %@", info.bundleIdentifier)];
+                }
+                NSMutableArray<NSString *> *ver = [NSMutableArray array];
+                if (info.version.length) { [ver addObject:info.version]; }
+                if (info.buildVersion.length && ![info.buildVersion isEqualToString:info.version]) {
+                    [ver addObject:[NSString stringWithFormat:@"(%@)", info.buildVersion]];
+                }
+                NSString *size = LCFormatSize(@(info.fileSize));
+                if (size.length) { [ver addObject:size]; }
+                if (info.minimumOSVersion.length) {
+                    [ver addObject:LCLocalizedFormat(@"iOS %@+", info.minimumOSVersion)];
+                }
+                if (ver.count) {
+                    [lines addObject:LCLocalizedFormat(@"IPA: %@", [ver componentsJoinedByString:@" · "])];
+                }
+                BOOL warning = NO;
+                if (expectedBundleIdentifier.length && info.bundleIdentifier.length &&
+                    ![info.bundleIdentifier.lowercaseString isEqualToString:expectedBundleIdentifier.lowercaseString]) {
+                    warning = YES;
+                    [lines addObject:LCLocalized(@"Warning: bundle ID differs from the source listing.")];
+                }
+                NSString *declared = toVersion;
+                if ([declared hasPrefix:@"v"] || [declared hasPrefix:@"V"]) declared = [declared substringFromIndex:1];
+                if (declared.length && info.version.length &&
+                    ![info.version isEqualToString:declared] &&
+                    ![info.buildVersion isEqualToString:declared]) {
+                    warning = YES;
+                    [lines addObject:LCLocalizedFormat(@"Warning: IPA version %@ differs from the source listing %@.", info.version, toVersion)];
+                }
+                sheet.ipaInfoLine = [lines componentsJoinedByString:@"\n"];
+                sheet.ipaInfoWarning = warning;
+            }
+            LCUpdaterPresentConfirmSheet(host, sheet);
+        });
+    });
 }
 
 static void LCUpdaterDownloadThenInstall(UIViewController *host,
@@ -2962,6 +3043,7 @@ static UIViewController *LCUpdaterMakeWaitingCard(NSString *title, NSString *mes
     BOOL _finished;
     BOOL _indeterminate;
     int64_t _manualReceived;
+    double _manualSpeed; NSTimeInterval _manualSampleTime; int64_t _manualSampleBytes;
     int64_t _manualExpected;
     NSString *_manualStatus;
     UIButton *_pauseButton;
@@ -3028,7 +3110,7 @@ static UIViewController *LCUpdaterMakeWaitingCard(NSString *title, NSString *mes
     _detailLabel.translatesAutoresizingMaskIntoConstraints = NO;
     _detailLabel.font = LCScaledFont(13, UIFontWeightRegular);
     _detailLabel.textColor = [UIColor secondaryLabelColor];
-    _detailLabel.numberOfLines = 1;
+    _detailLabel.numberOfLines = 2;
     _detailLabel.textAlignment = NSTextAlignmentCenter;
     _detailLabel.lineBreakMode = NSLineBreakByTruncatingTail;
     _detailLabel.adjustsFontForContentSizeCategory = YES;
@@ -3147,6 +3229,11 @@ static UIViewController *LCUpdaterMakeWaitingCard(NSString *title, NSString *mes
 - (void)updateManualReceived:(int64_t)received
                     expected:(int64_t)expected
                       status:(NSString *)status {
+    NSTimeInterval now = [NSDate timeIntervalSinceReferenceDate];
+    if (_manualSampleTime > 0 && now - _manualSampleTime >= 0.25 && received >= _manualSampleBytes) {
+        _manualSpeed = LCUpdaterSmoothedSpeed(_manualSpeed, (double)(received - _manualSampleBytes) / (now - _manualSampleTime));
+        _manualSampleTime = now; _manualSampleBytes = received;
+    } else if (_manualSampleTime == 0) { _manualSampleTime = now; _manualSampleBytes = received; }
     _manualReceived = received;
     _manualExpected = expected;
     _manualStatus = [status copy];
@@ -3187,6 +3274,10 @@ static UIViewController *LCUpdaterMakeWaitingCard(NSString *title, NSString *mes
     } else if (received.length) {
         [parts addObject:received];
     }
+    NSString *speedText = download
+        ? LCUpdaterSpeedETAText(download.speedBytesPerSecond, download.etaSeconds)
+        : LCUpdaterSpeedETAText(_manualSpeed, LCUpdaterDownloadETASeconds(_manualReceived, _manualExpected, _manualSpeed));
+    if (speedText.length) { [parts addObject:speedText]; }
     _detailLabel.text = parts.count
         ? [parts componentsJoinedByString:@" · "]
         : LCLocalized(@"Downloading…");
@@ -3251,7 +3342,9 @@ static NSString *LCUpdaterDownloadProgressText(LCUpdaterAppDownload *download) {
         NSString *expected = LCFormatSize(@(download.expectedBytes));
         NSString *fraction = (received.length && expected.length)
             ? [NSString stringWithFormat:@" · %@ / %@", received, expected] : @"";
-        return LCLocalizedFormat(@"Downloading… %ld%%%@", (long)lround(download.progress * 100), fraction);
+        NSString *speed = LCUpdaterSpeedETAText(download.speedBytesPerSecond, download.etaSeconds);
+        return LCLocalizedFormat(@"Downloading… %ld%%%@%@", (long)lround(download.progress * 100), fraction,
+            speed.length ? [@" · " stringByAppendingString:speed] : @"");
     }
     NSString *received = LCFormatSize(@(download.receivedBytes));
     return received.length
@@ -3544,7 +3637,7 @@ static void LCUpdaterDownloadThenInstallWithOptions(UIViewController *host,
                     }
                     LCUpdaterConfirmInstall(presenter, appName, fromVersion,
                                             toVersion, version, sourceIdentity,
-                                            confirmTitle, iconURL, iconImage, handoff);
+                                            confirmTitle, iconURL, iconImage, fileURL.path, bundleIdentifier, handoff);
                 });
             }];
         }];
@@ -3588,7 +3681,7 @@ static void LCUpdaterDownloadThenInstallWithOptions(UIViewController *host,
                         if (presenter) {
                             LCUpdaterConfirmInstall(presenter, appName, fromVersion,
                                                     toVersion, version, sourceIdentity,
-                                                    confirmTitle, iconURL, iconImage, installArchived);
+                                                    confirmTitle, iconURL, iconImage, archived.path, bundleIdentifier, installArchived);
                         }
                     } else {
                         installArchived();
@@ -8409,7 +8502,7 @@ static void LCUpdaterPresentAlertFromController(UIViewController *preferred, UIA
         }
     }
     __weak typeof(self) weakSelf = self;
-    LCUpdaterConfirmInstall(self, archived.appName, installedVersion, archived.version, nil, nil, LCLocalized(@"Install"), nil, installedIcon, ^{
+    LCUpdaterConfirmInstall(self, archived.appName, installedVersion, archived.version, nil, nil, LCLocalized(@"Install"), nil, installedIcon, archived.filePath, archived.bundleIdentifier, ^{
         LCUpdaterDownloadsViewController *controller = weakSelf;
         if (!controller) {
             return;

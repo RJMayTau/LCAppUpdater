@@ -230,3 +230,9 @@ xcrun clang \
   -o "$UNLOCK_POLICY_OUT"
 
 "$UNLOCK_POLICY_OUT"
+
+SPEED_IPA_OUT="${TMPDIR:-/tmp}/lcappupdater-speed-ipa-tests"
+xcrun clang -fobjc-arc -framework Foundation -I "$ROOT/Sources" \
+  "$ROOT/Sources/LCUpdaterDownloadSpeedPolicy.m" "$ROOT/Sources/LCUpdaterIPAInfo.m" \
+  "$ROOT/Tests/LCUpdaterSpeedIPAInfoTests.m" -lz -o "$SPEED_IPA_OUT"
+"$SPEED_IPA_OUT"
