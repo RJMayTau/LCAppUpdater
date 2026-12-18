@@ -4,6 +4,7 @@
 #import "LCUpdaterCore.h"
 #import "LCUpdaterAppDownloads.h"
 #import "LCUpdaterLog.h"
+#import "LCUpdaterNotifications.h"
 #import "LCUpdaterService.h"
 #import "LCUpdaterUI.h"
 #import "LCUpdaterSelfUpdate.h"
@@ -236,7 +237,11 @@ NSString *LCUpdaterHomePath(void) {
         if (!LCUpdaterIsHostUI()) {
             return;
         }
-        [[LCUpdaterSelfUpdate sharedUpdater] checkForUpdateForced:NO completion:nil];
+        [[LCUpdaterSelfUpdate sharedUpdater] checkForUpdateForced:NO
+            completion:^(__unused LCUpdaterSelfUpdateInfo *info,
+                         __unused NSError *error) {
+                LCUpdaterEvaluateUpdateNotification();
+            }];
         // 1.5.21 (Issue #26): managed tweak updates feed the same
         // badge; check them in the background too (60-min throttle
         // inside, results shared with the Tweaks tab).
@@ -267,7 +272,11 @@ NSString *LCUpdaterHomePath(void) {
                 // long-lived LiveContainer still badges a new release.
                 // checkForUpdateForced:NO throttles to one network
                 // check per 30 minutes.
-                [[LCUpdaterSelfUpdate sharedUpdater] checkForUpdateForced:NO completion:nil];
+                [[LCUpdaterSelfUpdate sharedUpdater] checkForUpdateForced:NO
+                    completion:^(__unused LCUpdaterSelfUpdateInfo *info,
+                                 __unused NSError *error) {
+                        LCUpdaterEvaluateUpdateNotification();
+                    }];
                 [[LCUpdaterTweakManager sharedManager] checkAllTweakUpdatesInBackgroundIfNeeded];
             }
         }];
@@ -293,6 +302,7 @@ NSString *LCUpdaterHomePath(void) {
             return;
         }
         [[LCUpdaterUI sharedUI] updateBadgeWithSnapshot:snapshot];
+        LCUpdaterEvaluateUpdateNotification();
     }];
 }
 
