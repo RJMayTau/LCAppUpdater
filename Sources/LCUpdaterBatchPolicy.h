@@ -58,6 +58,22 @@ FOUNDATION_EXPORT NSString * _Nullable LCUpdaterSourceEntryKey(
 FOUNDATION_EXPORT NSString * _Nullable LCUpdaterCanonicalJSONSourceKey(
     NSString * _Nullable value);
 
+/// Dedupe keys for already-configured JSON sources, for import /
+/// recommended-source checks. Configured URLs key by canonical
+/// identity directly — NOT through LCUpdaterSourceEntryKey, whose
+/// batch-entry parsing reclassifies some configured JSON URLs
+/// (e.g. a github.com/owner/repo-shaped URL) as GitHub entries and
+/// would miss the duplicate. Non-http entries (local files) key by
+/// exact string under a "raw:" prefix, which can never collide
+/// with a canonical "json:" key.
+FOUNDATION_EXPORT NSSet<NSString *> *LCUpdaterExistingJSONSourceKeys(
+    NSArray<NSString *> * _Nullable urlStrings);
+
+/// YES when `urlString` is already among the configured sources
+/// whose keys LCUpdaterExistingJSONSourceKeys produced.
+FOUNDATION_EXPORT BOOL LCUpdaterJSONSourceIsConfigured(
+    NSString * _Nullable urlString, NSSet<NSString *> *existingKeys);
+
 /// Merge a stored JSON-source list (the LCAltStoreSourceURLs
 /// shape): one entry per canonical source at its first
 /// occurrence's position, preferring an https/direct spelling

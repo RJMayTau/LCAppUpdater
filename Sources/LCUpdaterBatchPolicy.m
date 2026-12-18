@@ -612,6 +612,35 @@ NSString *LCUpdaterSourceEntryKey(NSString *kind, NSString *value) {
     return entry[LCUpdaterSourceEntryKeyKey];
 }
 
+NSSet<NSString *> *LCUpdaterExistingJSONSourceKeys(
+    NSArray<NSString *> *urlStrings) {
+    NSMutableSet<NSString *> *keys = [NSMutableSet set];
+    for (NSString *value in urlStrings ?: @[]) {
+        if (![value isKindOfClass:[NSString class]]) {
+            continue;
+        }
+        NSString *text = LCBatchTrimmed(value);
+        if (text.length == 0) {
+            continue;
+        }
+        NSString *key = LCUpdaterCanonicalJSONSourceKey(text)
+            ?: [@"raw:" stringByAppendingString:text];
+        [keys addObject:key];
+    }
+    return keys;
+}
+
+BOOL LCUpdaterJSONSourceIsConfigured(NSString *urlString,
+                                     NSSet<NSString *> *existingKeys) {
+    NSString *text = LCBatchTrimmed(urlString);
+    if (text.length == 0 || existingKeys.count == 0) {
+        return NO;
+    }
+    NSString *key = LCUpdaterCanonicalJSONSourceKey(text)
+        ?: [@"raw:" stringByAppendingString:text];
+    return [existingKeys containsObject:key];
+}
+
 static void LCBatchCollectJSONValue(id value,
                                     NSMutableArray *entries,
                                     NSUInteger *invalidCount);

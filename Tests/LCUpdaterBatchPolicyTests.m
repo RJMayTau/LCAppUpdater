@@ -252,6 +252,28 @@ int main(void) {
             @"https://quarksources.github.io/quantumsource%2F%2F.json")],
         @"percent-encoded recommended source dedupes, %2F stays distinct");
 
+    // Configured-source dedupe keys use canonical identity
+    // directly: a configured github.com/owner/repo-shaped JSON URL
+    // (which batch-entry parsing reclassifies as a GitHub entry)
+    // still dedupes its http/www spelling, and a non-http entry
+    // can never false-match a canonical key.
+    NSSet<NSString *> *configuredKeys = LCUpdaterExistingJSONSourceKeys(@[
+        @"http://www.github.com/acme/apps",
+        @"file:///tmp/local.json",
+        @"ghraw:bebound/altgallery/master/all-apps-proxy.json",
+    ]);
+    failures += LCCheck(
+        LCUpdaterJSONSourceIsConfigured(
+            @"https://github.com/acme/apps/", configuredKeys) &&
+        LCUpdaterJSONSourceIsConfigured(
+            @"file:///tmp/local.json", configuredKeys) &&
+        !LCUpdaterJSONSourceIsConfigured(
+            @"https://raw.githubusercontent.com/bebound/AltGallery/master/all-apps-proxy.json",
+            configuredKeys) &&
+        !LCUpdaterJSONSourceIsConfigured(
+            @"https://ipa.cypwn.xyz/cypwn.json", configuredKeys),
+        @"configured JSON sources dedupe by canonical identity");
+
     // Canonical source identity: spellings of the same source
     // share one key (the AltGallery duplicate: recommended raw URL
     // vs an earlier spelling of the same file).

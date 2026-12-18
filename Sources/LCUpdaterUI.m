@@ -4013,31 +4013,20 @@ typedef NS_ENUM(NSInteger, LCUpdaterSourceHealth) {
 - (void)dealloc {
     [[NSNotificationCenter defaultCenter] removeObserver:self];
 }
-/// Normalized dedupe keys (plus exact strings, for local-file
-/// sources that have no batch key) of the configured JSON sources.
+/// Canonical dedupe keys of the configured JSON sources.
 - (NSSet<NSString *> *)existingSourceKeys {
-    NSMutableSet<NSString *> *keys = [NSMutableSet set];
+    NSMutableArray<NSString *> *strings = [NSMutableArray array];
     for (NSURL *url in [[LCUpdaterService sharedService] jsonSourceURLs]) {
-        NSString *key = LCUpdaterSourceEntryKey(
-            LCUpdaterSourceEntryKindJSON, url.absoluteString);
-        if (key.length) {
-            [keys addObject:key];
-        }
         if (url.absoluteString.length) {
-            [keys addObject:[@"json:" stringByAppendingString:url.absoluteString]];
+            [strings addObject:url.absoluteString];
         }
     }
-    return keys;
+    return LCUpdaterExistingJSONSourceKeys(strings);
 }
 - (BOOL)sourceIsAdded:(NSDictionary<NSString *, NSString *> *)source
         existingKeys:(NSSet<NSString *> *)existingKeys {
-    NSString *url = source[LCUpdaterRecommendedSourceURLKey];
-    NSString *key = LCUpdaterSourceEntryKey(
-        LCUpdaterSourceEntryKindJSON, url);
-    if (key.length && [existingKeys containsObject:key]) {
-        return YES;
-    }
-    return [existingKeys containsObject:[@"json:" stringByAppendingString:url ?: @""]];
+    return LCUpdaterJSONSourceIsConfigured(
+        source[LCUpdaterRecommendedSourceURLKey], existingKeys);
 }
 - (void)refreshState {
     NSSet<NSString *> *existingKeys = [self existingSourceKeys];
@@ -11147,7 +11136,7 @@ LCUpdaterDetectSourcesInText(NSString *text) {
                     LCUpdaterSourceEntryKindKey: LCUpdaterSourceEntryKindJSON,
                     LCUpdaterSourceEntryValueKey: fileURL,
                     LCUpdaterSourceEntryKeyKey:
-                        [@"json:" stringByAppendingString:fileURL],
+                        [@"raw:" stringByAppendingString:fileURL],
                 };
             }
         }
@@ -11372,19 +11361,14 @@ LCUpdaterDetectSourcesInText(NSString *text) {
 - (void)updatePreview {
     _placeholder.hidden = _textView.text.length > 0;
     LCUpdaterService *service = [LCUpdaterService sharedService];
-    NSMutableSet<NSString *> *existingKeys = [NSMutableSet set];
+    NSMutableArray<NSString *> *configuredURLs = [NSMutableArray array];
     for (NSURL *url in [service jsonSourceURLs]) {
-        NSString *key = LCUpdaterSourceEntryKey(
-            LCUpdaterSourceEntryKindJSON, url.absoluteString);
-        if (key.length) {
-            [existingKeys addObject:key];
-        }
         if (url.absoluteString.length) {
-            // Local-file sources have no batch key; dedupe by URL.
-            [existingKeys addObject:
-                [@"json:" stringByAppendingString:url.absoluteString]];
+            [configuredURLs addObject:url.absoluteString];
         }
     }
+    NSMutableSet<NSString *> *existingKeys =
+        [LCUpdaterExistingJSONSourceKeys(configuredURLs) mutableCopy];
     for (LCGitHubRepo *repo in [service gitHubRepos]) {
         NSString *key = LCUpdaterSourceEntryKey(
             LCUpdaterSourceEntryKindGitHub, repo.fullName);
@@ -11538,19 +11522,14 @@ static void LCUpdaterImportSourcesFromClipboard(UIViewController *host) {
         return;
     }
     LCUpdaterService *service = [LCUpdaterService sharedService];
-    NSMutableSet<NSString *> *existingKeys = [NSMutableSet set];
+    NSMutableArray<NSString *> *configuredURLs = [NSMutableArray array];
     for (NSURL *url in [service jsonSourceURLs]) {
-        NSString *key = LCUpdaterSourceEntryKey(
-            LCUpdaterSourceEntryKindJSON, url.absoluteString);
-        if (key.length) {
-            [existingKeys addObject:key];
-        }
         if (url.absoluteString.length) {
-            // Local-file sources have no batch key; dedupe by URL.
-            [existingKeys addObject:
-                [@"json:" stringByAppendingString:url.absoluteString]];
+            [configuredURLs addObject:url.absoluteString];
         }
     }
+    NSMutableSet<NSString *> *existingKeys =
+        [LCUpdaterExistingJSONSourceKeys(configuredURLs) mutableCopy];
     for (LCGitHubRepo *repo in [service gitHubRepos]) {
         NSString *key = LCUpdaterSourceEntryKey(
             LCUpdaterSourceEntryKindGitHub, repo.fullName);
