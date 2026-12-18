@@ -15,6 +15,15 @@
 
 static const NSUInteger LCUpdaterDefaultAppArchiveKeepCount = 2;
 
+/// Bundle IDs store/compare trimmed (padded IDs are the same app).
+static NSString *LCUpdaterTrimmedBundleID(NSString *bundleIdentifier) {
+    if (![bundleIdentifier isKindOfClass:[NSString class]]) {
+        return nil;
+    }
+    return [bundleIdentifier stringByTrimmingCharactersInSet:
+        [NSCharacterSet whitespaceAndNewlineCharacterSet]];
+}
+
 BOOL LCUpdaterConfigNumberIsValid(id stored) {
     if (![stored isKindOfClass:[NSNumber class]]) {
         return NO;
@@ -565,7 +574,8 @@ NSArray<LCUpdaterArchivePlanEntry *> *LCUpdaterPlanArchivePruning(
                                 bundlePath:(NSString *)bundlePath
                      installationSucceeded:(BOOL)installationSucceeded {
     LCUpdaterInstalledAppMarker *marker = [[LCUpdaterInstalledAppMarker alloc] init];
-    marker.bundleIdentifier = bundleIdentifier ?: @"";
+    marker.bundleIdentifier =
+        LCUpdaterTrimmedBundleID(bundleIdentifier) ?: @"";
     marker.installationDate = installationDate;
     marker.bundlePath = bundlePath;
     marker.installationSucceeded = installationSucceeded;
@@ -578,6 +588,8 @@ static BOOL LCUpdaterInstallHandoffMatches(
     NSDate *handoffDate,
     NSArray<LCUpdaterInstalledAppMarker *> *markers,
     BOOL requireSuccess) {
+    expectedBundleIdentifier =
+        LCUpdaterTrimmedBundleID(expectedBundleIdentifier);
     if (!handoffDate || expectedBundleIdentifier.length == 0) {
         return NO;
     }
@@ -585,7 +597,8 @@ static BOOL LCUpdaterInstallHandoffMatches(
         if (!marker.installationDate || marker.bundleIdentifier.length == 0) {
             continue;
         }
-        if ([marker.bundleIdentifier caseInsensitiveCompare:expectedBundleIdentifier] != NSOrderedSame) {
+        if ([LCUpdaterTrimmedBundleID(marker.bundleIdentifier)
+                caseInsensitiveCompare:expectedBundleIdentifier] != NSOrderedSame) {
             continue;
         }
         if ([marker.installationDate compare:handoffDate] != NSOrderedAscending &&
@@ -616,7 +629,8 @@ NSString *LCUpdaterObservedInstalledBundleIdentifier(id infoBundleIdentifier,
     if (![infoBundleIdentifier isKindOfClass:[NSString class]]) {
         return nil;
     }
-    NSString *bundle = (NSString *)infoBundleIdentifier;
+    NSString *bundle =
+        LCUpdaterTrimmedBundleID((NSString *)infoBundleIdentifier);
     return bundle.length ? bundle : nil;
 }
 
@@ -634,7 +648,8 @@ BOOL LCUpdaterInstalledBundleIsUsable(
                     handoffDate:(NSDate *)handoffDate {
     LCUpdaterPendingHandoffSummary *summary = [[LCUpdaterPendingHandoffSummary alloc] init];
     summary.path = path ?: @"";
-    summary.bundleIdentifier = bundleIdentifier;
+    summary.bundleIdentifier =
+        LCUpdaterTrimmedBundleID(bundleIdentifier);
     summary.handoffDate = handoffDate;
     return summary;
 }
@@ -691,7 +706,8 @@ BOOL LCUpdaterParseInstallHandoffRecord(
             return NO;
         }
         if ([(NSString *)rawBundle length] > 0) {
-            bundleIdentifier = (NSString *)rawBundle;
+            bundleIdentifier =
+                LCUpdaterTrimmedBundleID((NSString *)rawBundle);
         }
     }
 

@@ -228,16 +228,70 @@ static NSString *LCBatchGitHubRawKey(NSString *host,
     if ([repo.lowercaseString hasSuffix:@".git"]) {
         repo = [repo substringToIndex:repo.length - 4];
     }
-    // refs/heads/<branch> and refs/tags/<tag> spell the same ref
-    // as the bare name in a raw URL.
+    // refs/heads/<branch> spells the same ref as the bare branch
+    // name in a raw URL. refs/tags/<tag> does not: a branch and a
+    // tag can share a name and serve different files, so the tag
+    // spelling keeps its refs/tags prefix and stays distinct from
+    // both the bare name and the branch spelling.
     if (rest.count >= 4 && [rest[0] isEqualToString:@"refs"] &&
-        ([rest[1] isEqualToString:@"heads"] ||
-         [rest[1] isEqualToString:@"tags"])) {
+        [rest[1] isEqualToString:@"heads"]) {
         rest = [rest subarrayWithRange:NSMakeRange(2, rest.count - 2)];
     }
     return [NSString stringWithFormat:@"ghraw:%@/%@/%@",
         owner.lowercaseString, repo.lowercaseString,
         [rest componentsJoinedByString:@"/"]];
+}
+
+/// YES when the URL carries a port that is not its own scheme's
+/// default (http:80 / https:443). https://host:80 and
+/// http://host:443 are non-default endpoints and stay distinct.
+static BOOL LCBatchHasNonDefaultPort(NSURLComponents *components,
+                                     NSString *scheme) {
+    NSInteger port = components.port.integerValue;
+    if (port <= 0) {
+        return NO;
+    }
+    return !(([scheme isEqualToString:@"http"] && port == 80) ||
+             ([scheme isEqualToString:@"https"] && port == 443));
+}
+
+static BOOL LCBatchHasUserinfo(NSURLComponents *components) {
+    return components.percentEncodedUser.length > 0 ||
+        components.percentEncodedPassword.length > 0;
+}
+
+/// Normalized query for dedupe keys. Items sort by their full
+/// spelling only when every key is unique: with a repeated key
+/// (?a=1&a=2 vs ?a=2&a=1) the order can be significant to the
+/// server, so repeated-key queries keep their original order.
+static NSString *LCBatchNormalizedQuery(NSString *query) {
+    if (query.length == 0) {
+        return nil;
+    }
+    NSMutableArray<NSString *> *items = [NSMutableArray array];
+    NSMutableSet<NSString *> *keys = [NSMutableSet set];
+    BOOL repeatedKey = NO;
+    for (NSString *item in [query componentsSeparatedByString:@"&"]) {
+        if (item.length == 0) {
+            continue;
+        }
+        NSString *normalized =
+            LCBatchNormalizedPercentEncoding(item, NO);
+        NSString *key = [normalized componentsSeparatedByString:@"="]
+            .firstObject ?: @"";
+        if ([keys containsObject:key]) {
+            repeatedKey = YES;
+        }
+        [keys addObject:key];
+        [items addObject:normalized];
+    }
+    if (items.count == 0) {
+        return nil;
+    }
+    if (!repeatedKey) {
+        [items sortUsingSelector:@selector(compare:)];
+    }
+    return [items componentsJoinedByString:@"&"];
 }
 
 NSString *LCUpdaterCanonicalJSONSourceKey(NSString *value) {
@@ -269,26 +323,40 @@ NSString *LCUpdaterCanonicalJSONSourceKey(NSString *value) {
         LCBatchPathSegments(components.percentEncodedPath ?: @"");
     // Proxy-prefixed URL (https://gh-proxy.example/https://…):
     // the embedded URL is the source; the proxy is transport.
-    // Only unwrap when the whole path is one embedded http(s) URL.
+    // Only unwrap when the whole path is one embedded http(s) URL
+    // AND the outer URL carries nothing of its own: an outer query,
+    // userinfo, or non-default port can change what the proxy
+    // serves, so those spellings keep their own identity instead
+    // of collapsing onto the embedded URL.
     NSString *path = components.percentEncodedPath ?: @"";
     NSString *embedded = [path hasPrefix:@"/"]
         ? [path substringFromIndex:1] : path;
     NSString *embeddedLower = embedded.lowercaseString;
-    if ([embeddedLower hasPrefix:@"http://"] ||
-        [embeddedLower hasPrefix:@"https://"]) {
+    if (([embeddedLower hasPrefix:@"http://"] ||
+         [embeddedLower hasPrefix:@"https://"]) &&
+        components.percentEncodedQuery.length == 0 &&
+        !LCBatchHasUserinfo(components) &&
+        !LCBatchHasNonDefaultPort(components, scheme)) {
         NSString *inner = LCUpdaterCanonicalJSONSourceKey(embedded);
         if (inner.length) {
             return inner;
         }
     }
-    NSString *rawKey = LCBatchGitHubRawKey(host, segments);
+    // GitHub-raw / jsDelivr spellings merge only without userinfo
+    // or a non-default port: those distinguish the endpoint, and
+    // the plain host key below preserves them instead of dropping
+    // them into the shared raw key.
+    NSString *rawKey = (!LCBatchHasUserinfo(components) &&
+                        !LCBatchHasNonDefaultPort(components, scheme))
+        ? LCBatchGitHubRawKey(host, segments) : nil;
     if (rawKey.length) {
         // A query on a raw file (cache-buster / token) still
         // distinguishes it, same as any other source URL.
-        NSString *query = components.percentEncodedQuery;
+        NSString *query =
+            LCBatchNormalizedQuery(components.percentEncodedQuery);
         if (query.length) {
             return [NSString stringWithFormat:@"json:%@?%@",
-                rawKey, LCBatchNormalizedPercentEncoding(query, NO)];
+                rawKey, query];
         }
         return [@"json:" stringByAppendingString:rawKey];
     }
@@ -297,9 +365,10 @@ NSString *LCUpdaterCanonicalJSONSourceKey(NSString *value) {
     }
     NSMutableString *key = [NSMutableString stringWithString:@"json:https://"];
     NSString *user = components.percentEncodedUser;
-    if (user.length) {
-        [key appendString:LCBatchNormalizedPercentEncoding(user, NO)];
-        NSString *password = components.percentEncodedPassword;
+    NSString *password = components.percentEncodedPassword;
+    if (user.length || password.length) {
+        [key appendString:
+            LCBatchNormalizedPercentEncoding(user ?: @"", NO)];
         if (password.length) {
             [key appendFormat:@":%@",
                 LCBatchNormalizedPercentEncoding(password, NO)];
@@ -307,39 +376,57 @@ NSString *LCUpdaterCanonicalJSONSourceKey(NSString *value) {
         [key appendString:@"@"];
     }
     [key appendString:host];
-    NSInteger port = components.port.integerValue;
-    if (port > 0 && port != 80 && port != 443) {
-        [key appendFormat:@":%ld", (long)port];
+    if (LCBatchHasNonDefaultPort(components, scheme)) {
+        [key appendFormat:@":%ld", (long)components.port.integerValue];
     }
     if (segments.count) {
         [key appendFormat:@"/%@", [segments componentsJoinedByString:@"/"]];
     }
-    NSString *query = components.percentEncodedQuery;
+    NSString *query =
+        LCBatchNormalizedQuery(components.percentEncodedQuery);
     if (query.length) {
-        NSMutableArray<NSString *> *items = [NSMutableArray array];
-        for (NSString *item in [query componentsSeparatedByString:@"&"]) {
-            if (item.length) {
-                [items addObject:
-                    LCBatchNormalizedPercentEncoding(item, NO)];
-            }
-        }
-        [items sortUsingSelector:@selector(compare:)];
-        if (items.count) {
-            [key appendFormat:@"?%@",
-                [items componentsJoinedByString:@"&"]];
-        }
+        [key appendFormat:@"?%@", query];
     }
     return key;
 }
 
+/// Survivor preference among duplicate spellings of one source:
+/// direct https beats direct http beats a proxy spelling, so a
+/// merge never keeps the weaker transport just because it was
+/// stored first. Lower is better; ties keep the first spelling.
+static NSInteger LCBatchSpellingRank(NSString *text) {
+    NSURL *url = [NSURL URLWithString:
+        [text stringByReplacingOccurrencesOfString:@" "
+                                        withString:@"%20"]];
+    NSString *scheme = url.scheme.lowercaseString;
+    if (!([scheme isEqualToString:@"http"] ||
+          [scheme isEqualToString:@"https"])) {
+        return 0;
+    }
+    NSInteger rank = [scheme isEqualToString:@"http"] ? 1 : 0;
+    NSString *path = url.path ?: @"";
+    NSString *embedded = [path hasPrefix:@"/"]
+        ? [path substringFromIndex:1] : path;
+    NSString *embeddedLower = embedded.lowercaseString;
+    if ([embeddedLower hasPrefix:@"http://"] ||
+        [embeddedLower hasPrefix:@"https://"]) {
+        rank += 2; // proxy-prefixed: transport, not the source
+    }
+    return rank;
+}
+
 NSArray *LCUpdaterMergedJSONSourceEntries(NSArray *stored, BOOL *changed) {
     NSMutableArray *merged = [NSMutableArray array];
-    NSMutableSet<NSString *> *seen = [NSMutableSet set];
+    NSMutableDictionary<NSString *, NSNumber *> *indexByKey =
+        [NSMutableDictionary dictionary];
+    NSMutableDictionary<NSString *, NSNumber *> *rankByKey =
+        [NSMutableDictionary dictionary];
     BOOL dropped = NO;
     for (id item in [stored isKindOfClass:[NSArray class]] ? stored : @[]) {
         NSString *key = nil;
+        NSString *text = nil;
         if ([item isKindOfClass:[NSString class]]) {
-            NSString *text = LCBatchTrimmed(item);
+            text = LCBatchTrimmed(item);
             key = LCUpdaterCanonicalJSONSourceKey(text);
             if (!key.length && text.length) {
                 // Local-file and other non-http entries: exact
@@ -348,11 +435,21 @@ NSArray *LCUpdaterMergedJSONSourceEntries(NSArray *stored, BOOL *changed) {
             }
         }
         if (key.length) {
-            if ([seen containsObject:key]) {
+            NSNumber *existing = indexByKey[key];
+            if (existing) {
                 dropped = YES;
+                // Keep the first occurrence's position, but let a
+                // stronger spelling (https/direct) replace a weaker
+                // survivor (http/proxy) in place.
+                NSInteger rank = LCBatchSpellingRank(text);
+                if (rank < rankByKey[key].integerValue) {
+                    merged[existing.unsignedIntegerValue] = item;
+                    rankByKey[key] = @(rank);
+                }
                 continue;
             }
-            [seen addObject:key];
+            indexByKey[key] = @(merged.count);
+            rankByKey[key] = @(LCBatchSpellingRank(text));
         }
         [merged addObject:item];
     }
@@ -364,7 +461,8 @@ NSArray *LCUpdaterMergedJSONSourceEntries(NSArray *stored, BOOL *changed) {
 
 NSArray *LCUpdaterMergedGitHubRepoEntries(NSArray *stored, BOOL *changed) {
     NSMutableArray *merged = [NSMutableArray array];
-    NSMutableSet<NSString *> *seen = [NSMutableSet set];
+    NSMutableDictionary<NSString *, NSNumber *> *indexByKey =
+        [NSMutableDictionary dictionary];
     BOOL dropped = NO;
     for (id item in [stored isKindOfClass:[NSArray class]] ? stored : @[]) {
         NSString *key = nil;
@@ -386,11 +484,38 @@ NSArray *LCUpdaterMergedGitHubRepoEntries(NSArray *stored, BOOL *changed) {
             }
         }
         if (key.length) {
-            if ([seen containsObject:key]) {
+            NSNumber *existing = indexByKey[key];
+            if (existing) {
                 dropped = YES;
+                // The survivor keeps its own fields, but a linked
+                // bundle ID / display name recorded only on the
+                // dropped duplicate must not be lost in the merge.
+                NSDictionary *survivor =
+                    merged[existing.unsignedIntegerValue];
+                NSMutableDictionary *filled = nil;
+                for (NSString *field in @[@"bundleIdentifier",
+                                          @"displayName"]) {
+                    id kept = survivor[field];
+                    id offered = ((NSDictionary *)item)[field];
+                    BOOL keptUsable =
+                        [kept isKindOfClass:[NSString class]] &&
+                        LCBatchTrimmed(kept).length > 0;
+                    BOOL offeredUsable =
+                        [offered isKindOfClass:[NSString class]] &&
+                        LCBatchTrimmed(offered).length > 0;
+                    if (!keptUsable && offeredUsable) {
+                        if (!filled) {
+                            filled = [survivor mutableCopy];
+                        }
+                        filled[field] = offered;
+                    }
+                }
+                if (filled) {
+                    merged[existing.unsignedIntegerValue] = filled;
+                }
                 continue;
             }
-            [seen addObject:key];
+            indexByKey[key] = @(merged.count);
         }
         [merged addObject:item];
     }
@@ -683,8 +808,11 @@ LCUpdaterAutoLinkPlan *LCUpdaterPlanAutoLinks(
     LCUpdaterAutoLinkPlan *plan = [[LCUpdaterAutoLinkPlan alloc] init];
     NSMutableSet<NSString *> *linked = [NSMutableSet set];
     for (NSString *bundleID in alreadyLinkedBundleIdentifiers ?: [NSSet set]) {
-        if ([bundleID isKindOfClass:[NSString class]] && bundleID.length) {
-            [linked addObject:bundleID.lowercaseString];
+        // Bundle IDs compare trimmed: a padded ID from a source or
+        // a stored binding is the same app, never a distinct one.
+        NSString *trimmed = LCBatchTrimmed(bundleID);
+        if (trimmed.length) {
+            [linked addObject:trimmed.lowercaseString];
         }
     }
     // bundleID (lowercase) -> {candidateKey -> binding}
@@ -694,10 +822,10 @@ LCUpdaterAutoLinkPlan *LCUpdaterPlanAutoLinks(
         if (![candidate isKindOfClass:[NSDictionary class]]) {
             continue;
         }
-        NSString *bundleID = candidate[@"bundleID"];
+        NSString *bundleID = LCBatchTrimmed(candidate[@"bundleID"]);
         NSString *key = candidate[@"key"];
         id binding = candidate[@"binding"];
-        if (![bundleID isKindOfClass:[NSString class]] || !bundleID.length ||
+        if (!bundleID.length ||
             ![key isKindOfClass:[NSString class]] || !key.length ||
             ![binding isKindOfClass:[NSDictionary class]]) {
             continue;
@@ -714,8 +842,9 @@ LCUpdaterAutoLinkPlan *LCUpdaterPlanAutoLinks(
     }
     NSMutableArray *links = [NSMutableArray array];
     NSMutableSet<NSString *> *counted = [NSMutableSet set];
-    for (NSString *bundleID in unmatchedBundleIdentifiers ?: @[]) {
-        if (![bundleID isKindOfClass:[NSString class]] || !bundleID.length) {
+    for (NSString *rawBundleID in unmatchedBundleIdentifiers ?: @[]) {
+        NSString *bundleID = LCBatchTrimmed(rawBundleID);
+        if (!bundleID.length) {
             continue;
         }
         NSString *lower = bundleID.lowercaseString;

@@ -30,6 +30,14 @@ NSURL * _Nullable LCSafeURL(id _Nullable value, NSURL * _Nullable baseURL);
 NSString *LCSHA256Hex(NSString *string);
 NSString *LCSHA256HexOfData(NSData *data);
 
+/// Bundle ID with surrounding whitespace removed (nil stays nil,
+/// whitespace-only becomes @""). Sources and stored records pad
+/// bundle IDs in the wild; every grouping/matching path compares
+/// the trimmed form so a padded ID neither merges distinct apps
+/// under a whitespace key nor fails to match its installed app.
+/// Model bundleIdentifier setters apply this on assignment.
+NSString * _Nullable LCTrimmedBundleIdentifier(NSString * _Nullable bundleIdentifier);
+
 /// Semantic-ish comparison: strips a leading "v", compares numeric components
 /// (so 1.10.2 > 1.2.9), then an optional pre-release suffix (1.2.3-beta < 1.2.3),
 /// then a build-number tie-breaker when provided.

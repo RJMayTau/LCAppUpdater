@@ -120,6 +120,14 @@ NSString *LCSHA256HexOfData(NSData *data) {
     return hex;
 }
 
+NSString *LCTrimmedBundleIdentifier(NSString *bundleIdentifier) {
+    if (![bundleIdentifier isKindOfClass:[NSString class]]) {
+        return nil;
+    }
+    return [bundleIdentifier stringByTrimmingCharactersInSet:
+        [NSCharacterSet whitespaceAndNewlineCharacterSet]];
+}
+
 NSString *LCSHA256Hex(NSString *string) {
     if (!string) {
         string = @"";
@@ -188,6 +196,9 @@ BOOL LCVersionIsOlder(NSString *installed, NSString *installedBuild, NSString *l
 }
 
 @implementation LCInstalledApp
+- (void)setBundleIdentifier:(NSString *)bundleIdentifier {
+    _bundleIdentifier = [LCTrimmedBundleIdentifier(bundleIdentifier) copy];
+}
 - (NSString *)secondaryLabel {
     NSMutableArray<NSString *> *parts = [NSMutableArray array];
     if (self.bundleIdentifier.length) {
@@ -254,6 +265,9 @@ BOOL LCVersionIsOlder(NSString *installed, NSString *installedBuild, NSString *l
 @end
 
 @implementation LCSourceApp
+- (void)setBundleIdentifier:(NSString *)bundleIdentifier {
+    _bundleIdentifier = [LCTrimmedBundleIdentifier(bundleIdentifier) copy];
+}
 - (instancetype)init {
     self = [super init];
     if (self) {
@@ -267,6 +281,10 @@ BOOL LCVersionIsOlder(NSString *installed, NSString *installedBuild, NSString *l
 @end
 
 @implementation LCSourceStatus
+- (void)setBoundBundleIdentifier:(NSString *)boundBundleIdentifier {
+    _boundBundleIdentifier =
+        [LCTrimmedBundleIdentifier(boundBundleIdentifier) copy];
+}
 - (instancetype)init {
     self = [super init];
     if (self) {
@@ -277,6 +295,9 @@ BOOL LCVersionIsOlder(NSString *installed, NSString *installedBuild, NSString *l
 @end
 
 @implementation LCGitHubRepo
+- (void)setBundleIdentifier:(NSString *)bundleIdentifier {
+    _bundleIdentifier = [LCTrimmedBundleIdentifier(bundleIdentifier) copy];
+}
 - (NSString *)fullName {
     return [NSString stringWithFormat:@"%@/%@", self.owner ?: @"", self.repo ?: @""];
 }

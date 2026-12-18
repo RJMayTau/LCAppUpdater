@@ -352,6 +352,12 @@ int main(void) {
                         [ghResolution.metadataSourceKey isEqualToString:@"gh:owner/repo"],
                         @"GitHub source keys normalize to lowercase");
 
+    ghSource.bundleIdentifier = @" com.example.gh ";
+    failures += LCCheck(
+        [ghSource.bundleIdentifier isEqualToString:@"com.example.gh"] &&
+        [LCUpdaterResolveSourceTarget(ghSource, nil, nil)
+            .metadataBundleIdentifier isEqualToString:@"com.example.gh"],
+        @"target bundle IDs are trimmed");
     failures += LCCheck(LCUpdaterVersionMatchesInstalled(@"v3.0.8", nil, @"3.0.8", @"3.0.8"),
                         @"v-prefix equal version, unknown candidate build = current");
     failures += LCCheck(LCUpdaterVersionMatchesInstalled(@"3.0.8", @"3.0.8", @"3.0.8", nil),

@@ -42,11 +42,16 @@ FOUNDATION_EXPORT NSString * _Nullable LCUpdaterSourceEntryKey(
 /// Canonical identity key for a JSON source URL, or nil when the
 /// value is not an http/https URL. Spellings of the same source
 /// share one key: http/https, host case and a leading "www.",
-/// default ports, fragments, trailing slashes, dot segments,
-/// duplicate slashes, percent-encoding variants, query ordering,
+/// scheme-default ports, fragments, trailing slashes, dot
+/// segments, duplicate slashes, percent-encoding variants, query
+/// ordering (unique keys only; repeated keys keep their order),
 /// GitHub raw spellings (raw.githubusercontent.com vs
-/// github.com/…/raw/…, refs/heads/ prefixes, jsDelivr /gh/ mirrors)
-/// and proxy-prefixed URLs (https://proxy.example/https://…).
+/// github.com/…/raw/…, refs/heads/ prefixes — refs/tags/ stays
+/// distinct from a same-named branch — jsDelivr /gh/ mirrors) and
+/// proxy-prefixed URLs (https://proxy.example/https://…) whose
+/// outer URL has no query, userinfo, or non-default port. Raw /
+/// jsDelivr spellings with userinfo or a non-default port, and
+/// https://host:80 / http://host:443, keep their own identity.
 /// Path case and the query itself still distinguish sources, so
 /// tokenized URLs stay distinct. This is the one key every add /
 /// import / recommended / load path dedupes by.
@@ -54,8 +59,10 @@ FOUNDATION_EXPORT NSString * _Nullable LCUpdaterCanonicalJSONSourceKey(
     NSString * _Nullable value);
 
 /// Merge a stored JSON-source list (the LCAltStoreSourceURLs
-/// shape): first occurrence of each canonical source wins, later
-/// duplicates are dropped. Entries that are not usable source
+/// shape): one entry per canonical source at its first
+/// occurrence's position, preferring an https/direct spelling
+/// over an http/proxy one; later duplicates are dropped. Entries
+/// that are not usable source
 /// strings (non-strings, blanks, non-http URLs such as local
 /// files) are preserved verbatim — the list is shared with
 /// LiveContainer, so merging must never delete data it does not
@@ -67,7 +74,9 @@ FOUNDATION_EXPORT NSArray *LCUpdaterMergedJSONSourceEntries(
 /// Merge a stored GitHub-repo list (the LCAppUpdaterGitHubRepos
 /// shape, [{owner, repo, …}]): first occurrence of each
 /// owner/repo (case-insensitive) wins, later duplicates are
-/// dropped, malformed entries are preserved verbatim.
+/// dropped (a bundleIdentifier/displayName present only on a
+/// dropped duplicate fills the survivor), malformed entries are
+/// preserved verbatim.
 FOUNDATION_EXPORT NSArray *LCUpdaterMergedGitHubRepoEntries(
     NSArray * _Nullable stored, BOOL * _Nullable changed);
 

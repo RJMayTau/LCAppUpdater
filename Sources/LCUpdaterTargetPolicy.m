@@ -6,10 +6,24 @@
 #import "LCUpdaterVersionOrder.h"
 #import <CommonCrypto/CommonDigest.h>
 
+
+/// Bundle IDs compare/store trimmed everywhere (a padded ID from
+/// a source is the same app, never a distinct grouping key).
+static NSString *LCUpdaterTrimmedBundleID(NSString *bundleIdentifier) {
+    if (![bundleIdentifier isKindOfClass:[NSString class]]) {
+        return nil;
+    }
+    return [bundleIdentifier stringByTrimmingCharactersInSet:
+        [NSCharacterSet whitespaceAndNewlineCharacterSet]];
+}
+
 @implementation LCUpdaterTargetCandidate
 @end
 
 @implementation LCUpdaterTargetSource
+- (void)setBundleIdentifier:(NSString *)bundleIdentifier {
+    _bundleIdentifier = [LCUpdaterTrimmedBundleID(bundleIdentifier) copy];
+}
 - (instancetype)init {
     self = [super init];
     if (self) {
@@ -24,6 +38,10 @@
 @end
 
 @implementation LCUpdaterTargetResolution
+- (void)setMetadataBundleIdentifier:(NSString *)metadataBundleIdentifier {
+    _metadataBundleIdentifier =
+        [LCUpdaterTrimmedBundleID(metadataBundleIdentifier) copy];
+}
 - (BOOL)hasUpdate {
     return self.state == LCUpdaterTargetStateUpdate;
 }
@@ -308,6 +326,9 @@ LCUpdaterResolveAggregateTarget(NSArray<LCUpdaterTargetSource *> *sources,
 }
 
 @implementation LCUpdaterAggregateDisplay
+- (void)setBundleIdentifier:(NSString *)bundleIdentifier {
+    _bundleIdentifier = [LCUpdaterTrimmedBundleID(bundleIdentifier) copy];
+}
 @end
 
 LCUpdaterAggregateDisplay *
@@ -318,8 +339,10 @@ LCUpdaterSynthesizeAggregateDisplay(LCUpdaterTargetResolution *resolution,
     display.name = resolution.metadataName.length
         ? resolution.metadataName
         : (installedDisplayName.length ? installedDisplayName : @"");
-    display.bundleIdentifier = installedBundleIdentifier.length
-        ? installedBundleIdentifier : resolution.metadataBundleIdentifier;
+    NSString *installedBundle =
+        LCUpdaterTrimmedBundleID(installedBundleIdentifier);
+    display.bundleIdentifier = installedBundle.length
+        ? installedBundle : resolution.metadataBundleIdentifier;
     display.developerName = resolution.metadataDeveloperName;
     display.iconURL = resolution.metadataIconURL;
     display.subtitle = resolution.metadataSubtitle;

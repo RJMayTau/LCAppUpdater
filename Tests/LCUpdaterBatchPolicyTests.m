@@ -304,6 +304,8 @@ int main(void) {
         mergedChanged && mergedJSON.count == 5 &&
         [mergedJSON[0] isEqualToString:
             @"https://raw.githubusercontent.com/bebound/AltGallery/master/all-apps-proxy.json"] &&
+        [mergedJSON[1] isEqualToString:
+            @"https://ipa.cypwn.xyz/cypwn.json/"] &&
         [mergedJSON[3] isEqual:@42],
         @"stored duplicate sources merge on load, unknown preserved");
     BOOL cleanChanged = YES;
@@ -323,6 +325,112 @@ int main(void) {
         [mergedRepos[0][@"displayName"] isEqualToString:@"App"] &&
         [mergedRepos[2] isEqualToString:@"junk"],
         @"stored duplicate repos merge on load, malformed preserved");
+
+    // Canonical-key distinctions that must NOT merge: a tag vs a
+    // same-named branch, a proxy outer query/userinfo/port, raw /
+    // jsDelivr userinfo/port, repeated query keys in another
+    // order, and a port that is only the other scheme's default.
+    NSString *branchKey = LCUpdaterCanonicalJSONSourceKey(
+        @"https://raw.githubusercontent.com/acme/app/refs/heads/v1/apps.json");
+    failures += LCCheck(
+        [branchKey isEqualToString:LCUpdaterCanonicalJSONSourceKey(
+            @"https://raw.githubusercontent.com/acme/app/v1/apps.json")] &&
+        ![branchKey isEqualToString:LCUpdaterCanonicalJSONSourceKey(
+            @"https://raw.githubusercontent.com/acme/app/refs/tags/v1/apps.json")],
+        @"refs/tags stays distinct from same-named branch");
+    NSString *directKey = LCUpdaterCanonicalJSONSourceKey(
+        @"https://example.com/apps.json");
+    failures += LCCheck(
+        [directKey isEqualToString:LCUpdaterCanonicalJSONSourceKey(
+            @"https://proxy.example/https://example.com/apps.json")] &&
+        ![directKey isEqualToString:LCUpdaterCanonicalJSONSourceKey(
+            @"https://proxy.example/https://example.com/apps.json?token=1")] &&
+        ![directKey isEqualToString:LCUpdaterCanonicalJSONSourceKey(
+            @"https://user@proxy.example/https://example.com/apps.json")] &&
+        ![directKey isEqualToString:LCUpdaterCanonicalJSONSourceKey(
+            @"https://proxy.example:8443/https://example.com/apps.json")],
+        @"proxy unwrap only without outer query/userinfo/port");
+    failures += LCCheck(
+        ![altGallery isEqualToString:LCUpdaterCanonicalJSONSourceKey(
+            @"https://user@raw.githubusercontent.com/bebound/AltGallery/master/all-apps-proxy.json")] &&
+        ![altGallery isEqualToString:LCUpdaterCanonicalJSONSourceKey(
+            @"https://raw.githubusercontent.com:8443/bebound/AltGallery/master/all-apps-proxy.json")] &&
+        ![altGallery isEqualToString:LCUpdaterCanonicalJSONSourceKey(
+            @"https://user@cdn.jsdelivr.net/gh/bebound/AltGallery@master/all-apps-proxy.json")] &&
+        ![altGallery isEqualToString:LCUpdaterCanonicalJSONSourceKey(
+            @"https://cdn.jsdelivr.net:8443/gh/bebound/AltGallery@master/all-apps-proxy.json")],
+        @"raw/jsDelivr userinfo and port stay distinct");
+    failures += LCCheck(
+        ![LCUpdaterCanonicalJSONSourceKey(
+            @"https://example.com/apps.json?a=1&a=2")
+            isEqualToString:LCUpdaterCanonicalJSONSourceKey(
+                @"https://example.com/apps.json?a=2&a=1")] &&
+        [LCUpdaterCanonicalJSONSourceKey(
+            @"https://example.com/apps.json?b=2&a=1")
+            isEqualToString:LCUpdaterCanonicalJSONSourceKey(
+                @"https://example.com/apps.json?a=1&b=2")],
+        @"repeated query keys keep order, unique keys sort");
+    failures += LCCheck(
+        ![LCUpdaterCanonicalJSONSourceKey(@"https://example.com:80/apps.json")
+            isEqualToString:directKey] &&
+        ![LCUpdaterCanonicalJSONSourceKey(@"http://example.com:443/apps.json")
+            isEqualToString:directKey] &&
+        [LCUpdaterCanonicalJSONSourceKey(@"https://example.com:443/apps.json")
+            isEqualToString:directKey] &&
+        [LCUpdaterCanonicalJSONSourceKey(@"http://example.com:80/apps.json")
+            isEqualToString:directKey],
+        @"only the scheme-matching default port drops");
+
+    // Merge survivor preference: https/direct replaces an earlier
+    // http/proxy spelling in place; position is the first slot.
+    BOOL preferChanged = NO;
+    NSArray *preferred = LCUpdaterMergedJSONSourceEntries(@[
+        @"https://proxy.example/https://example.com/apps.json",
+        @"http://example.com/apps.json",
+        @"https://example.com/apps.json",
+        @"https://other.example/apps.json",
+    ], &preferChanged);
+    failures += LCCheck(
+        preferChanged && preferred.count == 2 &&
+        [preferred[0] isEqualToString:@"https://example.com/apps.json"] &&
+        [preferred[1] isEqualToString:@"https://other.example/apps.json"],
+        @"merge prefers https/direct spelling over http/proxy");
+    // GitHub merge fills a missing bundle ID / display name from
+    // the dropped duplicate, never overwriting the survivor's own.
+    BOOL fillChanged = NO;
+    NSArray *filledRepos = LCUpdaterMergedGitHubRepoEntries(@[
+        @{@"owner": @"Acme", @"repo": @"App"},
+        @{@"owner": @"acme", @"repo": @"app.git",
+          @"bundleIdentifier": @"com.acme.app",
+          @"displayName": @"Acme App"},
+        @{@"owner": @"acme", @"repo": @"kept",
+          @"bundleIdentifier": @"com.acme.kept"},
+        @{@"owner": @"ACME", @"repo": @"KEPT",
+          @"bundleIdentifier": @"com.acme.other",
+          @"displayName": @"Kept"},
+    ], &fillChanged);
+    failures += LCCheck(
+        fillChanged && filledRepos.count == 2 &&
+        [filledRepos[0][@"bundleIdentifier"]
+            isEqualToString:@"com.acme.app"] &&
+        [filledRepos[0][@"displayName"] isEqualToString:@"Acme App"] &&
+        [filledRepos[1][@"bundleIdentifier"]
+            isEqualToString:@"com.acme.kept"] &&
+        [filledRepos[1][@"displayName"] isEqualToString:@"Kept"],
+        @"repo merge fills missing fields from dropped duplicate");
+
+    // Padded bundle IDs are the same app in auto-link planning.
+    LCUpdaterAutoLinkPlan *paddedPlan = LCUpdaterPlanAutoLinks(
+        @[@" com.example.pad ", @"com.example.linked"],
+        @[@{@"bundleID": @"com.example.pad", @"key": @"json:a|pad",
+            @"binding": @{@"kind": @"json"}}],
+        [NSSet setWithObject:@" com.example.linked "]);
+    failures += LCCheck(
+        paddedPlan.links.count == 1 &&
+        [paddedPlan.links.firstObject[@"bundleID"]
+            isEqualToString:@"com.example.pad"] &&
+        paddedPlan.alreadyLinkedCount == 1,
+        @"auto-link trims bundle IDs");
 
     if (failures > 0) {
         fprintf(stderr, "%d batch policy tests failed\n", failures);

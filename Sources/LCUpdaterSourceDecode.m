@@ -26,6 +26,17 @@ NSData *LCUpdaterImportedKeystream(void) {
 NSData *LCUpdaterEffectiveKeystream(void) {
     return LCUpdaterImportedKeystream() ?: LCUpdaterBundledKeystream();
 }
+/// XOR-decrypt and return the plaintext only when it is a JSON
+/// object; nil for a too-short keystream or non-JSON plaintext.
+static NSData *LCUpdaterXORDecryptedJSON(NSData *cipher, NSData *keystream) {
+    if (!cipher.length || cipher.length > keystream.length) return nil;
+    NSMutableData *plain = [NSMutableData dataWithLength:cipher.length];
+    const uint8_t *c = cipher.bytes, *k = keystream.bytes;
+    uint8_t *p = plain.mutableBytes;
+    for (NSUInteger i = 0; i < cipher.length; i++) p[i] = c[i] ^ k[i];
+    id decrypted = [NSJSONSerialization JSONObjectWithData:plain options:0 error:nil];
+    return [decrypted isKindOfClass:[NSDictionary class]] ? plain : nil;
+}
 static LCUpdaterSourceDecodeResult Fail(NSString **e, NSString *m) { if (e) *e = m; return LCUpdaterSourceDecodeError; }
 LCUpdaterSourceDecodeResult LCUpdaterDecodeSourceData(NSData *data, NSURL *url, NSData *keystream,
     NSData **outData, NSURL **outRefetchURL, NSString **outError) {
@@ -46,19 +57,31 @@ LCUpdaterSourceDecodeResult LCUpdaterDecodeSourceData(NSData *data, NSURL *url, 
         }
         NSData *cipher = [[NSData alloc] initWithBase64EncodedString:enc options:NSDataBase64DecodingIgnoreUnknownCharacters];
         if (!cipher.length) return Fail(outError, LCLocalized(@"Encrypted source data is missing or is not valid base64."));
+        // An imported keystream shadows the bundled one, but a
+        // too-short or mismatched import must not hard-fail a
+        // source the bundled 128 KB keystream would decode: retry
+        // bundled whenever the cipher fits it. The original error
+        // stands when the retry also fails.
+        NSData *plain = nil;
+        NSString *failure = nil;
         if (!keystream.length) {
-            return Fail(outError, LCLocalized(@"Encrypted source could not be decoded with the built-in keystream. Import a keystream file in Settings."));
+            failure = LCLocalized(@"Encrypted source could not be decoded with the built-in keystream. Import a keystream file in Settings.");
+        } else if (cipher.length > keystream.length) {
+            failure = LCLocalized(@"Keystream file is too short for this encrypted source. Import a longer keystream in Settings.");
+        } else {
+            plain = LCUpdaterXORDecryptedJSON(cipher, keystream);
+            if (!plain) {
+                failure = LCLocalized(@"Decryption failed. The keystream file may not match this source.");
+            }
         }
-        if (cipher.length > keystream.length) {
-            return Fail(outError, LCLocalized(@"Keystream file is too short for this encrypted source. Import a longer keystream in Settings."));
+        if (!plain && cipher.length <= 131072) {
+            NSData *bundled = LCUpdaterBundledKeystream();
+            if (bundled.length >= cipher.length &&
+                ![bundled isEqualToData:keystream ?: [NSData data]]) {
+                plain = LCUpdaterXORDecryptedJSON(cipher, bundled);
+            }
         }
-        NSMutableData *plain = [NSMutableData dataWithLength:cipher.length];
-        const uint8_t *c = cipher.bytes, *k = keystream.bytes; uint8_t *p = plain.mutableBytes;
-        for (NSUInteger i = 0; i < cipher.length; i++) p[i] = c[i] ^ k[i];
-        id decrypted = [NSJSONSerialization JSONObjectWithData:plain options:0 error:nil];
-        if (![decrypted isKindOfClass:[NSDictionary class]]) {
-            return Fail(outError, LCLocalized(@"Decryption failed. The keystream file may not match this source."));
-        }
+        if (!plain) return Fail(outError, failure);
         if (outData) *outData = plain;
         return LCUpdaterSourceDecodeDecrypted;
     }

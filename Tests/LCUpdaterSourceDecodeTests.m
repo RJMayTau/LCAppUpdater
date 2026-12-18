@@ -41,6 +41,20 @@ int main(void){ @autoreleasepool{
     for(NSUInteger i=0;i<arrPlain.length;i++) ac[i]=ap[i]^ks[i];
     NSData *arrWrap=[NSJSONSerialization dataWithJSONObject:@{@"appstore":[arrCipher base64EncodedStringWithOptions:0]} options:0 error:nil];
     CHECK(LCUpdaterDecodeSourceData(arrWrap,[NSURL URLWithString:@"https://a/b"],key,&out,&re,&err)==LCUpdaterSourceDecodeError);
+    // A too-short or wrong imported keystream retries the bundled
+    // one instead of hard-failing a source it would decode.
+    NSData *bundled = LCUpdaterBundledKeystream();
+    CHECK(bundled.length == 131072);
+    NSMutableData *bundledCipher = [NSMutableData dataWithLength:plain.length];
+    const uint8_t *bk = bundled.bytes; uint8_t *bc = bundledCipher.mutableBytes;
+    for(NSUInteger i=0;i<plain.length;i++) bc[i]=p[i]^bk[i];
+    NSData *bundledWrap = [NSJSONSerialization dataWithJSONObject:@{@"appstore":[bundledCipher base64EncodedStringWithOptions:0]} options:0 error:nil];
+    CHECK(LCUpdaterDecodeSourceData(bundledWrap,[NSURL URLWithString:@"https://a/b"],[NSData dataWithBytes:ks length:3],&out,&re,&err)==LCUpdaterSourceDecodeDecrypted);
+    CHECK([out isEqualToData:plain]);
+    NSMutableData *wrong = [NSMutableData dataWithLength:plain.length];
+    memset(wrong.mutableBytes, 0xA5, plain.length);
+    CHECK(LCUpdaterDecodeSourceData(bundledWrap,[NSURL URLWithString:@"https://a/b"],wrong,&out,&re,&err)==LCUpdaterSourceDecodeDecrypted);
+    CHECK([out isEqualToData:plain]);
     // Keystream lives under LC home Documents/LCAppUpdaterDownloads.
     CHECK([LCUpdaterKeystreamFileURL().path hasSuffix:@"Documents/LCAppUpdaterDownloads/keystream.bin"]);
     NSLog(fails?@"%d FAIL":@"ALL PASS",fails); return fails?1:0;

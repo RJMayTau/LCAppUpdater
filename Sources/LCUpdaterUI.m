@@ -2512,6 +2512,11 @@ static LCUpdaterAppDownloadRequest *LCUpdaterDownloadRequestForVersion(NSString 
 @property (nonatomic, copy) void (^onPause)(void);
 @property (nonatomic, copy) void (^onCancel)(void);
 @property (nonatomic, assign, readonly) BOOL userDismissed;
+/// Set the moment the download completes, before any dismissal:
+/// a host-busy presentation retry must never present a stale
+/// card after the download already finished.
+@property (nonatomic, assign, readonly) BOOL finished;
+- (void)markFinished;
 - (void)refreshProgress;
 @end
 
@@ -2524,9 +2529,16 @@ static LCUpdaterAppDownloadRequest *LCUpdaterDownloadRequestForVersion(NSString 
     UIProgressView *_bar;
     NSTimer *_timer;
     BOOL _userDismissed;
+    BOOL _finished;
     BOOL _indeterminate;
 }
 - (BOOL)userDismissed { return _userDismissed; }
+- (BOOL)finished { return _finished; }
+- (void)markFinished {
+    _finished = YES;
+    [_timer invalidate];
+    _timer = nil;
+}
 - (void)viewDidLoad {
     [super viewDidLoad];
     self.view.backgroundColor = [UIColor systemGroupedBackgroundColor];
@@ -2654,7 +2666,8 @@ static LCUpdaterAppDownloadRequest *LCUpdaterDownloadRequestForVersion(NSString 
     _timer = [NSTimer scheduledTimerWithTimeInterval:0.25 repeats:YES
         block:^(__unused NSTimer *timer) {
             LCUpdaterDownloadProgressViewController *controller = weakSelf;
-            if (!controller || controller.userDismissed) {
+            if (!controller || controller.userDismissed ||
+                controller.finished) {
                 [timer invalidate];
                 return;
             }
@@ -2699,6 +2712,9 @@ static LCUpdaterAppDownloadRequest *LCUpdaterDownloadRequestForVersion(NSString 
     }
 }
 - (void)refreshProgress {
+    if (_finished) {
+        return;
+    }
     LCUpdaterAppDownload *download = self.download;
     if (!download) {
         return;
@@ -2756,6 +2772,7 @@ static LCUpdaterAppDownloadRequest *LCUpdaterDownloadRequestForVersion(NSString 
         return;
     }
     _userDismissed = YES;
+    _finished = YES;
     [_timer invalidate];
     [self dismissViewControllerAnimated:YES completion:block];
 }
@@ -2801,14 +2818,19 @@ static BOOL LCUpdaterDownloadProgressAlertUserDismissed(UIViewController *card) 
 static void LCUpdaterPresentDownloadProgressAttempt(UIViewController *host,
                                                     LCUpdaterDownloadProgressViewController *card,
                                                     NSUInteger attempt) {
-    if (card.userDismissed || card.presentingViewController) {
+    if (card.userDismissed || card.finished ||
+        card.presentingViewController) {
         return;
     }
     UIViewController *presenter = LCUpdaterPresentableHost(host);
     if (!presenter || [presenter isKindOfClass:[UIAlertController class]] ||
+        [presenter isKindOfClass:
+            [LCUpdaterDownloadProgressViewController class]] ||
         presenter.presentedViewController) {
         // Host busy/covered right now (e.g. confirm sheet still
-        // dismissing): retry for a few seconds. If it never presents,
+        // dismissing, or another download card already up — cards
+        // never stack): retry for a few seconds, checking the
+        // finished flag each time. If it never presents,
         // the download still completes into the confirm step — the
         // Downloads page shows progress meanwhile.
         if (attempt < 30) {
@@ -2903,6 +2925,21 @@ static void LCUpdaterDownloadThenInstallWithSourceIdentity(
                                             sourceIdentity, iconURL, iconImage, YES);
 }
 
+/// In-flight download-then-install flows, key -> flow token
+/// (main thread only). A duplicate tap for the same request must
+/// not start a second lookup/download/card over the first; the
+/// token keeps a late completion of an abandoned (paused) flow
+/// from releasing a newer flow's guard.
+static NSMutableDictionary<NSString *, NSString *> *
+LCUpdaterDownloadInstallInFlight(void) {
+    static NSMutableDictionary<NSString *, NSString *> *inFlight;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        inFlight = [NSMutableDictionary dictionary];
+    });
+    return inFlight;
+}
+
 static void LCUpdaterDownloadThenInstallWithOptions(UIViewController *host,
                                                     NSString *appName,
                                                     NSString *fromVersion,
@@ -2940,12 +2977,40 @@ static void LCUpdaterDownloadThenInstallWithOptions(UIViewController *host,
     }
     LCUpdaterAppDownloadManager *manager = [LCUpdaterAppDownloadManager sharedManager];
     __weak typeof(host) weakHost = host;
+    // Re-entry guard BEFORE the async archive lookup: a second tap
+    // while the first flow is looking up / downloading / verifying
+    // is ignored instead of stacking a duplicate progress card
+    // (cancelling the top card used to strand the one beneath).
+    NSString *flowKey = [NSString stringWithFormat:@"%@\n%@\n%@\n%@",
+        LCTrimmedBundleIdentifier(request.bundleIdentifier).lowercaseString
+            ?: @"",
+        request.version ?: @"",
+        request.canonicalSourceURL ?: request.sourceKey ?: @"",
+        request.canonicalDownloadURL
+            ?: request.remoteURL.absoluteString ?: @""];
+    NSString *flowToken = [NSUUID UUID].UUIDString;
+    NSMutableDictionary<NSString *, NSString *> *inFlight =
+        LCUpdaterDownloadInstallInFlight();
+    if (inFlight[flowKey]) {
+        LCUpdaterLog(@"Download install already in flight, ignoring "
+                     @"duplicate: %@ %@", appName ?: @"", toVersion ?: @"");
+        return;
+    }
+    inFlight[flowKey] = flowToken;
+    void (^endFlow)(void) = ^{
+        NSMutableDictionary<NSString *, NSString *> *flows =
+            LCUpdaterDownloadInstallInFlight();
+        if ([flows[flowKey] isEqualToString:flowToken]) {
+            [flows removeObjectForKey:flowKey];
+        }
+    };
     // The download-then-install flow, shared by the fresh-download path
     // and the archived-verify-failure path (S1: a corrupt archive is
     // deleted and re-downloaded instead of installed).
     void (^startDownload)(void) = ^{
         UIViewController *controller = weakHost;
         if (!controller) {
+            endFlow();
             return;
         }
         __block LCUpdaterDownloadProgressViewController *progressAlert = nil;
@@ -2955,13 +3020,23 @@ static void LCUpdaterDownloadThenInstallWithOptions(UIViewController *host,
             // the Downloads page); an alert that never presented
             // (host was busy) must still reach the confirm below.
             LCUpdaterDownloadProgressViewController *alert = progressAlert;
+            // Invalidate first: a pending host-busy retry must not
+            // present this card now that the download is done.
+            [alert markFinished];
             if (LCUpdaterDownloadProgressAlertUserDismissed(alert)) {
+                endFlow();
                 return;
             }
             if (error) {
                 if (error.code == -999 && [error.domain isEqualToString:@"LCAppUpdater.AppDownloads"]) {
-                    return; // cancelled — nothing to say (N7: domain-checked)
+                    // Cancelled (e.g. from Downloads): dismiss the
+                    // card instead of stranding it, say nothing
+                    // (N7: domain-checked).
+                    endFlow();
+                    LCUpdaterDismissWaitingAlert(alert, nil);
+                    return;
                 }
+                endFlow();
                 LCUpdaterDismissWaitingAlert(alert, ^{
                     UIViewController *presenter =
                         LCUpdaterPresentableHost(weakHost) ?:
@@ -2979,9 +3054,12 @@ static void LCUpdaterDownloadThenInstallWithOptions(UIViewController *host,
                 return;
             }
             if (!fileURL) {
+                endFlow();
+                LCUpdaterDismissWaitingAlert(alert, nil);
                 return;
             }
             [manager verifyArchiveForRequest:request filePath:fileURL.path completion:^(BOOL valid, __unused BOOL provenanceMiss) {
+                endFlow();
                 if (!valid) {
                     LCUpdaterDismissWaitingAlert(alert, ^{
                         UIViewController *presenter =
@@ -3031,6 +3109,19 @@ static void LCUpdaterDownloadThenInstallWithOptions(UIViewController *host,
             }];
         }];
         progressAlert = LCUpdaterPresentDownloadProgressAlert(controller, download);
+        // Pause/Cancel abandons this flow now (a paused download's
+        // completion may not fire until a later resume): release
+        // the guard so the app can be tapped again.
+        void (^originalPause)(void) = progressAlert.onPause;
+        progressAlert.onPause = ^{
+            endFlow();
+            if (originalPause) { originalPause(); }
+        };
+        void (^originalCancel)(void) = progressAlert.onCancel;
+        progressAlert.onCancel = ^{
+            endFlow();
+            if (originalCancel) { originalCancel(); }
+        };
     };
     [manager lookupReusableArchiveForRequest:request completion:^(NSURL *archived, __unused BOOL contentConflict, __unused NSError *lookupError) {
         void (^installArchived)(void) = ^{
@@ -3049,6 +3140,7 @@ static void LCUpdaterDownloadThenInstallWithOptions(UIViewController *host,
             }
             [manager verifyArchiveForRequest:request filePath:archived.path completion:^(BOOL valid, BOOL provenanceMiss) {
                 if (valid) {
+                    endFlow();
                     // Already downloaded: this confirm is the
                     // post-download one; cancel keeps the archive.
                     if (requiresConfirmation) {
@@ -3266,12 +3358,14 @@ static void LCUpdaterRestoreIgnoredBundle(NSString *bundleIdentifier) {
 }
 
 static LCAppUpdateMatch *LCUpdaterMatchForBundleIdentifier(LCUpdaterSnapshot *snapshot, NSString *bundleIdentifier) {
-    if (bundleIdentifier.length == 0) {
+    NSString *bundle = LCTrimmedBundleIdentifier(bundleIdentifier);
+    if (bundle.length == 0) {
         return nil;
     }
     NSArray *matches = [(snapshot.updates ?: @[]) arrayByAddingObjectsFromArray:snapshot.upToDate ?: @[]];
     for (LCAppUpdateMatch *match in matches) {
-        if ([match.installed.bundleIdentifier caseInsensitiveCompare:bundleIdentifier] == NSOrderedSame) {
+        if ([LCTrimmedBundleIdentifier(match.installed.bundleIdentifier)
+                caseInsensitiveCompare:bundle] == NSOrderedSame) {
             return match;
         }
     }
@@ -3279,11 +3373,13 @@ static LCAppUpdateMatch *LCUpdaterMatchForBundleIdentifier(LCUpdaterSnapshot *sn
 }
 
 static LCInstalledApp *LCUpdaterInstalledAppForBundleIdentifier(LCUpdaterSnapshot *snapshot, NSString *bundleIdentifier) {
-    if (bundleIdentifier.length == 0) {
+    NSString *bundle = LCTrimmedBundleIdentifier(bundleIdentifier);
+    if (bundle.length == 0) {
         return nil;
     }
     for (LCInstalledApp *app in snapshot.installedApps) {
-        if ([app.bundleIdentifier caseInsensitiveCompare:bundleIdentifier] == NSOrderedSame) {
+        if ([LCTrimmedBundleIdentifier(app.bundleIdentifier)
+                caseInsensitiveCompare:bundle] == NSOrderedSame) {
             return app;
         }
     }
@@ -5481,7 +5577,7 @@ typedef NS_ENUM(NSInteger, LCUpdaterVersionsSectionKind) {
         _installed = installed;
         _versions = [versions copy] ?: @[];
         _match = match;
-        _bundleIdentifier = [bundleIdentifier copy];
+        _bundleIdentifier = [LCTrimmedBundleIdentifier(bundleIdentifier) copy];
         _iconURL = iconURL;
         _expandedRows = [NSMutableSet set];
     }
@@ -5896,9 +5992,41 @@ typedef NS_ENUM(NSInteger, LCUpdaterVersionsSectionKind) {
         cell.detailTextLabel.adjustsFontForContentSizeCategory = YES;
         cell.detailTextLabel.textColor = [UIColor secondaryLabelColor];
         LCSourceVersion *latest = app.latestVersion ?: app.versions.firstObject;
-        cell.detailTextLabel.text = latest
+        NSString *detail = latest
             ? LCLocalizedFormat(@"Latest %@", latest.displayVersion ?: @"?")
             : LCLocalized(@"No Version Available");
+        // Same-source duplicate listings share the source title:
+        // distinguish them by listing name, or by ordinal when the
+        // name is also the same, so no picker row is a mystery twin.
+        NSString *sourceKey = LCUpdaterTargetSourceKeyForSourceApp(app);
+        NSUInteger sameSource = 0;
+        NSUInteger sameSourceOrdinal = 0;
+        for (LCSourceApp *member in _sourceApps) {
+            if (sourceKey.length &&
+                [sourceKey isEqualToString:
+                    LCUpdaterTargetSourceKeyForSourceApp(member)]) {
+                sameSource++;
+                if (member == app) {
+                    sameSourceOrdinal = sameSource;
+                }
+            }
+        }
+        if (sameSource > 1 && app.name.length) {
+            detail = LCLocalizedFormat(@"%@ · %@", detail, app.name);
+            NSUInteger sameName = 0;
+            for (LCSourceApp *member in _sourceApps) {
+                if ([member.name isEqualToString:app.name] &&
+                    [sourceKey isEqualToString:
+                        LCUpdaterTargetSourceKeyForSourceApp(member)]) {
+                    sameName++;
+                }
+            }
+            if (sameName > 1) {
+                detail = LCLocalizedFormat(@"%@ (%lu)", detail,
+                                            (unsigned long)sameSourceOrdinal);
+            }
+        }
+        cell.detailTextLabel.text = detail;
         BOOL selected = indexPath.row == _selectedSourceIndex;
         cell.accessoryType = selected
             ? UITableViewCellAccessoryCheckmark
@@ -9461,7 +9589,7 @@ static NSString *LCUpdaterBrowseEntryStableKey(LCSourceApp *app) {
     }
     return [NSString stringWithFormat:@"%@\n%@\n%@",
             LCUpdaterTargetSourceKeyForSourceApp(app) ?: @"",
-            app.bundleIdentifier ?: @"",
+            LCTrimmedBundleIdentifier(app.bundleIdentifier) ?: @"",
             app.name ?: @""];
 }
 
@@ -9979,11 +10107,12 @@ static NSString *LCUpdaterBrowseEntryStableKey(LCSourceApp *app) {
 }
 
 - (NSArray<LCSourceApp *> *)mergedGroupForApp:(LCSourceApp *)app {
-    if (_selectedSourceKey || app.bundleIdentifier.length == 0) {
+    NSString *bundle =
+        LCTrimmedBundleIdentifier(app.bundleIdentifier).lowercaseString;
+    if (_selectedSourceKey || bundle.length == 0) {
         return nil;
     }
-    NSArray<LCSourceApp *> *group =
-        _mergedGroups[app.bundleIdentifier.lowercaseString];
+    NSArray<LCSourceApp *> *group = _mergedGroups[bundle];
     return group.count > 1 ? group : nil;
 }
 - (LCUpdaterTargetResolution *)resolutionForApp:(LCSourceApp *)app {
@@ -9992,11 +10121,22 @@ static NSString *LCUpdaterBrowseEntryStableKey(LCSourceApp *app) {
     // one snapshot must not share a cached resolution. A merged All
     // entry resolves in aggregate across its sources, so the row
     // shows the best target and installs from that source.
-    NSString *key = group
-        ? [NSString stringWithFormat:@"merged|%@",
-              app.bundleIdentifier.lowercaseString]
-        : [NSString stringWithFormat:@"%p|%@",
-              app, LCUpdaterBrowseEntryStableKey(app)];
+    NSString *key = nil;
+    if (group) {
+        // Key by the group's actual members, not just the bundle:
+        // a cached aggregate must never outlive the membership it
+        // was resolved from (applyFilter also clears the cache).
+        NSMutableArray<NSString *> *members = [NSMutableArray array];
+        for (LCSourceApp *member in group) {
+            [members addObject:[NSString stringWithFormat:@"%p", member]];
+        }
+        key = [NSString stringWithFormat:@"merged|%@|%@",
+            LCTrimmedBundleIdentifier(app.bundleIdentifier).lowercaseString,
+            [members componentsJoinedByString:@","]];
+    } else {
+        key = [NSString stringWithFormat:@"%p|%@",
+            app, LCUpdaterBrowseEntryStableKey(app)];
+    }
     LCUpdaterTargetResolution *cached = key.length ? _resolutionCache[key] : nil;
     if (cached) {
         return cached;
@@ -10421,6 +10561,10 @@ measuredSourceHeadsForCurrentSurfacesWithViewport:(CGFloat)viewport {
 }
 
 - (void)applyFilter {
+    // Search/filter/selection changes can change which group a
+    // row resolves over; a merged resolution cached under the old
+    // filter must not install from a now-excluded source.
+    [_resolutionCache removeAllObjects];
     id focusedBefore = UIAccessibilityIsVoiceOverRunning()
         ? UIAccessibilityFocusedElement(UIAccessibilityNotificationVoiceOverIdentifier) : nil;
     NSString *focusedInstallKey = [self focusedInstallEntryKeyForElement:focusedBefore];
@@ -10432,6 +10576,8 @@ measuredSourceHeadsForCurrentSurfacesWithViewport:(CGFloat)viewport {
 
     NSString *query = LCUpdaterNormalizeBrowseQuery(_search.searchBar.text);
     NSMutableArray<LCSourceApp *> *entries = [NSMutableArray array];
+    NSMutableArray<LCSourceApp *> *fullEntries = [NSMutableArray array];
+    NSMutableSet<LCSourceApp *> *matched = [NSMutableSet set];
     for (NSUInteger i = 0; i < _sources.count; i++) {
         LCSourceStatus *status = _sources[i];
         if (_selectedSourceKey &&
@@ -10443,51 +10589,48 @@ measuredSourceHeadsForCurrentSurfacesWithViewport:(CGFloat)viewport {
         NSArray<LCSourceApp *> *apps = i < _nameSortedAppsBySource.count
             ? _nameSortedAppsBySource[i] : status.apps;
         for (LCSourceApp *app in apps) {
+            [fullEntries addObject:app];
             if (LCUpdaterBrowseMatchesQuery(query, app.name, app.bundleIdentifier,
                                             app.sourceName, app.gitHubFullName)) {
+                [matched addObject:app];
                 [entries addObject:app];
             }
         }
     }
     _mergedGroups = nil;
     if (!_selectedSourceKey) {
-        // All view: one entry per bundle ID. Group first (search
-        // already matched any member), representative is the
-        // aggregate target's source so icon/name/version agree with
-        // the row action; the detail page offers every source.
+        // All view: one entry per bundle ID, grouped from the FULL
+        // set before search filtering. A group is shown when ANY
+        // member matches, and the representative, picker, and
+        // count include every member — filtering first would hide
+        // non-matching sources of a matched app (and could pick a
+        // worse install source). Same-source duplicate listings
+        // stay separate members; nothing is dropped by source key.
         NSMutableDictionary<NSString *, NSMutableArray<LCSourceApp *> *> *groups =
             [NSMutableDictionary dictionary];
-        NSMutableArray<NSString *> *order = [NSMutableArray array];
-        for (LCSourceApp *app in entries) {
-            NSString *bundle = app.bundleIdentifier.lowercaseString;
+        for (LCSourceApp *app in fullEntries) {
+            NSString *bundle =
+                LCTrimmedBundleIdentifier(app.bundleIdentifier)
+                    .lowercaseString;
             if (bundle.length == 0) {
                 continue;
             }
             if (!groups[bundle]) {
                 groups[bundle] = [NSMutableArray array];
-                [order addObject:bundle];
             }
-            // Same source listing the app twice is one picker row.
-            NSString *sourceKey = LCUpdaterTargetSourceKeyForSourceApp(app);
-            BOOL seen = NO;
-            for (LCSourceApp *member in groups[bundle]) {
-                if (sourceKey.length &&
-                    [sourceKey isEqualToString:
-                        LCUpdaterTargetSourceKeyForSourceApp(member)]) {
-                    seen = YES;
-                    break;
-                }
-            }
-            if (!seen) {
-                [groups[bundle] addObject:app];
-            }
+            [groups[bundle] addObject:app];
         }
         NSMutableDictionary<NSString *, NSArray<LCSourceApp *> *> *merged =
             [NSMutableDictionary dictionary];
         NSMutableArray<LCSourceApp *> *mergedEntries = [NSMutableArray array];
         NSMutableSet<NSString *> *emitted = [NSMutableSet set];
-        for (LCSourceApp *app in entries) {
-            NSString *bundle = app.bundleIdentifier.lowercaseString;
+        for (LCSourceApp *app in fullEntries) {
+            if (![matched containsObject:app]) {
+                continue;
+            }
+            NSString *bundle =
+                LCTrimmedBundleIdentifier(app.bundleIdentifier)
+                    .lowercaseString;
             NSArray<LCSourceApp *> *group = bundle.length ? groups[bundle] : nil;
             if (group.count <= 1) {
                 [mergedEntries addObject:app];
@@ -10526,7 +10669,9 @@ measuredSourceHeadsForCurrentSurfacesWithViewport:(CGFloat)viewport {
         ^NSString *(LCSourceApp *app) { return app.name; },
         ^NSDate *(LCSourceApp *app) {
             NSDate *latest = app.latestVersion.releaseDate;
-            NSString *bundle = app.bundleIdentifier.lowercaseString;
+            NSString *bundle =
+                LCTrimmedBundleIdentifier(app.bundleIdentifier)
+                    .lowercaseString;
             for (LCSourceApp *member in
                      (bundle.length ? mergedGroups[bundle] : nil) ?: @[]) {
                 NSDate *date = member.latestVersion.releaseDate;
@@ -10537,7 +10682,9 @@ measuredSourceHeadsForCurrentSurfacesWithViewport:(CGFloat)viewport {
             return latest;
         },
         ^NSString *(LCSourceApp *app) { return app.sourceName; },
-        ^NSString *(LCSourceApp *app) { return app.bundleIdentifier; });
+        ^NSString *(LCSourceApp *app) {
+            return LCTrimmedBundleIdentifier(app.bundleIdentifier);
+        });
 
     LCSourceStatus *selected = [self selectedSourceStatus];
     BOOL selectedExists = selected != nil;

@@ -459,9 +459,15 @@ static NSError *LCUpdaterDownloadCancelledError(void); // defined with the deleg
 @end
 
 @implementation LCUpdaterArchivedIPA
+- (void)setBundleIdentifier:(NSString *)bundleIdentifier {
+    _bundleIdentifier = [LCTrimmedBundleIdentifier(bundleIdentifier) copy];
+}
 @end
 
 @implementation LCUpdaterAppDownload
+- (void)setBundleIdentifier:(NSString *)bundleIdentifier {
+    _bundleIdentifier = [LCTrimmedBundleIdentifier(bundleIdentifier) copy];
+}
 - (double)progress {
     if (self.expectedBytes > 0 && self.receivedBytes >= 0) {
         // receivedBytes/expectedBytes are written on _queue but read on
@@ -486,6 +492,9 @@ static NSError *LCUpdaterDownloadCancelledError(void); // defined with the deleg
 @end
 
 @implementation LCUpdaterAppDownloadRequest
+- (void)setBundleIdentifier:(NSString *)bundleIdentifier {
+    _bundleIdentifier = [LCTrimmedBundleIdentifier(bundleIdentifier) copy];
+}
 + (instancetype)requestWithAppName:(NSString *)appName
                   bundleIdentifier:(nullable NSString *)bundleIdentifier
                            version:(NSString *)version
