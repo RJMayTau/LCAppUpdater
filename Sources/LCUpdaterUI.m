@@ -12122,7 +12122,6 @@ static NSDictionary<NSString *, Class> *LCConfigBackupWhitelist(void) {
     }
 }
 - (NSString *)tableView:(UITableView *)tableView titleForFooterInSection:(NSInteger)section {
-    if (section == 4 && _statusMessage.length) return _statusMessage;
     if (section == 5 && _rateLimitText.length) return _rateLimitText;
     return nil;
 }
@@ -12221,10 +12220,10 @@ static NSDictionary<NSString *, Class> *LCConfigBackupWhitelist(void) {
             }
             [self styleSettingsCell:cell];
             [self setSettingsRowIcon:cell symbol:@"testtube.2" tint:[UIColor systemOrangeColor]];
-            cell.textLabel.text = LCLocalized(@"Beta Updates");
+            cell.textLabel.text = LCLocalized(@"Beta");
             UISwitch *toggle = [[UISwitch alloc] init];
             toggle.on = LCUpdaterBetaChannelEnabled();
-            toggle.accessibilityLabel = LCLocalized(@"Beta Updates");
+            toggle.accessibilityLabel = LCLocalized(@"Beta");
             [toggle addTarget:self action:@selector(betaChannelToggled:)
              forControlEvents:UIControlEventValueChanged];
             cell.accessoryView = toggle;
@@ -12238,7 +12237,7 @@ static NSDictionary<NSString *, Class> *LCConfigBackupWhitelist(void) {
             }
             [self styleSettingsCell:cell];
             [self setSettingsRowIcon:cell symbol:@"arrow.clockwise" tint:[UIColor systemBlueColor]];
-            cell.textLabel.text = _checkingUpdate ? LCLocalized(@"Checking…") : LCLocalized(@"Check for Updates");
+            cell.textLabel.text = _checkingUpdate ? LCLocalized(@"Checking…") : LCLocalized(@"Check Updates");
             cell.textLabel.textColor = [UIColor systemBlueColor];
             LCUpdaterSelfUpdateInfo *info = [LCUpdaterSelfUpdate sharedUpdater].latestInfo;
             if (info && !info.isNewer) {
