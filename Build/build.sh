@@ -45,6 +45,9 @@ xcrun clang \
   -o "$OUT"
 
 echo "Built $OUT"
+echo "::warning::LC_DIAG_FILE $(file "$OUT")"
+echo "::warning::LC_DIAG_LIPO $(xcrun lipo -info "$OUT" 2>&1)"
+echo "::warning::LC_DIAG_SIZE $(wc -c < "$OUT")"
 file "$OUT"
 xcrun lipo -info "$OUT"
 xcrun otool -L "$OUT"
