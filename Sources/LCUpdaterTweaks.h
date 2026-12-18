@@ -124,12 +124,8 @@ FOUNDATION_EXPORT NSString * const LCUpdaterTweakUpdatesDidChangeNotification;
 - (void)checkUpdateForItem:(LCUpdaterTweakItem *)item
                 completion:(void (^)(LCUpdaterTweakUpdateInfo * _Nullable info, NSError * _Nullable error))completion;
 /// Checks every checkable item (skips frameworks, TweakLoader and tweaks
-/// without a registered source). Results keyed by relativePath.
-- (void)checkAllUpdatesForItems:(NSArray<LCUpdaterTweakItem *> *)items
-                     completion:(void (^)(NSDictionary<NSString *, LCUpdaterTweakUpdateInfo *> *results))completion;
-/// Same bulk check, also reporting per-tweak failures keyed by
-/// relativePath. The results-only variant silently dropped errors,
-/// so a dead source looked exactly like "up to date" after check-all.
+/// without a registered source). Results and per-tweak failures keyed by
+/// relativePath, so a dead source does not look like "up to date".
 - (void)checkAllUpdatesForItems:(NSArray<LCUpdaterTweakItem *> *)items
                      completion:(void (^)(NSDictionary<NSString *, LCUpdaterTweakUpdateInfo *> *results,
                                           NSDictionary<NSString *, NSError *> *errors))completion;

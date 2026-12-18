@@ -1037,18 +1037,6 @@ static NSString *LCUpdaterVersionFromFileName(NSString *fileName) {
 }
 
 - (void)checkAllUpdatesForItems:(NSArray<LCUpdaterTweakItem *> *)items
-                     completion:(void (^)(NSDictionary<NSString *, LCUpdaterTweakUpdateInfo *> *))completion {
-    [self checkAllUpdatesForItems:items
-        preserveCachedResultsOnFailure:NO
-                           completion:^(NSDictionary<NSString *, LCUpdaterTweakUpdateInfo *> *results,
-                                        __unused NSDictionary<NSString *, NSError *> *errors) {
-        if (completion) {
-            completion(results);
-        }
-    }];
-}
-
-- (void)checkAllUpdatesForItems:(NSArray<LCUpdaterTweakItem *> *)items
                      completion:(void (^)(NSDictionary<NSString *, LCUpdaterTweakUpdateInfo *> *,
                                           NSDictionary<NSString *, NSError *> *))completion {
     [self checkAllUpdatesForItems:items

@@ -3623,7 +3623,7 @@ typedef NS_ENUM(NSInteger, LCUpdaterSourceHealth) {
             row.alignment = UIStackViewAlignmentCenter;
             row.spacing = 10;
             row.layoutMargins = UIEdgeInsetsMake(10, 12, 10, 12);
-            row.isLayoutMarginsRelativeArrangement = YES;
+            row.layoutMarginsRelativeArrangement = YES;
             row.backgroundColor = [UIColor tertiarySystemFillColor];
             row.layer.cornerRadius = 12;
             row.layer.cornerCurve = kCACornerCurveContinuous;
