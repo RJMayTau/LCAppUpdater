@@ -180,9 +180,11 @@ FOUNDATION_EXPORT NSString * const LCUpdaterTweakUpdatesDidChangeNotification;
 - (nullable NSDate *)latestBackupDateForRelativePath:(NSString *)relativePath;
 /// Copies the dylib at `destination` aside as a backup (keyed by its path
 /// relative to the Tweaks root, ".disabled" stripped), then prunes older
-/// backups to the last 3. No-op when the destination is not under the
-/// Tweaks root or the copy fails.
-- (void)backupDylibAtDestination:(NSString *)destination;
+/// backups to the last 3. Returns YES when a backup of the current bytes
+/// exists afterwards — including the dedupe case where the newest backup
+/// is already identical and no new copy is created. NO when the
+/// destination is not under the Tweaks root or the copy fails.
+- (BOOL)backupDylibAtDestination:(NSString *)destination;
 /// Reinstalls the newest backup for a tweak through the same sign flow as
 /// an update (which first backs up the current file, so a rollback is
 /// itself reversible). On success the registry's recorded version/SHA and
