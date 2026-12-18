@@ -44,9 +44,6 @@ static void LCUpdaterPushChoice(UIViewController *host, NSString *title,
                                 void (^onSelect)(NSInteger index));
 static void LCUpdaterArmWaitingAlert(UIViewController *alert);
 static UIViewController *LCUpdaterMakeWaitingCard(NSString *title, NSString *message);
-@class LCUpdaterWaitingViewController;
-@class LCUpdaterDownloadProgressViewController;
-@class LCUpdaterConfirmInstallViewController;
 static BOOL LCUpdaterBeginWaitingOperation(NSString *key, id alert);
 static void LCUpdaterEndWaitingOperation(id alert);
 static BOOL LCUpdaterOperationGuardBusy(NSString *key);
@@ -225,12 +222,13 @@ static void LCUpdaterPresentResultAttempt(UIViewController *host,
     }
     UIViewController *presenter = LCUpdaterPresentableHost(host) ?:
         LCUpdaterPresentableHost(nil);
+    // NSClassFromString: these card classes are only forward
+    // declared here, and a class message to a forward declaration
+    // is a compile error.
     BOOL transientCard =
-        [presenter isKindOfClass:[LCUpdaterWaitingViewController class]] ||
-        [presenter isKindOfClass:
-            [LCUpdaterDownloadProgressViewController class]] ||
-        [presenter isKindOfClass:
-            [LCUpdaterConfirmInstallViewController class]];
+        [presenter isKindOfClass:NSClassFromString(@"LCUpdaterWaitingViewController")] ||
+        [presenter isKindOfClass:NSClassFromString(@"LCUpdaterDownloadProgressViewController")] ||
+        [presenter isKindOfClass:NSClassFromString(@"LCUpdaterConfirmInstallViewController")];
     BOOL busy = !presenter || transientCard ||
         [presenter isKindOfClass:[UIAlertController class]] ||
         presenter.presentedViewController != nil ||
