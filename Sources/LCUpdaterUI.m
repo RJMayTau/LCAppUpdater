@@ -12293,9 +12293,14 @@ static BOOL LCUpdaterShowRestartPrompt(UIViewController *host, NSString *message
     // queued/shown is the same restart notice, so report success.
     static BOOL restartPromptQueuedOrShown = NO;
     static BOOL restartPromptQueued = NO;
-    static __weak UIAlertController *restartPromptAlert = nil;
+    // Weak holder for the shown alert (a static __weak is not
+    // allowed under ARC; the hash table zeroes on dealloc).
+    static NSHashTable<UIAlertController *> *restartPromptAlerts;
+    if (!restartPromptAlerts) {
+        restartPromptAlerts = [NSHashTable weakObjectsHashTable];
+    }
     if (restartPromptQueuedOrShown && !restartPromptQueued &&
-        !restartPromptAlert.presentingViewController) {
+        !restartPromptAlerts.anyObject.presentingViewController) {
         // Shown once and dismissed without an action handler
         // running (host torn down): do not let the flag poison
         // every later restart prompt for the rest of the process.
@@ -12328,7 +12333,8 @@ static BOOL LCUpdaterShowRestartPrompt(UIViewController *host, NSString *message
             LCUpdaterPresentResult(top, fail);
         }
     }]];
-    restartPromptAlert = alert;
+    [restartPromptAlerts removeAllObjects];
+    [restartPromptAlerts addObject:alert];
     LCUpdaterPresentResultWithHandlers(presenter, alert, ^{
         restartPromptQueued = NO;
     }, ^{
@@ -12336,7 +12342,7 @@ static BOOL LCUpdaterShowRestartPrompt(UIViewController *host, NSString *message
         // flag so the next completion can prompt again.
         restartPromptQueued = NO;
         restartPromptQueuedOrShown = NO;
-        restartPromptAlert = nil;
+        [restartPromptAlerts removeAllObjects];
     });
     return YES;
 }
