@@ -72,7 +72,7 @@ FOUNDATION_EXPORT NSString * const LCUpdaterTweakUpdatesDidChangeNotification;
 /// recheck cannot delete its .deb extraction dir mid-flow (#7).
 - (void)pinUpdateResult:(LCUpdaterTweakUpdateInfo *)info;
 - (void)unpinUpdateResult:(LCUpdaterTweakUpdateInfo *)info;
-/// Removes cached result(s) for a path (and, for folders, everything
+/// Removes cached results for a path (and, for folders, everything
 /// underneath it), deleting extraction temp dirs unless pinned (#6).
 - (void)discardCachedUpdateResultsForRelativePath:(NSString *)relativePath;
 /// Stores a fresh check result in the shared cache, discarding (pin-aware)
@@ -132,6 +132,9 @@ FOUNDATION_EXPORT NSString * const LCUpdaterTweakUpdatesDidChangeNotification;
 /// available, excluding LCAppUpdater itself (its update is counted
 /// separately by the self-update check). Main queue only (1.5.21).
 - (NSUInteger)availableTweakUpdateCount;
+/// Stable identifiers ("tweak:<path>|<version>") for the same set
+/// availableTweakUpdateCount counts, for notification dedupe.
+- (NSArray<NSString *> *)availableTweakUpdateIdentifiers;
 /// Background check of every registered tweak (root + folders) for the
 /// floating-button badge (1.5.21, Issue #26). Throttled to one run per
 /// 60 minutes and never overlapping; results land in sharedUpdateResults

@@ -163,3 +163,16 @@ xcrun clang \
   -o "$COLLAPSE_POLICY_OUT"
 
 "$COLLAPSE_POLICY_OUT"
+
+BATCH_POLICY_OUT="${TMPDIR:-/tmp}/lcappupdater-batch-policy-tests"
+
+xcrun clang \
+  -fobjc-arc \
+  -framework Foundation \
+  -I "$ROOT/Sources" \
+  "$ROOT/Sources/LCUpdaterVersionOrder.m" \
+  "$ROOT/Sources/LCUpdaterBatchPolicy.m" \
+  "$ROOT/Tests/LCUpdaterBatchPolicyTests.m" \
+  -o "$BATCH_POLICY_OUT"
+
+"$BATCH_POLICY_OUT"

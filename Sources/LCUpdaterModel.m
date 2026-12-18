@@ -10,6 +10,7 @@ NSString * const LCUpdaterVersion = @"1.5.23-beta.1";
 NSString * const LCUpdaterJSONSourceDefaultsKey = @"LCAltStoreSourceURLs";
 NSString * const LCUpdaterGitHubReposDefaultsKey = @"LCAppUpdaterGitHubRepos";
 NSString * const LCUpdaterAppBindingsDefaultsKey = @"LCAppUpdaterAppBindings";
+NSString * const LCUpdaterIgnoredVersionsDefaultsKey = @"LCAppUpdaterIgnoredVersions";
 NSString * const LCUpdaterGitHubTokenDefaultsKey = @"LCAppUpdaterGitHubToken";
 NSString * const LCUpdaterGitHubAccountDefaultsKey = @"LCAppUpdaterGitHubAccount";
 NSString * const LCUpdaterInstallNotificationName = @"InstallAppNotification";
@@ -201,13 +202,13 @@ BOOL LCVersionIsOlder(NSString *installed, NSString *installedBuild, NSString *l
         [parts addObject:self.remark];
     }
     if (self.isShared) {
-        [parts addObject:LCLocalized(@"共享")];
+        [parts addObject:LCLocalized(@"Shared")];
     }
     if (self.isHidden) {
-        [parts addObject:LCLocalized(@"已隐藏")];
+        [parts addObject:LCLocalized(@"Hidden")];
     }
     if (self.isLocked) {
-        [parts addObject:LCLocalized(@"已锁定")];
+        [parts addObject:LCLocalized(@"Locked")];
     }
     return [parts componentsJoinedByString:@" · "];
 }
@@ -223,7 +224,7 @@ BOOL LCVersionIsOlder(NSString *installed, NSString *installedBuild, NSString *l
         [text appendFormat:@" · %@", self.assetName];
     }
     if (self.prerelease) {
-        [text appendString:LCLocalized(@" · 预发布")];
+        [text appendString:LCLocalized(@" · Pre-release")];
     }
     return text;
 }

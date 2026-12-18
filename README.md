@@ -23,21 +23,28 @@ by one from the Installed tab.
 
 - **Installed** — all installed apps, with pill filters
   (All / Updatable / Up to date / Unmatched), search, sorting, and
-  list / 3-column / 4-column / card layouts. The pill row collapses with an
+  list / 3-column / 4-column grid layouts. The pill row collapses with an
   animation when you scroll up and returns when you scroll down; search stays
-  pinned. Tap an app for details, version history, source binding, reinstall,
-  or uninstall.
+  pinned. Tap an app for details, version history, update-source linking,
+  reinstall, or uninstall. Swipe right to update, swipe left for Manage /
+  Ignore; long-press also offers Ignore This Version. An ignored version
+  leaves the badge and the Updatable filter (still shown in All with an
+  Ignored badge) until a newer version appears.
 - **Sources** — browse apps from all JSON and GitHub repository sources.
   Source pills switch between all sources and a single source; layouts and
   sorting (default / recently updated / name A–Z) match the Installed tab,
-  including the collapsing pill header. Failed or cached sources are marked.
+  including the collapsing pill header. Source Management shows each
+  source's health status, app count, and last successful refresh; the
+  detail page shows full last-success / last-failure times and the error.
+  The source list can be copied to / imported from the clipboard in batch
+  (JSON array/objects or plain lines, validated and deduped with a preview).
 - **Download-then-confirm installs** — updating or installing first downloads
   the IPA locally (progress, pause/resume/cancel; size and, for GitHub
   sources, SHA-256 verified), then shows a confirmation sheet (icon,
   old → new version, size/date, release notes) before handing the local file
   to LiveContainer. Cancelling keeps the download in the archive, so
   reinstalling or rolling back to a downloaded version needs no re-download.
-- **Downloads in Settings** — Settings → Downloads shows the archived IPAs
+- **Download Manager in Settings** — Settings → Download Manager shows the archived IPAs
   (per-app retention 0/1/2/3, default 2; 2 GB total cap), with install and
   swipe-to-delete. Retention 0 auto-deletes only after a confirmed
   successful install.
@@ -46,13 +53,17 @@ by one from the Installed tab.
   repository), per-tweak update sources, update checks, pre-update backups
   with rollback, and re-signing.
 - **Settings** — source management, plugin self-update (including the beta
-  channel toggle), GitHub authorization, Downloads, floating-button page
-  selection, config backup/restore (GitHub token is never exported), and
-  diagnostic logs.
+  channel toggle), GitHub authorization, Download Manager, floating-button
+  page selection, update notifications (off by default; permission is
+  requested only when enabled, and the same update set is not renotified),
+  ignored-versions list with restore, config backup/restore (sources, tweak
+  update sources, links, ignored versions, and settings; the GitHub token
+  is never exported), and diagnostic logs.
 - **Floating button** — a compact icon button on LiveContainer's Apps page
   (optionally the Sources page, or both), draggable and edge-snapping, with a
   combined update-count badge. It cannot be hidden; long-pressing
-  LiveContainer's tab bar is a fallback entry.
+  LiveContainer's tab bar is a fallback entry. On iOS 26 it uses a Liquid
+  Glass (`UIGlassEffect`) backdrop; earlier systems keep the solid style.
 - **Self-update** — checks `RainHuih/LCAppUpdater` (fixed, not editable),
   verifies the downloaded dylib (arm64 Mach-O, size, SHA-256), replaces and
   re-signs it, then prompts to restart LiveContainer.
@@ -92,8 +103,13 @@ delete or rename (`*.dylib.disabled`) the offending file under
 - **Add a source** — Settings → Source Management → `+` (or from an empty
   Sources tab). Paste a JSON source URL or a GitHub repository; the type is
   detected automatically, with a preview before confirming.
-- **Bind a source** — if an installed app is unmatched, bind it to a source
-  app or a GitHub repository from its manage page for accurate update checks.
+- **Link an update source** — if an installed app is unmatched, link it to a
+  source app or a GitHub repository from its manage page for accurate update
+  checks. The Unmatched filter also has Auto-Link, which links exact
+  bundle-ID matches in batch and skips ambiguous apps.
+- **Ignore a version** — long-press an app (or use its detail / Manage page)
+  to ignore the target version. Restore it from the Manage page or
+  Settings → Ignored Versions.
 - **GitHub token (optional)** — Settings → GitHub Authorization. A
   fine-grained token (Contents: Read for private repos) avoids the anonymous
   API rate limit. It is stored in LiveContainer's `UserDefaults`, not the

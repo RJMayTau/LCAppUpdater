@@ -11,6 +11,7 @@
 #import "LCUpdaterLog.h"
 #import "LCUpdaterMachO.h"
 #import "LCUpdaterModel.h"
+#import "LCUpdaterNotifications.h"
 #import "LCUpdaterService.h"
 #import <dlfcn.h>
 #import <mach-o/loader.h>
@@ -25,7 +26,7 @@ typedef id (*LCTweakIdImp)(id, SEL);
 typedef id (*LCTweakSignFilesImp)(id, SEL, NSArray *, void (^)(BOOL, NSError *));
 
 static NSError *LCTweakError(NSString *message) {
-    return [NSError errorWithDomain:@"LCAppUpdater.Tweaks" code:1 userInfo:@{NSLocalizedDescriptionKey: message ?: LCLocalized(@"未知错误")}];
+    return [NSError errorWithDomain:@"LCAppUpdater.Tweaks" code:1 userInfo:@{NSLocalizedDescriptionKey: message ?: LCLocalized(@"Unknown Error")}];
 }
 
 // ---------------------------------------------------------------------------
@@ -135,7 +136,7 @@ static void LCTweakTryPatchRPath(NSString *path) {
     }
 }
 
-/// Removes the cached result(s) for a path — and, for folders, every
+/// Removes the cached results for a path — and, for folders, every
 /// result underneath it — deleting extraction temp dirs unless the result
 /// is pinned by an in-flight confirm/install (#6, #7). All cache removal
 /// must go through here (or the UI's discard helper, which delegates).
@@ -473,13 +474,13 @@ static NSString * const LCUpdaterTweakOriginalSHA256DefaultsKey = @"LCAppUpdater
 - (BOOL)setItem:(LCUpdaterTweakItem *)item enabled:(BOOL)enabled error:(NSError **)error {
     if (!item) {
         if (error) {
-            *error = LCTweakError(LCLocalized(@"未知错误"));
+            *error = LCTweakError(LCLocalized(@"Unknown Error"));
         }
         return NO;
     }
     if (item.isTweakLoader) {
         if (error) {
-            *error = LCTweakError(LCLocalized(@"TweakLoader.dylib 是 LiveContainer 自带的加载器，不能停用。"));
+            *error = LCTweakError(LCLocalized(@"TweakLoader.dylib is LiveContainer's built-in loader and cannot be disabled."));
         }
         return NO;
     }
@@ -493,7 +494,7 @@ static NSString * const LCUpdaterTweakOriginalSHA256DefaultsKey = @"LCAppUpdater
     NSError *moveError = nil;
     if (![[NSFileManager defaultManager] moveItemAtPath:item.fullPath toPath:newPath error:&moveError]) {
         if (error) {
-            *error = moveError ?: LCTweakError(LCLocalized(@"未知错误"));
+            *error = moveError ?: LCTweakError(LCLocalized(@"Unknown Error"));
         }
         return NO;
     }
@@ -516,20 +517,20 @@ static NSString * const LCUpdaterTweakOriginalSHA256DefaultsKey = @"LCAppUpdater
 - (BOOL)deleteItem:(LCUpdaterTweakItem *)item error:(NSError **)error {
     if (!item) {
         if (error) {
-            *error = LCTweakError(LCLocalized(@"未知错误"));
+            *error = LCTweakError(LCLocalized(@"Unknown Error"));
         }
         return NO;
     }
     if (item.isTweakLoader) {
         if (error) {
-            *error = LCTweakError(LCLocalized(@"TweakLoader.dylib 是 LiveContainer 自带的加载器，不能删除。"));
+            *error = LCTweakError(LCLocalized(@"TweakLoader.dylib is LiveContainer's built-in loader and cannot be deleted."));
         }
         return NO;
     }
     NSError *removeError = nil;
     if (![[NSFileManager defaultManager] removeItemAtPath:item.fullPath error:&removeError]) {
         if (error) {
-            *error = removeError ?: LCTweakError(LCLocalized(@"未知错误"));
+            *error = removeError ?: LCTweakError(LCLocalized(@"Unknown Error"));
         }
         return NO;
     }
@@ -550,14 +551,14 @@ static NSString * const LCUpdaterTweakOriginalSHA256DefaultsKey = @"LCAppUpdater
     if (trimmed.length == 0 || [trimmed containsString:@"/"] ||
         [trimmed hasPrefix:@"."] || [trimmed isEqualToString:@".."]) {
         if (error) {
-            *error = LCTweakError(LCLocalized(@"请输入有效的文件夹名称（不能为空，不能包含 /，不能以 . 开头）。"));
+            *error = LCTweakError(LCLocalized(@"Enter a valid folder name (cannot be empty, cannot contain /, cannot start with .)."));
         }
         return nil;
     }
     NSString *root = [self tweaksRootPath];
     if (!root.length) {
         if (error) {
-            *error = LCTweakError(LCLocalized(@"找不到 Tweaks 文件夹。"));
+            *error = LCTweakError(LCLocalized(@"Tweaks folder not found."));
         }
         return nil;
     }
@@ -567,7 +568,7 @@ static NSString * const LCUpdaterTweakOriginalSHA256DefaultsKey = @"LCAppUpdater
     for (NSString *item in existing ?: @[]) {
         if ([item caseInsensitiveCompare:trimmed] == NSOrderedSame) {
             if (error) {
-                *error = LCTweakError(LCLocalizedFormat(@"已存在同名文件或文件夹：%@。", trimmed));
+                *error = LCTweakError(LCLocalizedFormat(@"A file or folder with that name already exists: %@.", trimmed));
             }
             return nil;
         }
@@ -576,7 +577,7 @@ static NSString * const LCUpdaterTweakOriginalSHA256DefaultsKey = @"LCAppUpdater
     NSError *createError = nil;
     if (![fm createDirectoryAtPath:path withIntermediateDirectories:NO attributes:nil error:&createError]) {
         if (error) {
-            *error = createError ?: LCTweakError(LCLocalized(@"创建文件夹失败。"));
+            *error = createError ?: LCTweakError(LCLocalized(@"Failed to create the folder."));
         }
         return nil;
     }
@@ -596,13 +597,13 @@ static NSString * const LCUpdaterTweakOriginalSHA256DefaultsKey = @"LCAppUpdater
     NSString *clean = [name stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
     if (!item || clean.length == 0 || [clean rangeOfString:@"/"].location != NSNotFound) {
         if (error) {
-            *error = LCTweakError(LCLocalized(@"请输入有效的新名称（不能包含 /）。"));
+            *error = LCTweakError(LCLocalized(@"Enter a valid new name (no / allowed)."));
         }
         return nil;
     }
     if (item.isTweakLoader) {
         if (error) {
-            *error = LCTweakError(LCLocalized(@"TweakLoader.dylib 是 LiveContainer 自带的加载器，不能重命名。"));
+            *error = LCTweakError(LCLocalized(@"TweakLoader.dylib is LiveContainer's built-in loader and cannot be renamed."));
         }
         return nil;
     }
@@ -610,7 +611,7 @@ static NSString * const LCUpdaterTweakOriginalSHA256DefaultsKey = @"LCAppUpdater
         NSString *requiredSuffix = item.isFramework ? @".framework" : @".dylib";
         if (![clean.lowercaseString hasSuffix:requiredSuffix]) {
             if (error) {
-                *error = LCTweakError(LCLocalizedFormat(@"新名称必须以 %@ 结尾。", requiredSuffix));
+                *error = LCTweakError(LCLocalizedFormat(@"The new name must end with %@.", requiredSuffix));
             }
             return nil;
         }
@@ -622,14 +623,14 @@ static NSString * const LCUpdaterTweakOriginalSHA256DefaultsKey = @"LCAppUpdater
     NSString *newPath = [[item.fullPath stringByDeletingLastPathComponent] stringByAppendingPathComponent:newFileName];
     if ([[NSFileManager defaultManager] fileExistsAtPath:newPath]) {
         if (error) {
-            *error = LCTweakError(LCLocalized(@"已存在同名文件。"));
+            *error = LCTweakError(LCLocalized(@"A file with the same name already exists."));
         }
         return nil;
     }
     NSError *moveError = nil;
     if (![[NSFileManager defaultManager] moveItemAtPath:item.fullPath toPath:newPath error:&moveError]) {
         if (error) {
-            *error = moveError ?: LCTweakError(LCLocalized(@"未知错误"));
+            *error = moveError ?: LCTweakError(LCLocalized(@"Unknown Error"));
         }
         return nil;
     }
@@ -664,11 +665,11 @@ static NSString * const LCUpdaterTweakOriginalSHA256DefaultsKey = @"LCAppUpdater
     SEL signSel = NULL;
     LCUpdaterSigningReadiness readiness = LCUpdaterSigningReadinessForUtils(utils, shared, &signSel);
     if (readiness == LCUpdaterSigningNoAPI) {
-        done(NO, LCLocalized(@"当前 LiveContainer 版本没有提供可用的签名接口，无法签名。请更新 LiveContainer 后重试。"));
+        done(NO, LCLocalized(@"This LiveContainer version does not expose a signing API the plugin can use. Please update LiveContainer and try again."));
         return;
     }
     if (readiness != LCUpdaterSigningReady) {
-        done(NO, LCLocalized(@"当前 LiveContainer 没有可用的签名证书。请先在 LC 中配置证书。"));
+        done(NO, LCLocalized(@"LiveContainer has no signing certificate available. Configure a certificate in LiveContainer first."));
         return;
     }
     @try {
@@ -676,11 +677,11 @@ static NSString * const LCUpdaterTweakOriginalSHA256DefaultsKey = @"LCAppUpdater
             if (success) {
                 done(YES, nil);
             } else {
-                done(NO, signError.localizedDescription ?: LCLocalized(@"签名失败。"));
+                done(NO, signError.localizedDescription ?: LCLocalized(@"Signing failed."));
             }
         });
     } @catch (NSException *exception) {
-        done(NO, LCLocalized(@"LC 签名接口执行异常。"));
+        done(NO, LCLocalized(@"LiveContainer's signing API raised an exception."));
     }
 }
 
@@ -702,7 +703,7 @@ static NSString * const LCUpdaterTweakOriginalSHA256DefaultsKey = @"LCAppUpdater
     if (urls.count == 0) {
         dispatch_async(dispatch_get_main_queue(), ^{
             if (completion) {
-                completion(YES, LCLocalized(@"当前文件夹里没有需要签名的插件。"));
+                completion(YES, LCLocalized(@"There are no tweaks in this folder that need signing."));
             }
         });
         return;
@@ -710,7 +711,7 @@ static NSString * const LCUpdaterTweakOriginalSHA256DefaultsKey = @"LCAppUpdater
     [self signFileURLs:urls completion:^(BOOL success, NSString *message) {
         if (completion) {
             completion(success, success
-                ? LCLocalizedFormat(@"已签名 %lu 个插件。", (unsigned long)urls.count)
+                ? LCLocalizedFormat(@"Tweaks signed: %lu", (unsigned long)urls.count)
                 : message);
         }
     }];
@@ -877,20 +878,20 @@ static NSString *LCUpdaterVersionFromFileName(NSString *fileName) {
         });
     };
     if (!item || item.isFolder) {
-        done(nil, LCTweakError(LCLocalized(@"未知错误")));
+        done(nil, LCTweakError(LCLocalized(@"Unknown Error")));
         return;
     }
     if (item.isTweakLoader) {
-        done(nil, LCTweakError(LCLocalized(@"TweakLoader.dylib 是 LiveContainer 自带的加载器，不参与更新检查。")));
+        done(nil, LCTweakError(LCLocalized(@"TweakLoader.dylib is LiveContainer's built-in loader and is not checked for updates.")));
         return;
     }
     if (item.isFramework) {
-        done(nil, LCTweakError(LCLocalized(@"Framework 暂不支持更新检查。")));
+        done(nil, LCTweakError(LCLocalized(@"Frameworks do not support update checks yet.")));
         return;
     }
     source = [self sourceForRelativePath:item.relativePath];
     if (!source) {
-        done(nil, LCTweakError(LCLocalized(@"未给这个插件设置更新源。")));
+        done(nil, LCTweakError(LCLocalized(@"No update source is set for this tweak.")));
         return;
     }
     if ([source.kind isEqualToString:@"github"]) {
@@ -901,7 +902,7 @@ static NSString *LCUpdaterVersionFromFileName(NSString *fileName) {
                                                       installedVersion:installed
                                                             completion:^(LCUpdaterSelfUpdateInfo *info, NSError *error) {
             if (error || !info) {
-                done(nil, error ?: LCTweakError(LCLocalized(@"无法获取 GitHub Releases。")));
+                done(nil, error ?: LCTweakError(LCLocalized(@"Unable to fetch GitHub Releases.")));
                 return;
             }
             LCUpdaterTweakUpdateInfo *result = [[LCUpdaterTweakUpdateInfo alloc] init];
@@ -927,7 +928,7 @@ static NSString *LCUpdaterVersionFromFileName(NSString *fileName) {
     if ([source.kind isEqualToString:@"direct"] || [source.kind isEqualToString:@"deb"]) {
         NSURL *url = LCSafeURL(source.urlString, nil);
         if (!url) {
-            done(nil, LCTweakError(LCLocalized(@"不是有效的 URL。")));
+            done(nil, LCTweakError(LCLocalized(@"That is not a valid URL.")));
             return;
         }
         // 1.5.16: HEAD first — when the server's ETag / Last-Modified /
@@ -938,12 +939,12 @@ static NSString *LCUpdaterVersionFromFileName(NSString *fileName) {
         void (^download)(NSHTTPURLResponse *) = ^(NSHTTPURLResponse *headResponse) {
             [[LCUpdaterSelfUpdate sharedUpdater] downloadDataFromURL:url accept:@"*/*" completion:^(NSData *data, NSInteger status, NSError *error) {
             if (error || status >= 400 || !data.length) {
-                done(nil, error ?: LCTweakError(LCLocalizedFormat(@"下载失败（HTTP %ld）。", (long)status)));
+                done(nil, error ?: LCTweakError(LCLocalizedFormat(@"Download failed (HTTP %ld).", (long)status)));
                 return;
             }
             if ([source.kind isEqualToString:@"direct"]) {
                 if (!LCUpdaterDataIsMachODylib(data)) {
-                    done(nil, LCTweakError(LCLocalized(@"下载内容不是有效的 arm64 Mach-O 插件（可能是登录页或错误 JSON）。为避免损坏 LiveContainer，已取消替换。")));
+                    done(nil, LCTweakError(LCLocalized(@"The download is not a valid arm64 Mach-O tweak (it may be a login page or error JSON). Replacement was cancelled to avoid damaging LiveContainer.")));
                     return;
                 }
                 NSString *sha = LCSHA256HexOfData(data);
@@ -970,7 +971,7 @@ static NSString *LCUpdaterVersionFromFileName(NSString *fileName) {
             NSError *debError = nil;
             NSArray<NSString *> *extracted = LCUpdaterDebExtractDylibs(data, &debError);
             if (!extracted) {
-                done(nil, debError ?: LCTweakError(LCLocalized(@"无法解包 .deb 文件。")));
+                done(nil, debError ?: LCTweakError(LCLocalized(@"Could not extract the .deb file.")));
                 return;
             }
             NSString *wanted = [item.displayName lowercaseString];
@@ -987,14 +988,14 @@ static NSString *LCUpdaterVersionFromFileName(NSString *fileName) {
             if (!match) {
                 NSString *tempDir = [[extracted.firstObject stringByDeletingLastPathComponent] copy];
                 [[NSFileManager defaultManager] removeItemAtPath:tempDir error:nil];
-                done(nil, LCTweakError(LCLocalized(@"这个 .deb 里没有与已安装文件同名的 .dylib。")));
+                done(nil, LCTweakError(LCLocalized(@"This .deb contains no .dylib with the same name as the installed file.")));
                 return;
             }
             NSData *dylibData = [NSData dataWithContentsOfFile:match];
             if (!dylibData.length || !LCUpdaterDataIsMachODylib(dylibData)) {
                 NSString *tempDir = [[extracted.firstObject stringByDeletingLastPathComponent] copy];
                 [[NSFileManager defaultManager] removeItemAtPath:tempDir error:nil];
-                done(nil, LCTweakError(LCLocalized(@"这个 .deb 里的 .dylib 不是有效的 arm64 Mach-O 插件。")));
+                done(nil, LCTweakError(LCLocalized(@"The .dylib in this .deb is not a valid arm64 Mach-O tweak.")));
                 return;
             }
             NSString *sha = LCSHA256HexOfData(dylibData);
@@ -1030,7 +1031,7 @@ static NSString *LCUpdaterVersionFromFileName(NSString *fileName) {
         [self checkDirectOrDebByHead:item source:source url:url download:download done:done];
         return;
     }
-    done(nil, LCTweakError(LCLocalized(@"未知的更新源类型。")));
+    done(nil, LCTweakError(LCLocalized(@"Unknown update source type.")));
 }
 
 - (void)checkAllUpdatesForItems:(NSArray<LCUpdaterTweakItem *> *)items
@@ -1124,6 +1125,27 @@ static NSString *LCUpdaterVersionFromFileName(NSString *fileName) {
                                           [self ownRelativePath]);
 }
 
+- (NSArray<NSString *> *)availableTweakUpdateIdentifiers {
+    [self pruneStaleUpdateResults];
+    NSString *own = [self ownRelativePath];
+    NSMutableArray<NSString *> *identifiers = [NSMutableArray array];
+    for (NSString *key in self.sharedUpdateResults) {
+        LCUpdaterTweakUpdateInfo *info = self.sharedUpdateResults[key];
+        // Same self-exclusion as the badge count (own path, its
+        // .disabled form, or the unresolved top-level plugin name):
+        // the plugin update is announced separately, never also as
+        // a tweak update.
+        if (!info.available || LCUpdaterBadgeKeyIsSelfPlugin(key, own)) {
+            continue;
+        }
+        NSString *version = info.version ?:
+            info.releaseInfo.version ?: @"";
+        [identifiers addObject:
+            [NSString stringWithFormat:@"tweak:%@|%@", key, version]];
+    }
+    return identifiers;
+}
+
 - (void)checkAllTweakUpdatesInBackgroundIfNeeded {
     [self checkAllTweakUpdatesInBackgroundForced:NO];
 }
@@ -1182,6 +1204,7 @@ static NSString *LCUpdaterVersionFromFileName(NSString *fileName) {
         [manager pruneStaleUpdateResults];
         LCUpdaterLog(@"Background tweak update check: %lu available",
                      (unsigned long)[manager availableTweakUpdateCount]);
+        LCUpdaterEvaluateUpdateNotification();
     }];
 }
 
@@ -1259,19 +1282,19 @@ static NSString *LCUpdaterVersionFromFileName(NSString *fileName) {
         });
     };
     if (!item || item.isFolder || item.isFramework || item.isTweakLoader) {
-        done(NO, LCLocalized(@"这个插件不能回退。"), NO);
+        done(NO, LCLocalized(@"This tweak cannot be rolled back."), NO);
         return;
     }
     NSString *backupName = nil;
     NSData *data = LCUpdaterTweakReadLatestBackupData([self tweakBackupsRootPath],
                                                        item.relativePath, &backupName);
     if (!backupName.length) {
-        done(NO, LCLocalized(@"没有可回退的备份。"), NO);
+        done(NO, LCLocalized(@"No backup available to roll back to."), NO);
         return;
     }
     NSDate *backupDate = [self dateFromBackupFileName:backupName];
     if (!data.length || !LCUpdaterDataIsMachODylib(data)) {
-        done(NO, LCLocalized(@"备份文件已损坏，无法回退。"), NO);
+        done(NO, LCLocalized(@"The backup file is damaged and cannot be restored."), NO);
         return;
     }
     BOOL needsRestart = item.isGlobal;
@@ -1303,8 +1326,8 @@ static NSString *LCUpdaterVersionFromFileName(NSString *fileName) {
         }
         [self discardCachedUpdateResultsForRelativePath:item.relativePath];
         NSString *result = needsRestart
-            ? LCLocalizedFormat(@"已回退到 %@ 的备份。请重启 LiveContainer 后生效。", label)
-            : LCLocalizedFormat(@"已回退到 %@ 的备份。下次启动对应 App 时生效。", label);
+            ? LCLocalizedFormat(@"Rolled back to the backup from %@. Restart LiveContainer for it to take effect.", label)
+            : LCLocalizedFormat(@"Rolled back to the backup from %@. It will take effect the next time the app starts.", label);
         done(YES, result, restart);
     }];
 }
@@ -1374,28 +1397,28 @@ static NSString *LCUpdaterVersionFromFileName(NSString *fileName) {
         });
     };
     if (!item || item.isFolder || item.isFramework || item.isTweakLoader) {
-        done(NO, LCLocalized(@"未知错误"));
+        done(NO, LCLocalized(@"Unknown Error"));
         return;
     }
     LCUpdaterTweakSource *source = [self sourceForRelativePath:item.relativePath];
     if (!source || (![source.kind isEqualToString:@"direct"] && ![source.kind isEqualToString:@"deb"])) {
-        done(NO, LCLocalized(@"不是直链或 .deb 更新源。"));
+        done(NO, LCLocalized(@"Not a direct or .deb update source."));
         return;
     }
     NSURL *url = LCSafeURL(source.urlString, nil);
     if (!url) {
-        done(NO, LCLocalized(@"不是有效的 URL。"));
+        done(NO, LCLocalized(@"That is not a valid URL."));
         return;
     }
     [[LCUpdaterSelfUpdate sharedUpdater] downloadDataFromURL:url accept:@"*/*" completion:^(NSData *data, NSInteger status, NSError *error) {
         if (error || status >= 400 || !data.length) {
-            done(NO, error.localizedDescription ?: LCLocalizedFormat(@"下载失败（HTTP %ld）。", (long)status));
+            done(NO, error.localizedDescription ?: LCLocalizedFormat(@"Download failed (HTTP %ld).", (long)status));
             return;
         }
         NSString *sha = nil;
         if ([source.kind isEqualToString:@"direct"]) {
             if (!LCUpdaterDataIsMachODylib(data)) {
-                done(NO, LCLocalized(@"下载内容不是有效的 arm64 Mach-O 插件（可能是登录页或错误 JSON）。为避免损坏 LiveContainer，已取消替换。"));
+                done(NO, LCLocalized(@"The download is not a valid arm64 Mach-O tweak (it may be a login page or error JSON). Replacement was cancelled to avoid damaging LiveContainer."));
                 return;
             }
             sha = LCSHA256HexOfData(data);
@@ -1406,7 +1429,7 @@ static NSString *LCUpdaterVersionFromFileName(NSString *fileName) {
             NSArray<NSString *> *extracted = LCUpdaterDebExtractDylibs(data, &debError);
             if (!extracted) {
                 NSString *message = debError.localizedDescription;
-                done(NO, message.length ? message : LCLocalized(@"无法解包 .deb 文件。"));
+                done(NO, message.length ? message : LCLocalized(@"Could not extract the .deb file."));
                 return;
             }
             NSString *wanted = [item.displayName lowercaseString];
@@ -1423,13 +1446,13 @@ static NSString *LCUpdaterVersionFromFileName(NSString *fileName) {
             NSString *tempDir = [[extracted.firstObject stringByDeletingLastPathComponent] copy];
             if (!match) {
                 [[NSFileManager defaultManager] removeItemAtPath:tempDir error:nil];
-                done(NO, LCLocalized(@"这个 .deb 里没有与已安装文件同名的 .dylib。"));
+                done(NO, LCLocalized(@"This .deb contains no .dylib with the same name as the installed file."));
                 return;
             }
             NSData *dylibData = [NSData dataWithContentsOfFile:match];
             [[NSFileManager defaultManager] removeItemAtPath:tempDir error:nil];
             if (!dylibData.length || !LCUpdaterDataIsMachODylib(dylibData)) {
-                done(NO, LCLocalized(@"这个 .deb 里的 .dylib 不是有效的 arm64 Mach-O 插件。"));
+                done(NO, LCLocalized(@"The .dylib in this .deb is not a valid arm64 Mach-O tweak."));
                 return;
             }
             sha = LCSHA256HexOfData(dylibData);
@@ -1441,7 +1464,7 @@ static NSString *LCUpdaterVersionFromFileName(NSString *fileName) {
         dispatch_async(dispatch_get_main_queue(), ^{
             LCUpdaterTweakSource *current = [self sourceForRelativePath:item.relativePath];
             if (!current || ![current hasSameIdentityAsSource:source]) {
-                done(NO, LCLocalized(@"这个插件的更新源已更改，请重新检查更新。"));
+                done(NO, LCLocalized(@"This tweak's update source changed. Please check for updates again."));
                 return;
             }
             NSString *installedPayload = [self originalPayloadHashForRelativePath:item.relativePath];
@@ -1475,7 +1498,7 @@ static NSString *LCUpdaterVersionFromFileName(NSString *fileName) {
         });
     };
     if (!item || !info || !info.available) {
-        done(NO, LCLocalized(@"没有可安装的新版本。请先检查更新。"));
+        done(NO, LCLocalized(@"No installable update is available. Check for an update first."));
         return;
     }
     LCUpdaterTweakSource *source = [self sourceForRelativePath:item.relativePath];
@@ -1485,28 +1508,28 @@ static NSString *LCUpdaterVersionFromFileName(NSString *fileName) {
     }
     NSURL *assetURL = info.downloadURL;
     if (!assetURL) {
-        done(NO, LCLocalized(@"无法获取 GitHub Releases。"));
+        done(NO, LCLocalized(@"Unable to fetch GitHub Releases."));
         return;
     }
     NSString *accept = info.releaseInfo.apiAssetURL ? @"application/octet-stream" : @"*/*";
     [[LCUpdaterSelfUpdate sharedUpdater] downloadDataFromURL:assetURL accept:accept completion:^(NSData *data, NSInteger status, NSError *error) {
         if (error || status >= 400 || !data.length) {
-            done(NO, error.localizedDescription ?: LCLocalizedFormat(@"下载失败（HTTP %ld）。", (long)status));
+            done(NO, error.localizedDescription ?: LCLocalizedFormat(@"Download failed (HTTP %ld).", (long)status));
             return;
         }
         if (!LCUpdaterDataIsMachODylib(data)) {
-            done(NO, LCLocalized(@"下载内容不是有效的 arm64 Mach-O 插件（可能是登录页或错误 JSON）。为避免损坏 LiveContainer，已取消替换。"));
+            done(NO, LCLocalized(@"The download is not a valid arm64 Mach-O tweak (it may be a login page or error JSON). Replacement was cancelled to avoid damaging LiveContainer."));
             return;
         }
         if (info.releaseInfo.size && info.releaseInfo.size.longLongValue > 0 &&
             (int64_t)data.length != info.releaseInfo.size.longLongValue) {
-            done(NO, LCLocalized(@"下载大小与 GitHub Release 声明的不一致，已取消替换。"));
+            done(NO, LCLocalized(@"The download size does not match the GitHub Release metadata. Replacement was cancelled."));
             return;
         }
         NSString *sha = LCSHA256HexOfData(data);
         if (info.releaseInfo.assetSHA256.length &&
             [sha caseInsensitiveCompare:info.releaseInfo.assetSHA256] != NSOrderedSame) {
-            done(NO, LCLocalized(@"下载内容与 GitHub Release 声明的 SHA-256 不一致，已取消替换。"));
+            done(NO, LCLocalized(@"The downloaded file does not match the SHA-256 declared by the GitHub Release. Replacement was cancelled."));
             return;
         }
         // Keep the verified bytes on the (pinned) result: cancel at the
@@ -1530,7 +1553,7 @@ static NSString *LCUpdaterVersionFromFileName(NSString *fileName) {
         });
     };
     if (!item || !info || !info.available) {
-        done(NO, LCLocalized(@"没有可安装的新版本。请先检查更新。"), NO);
+        done(NO, LCLocalized(@"No installable update is available. Check for an update first."), NO);
         return;
     }
     BOOL needsRestart = item.isGlobal;
@@ -1565,7 +1588,7 @@ static NSString *LCUpdaterVersionFromFileName(NSString *fileName) {
     if ([source.kind isEqualToString:@"direct"]) {
         NSData *data = info.downloadedData;
         if (!data.length) {
-            done(NO, LCLocalized(@"没有可安装的新版本。请先检查更新。"), NO);
+            done(NO, LCLocalized(@"No installable update is available. Check for an update first."), NO);
             return;
         }
         [[LCUpdaterSelfUpdate sharedUpdater] installDylibData:data
@@ -1583,7 +1606,7 @@ static NSString *LCUpdaterVersionFromFileName(NSString *fileName) {
     if ([source.kind isEqualToString:@"deb"]) {
         NSArray<NSString *> *extracted = info.extractedDylibPaths;
         if (extracted.count == 0) {
-            done(NO, LCLocalized(@"没有可安装的新版本。请先检查更新。"), NO);
+            done(NO, LCLocalized(@"No installable update is available. Check for an update first."), NO);
             return;
         }
         NSString *tempDir = [[extracted.firstObject stringByDeletingLastPathComponent] copy];
@@ -1608,18 +1631,18 @@ static NSString *LCUpdaterVersionFromFileName(NSString *fileName) {
                 return;
             }
             NSString *message = installedCount == 1
-                ? LCLocalizedFormat(@"已更新到 %@ 并完成签名。", LCLocalized(@"新版本"))
-                : LCLocalizedFormat(@"已更新 %lu 个插件并完成签名。", (unsigned long)installedCount);
+                ? LCLocalizedFormat(@"Updated to %@ and signed.", LCLocalized(@"new version"))
+                : LCLocalizedFormat(@"Tweaks updated and signed: %lu", (unsigned long)installedCount);
             if (!needsRestart) {
-                message = [message stringByAppendingString:LCLocalized(@"下次启动对应 App 时生效。")];
+                message = [message stringByAppendingString:LCLocalized(@"Takes effect the next time the app launches.")];
             } else {
-                message = [message stringByAppendingString:LCLocalized(@"请重启 LiveContainer 后生效。")];
+                message = [message stringByAppendingString:LCLocalized(@"Restart LiveContainer to take effect.")];
             }
             done(YES, message, needsRestart);
         }];
         return;
     }
-    done(NO, LCTweakError(LCLocalized(@"未知的更新源类型。")).localizedDescription, NO);
+    done(NO, LCTweakError(LCLocalized(@"Unknown update source type.")).localizedDescription, NO);
 }
 
 // Recursive installer for the dylibs extracted from one .deb.
@@ -1648,7 +1671,7 @@ static NSString *LCUpdaterVersionFromFileName(NSString *fileName) {
     // A .deb must never replace LiveContainer's own loader, even though
     // the row/update-check protection never sees this path.
     if ([fileName.lowercaseString isEqualToString:@"tweakloader.dylib"]) {
-        [self installExtractedDylibs:paths folder:folder root:root source:source targetRelativePath:targetRelativePath needsRestart:needsRestart index:index + 1 success:successCount error:LCTweakError(LCLocalized(@"TweakLoader.dylib 是 LiveContainer 自带的加载器，不能通过 .deb 安装。")) completion:completion];
+        [self installExtractedDylibs:paths folder:folder root:root source:source targetRelativePath:targetRelativePath needsRestart:needsRestart index:index + 1 success:successCount error:LCTweakError(LCLocalized(@"TweakLoader.dylib is LiveContainer's built-in loader and cannot be installed from a .deb.")) completion:completion];
         return;
     }
     NSString *relativePath = [folder isEqualToString:@""]
@@ -1690,7 +1713,7 @@ static NSString *LCUpdaterVersionFromFileName(NSString *fileName) {
     }
     NSData *data = [NSData dataWithContentsOfFile:path];
     if (!data.length || !LCUpdaterDataIsMachODylib(data)) {
-        [self installExtractedDylibs:paths folder:folder root:root source:source targetRelativePath:targetRelativePath needsRestart:needsRestart index:index + 1 success:successCount error:LCTweakError(LCLocalized(@"这个 .deb 里的 .dylib 不是有效的 arm64 Mach-O 插件。")) completion:completion];
+        [self installExtractedDylibs:paths folder:folder root:root source:source targetRelativePath:targetRelativePath needsRestart:needsRestart index:index + 1 success:successCount error:LCTweakError(LCLocalized(@"The .dylib in this .deb is not a valid arm64 Mach-O tweak.")) completion:completion];
         return;
     }
     NSString *sha = LCSHA256HexOfData(data);
@@ -1738,16 +1761,16 @@ static NSString *LCUpdaterVersionFromFileName(NSString *fileName) {
         });
     };
     if (!LCUpdaterIsHostUI()) {
-        done(nil, LCTweakError(LCLocalized(@"请在 LiveContainer 主界面中导入插件。")));
+        done(nil, LCTweakError(LCLocalized(@"Please import the tweak from the LiveContainer main screen.")));
         return;
     }
     if (!data.length || !LCUpdaterDataIsMachODylib(data)) {
-        done(nil, LCTweakError(LCLocalized(@"下载内容不是有效的 arm64 Mach-O 插件（可能是登录页或错误 JSON）。为避免损坏 LiveContainer，已取消替换。")));
+        done(nil, LCTweakError(LCLocalized(@"The download is not a valid arm64 Mach-O tweak (it may be a login page or error JSON). Replacement was cancelled to avoid damaging LiveContainer.")));
         return;
     }
     NSString *root = [self tweaksRootPath];
     if (!root.length) {
-        done(nil, LCTweakError(LCLocalized(@"找不到 Tweaks 文件夹。")));
+        done(nil, LCTweakError(LCLocalized(@"Tweaks folder not found.")));
         return;
     }
     NSString *directory = relativeFolderPath.length ? [root stringByAppendingPathComponent:relativeFolderPath] : root;
@@ -1756,17 +1779,17 @@ static NSString *LCUpdaterVersionFromFileName(NSString *fileName) {
                                    withIntermediateDirectories:YES
                                                     attributes:nil
                                                          error:&dirError]) {
-        done(nil, dirError ?: LCTweakError(LCLocalized(@"未知错误")));
+        done(nil, dirError ?: LCTweakError(LCLocalized(@"Unknown Error")));
         return;
     }
     NSString *destination = [directory stringByAppendingPathComponent:fileName];
     if ([[NSFileManager defaultManager] fileExistsAtPath:destination]) {
-        done(nil, LCTweakError(LCLocalized(@"已存在同名文件。")));
+        done(nil, LCTweakError(LCLocalized(@"A file with the same name already exists.")));
         return;
     }
     NSError *writeError = nil;
     if (![data writeToFile:destination options:NSDataWritingAtomic error:&writeError]) {
-        done(nil, writeError ?: LCTweakError(LCLocalized(@"无法写入临时文件。")));
+        done(nil, writeError ?: LCTweakError(LCLocalized(@"Unable to write the temporary file.")));
         return;
     }
     chmod(destination.fileSystemRepresentation, 0755);
@@ -1785,7 +1808,7 @@ static NSString *LCUpdaterVersionFromFileName(NSString *fileName) {
         } else {
             // The file is imported; only signing failed, like a manual
             // import through LC's Tweaks page (LC signs before launch).
-            done(item, LCTweakError(LCLocalizedFormat(@"已导入，但签名失败：%@", message ?: LCLocalized(@"签名失败。"))));
+            done(item, LCTweakError(LCLocalizedFormat(@"Imported, but signing failed: %@", message ?: LCLocalized(@"Signing failed."))));
         }
     }];
 }
@@ -1801,7 +1824,7 @@ static NSString *LCUpdaterVersionFromFileName(NSString *fileName) {
         });
     };
     if (!url) {
-        done(nil, nil, LCTweakError(LCLocalized(@"不是有效的 URL。")));
+        done(nil, nil, LCTweakError(LCLocalized(@"That is not a valid URL.")));
         return;
     }
     NSString *suffix = [url.path.lowercaseString copy];
@@ -1811,12 +1834,12 @@ static NSString *LCUpdaterVersionFromFileName(NSString *fileName) {
     } else if ([suffix hasSuffix:@".dylib"]) {
         kind = @"direct";
     } else {
-        done(nil, nil, LCTweakError(LCLocalized(@"只支持 .dylib 和 .deb 链接。")));
+        done(nil, nil, LCTweakError(LCLocalized(@"Only .dylib and .deb links are supported.")));
         return;
     }
     [[LCUpdaterSelfUpdate sharedUpdater] downloadDataFromURL:url accept:@"*/*" completion:^(NSData *data, NSInteger status, NSError *error) {
         if (error || status >= 400 || !data.length) {
-            done(nil, kind, error ?: LCTweakError(LCLocalizedFormat(@"下载失败（HTTP %ld）。", (long)status)));
+            done(nil, kind, error ?: LCTweakError(LCLocalizedFormat(@"Download failed (HTTP %ld).", (long)status)));
             return;
         }
         if ([kind isEqualToString:@"direct"]) {
@@ -1835,7 +1858,7 @@ static NSString *LCUpdaterVersionFromFileName(NSString *fileName) {
         NSError *debError = nil;
         NSArray<NSString *> *extracted = LCUpdaterDebExtractDylibs(data, &debError);
         if (!extracted) {
-            done(nil, kind, debError ?: LCTweakError(LCLocalized(@"无法解包 .deb 文件。")));
+            done(nil, kind, debError ?: LCTweakError(LCLocalized(@"Could not extract the .deb file.")));
             return;
         }
         NSString *tempDir = [[extracted.firstObject stringByDeletingLastPathComponent] copy];
@@ -1890,19 +1913,19 @@ static NSString *LCUpdaterVersionFromFileName(NSString *fileName) {
         });
     };
     if (!LCUpdaterIsHostUI()) {
-        done(nil, LCTweakError(LCLocalized(@"请在 LiveContainer 主界面中导入插件。")));
+        done(nil, LCTweakError(LCLocalized(@"Please import the tweak from the LiveContainer main screen.")));
         return;
     }
     NSFileManager *fm = [NSFileManager defaultManager];
     BOOL isDirectory = NO;
     if (![fm fileExistsAtPath:fileURL.path isDirectory:&isDirectory] || !isDirectory) {
-        done(nil, LCTweakError(LCLocalized(@"不是有效的 .framework 文件夹。")));
+        done(nil, LCTweakError(LCLocalized(@"Not a valid .framework folder.")));
         return;
     }
     NSString *bundleName = fileURL.lastPathComponent;
     NSString *root = [self tweaksRootPath];
     if (!root.length) {
-        done(nil, LCTweakError(LCLocalized(@"找不到 Tweaks 文件夹。")));
+        done(nil, LCTweakError(LCLocalized(@"Tweaks folder not found.")));
         return;
     }
     NSString *directory = relativeFolderPath.length ? [root stringByAppendingPathComponent:relativeFolderPath] : root;
@@ -1911,12 +1934,12 @@ static NSString *LCUpdaterVersionFromFileName(NSString *fileName) {
        withIntermediateDirectories:YES
                         attributes:nil
                              error:&dirError]) {
-        done(nil, dirError ?: LCTweakError(LCLocalized(@"未知错误")));
+        done(nil, dirError ?: LCTweakError(LCLocalized(@"Unknown Error")));
         return;
     }
     NSString *destination = [directory stringByAppendingPathComponent:bundleName];
     if ([fm fileExistsAtPath:destination]) {
-        done(nil, LCTweakError(LCLocalized(@"已存在同名文件。")));
+        done(nil, LCTweakError(LCLocalized(@"A file with the same name already exists.")));
         return;
     }
     // The executable is CFBundleExecutable from Info.plist, or the file
@@ -1936,7 +1959,7 @@ static NSString *LCUpdaterVersionFromFileName(NSString *fileName) {
     if ([executableName containsString:@"/"] ||
         [executableName isEqualToString:@"."] ||
         [executableName isEqualToString:@".."]) {
-        done(nil, LCTweakError(LCLocalized(@"这个 .framework 的可执行文件名无效。")));
+        done(nil, LCTweakError(LCLocalized(@"Invalid executable name in this .framework.")));
         return;
     }
     NSString *executablePath = [fileURL.path stringByAppendingPathComponent:executableName];
@@ -1945,17 +1968,17 @@ static NSString *LCUpdaterVersionFromFileName(NSString *fileName) {
     NSString *canonicalSource = [executablePath stringByResolvingSymlinksInPath];
     NSString *canonicalFramework = [fileURL.path stringByResolvingSymlinksInPath];
     if (![canonicalSource hasPrefix:[canonicalFramework stringByAppendingString:@"/"]]) {
-        done(nil, LCTweakError(LCLocalized(@"这个 .framework 的可执行文件指向了包外位置，已取消导入。")));
+        done(nil, LCTweakError(LCLocalized(@"The executable in this .framework points outside the bundle. Import cancelled.")));
         return;
     }
     NSData *executableData = [NSData dataWithContentsOfFile:canonicalSource];
     if (!executableData.length || !LCUpdaterDataIsMachODylib(executableData)) {
-        done(nil, LCTweakError(LCLocalized(@"这个 .framework 里没有有效的 arm64 Mach-O 可执行文件。")));
+        done(nil, LCTweakError(LCLocalized(@"This .framework does not contain a valid arm64 Mach-O executable.")));
         return;
     }
     NSError *copyError = nil;
     if (![fm copyItemAtPath:fileURL.path toPath:destination error:&copyError]) {
-        done(nil, copyError ?: LCTweakError(LCLocalized(@"无法写入临时文件。")));
+        done(nil, copyError ?: LCTweakError(LCLocalized(@"Unable to write the temporary file.")));
         return;
     }
     NSString *destinationExecutable = [destination stringByAppendingPathComponent:executableName];
@@ -1966,7 +1989,7 @@ static NSString *LCUpdaterVersionFromFileName(NSString *fileName) {
     NSString *canonicalBundle = [destination stringByResolvingSymlinksInPath];
     if (![canonicalDestination hasPrefix:[canonicalBundle stringByAppendingString:@"/"]]) {
         [[NSFileManager defaultManager] removeItemAtPath:destination error:nil];
-        done(nil, LCTweakError(LCLocalized(@"这个 .framework 的可执行文件指向了包外位置，已取消导入。")));
+        done(nil, LCTweakError(LCLocalized(@"The executable in this .framework points outside the bundle. Import cancelled.")));
         return;
     }
     chmod(destinationExecutable.fileSystemRepresentation, 0755);
@@ -1979,7 +2002,7 @@ static NSString *LCUpdaterVersionFromFileName(NSString *fileName) {
         if (success) {
             done(item, nil);
         } else {
-            done(item, LCTweakError(LCLocalizedFormat(@"已导入，但签名失败：%@", message ?: LCLocalized(@"签名失败。"))));
+            done(item, LCTweakError(LCLocalizedFormat(@"Imported, but signing failed: %@", message ?: LCLocalized(@"Signing failed."))));
         }
     }];
 }
@@ -1995,7 +2018,7 @@ static NSString *LCUpdaterVersionFromFileName(NSString *fileName) {
         });
     };
     if (!fileURL.isFileURL) {
-        done(nil, nil, LCTweakError(LCLocalized(@"不是有效的本地文件。")));
+        done(nil, nil, LCTweakError(LCLocalized(@"Not a valid local file.")));
         return;
     }
     NSString *suffix = [fileURL.path.lowercaseString copy];
@@ -2007,7 +2030,7 @@ static NSString *LCUpdaterVersionFromFileName(NSString *fileName) {
     } else if ([suffix hasSuffix:@".framework"]) {
         kind = @"framework";
     } else {
-        done(nil, nil, LCTweakError(LCLocalized(@"只支持 .dylib、.deb 和 .framework 文件。")));
+        done(nil, nil, LCTweakError(LCLocalized(@"Only .dylib, .deb and .framework files are supported.")));
         return;
     }
     if ([kind isEqualToString:@"framework"]) {
@@ -2022,7 +2045,7 @@ static NSString *LCUpdaterVersionFromFileName(NSString *fileName) {
     }
     NSData *data = [NSData dataWithContentsOfURL:fileURL];
     if (!data.length) {
-        done(nil, kind, LCTweakError(LCLocalized(@"无法读取这个文件。")));
+        done(nil, kind, LCTweakError(LCLocalized(@"Could not read this file.")));
         return;
     }
     if ([kind isEqualToString:@"direct"]) {
@@ -2038,7 +2061,7 @@ static NSString *LCUpdaterVersionFromFileName(NSString *fileName) {
     NSError *debError = nil;
     NSArray<NSString *> *extracted = LCUpdaterDebExtractDylibs(data, &debError);
     if (!extracted) {
-        done(nil, kind, debError ?: LCTweakError(LCLocalized(@"无法解包 .deb 文件。")));
+        done(nil, kind, debError ?: LCTweakError(LCLocalized(@"Could not extract the .deb file.")));
         return;
     }
     NSString *tempDir = [[extracted.firstObject stringByDeletingLastPathComponent] copy];

@@ -7,6 +7,8 @@ NS_ASSUME_NONNULL_BEGIN
 
 FOUNDATION_EXPORT BOOL LCUpdaterUsesEnglish(void);
 FOUNDATION_EXPORT NSString * const LCUpdaterLanguageDefaultsKey; // LCAppUpdaterLanguage
+/// Keys are the English strings. English returns the key itself; Chinese
+/// returns the zh-CN translation, or the key when untranslated.
 FOUNDATION_EXPORT NSString *LCLocalized(NSString *key);
 FOUNDATION_EXPORT NSString *LCLocalizedFormat(NSString *format, ...) NS_FORMAT_FUNCTION(1, 2);
 /// For the few strings whose English wording differs by context while the

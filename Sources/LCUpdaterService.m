@@ -3,6 +3,7 @@
 
 #import "LCUpdaterService.h"
 #import "LCUpdaterArchiveProvenance.h"
+#import "LCUpdaterBatchPolicy.h"
 #import "LCUpdaterCore.h"
 #import "LCUpdaterDownloadURLPolicy.h"
 #import "LCUpdaterLocalization.h"
@@ -307,7 +308,7 @@ static UIImage *LCLoadAppIcon(NSString *bundlePath, NSDictionary *info) {
         NSFileManager *fm = [NSFileManager defaultManager];
         NSError *error = nil;
         if (![fm removeItemAtPath:app.bundlePath error:&error]) {
-            NSString *message = error.localizedDescription ?: LCLocalized(@"无法删除应用文件。");
+            NSString *message = error.localizedDescription ?: LCLocalized(@"Could not delete the app files.");
             dispatch_async(dispatch_get_main_queue(), ^{ completion(NO, message); });
             return;
         }
@@ -327,13 +328,13 @@ static UIImage *LCLoadAppIcon(NSString *bundlePath, NSDictionary *info) {
         }];
         NSString *message;
         if (failed.count) {
-            message = LCLocalizedFormat(@"应用已卸载，但以下数据目录删除失败：%@。钥匙串里的残留项无法从插件中清除。", [failed componentsJoinedByString:@"、"]);
+            message = LCLocalizedFormat(@"App uninstalled, but these data folders could not be deleted: %@. Keychain leftovers cannot be removed from the plugin.", [failed componentsJoinedByString:LCLocalized(@", ")]);
             dispatch_async(dispatch_get_main_queue(), ^{ completion(YES, message); });
             return;
         }
         message = deleteData
-            ? LCLocalized(@"应用及数据已卸载。钥匙串里的残留项无法从插件中清除；LiveContainer 的应用列表在下次打开时刷新。")
-            : LCLocalized(@"应用已卸载，数据已保留。LiveContainer 的应用列表在下次打开时刷新。");
+            ? LCLocalized(@"App and data uninstalled. Keychain leftovers cannot be removed from the plugin; LiveContainer's app list refreshes on next open.")
+            : LCLocalized(@"App uninstalled, data kept. LiveContainer's app list refreshes on next open.");
         dispatch_async(dispatch_get_main_queue(), ^{ completion(YES, message); });
     });
 }
@@ -448,13 +449,13 @@ static UIImage *LCLoadAppIcon(NSString *bundlePath, NSDictionary *info) {
 }
 
 - (NSError *)errorWithCode:(NSInteger)code message:(NSString *)message {
-    return [NSError errorWithDomain:@"LCAppUpdater" code:code userInfo:@{NSLocalizedDescriptionKey: message ?: LCLocalized(@"未知错误")}];
+    return [NSError errorWithDomain:@"LCAppUpdater" code:code userInfo:@{NSLocalizedDescriptionKey: message ?: LCLocalized(@"Unknown Error")}];
 }
 
 - (NSError *)addJSONSourceURLString:(NSString *)raw {
     NSString *text = [LCSafeString(raw) stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
     if (text.length == 0) {
-        return [self errorWithCode:1 message:LCLocalized(@"请输入源地址。")];
+        return [self errorWithCode:1 message:LCLocalized(@"Enter a source URL.")];
     }
     if ([text hasPrefix:@"/"]) {
         text = [NSURL fileURLWithPath:text].absoluteString;
@@ -464,12 +465,12 @@ static UIImage *LCLoadAppIcon(NSString *bundlePath, NSDictionary *info) {
         url = LCSafeURL([@"https://" stringByAppendingString:text], nil);
     }
     if (!url) {
-        return [self errorWithCode:2 message:LCLocalized(@"不是有效的 URL。")];
+        return [self errorWithCode:2 message:LCLocalized(@"That is not a valid URL.")];
     }
     NSArray<NSURL *> *existing = [self jsonSourceURLs];
     for (NSURL *item in existing) {
         if ([item.absoluteString isEqualToString:url.absoluteString]) {
-            return [self errorWithCode:3 message:LCLocalized(@"这个 JSON 源已经添加过了。")];
+            return [self errorWithCode:3 message:LCLocalized(@"This JSON source has already been added.")];
         }
     }
     NSMutableArray<NSURL *> *next = [existing mutableCopy];
@@ -499,12 +500,12 @@ static UIImage *LCLoadAppIcon(NSString *bundlePath, NSDictionary *info) {
     NSString *owner = nil;
     NSString *repoName = nil;
     if (![LCGitHubRepo parseInput:input owner:&owner repo:&repoName]) {
-        return [self errorWithCode:4 message:LCLocalized(@"无法识别为 GitHub 仓库链接，请使用 https://github.com/owner/repo 或 owner/repo。")];
+        return [self errorWithCode:4 message:LCLocalized(@"Could not recognize a GitHub repository. Use https://github.com/owner/repo or owner/repo.")];
     }
     for (LCGitHubRepo *existing in [self gitHubRepos]) {
         if ([existing.owner.lowercaseString isEqualToString:owner.lowercaseString] &&
             [existing.repo.lowercaseString isEqualToString:repoName.lowercaseString]) {
-            return [self errorWithCode:5 message:LCLocalized(@"这个 GitHub 仓库已经添加过了。")];
+            return [self errorWithCode:5 message:LCLocalized(@"This GitHub repository has already been added.")];
         }
     }
     LCGitHubRepo *repo = [[LCGitHubRepo alloc] init];
@@ -546,6 +547,175 @@ static UIImage *LCLoadAppIcon(NSString *bundlePath, NSDictionary *info) {
         [next addObject:repo];
     }
     [self persistGitHubRepos:next];
+}
+
+#pragma mark - Ignored update versions
+
+- (NSDictionary<NSString *, NSDictionary *> *)ignoredVersions {
+    NSDictionary *stored = LCSafeDictionary(
+        [[self defaults] dictionaryForKey:LCUpdaterIgnoredVersionsDefaultsKey]);
+    NSMutableDictionary *clean = [NSMutableDictionary dictionary];
+    for (NSString *key in stored ?: @{}) {
+        NSDictionary *entry = LCSafeDictionary(stored[key]);
+        NSString *version = LCSafeString(entry[@"version"]);
+        if (![key isKindOfClass:[NSString class]] || !version.length) {
+            continue;
+        }
+        NSMutableDictionary *value = [NSMutableDictionary dictionary];
+        value[@"version"] = version;
+        NSString *build = LCSafeString(entry[@"buildVersion"]);
+        if (build.length) {
+            value[@"buildVersion"] = build;
+        }
+        NSString *appName = LCSafeString(entry[@"appName"]);
+        if (appName.length) {
+            value[@"appName"] = appName;
+        }
+        clean[key.lowercaseString] = value;
+    }
+    return clean;
+}
+
+- (nullable NSDictionary *)ignoredEntryForBundleIdentifier:(NSString *)bundleIdentifier {
+    NSString *key = LCSafeString(bundleIdentifier).lowercaseString;
+    return key.length ? [self ignoredVersions][key] : nil;
+}
+
+- (void)ignoreVersion:(NSString *)version
+         buildVersion:(NSString *)buildVersion
+              appName:(NSString *)appName
+    forBundleIdentifier:(NSString *)bundleIdentifier {
+    NSString *key = LCSafeString(bundleIdentifier).lowercaseString;
+    if (!key.length || !version.length) {
+        return;
+    }
+    @synchronized (_persistLock) {
+        NSMutableDictionary *all = [[self ignoredVersions] mutableCopy];
+        NSMutableDictionary *entry = [NSMutableDictionary dictionary];
+        entry[@"version"] = version;
+        if (buildVersion.length) {
+            entry[@"buildVersion"] = buildVersion;
+        }
+        if (appName.length) {
+            entry[@"appName"] = appName;
+        }
+        all[key] = entry;
+        [[self defaults] setObject:all
+                            forKey:LCUpdaterIgnoredVersionsDefaultsKey];
+        [[self defaults] synchronize];
+    }
+}
+
+- (void)removeIgnoredVersionForBundleIdentifier:(NSString *)bundleIdentifier {
+    NSString *key = LCSafeString(bundleIdentifier).lowercaseString;
+    if (!key.length) {
+        return;
+    }
+    @synchronized (_persistLock) {
+        NSMutableDictionary *all = [[self ignoredVersions] mutableCopy];
+        if (!all[key]) {
+            return;
+        }
+        [all removeObjectForKey:key];
+        [[self defaults] setObject:all
+                            forKey:LCUpdaterIgnoredVersionsDefaultsKey];
+        [[self defaults] synchronize];
+    }
+}
+
+- (void)removeAllIgnoredVersions {
+    @synchronized (_persistLock) {
+        [[self defaults] removeObjectForKey:LCUpdaterIgnoredVersionsDefaultsKey];
+        [[self defaults] synchronize];
+    }
+}
+
+#pragma mark - Source health
+
+/// Persisted per-source last success/failure, keyed by canonical
+/// source key. Transient health state: deliberately excluded from
+/// config backup.
+static NSString * const kSourceHealthDefaultsKey =
+    @"LCAppUpdaterSourceHealth";
+
+- (NSString *)healthKeyForStatus:(LCSourceStatus *)status {
+    if (status.isGitHub) {
+        return LCUpdaterGitHubSourceKey(status.gitHubFullName);
+    }
+    return LCUpdaterCanonicalArchiveURLString(status.url);
+}
+
+- (void)applyStoredHealthToStatus:(LCSourceStatus *)status {
+    NSString *key = [self healthKeyForStatus:status];
+    if (!key.length) {
+        return;
+    }
+    NSDictionary *all = LCSafeDictionary(
+        [[self defaults] dictionaryForKey:kSourceHealthDefaultsKey]);
+    NSDictionary *entry = LCSafeDictionary(all[key]);
+    NSNumber *success = LCSafeNumber(entry[@"lastSuccess"]);
+    NSNumber *failure = LCSafeNumber(entry[@"lastFailure"]);
+    if (success) {
+        NSDate *date = [NSDate dateWithTimeIntervalSince1970:success.doubleValue];
+        if (!status.lastSuccessAt ||
+            [date compare:status.lastSuccessAt] == NSOrderedDescending) {
+            status.lastSuccessAt = date;
+        }
+    }
+    if (failure) {
+        NSDate *date = [NSDate dateWithTimeIntervalSince1970:failure.doubleValue];
+        if (!status.lastFailureAt ||
+            [date compare:status.lastFailureAt] == NSOrderedDescending) {
+            status.lastFailureAt = date;
+        }
+    }
+    // A stored failure newer than the last success is the current
+    // health state, not just a timestamp: without this the disk-cache
+    // snapshot (no error of its own) would display "Normal" above a
+    // Last Failure time later than Last Success.
+    if (status.lastFailureAt && !status.errorMessage.length &&
+        (!status.lastSuccessAt ||
+         [status.lastFailureAt compare:status.lastSuccessAt] ==
+             NSOrderedDescending)) {
+        NSString *lastError = LCSafeString(entry[@"lastError"]);
+        if (lastError.length) {
+            status.errorMessage = lastError;
+            if (status.apps.count > 0) {
+                status.usedCache = YES;
+            }
+        }
+    }
+}
+
+- (void)recordHealthForStatus:(LCSourceStatus *)status
+                      success:(BOOL)success
+                         date:(NSDate *)date {
+    NSString *key = [self healthKeyForStatus:status];
+    if (!key.length || !date) {
+        return;
+    }
+    if (success) {
+        status.lastSuccessAt = date;
+    } else {
+        status.lastFailureAt = date;
+    }
+    @synchronized (_persistLock) {
+        NSMutableDictionary *all = [LCSafeDictionary(
+            [[self defaults] dictionaryForKey:kSourceHealthDefaultsKey])
+            mutableCopy] ?: [NSMutableDictionary dictionary];
+        NSMutableDictionary *entry =
+            [LCSafeDictionary(all[key]) mutableCopy] ?:
+            [NSMutableDictionary dictionary];
+        entry[success ? @"lastSuccess" : @"lastFailure"] =
+            @(date.timeIntervalSince1970);
+        if (!success && status.errorMessage.length) {
+            entry[@"lastError"] = status.errorMessage;
+        }
+        all[key] = entry;
+        [[self defaults] setObject:all forKey:kSourceHealthDefaultsKey];
+        [[self defaults] synchronize];
+    }
+    [self applyStoredHealthToStatus:status];
 }
 
 #pragma mark - Manual app bindings (1.5.1)
@@ -698,7 +868,12 @@ static UIImage *LCLoadAppIcon(NSString *bundlePath, NSDictionary *info) {
         return nil;
     }
     status.usedCache = NO;
-    status.lastRefresh = [self modificationDateOfFileAtURL:cacheURL] ?: [NSDate date];
+    // No mtime means the success time is unknown, not "now": leave
+    // both nil (stored health below may still supply a real time)
+    // so the row shows "never" instead of a fabricated fresh success.
+    status.lastRefresh = [self modificationDateOfFileAtURL:cacheURL];
+    status.lastSuccessAt = status.lastRefresh;
+    [self applyStoredHealthToStatus:status];
     return status;
 }
 
@@ -724,7 +899,12 @@ static UIImage *LCLoadAppIcon(NSString *bundlePath, NSDictionary *info) {
         return nil;
     }
     status.usedCache = NO;
-    status.lastRefresh = [self modificationDateOfFileAtURL:cacheURL] ?: [NSDate date];
+    // No mtime means the success time is unknown, not "now": leave
+    // both nil (stored health below may still supply a real time)
+    // so the row shows "never" instead of a fabricated fresh success.
+    status.lastRefresh = [self modificationDateOfFileAtURL:cacheURL];
+    status.lastSuccessAt = status.lastRefresh;
+    [self applyStoredHealthToStatus:status];
     return status;
 }
 
@@ -912,7 +1092,7 @@ static UIImage *LCLoadAppIcon(NSString *bundlePath, NSDictionary *info) {
 - (NSArray<LCSourceApp *> *)appsFromSourceJSON:(NSDictionary *)json baseURL:(NSURL *)baseURL status:(LCSourceStatus *)status {
     NSString *name = LCSafeString(json[@"name"]);
     if (name.length == 0) {
-        name = baseURL.host.length ? baseURL.host : LCLocalized(@"未命名源");
+        name = baseURL.host.length ? baseURL.host : LCLocalized(@"Unnamed Source");
     }
     status.name = name;
     NSMutableArray<LCSourceApp *> *apps = [NSMutableArray array];
@@ -952,7 +1132,7 @@ static UIImage *LCLoadAppIcon(NSString *bundlePath, NSDictionary *info) {
 
 - (NSArray<LCSourceApp *> *)loadJSONSource:(NSURL *)url status:(LCSourceStatus *)status {
     status.url = url;
-    status.name = url.host.length ? url.host : LCLocalized(@"JSON 源");
+    status.name = url.host.length ? url.host : LCLocalized(@"JSON Source");
     status.isGitHub = NO;
     status.apps = @[];
     NSHTTPURLResponse *response = nil;
@@ -970,8 +1150,9 @@ static UIImage *LCLoadAppIcon(NSString *bundlePath, NSDictionary *info) {
             data = cached;
             fromCache = YES;
         } else {
-            status.errorMessage = error.localizedDescription ?: LCLocalized(@"无法下载软件源。");
+            status.errorMessage = error.localizedDescription ?: LCLocalized(@"Unable to download the source.");
             LCUpdaterLog(@"JSON source failed: %@", LCUpdaterDiagnosticSourceOrigin(url));
+            [self recordHealthForStatus:status success:NO date:[NSDate date]];
             return @[];
         }
     }
@@ -988,8 +1169,9 @@ static UIImage *LCLoadAppIcon(NSString *bundlePath, NSDictionary *info) {
             }
         }
         if (!dict) {
-            status.errorMessage = LCLocalized(@"源不是有效的 AltStore JSON。");
+            status.errorMessage = LCLocalized(@"The source is not valid AltStore JSON.");
             LCUpdaterLog(@"JSON source parse failed: %@", LCUpdaterDiagnosticSourceOrigin(url));
+            [self recordHealthForStatus:status success:NO date:[NSDate date]];
             return @[];
         }
     }
@@ -998,8 +1180,16 @@ static UIImage *LCLoadAppIcon(NSString *bundlePath, NSDictionary *info) {
     }
     status.usedCache = fromCache;
     status.lastRefresh = [NSDate date];
-    if (fromCache && error) {
-        status.errorMessage = LCLocalizedFormat(@"网络失败，已使用缓存。%@", error.localizedDescription ?: @"");
+    if (fromCache) {
+        if (error) {
+            status.errorMessage = LCLocalizedFormat(@"Network request failed; using cache. %@", error.localizedDescription ?: @"");
+            [self recordHealthForStatus:status success:NO date:[NSDate date]];
+        }
+        status.lastSuccessAt =
+            [self modificationDateOfFileAtURL:cacheURL] ?: status.lastSuccessAt;
+        [self applyStoredHealthToStatus:status];
+    } else {
+        [self recordHealthForStatus:status success:YES date:status.lastRefresh];
     }
     return [self appsFromSourceJSON:dict baseURL:url status:status];
 }
@@ -1021,7 +1211,7 @@ static UIImage *LCLoadAppIcon(NSString *bundlePath, NSDictionary *info) {
     status.url = url;
     status.isGitHub = NO;
     if (!status.name.length) {
-        status.name = url.host.length ? url.host : LCLocalized(@"JSON 源");
+        status.name = url.host.length ? url.host : LCLocalized(@"JSON Source");
     }
     return [self appsFromSourceJSON:dict baseURL:url status:status];
 }
@@ -1068,11 +1258,11 @@ static UIImage *LCLoadAppIcon(NSString *bundlePath, NSDictionary *info) {
     if (response.statusCode >= 400) {
         NSString *message = [NSString stringWithFormat:@"GitHub HTTP %ld", (long)response.statusCode];
         if (response.statusCode == 404) {
-            message = LCLocalized(@"找不到这个仓库，或 Releases 未公开。");
+            message = LCLocalized(@"Repository not found, or its Releases are not public.");
         } else if (response.statusCode == 401) {
-            message = LCLocalized(@"GitHub Token 无效，请在设置中重新填写。");
+            message = LCLocalized(@"The GitHub token is invalid. Re-enter it in Settings.");
         } else if (response.statusCode == 403) {
-            message = token.length ? LCLocalized(@"GitHub API 被拒绝，请检查 Token 权限。") : LCLocalized(@"GitHub API 频率受限（未登录每小时 60 次）。建议在源管理中添加 Token。");
+            message = token.length ? LCLocalized(@"GitHub API request was denied. Check the token permissions.") : LCLocalized(@"GitHub API rate limit reached (60 requests/hour without a token). Add a token in Settings > GitHub Access.");
         }
         // 1.5.16 review: a 403 counts as rate limiting when it carries a
         // Retry-After header OR the API's "rate limit exceeded" message.
@@ -1095,15 +1285,17 @@ static UIImage *LCLoadAppIcon(NSString *bundlePath, NSDictionary *info) {
             data = cached;
             fromCache = YES;
         } else {
-            status.errorMessage = error.localizedDescription ?: LCLocalized(@"无法获取 GitHub Releases。");
+            status.errorMessage = error.localizedDescription ?: LCLocalized(@"Unable to fetch GitHub Releases.");
             LCUpdaterLog(@"GitHub source failed: %@ (%@)", repo.fullName, status.errorMessage);
+            [self recordHealthForStatus:status success:NO date:[NSDate date]];
             return @[];
         }
     }
     id json = [NSJSONSerialization JSONObjectWithData:data options:0 error:nil];
     NSArray *releases = LCSafeArray(json);
     if (!releases) {
-        status.errorMessage = LCLocalized(@"无法解析 GitHub Releases。");
+        status.errorMessage = LCLocalized(@"Unable to parse GitHub Releases.");
+        [self recordHealthForStatus:status success:NO date:[NSDate date]];
         return @[];
     }
     if (!fromCache && cacheURL && data.length) {
@@ -1111,10 +1303,24 @@ static UIImage *LCLoadAppIcon(NSString *bundlePath, NSDictionary *info) {
     }
     status.usedCache = fromCache;
     status.lastRefresh = [NSDate date];
-    if (fromCache && error) {
-        status.errorMessage = LCLocalizedFormat(@"网络失败，已使用缓存。%@", error.localizedDescription ?: @"");
+    if (fromCache) {
+        if (error) {
+            status.errorMessage = LCLocalizedFormat(@"Network request failed; using cache. %@", error.localizedDescription ?: @"");
+            [self recordHealthForStatus:status success:NO date:[NSDate date]];
+        }
+        status.lastSuccessAt =
+            [self modificationDateOfFileAtURL:cacheURL] ?: status.lastSuccessAt;
+        [self applyStoredHealthToStatus:status];
+    } else {
+        [self recordHealthForStatus:status success:YES date:status.lastRefresh];
     }
-    return [self applyGitHubReleases:releases repo:repo installed:installed status:status];
+    NSArray<LCSourceApp *> *apps =
+        [self applyGitHubReleases:releases repo:repo installed:installed status:status];
+    if (apps.count == 0 && status.errorMessage.length && !fromCache) {
+        // Fetched fine but no installable IPA: a health failure.
+        [self recordHealthForStatus:status success:NO date:[NSDate date]];
+    }
+    return apps;
 }
 
 /// Turns a raw `releases` array into the single source app for this repo.
@@ -1200,7 +1406,7 @@ static UIImage *LCLoadAppIcon(NSString *bundlePath, NSDictionary *info) {
     }
     if (versions.count == 0) {
         if (!status.errorMessage.length) {
-            status.errorMessage = LCLocalized(@"这个仓库的 Releases 里没有 .ipa 文件。");
+            status.errorMessage = LCLocalized(@"This repository's Releases contain no .ipa files.");
         }
         status.appCount = 0;
         return @[];
@@ -1490,6 +1696,15 @@ static UIImage *LCLoadAppIcon(NSString *bundlePath, NSDictionary *info) {
         match.targetResolution = resolution;
         match.hasUpdate = resolution.hasUpdate;
         if (resolution.hasUpdate) {
+            NSDictionary *ignored = [self
+                ignoredEntryForBundleIdentifier:app.bundleIdentifier];
+            match.ignored = LCUpdaterVersionIsIgnored(
+                LCSafeString(ignored[@"version"]),
+                LCSafeString(ignored[@"buildVersion"]),
+                resolution.targetCandidate.version,
+                resolution.targetCandidate.buildVersion);
+        }
+        if (resolution.hasUpdate) {
             [updates addObject:match];
         } else {
             [upToDate addObject:match];
@@ -1498,7 +1713,15 @@ static UIImage *LCLoadAppIcon(NSString *bundlePath, NSDictionary *info) {
     snapshot.updates = updates;
     snapshot.upToDate = upToDate;
     snapshot.unmatchedApps = unmatched;
-    snapshot.updateCount = updates.count;
+    // Badge/Updates-filter count excludes ignored targets; the
+    // matches themselves stay in `updates` for All/detail.
+    NSUInteger visibleUpdates = 0;
+    for (LCAppUpdateMatch *match in updates) {
+        if (!match.ignored) {
+            visibleUpdates++;
+        }
+    }
+    snapshot.updateCount = visibleUpdates;
 }
 
 - (BOOL)statusIsFresh:(LCSourceStatus *)status {
@@ -1712,7 +1935,7 @@ static UIImage *LCLoadAppIcon(NSString *bundlePath, NSDictionary *info) {
     };
     NSString *text = [LCSafeString(input) stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
     if (text.length == 0) {
-        done(nil, nil, [self errorWithCode:1 message:LCLocalized(@"请输入源地址。")]);
+        done(nil, nil, [self errorWithCode:1 message:LCLocalized(@"Enter a source URL.")]);
         return;
     }
     // Duplicate check first: no network call for a source that is already added.
@@ -1722,7 +1945,7 @@ static UIImage *LCLoadAppIcon(NSString *bundlePath, NSDictionary *info) {
         for (LCGitHubRepo *existing in [self gitHubRepos]) {
             if ([existing.owner.lowercaseString isEqualToString:owner.lowercaseString] &&
                 [existing.repo.lowercaseString isEqualToString:repoName.lowercaseString]) {
-                done(nil, nil, [self errorWithCode:5 message:LCLocalized(@"这个 GitHub 仓库已经添加过了。")]);
+                done(nil, nil, [self errorWithCode:5 message:LCLocalized(@"This GitHub repository has already been added.")]);
                 return;
             }
         }
@@ -1731,7 +1954,7 @@ static UIImage *LCLoadAppIcon(NSString *bundlePath, NSDictionary *info) {
         if (probe) {
             for (NSURL *existing in [self jsonSourceURLs]) {
                 if ([existing.absoluteString isEqualToString:probe.absoluteString]) {
-                    done(nil, nil, [self errorWithCode:3 message:LCLocalized(@"这个 JSON 源已经添加过了。")]);
+                    done(nil, nil, [self errorWithCode:3 message:LCLocalized(@"This JSON source has already been added.")]);
                     return;
                 }
             }
@@ -1752,14 +1975,14 @@ static UIImage *LCLoadAppIcon(NSString *bundlePath, NSDictionary *info) {
             NSUInteger versions = 0;
             for (LCSourceApp *app in apps) { versions += app.versions.count; }
             done(status.name.length ? status.name : repo.fullName,
-                 LCLocalizedFormat(@"GitHub 仓库 · %lu 个可安装版本", (unsigned long)versions), nil);
+                 LCLocalizedFormat(@"GitHub repository · Installable versions: %lu", (unsigned long)versions), nil);
         } else {
             NSURL *url = LCSafeURL(text, nil);
             if (!url && ![text containsString:@"://"]) {
                 url = LCSafeURL([@"https://" stringByAppendingString:text], nil);
             }
             if (!url) {
-                done(nil, nil, [self errorWithCode:2 message:LCLocalized(@"不是有效的 URL。")]);
+                done(nil, nil, [self errorWithCode:2 message:LCLocalized(@"That is not a valid URL.")]);
                 return;
             }
             LCSourceStatus *status = [[LCSourceStatus alloc] init];
@@ -1769,7 +1992,7 @@ static UIImage *LCLoadAppIcon(NSString *bundlePath, NSDictionary *info) {
                 return;
             }
             done(status.name.length ? status.name : url.host,
-                 LCLocalizedFormat(@"JSON 源 · %lu 个应用", (unsigned long)apps.count), nil);
+                 LCLocalizedFormat(@"JSON source · Apps: %lu", (unsigned long)apps.count), nil);
         }
     });
 }
@@ -1796,11 +2019,11 @@ static UIImage *LCLoadAppIcon(NSString *bundlePath, NSDictionary *info) {
         }
         if (rateResponse.statusCode == 401) {
             done(NO, nil, remaining, limit, reset,
-                 [self errorWithCode:401 message:LCLocalized(@"GitHub Token 无效，请在设置中重新填写。")]);
+                 [self errorWithCode:401 message:LCLocalized(@"The GitHub token is invalid. Re-enter it in Settings.")]);
             return;
         }
         if (rateError || !rateData.length) {
-            done(NO, nil, remaining, limit, reset, rateError ?: [self errorWithCode:0 message:LCLocalized(@"无法获取 GitHub Releases。")]);
+            done(NO, nil, remaining, limit, reset, rateError ?: [self errorWithCode:0 message:LCLocalized(@"Unable to fetch GitHub Releases.")]);
             return;
         }
         if (!token.length) {
@@ -1813,7 +2036,7 @@ static UIImage *LCLoadAppIcon(NSString *bundlePath, NSDictionary *info) {
                                   headers:headers response:&userResponse error:&userError];
         if (userResponse.statusCode == 401) {
             done(NO, nil, remaining, limit, reset,
-                 [self errorWithCode:401 message:LCLocalized(@"GitHub Token 无效，请在设置中重新填写。")]);
+                 [self errorWithCode:401 message:LCLocalized(@"The GitHub token is invalid. Re-enter it in Settings.")]);
             return;
         }
         NSString *login = LCSafeString(LCSafeDictionary([NSJSONSerialization JSONObjectWithData:userData ?: [NSData data] options:0 error:nil])[@"login"]);

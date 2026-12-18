@@ -48,6 +48,18 @@ NSTimeInterval LCUpdaterSourceCacheTTL(void);
 /// sourceName, appName}. A binding only overrides matching — the bound
 /// source must still exist in the snapshot library, otherwise the app
 /// simply stays unmatched.
+/// Ignored update versions, keyed by lowercase bundle ID; value
+/// {version, buildVersion, appName}. An ignored target is excluded
+/// from the badge and Updates filter until a newer version appears.
+- (NSDictionary<NSString *, NSDictionary *> *)ignoredVersions;
+- (nullable NSDictionary *)ignoredEntryForBundleIdentifier:(NSString *)bundleIdentifier;
+- (void)ignoreVersion:(NSString *)version
+         buildVersion:(nullable NSString *)buildVersion
+              appName:(nullable NSString *)appName
+    forBundleIdentifier:(NSString *)bundleIdentifier;
+- (void)removeIgnoredVersionForBundleIdentifier:(NSString *)bundleIdentifier;
+- (void)removeAllIgnoredVersions;
+
 - (nullable NSDictionary *)appBindingForBundleIdentifier:(NSString *)bundleIdentifier;
 - (void)saveAppBinding:(NSDictionary *)binding forBundleIdentifier:(NSString *)bundleIdentifier;
 - (void)removeAppBindingForBundleIdentifier:(NSString *)bundleIdentifier;

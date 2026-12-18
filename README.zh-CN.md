@@ -5,9 +5,10 @@
 > 个人研究、自用的 Vibe Coding 作品，不是正式发行版，也不承诺兼容性、稳定性或长期维护。
 
 LCAppUpdater 是给 [LiveContainer](https://github.com/LiveContainer/LiveContainer)
-写的宿主侧源管理与更新插件。把 `LCAppUpdater.dylib` 注入 LiveContainer
-**自身**后，可以检查已安装应用的更新、浏览软件源、管理 JSON 源和 GitHub
-仓库源、管理插件（Tweaks），并把安装交给 LiveContainer 的原生安装流程。
+写的宿主侧软件源管理与更新插件。把 `LCAppUpdater.dylib` 注入 LiveContainer
+**自身**后，可以检查已安装应用的更新、浏览软件源、管理 JSON 软件源和
+GitHub 仓库软件源、管理插件（Tweaks），并把安装交给 LiveContainer 的原生
+安装流程。
 
 - 最新正式版：**1.5.22** · 开发版：**1.5.23-beta.1**
 - 系统要求：iOS 15+，arm64 · 许可：MIT
@@ -18,28 +19,36 @@ LCAppUpdater 是给 [LiveContainer](https://github.com/LiveContainer/LiveContain
 「全部更新」——可更新应用在「已安装」页筛选后逐个更新。
 
 - **已安装**：列出全部已安装应用，顶部胶囊按全部 / 可更新 / 已是最新 /
-  未匹配筛选，支持搜索、排序与列表 / 3 列 / 4 列 / 卡片布局。上滑时胶囊行
-  动画隐藏，下滑恢复；搜索框常驻。点进应用可看详情、版本历史、绑定更新源、
-  重装或卸载。
-- **软件源**：浏览所有 JSON 源和 GitHub 仓库源中的应用。顶部源胶囊切换
-  全部 / 单个源；布局与排序（默认 / 最近更新 / 名称 A-Z）和已安装页一致，
-  同样支持上滑隐藏胶囊行。源加载失败或使用缓存时会标出状态。
+  未匹配筛选，支持搜索、排序与列表 / 3 列 / 4 列网格布局。上滑时胶囊行
+  动画隐藏，下滑恢复；搜索框常驻。点进应用可看详情、版本历史、关联更新源、
+  重装或卸载。右滑更新，左滑管理 / 忽略，长按也可忽略此版本；被忽略的版本
+  不计入角标、不显示在可更新筛选里（「全部」里仍显示并带已忽略标记），
+  出现更新版本后自动恢复。
+- **软件源**：浏览所有 JSON 软件源和 GitHub 仓库软件源中的应用。顶部
+  软件源胶囊切换全部 / 单个软件源；布局与排序（默认 / 最近更新 /
+  名称 A-Z）和已安装页一致，同样支持上滑隐藏胶囊行。软件源管理列表显示
+  每个软件源的健康状态、应用数量与上次成功刷新时间，详情页显示上次成功 /
+  上次失败的完整时间与错误。软件源列表可批量复制到剪贴板 / 从剪贴板导入
+  （JSON 数组 / 对象或纯文本行，导入前校验、去重并预览数量）。
 - **先下载、后确认**：更新或安装时先把 IPA 下载到本地（显示进度，可暂停 /
-  继续 / 取消；校验大小，GitHub 源还校验 SHA-256），再弹确认窗（图标、
+  继续 / 取消；校验大小，GitHub 软件源还校验 SHA-256），再弹确认窗（图标、
   旧 → 新版本、大小 / 日期、更新日志），确认后才交给 LiveContainer 安装。
   取消则下载保留在归档中；重装或回退到已下载的版本不用重复下载。
-- **下载管理在设置页**：「设置 → 下载」管理已归档的 IPA（每个应用保留
+- **下载管理在设置页**：「设置 → 下载管理」管理已归档的 IPA（每个应用保留
   0/1/2/3 份，默认 2 份；总量上限 2 GB），可安装、左滑删除。保留 0 份时
   仅在确认安装成功后自动删除。
-- **插件（Tweaks）**：管理全局与各 App 分组的插件：启用 / 停用、重命名、
+- **插件（Tweaks）**：管理全局与各应用分组的插件：启用 / 停用、重命名、
   删除、导入（`.dylib` / `.deb` / `.framework`、直链或 GitHub 仓库）、
   每个插件单独的更新源、检查更新、更新前备份与回退、重新签名。
-- **设置**：源管理、插件更新（含接收测试版更新开关）、GitHub 授权、
-  下载管理、悬浮按钮显示页面、配置备份 / 恢复（GitHub Token 永不进备份）、
+- **设置**：软件源管理、插件更新（含接收测试版更新开关）、GitHub 授权、
+  下载管理、悬浮按钮显示页面、更新通知（默认关，仅在开启时请求通知权限，
+  同一组更新不重复通知）、已忽略版本列表（可恢复）、配置备份 / 恢复
+  （软件源、插件更新源、关联、已忽略版本与设置；GitHub Token 永不进备份）、
   诊断日志。
-- **悬浮按钮**：LiveContainer「应用」页上的紧凑图标按钮（可改为仅「源」页
-  或两页都显示），可拖动吸附边缘，有更新时显示合并数字角标。按钮不可隐藏；
-  长按 LiveContainer 底部标签栏是备用入口。
+- **悬浮按钮**：LiveContainer「应用」页上的紧凑图标按钮（可改为仅
+  「软件源」页或两页都显示），可拖动吸附边缘，有更新时显示合并数字角标。
+  按钮不可隐藏；长按 LiveContainer 底部标签栏是备用入口。iOS 26 上使用
+  Liquid Glass（`UIGlassEffect`）背景，旧系统保持原有实色样式。
 - **插件自更新**：检查 `RainHuih/LCAppUpdater`（固定，不可改），下载后校验
   （arm64 Mach-O、大小、SHA-256），原子替换并重新签名，然后提示重启
   LiveContainer。
@@ -50,7 +59,7 @@ LCAppUpdater 是给 [LiveContainer](https://github.com/LiveContainer/LiveContain
 1. 从 [Releases](https://github.com/RainHuih/LCAppUpdater/releases) 下载
    `LCAppUpdater.dylib`（或自行编译，见下）。
 2. 打开 LiveContainer 的 **Tweaks（模块）** 页，把 dylib 导入**全局** Tweaks
-   根目录（不要只放到某个 App 的子文件夹）。
+   根目录（不要只放到某个应用的子文件夹）。
 3. 点 Tweaks 页的**签名**，用当前 LiveContainer 证书签名。
 4. 打开 LiveContainer **设置**，连点底部版本号 **5 次**进入 Developer
    Settings，打开**向 LiveContainer 加载模块**
@@ -69,10 +78,13 @@ LCAppUpdater 是给 [LiveContainer](https://github.com/LiveContainer/LiveContain
   有更新时自动切到可更新筛选。
 - **更新应用**：「已安装 → 可更新」里点更新，先下载 IPA，再在确认窗确认，
   由 LiveContainer 完成安装（选「替换」保留应用数据）。安装后角标自动刷新。
-- **添加源**：「设置 → 源管理」点右上角 `+`（或从空白的「软件源」页添加）。
+- **添加软件源**：「设置 → 软件源管理」点右上角 `+`（或从空白的「软件源」页添加）。
   粘贴 JSON 地址或 GitHub 仓库链接，类型自动识别，添加前有预览确认。
-- **绑定更新源**：未匹配的已安装应用可在其管理页绑定到软件源中的应用或
-  GitHub 仓库，更新检查更准确。
+- **关联更新源**：未匹配的已安装应用可在其管理页关联到软件源中的应用或
+  GitHub 仓库，更新检查更准确。未匹配筛选里还有「自动关联」，按 Bundle ID
+  精确匹配批量关联，有歧义的应用会跳过。
+- **忽略版本**：长按应用（或在详情 / 管理页）忽略目标版本；在管理页或
+  「设置 → 已忽略版本」里恢复。
 - **GitHub Token（可选）**：「设置 → GitHub 授权」。fine-grained token
   （私有仓库至少需要 Contents: Read）可避免匿名 API 限流。Token 保存在
   LiveContainer 的 `UserDefaults`（不是钥匙串），不会进入配置备份。
@@ -83,7 +95,7 @@ LCAppUpdater 是给 [LiveContainer](https://github.com/LiveContainer/LiveContain
 
 支持两类应用源：
 
-- **JSON 源**：AltStore 风格的源 JSON，与 LiveContainer 自带的「源」标签页
+- **JSON 软件源**：AltStore 风格的软件源 JSON，与 LiveContainer 自带的「软件源」标签页
   共用同一份列表（存于 `LCAltStoreSourceURLs`）。最小结构：
 
   ```json
@@ -108,9 +120,9 @@ LCAppUpdater 是给 [LiveContainer](https://github.com/LiveContainer/LiveContain
   ```
 
   `subtitle`、`iconURL`、`developerName` 等可选字段有则使用。下载链接只
-  允许 http/https（本地文件仅限本地 JSON 源）。
+  允许 http/https（本地文件仅限本地 JSON 软件源）。
 
-- **GitHub 仓库源**：添加 `owner/repo`、`https://github.com/owner/repo`
+- **GitHub 仓库软件源**：添加 `owner/repo`、`https://github.com/owner/repo`
   或其 `/releases` 链接即可。带 `.ipa` / `.tipa` 资源的 Release 会成为可
   安装版本；一个 Release 有多个 IPA 时分别列出。仅由本插件管理。
 

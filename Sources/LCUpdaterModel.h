@@ -11,6 +11,7 @@ FOUNDATION_EXPORT NSString * const LCUpdaterVersion;
 FOUNDATION_EXPORT NSString * const LCUpdaterJSONSourceDefaultsKey;   // LCAltStoreSourceURLs
 FOUNDATION_EXPORT NSString * const LCUpdaterGitHubReposDefaultsKey;  // LCAppUpdaterGitHubRepos
 FOUNDATION_EXPORT NSString * const LCUpdaterAppBindingsDefaultsKey;  // LCAppUpdaterAppBindings
+FOUNDATION_EXPORT NSString * const LCUpdaterIgnoredVersionsDefaultsKey; // LCAppUpdaterIgnoredVersions
 FOUNDATION_EXPORT NSString * const LCUpdaterGitHubTokenDefaultsKey;  // LCAppUpdaterGitHubToken
 FOUNDATION_EXPORT NSString * const LCUpdaterGitHubAccountDefaultsKey;  // LCAppUpdaterGitHubAccount (1.5.9: optional display name for the token owner)
 FOUNDATION_EXPORT NSString * const LCUpdaterInstallNotificationName; // InstallAppNotification
@@ -119,6 +120,10 @@ BOOL LCVersionsAreComparable(NSString * _Nullable a, NSString * _Nullable b);
 /// YES when this match comes from a manual app binding
 /// (LCAppUpdaterAppBindings) rather than a bundle-ID match.
 @property (nonatomic, assign) BOOL bound;
+/// YES when the user ignored this target version (or a newer one
+/// has not appeared yet): excluded from badge/Updates filter,
+/// still listed in All with an Ignored badge.
+@property (nonatomic, assign) BOOL ignored;
 @end
 
 @interface LCSourceStatus : NSObject
@@ -129,6 +134,10 @@ BOOL LCVersionsAreComparable(NSString * _Nullable a, NSString * _Nullable b);
 @property (nonatomic, copy, nullable) NSString *errorMessage;
 @property (nonatomic, assign) BOOL usedCache;
 @property (nonatomic, strong, nullable) NSDate *lastRefresh;
+/// Source health: last successful fetch (or cache write) and last
+/// failed fetch, persisted across launches by the service.
+@property (nonatomic, strong, nullable) NSDate *lastSuccessAt;
+@property (nonatomic, strong, nullable) NSDate *lastFailureAt;
 @property (nonatomic, assign) BOOL isGitHub;
 @property (nonatomic, copy, nullable) NSString *gitHubFullName;
 @property (nonatomic, copy, nullable) NSString *boundBundleIdentifier;
