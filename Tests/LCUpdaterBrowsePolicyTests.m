@@ -55,8 +55,8 @@ int main(void) {
                         @"grid3 layout is accepted");
     failures += LCCheck(LCUpdaterBrowseLayoutFromStoredValue(@"grid4") == LCUpdaterBrowseLayoutGrid4,
                         @"grid4 layout is accepted");
-    failures += LCCheck(LCUpdaterBrowseLayoutFromStoredValue(@"cards") == LCUpdaterBrowseLayoutCards,
-                        @"cards layout is accepted");
+    failures += LCCheck(LCUpdaterBrowseLayoutFromStoredValue(@"cards") == LCUpdaterBrowseLayoutList,
+                        @"legacy cards layout migrates to list");
     failures += LCCheck(LCUpdaterBrowseLayoutFromStoredValue(@"unknown") == LCUpdaterBrowseLayoutList,
                         @"unknown layout falls back to list");
     failures += LCCheck(LCUpdaterBrowseLayoutFromStoredValue(@(2)) == LCUpdaterBrowseLayoutList,
@@ -71,7 +71,7 @@ int main(void) {
                         @"unknown sort falls back to default order");
 
     NSArray<NSNumber *> *layouts = @[@(LCUpdaterBrowseLayoutList), @(LCUpdaterBrowseLayoutGrid3),
-                                     @(LCUpdaterBrowseLayoutGrid4), @(LCUpdaterBrowseLayoutCards)];
+                                     @(LCUpdaterBrowseLayoutGrid4)];
     BOOL layoutRoundTrip = YES;
     for (NSNumber *value in layouts) {
         LCUpdaterBrowseLayout layout = (LCUpdaterBrowseLayout)value.integerValue;
@@ -124,6 +124,12 @@ int main(void) {
     failures += LCCheck(LCUpdaterLoadBrowseLayout(storage) == LCUpdaterBrowseLayoutList &&
                         LCUpdaterLoadBrowseSort(storage) == LCUpdaterBrowseSortDefault,
                         @"unknown and null stored preferences fall back safely");
+    storage.values[LCUpdaterBrowseLayoutDefaultsKey] = @"cards";
+    failures += LCCheck(LCUpdaterLoadBrowseLayout(storage) == LCUpdaterBrowseLayoutList,
+                        @"saved cards preference loads as list");
+    failures += LCCheck([storage.values[LCUpdaterBrowseLayoutDefaultsKey]
+                            isEqualToString:@"list"],
+                        @"saved cards preference migrates to stored list");
     failures += LCCheck(LCUpdaterLoadBrowseLayout(nil) == LCUpdaterBrowseLayoutList &&
                         LCUpdaterLoadBrowseSort(nil) == LCUpdaterBrowseSortDefault,
                         @"nil storage falls back without touching host defaults");
@@ -134,8 +140,7 @@ int main(void) {
     // Column counts.
     failures += LCCheck(LCUpdaterBrowseColumnCount(LCUpdaterBrowseLayoutList) == 1 &&
                         LCUpdaterBrowseColumnCount(LCUpdaterBrowseLayoutGrid3) == 3 &&
-                        LCUpdaterBrowseColumnCount(LCUpdaterBrowseLayoutGrid4) == 4 &&
-                        LCUpdaterBrowseColumnCount(LCUpdaterBrowseLayoutCards) == 1,
+                        LCUpdaterBrowseColumnCount(LCUpdaterBrowseLayoutGrid4) == 4,
                         @"column counts per layout");
 
     // Pill selection resolution.

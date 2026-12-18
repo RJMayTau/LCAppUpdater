@@ -1,0 +1,105 @@
+// LCAppUpdater — pure policy for clipboard source import/export,
+// batch auto-link classification, and update-notification dedupe.
+// Copyright (c) 2026 LCAppUpdater contributors. MIT License.
+//
+// Foundation-only and side-effect free so the parsing / counting /
+// dedupe decisions are unit-testable without UIKit or the network.
+// Callers own persistence, alerts, and the actual linking.
+
+#import <Foundation/Foundation.h>
+
+NS_ASSUME_NONNULL_BEGIN
+
+/// One parsed source-list entry: {kind: @"json"|@"github",
+/// value: URL string or @"owner/repo", key: normalized dedupe key}.
+FOUNDATION_EXPORT NSString * const LCUpdaterSourceEntryKindKey;
+FOUNDATION_EXPORT NSString * const LCUpdaterSourceEntryValueKey;
+FOUNDATION_EXPORT NSString * const LCUpdaterSourceEntryKeyKey;
+FOUNDATION_EXPORT NSString * const LCUpdaterSourceEntryKindJSON;
+FOUNDATION_EXPORT NSString * const LCUpdaterSourceEntryKindGitHub;
+
+@interface LCUpdaterSourceListParseResult : NSObject
+@property (nonatomic, copy) NSArray<NSDictionary<NSString *, NSString *> *> *entries;
+@property (nonatomic, assign) NSUInteger invalidCount;
+@end
+
+@interface LCUpdaterSourceListClassification : NSObject
+@property (nonatomic, copy) NSArray<NSDictionary<NSString *, NSString *> *> *newEntries;
+@property (nonatomic, assign) NSUInteger duplicateCount;
+@end
+
+/// Normalize one candidate string into an entry, or nil when it is
+/// neither an http/https URL nor an owner/repo (a github.com repo URL
+/// normalizes to the GitHub kind). No scheme guessing: batch import
+/// validates strictly, unlike the single-add field.
+FOUNDATION_EXPORT NSDictionary<NSString *, NSString *> * _Nullable
+LCUpdaterSourceEntryFromString(NSString * _Nullable candidate);
+
+/// Dedupe key for an entry kind/value pair, or nil when invalid.
+FOUNDATION_EXPORT NSString * _Nullable LCUpdaterSourceEntryKey(
+    NSString *kind, NSString *value);
+
+/// Parse clipboard text: a JSON array of strings/objects, a JSON
+/// object carrying a sources array (including this plugin's config
+/// backup shape), or plain lines/tokens. Unparseable items count as
+/// invalid; blank lines and #-comments are ignored.
+FOUNDATION_EXPORT LCUpdaterSourceListParseResult *
+LCUpdaterParseSourceListText(NSString * _Nullable text);
+
+/// Split parsed entries into new vs duplicate, deduping both against
+/// `existingKeys` and within the import itself (first wins).
+FOUNDATION_EXPORT LCUpdaterSourceListClassification *
+LCUpdaterClassifySourceEntries(
+    NSArray<NSDictionary<NSString *, NSString *> *> *entries,
+    NSSet<NSString *> *existingKeys);
+
+/// Clipboard export text: a pretty JSON array of JSON source URLs
+/// followed by owner/repo strings. Round-trips through the parser.
+/// Values are copied as configured (no credential rewriting).
+FOUNDATION_EXPORT NSString *LCUpdaterSourceListExportText(
+    NSArray<NSString *> *jsonSourceURLs,
+    NSArray<NSString *> *gitHubFullNames);
+
+/// Batch auto-link plan. Candidates are dictionaries
+/// {bundleID, key, binding} where `key` identifies the distinct
+/// source (same source listed twice is one candidate, not ambiguity)
+/// and `binding` is the dictionary to persist for that app.
+@interface LCUpdaterAutoLinkPlan : NSObject
+/// [{bundleID, binding}] for apps with exactly one distinct candidate.
+@property (nonatomic, copy) NSArray<NSDictionary *> *links;
+@property (nonatomic, assign) NSUInteger ambiguousCount;
+@property (nonatomic, assign) NSUInteger noMatchCount;
+@property (nonatomic, assign) NSUInteger alreadyLinkedCount;
+@end
+
+/// Classify unmatched apps by exact bundle ID only. Apps that
+/// already have a link are never overwritten; apps whose exact
+/// bundle ID appears in more than one distinct source are skipped
+/// as ambiguous. Bundle ID comparison is case-insensitive.
+FOUNDATION_EXPORT LCUpdaterAutoLinkPlan *LCUpdaterPlanAutoLinks(
+    NSArray<NSString *> *unmatchedBundleIdentifiers,
+    NSArray<NSDictionary *> *candidates,
+    NSSet<NSString *> *alreadyLinkedBundleIdentifiers);
+
+/// YES when `targetVersion` is at or below the ignored version, so
+/// the update stays ignored; a strictly newer target reappears.
+/// Non-comparable versions ignore only on exact match.
+FOUNDATION_EXPORT BOOL LCUpdaterVersionIsIgnored(
+    NSString * _Nullable ignoredVersion,
+    NSString * _Nullable ignoredBuildVersion,
+    NSString * _Nullable targetVersion,
+    NSString * _Nullable targetBuildVersion);
+
+/// Stable fingerprint of an update-identifier set (order-free).
+/// Empty set fingerprints as the empty string.
+FOUNDATION_EXPORT NSString *LCUpdaterUpdateSetFingerprint(
+    NSArray<NSString *> *identifiers);
+
+/// YES only when notifications are enabled, the set is non-empty,
+/// and it differs from the last notified set.
+FOUNDATION_EXPORT BOOL LCUpdaterShouldNotifyUpdateSet(
+    BOOL enabled,
+    NSArray<NSString *> *identifiers,
+    NSString * _Nullable lastNotifiedFingerprint);
+
+NS_ASSUME_NONNULL_END

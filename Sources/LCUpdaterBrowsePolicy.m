@@ -9,7 +9,6 @@ NSString * const LCUpdaterBrowseSortDefaultsKey = @"LCAppUpdaterBrowseSort";
 static NSString * const kLCUpdaterBrowseLayoutList = @"list";
 static NSString * const kLCUpdaterBrowseLayoutGrid3 = @"grid3";
 static NSString * const kLCUpdaterBrowseLayoutGrid4 = @"grid4";
-static NSString * const kLCUpdaterBrowseLayoutCards = @"cards";
 static NSString * const kLCUpdaterBrowseSortDefault = @"default";
 static NSString * const kLCUpdaterBrowseSortRecent = @"recent";
 static NSString * const kLCUpdaterBrowseSortName = @"name";
@@ -48,9 +47,6 @@ LCUpdaterBrowseLayout LCUpdaterBrowseLayoutFromStoredValue(id stored) {
     if ([value isEqualToString:kLCUpdaterBrowseLayoutGrid4]) {
         return LCUpdaterBrowseLayoutGrid4;
     }
-    if ([value isEqualToString:kLCUpdaterBrowseLayoutCards]) {
-        return LCUpdaterBrowseLayoutCards;
-    }
     return LCUpdaterBrowseLayoutList;
 }
 
@@ -74,8 +70,6 @@ NSString *LCUpdaterBrowseLayoutStoredValue(LCUpdaterBrowseLayout layout) {
             return kLCUpdaterBrowseLayoutGrid3;
         case LCUpdaterBrowseLayoutGrid4:
             return kLCUpdaterBrowseLayoutGrid4;
-        case LCUpdaterBrowseLayoutCards:
-            return kLCUpdaterBrowseLayoutCards;
         case LCUpdaterBrowseLayoutList:
         default:
             return kLCUpdaterBrowseLayoutList;
@@ -101,7 +95,6 @@ NSUInteger LCUpdaterBrowseColumnCount(LCUpdaterBrowseLayout layout) {
         case LCUpdaterBrowseLayoutGrid4:
             return 4;
         case LCUpdaterBrowseLayoutList:
-        case LCUpdaterBrowseLayoutCards:
         default:
             return 1;
     }
@@ -191,7 +184,17 @@ LCUpdaterBrowseStateResolution *LCUpdaterResolveBrowseState(
 
 LCUpdaterBrowseLayout LCUpdaterLoadBrowseLayout(id<LCUpdaterPreferenceStorage> storage) {
     id stored = [storage objectForKey:LCUpdaterBrowseLayoutDefaultsKey];
-    return LCUpdaterBrowseLayoutFromStoredValue(LCUpdaterNormalizePreferenceIsValid(stored) ? stored : nil);
+    LCUpdaterBrowseLayout layout = LCUpdaterBrowseLayoutFromStoredValue(
+        LCUpdaterNormalizePreferenceIsValid(stored) ? stored : nil);
+    // Persist the migration for removed/unknown string values (legacy
+    // "cards" -> "list") so the stored preference, config backups and
+    // every later load agree instead of re-mapping on each load.
+    // Wrong-type values are left untouched.
+    if ([stored isKindOfClass:[NSString class]] &&
+        ![stored isEqualToString:LCUpdaterBrowseLayoutStoredValue(layout)]) {
+        LCUpdaterSaveBrowseLayout(storage, layout);
+    }
+    return layout;
 }
 
 void LCUpdaterSaveBrowseLayout(id<LCUpdaterPreferenceStorage> storage, LCUpdaterBrowseLayout layout) {
