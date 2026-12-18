@@ -411,6 +411,50 @@ int main(void) {
         CHECK(LCUpdaterTranslationAPIKeyRead() == nil,
               "preset key bound to foreign origin is unreadable");
 
+        // --- Needs-translation heuristic ---
+        CHECK(LCUpdaterTextNeedsTranslation(
+                  @"Fixed a crash when switching dark mode and improved "
+                  @"sync reliability across devices", @"Simplified Chinese"),
+              "english notes need chinese translation");
+        CHECK(!LCUpdaterTextNeedsTranslation(
+                  @"Fixed a crash when switching dark mode and improved "
+                  @"sync reliability across devices", @"English"),
+              "english notes in english UI need no translation");
+        CHECK(LCUpdaterTextNeedsTranslation(
+                  @"修复了切换深色模式时崩溃的问题并提升了同步可靠性",
+                  @"English"),
+              "chinese notes need english translation");
+        CHECK(!LCUpdaterTextNeedsTranslation(
+                  @"修复了切换深色模式时崩溃的问题并提升了同步可靠性",
+                  @"Simplified Chinese"),
+              "chinese notes in chinese UI need no translation");
+        CHECK(!LCUpdaterTextNeedsTranslation(@"1.2.3", @"English"),
+              "version-only text needs no translation");
+
+        // --- Chunking ---
+        NSMutableString *longText = [NSMutableString string];
+        for (int i = 0; i < 200; i++) {
+            [longText appendFormat:@"Paragraph %d with some release "
+             @"notes text here.\n\n", i];
+        }
+        NSArray<NSString *> *chunks =
+            LCUpdaterTranslationChunks(longText, 4000);
+        CHECK(chunks.count > 1, "long text chunks");
+        BOOL chunkSizesOK = YES;
+        for (NSString *chunk in chunks) {
+            if (chunk.length > 4000 || !chunk.length) {
+                chunkSizesOK = NO;
+            }
+        }
+        CHECK(chunkSizesOK, "chunks within limit and non-empty");
+        CHECK([[chunks componentsJoinedByString:@"\n\n"]
+                  containsString:@"Paragraph 199"],
+              "chunks keep the tail");
+        CHECK(LCUpdaterTranslationChunks(@"short", 4000).count == 1,
+              "short text single chunk");
+        CHECK(LCUpdaterTranslationChunks(@"", 4000).count == 0,
+              "empty text no chunks");
+
         // Restore every defaults key touched above.
         for (NSString *key in touchedKeys) {
             id value = snapshot[key];

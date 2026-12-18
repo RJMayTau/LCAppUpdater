@@ -783,6 +783,167 @@ static void LCStoreTranslation(NSString *text, NSString *targetLanguage,
 
 #pragma mark - Translate
 
+BOOL LCUpdaterTextNeedsTranslation(NSString *text,
+                                   NSString *targetLanguage) {
+    NSUInteger cjk = 0, latin = 0;
+    for (NSUInteger i = 0; i < text.length; i++) {
+        unichar c = [text characterAtIndex:i];
+        if ((c >= 0x4E00 && c <= 0x9FFF) || (c >= 0x3400 && c <= 0x4DBF) ||
+            (c >= 0x3040 && c <= 0x30FF) || (c >= 0xAC00 && c <= 0xD7AF)) {
+            cjk++;
+        } else if ((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z')) {
+            latin++;
+        }
+    }
+    if (cjk + latin < 8) {
+        return NO;
+    }
+    BOOL targetChinese = [targetLanguage.lowercaseString
+        containsString:@"chinese"];
+    // Dominant script already matches the target: nothing to do
+    // (e.g. English notes in an English UI must not "translate"
+    // into identical English).
+    return targetChinese ? (latin > cjk) : (cjk > latin);
+}
+
+NSArray<NSString *> *LCUpdaterTranslationChunks(NSString *text,
+                                                NSUInteger maxLength) {
+    if (!text.length) {
+        return @[];
+    }
+    if (maxLength < 200) {
+        maxLength = 200;
+    }
+    NSMutableArray<NSString *> *chunks = [NSMutableArray array];
+    NSString *rest = text;
+    while (rest.length > maxLength) {
+        NSRange window = NSMakeRange(0, maxLength);
+        NSRange cut = [rest rangeOfString:@"\n\n"
+                                  options:NSBackwardsSearch range:window];
+        if (cut.location == NSNotFound || cut.location < maxLength / 3) {
+            cut = [rest rangeOfString:@"\n"
+                              options:NSBackwardsSearch range:window];
+        }
+        if (cut.location == NSNotFound || cut.location < maxLength / 3) {
+            cut = [rest rangeOfString:@" "
+                              options:NSBackwardsSearch range:window];
+        }
+        NSUInteger end = (cut.location == NSNotFound ||
+                          cut.location < maxLength / 3)
+            ? maxLength : cut.location;
+        // Never split a surrogate pair.
+        if (end > 0 && end < rest.length) {
+            unichar c = [rest characterAtIndex:end - 1];
+            if (c >= 0xD800 && c <= 0xDBFF) {
+                end--;
+            }
+        }
+        NSString *chunk = [[rest substringToIndex:end]
+            stringByTrimmingCharactersInSet:
+                [NSCharacterSet whitespaceAndNewlineCharacterSet]];
+        if (chunk.length) {
+            [chunks addObject:chunk];
+        }
+        rest = [[rest substringFromIndex:end]
+            stringByTrimmingCharactersInSet:
+                [NSCharacterSet whitespaceAndNewlineCharacterSet]];
+    }
+    if (rest.length) {
+        [chunks addObject:rest];
+    }
+    return chunks;
+}
+
+/// One chat-completions request for a single chunk. A truncated
+/// (finish_reason=length) chunk is split in half and retried, so
+/// a long changelog is translated completely instead of failing
+/// or silently dropping its tail.
+static void LCTranslateChunk(NSString *chunk, NSURL *endpoint,
+                             NSString *apiKey, NSString *model,
+                             NSString *targetLanguage,
+                             void (^completion)(NSString *, NSString *)) {
+    NSDictionary *body = @{
+        @"model": model,
+        @"temperature": @0,
+        // Generous output budget per chunk; chunks are capped at
+        // ~4000 source characters so this never truncates a
+        // faithful translation on mainstream providers.
+        @"max_tokens": @4096,
+        @"messages": @[
+            @{@"role": @"system",
+              @"content": [NSString stringWithFormat:
+                  @"Translate the user's release notes into %@ completely. "
+                  @"Translate every sentence; do not omit, summarize, or "
+                  @"truncate anything. Preserve Markdown formatting "
+                  @"exactly (headings, lists, links, code blocks), "
+                  @"version numbers and URLs. Output only the translation.",
+                  targetLanguage ?: @"Simplified Chinese"]},
+            @{@"role": @"user", @"content": chunk},
+        ],
+    };
+    NSMutableURLRequest *request = [NSMutableURLRequest requestWithURL:endpoint];
+    request.HTTPMethod = @"POST";
+    request.timeoutInterval = 120;
+    [request setValue:@"application/json" forHTTPHeaderField:@"Content-Type"];
+    [request setValue:[@"Bearer " stringByAppendingString:apiKey]
+        forHTTPHeaderField:@"Authorization"];
+    request.HTTPBody = [NSJSONSerialization dataWithJSONObject:body
+                                                       options:0 error:nil];
+    NSURLSession *session = LCGuardedSession();
+    [[session dataTaskWithRequest:request
+        completionHandler:^(NSData *data, NSURLResponse *response,
+                            NSError *networkError) {
+        [session finishTasksAndInvalidate];
+        if (networkError) {
+            completion(nil, networkError.localizedDescription);
+            return;
+        }
+        NSInteger status = LCHTTPStatus(response);
+        NSString *parseError = nil;
+        NSString *translated = LCUpdaterTranslationParseResponse(data, &parseError);
+        if (!LCIsHTTPSuccess(status)) {
+            completion(nil, LCFailureMessage(status, parseError));
+            return;
+        }
+        if (!translated) {
+            BOOL truncated = [parseError containsString:@"truncated"];
+            if (truncated && chunk.length > 800) {
+                NSArray<NSString *> *halves =
+                    LCUpdaterTranslationChunks(chunk, chunk.length / 2 + 1);
+                if (halves.count > 1) {
+                    NSMutableArray<NSString *> *parts =
+                        [NSMutableArray array];
+                    __block NSUInteger index = 0;
+                    __block void (^next)(void);
+                    void (^step)(void) = ^{
+                        if (index >= halves.count) {
+                            completion([parts componentsJoinedByString:@"\n\n"],
+                                       nil);
+                            return;
+                        }
+                        LCTranslateChunk(halves[index++], endpoint, apiKey,
+                                         model, targetLanguage,
+                            ^(NSString *part, NSString *error) {
+                            if (!part) {
+                                completion(nil, error);
+                                return;
+                            }
+                            [parts addObject:part];
+                            next();
+                        });
+                    };
+                    next = step;
+                    step();
+                    return;
+                }
+            }
+            completion(nil, parseError ?: @"Empty translation");
+            return;
+        }
+        completion(translated, nil);
+    }] resume];
+}
+
 void LCUpdaterTranslateText(NSString *text, NSString *targetLanguage,
                             void (^completion)(NSString *, NSString *)) {
     void (^finish)(NSString *, NSString *) = ^(NSString *translated,
@@ -827,51 +988,34 @@ void LCUpdaterTranslateText(NSString *text, NSString *targetLanguage,
         finish(nil, @"Invalid API base URL");
         return;
     }
-    NSDictionary *body = @{
-        @"model": model,
-        @"temperature": @0,
-        @"messages": @[
-            @{@"role": @"system",
-              @"content": [NSString stringWithFormat:
-                  @"Translate the user's release notes into %@. "
-                  @"Preserve Markdown formatting exactly (headings, lists, "
-                  @"links, code blocks), version numbers and URLs. "
-                  @"Output only the translation.",
-                  targetLanguage ?: @"Simplified Chinese"]},
-            @{@"role": @"user", @"content": text},
-        ],
+    NSArray<NSString *> *chunks = LCUpdaterTranslationChunks(text, 4000);
+    NSMutableArray<NSString *> *parts = [NSMutableArray array];
+    __block NSUInteger index = 0;
+    __block void (^next)(void);
+    void (^step)(void) = ^{
+        if (index >= chunks.count) {
+            NSString *translated =
+                [parts componentsJoinedByString:@"\n\n"];
+            if (!translated.length) {
+                finish(nil, @"Empty translation");
+                return;
+            }
+            LCStoreTranslation(text, targetLanguage, provider, model,
+                               translated);
+            finish(translated, nil);
+            return;
+        }
+        LCTranslateChunk(chunks[index++], endpoint, apiKey, model,
+                         targetLanguage,
+            ^(NSString *part, NSString *error) {
+            if (!part) {
+                finish(nil, error);
+                return;
+            }
+            [parts addObject:part];
+            next();
+        });
     };
-    NSMutableURLRequest *request = [NSMutableURLRequest requestWithURL:endpoint];
-    request.HTTPMethod = @"POST";
-    request.timeoutInterval = 60;
-    [request setValue:@"application/json" forHTTPHeaderField:@"Content-Type"];
-    [request setValue:[@"Bearer " stringByAppendingString:apiKey]
-        forHTTPHeaderField:@"Authorization"];
-    request.HTTPBody = [NSJSONSerialization dataWithJSONObject:body
-                                                       options:0 error:nil];
-    NSURLSession *session = LCGuardedSession();
-    [[session dataTaskWithRequest:request
-        completionHandler:^(NSData *data, NSURLResponse *response,
-                            NSError *networkError) {
-        [session finishTasksAndInvalidate];
-        if (networkError) {
-            finish(nil, networkError.localizedDescription);
-            return;
-        }
-        NSInteger status = LCHTTPStatus(response);
-        NSString *parseError = nil;
-        NSString *translated = LCUpdaterTranslationParseResponse(data, &parseError);
-        if (!LCIsHTTPSuccess(status)) {
-            // Never accept (or cache) content from a failed
-            // response, even if the body happens to parse.
-            finish(nil, LCFailureMessage(status, parseError));
-            return;
-        }
-        if (!translated) {
-            finish(nil, parseError ?: @"Empty translation");
-            return;
-        }
-        LCStoreTranslation(text, targetLanguage, provider, model, translated);
-        finish(translated, nil);
-    }] resume];
+    next = step;
+    step();
 }

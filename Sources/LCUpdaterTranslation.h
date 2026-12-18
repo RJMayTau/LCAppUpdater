@@ -170,6 +170,21 @@ NSString * _Nullable LCUpdaterTranslationCached(NSString *text,
 /// Drop every cached translation.
 void LCUpdaterTranslationClearCache(void);
 
+/// Whether text's dominant script differs from the target
+/// language (CJK vs Latin heuristic), so auto-translation only
+/// fires when it would actually change the language. Short or
+/// script-neutral text (versions, URLs) returns NO.
+BOOL LCUpdaterTextNeedsTranslation(NSString *text,
+                                   NSString * _Nullable targetLanguage);
+
+/// Split text into translation chunks of at most maxLength
+/// characters, preferring paragraph/line/space boundaries so no
+/// chunk is cut mid-sentence when avoidable. Joining the chunks
+/// with a blank line reproduces the content (modulo boundary
+/// whitespace).
+NSArray<NSString *> *LCUpdaterTranslationChunks(NSString *text,
+                                                NSUInteger maxLength);
+
 /// Translate text (cache first). Provider/base/key/model are
 /// captured when the call starts, and the result is cached under
 /// the captured provider+model even if settings change mid-flight.

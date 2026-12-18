@@ -1691,7 +1691,11 @@ static NSAttributedString *LCMarkdownAttributedString(NSString *notes, CGFloat m
 }
 
 static NSAttributedString *LCNotesAttributedString(NSString *notes) {
-    NSString *text = LCUpdaterBoundedTextPrefix(notes, 2048, 480, @"…", NULL);
+    // Full notes: the row collapses to 3 lines with Expand, so
+    // the text itself must not be pre-truncated (a 480-char cap
+    // made expanded/translated notes incomplete). Generous cap
+    // only as a safety valve, same as the description section.
+    NSString *text = LCUpdaterBoundedTextPrefix(notes, 30000, 20000, @"…", NULL);
     text = [text stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
     if (text.length == 0) {
         return nil;
@@ -3956,7 +3960,7 @@ static void LCUpdaterPresentFullNotes(UIViewController *host, NSString *title, N
                     style:UIBarButtonItemStylePlain
                    target:nil action:nil];
         __weak UIBarButtonItem *weakItem = translateItem;
-        translateItem.primaryAction = [UIAction actionWithHandler:^(__unused UIAction *action) {
+        void (^toggleTranslation)(void) = ^{
             if (showingTranslation) {
                 showingTranslation = NO;
                 weakItem.title = LCLocalized(@"Translate");
@@ -4000,8 +4004,22 @@ static void LCUpdaterPresentFullNotes(UIViewController *host, NSString *title, N
                                          completion:nil];
                 }
             });
-        }];
-        page.navigationItem.leftBarButtonItem = translateItem;
+        };
+        translateItem.primaryAction = [UIAction actionWithHandler:
+            ^(__unused UIAction *action) { toggleTranslation(); }];
+        if (LCUpdaterTextNeedsTranslation(
+                plain, LCUpdaterTranslationTargetLanguage())) {
+            page.navigationItem.leftBarButtonItem = translateItem;
+        }
+        if (LCUpdaterTextNeedsTranslation(
+                plain, LCUpdaterTranslationTargetLanguage()) &&
+            LCUpdaterTranslationAPIKeyRead()) {
+            // Auto-translate on open; the button then toggles
+            // Original/Translate like a manual tap would.
+            dispatch_async(dispatch_get_main_queue(), ^{
+                toggleTranslation();
+            });
+        }
     }
     UINavigationController *nav = [[UINavigationController alloc] initWithRootViewController:page];
     [presenter presentViewController:nav animated:YES completion:nil];
@@ -6415,6 +6433,7 @@ typedef NS_ENUM(NSInteger, LCUpdaterVersionsSectionKind) {
     NSMutableDictionary<NSNumber *, NSString *> *_translatedNotes;
     NSMutableSet<NSNumber *> *_translationHidden;
     NSMutableSet<NSNumber *> *_translatingRows;
+    NSMutableSet<NSNumber *> *_autoTranslateAttempted;
     BOOL _showAllVersions;
     NSArray<NSNumber *> *_collapsedVersionIndexes;
     NSInteger _selectedSourceIndex;
@@ -6437,6 +6456,7 @@ typedef NS_ENUM(NSInteger, LCUpdaterVersionsSectionKind) {
         _translatedNotes = [NSMutableDictionary dictionary];
         _translationHidden = [NSMutableSet set];
         _translatingRows = [NSMutableSet set];
+        _autoTranslateAttempted = [NSMutableSet set];
     }
     return self;
 }
@@ -7207,7 +7227,12 @@ typedef NS_ENUM(NSInteger, LCUpdaterVersionsSectionKind) {
     cell.expandHandler = ^{
         [weakSelfForExpand toggleNotesExpandedForRow:expandRow];
     };
-    if (version.localizedDescription.length) {
+    BOOL needsTranslation = LCUpdaterTextNeedsTranslation(
+        version.localizedDescription,
+        LCUpdaterTranslationTargetLanguage());
+    if (version.localizedDescription.length &&
+        (needsTranslation || showingTranslation ||
+         [_translatingRows containsObject:@(versionIndex)])) {
         [cell setTranslateTitle:[_translatingRows containsObject:@(versionIndex)]
             ? LCLocalized(@"Translating…")
             : (showingTranslation ? LCLocalized(@"Original")
@@ -7217,6 +7242,20 @@ typedef NS_ENUM(NSInteger, LCUpdaterVersionsSectionKind) {
             [weakSelfForExpand translateNotesForRow:expandRow
                                             version:translateVersion];
         };
+        // Auto-translate: key configured + language differs, no
+        // manual tap needed. Once per row per page visit; a
+        // failure leaves the manual Translate button for retry.
+        if (needsTranslation && !showingTranslation &&
+            !_translatedNotes[@(versionIndex)].length &&
+            ![_translatingRows containsObject:@(versionIndex)] &&
+            ![_autoTranslateAttempted containsObject:@(versionIndex)] &&
+            LCUpdaterTranslationAPIKeyRead()) {
+            [_autoTranslateAttempted addObject:@(versionIndex)];
+            dispatch_async(dispatch_get_main_queue(), ^{
+                [weakSelfForExpand translateNotesForRow:expandRow
+                                                version:translateVersion];
+            });
+        }
     } else {
         [cell setTranslateTitle:nil];
         cell.translateHandler = nil;
@@ -7317,6 +7356,7 @@ typedef NS_ENUM(NSInteger, LCUpdaterVersionsSectionKind) {
     if (_translatedNotes[key].length) {
         if ([_translationHidden containsObject:key]) {
             [_translationHidden removeObject:key];
+            [_expandedRows addObject:key];
         } else {
             [_translationHidden addObject:key];
         }
