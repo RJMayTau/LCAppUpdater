@@ -19,7 +19,6 @@
 #import "LCUpdaterPresentationPolicy.h"
 #import "LCUpdaterPreferenceStorage.h"
 #import "LCUpdaterService.h"
-#import "LCUpdaterSourceDecode.h"
 #import "LCUpdaterSelfUpdate.h"
 #import "LCUpdaterTargetAdapter.h"
 #import "LCUpdaterTweaks.h"
@@ -3902,8 +3901,8 @@ typedef NS_ENUM(NSInteger, LCUpdaterSourceHealth) {
 /// Built-in recommended JSON sources (LCUpdaterRecommendedSources):
 /// header + Add All, one row per source (name, URL, Add/Added pill).
 /// Tapping a row or its pill adds that source; already-configured
-/// sources show Added and are inert. Dedupe uses the normalized
-/// batch entry key, so host-case / trailing-slash / default-port
+/// sources show Added and are inert. Dedupe uses LCUpdaterExistingJSONSourceKeys /
+/// LCUpdaterJSONSourceIsConfigured (canonical identity), so host-case / trailing-slash / default-port
 /// variants of a recommended URL also count as added. Adding goes
 /// through the usual source-change refresh; a host that also shows
 /// manual entry (the Add Source sheet) gets onSourcesChanged so its
@@ -11164,8 +11163,7 @@ LCUpdaterDetectSourcesInText(NSString *text) {
 /// below (tap / Add All, Added once configured; adding one stays
 /// in the sheet and refreshes the preview dedupe). The sheet
 /// scrolls so the recommended list fits the medium detent and the
-/// keyboard. Plain JSON/GitHub sources only — no encrypted-source
-/// support is claimed or implied.
+/// keyboard. Encrypted JSON sources decode with the built-in keystream.
 @implementation LCUpdaterAddSourceViewController {
     UIScrollView *_scrollView;
     UISegmentedControl *_segmented;

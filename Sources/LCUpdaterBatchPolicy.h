@@ -124,8 +124,9 @@ FOUNDATION_EXPORT NSString * const LCUpdaterRecommendedSourceNameKey;
 FOUNDATION_EXPORT NSString * const LCUpdaterRecommendedSourceURLKey;
 
 /// The built-in recommended JSON sources, in display order. Every URL
-/// parses through LCUpdaterSourceEntryFromString, so callers dedupe
-/// them against existing sources with the usual entry keys.
+/// parses through LCUpdaterSourceEntryFromString; callers dedupe
+/// them against configured sources via LCUpdaterExistingJSONSourceKeys
+/// / LCUpdaterJSONSourceIsConfigured (canonical identity).
 FOUNDATION_EXPORT NSArray<NSDictionary<NSString *, NSString *> *> *
 LCUpdaterRecommendedSources(void);
 

@@ -247,10 +247,10 @@ static NSString *LCBatchGitHubRawKey(NSString *host,
 /// http://host:443 are non-default endpoints and stay distinct.
 static BOOL LCBatchHasNonDefaultPort(NSURLComponents *components,
                                      NSString *scheme) {
-    NSInteger port = components.port.integerValue;
-    if (port <= 0) {
+    if (!components.port) {
         return NO;
     }
+    NSInteger port = components.port.integerValue;
     return !(([scheme isEqualToString:@"http"] && port == 80) ||
              ([scheme isEqualToString:@"https"] && port == 443));
 }
@@ -319,6 +319,9 @@ NSString *LCUpdaterCanonicalJSONSourceKey(NSString *value) {
     while ([host hasSuffix:@"."]) {
         host = [host substringToIndex:host.length - 1];
     }
+    if ([host hasPrefix:@"www."]) {
+        host = [host substringFromIndex:4];
+    }
     NSArray<NSString *> *segments =
         LCBatchPathSegments(components.percentEncodedPath ?: @"");
     // Proxy-prefixed URL (https://gh-proxy.example/https://…):
@@ -360,8 +363,11 @@ NSString *LCUpdaterCanonicalJSONSourceKey(NSString *value) {
         }
         return [@"json:" stringByAppendingString:rawKey];
     }
-    if ([host hasPrefix:@"www."]) {
-        host = [host substringFromIndex:4];
+    // A bare github.com/owner/repo JSON URL: owner/repo are
+    // case-insensitive on GitHub, like the ghraw/github: keys.
+    if ([host isEqualToString:@"github.com"] && segments.count == 2) {
+        segments = @[segments[0].lowercaseString,
+                     segments[1].lowercaseString];
     }
     NSMutableString *key = [NSMutableString stringWithString:@"json:https://"];
     NSString *user = components.percentEncodedUser;

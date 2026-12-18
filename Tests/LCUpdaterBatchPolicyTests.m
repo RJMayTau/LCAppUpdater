@@ -273,6 +273,25 @@ int main(void) {
         !LCUpdaterJSONSourceIsConfigured(
             @"https://ipa.cypwn.xyz/cypwn.json", configuredKeys),
         @"configured JSON sources dedupe by canonical identity");
+    failures += LCCheck(
+        LCUpdaterJSONSourceIsConfigured(
+            @"https://github.com/ACME/Apps/",
+            LCUpdaterExistingJSONSourceKeys(
+                @[@"http://www.github.com/Acme/apps"])) &&
+        ![LCUpdaterCanonicalJSONSourceKey(
+            @"https://ipa.cypwn.xyz:0/cypwn.json")
+            isEqualToString:LCUpdaterCanonicalJSONSourceKey(
+                @"https://ipa.cypwn.xyz/cypwn.json")] &&
+        ![LCUpdaterCanonicalJSONSourceKey(
+            @"https://raw.githubusercontent.com:0/bebound/AltGallery/master/all-apps-proxy.json")
+            isEqualToString:LCUpdaterCanonicalJSONSourceKey(@"https://raw.githubusercontent.com/bebound/AltGallery/master/all-apps-proxy.json")] &&
+        [LCUpdaterCanonicalJSONSourceKey(
+            @"https://www.raw.githubusercontent.com/bebound/AltGallery/master/all-apps-proxy.json")
+            isEqualToString:LCUpdaterCanonicalJSONSourceKey(@"https://raw.githubusercontent.com/bebound/AltGallery/master/all-apps-proxy.json")] &&
+        [LCUpdaterCanonicalJSONSourceKey(
+            @"https://www.cdn.jsdelivr.net/gh/bebound/AltGallery@master/all-apps-proxy.json")
+            isEqualToString:LCUpdaterCanonicalJSONSourceKey(@"https://raw.githubusercontent.com/bebound/AltGallery/master/all-apps-proxy.json")],
+        @"port 0 distinct, www raw/jsdelivr and bare-repo case dedupe");
 
     // Canonical source identity: spellings of the same source
     // share one key (the AltGallery duplicate: recommended raw URL
