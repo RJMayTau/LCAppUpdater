@@ -14,6 +14,7 @@ fi
 mkdir -p "$(dirname "$OUT")"
 
 # TEMP CI DIAGNOSTIC (revert)
+echo "::warning::LC_DIAG_MARKER build.sh reached"
 if [ -z "${LC_CI_DIAG:-}" ]; then
   LC_CI_DIAG=1 sh "$0" "$@" > /tmp/dylib_build.log 2>&1
   status=$?
