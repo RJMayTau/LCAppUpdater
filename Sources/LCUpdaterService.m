@@ -1382,7 +1382,14 @@ static NSString * const kSourceHealthDefaultsKey =
 }
 
 - (NSData *)fetchURL:(NSURL *)url headers:(NSDictionary<NSString *, NSString *> *)headers response:(NSHTTPURLResponse **)response error:(NSError **)error {
+    return [self fetchURL:url headers:headers
+              cachePolicy:NSURLRequestUseProtocolCachePolicy
+                 response:response error:error];
+}
+
+- (NSData *)fetchURL:(NSURL *)url headers:(NSDictionary<NSString *, NSString *> *)headers cachePolicy:(NSURLRequestCachePolicy)cachePolicy response:(NSHTTPURLResponse **)response error:(NSError **)error {
     NSMutableURLRequest *request = [NSMutableURLRequest requestWithURL:url];
+    request.cachePolicy = cachePolicy;
     request.timeoutInterval = kRequestTimeout;
     [request setValue:kUserAgent forHTTPHeaderField:@"User-Agent"];
     [request setValue:@"application/json" forHTTPHeaderField:@"Accept"];
@@ -1406,9 +1413,13 @@ static NSString * const kSourceHealthDefaultsKey =
 /// JSON-source fetch with one compatibility retry: an appstore_v2
 /// rejection means the server did not recognize this client, so the
 /// same URL is fetched again with the esign/LCSign UA those servers
-/// accept. The retry response replaces the rejection wholesale
-/// (status and error included); if it also rejects, decode reports
-/// the rejection as before.
+/// accept. The retry bypasses the local cache
+/// (ReloadIgnoringLocalCacheData): the rejection response is
+/// cacheable and URLCache does not vary on User-Agent, so a plain
+/// retry could be served the cached rejection without ever reaching
+/// the server under the compatible UA. The retry response replaces
+/// the rejection wholesale (status and error included); if it also
+/// rejects, decode reports the rejection as before.
 - (NSData *)fetchJSONSourceURL:(NSURL *)url response:(NSHTTPURLResponse **)response error:(NSError **)error {
     NSData *data = [self fetchURL:url headers:nil response:response error:error];
     if (!LCUpdaterSourceDataIsAppstoreV2Rejection(data)) {
@@ -1420,6 +1431,7 @@ static NSString * const kSourceHealthDefaultsKey =
     NSError *retryError = nil;
     NSData *retryData = [self fetchURL:url
                                headers:@{@"User-Agent": kEncryptedSourceUserAgent}
+                           cachePolicy:NSURLRequestReloadIgnoringLocalCacheData
                               response:&retryResponse
                                  error:&retryError];
     if (response) *response = retryResponse;

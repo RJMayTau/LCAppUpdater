@@ -99,4 +99,38 @@ FOUNDATION_EXPORT CGFloat LCUpdaterPillScrollOffset(
     CGFloat contentWidth,
     CGFloat margin);
 
+/// In-flight operation guard keys, unified per destination (not per
+/// operation type): install / prepare / rollback of one tweak file,
+/// signing or importing into its folder, and plugin self-update all
+/// conflict with each other instead of racing the same file.
+/// relativePath is the tweak path under the Tweaks root (folder may
+/// be nil/empty for the root). Keys are normalized (lowercased,
+/// slashes trimmed) because the host filesystem is case-insensitive.
+FOUNDATION_EXPORT NSString *LCUpdaterFileGuardKey(NSString * _Nullable relativePath);
+FOUNDATION_EXPORT NSString *LCUpdaterFolderGuardKey(NSString * _Nullable folder);
+/// YES when two guard keys can touch the same file: same file, a
+/// folder containing the file/other folder, or the root folder
+/// (conflicts with everything). Non-guard keys (plain operation
+/// names) conflict only with an identical key.
+FOUNDATION_EXPORT BOOL LCUpdaterGuardKeysConflict(NSString * _Nullable a,
+                                                  NSString * _Nullable b);
+/// Whether an in-flight guard entry may be abandoned as hung.
+/// Destination (file/folder) guards NEVER expire: expiring one let a
+/// retry replace the file while the original install/rollback/sign
+/// was still running. Only non-destination operations (e.g. a repo
+/// asset listing) expire, after 180s.
+FOUNDATION_EXPORT BOOL LCUpdaterGuardEntryExpired(NSString * _Nullable key,
+                                                  NSDate * _Nullable started,
+                                                  NSDate *now);
+
+/// First-run onboarding suppression: YES when a defaults snapshot
+/// shows prior plugin use. Any LCAppUpdater* preference/state counts
+/// (a settings-only user who never added a source is still an
+/// existing user), except keys written automatically before the
+/// first manager presentation completes (auto-check stamps, source
+/// health, notification dedupe, rate-limit, reopen hint) and the
+/// onboarding flag itself. Empty collections do not count.
+FOUNDATION_EXPORT BOOL LCUpdaterDefaultsIndicateExistingUser(
+    NSDictionary<NSString *, id> * _Nullable defaults);
+
 NS_ASSUME_NONNULL_END

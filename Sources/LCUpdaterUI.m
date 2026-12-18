@@ -44,8 +44,12 @@ static void LCUpdaterPushChoice(UIViewController *host, NSString *title,
                                 void (^onSelect)(NSInteger index));
 static void LCUpdaterArmWaitingAlert(UIViewController *alert);
 static UIViewController *LCUpdaterMakeWaitingCard(NSString *title, NSString *message);
-static BOOL LCUpdaterBeginWaitingOperation(NSString *key, UIViewController *alert);
-static void LCUpdaterEndWaitingOperation(UIViewController *alert);
+@class LCUpdaterWaitingViewController;
+@class LCUpdaterDownloadProgressViewController;
+@class LCUpdaterConfirmInstallViewController;
+static BOOL LCUpdaterBeginWaitingOperation(NSString *key, id alert);
+static void LCUpdaterEndWaitingOperation(id alert);
+static BOOL LCUpdaterOperationGuardBusy(NSString *key);
 static void LCUpdaterPresentWaitingAlert(UIViewController *host,
                                          UIViewController *alert,
                                          void (^start)(void),
@@ -53,6 +57,10 @@ static void LCUpdaterPresentWaitingAlert(UIViewController *host,
 static UIViewController *LCUpdaterPresentableHost(UIViewController *host);
 static void LCUpdaterPresentResult(UIViewController *host,
                                    UIViewController *result);
+static void LCUpdaterPresentResultWithHandlers(UIViewController *host,
+                                               UIViewController *result,
+                                               void (^onPresented)(void),
+                                               void (^onDrop)(void));
 static void LCUpdaterPushChoiceWhenFree(UIViewController *host,
                                         NSString *title,
                                         NSArray<NSString *> *options,
@@ -110,14 +118,20 @@ static UIViewController *LCUpdaterPresentableHost(UIViewController *host) {
 /// is dismissible (Cancel / 120s timeout) while its work keeps
 /// running, so the alert itself cannot be the re-entry guard: without
 /// this, cancelling the alert and tapping again started a second
-/// install/import/sign over the first. A key stays registered until
-/// the completion dismisses the waiting alert; entries older than
-/// three minutes are treated as abandoned (completion never fired)
-/// so a hung operation cannot block retries forever.
-// Values are [token, startDate]: after the 180s abandonment expiry a
-// retry replaces the entry, and the abandoned operation's late
-// completion must not release the retry's guard — End only removes
-// the entry when its token still matches the alert's token.
+/// install/import/sign over the first. Guards are unified per
+/// destination (LCUpdaterFileGuardKey / LCUpdaterFolderGuardKey):
+/// install, prepare, rollback, folder signing, folder import and
+/// plugin self-update (root-folder guard — its file may live in any
+/// subfolder under any name) all conflict with each other when they
+/// can touch the same file. Destination guards never expire (see
+/// LCUpdaterGuardEntryExpired): a hung file-replace serializes
+/// retries until it completes or the process restarts, rather than
+/// letting a retry replace the file under the original operation.
+/// Only non-destination operations (repo asset listing) expire
+/// after 180s so a hung fetch cannot block retries forever.
+// Values are [token, startDate]: End only removes the entry when
+// its token still matches the holder's token, so a late completion
+// can never release a newer operation's guard.
 static NSMutableDictionary<NSString *, NSArray *> *LCUpdaterWaitingOperations(void) {
     static NSMutableDictionary<NSString *, NSArray *> *operations;
     static dispatch_once_t once;
@@ -128,27 +142,48 @@ static NSMutableDictionary<NSString *, NSArray *> *LCUpdaterWaitingOperations(vo
 }
 static char kLCUpdaterWaitingKeyAssociation;
 static char kLCUpdaterWaitingTokenAssociation;
-static BOOL LCUpdaterBeginWaitingOperation(NSString *key, UIViewController *alert) {
+/// Prune expired non-destination entries; return a conflicting
+/// in-flight key for `key`, or nil when the destination is free.
+static NSString *LCUpdaterConflictingOperationKey(NSString *key) {
+    NSMutableDictionary<NSString *, NSArray *> *operations =
+        LCUpdaterWaitingOperations();
+    NSDate *now = [NSDate date];
+    for (NSString *existingKey in [operations.allKeys copy]) {
+        NSArray *existing = operations[existingKey];
+        NSDate *started = existing.count > 1 ? existing[1] : nil;
+        if (LCUpdaterGuardEntryExpired(existingKey, started, now)) {
+            [operations removeObjectForKey:existingKey];
+        }
+    }
+    for (NSString *existingKey in operations) {
+        if (LCUpdaterGuardKeysConflict(key, existingKey)) {
+            return existingKey;
+        }
+    }
+    return nil;
+}
+static BOOL LCUpdaterOperationGuardBusy(NSString *key) {
+    return key.length && LCUpdaterConflictingOperationKey(key) != nil;
+}
+static BOOL LCUpdaterBeginWaitingOperation(NSString *key, id alert) {
     if (!key.length || !alert) {
         return NO;
     }
-    NSMutableDictionary<NSString *, NSArray *> *operations =
-        LCUpdaterWaitingOperations();
-    NSArray *existing = operations[key];
-    NSDate *started = existing.count > 1 ? existing[1] : nil;
-    if (started && [started timeIntervalSinceNow] > -180) {
-        LCUpdaterLog(@"Waiting operation already in flight, ignoring re-entry: %@", key);
+    NSString *conflict = LCUpdaterConflictingOperationKey(key);
+    if (conflict) {
+        LCUpdaterLog(@"Operation already in flight (%@), ignoring re-entry: %@",
+                     conflict, key);
         return NO;
     }
     NSString *token = [NSUUID UUID].UUIDString;
-    operations[key] = @[token, [NSDate date]];
+    LCUpdaterWaitingOperations()[key] = @[token, [NSDate date]];
     objc_setAssociatedObject(alert, &kLCUpdaterWaitingKeyAssociation,
                              key, OBJC_ASSOCIATION_COPY_NONATOMIC);
     objc_setAssociatedObject(alert, &kLCUpdaterWaitingTokenAssociation,
                              token, OBJC_ASSOCIATION_COPY_NONATOMIC);
     return YES;
 }
-static void LCUpdaterEndWaitingOperation(UIViewController *alert) {
+static void LCUpdaterEndWaitingOperation(id alert) {
     NSString *key = objc_getAssociatedObject(alert,
                                              &kLCUpdaterWaitingKeyAssociation);
     NSString *token = objc_getAssociatedObject(alert,
@@ -171,53 +206,84 @@ static void LCUpdaterEndWaitingOperation(UIViewController *alert) {
 /// opened another modal or alert: presenting from the covered page
 /// silently fails and the result is lost. Resolve the topmost
 /// presentable host (descends the presented chain, so the result
-/// lands on top of a sheet); if that host is an alert or mid
-/// transition, retry for up to ~30s until it frees up.
+/// lands on top of a sheet) — but NEVER on a waiting/download/
+/// confirm card: those are transient, and presenting on one means
+/// the result is killed when the card is cancelled, times out, or
+/// is dismissed by its own completion. Queue until a non-transient
+/// host frees up (up to ~10 minutes; a card the user left up or an
+/// alert they are reading must not silently eat the result after
+/// 30s). onDrop fires only if that whole window passes, so callers
+/// holding dedupe state (restart prompt) can clear it instead of
+/// being poisoned forever.
 static void LCUpdaterPresentResultAttempt(UIViewController *host,
                                           UIViewController *result,
-                                          NSUInteger attempt) {
+                                          NSUInteger attempt,
+                                          void (^onPresented)(void),
+                                          void (^onDrop)(void)) {
     if (!result || result.presentingViewController) {
         return;
     }
     UIViewController *presenter = LCUpdaterPresentableHost(host) ?:
         LCUpdaterPresentableHost(nil);
-    BOOL busy = !presenter ||
+    BOOL transientCard =
+        [presenter isKindOfClass:[LCUpdaterWaitingViewController class]] ||
+        [presenter isKindOfClass:
+            [LCUpdaterDownloadProgressViewController class]] ||
+        [presenter isKindOfClass:
+            [LCUpdaterConfirmInstallViewController class]];
+    BOOL busy = !presenter || transientCard ||
         [presenter isKindOfClass:[UIAlertController class]] ||
         presenter.presentedViewController != nil ||
         presenter.isBeingPresented || presenter.isBeingDismissed ||
         !presenter.view.window;
     if (busy) {
-        if (attempt < 100) {
+        if (attempt < 2000) {
             dispatch_after(dispatch_time(DISPATCH_TIME_NOW,
                                          (int64_t)(0.3 * NSEC_PER_SEC)),
                            dispatch_get_main_queue(), ^{
-                LCUpdaterPresentResultAttempt(host, result, attempt + 1);
+                LCUpdaterPresentResultAttempt(host, result, attempt + 1,
+                                              onPresented, onDrop);
             });
         } else {
-            LCUpdaterLog(@"Result not presented (host busy for 30s): %@",
+            LCUpdaterLog(@"Result not presented (host busy for 10m): %@",
                          result.title ?: NSStringFromClass([result class]));
+            if (onDrop) { onDrop(); }
         }
         return;
     }
     __weak UIViewController *weakPresenter = presenter;
     [presenter presentViewController:result animated:YES completion:^{
-        if (weakPresenter.presentedViewController != result &&
-            !result.presentingViewController && attempt < 100) {
-            LCUpdaterPresentResultAttempt(host, result, attempt + 1);
+        if (result.presentingViewController) {
+            if (onPresented) { onPresented(); }
+        } else if (weakPresenter.presentedViewController != result &&
+                   attempt < 2000) {
+            LCUpdaterPresentResultAttempt(host, result, attempt + 1,
+                                          onPresented, onDrop);
+        } else if (onDrop) {
+            onDrop();
         }
     }];
 }
+static void LCUpdaterPresentResultWithHandlers(UIViewController *host,
+                                               UIViewController *result,
+                                               void (^onPresented)(void),
+                                               void (^onDrop)(void)) {
+    LCUpdaterPresentResultAttempt(host, result, 0, onPresented, onDrop);
+}
 static void LCUpdaterPresentResult(UIViewController *host,
                                    UIViewController *result) {
-    LCUpdaterPresentResultAttempt(host, result, 0);
+    LCUpdaterPresentResultAttempt(host, result, 0, nil, nil);
 }
 
 /// Present a waiting alert and only then start its work. If the host
-/// cannot present (covered page, another modal that is not already
-/// dismissing), run onFailure instead of handing UIKit a presentation
-/// that silently fails — the work used to never start while its pin /
-/// guard stayed held. A modal that is mid-dismissal (the confirm
-/// alert whose action started us) is retried briefly.
+/// cannot present (covered page, another modal), retry for up to
+/// ~10s — a mid-dismissal confirm alert, an alert the user is about
+/// to dismiss, or a card finishing up all free the host within that
+/// window — then run onFailure instead of handing UIKit a
+/// presentation that silently fails. The work used to never start
+/// while its pin / guard stayed held, and several callers passed a
+/// nil onFailure, so e.g. a rollback simply never happened with no
+/// error shown. Every caller now presents an error from onFailure.
 static void LCUpdaterPresentWaitingAlertAttempt(UIViewController *host,
                                                 UIViewController *alert,
                                                 void (^start)(void),
@@ -228,11 +294,9 @@ static void LCUpdaterPresentWaitingAlertAttempt(UIViewController *host,
         [presenter isKindOfClass:[UIAlertController class]] ||
         presenter.presentedViewController != nil;
     if (busy) {
-        BOOL dismissing = host.presentedViewController.isBeingDismissed ||
-            presenter.presentedViewController.isBeingDismissed;
-        if (dismissing && attempt < 10) {
+        if (attempt < 50) {
             dispatch_after(dispatch_time(DISPATCH_TIME_NOW,
-                                         (int64_t)(0.1 * NSEC_PER_SEC)),
+                                         (int64_t)(0.2 * NSEC_PER_SEC)),
                            dispatch_get_main_queue(), ^{
                 LCUpdaterPresentWaitingAlertAttempt(host, alert, start,
                                                     onFailure, attempt + 1);
@@ -12228,6 +12292,15 @@ static BOOL LCUpdaterShowRestartPrompt(UIViewController *host, NSString *message
     // host-busy return lost it); a second prompt while one is
     // queued/shown is the same restart notice, so report success.
     static BOOL restartPromptQueuedOrShown = NO;
+    static BOOL restartPromptQueued = NO;
+    static __weak UIAlertController *restartPromptAlert = nil;
+    if (restartPromptQueuedOrShown && !restartPromptQueued &&
+        !restartPromptAlert.presentingViewController) {
+        // Shown once and dismissed without an action handler
+        // running (host torn down): do not let the flag poison
+        // every later restart prompt for the rest of the process.
+        restartPromptQueuedOrShown = NO;
+    }
     if (restartPromptQueuedOrShown) {
         return YES;
     }
@@ -12236,6 +12309,7 @@ static BOOL LCUpdaterShowRestartPrompt(UIViewController *host, NSString *message
         return NO;
     }
     restartPromptQueuedOrShown = YES;
+    restartPromptQueued = YES;
     UIAlertController *alert = [UIAlertController alertControllerWithTitle:LCLocalized(@"Restart Required")
                                                                    message:message
                                                             preferredStyle:UIAlertControllerStyleAlert];
@@ -12254,7 +12328,16 @@ static BOOL LCUpdaterShowRestartPrompt(UIViewController *host, NSString *message
             LCUpdaterPresentResult(top, fail);
         }
     }]];
-    LCUpdaterPresentResult(presenter, alert);
+    restartPromptAlert = alert;
+    LCUpdaterPresentResultWithHandlers(presenter, alert, ^{
+        restartPromptQueued = NO;
+    }, ^{
+        // Dropped after the full queue window: clear the dedupe
+        // flag so the next completion can prompt again.
+        restartPromptQueued = NO;
+        restartPromptQueuedOrShown = NO;
+        restartPromptAlert = nil;
+    });
     return YES;
 }
 
@@ -12271,7 +12354,15 @@ static void LCUpdaterStartPluginInstall(UIViewController *host,
         [[LCUpdaterDownloadProgressViewController alloc] init];
     card.manualTitle = @"LCAppUpdater";
     card.manualVersion = info.version;
-    if (!LCUpdaterBeginWaitingOperation(@"plugin-self-update", card)) {
+    if (!LCUpdaterBeginWaitingOperation(LCUpdaterFolderGuardKey(nil), card)) {
+        UIAlertController *busy = [UIAlertController
+            alertControllerWithTitle:LCLocalized(@"Operation Failed")
+                             message:LCLocalized(@"Another operation is in progress. Please try again later.")
+                      preferredStyle:UIAlertControllerStyleAlert];
+        [busy addAction:[UIAlertAction actionWithTitle:LCLocalized(@"OK")
+                                                 style:UIAlertActionStyleDefault
+                                               handler:nil]];
+        LCUpdaterPresentResult(presenter, busy);
         return;
     }
     __weak LCUpdaterDownloadProgressViewController *weakCard = card;
@@ -12456,11 +12547,13 @@ static NSDictionary<NSString *, Class> *LCConfigBackupWhitelist(void) {
             // the GitHub token above.
             LCUpdaterNotifyUpdatesDefaultsKey: [NSNumber class],
             // Translation provider/base/model are preferences; the
-            // API key itself is a credential and stays out, as does
-            // the per-provider key host binding — restoring a base
-            // URL must never redirect a stored key to a new host
-            // (the key only reads back when the effective host
-            // matches the host it was entered for).
+            // API key itself is a credential and stays out, as do
+            // the per-provider key origin binding and authoritative
+            // store marker — restoring a base URL must never
+            // redirect a stored key (the key only reads back when
+            // scheme/host/port/path all match the origin it was
+            // entered for, so a same-host https->http downgrade in
+            // a restored backup cannot receive it).
             @"LCAppUpdaterTranslationProvider": [NSString class],
             @"LCAppUpdaterTranslationBaseURL": [NSString class],
             @"LCAppUpdaterTranslationModel.openai": [NSString class],
@@ -15655,28 +15748,14 @@ static void LCUpdaterOpenSourceManagement(UITabBarController *tabs) {
         return;
     }
     // Upgrading users already have plugin state; don't onboard
-    // them. JSON sources count too: adding a source is the most
-    // common setup, and a user who only did that (no bindings, no
-    // GitHub repos) was shown the first-run guide on upgrade.
-    // LCAltStoreSourceURLs is shared with LiveContainer, which
-    // does not preset entries — a non-empty list means the user
-    // added a source. Empty collections (left behind by removing
-    // the last binding/source) do not count as existing state.
-    BOOL (^hasEntries)(NSString *) = ^BOOL(NSString *key) {
-        id value = [defaults objectForKey:key];
-        return ([value isKindOfClass:[NSArray class]] ||
-                [value isKindOfClass:[NSDictionary class]])
-            ? [value count] > 0
-            : value != nil;
-    };
-    BOOL existingUser =
-        hasEntries(@"LCAppUpdaterAppBindings") ||
-        hasEntries(@"LCAppUpdaterGitHubRepos") ||
-        hasEntries(LCUpdaterJSONSourceDefaultsKey) ||
-        hasEntries(@"LCAppUpdaterSearchHistory") ||
-        hasEntries(@"LCAppUpdaterTweakSources") ||
-        hasEntries(@"LCAppUpdaterIgnoredVersions") ||
-        [defaults objectForKey:@"LCAppUpdaterBrowseLayout"] != nil;
+    // them. Any prior plugin preference/state counts — including
+    // a settings-only user who changed toggles/intervals/language
+    // but never added a source or binding (the old hand-listed
+    // keys missed exactly that user). Keys written automatically
+    // before this first presentation (auto-check stamps, source
+    // health, reopen hint, ...) are excluded inside the policy.
+    BOOL existingUser = LCUpdaterDefaultsIndicateExistingUser(
+        [defaults dictionaryRepresentation]);
     if (existingUser) {
         [defaults setBool:YES forKey:kOnboardingSeenKey];
         return;
@@ -15876,6 +15955,8 @@ static NSArray<LCUpdaterTweakItem *> *LCUpdaterAllTweakItemsOnDisk(void) {
     BOOL _backingUp;
     UIRefreshControl *_refresh;
     NSMutableDictionary<NSString *, NSString *> *_sourceErrors;
+    NSMutableArray<NSURL *> *_pendingLocalImports; // serialized multi-file picks
+    BOOL _localImportInFlight;
 }
 - (instancetype)initWithFolder:(NSString *)relativeFolderPath {
     self = [super initWithStyle:UITableViewStyleInsetGrouped];
@@ -16265,6 +16346,11 @@ static NSArray<LCUpdaterTweakItem *> *LCUpdaterAllTweakItemsOnDisk(void) {
         if (ip.section != 0 || ip.row >= (NSInteger)_tweaks.count) continue;
         LCUpdaterTweakItem *item = _tweaks[(NSUInteger)ip.row];
         if (item.isTweakLoader || item.isEnabled == enabled) continue;
+        if (LCUpdaterOperationGuardBusy(
+                LCUpdaterFileGuardKey(item.relativePath))) {
+            failed++; // install/rollback/sign in flight on this file
+            continue;
+        }
         if ([[LCUpdaterTweakManager sharedManager] setItem:item enabled:enabled error:nil]) {
             [changedItems addObject:item];
         } else {
@@ -16416,8 +16502,8 @@ static NSArray<LCUpdaterTweakItem *> *LCUpdaterAllTweakItemsOnDisk(void) {
                 LCLocalized(@"Rolling Back Tweak"),
                 LCLocalized(@"Restoring the backup and re-signing…"));
             if (!LCUpdaterBeginWaitingOperation(
-                    [NSString stringWithFormat:@"tweak-rollback:%@",
-                        item.relativePath], wait)) {
+                    LCUpdaterFileGuardKey(item.relativePath), wait)) {
+                [host showErrorMessage:LCLocalized(@"Another operation is in progress. Please try again later.")];
                 return;
             }
             LCUpdaterPresentWaitingAlert(host, wait, ^{
@@ -16446,12 +16532,22 @@ static NSArray<LCUpdaterTweakItem *> *LCUpdaterAllTweakItemsOnDisk(void) {
                         LCUpdaterPresentResult(controller, done);
                     });
                 }];
-            }, nil);
+            }, ^{
+                // Waiting card never presented: the rollback did
+                // not run. Say so instead of failing silently.
+                [weakSelf showErrorMessage:LCLocalized(@"Another operation is in progress. Please try again later.")];
+            });
         }]];
         [c presentViewController:confirm animated:YES completion:nil];
     });
 }
 - (void)toggleItem:(LCUpdaterTweakItem *)item enabled:(BOOL)enabled {
+    if (LCUpdaterOperationGuardBusy(
+            LCUpdaterFileGuardKey(item.relativePath))) {
+        [self showErrorMessage:LCLocalized(@"Another operation is in progress. Please try again later.")];
+        [self reload];
+        return;
+    }
     NSError *error = nil;
     if (![[LCUpdaterTweakManager sharedManager] setItem:item enabled:enabled error:&error]) {
         [self showError:error];
@@ -16709,8 +16805,9 @@ static NSArray<LCUpdaterTweakItem *> *LCUpdaterAllTweakItemsOnDisk(void) {
     if ([source.kind isEqualToString:@"github"] && !info.downloadedData.length) {
         UIViewController *wait = LCUpdaterMakeWaitingCard(LCLocalized(@"Downloading Tweak"), LCLocalized(@"Downloading and verifying…"));
         if (!LCUpdaterBeginWaitingOperation(
-                [NSString stringWithFormat:@"tweak-prepare:%@", item.relativePath], wait)) {
+                LCUpdaterFileGuardKey(item.relativePath), wait)) {
             [[LCUpdaterTweakManager sharedManager] unpinUpdateResult:info];
+            [self showErrorMessage:LCLocalized(@"Another operation is in progress. Please try again later.")];
             return;
         }
         LCUpdaterPresentWaitingAlert(self, wait, ^{
@@ -16736,8 +16833,9 @@ static NSArray<LCUpdaterTweakItem *> *LCUpdaterAllTweakItemsOnDisk(void) {
 - (void)startInstallForItem:(LCUpdaterTweakItem *)item info:(LCUpdaterTweakUpdateInfo *)info {
     UIViewController *wait = LCUpdaterMakeWaitingCard(LCLocalized(@"Updating Tweak"), LCLocalized(@"Downloading, verifying and re-signing…"));
     if (!LCUpdaterBeginWaitingOperation(
-            [NSString stringWithFormat:@"tweak-install:%@", item.relativePath], wait)) {
+            LCUpdaterFileGuardKey(item.relativePath), wait)) {
         [[LCUpdaterTweakManager sharedManager] unpinUpdateResult:info];
+        [self showErrorMessage:LCLocalized(@"Another operation is in progress. Please try again later.")];
         return;
     }
     __weak typeof(self) weakSelf = self;
@@ -16769,6 +16867,7 @@ static NSArray<LCUpdaterTweakItem *> *LCUpdaterAllTweakItemsOnDisk(void) {
         }];
     }, ^{
         [[LCUpdaterTweakManager sharedManager] unpinUpdateResult:info];
+        [weakSelf showErrorMessage:LCLocalized(@"Another operation is in progress. Please try again later.")];
     });
 }
 - (void)importFromFileTapped {
@@ -16848,7 +16947,41 @@ static NSArray<LCUpdaterTweakItem *> *LCUpdaterAllTweakItemsOnDisk(void) {
 }
 - (void)importLocalFile:(NSURL *)url {
     __weak typeof(self) weakSelf = self;
+    // No waiting card on this path, but the import still writes
+    // into the folder: hold the folder guard on a token holder so
+    // a concurrent install/rollback/sign cannot race it (and vice
+    // versa). Multi-file picks queue behind our own in-flight
+    // import and run one at a time; only a foreign operation
+    // holding the destination reports busy.
+    if (_localImportInFlight) {
+        if (!_pendingLocalImports) {
+            _pendingLocalImports = [NSMutableArray array];
+        }
+        [_pendingLocalImports addObject:url];
+        return;
+    }
+    NSObject *guardHolder = [[NSObject alloc] init];
+    if (!LCUpdaterBeginWaitingOperation(
+            LCUpdaterFolderGuardKey(_folder), guardHolder)) {
+        [self showErrorMessage:LCLocalized(@"Another operation is in progress. Please try again later.")];
+        return;
+    }
+    _localImportInFlight = YES;
     [[LCUpdaterTweakManager sharedManager] importLocalFileAtURL:url intoFolder:_folder completion:^(NSArray<LCUpdaterTweakItem *> *items, NSString *kind, NSError *error) {
+        LCUpdaterEndWaitingOperation(guardHolder);
+        LCUpdaterTweaksViewController *drainController = weakSelf;
+        if (drainController) {
+            drainController->_localImportInFlight = NO;
+            if (drainController->_pendingLocalImports.count) {
+                NSURL *next = drainController->_pendingLocalImports.firstObject;
+                [drainController->_pendingLocalImports removeObjectAtIndex:0];
+                // Next runloop turn: this completion still has a
+                // result to present for the file that just landed.
+                dispatch_async(dispatch_get_main_queue(), ^{
+                    [drainController importLocalFile:next];
+                });
+            }
+        }
         LCUpdaterTweaksViewController *controller = weakSelf;
         if (!controller) {
             return;
@@ -16932,6 +17065,7 @@ static NSArray<LCUpdaterTweakItem *> *LCUpdaterAllTweakItemsOnDisk(void) {
     UIViewController *wait = LCUpdaterMakeWaitingCard(LCLocalized(@"Importing"), LCLocalized(@"Fetching releases…"));
     if (!LCUpdaterBeginWaitingOperation(
             [NSString stringWithFormat:@"tweak-import-repo:%@", repo], wait)) {
+        [self showErrorMessage:LCLocalized(@"Another operation is in progress. Please try again later.")];
         return;
     }
     __weak typeof(self) weakSelf = self;
@@ -16958,7 +17092,10 @@ static NSArray<LCUpdaterTweakItem *> *LCUpdaterAllTweakItemsOnDisk(void) {
                 [controller pickGitHubAsset:names repo:repo];
             });
         }];
-    }, nil);
+    }, ^{
+        // Waiting card never presented: work did not start.
+        [weakSelf showErrorMessage:LCLocalized(@"Another operation is in progress. Please try again later.")];
+    });
 }
 - (void)pickGitHubAsset:(NSArray<NSString *> *)names repo:(NSString *)repo {
     __weak typeof(self) weakSelf = self;
@@ -16968,13 +17105,16 @@ static NSArray<LCUpdaterTweakItem *> *LCUpdaterAllTweakItemsOnDisk(void) {
 }
 - (void)importGitHubAsset:(NSString *)assetName repo:(NSString *)repo {
     UIViewController *wait = LCUpdaterMakeWaitingCard(LCLocalized(@"Importing"), LCLocalized(@"Downloading…"));
+    // Capture the folder before the block; do not read _folder
+    // through weakSelf inside it. The import writes into this
+    // folder, so it takes the folder guard (conflicts with an
+    // install/rollback/sign touching the same destination).
+    NSString *folder = _folder;
     if (!LCUpdaterBeginWaitingOperation(
-            [NSString stringWithFormat:@"tweak-import-asset:%@/%@", repo, assetName], wait)) {
+            LCUpdaterFolderGuardKey(folder), wait)) {
+        [self showErrorMessage:LCLocalized(@"Another operation is in progress. Please try again later.")];
         return;
     }
-    // Same as importFromURL: capture the folder before the block; do not
-    // read _folder through weakSelf inside it.
-    NSString *folder = _folder;
     __weak typeof(self) weakSelf = self;
     LCUpdaterPresentWaitingAlert(self, wait, ^{
         [[LCUpdaterSelfUpdate sharedUpdater] fetchLatestReleaseForRepo:repo
@@ -17061,7 +17201,10 @@ static NSArray<LCUpdaterTweakItem *> *LCUpdaterAllTweakItemsOnDisk(void) {
                 });
             }];
         }];
-    }, nil);
+    }, ^{
+        // Waiting card never presented: work did not start.
+        [weakSelf showErrorMessage:LCLocalized(@"Another operation is in progress. Please try again later.")];
+    });
 }
 - (void)offerSaveGitHubSourceForItem:(LCUpdaterTweakItem *)item repo:(NSString *)repo version:(NSString *)version completion:(nullable void (^)(void))completion {
     if ([[LCUpdaterTweakManager sharedManager] sourceForRelativePath:item.relativePath]) {
@@ -17086,14 +17229,15 @@ static NSArray<LCUpdaterTweakItem *> *LCUpdaterAllTweakItemsOnDisk(void) {
 }
 - (void)importFromURL:(NSURL *)url {
     UIViewController *wait = LCUpdaterMakeWaitingCard(LCLocalized(@"Importing"), LCLocalized(@"Downloading…"));
-    if (!LCUpdaterBeginWaitingOperation(
-            [NSString stringWithFormat:@"tweak-import-url:%@", url.absoluteString], wait)) {
-        return;
-    }
     // Capture the folder now: _folder must not be read through weakSelf
     // inside the completion block (the compiler forbids dereferencing a
-    // __weak pointer's ivar).
+    // __weak pointer's ivar). Folder guard: see importGitHubAsset.
     NSString *folder = _folder;
+    if (!LCUpdaterBeginWaitingOperation(
+            LCUpdaterFolderGuardKey(folder), wait)) {
+        [self showErrorMessage:LCLocalized(@"Another operation is in progress. Please try again later.")];
+        return;
+    }
     __weak typeof(self) weakSelf = self;
     LCUpdaterPresentWaitingAlert(self, wait, ^{
         [[LCUpdaterTweakManager sharedManager] importFromURL:url intoFolder:folder completion:^(NSArray<LCUpdaterTweakItem *> *items, NSString *kind, NSError *error) {
@@ -17132,7 +17276,10 @@ static NSArray<LCUpdaterTweakItem *> *LCUpdaterAllTweakItemsOnDisk(void) {
                 }
             });
         }];
-    }, nil);
+    }, ^{
+        // Waiting card never presented: work did not start.
+        [weakSelf showErrorMessage:LCLocalized(@"Another operation is in progress. Please try again later.")];
+    });
 }
 - (void)offerSaveSourceForItem:(LCUpdaterTweakItem *)item kind:(NSString *)kind urlString:(NSString *)urlString completion:(nullable void (^)(void))completion {
     if ([[LCUpdaterTweakManager sharedManager] sourceForRelativePath:item.relativePath]) {
@@ -17179,7 +17326,8 @@ static NSArray<LCUpdaterTweakItem *> *LCUpdaterAllTweakItemsOnDisk(void) {
     UIViewController *wait = LCUpdaterMakeWaitingCard(LCLocalized(@"Signing"), LCLocalized(@"Signing tweaks in this folder…"));
     NSString *folder = _folder;
     if (!LCUpdaterBeginWaitingOperation(
-            [NSString stringWithFormat:@"tweak-sign:%@", folder ?: @""], wait)) {
+            LCUpdaterFolderGuardKey(folder), wait)) {
+        [self showErrorMessage:LCLocalized(@"Another operation is in progress. Please try again later.")];
         return;
     }
     __weak typeof(self) weakSelf = self;
@@ -17197,7 +17345,10 @@ static NSArray<LCUpdaterTweakItem *> *LCUpdaterAllTweakItemsOnDisk(void) {
                 LCUpdaterPresentResult(controller, result);
             });
         }];
-    }, nil);
+    }, ^{
+        // Waiting card never presented: work did not start.
+        [weakSelf showErrorMessage:LCLocalized(@"Another operation is in progress. Please try again later.")];
+    });
 }
 @end
 
@@ -17927,8 +18078,9 @@ static UIView *LCMakeTweakSummaryHeader(CGFloat width,
     if ([source.kind isEqualToString:@"github"] && !info.downloadedData.length) {
         UIViewController *wait = LCUpdaterMakeWaitingCard(LCLocalized(@"Downloading Tweak"), LCLocalized(@"Downloading and verifying…"));
         if (!LCUpdaterBeginWaitingOperation(
-                [NSString stringWithFormat:@"tweak-prepare:%@", item.relativePath], wait)) {
+                LCUpdaterFileGuardKey(item.relativePath), wait)) {
             [[LCUpdaterTweakManager sharedManager] unpinUpdateResult:info];
+            [self showAlertWithTitle:LCLocalized(@"Operation Failed") message:LCLocalized(@"Another operation is in progress. Please try again later.")];
             return;
         }
         LCUpdaterPresentWaitingAlert(self, wait, ^{
@@ -17946,6 +18098,8 @@ static UIView *LCMakeTweakSummaryHeader(CGFloat width,
             }];
         }, ^{
             [[LCUpdaterTweakManager sharedManager] unpinUpdateResult:info];
+            [weakSelf showAlertWithTitle:LCLocalized(@"Operation Failed")
+                                 message:LCLocalized(@"Another operation is in progress. Please try again later.")];
         });
         return;
     }
@@ -17955,8 +18109,9 @@ static UIView *LCMakeTweakSummaryHeader(CGFloat width,
 - (void)startInstallForItem:(LCUpdaterTweakItem *)item info:(LCUpdaterTweakUpdateInfo *)info {
     UIViewController *wait = LCUpdaterMakeWaitingCard(LCLocalized(@"Updating Tweak"), LCLocalized(@"Downloading, verifying and re-signing…"));
     if (!LCUpdaterBeginWaitingOperation(
-            [NSString stringWithFormat:@"tweak-install:%@", item.relativePath], wait)) {
+            LCUpdaterFileGuardKey(item.relativePath), wait)) {
         [[LCUpdaterTweakManager sharedManager] unpinUpdateResult:info];
+        [self showAlertWithTitle:LCLocalized(@"Operation Failed") message:LCLocalized(@"Another operation is in progress. Please try again later.")];
         return;
     }
     void (^onChange)(void) = _onChange;
@@ -17987,6 +18142,8 @@ static UIView *LCMakeTweakSummaryHeader(CGFloat width,
         }];
     }, ^{
         [[LCUpdaterTweakManager sharedManager] unpinUpdateResult:info];
+        [weakSelf showAlertWithTitle:LCLocalized(@"Operation Failed")
+                             message:LCLocalized(@"Another operation is in progress. Please try again later.")];
     });
 }
 
@@ -18017,7 +18174,8 @@ static UIView *LCMakeTweakSummaryHeader(CGFloat width,
 - (void)startRollbackForItem:(LCUpdaterTweakItem *)item {
     UIViewController *wait = LCUpdaterMakeWaitingCard(LCLocalized(@"Rolling Back Tweak"), LCLocalized(@"Restoring the backup and re-signing…"));
     if (!LCUpdaterBeginWaitingOperation(
-            [NSString stringWithFormat:@"tweak-rollback:%@", item.relativePath], wait)) {
+            LCUpdaterFileGuardKey(item.relativePath), wait)) {
+        [self showAlertWithTitle:LCLocalized(@"Operation Failed") message:LCLocalized(@"Another operation is in progress. Please try again later.")];
         return;
     }
     void (^onChange)(void) = _onChange;
@@ -18045,7 +18203,11 @@ static UIView *LCMakeTweakSummaryHeader(CGFloat width,
                                       message:message];
             });
         }];
-    }, nil);
+    }, ^{
+        // Waiting card never presented: rollback did not run.
+        [weakSelf showAlertWithTitle:LCLocalized(@"Operation Failed")
+                             message:LCLocalized(@"Another operation is in progress. Please try again later.")];
+    });
 }
 
 - (void)openSourceEditor {
@@ -18082,6 +18244,14 @@ static UIView *LCMakeTweakSummaryHeader(CGFloat width,
     [alert addAction:[UIAlertAction actionWithTitle:LCLocalized(@"Cancel") style:UIAlertActionStyleCancel handler:nil]];
     __weak typeof(self) weakSelf = self;
     [alert addAction:[UIAlertAction actionWithTitle:LCLocalized(@"Rename") style:UIAlertActionStyleDefault handler:^(__unused UIAlertAction *action) {
+        NSString *guardKey = item.isFolder
+            ? LCUpdaterFolderGuardKey(item.relativePath)
+            : LCUpdaterFileGuardKey(item.relativePath);
+        if (LCUpdaterOperationGuardBusy(guardKey)) {
+            [weakSelf showAlertWithTitle:LCLocalized(@"Operation Failed")
+                                 message:LCLocalized(@"Another operation is in progress. Please try again later.")];
+            return;
+        }
         NSError *error = nil;
         LCUpdaterTweakItem *renamed = [[LCUpdaterTweakManager sharedManager] renameItem:item
                                                                                toName:alert.textFields.firstObject.text
@@ -18112,6 +18282,14 @@ static UIView *LCMakeTweakSummaryHeader(CGFloat width,
     [alert addAction:[UIAlertAction actionWithTitle:LCLocalized(@"Cancel") style:UIAlertActionStyleCancel handler:nil]];
     __weak typeof(self) weakSelf = self;
     [alert addAction:[UIAlertAction actionWithTitle:LCLocalized(@"Delete") style:UIAlertActionStyleDestructive handler:^(__unused UIAlertAction *action) {
+        NSString *guardKey = item.isFolder
+            ? LCUpdaterFolderGuardKey(item.relativePath)
+            : LCUpdaterFileGuardKey(item.relativePath);
+        if (LCUpdaterOperationGuardBusy(guardKey)) {
+            [weakSelf showAlertWithTitle:LCLocalized(@"Operation Failed")
+                                 message:LCLocalized(@"Another operation is in progress. Please try again later.")];
+            return;
+        }
         NSError *error = nil;
         if (![[LCUpdaterTweakManager sharedManager] deleteItem:item error:&error]) {
             [weakSelf showError:error];

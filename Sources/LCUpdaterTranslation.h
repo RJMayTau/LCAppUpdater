@@ -17,17 +17,26 @@
 //   * The custom provider uses only the explicitly stored custom
 //     base URL. An empty custom base means NO endpoint (nil) —
 //     there is never a fallback to api.openai.com.
-//   * When a key is written, the effective base host at that
-//     moment is recorded per provider in UserDefaults
+//   * When a key is written, the effective base ORIGIN at that
+//     moment — scheme, host, port and path, normalized — is
+//     recorded per provider in UserDefaults
 //     (LCAppUpdaterTranslationKeyHost.<provider> — deliberately
 //     NOT part of any config-backup whitelist). A key is only
-//     returned while the current effective host still matches the
-//     bound host (case-insensitive). Missing/mismatched binding
+//     returned while the current effective origin still matches
+//     the bound origin exactly. Host alone is not enough: a
+//     config-backup restore (or a manual edit) that keeps the
+//     host but downgrades https->http, moves the port, or points
+//     the path elsewhere must not receive the key. Missing/
+//     mismatched binding (including a legacy host-only binding)
 //     reads as "no key"; the user re-enters the key for the new
-//     host. Changing the custom base host therefore invalidates
-//     the saved custom key until it is re-entered, and a key
-//     entered before any custom base URL is set stays unusable
-//     until re-entered after the base URL exists.
+//     origin. A key entered before any custom base URL is set
+//     stays unusable until re-entered after the base URL exists.
+//   * Which store holds the current key is tracked explicitly
+//     (LCAppUpdaterTranslationKeyStore.<provider>, also never in
+//     a backup): a Keychain write failure falls back to
+//     UserDefaults AND marks the fallback authoritative, deleting
+//     the old Keychain item, so the stale Keychain copy can never
+//     shadow the newer fallback key on read.
 //   * Redirects that change host/port or downgrade https->http
 //     have the Authorization header stripped before following.
 //
@@ -44,12 +53,12 @@
 NS_ASSUME_NONNULL_BEGIN
 
 /// Saved API key for the current provider (trimmed), or nil when
-/// none is saved OR the key's bound host does not match the
-/// current effective base host (see host binding above).
+/// none is saved OR the key's bound origin does not match the
+/// current effective base origin (see origin binding above).
 NSString * _Nullable LCUpdaterTranslationAPIKeyRead(void);
 /// Save a key for the current provider, binding it to the current
-/// effective base host (nil/empty clears the key, its host
-/// binding, and any legacy single-account storage). A key saved
+/// effective base origin (nil/empty clears the key, its origin
+/// binding, its store marker, and any legacy storage). A key saved
 /// while there is no effective base URL (custom provider with no
 /// base) is stored unbound and reads back as nil until re-entered
 /// once a base URL exists.
@@ -104,10 +113,28 @@ NSString * _Nullable LCUpdaterTranslationProviderBaseURL(NSString * _Nullable pr
 /// Provider/base/key are captured when the call starts. Completion
 /// on the main queue; ids sorted, error user-presentable. Fails
 /// without a request when there is no effective base URL or no
-/// host-bound key.
+/// origin-bound key.
 void LCUpdaterTranslationFetchModels(
     void (^completion)(NSArray<NSString *> * _Nullable models,
                        NSString * _Nullable errorMessage));
+
+/// Normalized origin a key binds to for a base URL:
+/// "scheme://host:port/path" (scheme/host lowercased, default port
+/// filled in, trailing slashes stripped), or nil when the base URL
+/// is invalid. Two bases share an origin only when scheme, host,
+/// port AND path all match.
+NSString * _Nullable LCUpdaterTranslationOriginForBaseURL(
+    NSString * _Nullable baseURL);
+
+/// Which store a key read must use, given the persisted store
+/// marker (@"keychain" / @"fallback" / anything else) and whether
+/// a fallback copy exists. An explicit marker wins. With no marker
+/// (pre-marker build) a present fallback copy is the newer key —
+/// it was only ever written when a Keychain write failed, and a
+/// successful Keychain write removed it — so it wins over a stale
+/// Keychain item; otherwise the Keychain is authoritative.
+NSString *LCUpdaterTranslationAuthoritativeKeyStore(
+    NSString * _Nullable marker, BOOL fallbackPresent);
 
 /// Normalized chat-completions endpoint for a base URL (adds
 /// /chat/completions unless already present; nil when invalid:

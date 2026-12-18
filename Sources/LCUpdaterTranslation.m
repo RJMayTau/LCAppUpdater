@@ -14,11 +14,14 @@ static NSString * const kBaseURLKey = @"LCAppUpdaterTranslationBaseURL";
 // Per-provider model: LCAppUpdaterTranslationModel.<provider>.
 // The legacy single LCAppUpdaterTranslationModel key is not read.
 static NSString * const kModelKeyPrefix = @"LCAppUpdaterTranslationModel.";
-// Per-provider bound host for the saved key:
-// LCAppUpdaterTranslationKeyHost.<provider>. This key must stay
-// OUT of any config-backup whitelist: restoring a backup must not
-// be able to rebind a stored key to a restored base URL's host.
+// Per-provider bound origin (scheme/host/port/path) for the saved
+// key: LCAppUpdaterTranslationKeyHost.<provider>. This key must
+// stay OUT of any config-backup whitelist: restoring a backup must
+// not be able to rebind a stored key to a restored base URL.
 static NSString * const kKeyHostKeyPrefix = @"LCAppUpdaterTranslationKeyHost.";
+// Per-provider authoritative key store ("keychain" / "fallback"):
+// LCAppUpdaterTranslationKeyStore.<provider>. Also never backed up.
+static NSString * const kKeyStoreKeyPrefix = @"LCAppUpdaterTranslationKeyStore.";
 static NSString * const kProviderKey = @"LCAppUpdaterTranslationProvider";
 static NSString * const kOpenAIBaseURL = @"https://api.openai.com/v1";
 static const NSUInteger kCacheLimit = 200;
@@ -124,6 +127,35 @@ static BOOL LCBaseURLsEqual(NSString *a, NSString *b) {
                isEqualToString:LCStripTrailingSlashes(urlB.path ?: @"")];
 }
 
+NSString *LCUpdaterTranslationOriginForBaseURL(NSString *baseURL) {
+    NSURL *url = LCValidatedBaseURL(baseURL);
+    if (!url) {
+        return nil;
+    }
+    NSString *scheme = url.scheme.lowercaseString;
+    NSNumber *port = url.port ?:
+        ([scheme isEqualToString:@"https"] ? @443 : @80);
+    // percentEncodedPath keeps %2F distinct from a real separator,
+    // so an encoded path cannot alias the bound plain path.
+    NSString *path = LCStripTrailingSlashes(
+        [NSURLComponents componentsWithURL:url
+                 resolvingAgainstBaseURL:NO].percentEncodedPath ?: @"");
+    return [NSString stringWithFormat:@"%@://%@:%@%@",
+        scheme, url.host.lowercaseString, port, path];
+}
+
+NSString *LCUpdaterTranslationAuthoritativeKeyStore(NSString *marker,
+                                                    BOOL fallbackPresent) {
+    if ([marker isEqualToString:@"keychain"] ||
+        [marker isEqualToString:@"fallback"]) {
+        return marker;
+    }
+    // No marker: a fallback copy only exists when the last write
+    // failed to reach the Keychain, so it is newer than any
+    // Keychain item left behind by an earlier save.
+    return fallbackPresent ? @"fallback" : @"keychain";
+}
+
 NSString *LCUpdaterTranslationProvider(void) {
     NSUserDefaults *defaults = [NSUserDefaults standardUserDefaults];
     NSString *saved = LCTrimmed([defaults stringForKey:kProviderKey]);
@@ -227,7 +259,7 @@ void LCUpdaterTranslationSetModel(NSString *model) {
     }
 }
 
-#pragma mark - API key (host-bound)
+#pragma mark - API key (origin-bound)
 
 static NSString *LCKeychainAccountForProvider(NSString *provider) {
     return [NSString stringWithFormat:@"%@.%@", kKeychainAccount, provider];
@@ -241,6 +273,10 @@ static NSString *LCKeyHostKeyForProvider(NSString *provider) {
     return [NSString stringWithFormat:@"%@%@", kKeyHostKeyPrefix, provider];
 }
 
+static NSString *LCKeyStoreKeyForProvider(NSString *provider) {
+    return [NSString stringWithFormat:@"%@%@", kKeyStoreKeyPrefix, provider];
+}
+
 static NSMutableDictionary *LCKeychainQueryForAccount(NSString *account) {
     return [@{
         (__bridge id)kSecClass: (__bridge id)kSecClassGenericPassword,
@@ -249,25 +285,38 @@ static NSMutableDictionary *LCKeychainQueryForAccount(NSString *account) {
     } mutableCopy];
 }
 
-/// Host of the current effective base URL, lowercased, or nil
-/// when there is no effective endpoint.
-static NSString *LCEffectiveHost(void) {
-    return LCValidatedBaseURL(LCUpdaterTranslationBaseURL())
-        .host.lowercaseString;
+/// Origin of the current effective base URL, or nil when there is
+/// no effective endpoint.
+static NSString *LCEffectiveOrigin(void) {
+    return LCUpdaterTranslationOriginForBaseURL(
+        LCUpdaterTranslationBaseURL());
 }
 
 NSString *LCUpdaterTranslationAPIKeyRead(void) {
     NSString *provider = LCUpdaterTranslationProvider();
-    // Host gate first: a key is usable only for the host it was
-    // entered for. No binding (legacy/unbound key) or a different
-    // current host (provider/base changed, backup restored) means
-    // no key — the user re-enters it for this host.
-    NSString *effectiveHost = LCEffectiveHost();
-    NSString *boundHost = LCTrimmed([[NSUserDefaults standardUserDefaults]
-        stringForKey:LCKeyHostKeyForProvider(provider)]).lowercaseString;
-    if (!effectiveHost.length || !boundHost.length ||
-        ![boundHost isEqualToString:effectiveHost]) {
+    NSUserDefaults *defaults = [NSUserDefaults standardUserDefaults];
+    // Origin gate first: a key is usable only for the exact
+    // scheme/host/port/path it was entered for. No binding
+    // (legacy host-only/unbound key) or a different current origin
+    // (provider/base changed, backup restored with a downgraded
+    // scheme, moved port or new path on the same host) means no
+    // key — the user re-enters it for this origin.
+    NSString *effectiveOrigin = LCEffectiveOrigin();
+    NSString *boundOrigin = LCTrimmed([defaults
+        stringForKey:LCKeyHostKeyForProvider(provider)]);
+    if (!effectiveOrigin.length || !boundOrigin.length ||
+        ![boundOrigin isEqualToString:effectiveOrigin]) {
         return nil;
+    }
+    NSString *fallback = LCTrimmed([defaults
+        stringForKey:LCFallbackKeyForProvider(provider)]);
+    NSString *store = LCUpdaterTranslationAuthoritativeKeyStore(
+        LCTrimmed([defaults stringForKey:LCKeyStoreKeyForProvider(provider)]),
+        fallback != nil);
+    if ([store isEqualToString:@"fallback"]) {
+        // The last save could not reach the Keychain; the fallback
+        // copy is the current key and any Keychain item is stale.
+        return fallback;
     }
     NSMutableDictionary *query = LCKeychainQueryForAccount(
         LCKeychainAccountForProvider(provider));
@@ -286,12 +335,12 @@ NSString *LCUpdaterTranslationAPIKeyRead(void) {
     } else if (result) {
         CFRelease(result);
     }
-    // Keychain unavailable in the host process (or empty): the
-    // per-provider UserDefaults fallback copy, if a previous save
-    // landed there. Legacy single-account storage is NOT read: it
-    // has no provider/host binding. It is only cleaned up on clear.
-    return LCTrimmed([[NSUserDefaults standardUserDefaults]
-        stringForKey:LCFallbackKeyForProvider(provider)]);
+    // Keychain is authoritative but unreadable/empty right now.
+    // A fallback copy here would be stale (a successful Keychain
+    // save removes it; the marker says it is not current), so it
+    // must not shadow the Keychain key. Legacy single-account
+    // storage is likewise never read: no provider/origin binding.
+    return nil;
 }
 
 void LCUpdaterTranslationAPIKeyWrite(NSString *key) {
@@ -300,6 +349,7 @@ void LCUpdaterTranslationAPIKeyWrite(NSString *key) {
     NSUserDefaults *defaults = [NSUserDefaults standardUserDefaults];
     NSString *fallbackKey = LCFallbackKeyForProvider(provider);
     NSString *keyHostKey = LCKeyHostKeyForProvider(provider);
+    NSString *keyStoreKey = LCKeyStoreKeyForProvider(provider);
     if (!key) {
         SecItemDelete((__bridge CFDictionaryRef)LCKeychainQueryForAccount(
             LCKeychainAccountForProvider(provider)));
@@ -309,15 +359,16 @@ void LCUpdaterTranslationAPIKeyWrite(NSString *key) {
         [defaults removeObjectForKey:fallbackKey];
         [defaults removeObjectForKey:kFallbackKey];
         [defaults removeObjectForKey:keyHostKey];
+        [defaults removeObjectForKey:keyStoreKey];
         return;
     }
-    // Bind to the host effective right now. With no effective base
-    // (custom, none set) the key is stored unbound and stays
+    // Bind to the origin effective right now. With no effective
+    // base (custom, none set) the key is stored unbound and stays
     // unreadable until re-entered after a base exists — binding
     // lazily on first read would let a restored base claim it.
-    NSString *effectiveHost = LCEffectiveHost();
-    if (effectiveHost.length) {
-        [defaults setObject:effectiveHost forKey:keyHostKey];
+    NSString *effectiveOrigin = LCEffectiveOrigin();
+    if (effectiveOrigin.length) {
+        [defaults setObject:effectiveOrigin forKey:keyHostKey];
     } else {
         [defaults removeObjectForKey:keyHostKey];
     }
@@ -336,11 +387,17 @@ void LCUpdaterTranslationAPIKeyWrite(NSString *key) {
         status = SecItemAdd((__bridge CFDictionaryRef)item, NULL);
     }
     if (status == errSecSuccess) {
+        [defaults setObject:@"keychain" forKey:keyStoreKey];
         [defaults removeObjectForKey:fallbackKey];
         [defaults removeObjectForKey:kFallbackKey];
     } else {
-        // Never lose the key: fall back like the GitHub token does.
+        // Never lose the key: fall back like the GitHub token
+        // does — and make the fallback authoritative. Delete the
+        // old Keychain item so it cannot shadow the new key, and
+        // record the store in case the delete also fails.
+        SecItemDelete((__bridge CFDictionaryRef)query);
         [defaults setObject:key forKey:fallbackKey];
+        [defaults setObject:@"fallback" forKey:keyStoreKey];
     }
 }
 

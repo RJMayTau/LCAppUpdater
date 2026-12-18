@@ -460,6 +460,7 @@ static NSDictionary<NSString *, NSString *> *LCUpdaterChineseStrings(void) {
             @"Only .dylib and .deb links are supported.": @"只支持 .dylib 和 .deb 链接。",
             @"Only .dylib, .deb and .framework files are supported.": @"只支持 .dylib、.deb 和 .framework 文件。",
             @"Operation Failed": @"操作失败",
+            @"Another operation is in progress. Please try again later.": @"另一个操作正在进行，请稍后再试。",
             @"Paste a download link for a .dylib or .deb.": @"粘贴 .dylib 或 .deb 的下载链接。",
             @"Path": @"路径",
             @"Please import the tweak from the LiveContainer main screen.": @"请在 LiveContainer 主界面中导入插件。",
