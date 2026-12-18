@@ -12972,10 +12972,17 @@ static NSDictionary<NSString *, Class> *LCConfigBackupWhitelist(void) {
                       value:LCUpdaterTranslationAPIKeyRead()
                      secure:YES
                        save:^(NSString *value) {
-        LCUpdaterTranslationAPIKeyWrite(value);
+        NSString *trimmed = [value stringByTrimmingCharactersInSet:
+            [NSCharacterSet whitespaceAndNewlineCharacterSet]];
+        // Empty Save must not delete a stored key that only looks
+        // absent because its bound origin no longer matches; only
+        // a deliberately cleared readable key is a clear.
+        if (trimmed.length || LCUpdaterTranslationAPIKeyRead()) {
+            LCUpdaterTranslationAPIKeyWrite(value);
+        }
         // Key entered: fetch the model list right away so the user
         // picks a model the key can actually use.
-        if (value.length) {
+        if (trimmed.length) {
             [weakSelf pickModel];
         }
     }];
