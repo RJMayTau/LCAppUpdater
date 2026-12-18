@@ -4076,11 +4076,19 @@ static void LCUpdaterDownloadThenInstallWithOptions(UIViewController *host,
 }
 @end
 
+static __weak LCUpdaterUnlockViewController *LCUpdaterActiveUnlockCard;
 static void LCUpdaterPresentUnlockCardAttempt(UIViewController *host,
                                               LCUpdaterUnlockViewController *card,
                                               NSUInteger attempt) {
+    // Double-tap guard: a second Unlock tap while a card is up (or
+    // still presenting) must not stack another card on top.
+    if (LCUpdaterActiveUnlockCard && LCUpdaterActiveUnlockCard != card) {
+        return;
+    }
+    LCUpdaterActiveUnlockCard = card;
     UIViewController *presenter = LCUpdaterPresentableHost(host);
     if (!presenter || [presenter isKindOfClass:[UIAlertController class]] ||
+        [presenter isKindOfClass:[LCUpdaterUnlockViewController class]] ||
         presenter.presentedViewController) {
         if (attempt < 50) {
             dispatch_after(dispatch_time(DISPATCH_TIME_NOW,
@@ -4089,6 +4097,9 @@ static void LCUpdaterPresentUnlockCardAttempt(UIViewController *host,
                 LCUpdaterPresentUnlockCardAttempt(host, card, attempt + 1);
             });
         } else {
+            if (LCUpdaterActiveUnlockCard == card) {
+                LCUpdaterActiveUnlockCard = nil;
+            }
             LCUpdaterLog(@"Unlock card not presented (host busy)");
         }
         return;
