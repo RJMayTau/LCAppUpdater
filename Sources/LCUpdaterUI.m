@@ -1068,12 +1068,12 @@ static BOOL LCUpdaterFloatingPageAllows(LCUpdaterHostPageKind page, BOOL sources
 
 static NSString *LCUpdaterFloatingPageModeLabel(LCUpdaterFloatingPageMode mode) {
     if (mode == LCUpdaterFloatingPageModeSourcesOnly) {
-        return LCLocalized(@"Sources Page Only");
+        return LCLocalized(@"Sources Only");
     }
     if (mode == LCUpdaterFloatingPageModeBoth) {
-        return LCLocalized(@"Apps and Sources Pages");
+        return LCLocalized(@"Apps & Sources");
     }
-    return LCLocalized(@"Apps Page Only");
+    return LCLocalized(@"Apps Only");
 }
 
 #pragma mark - Helpers
@@ -3569,7 +3569,7 @@ typedef NS_ENUM(NSInteger, LCUpdaterSourceHealth) {
 
         UILabel *header = [[UILabel alloc] init];
         header.text = LCLocalized(@"Recommended Sources");
-        header.font = LCScaledFont(15, UIFontWeightSemibold);
+        header.font = LCScaledFont(14, UIFontWeightSemibold);
         header.textColor = [UIColor labelColor];
         header.adjustsFontForContentSizeCategory = YES;
         header.accessibilityTraits = UIAccessibilityTraitHeader;
@@ -3590,13 +3590,13 @@ typedef NS_ENUM(NSInteger, LCUpdaterSourceHealth) {
             NSDictionary<NSString *, NSString *> *source = _sources[i];
             UILabel *name = [[UILabel alloc] init];
             name.text = source[LCUpdaterRecommendedSourceNameKey];
-            name.font = LCScaledFont(15, UIFontWeightSemibold);
+            name.font = LCScaledFont(14, UIFontWeightSemibold);
             name.textColor = [UIColor labelColor];
             name.adjustsFontForContentSizeCategory = YES;
             name.lineBreakMode = NSLineBreakByTruncatingTail;
             UILabel *url = [[UILabel alloc] init];
             url.text = source[LCUpdaterRecommendedSourceURLKey];
-            url.font = LCScaledFont(12, UIFontWeightRegular);
+            url.font = LCScaledFont(11, UIFontWeightRegular);
             url.textColor = [UIColor secondaryLabelColor];
             url.adjustsFontForContentSizeCategory = YES;
             url.lineBreakMode = NSLineBreakByTruncatingMiddle;
@@ -3610,7 +3610,7 @@ typedef NS_ENUM(NSInteger, LCUpdaterSourceHealth) {
             UIStackView *labels = [[UIStackView alloc]
                 initWithArrangedSubviews:@[name, url]];
             labels.axis = UILayoutConstraintAxisVertical;
-            labels.spacing = 2;
+            labels.spacing = 1;
             UIButton *addButton = LCMakePillButton(LCLocalized(@"Add"),
                                                    LCPillStyleSecondary);
             addButton.tag = (NSInteger)i;
@@ -3622,7 +3622,7 @@ typedef NS_ENUM(NSInteger, LCUpdaterSourceHealth) {
             row.axis = UILayoutConstraintAxisHorizontal;
             row.alignment = UIStackViewAlignmentCenter;
             row.spacing = 10;
-            row.layoutMargins = UIEdgeInsetsMake(10, 12, 10, 12);
+            row.layoutMargins = UIEdgeInsetsMake(6, 12, 6, 12);
             row.layoutMarginsRelativeArrangement = YES;
             row.backgroundColor = [UIColor tertiarySystemFillColor];
             row.layer.cornerRadius = 12;
@@ -3637,7 +3637,7 @@ typedef NS_ENUM(NSInteger, LCUpdaterSourceHealth) {
 
         UIStackView *stack = [[UIStackView alloc] initWithArrangedSubviews:rows];
         stack.axis = UILayoutConstraintAxisVertical;
-        stack.spacing = 8;
+        stack.spacing = 6;
         stack.translatesAutoresizingMaskIntoConstraints = NO;
         [self addSubview:stack];
         [NSLayoutConstraint activateConstraints:@[
@@ -3839,7 +3839,7 @@ typedef NS_ENUM(NSInteger, LCUpdaterSourceHealth) {
         _actionButton = LCMakeCTAButton(LCLocalized(@"Add Source"));
         _actionButton.hidden = YES;
         [_actionButton addTarget:self action:@selector(handleAction) forControlEvents:UIControlEventTouchUpInside];
-        _secondaryActionButton = LCMakeSizedPill(LCLocalized(@"Import from Clipboard"),
+        _secondaryActionButton = LCMakeSizedPill(LCLocalized(@"Import Sources"),
                                                  LCPillStyleNeutral, 168.0, 36.0, 18.0);
         _secondaryActionButton.hidden = YES;
         [_secondaryActionButton addTarget:self action:@selector(handleSecondaryAction) forControlEvents:UIControlEventTouchUpInside];
@@ -10273,7 +10273,7 @@ measuredSourceHeadsForCurrentSurfacesWithViewport:(CGFloat)viewport {
                         LCUpdaterRefreshAfterSourceChange();
                     }];
             } else {
-                [empty setSecondaryActionTitle:LCLocalized(@"Import from Clipboard")
+                [empty setSecondaryActionTitle:LCLocalized(@"Import Sources")
                     handler:^{
                         LCUpdaterImportSourcesFromClipboard(weakSelf);
                     }];
@@ -10550,17 +10550,6 @@ LCUpdaterDetectSourcesInText(NSString *text) {
     _addItem.enabled = NO;
     self.navigationItem.rightBarButtonItem = _addItem;
 
-    UILabel *title = [[UILabel alloc] init];
-    title.text = LCLocalized(@"Add Source");
-    title.font = LCScaledFont(22, UIFontWeightBold);
-    title.adjustsFontForContentSizeCategory = YES;
-    title.accessibilityTraits = UIAccessibilityTraitHeader;
-    UILabel *description = [[UILabel alloc] init];
-    description.text = LCLocalized(@"Supports AltStore/SideStore-style JSON source URLs and GitHub repository links (https://github.com/owner/repo or owner/repo). The type is detected automatically.");
-    description.font = LCScaledFont(13, UIFontWeightRegular);
-    description.textColor = [UIColor secondaryLabelColor];
-    description.numberOfLines = 0;
-    description.adjustsFontForContentSizeCategory = YES;
 
     _segmented = [[UISegmentedControl alloc] initWithItems:@[
         LCLocalized(@"Manual"), LCLocalized(@"Pasteboard")]];
@@ -10617,10 +10606,10 @@ LCUpdaterDetectSourcesInText(NSString *text) {
     };
 
     UIStackView *stack = [[UIStackView alloc] initWithArrangedSubviews:@[
-        title, description, _segmented, _textView, _previewView,
+        _segmented, _textView, _previewView,
         _errorLabel, _recommendedView]];
     stack.axis = UILayoutConstraintAxisVertical;
-    stack.spacing = 12;
+    stack.spacing = 8;
     stack.translatesAutoresizingMaskIntoConstraints = NO;
     // Scrolling keeps every section reachable at the medium detent
     // and with the keyboard up, instead of compressing the text /
@@ -10632,7 +10621,7 @@ LCUpdaterDetectSourcesInText(NSString *text) {
         UIScrollViewKeyboardDismissModeOnDrag;
     [self.view addSubview:_scrollView];
     [_scrollView addSubview:stack];
-    for (UIView *fixed in @[title, description, _segmented, _errorLabel]) {
+    for (UIView *fixed in @[_segmented, _errorLabel]) {
         [fixed setContentHuggingPriority:UILayoutPriorityRequired
                                  forAxis:UILayoutConstraintAxisVertical];
         [fixed setContentCompressionResistancePriority:UILayoutPriorityRequired
@@ -10653,24 +10642,24 @@ LCUpdaterDetectSourcesInText(NSString *text) {
         [_scrollView.bottomAnchor constraintEqualToAnchor:guide.bottomAnchor],
         [stack.leadingAnchor constraintEqualToAnchor:content.leadingAnchor constant:20],
         [stack.trailingAnchor constraintEqualToAnchor:content.trailingAnchor constant:-20],
-        [stack.topAnchor constraintEqualToAnchor:content.topAnchor constant:16],
+        [stack.topAnchor constraintEqualToAnchor:content.topAnchor constant:12],
         [stack.bottomAnchor constraintEqualToAnchor:content.bottomAnchor constant:-16],
         [stack.widthAnchor constraintEqualToAnchor:_scrollView.frameLayoutGuide.widthAnchor constant:-40],
         [_segmented.heightAnchor constraintGreaterThanOrEqualToConstant:36],
-        [_textView.heightAnchor constraintGreaterThanOrEqualToConstant:120],
-        [_textView.heightAnchor constraintLessThanOrEqualToConstant:260],
-        [_previewView.heightAnchor constraintGreaterThanOrEqualToConstant:72],
-        [_previewView.heightAnchor constraintLessThanOrEqualToConstant:180],
+        [_textView.heightAnchor constraintGreaterThanOrEqualToConstant:56],
+        [_textView.heightAnchor constraintLessThanOrEqualToConstant:120],
+        [_previewView.heightAnchor constraintGreaterThanOrEqualToConstant:20],
+        [_previewView.heightAnchor constraintLessThanOrEqualToConstant:88],
     ]];
     // Preferred heights inside the scroll view (the old fill
     // distribution no longer stretches them to the sheet height);
     // both stay within their previous min/max ranges.
     NSLayoutConstraint *textHeight =
-        [_textView.heightAnchor constraintEqualToConstant:180];
+        [_textView.heightAnchor constraintEqualToConstant:72];
     textHeight.priority = UILayoutPriorityDefaultHigh;
     textHeight.active = YES;
     NSLayoutConstraint *previewHeight =
-        [_previewView.heightAnchor constraintEqualToConstant:96];
+        [_previewView.heightAnchor constraintEqualToConstant:40];
     previewHeight.priority = UILayoutPriorityDefaultHigh;
     previewHeight.active = YES;
     [[NSNotificationCenter defaultCenter] addObserver:self
@@ -10698,12 +10687,6 @@ LCUpdaterDetectSourcesInText(NSString *text) {
     insets.bottom = overlap;
     _scrollView.contentInset = insets;
     _scrollView.verticalScrollIndicatorInsets = insets;
-}
-- (void)viewDidAppear:(BOOL)animated {
-    [super viewDidAppear:animated];
-    if (_segmented.selectedSegmentIndex == 0) {
-        [_textView becomeFirstResponder];
-    }
 }
 - (void)cancel {
     [self dismissViewControllerAnimated:YES completion:nil];
@@ -10762,16 +10745,12 @@ LCUpdaterDetectSourcesInText(NSString *text) {
         LCUpdaterClassifySourceEntries(parsed.entries, existingKeys);
     _newEntries = classified.addedEntries;
     _addItem.enabled = _newEntries.count > 0;
-    NSMutableArray<NSString *> *lines = [NSMutableArray arrayWithObjects:
-        LCLocalizedFormat(@"Detected sources: %lu",
-            (unsigned long)parsed.entries.count),
-        LCLocalizedFormat(@"New sources: %lu",
-            (unsigned long)classified.addedEntries.count),
-        LCLocalizedFormat(@"Duplicate sources: %lu",
-            (unsigned long)classified.duplicateCount),
-        LCLocalizedFormat(@"Invalid entries: %lu",
-            (unsigned long)parsed.invalidCount),
-        nil];
+    NSMutableArray<NSString *> *lines = [NSMutableArray arrayWithObject:
+        LCLocalizedFormat(@"%lu detected · %lu new · %lu duplicate · %lu invalid",
+            (unsigned long)parsed.entries.count,
+            (unsigned long)classified.addedEntries.count,
+            (unsigned long)classified.duplicateCount,
+            (unsigned long)parsed.invalidCount)];
     NSUInteger shown = MIN(_newEntries.count, (NSUInteger)20);
     for (NSUInteger i = 0; i < shown; i++) {
         NSDictionary *entry = _newEntries[i];
@@ -10836,8 +10815,8 @@ static void LCUpdaterPresentAddSource(UIViewController *host) {
     nav.modalPresentationStyle = UIModalPresentationPageSheet;
     if (@available(iOS 15.0, *)) {
         UISheetPresentationController *sheet = nav.sheetPresentationController;
-        sheet.detents = @[UISheetPresentationControllerDetent.mediumDetent,
-                          UISheetPresentationControllerDetent.largeDetent];
+        sheet.detents = @[UISheetPresentationControllerDetent.largeDetent,
+                          UISheetPresentationControllerDetent.mediumDetent];
         sheet.prefersGrabberVisible = YES;
     }
     [host presentViewController:nav animated:YES completion:nil];
@@ -10877,7 +10856,7 @@ static void LCUpdaterCopySourceListToClipboard(UIViewController *host) {
     }
     NSUInteger total = urls.count + repos.count;
     if (total == 0) {
-        LCUpdaterShowSourceListAlert(host, LCLocalized(@"Copy Source List"),
+        LCUpdaterShowSourceListAlert(host, LCLocalized(@"Copy Sources"),
             LCLocalized(@"No sources to copy."), NO);
         return;
     }
@@ -10901,7 +10880,7 @@ static void LCUpdaterImportSourcesFromClipboard(UIViewController *host) {
     if (![text stringByTrimmingCharactersInSet:
             [NSCharacterSet whitespaceAndNewlineCharacterSet]].length) {
         LCUpdaterShowSourceListAlert(host,
-            LCLocalized(@"Import from Clipboard"),
+            LCLocalized(@"Import Sources"),
             LCLocalized(@"Clipboard is empty or has no text."), NO);
         return;
     }
@@ -10976,7 +10955,7 @@ static void LCUpdaterImportSourcesFromClipboard(UIViewController *host) {
             LCUpdaterRefreshAfterSourceChange();
         }
         LCUpdaterShowSourceListAlert(controller,
-            LCLocalized(@"Import from Clipboard"),
+            LCLocalized(@"Import Sources"),
             LCLocalizedFormat(@"Sources added: %lu", (unsigned long)added),
             added > 0);
     }];
@@ -11479,7 +11458,7 @@ static NSDictionary<NSString *, Class> *LCConfigBackupWhitelist(void) {
 }
 - (void)downloadsSummaryChanged {
     if (!self.isViewLoaded) { return; }
-    NSIndexPath *path = [NSIndexPath indexPathForRow:0 inSection:3];
+    NSIndexPath *path = [NSIndexPath indexPathForRow:0 inSection:2];
     if (path.section < [self.tableView numberOfSections] &&
         path.row < [self.tableView numberOfRowsInSection:path.section]) {
         [self.tableView reloadRowsAtIndexPaths:@[path]
@@ -11587,107 +11566,59 @@ static NSDictionary<NSString *, Class> *LCConfigBackupWhitelist(void) {
 - (void)close {
     [self.tabBarController dismissViewControllerAnimated:YES completion:nil];
 }
-- (NSInteger)numberOfSectionsInTableView:(UITableView *)tableView {
-    // 1.5.0: three sections — Sources, Plugin update, GitHub auth. The
-    // version and About rows moved into the header card above.
-    // 1.5.1: + Config backup (export / restore).
-    // 1.5.16: + Diagnostics (log viewer).
-    // 1.5.17: + Downloads (archive keep count + Downloads page).
-    // 1.5.18: + Interface (floating button page mode).
-    // + Notifications (update alerts, default off).
-    // + Ignored Versions list.
-    // + Automatic Checks (auto-check interval choice).
-    return 10;
+/// Display sections (logical grouping, clean inset grouped):
+/// 0 Update Checks (interval / alerts / ignored), 1 Sources,
+/// 2 Downloads, 3 Interface, 4 LCAppUpdater, 5 GitHub, 6 Data.
+/// Row rendering/selection key off original logical section numbers
+/// via settingsLogicalIndexPath:.
+- (NSIndexPath *)settingsLogicalIndexPath:(NSIndexPath *)display {
+    NSInteger section = display.section, row = display.row;
+    switch (section) {
+        case 0: { NSInteger logical[] = {9, 7, 8}; section = logical[MIN(row, 2)]; row = 0; break; }
+        case 1: section = 0; break;
+        case 2: section = 3; break;
+        case 3: section = 4; row = 0; break;
+        case 4: section = 1; break;
+        case 5: section = 2; break;
+        default: if (row < 2) { section = 5; } else { section = 6; row = 0; } break;
+    }
+    return [NSIndexPath indexPathForRow:row inSection:section];
 }
+- (NSInteger)numberOfSectionsInTableView:(UITableView *)tableView { return 7; }
 - (NSInteger)tableView:(UITableView *)tableView numberOfRowsInSection:(NSInteger)section {
-    if (section == 0) {
-        return 5; // + encrypted-source keystream import
+    switch (section) {
+        case 0: return 3;
+        case 1: return 5;
+        case 2: return 2;
+        case 3: return 1;
+        case 4: {
+            LCUpdaterSelfUpdateInfo *info = [LCUpdaterSelfUpdate sharedUpdater].latestInfo;
+            return ((info.isNewer && info.notes.length) ? 2 : 1) + 1;
+        }
+        case 5: return 6;
+        default: return 3;
     }
-    if (section == 1) {
-        LCUpdaterSelfUpdateInfo *info = [LCUpdaterSelfUpdate sharedUpdater].latestInfo;
-        // 1.5.1: rows are check + "view full release notes" (when there
-        // are notes to show). The repo is fixed to the default and is
-        // neither displayed nor editable here; version and install live
-        // in the header card.
-        return ((info.isNewer && info.notes.length) ? 2 : 1) + 1; // + beta toggle
-    }
-    if (section == 3) {
-        // 1.5.17: 下载管理 + 每个应用保留份数 (0-3 since 1.5.18).
-        return 2;
-    }
-    if (section == 4) {
-        return 1; // 1.5.18: floating-button page mode
-    }
-    if (section == 5) {
-        return 2; // Back up config, Restore config
-    }
-    if (section == 6) {
-        return 1; // 1.5.16: View log
-    }
-    if (section == 7) {
-        return 1; // Notify about updates toggle
-    }
-    if (section == 8) {
-        return 1; // Ignored Versions list
-    }
-    if (section == 9) {
-        return 1; // Auto-check interval
-    }
-    return 6; // 1.5.9: 账号状态，Token 状态，编辑账号与 Token，验证连接，清除凭据，Token 说明
 }
 - (NSString *)tableView:(UITableView *)tableView titleForHeaderInSection:(NSInteger)section {
-    if (section == 0) {
-        return LCLocalized(@"Sources");
+    switch (section) {
+        case 0: return LCLocalized(@"Update Checks");
+        case 1: return LCLocalized(@"Sources");
+        case 2: return LCLocalized(@"Downloads");
+        case 3: return LCLocalized(@"Interface");
+        case 4: return @"LCAppUpdater";
+        case 5: return @"GitHub";
+        default: return LCLocalized(@"Data");
     }
-    if (section == 1) {
-        return LCLocalized(@"LCAppUpdater Update");
-    }
-    if (section == 3) {
-        return LCLocalized(@"Download Manager");
-    }
-    if (section == 4) {
-        return LCLocalized(@"Interface & Display");
-    }
-    if (section == 5) {
-        return LCLocalized(@"Config Backup");
-    }
-    if (section == 6) {
-        return LCLocalized(@"Diagnostics");
-    }
-    if (section == 7) {
-        return LCLocalized(@"Notifications");
-    }
-    if (section == 8) {
-        return LCLocalized(@"Ignored Versions");
-    }
-    if (section == 9) {
-        return LCLocalized(@"Automatic Checks");
-    }
-    return LCLocalized(@"GitHub Access");
 }
 - (NSString *)tableView:(UITableView *)tableView titleForFooterInSection:(NSInteger)section {
-    if (section == 0 || section == 3 || section == 4 || section == 5 || section == 6 || section == 8) {
-        return nil;
-    }
-    if (section == 7) {
-        return nil;
-    }
-    if (section == 1) {
-        if (_statusMessage.length) {
-            return _statusMessage;
-        }
-        return nil;
-    }
-    // 1.5.6: no footer when there is no rate-limit status to show — the
-    // "token is only used for the GitHub API, stored locally" note already
-    // lives on the "About Tokens" (info) row, so repeating it here was
-    // the redundant text.
-    if (_rateLimitText.length) {
-        return _rateLimitText;
-    }
+    if (section == 4 && _statusMessage.length) return _statusMessage;
+    if (section == 5 && _rateLimitText.length) return _rateLimitText;
     return nil;
 }
 - (CGFloat)tableView:(UITableView *)tableView heightForHeaderInSection:(NSInteger)section {
+    return UITableViewAutomaticDimension;
+}
+- (CGFloat)tableView:(UITableView *)tableView estimatedHeightForHeaderInSection:(NSInteger)section {
     return 28;
 }
 - (CGFloat)tableView:(UITableView *)tableView heightForFooterInSection:(NSInteger)section {
@@ -11710,7 +11641,8 @@ static NSDictionary<NSString *, Class> *LCConfigBackupWhitelist(void) {
     cell.imageView.contentMode = UIViewContentModeCenter;
     cell.imageView.tintColor = tint ?: [UIColor systemBlueColor];
 }
-- (UITableViewCell *)tableView:(UITableView *)tableView cellForRowAtIndexPath:(NSIndexPath *)indexPath {
+- (UITableViewCell *)tableView:(UITableView *)tableView cellForRowAtIndexPath:(NSIndexPath *)displayIndexPath {
+    NSIndexPath *indexPath = [self settingsLogicalIndexPath:displayIndexPath];
     if (indexPath.section == 0 && indexPath.row == 1) {
         // 1.5.16 (item 9): how long a source's cache counts as fresh
         // before it is re-fetched. One row, four choices.
@@ -11720,7 +11652,7 @@ static NSDictionary<NSString *, Class> *LCConfigBackupWhitelist(void) {
         }
         [self styleSettingsCell:cell];
         [self setSettingsRowIcon:cell symbol:@"clock.arrow.2.circlepath" tint:[UIColor systemBlueColor]];
-        cell.textLabel.text = LCLocalized(@"Source Refresh Interval");
+        cell.textLabel.text = LCLocalized(@"Refresh Interval");
         cell.detailTextLabel.text = [self refreshIntervalLabel];
         cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
         return cell;
@@ -11730,7 +11662,7 @@ static NSDictionary<NSString *, Class> *LCConfigBackupWhitelist(void) {
         if (!cell) cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleValue1 reuseIdentifier:@"keystream"];
         [self styleSettingsCell:cell];
         [self setSettingsRowIcon:cell symbol:@"key.fill" tint:[UIColor systemPurpleColor]];
-        cell.textLabel.text = LCLocalized(@"Encrypted Source Keystream");
+        cell.textLabel.text = LCLocalized(@"Encrypted Sources");
         NSData *ks = LCUpdaterImportedKeystream();
         cell.detailTextLabel.text = ks.length ? LCFormatSize(@(ks.length)) : LCLocalized(@"Built-in");
         cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
@@ -11746,7 +11678,7 @@ static NSDictionary<NSString *, Class> *LCConfigBackupWhitelist(void) {
         [self setSettingsRowIcon:cell
                           symbol:isCopy ? @"doc.on.clipboard" : @"clipboard"
                             tint:[UIColor systemBlueColor]];
-        cell.textLabel.text = LCLocalized(isCopy ? @"Copy Source List" : @"Import from Clipboard");
+        cell.textLabel.text = LCLocalized(isCopy ? @"Copy Sources" : @"Import Sources");
         cell.textLabel.textColor = [UIColor systemBlueColor];
         cell.accessoryType = UITableViewCellAccessoryNone;
         return cell;
@@ -11759,7 +11691,7 @@ static NSDictionary<NSString *, Class> *LCConfigBackupWhitelist(void) {
         [self styleSettingsCell:cell];
         [self setSettingsRowIcon:cell symbol:@"tray.full" tint:[UIColor systemBlueColor]];
         cell.textLabel.font = LCScaledFont(16, UIFontWeightSemibold);
-        cell.textLabel.text = LCLocalized(@"Source Management");
+        cell.textLabel.text = LCLocalized(@"Manage");
         cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
         NSUInteger jsonCount = [[LCUpdaterService sharedService] jsonSourceURLs].count;
         NSUInteger repoCount = [[LCUpdaterService sharedService] gitHubRepos].count;
@@ -11778,10 +11710,10 @@ static NSDictionary<NSString *, Class> *LCConfigBackupWhitelist(void) {
             }
             [self styleSettingsCell:cell];
             [self setSettingsRowIcon:cell symbol:@"testtube.2" tint:[UIColor systemOrangeColor]];
-            cell.textLabel.text = LCLocalized(@"Receive Beta Updates");
+            cell.textLabel.text = LCLocalized(@"Beta Updates");
             UISwitch *toggle = [[UISwitch alloc] init];
             toggle.on = LCUpdaterBetaChannelEnabled();
-            toggle.accessibilityLabel = LCLocalized(@"Receive Beta Updates");
+            toggle.accessibilityLabel = LCLocalized(@"Beta Updates");
             [toggle addTarget:self action:@selector(betaChannelToggled:)
              forControlEvents:UIControlEventValueChanged];
             cell.accessoryView = toggle;
@@ -11795,7 +11727,7 @@ static NSDictionary<NSString *, Class> *LCConfigBackupWhitelist(void) {
             }
             [self styleSettingsCell:cell];
             [self setSettingsRowIcon:cell symbol:@"arrow.clockwise" tint:[UIColor systemBlueColor]];
-            cell.textLabel.text = _checkingUpdate ? LCLocalized(@"Checking…") : LCLocalized(@"Check for LCAppUpdater Updates");
+            cell.textLabel.text = _checkingUpdate ? LCLocalized(@"Checking…") : LCLocalized(@"Check for Updates");
             cell.textLabel.textColor = [UIColor systemBlueColor];
             LCUpdaterSelfUpdateInfo *info = [LCUpdaterSelfUpdate sharedUpdater].latestInfo;
             if (info && !info.isNewer) {
@@ -11823,7 +11755,7 @@ static NSDictionary<NSString *, Class> *LCConfigBackupWhitelist(void) {
         }
         [self styleSettingsCell:cell];
         [self setSettingsRowIcon:cell symbol:@"doc.text" tint:[UIColor systemBlueColor]];
-        cell.textLabel.text = LCLocalized(@"View Full Release Notes");
+        cell.textLabel.text = LCLocalized(@"Release Notes");
         cell.textLabel.textColor = [UIColor systemBlueColor];
         cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
         return cell;
@@ -11873,7 +11805,7 @@ static NSDictionary<NSString *, Class> *LCConfigBackupWhitelist(void) {
             }
             [self styleSettingsCell:cell];
             [self setSettingsRowIcon:cell symbol:@"pencil" tint:[UIColor systemBlueColor]];
-            cell.textLabel.text = LCLocalized(@"Edit Account & Token");
+            cell.textLabel.text = LCLocalized(@"Edit");
             cell.textLabel.textColor = [UIColor systemBlueColor];
             return cell;
         }
@@ -11884,7 +11816,7 @@ static NSDictionary<NSString *, Class> *LCConfigBackupWhitelist(void) {
             }
             [self styleSettingsCell:cell];
             [self setSettingsRowIcon:cell symbol:@"checkmark.shield" tint:[UIColor systemBlueColor]];
-            cell.textLabel.text = _verifyingGitHub ? LCLocalized(@"Verifying connection…") : LCLocalized(@"Verify Connection");
+            cell.textLabel.text = _verifyingGitHub ? LCLocalized(@"Verifying connection…") : LCLocalized(@"Verify");
             cell.textLabel.textColor = [UIColor systemBlueColor];
             // 1.5.6: no explanatory subtitle — the title is the action, and
             // the verify result (when there is one) is the subtitle. The
@@ -11900,7 +11832,7 @@ static NSDictionary<NSString *, Class> *LCConfigBackupWhitelist(void) {
             }
             [self styleSettingsCell:cell];
             [self setSettingsRowIcon:cell symbol:@"trash" tint:[UIColor systemRedColor]];
-            cell.textLabel.text = LCLocalized(@"Clear Credentials");
+            cell.textLabel.text = LCLocalized(@"Clear");
             cell.textLabel.textColor = [UIColor systemRedColor];
             cell.textLabel.textAlignment = NSTextAlignmentNatural;
             return cell;
@@ -11938,11 +11870,11 @@ static NSDictionary<NSString *, Class> *LCConfigBackupWhitelist(void) {
         }
         [self styleSettingsCell:cell];
         [self setSettingsRowIcon:cell symbol:@"tray.and.arrow.down" tint:[UIColor systemBlueColor]];
-        cell.textLabel.text = LCLocalized(@"IPAs Kept Per App");
+        cell.textLabel.text = LCLocalized(@"Keep IPAs");
         NSUInteger keep = LCUpdaterAppArchiveKeepCount();
         cell.detailTextLabel.text = keep == 0
             ? LCLocalized(@"Delete After Install")
-            : LCLocalizedFormat(@"Copies: %lu", (unsigned long)keep);
+            : [NSString stringWithFormat:@"%lu", (unsigned long)keep];
         cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
         return cell;
     }
@@ -11953,7 +11885,7 @@ static NSDictionary<NSString *, Class> *LCConfigBackupWhitelist(void) {
         }
         [self styleSettingsCell:cell];
         [self setSettingsRowIcon:cell symbol:@"square.on.square" tint:[UIColor systemBlueColor]];
-        cell.textLabel.text = LCLocalized(@"Show Floating Button On");
+        cell.textLabel.text = LCLocalized(@"Floating Button");
         cell.detailTextLabel.text = LCUpdaterFloatingPageModeLabel(LCUpdaterFloatingPageModeGet());
         cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
         return cell;
@@ -11969,7 +11901,7 @@ static NSDictionary<NSString *, Class> *LCConfigBackupWhitelist(void) {
         }
         [self styleSettingsCell:cell];
         [self setSettingsRowIcon:cell symbol:isBackup ? @"square.and.arrow.up" : @"square.and.arrow.down" tint:[UIColor systemBlueColor]];
-        cell.textLabel.text = LCLocalized(isBackup ? @"Back Up Config" : @"Restore Config");
+        cell.textLabel.text = LCLocalized(isBackup ? @"Back Up" : @"Restore");
         cell.textLabel.textColor = [UIColor systemBlueColor];
         return cell;
     }
@@ -11980,10 +11912,10 @@ static NSDictionary<NSString *, Class> *LCConfigBackupWhitelist(void) {
         }
         [self styleSettingsCell:cell];
         [self setSettingsRowIcon:cell symbol:@"bell.badge" tint:[UIColor systemOrangeColor]];
-        cell.textLabel.text = LCLocalized(@"Notify About Updates");
+        cell.textLabel.text = LCLocalized(@"Update Alerts");
         UISwitch *toggle = [[UISwitch alloc] init];
         toggle.on = LCUpdaterNotifyUpdatesEnabled();
-        toggle.accessibilityLabel = LCLocalized(@"Notify About Updates");
+        toggle.accessibilityLabel = LCLocalized(@"Update Alerts");
         [toggle addTarget:self action:@selector(notifyUpdatesToggled:)
          forControlEvents:UIControlEventValueChanged];
         cell.accessoryView = toggle;
@@ -11998,8 +11930,7 @@ static NSDictionary<NSString *, Class> *LCConfigBackupWhitelist(void) {
         [self styleSettingsCell:cell];
         [self setSettingsRowIcon:cell symbol:@"bell.slash" tint:[UIColor systemOrangeColor]];
         cell.textLabel.text = LCLocalized(@"Ignored Versions");
-        cell.detailTextLabel.text = LCLocalizedFormat(@"Ignored versions: %lu",
-            (unsigned long)[[LCUpdaterService sharedService] ignoredVersions].count);
+        cell.detailTextLabel.text = [NSString stringWithFormat:@"%lu", (unsigned long)[[LCUpdaterService sharedService] ignoredVersions].count];
         cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
         return cell;
     }
@@ -12010,7 +11941,7 @@ static NSDictionary<NSString *, Class> *LCConfigBackupWhitelist(void) {
         }
         [self styleSettingsCell:cell];
         [self setSettingsRowIcon:cell symbol:@"timer" tint:[UIColor systemBlueColor]];
-        cell.textLabel.text = LCLocalized(@"Auto-Check Interval");
+        cell.textLabel.text = LCLocalized(@"Check Interval");
         cell.detailTextLabel.text = [self autoCheckIntervalLabel:LCUpdaterAutoCheckInterval()];
         cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
         return cell;
@@ -12041,8 +11972,9 @@ static NSDictionary<NSString *, Class> *LCConfigBackupWhitelist(void) {
     [self.navigationController pushViewController:controller animated:YES];
 }
 
-- (void)tableView:(UITableView *)tableView didSelectRowAtIndexPath:(NSIndexPath *)indexPath {
-    [tableView deselectRowAtIndexPath:indexPath animated:YES];
+- (void)tableView:(UITableView *)tableView didSelectRowAtIndexPath:(NSIndexPath *)displayIndexPath {
+    [tableView deselectRowAtIndexPath:displayIndexPath animated:YES];
+    NSIndexPath *indexPath = [self settingsLogicalIndexPath:displayIndexPath];
     if (indexPath.section == 0 && indexPath.row == 1) {
         [self pickRefreshInterval];
         return;
@@ -12167,7 +12099,7 @@ static NSDictionary<NSString *, Class> *LCConfigBackupWhitelist(void) {
     }
     __weak typeof(self) weakSelf = self;
     LCUpdaterChoiceViewController *choice = [[LCUpdaterChoiceViewController alloc]
-        initWithTitle:LCLocalized(@"Source Refresh Interval")
+        initWithTitle:LCLocalized(@"Refresh Interval")
                footer:nil
               options:labels
         selectedIndex:selected
@@ -12218,7 +12150,7 @@ static NSDictionary<NSString *, Class> *LCConfigBackupWhitelist(void) {
     }
     __weak typeof(self) weakSelf = self;
     LCUpdaterChoiceViewController *choice = [[LCUpdaterChoiceViewController alloc]
-        initWithTitle:LCLocalized(@"Auto-Check Interval")
+        initWithTitle:LCLocalized(@"Check Interval")
                footer:nil
               options:labels
         selectedIndex:selected
@@ -12241,12 +12173,12 @@ static NSDictionary<NSString *, Class> *LCConfigBackupWhitelist(void) {
     NSMutableArray<NSString *> *labels = [NSMutableArray array];
     for (NSUInteger value = 0; value <= 3; value++) {
         [labels addObject:value == 0
-            ? LCLocalized(@"Copies: 0 (delete after confirmed install)")
-            : LCLocalizedFormat(@"Copies: %lu", (unsigned long)value)];
+            ? LCLocalized(@"0 (delete after install)")
+            : [NSString stringWithFormat:@"%lu", (unsigned long)value]];
     }
     __weak typeof(self) weakSelf = self;
     LCUpdaterChoiceViewController *choice = [[LCUpdaterChoiceViewController alloc]
-        initWithTitle:LCLocalized(@"IPAs Kept Per App")
+        initWithTitle:LCLocalized(@"Keep IPAs")
                footer:nil
               options:labels
         selectedIndex:(NSInteger)MIN(current, 3)
@@ -12278,7 +12210,7 @@ static NSDictionary<NSString *, Class> *LCConfigBackupWhitelist(void) {
     }
     __weak typeof(self) weakSelf = self;
     LCUpdaterChoiceViewController *choice = [[LCUpdaterChoiceViewController alloc]
-        initWithTitle:LCLocalized(@"Show Floating Button On")
+        initWithTitle:LCLocalized(@"Floating Button")
                footer:nil
               options:labels
         selectedIndex:selected
@@ -12381,7 +12313,7 @@ static NSDictionary<NSString *, Class> *LCConfigBackupWhitelist(void) {
 /// only appears when the row is tapped, and the file picker follows
 /// the Export tap.
 - (void)confirmExportConfigBackup {
-    UIAlertController *alert = [UIAlertController alertControllerWithTitle:LCLocalized(@"Back Up Config")
+    UIAlertController *alert = [UIAlertController alertControllerWithTitle:LCLocalized(@"Back Up")
                                                                    message:LCLocalized(@"Exports sources, tweak update sources, links and ignored versions to a JSON file. The token is never included in backups.")
                                                             preferredStyle:UIAlertControllerStyleAlert];
     [alert addAction:[UIAlertAction actionWithTitle:LCLocalized(@"Cancel") style:UIAlertActionStyleCancel handler:nil]];
@@ -12394,7 +12326,7 @@ static NSDictionary<NSString *, Class> *LCConfigBackupWhitelist(void) {
     [self presentViewController:alert animated:YES completion:nil];
 }
 - (void)confirmImportConfigBackup {
-    UIAlertController *alert = [UIAlertController alertControllerWithTitle:LCLocalized(@"Restore Config")
+    UIAlertController *alert = [UIAlertController alertControllerWithTitle:LCLocalized(@"Restore")
                                                                    message:LCLocalized(@"Restores sources, tweak update sources, links and ignored versions from a backup JSON file. Backups never include the token, so your token stays unchanged.")
                                                             preferredStyle:UIAlertControllerStyleAlert];
     [alert addAction:[UIAlertAction actionWithTitle:LCLocalized(@"Cancel") style:UIAlertActionStyleCancel handler:nil]];
@@ -12571,7 +12503,7 @@ static NSDictionary<NSString *, Class> *LCConfigBackupWhitelist(void) {
 
 - (void)manageKeystream {
     NSData *ks = LCUpdaterImportedKeystream();
-    UIAlertController *alert = [UIAlertController alertControllerWithTitle:LCLocalized(@"Encrypted Source Keystream")
+    UIAlertController *alert = [UIAlertController alertControllerWithTitle:LCLocalized(@"Encrypted Sources")
         message:ks.length ? LCLocalizedFormat(@"Imported: %@. Encrypted payloads up to this size can be decoded.", LCFormatSize(@(ks.length)))
                           : LCLocalized(@"A built-in keystream decodes encrypted (appstore XOR) sources up to 128 KB. Import a longer keystream file for larger sources; it stays on this device.")
         preferredStyle:UIAlertControllerStyleAlert];
@@ -12588,7 +12520,7 @@ static NSDictionary<NSString *, Class> *LCConfigBackupWhitelist(void) {
             LCUpdaterTokenViewController *c = weakSelf; if (!c) return;
             NSError *removeError = nil;
             if (![[NSFileManager defaultManager] removeItemAtURL:LCUpdaterKeystreamFileURL() error:&removeError]) {
-                [c showConfigBackupAlertWithTitle:LCLocalized(@"Encrypted Source Keystream")
+                [c showConfigBackupAlertWithTitle:LCLocalized(@"Encrypted Sources")
                                           message:removeError.localizedDescription ?: LCLocalized(@"Could not remove the keystream file.")
                                           success:NO];
             } else {
@@ -12643,7 +12575,7 @@ static NSDictionary<NSString *, Class> *LCConfigBackupWhitelist(void) {
         }
         [self.tableView reloadData];
         if (failure.length) {
-            [self showConfigBackupAlertWithTitle:LCLocalized(@"Encrypted Source Keystream")
+            [self showConfigBackupAlertWithTitle:LCLocalized(@"Encrypted Sources")
                                          message:failure
                                          success:NO];
         }
@@ -12856,7 +12788,7 @@ static void LCUpdaterConfirmSourceDeletion(UIViewController *host,
 }
 - (void)viewDidLoad {
     [super viewDidLoad];
-    self.title = LCLocalized(@"Source Management");
+    self.title = LCLocalized(@"Manage");
     self.view.backgroundColor = [UIColor systemGroupedBackgroundColor];
     self.navigationItem.rightBarButtonItem = LCSymbolBarItem(@"plus", LCLocalized(@"Add"), self, @selector(addSource));
     [self.tableView registerClass:[LCUpdaterSourceCell class] forCellReuseIdentifier:@"src"];
@@ -13018,7 +12950,7 @@ static void LCUpdaterConfirmSourceDeletion(UIViewController *host,
         }
         cell.textLabel.font = LCScaledFont(16, UIFontWeightRegular);
         cell.textLabel.adjustsFontForContentSizeCategory = YES;
-        cell.textLabel.text = LCLocalized(isCopy ? @"Copy Source List" : @"Import from Clipboard");
+        cell.textLabel.text = LCLocalized(isCopy ? @"Copy Sources" : @"Import Sources");
         cell.textLabel.textColor = [UIColor systemBlueColor];
         UIImageSymbolConfiguration *config = [UIImageSymbolConfiguration configurationWithPointSize:17 weight:UIImageSymbolWeightMedium];
         cell.imageView.image = [UIImage systemImageNamed:isCopy ? @"doc.on.clipboard" : @"clipboard" withConfiguration:config];
@@ -13037,7 +12969,7 @@ static void LCUpdaterConfirmSourceDeletion(UIViewController *host,
         empty.actionHandler = ^{
             [weakSelf addSource];
         };
-        [empty setSecondaryActionTitle:LCLocalized(@"Import from Clipboard")
+        [empty setSecondaryActionTitle:LCLocalized(@"Import Sources")
             handler:^{
                 LCUpdaterImportSourcesFromClipboard(weakSelf);
             }];
