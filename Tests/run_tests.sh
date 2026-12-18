@@ -1,4 +1,15 @@
 #!/bin/sh
+# TEMP CI DIAGNOSTIC (revert)
+if [ -z "${LC_CI_DIAG:-}" ]; then
+  status=0
+  LC_CI_DIAG=1 sh "$0" > /tmp/run_tests.log 2>&1 || status=$?
+  if [ "$status" -ne 0 ]; then
+    tail -n 60 /tmp/run_tests.log | while IFS= read -r line; do echo "::error::TEST $line"; done
+  else
+    echo "::warning::LC_DIAG_TESTS_PASSED"
+  fi
+  exit "$status"
+fi
 set -eu
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
