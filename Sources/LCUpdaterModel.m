@@ -93,6 +93,10 @@ NSURL *LCSafeURL(id value, NSURL *baseURL) {
     if (text.length == 0) {
         return nil;
     }
+    // Sources sometimes emit unencoded spaces (e.g. icon URLs);
+    // NSURL URLWithString: rejects them outright, so percent-encode
+    // literal spaces first (existing %20 sequences are untouched).
+    text = [text stringByReplacingOccurrencesOfString:@" " withString:@"%20"];
     NSURL *url = [NSURL URLWithString:text];
     if (url.scheme.length > 0) {
         return url;

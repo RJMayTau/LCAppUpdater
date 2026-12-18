@@ -58,6 +58,27 @@ int main(void) {
                             @"https://source.example/assets/app.ipa"],
                         @"relative download resolves against the source before classification");
 
+    LCUpdaterDownloadURLPolicyResult *spaced =
+        LCUpdaterEvaluateRawArchiveDownloadURL(@"https://downloads.example/My App 1.0.ipa",
+                                               remoteBase, NO);
+    failures += LCCheck(spaced.allowed &&
+                        [spaced.resolvedURL.absoluteString isEqualToString:
+                            @"https://downloads.example/My%20App%201.0.ipa"],
+                        @"unencoded spaces in download URL are percent-encoded");
+    LCUpdaterDownloadURLPolicyResult *spacedRelative =
+        LCUpdaterEvaluateRawArchiveDownloadURL(@"../assets/My App.ipa", remoteBase, NO);
+    failures += LCCheck(spacedRelative.allowed &&
+                        [spacedRelative.resolvedURL.absoluteString isEqualToString:
+                            @"https://source.example/assets/My%20App.ipa"],
+                        @"unencoded spaces in relative download URL are percent-encoded");
+    LCUpdaterDownloadURLPolicyResult *preEncoded =
+        LCUpdaterEvaluateRawArchiveDownloadURL(@"https://downloads.example/My%20App.ipa",
+                                               remoteBase, NO);
+    failures += LCCheck(preEncoded.allowed &&
+                        [preEncoded.resolvedURL.absoluteString isEqualToString:
+                            @"https://downloads.example/My%20App.ipa"],
+                        @"existing %20 in download URL is not double-encoded");
+
     NSURL *localBase = [NSURL URLWithString:@"file:///sources/apps.json"];
     LCUpdaterDownloadURLPolicyResult *localRelative =
         LCUpdaterEvaluateRawArchiveDownloadURL(@"ipas/app.ipa", localBase, NO);

@@ -1029,7 +1029,14 @@ static NSString * const kSourceHealthDefaultsKey =
         if (!dict) {
             continue;
         }
-        NSString *version = LCSafeString(dict[@"version"]);
+        // absoluteVersion, when present, is the full version identity:
+        // prefer it over the marketing `version` for display, sorting,
+        // and installed-version comparison (all flow from entry.version).
+        NSString *version = [LCSafeString(dict[@"absoluteVersion"])
+            stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+        if (version.length == 0) {
+            version = LCSafeString(dict[@"version"]);
+        }
         if (version.length == 0) {
             continue;
         }

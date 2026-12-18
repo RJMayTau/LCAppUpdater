@@ -101,6 +101,10 @@ LCUpdaterEvaluateRawArchiveDownloadURL(id rawValue,
     }
     NSString *text = LCUpdaterDownloadPolicyString(rawValue);
     text = [text stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+    // Sources sometimes emit unencoded spaces in download URLs;
+    // NSURL URLWithString: rejects them outright, so percent-encode
+    // literal spaces first (existing %20 sequences are untouched).
+    text = [text stringByReplacingOccurrencesOfString:@" " withString:@"%20"];
     if (text.length == 0) {
         return LCUpdaterDownloadPolicyResult(LCUpdaterDownloadURLDecisionMissing, nil, @"missing");
     }
