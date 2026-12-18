@@ -74,6 +74,7 @@ static NSDictionary<NSString *, NSString *> *LCUpdaterChineseStrings(void) {
             @"LCAppUpdater update: %@": @"LCAppUpdater 更新：%@",
             @"Locked": @"已锁定",
             @"Manage": @"管理",
+            @"Open source linking, archives, and app options": @"打开源关联、归档和应用选项",
             @"More Actions": @"更多操作",
             @"More: %lu…": @"另有：%lu 个…",
             @"Never": @"从未",
@@ -248,7 +249,7 @@ static NSDictionary<NSString *, NSString *> *LCUpdaterChineseStrings(void) {
             @"Will link: %lu": @"将关联：%lu",
 
         // ============================================================
-        // MARK: - App Detail / Linking / Install Confirmation (79)
+        // MARK: - App Detail / Linking / Install Confirmation (80)
         // App manage/detail page, version history, update-source
         // linking, and the download-then-confirm install sheet.
         // ============================================================
@@ -330,6 +331,7 @@ static NSDictionary<NSString *, NSString *> *LCUpdaterChineseStrings(void) {
             @"Update Source": @"更新源",
             @"Update source: %@": @"更新来源：%@",
             @"Version %@ available": @"可安装 %@",
+            @"Show All %lu Versions": @"显示全部 %lu 个版本",
             @"Version History": @"历史版本",
             @"Version History · %lu": @"历史版本 · %lu",
 

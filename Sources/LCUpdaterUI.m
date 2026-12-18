@@ -4213,7 +4213,8 @@ static UIView *LCMakeAppSummaryHeader(CGFloat width,
                                       NSURL *iconURL,
                                       NSArray<LCSourceVersion *> *versions,
                                       NSString *subtitle,
-                                      NSDictionary<NSString *, LCUpdaterSourceDisplayIdentity *> *displayMap) {
+                                      NSDictionary<NSString *, LCUpdaterSourceDisplayIdentity *> *displayMap,
+                                      void (^manageHandler)(void)) {
     UIView *wrap = [[UIView alloc] initWithFrame:CGRectMake(0, 0, MAX(width, 1), 1)];
     UIView *card = [[UIView alloc] init];
     card.translatesAutoresizingMaskIntoConstraints = NO;
@@ -4336,32 +4337,80 @@ static UIView *LCMakeAppSummaryHeader(CGFloat width,
     sources.accessibilityLabel = accessibleSourceLines.count
         ? [accessibleSourceLines componentsJoinedByString:@"\n"] : nil;
     sources.hidden = sources.text.length == 0;
+    // Prominent Manage entry below the app info (the nav-bar gear alone
+    // was too easy to miss, especially coming from the grid).
+    UIButton *manageButton = nil;
+    if (manageHandler) {
+        manageButton = [UIButton buttonWithType:UIButtonTypeCustom];
+        manageButton.translatesAutoresizingMaskIntoConstraints = NO;
+        manageButton.backgroundColor = [[UIColor systemBlueColor] colorWithAlphaComponent:0.14];
+        manageButton.layer.cornerRadius = 12;
+        manageButton.layer.cornerCurve = kCACornerCurveContinuous;
+        UIImageSymbolConfiguration *gearConfig =
+            [UIImageSymbolConfiguration configurationWithPointSize:15 weight:UIImageSymbolWeightSemibold];
+        [manageButton setImage:[UIImage systemImageNamed:@"gearshape" withConfiguration:gearConfig]
+                      forState:UIControlStateNormal];
+        [manageButton setTitle:LCLocalized(@"Manage") forState:UIControlStateNormal];
+        [manageButton setTitleColor:[UIColor systemBlueColor] forState:UIControlStateNormal];
+        manageButton.tintColor = [UIColor systemBlueColor];
+        manageButton.titleLabel.font = LCScaledFont(15, UIFontWeightSemibold);
+        manageButton.titleLabel.adjustsFontForContentSizeCategory = YES;
+        manageButton.imageEdgeInsets = UIEdgeInsetsMake(0, 0, 0, 6);
+        manageButton.titleEdgeInsets = UIEdgeInsetsMake(0, 6, 0, 0);
+        manageButton.accessibilityLabel = LCLocalized(@"Manage");
+        manageButton.accessibilityHint = LCLocalized(@"Open source linking, archives, and app options");
+        [manageButton addAction:[UIAction actionWithHandler:^(__unused UIAction *action) {
+            manageHandler();
+        }] forControlEvents:UIControlEventTouchUpInside];
+    }
     UIStackView *text = [[UIStackView alloc] initWithArrangedSubviews:@[title, tagline, bundle, version, status, sources]];
     text.axis = UILayoutConstraintAxisVertical;
     text.spacing = 4;
     text.translatesAutoresizingMaskIntoConstraints = NO;
     [card addSubview:icon];
     [card addSubview:text];
+    if (manageButton) {
+        [card addSubview:manageButton];
+    }
     [wrap addSubview:card];
-    [NSLayoutConstraint activateConstraints:@[
+    NSMutableArray<NSLayoutConstraint *> *constraints = [NSMutableArray arrayWithArray:@[
         [icon.widthAnchor constraintEqualToConstant:kAppIconSize],
         [icon.heightAnchor constraintEqualToConstant:kAppIconSize],
         [icon.leadingAnchor constraintEqualToAnchor:card.leadingAnchor constant:kCellMargin],
-        [icon.centerYAnchor constraintEqualToAnchor:card.centerYAnchor],
-        [icon.topAnchor constraintGreaterThanOrEqualToAnchor:card.topAnchor constant:kCellPaddingY],
+        [icon.topAnchor constraintEqualToAnchor:card.topAnchor constant:kCellPaddingY],
         [text.leadingAnchor constraintEqualToAnchor:icon.trailingAnchor constant:kIconTextGap],
         [text.trailingAnchor constraintEqualToAnchor:card.trailingAnchor constant:-kCellMargin],
         [text.topAnchor constraintEqualToAnchor:card.topAnchor constant:kCellPaddingY],
-        [text.bottomAnchor constraintEqualToAnchor:card.bottomAnchor constant:-kCellPaddingY],
         [card.leadingAnchor constraintEqualToAnchor:wrap.leadingAnchor constant:20],
         [card.trailingAnchor constraintEqualToAnchor:wrap.trailingAnchor constant:-20],
         [card.topAnchor constraintEqualToAnchor:wrap.topAnchor constant:8],
         [card.bottomAnchor constraintEqualToAnchor:wrap.bottomAnchor constant:-4]
     ]];
+    if (manageButton) {
+        [constraints addObjectsFromArray:@[
+            [manageButton.leadingAnchor constraintEqualToAnchor:card.leadingAnchor constant:kCellMargin],
+            [manageButton.trailingAnchor constraintEqualToAnchor:card.trailingAnchor constant:-kCellMargin],
+            [manageButton.topAnchor constraintEqualToAnchor:text.bottomAnchor constant:12],
+            [manageButton.topAnchor constraintGreaterThanOrEqualToAnchor:icon.bottomAnchor constant:12],
+            [manageButton.heightAnchor constraintEqualToConstant:44],
+            [manageButton.bottomAnchor constraintEqualToAnchor:card.bottomAnchor constant:-kCellPaddingY]
+        ]];
+    } else {
+        [constraints addObject:
+            [text.bottomAnchor constraintEqualToAnchor:card.bottomAnchor constant:-kCellPaddingY]];
+        [constraints addObject:
+            [icon.centerYAnchor constraintEqualToAnchor:card.centerYAnchor]];
+    }
+    [NSLayoutConstraint activateConstraints:constraints];
     return wrap;
 }
 
 #pragma mark - Versions
+
+/// Collapsed version history shows only the latest few rows (plus the
+/// current/target rows, pinned into the visible set) so the sections
+/// below stay reachable; the section footer expands to the full list.
+static const NSUInteger kLCUpdaterCollapsedVersionCount = 3;
 
 typedef NS_ENUM(NSInteger, LCUpdaterVersionsSectionKind) {
     LCUpdaterVersionsSectionVersions = 0,
@@ -4380,6 +4429,8 @@ typedef NS_ENUM(NSInteger, LCUpdaterVersionsSectionKind) {
     NSDictionary<NSString *, LCUpdaterSourceDisplayIdentity *> *_displayMap;
     BOOL _directSource;
     NSMutableSet<NSNumber *> *_expandedRows;
+    BOOL _showAllVersions;
+    NSArray<NSNumber *> *_collapsedVersionIndexes;
 }
 - (instancetype)initWithTitle:(NSString *)title
                     installed:(LCInstalledApp *)installed
@@ -4516,6 +4567,10 @@ typedef NS_ENUM(NSInteger, LCUpdaterVersionsSectionKind) {
     [self.navigationController pushViewController:page animated:YES];
 }
 - (void)reloadAppHeader {
+    __weak typeof(self) weakSelf = self;
+    void (^manageHandler)(void) = _installed ? ^{
+        [weakSelf openManage];
+    } : nil;
     LCSizeTableHeader(self.tableView,
                       LCMakeAppSummaryHeader(self.tableView.bounds.size.width,
                                              _pageTitle,
@@ -4527,7 +4582,8 @@ typedef NS_ENUM(NSInteger, LCUpdaterVersionsSectionKind) {
                                              _iconURL,
                                              _versions,
                                              self.appSubtitle,
-                                             _displayMap));
+                                             _displayMap,
+                                             manageHandler));
 }
 // 1.5.20 section layout: versions first, then the optional introduction,
 // then copy actions (bundle ID / latest IPA link). Kinds are computed from
@@ -4543,6 +4599,69 @@ typedef NS_ENUM(NSInteger, LCUpdaterVersionsSectionKind) {
     // Whitespace-only metadata must not produce a blank 简介 section.
     return [self.appDescription stringByTrimmingCharactersInSet:
         [NSCharacterSet whitespaceAndNewlineCharacterSet]].length > 0;
+}
+/// Indexes into _versions shown while collapsed: the latest
+/// kLCUpdaterCollapsedVersionCount rows, plus any current/target row
+/// beyond them (pinned into the visible set, original order kept).
+- (NSArray<NSNumber *> *)collapsedVersionIndexes {
+    if (_collapsedVersionIndexes) {
+        return _collapsedVersionIndexes;
+    }
+    NSUInteger head = MIN(kLCUpdaterCollapsedVersionCount, _versions.count);
+    NSMutableIndexSet *indexes =
+        [NSMutableIndexSet indexSetWithIndexesInRange:NSMakeRange(0, head)];
+    if (!_resolution) {
+        // Resolution is set in viewDidLoad; don't cache a guess.
+        NSMutableArray<NSNumber *> *result = [NSMutableArray array];
+        [indexes enumerateIndexesUsingBlock:^(NSUInteger idx, BOOL *stop) {
+            (void)stop;
+            [result addObject:@(idx)];
+        }];
+        return result;
+    }
+    LCSourceVersion *target = LCUpdaterTargetVersionForResolution(_resolution);
+    for (NSUInteger i = head; i < _versions.count; i++) {
+        LCSourceVersion *version = _versions[i];
+        BOOL pinned = version == target;
+        if (!pinned && (_installed || _resolution.targetIdentity.length)) {
+            LCUpdaterTargetResolution *rowResolution =
+                LCUpdaterResolutionForSingleVersion(version, _installed);
+            pinned = rowResolution.state == LCUpdaterTargetStateCurrent ||
+                (_resolution.targetIdentity.length &&
+                 [rowResolution.targetIdentity isEqualToString:_resolution.targetIdentity]);
+        }
+        if (pinned) {
+            [indexes addIndex:i];
+        }
+    }
+    NSMutableArray<NSNumber *> *result = [NSMutableArray array];
+    [indexes enumerateIndexesUsingBlock:^(NSUInteger idx, BOOL *stop) {
+        (void)stop;
+        [result addObject:@(idx)];
+    }];
+    _collapsedVersionIndexes = [result copy];
+    return _collapsedVersionIndexes;
+}
+- (BOOL)versionsCollapsed {
+    return !_showAllVersions &&
+        _versions.count > [self collapsedVersionIndexes].count;
+}
+- (NSInteger)visibleVersionCount {
+    return _showAllVersions ? (NSInteger)_versions.count
+        : (NSInteger)[self collapsedVersionIndexes].count;
+}
+/// Display row -> index into _versions (identity when expanded).
+- (NSInteger)versionIndexForDisplayRow:(NSInteger)row {
+    if (_showAllVersions || _versions.count <= kLCUpdaterCollapsedVersionCount) {
+        return row;
+    }
+    NSArray<NSNumber *> *indexes = [self collapsedVersionIndexes];
+    return row < (NSInteger)indexes.count ? indexes[row].integerValue : row;
+}
+- (void)showAllVersionsTapped {
+    _showAllVersions = YES;
+    [self.tableView reloadSections:[NSIndexSet indexSetWithIndex:0]
+                  withRowAnimation:UITableViewRowAnimationAutomatic];
 }
 - (LCUpdaterVersionsSectionKind)sectionKindAtIndex:(NSInteger)section {
     if (section == 0) {
@@ -4580,7 +4699,7 @@ typedef NS_ENUM(NSInteger, LCUpdaterVersionsSectionKind) {
         }
         case LCUpdaterVersionsSectionVersions:
         default:
-            return _versions.count > 0 ? (NSInteger)_versions.count : 1;
+            return _versions.count > 0 ? [self visibleVersionCount] : 1;
     }
 }
 - (NSString *)tableView:(UITableView *)tableView titleForHeaderInSection:(NSInteger)section {
@@ -4593,6 +4712,27 @@ typedef NS_ENUM(NSInteger, LCUpdaterVersionsSectionKind) {
         default:
             return LCLocalizedFormat(@"Version History · %lu", (unsigned long)_versions.count);
     }
+}
+- (UIView *)tableView:(UITableView *)tableView viewForFooterInSection:(NSInteger)section {
+    if ([self sectionKindAtIndex:section] != LCUpdaterVersionsSectionVersions ||
+        ![self versionsCollapsed]) {
+        return nil;
+    }
+    UIView *footer = [[UIView alloc] initWithFrame:
+        CGRectMake(0, 0, tableView.bounds.size.width, 52)];
+    UIButton *button = [UIButton buttonWithType:UIButtonTypeSystem];
+    button.frame = footer.bounds;
+    button.autoresizingMask =
+        UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+    [button setTitle:LCLocalizedFormat(@"Show All %lu Versions",
+                                       (unsigned long)_versions.count)
+            forState:UIControlStateNormal];
+    button.titleLabel.font = LCScaledFont(15, UIFontWeightSemibold);
+    button.titleLabel.adjustsFontForContentSizeCategory = YES;
+    [button addTarget:self action:@selector(showAllVersionsTapped)
+     forControlEvents:UIControlEventTouchUpInside];
+    [footer addSubview:button];
+    return footer;
 }
 - (UITableViewCell *)tableView:(UITableView *)tableView cellForRowAtIndexPath:(NSIndexPath *)indexPath {
     LCUpdaterVersionsSectionKind kind = [self sectionKindAtIndex:indexPath.section];
@@ -4655,16 +4795,17 @@ typedef NS_ENUM(NSInteger, LCUpdaterVersionsSectionKind) {
         return empty;
     }
     LCUpdaterVersionCell *cell = [tableView dequeueReusableCellWithIdentifier:@"ver" forIndexPath:indexPath];
-    LCSourceVersion *version = _versions[indexPath.row];
+    NSInteger versionIndex = [self versionIndexForDisplayRow:indexPath.row];
+    LCSourceVersion *version = _versions[versionIndex];
     LCUpdaterTargetResolution *rowResolution =
         LCUpdaterResolutionForSingleVersion(version, _installed);
     BOOL current = rowResolution.state == LCUpdaterTargetStateCurrent;
     BOOL targetNotFirst = _resolution.hasAllowedDownload &&
         _resolution.targetIdentity.length &&
         [rowResolution.targetIdentity isEqualToString:_resolution.targetIdentity] &&
-        indexPath.row != 0;
+        versionIndex != 0;
     cell.versionLabel.text = [version displayVersion];
-    BOOL latest = indexPath.row == 0 && !current;
+    BOOL latest = versionIndex == 0 && !current;
     BOOL ignoredRow = _match.ignored &&
         [version.version isEqualToString:
             _match.targetResolution.targetCandidate.version];
@@ -4704,10 +4845,10 @@ typedef NS_ENUM(NSInteger, LCUpdaterVersionsSectionKind) {
     cell.notesLabel.hidden = notes.length == 0;
     // Compact rows: notes preview ~3 lines, expand on demand. "Has more"
     // is approximated by length so short notes show no expand button.
-    BOOL expanded = [_expandedRows containsObject:@(indexPath.row)];
+    BOOL expanded = [_expandedRows containsObject:@(versionIndex)];
     [cell setNotesExpanded:expanded hasMore:notes.length > 180];
     __weak typeof(self) weakSelfForExpand = self;
-    NSInteger expandRow = indexPath.row;
+    NSInteger expandRow = versionIndex;
     cell.expandHandler = ^{
         [weakSelfForExpand toggleNotesExpandedForRow:expandRow];
     };
@@ -4771,12 +4912,21 @@ typedef NS_ENUM(NSInteger, LCUpdaterVersionsSectionKind) {
 - (void)copyText:(NSString *)text {
     [self copyText:text context:nil];
 }
-- (void)toggleNotesExpandedForRow:(NSInteger)row {
-    NSNumber *key = @(row);
+/// `versionIndex` indexes _versions, not the display row (the two
+/// differ while the list is collapsed to the latest few + pinned).
+- (void)toggleNotesExpandedForRow:(NSInteger)versionIndex {
+    NSNumber *key = @(versionIndex);
     if ([_expandedRows containsObject:key]) {
         [_expandedRows removeObject:key];
     } else {
         [_expandedRows addObject:key];
+    }
+    NSInteger row = versionIndex;
+    if ([self versionsCollapsed]) {
+        row = (NSInteger)[[self collapsedVersionIndexes] indexOfObject:key];
+        if (row == NSNotFound) {
+            return;
+        }
     }
     [self.tableView reloadRowsAtIndexPaths:@[[NSIndexPath indexPathForRow:row inSection:0]]
                           withRowAnimation:UITableViewRowAnimationAutomatic];
@@ -4784,8 +4934,8 @@ typedef NS_ENUM(NSInteger, LCUpdaterVersionsSectionKind) {
 - (void)tableView:(UITableView *)tableView didSelectRowAtIndexPath:(NSIndexPath *)indexPath {
     [tableView deselectRowAtIndexPath:indexPath animated:YES];
     if ([self sectionKindAtIndex:indexPath.section] == LCUpdaterVersionsSectionVersions &&
-        indexPath.row < (NSInteger)_versions.count) {
-        [self toggleNotesExpandedForRow:indexPath.row];
+        indexPath.row < [self visibleVersionCount]) {
+        [self toggleNotesExpandedForRow:[self versionIndexForDisplayRow:indexPath.row]];
         return;
     }
     if ([self sectionKindAtIndex:indexPath.section] != LCUpdaterVersionsSectionCopy) {
@@ -4808,10 +4958,11 @@ typedef NS_ENUM(NSInteger, LCUpdaterVersionsSectionKind) {
                                         point:(CGPoint)point {
     (void)point;
     if ([self sectionKindAtIndex:indexPath.section] != LCUpdaterVersionsSectionVersions ||
-        indexPath.row >= (NSInteger)_versions.count) {
+        indexPath.row >= [self visibleVersionCount]) {
         return nil;
     }
-    LCSourceVersion *version = _versions[indexPath.row];
+    LCSourceVersion *version =
+        _versions[[self versionIndexForDisplayRow:indexPath.row]];
     LCUpdaterTargetResolution *rowResolution =
         LCUpdaterResolutionForSingleVersion(version, _installed);
     if (!rowResolution.hasAllowedDownload && !_bundleIdentifier.length) {
@@ -6921,7 +7072,8 @@ static BOOL LCManageHasDescription(LCAppUpdateMatch *match) {
                                             _match.sourceApp.iconURL,
                                             _match.allVersions ?: @[],
                                             _match.sourceApp.subtitle,
-                                            _displayMap ?: @{});
+                                            _displayMap ?: @{},
+                                            nil);
     LCSizeTableHeader(self.tableView, header);
 }
 
