@@ -42,11 +42,12 @@ static NSString * const kPillYKey = @"LCAppUpdater.pillY";
 static void LCUpdaterPushChoice(UIViewController *host, NSString *title,
                                 NSArray<NSString *> *options,
                                 void (^onSelect)(NSInteger index));
-static void LCUpdaterArmWaitingAlert(UIAlertController *alert);
-static BOOL LCUpdaterBeginWaitingOperation(NSString *key, UIAlertController *alert);
+static void LCUpdaterArmWaitingAlert(UIViewController *alert);
+static UIViewController *LCUpdaterMakeWaitingCard(NSString *title, NSString *message);
+static BOOL LCUpdaterBeginWaitingOperation(NSString *key, UIViewController *alert);
 static void LCUpdaterEndWaitingOperation(UIViewController *alert);
 static void LCUpdaterPresentWaitingAlert(UIViewController *host,
-                                         UIAlertController *alert,
+                                         UIViewController *alert,
                                          void (^start)(void),
                                          void (^onFailure)(void));
 static UIViewController *LCUpdaterPresentableHost(UIViewController *host);
@@ -116,7 +117,7 @@ static NSMutableDictionary<NSString *, NSDate *> *LCUpdaterWaitingOperations(voi
     return operations;
 }
 static char kLCUpdaterWaitingKeyAssociation;
-static BOOL LCUpdaterBeginWaitingOperation(NSString *key, UIAlertController *alert) {
+static BOOL LCUpdaterBeginWaitingOperation(NSString *key, UIViewController *alert) {
     if (!key.length || !alert) {
         return NO;
     }
@@ -149,7 +150,7 @@ static void LCUpdaterEndWaitingOperation(UIViewController *alert) {
 /// guard stayed held. A modal that is mid-dismissal (the confirm
 /// alert whose action started us) is retried briefly.
 static void LCUpdaterPresentWaitingAlertAttempt(UIViewController *host,
-                                                UIAlertController *alert,
+                                                UIViewController *alert,
                                                 void (^start)(void),
                                                 void (^onFailure)(void),
                                                 NSUInteger attempt) {
@@ -169,12 +170,28 @@ static void LCUpdaterPresentWaitingAlertAttempt(UIViewController *host,
             });
             return;
         }
-        LCUpdaterLog(@"Waiting alert not presented (host busy): %@", alert.title);
+        LCUpdaterLog(@"Waiting card not presented (host busy)");
         LCUpdaterEndWaitingOperation(alert);
         if (onFailure) { onFailure(); }
         return;
     }
     LCUpdaterArmWaitingAlert(alert);
+    alert.modalPresentationStyle = UIModalPresentationPageSheet;
+    if (alert.sheetPresentationController) {
+        if (@available(iOS 16.0, *)) {
+            alert.sheetPresentationController.detents = @[
+                [UISheetPresentationControllerDetent
+                    customDetentWithIdentifier:@"LCUpdaterWaitingFit"
+                    resolver:^CGFloat(id<UISheetPresentationControllerDetentResolutionContext> context) {
+                        return MIN(240, context.maximumDetentValue);
+                    }]];
+        } else {
+            alert.sheetPresentationController.detents = @[
+                UISheetPresentationControllerDetent.mediumDetent];
+        }
+        alert.sheetPresentationController.prefersGrabberVisible = NO;
+        alert.sheetPresentationController.preferredCornerRadius = 28;
+    }
     [presenter presentViewController:alert animated:YES completion:^{
         if (alert.presentingViewController) {
             if (start) { start(); }
@@ -185,7 +202,7 @@ static void LCUpdaterPresentWaitingAlertAttempt(UIViewController *host,
     }];
 }
 static void LCUpdaterPresentWaitingAlert(UIViewController *host,
-                                         UIAlertController *alert,
+                                         UIViewController *alert,
                                          void (^start)(void),
                                          void (^onFailure)(void)) {
     LCUpdaterPresentWaitingAlertAttempt(host, alert, start, onFailure, 0);
@@ -197,17 +214,16 @@ static void LCUpdaterPresentWaitingAlert(UIViewController *host,
 /// running and its completion still reports the result), plus a
 /// two-minute timeout that dismisses a still-presented alert so a
 /// stuck operation can never block the UI indefinitely.
-static void LCUpdaterArmWaitingAlert(UIAlertController *alert) {
-    if (!alert || alert.actions.count > 0) {
+static void LCUpdaterArmWaitingAlert(UIViewController *alert) {
+    if (!alert) {
         return;
     }
-    [alert addAction:[UIAlertAction actionWithTitle:LCLocalized(@"Cancel")
-                                              style:UIAlertActionStyleCancel
-                                            handler:nil]];
-    __weak UIAlertController *weakAlert = alert;
+    // The card carries its own small Cancel button; this is only
+    // the two-minute timeout so a stuck operation cannot trap the UI.
+    __weak UIViewController *weakAlert = alert;
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(120 * NSEC_PER_SEC)),
                    dispatch_get_main_queue(), ^{
-        UIAlertController *strongAlert = weakAlert;
+        UIViewController *strongAlert = weakAlert;
         if (strongAlert.presentingViewController) {
             [strongAlert dismissViewControllerAnimated:YES completion:nil];
         }
@@ -2696,8 +2712,89 @@ static LCUpdaterAppDownloadRequest *LCUpdaterDownloadRequestForVersion(NSString 
 /// Compact download card: ring progress only, small Pause/Cancel
 /// side by side. Replaces the old alert whose two actions stacked
 /// into giant full-width rows.
+#pragma mark - Waiting card
+
+/// Card-style replacement for waiting alerts: spinner, title,
+/// message, one small Cancel button (dismisses the card only; the
+/// work keeps running and its completion still reports).
+@interface LCUpdaterWaitingViewController : UIViewController
+@property (nonatomic, copy) NSString *cardTitle;
+@property (nonatomic, copy) NSString *cardMessage;
+@end
+
+@implementation LCUpdaterWaitingViewController
+- (void)viewDidLoad {
+    [super viewDidLoad];
+    self.view.backgroundColor = [UIColor systemGroupedBackgroundColor];
+    self.modalInPresentation = YES;
+    UIActivityIndicatorView *spinner = [[UIActivityIndicatorView alloc]
+        initWithActivityIndicatorStyle:UIActivityIndicatorViewStyleLarge];
+    spinner.translatesAutoresizingMaskIntoConstraints = NO;
+    spinner.color = [UIColor systemBlueColor];
+    [spinner startAnimating];
+    UILabel *title = [[UILabel alloc] init];
+    title.translatesAutoresizingMaskIntoConstraints = NO;
+    title.font = LCScaledFont(16, UIFontWeightSemibold);
+    title.textColor = [UIColor labelColor];
+    title.textAlignment = NSTextAlignmentCenter;
+    title.numberOfLines = 2;
+    title.adjustsFontForContentSizeCategory = YES;
+    title.text = self.cardTitle;
+    UILabel *message = [[UILabel alloc] init];
+    message.translatesAutoresizingMaskIntoConstraints = NO;
+    message.font = LCScaledFont(13, UIFontWeightRegular);
+    message.textColor = [UIColor secondaryLabelColor];
+    message.textAlignment = NSTextAlignmentCenter;
+    message.numberOfLines = 3;
+    message.adjustsFontForContentSizeCategory = YES;
+    message.text = self.cardMessage;
+    UIButton *cancel = [UIButton buttonWithType:UIButtonTypeSystem];
+    cancel.translatesAutoresizingMaskIntoConstraints = NO;
+    UIButtonConfiguration *config = [UIButtonConfiguration grayButtonConfiguration];
+    config.cornerStyle = UIButtonConfigurationCornerStyleFixed;
+    config.background.cornerRadius = 12;
+    config.title = LCLocalized(@"Cancel");
+    cancel.configuration = config;
+    cancel.titleLabel.font = LCScaledFont(15, UIFontWeightSemibold);
+    [cancel addTarget:self action:@selector(cancelTapped)
+        forControlEvents:UIControlEventTouchUpInside];
+    UIStackView *stack = [[UIStackView alloc]
+        initWithArrangedSubviews:@[spinner, title, message, cancel]];
+    stack.axis = UILayoutConstraintAxisVertical;
+    stack.alignment = UIStackViewAlignmentCenter;
+    stack.spacing = 12;
+    stack.translatesAutoresizingMaskIntoConstraints = NO;
+    [self.view addSubview:stack];
+    UILayoutGuide *safe = self.view.safeAreaLayoutGuide;
+    [NSLayoutConstraint activateConstraints:@[
+        [stack.topAnchor constraintEqualToAnchor:safe.topAnchor constant:24],
+        [stack.leadingAnchor constraintEqualToAnchor:safe.leadingAnchor constant:24],
+        [stack.trailingAnchor constraintEqualToAnchor:safe.trailingAnchor constant:-24],
+        [stack.bottomAnchor constraintLessThanOrEqualToAnchor:safe.bottomAnchor constant:-24],
+        [cancel.heightAnchor constraintEqualToConstant:44],
+        [cancel.widthAnchor constraintGreaterThanOrEqualToConstant:160],
+    ]];
+}
+- (void)cancelTapped {
+    [self dismissViewControllerAnimated:YES completion:nil];
+}
+@end
+
+static UIViewController *LCUpdaterMakeWaitingCard(NSString *title, NSString *message) {
+    LCUpdaterWaitingViewController *card =
+        [[LCUpdaterWaitingViewController alloc] init];
+    card.cardTitle = title;
+    card.cardMessage = message;
+    return card;
+}
+
 @interface LCUpdaterDownloadProgressViewController : UIViewController
-@property (nonatomic, strong) LCUpdaterAppDownload *download;
+@property (nonatomic, strong, nullable) LCUpdaterAppDownload *download;
+/// Manual mode (plugin self-update): no download object, progress
+/// pushed in via updateManualReceived:expected:status:.
+@property (nonatomic, copy, nullable) NSString *manualTitle;
+@property (nonatomic, copy, nullable) NSString *manualVersion;
+@property (nonatomic, assign) BOOL showsPause;
 @property (nonatomic, copy) void (^onPause)(void);
 @property (nonatomic, copy) void (^onCancel)(void);
 @property (nonatomic, assign, readonly) BOOL userDismissed;
@@ -2707,6 +2804,9 @@ static LCUpdaterAppDownloadRequest *LCUpdaterDownloadRequestForVersion(NSString 
 @property (nonatomic, assign, readonly) BOOL finished;
 - (void)markFinished;
 - (void)refreshProgress;
+- (void)updateManualReceived:(int64_t)received
+                    expected:(int64_t)expected
+                      status:(nullable NSString *)status;
 @end
 
 @implementation LCUpdaterDownloadProgressViewController {
@@ -2719,6 +2819,10 @@ static LCUpdaterAppDownloadRequest *LCUpdaterDownloadRequestForVersion(NSString 
     BOOL _userDismissed;
     BOOL _finished;
     BOOL _indeterminate;
+    int64_t _manualReceived;
+    int64_t _manualExpected;
+    NSString *_manualStatus;
+    UIButton *_pauseButton;
 }
 - (BOOL)userDismissed { return _userDismissed; }
 - (BOOL)finished { return _finished; }
@@ -2775,8 +2879,9 @@ static LCUpdaterAppDownloadRequest *LCUpdaterDownloadRequestForVersion(NSString 
     _titleLabel.textAlignment = NSTextAlignmentCenter;
     _titleLabel.lineBreakMode = NSLineBreakByTruncatingTail;
     _titleLabel.adjustsFontForContentSizeCategory = YES;
-    _titleLabel.text = self.download.appName.length
-        ? self.download.appName : LCLocalized(@"Download App");
+    _titleLabel.text = self.manualTitle.length ? self.manualTitle
+        : (self.download.appName.length
+            ? self.download.appName : LCLocalized(@"Download App"));
     _detailLabel = [[UILabel alloc] init];
     _detailLabel.translatesAutoresizingMaskIntoConstraints = NO;
     _detailLabel.font = LCScaledFont(13, UIFontWeightRegular);
@@ -2799,6 +2904,8 @@ static LCUpdaterAppDownloadRequest *LCUpdaterDownloadRequestForVersion(NSString 
     header.translatesAutoresizingMaskIntoConstraints = NO;
 
     UIButton *pause = [UIButton buttonWithType:UIButtonTypeSystem];
+    _pauseButton = pause;
+    pause.hidden = !self.showsPause && !self.download;
     pause.translatesAutoresizingMaskIntoConstraints = NO;
     UIButtonConfiguration *pauseConfig = [UIButtonConfiguration grayButtonConfiguration];
     pauseConfig.cornerStyle = UIButtonConfigurationCornerStyleFixed;
@@ -2895,20 +3002,43 @@ static LCUpdaterAppDownloadRequest *LCUpdaterDownloadRequestForVersion(NSString 
         }
     }
 }
+- (void)updateManualReceived:(int64_t)received
+                    expected:(int64_t)expected
+                      status:(NSString *)status {
+    _manualReceived = received;
+    _manualExpected = expected;
+    _manualStatus = [status copy];
+    if (self.isViewLoaded) {
+        [self refreshProgress];
+    }
+}
 - (void)refreshProgress {
     if (_finished) {
         return;
     }
     LCUpdaterAppDownload *download = self.download;
-    if (!download) {
-        return;
-    }
-    double progress = download.progress;
-    NSString *received = LCFormatSize(@(download.receivedBytes));
-    NSString *expected = LCFormatSize(@(download.expectedBytes));
+    double progress;
+    NSString *received;
+    NSString *expected;
     NSMutableArray<NSString *> *parts = [NSMutableArray array];
-    if (download.version.length) {
-        [parts addObject:download.version];
+    if (download) {
+        progress = download.progress;
+        received = LCFormatSize(@(download.receivedBytes));
+        expected = LCFormatSize(@(download.expectedBytes));
+        if (download.version.length) {
+            [parts addObject:download.version];
+        }
+    } else {
+        progress = _manualExpected > 0
+            ? MIN(1.0, (double)_manualReceived / (double)_manualExpected) : -1;
+        received = LCFormatSize(@(_manualReceived));
+        expected = LCFormatSize(@(_manualExpected));
+        if (self.manualVersion.length) {
+            [parts addObject:self.manualVersion];
+        }
+        if (_manualStatus.length) {
+            [parts addObject:_manualStatus];
+        }
     }
     if (progress >= 0 && received.length && expected.length) {
         [parts addObject:[NSString stringWithFormat:@"%@ / %@", received, expected]];
@@ -3024,7 +3154,7 @@ static void LCUpdaterPresentDownloadProgressAttempt(UIViewController *host,
             });
         } else {
             LCUpdaterLog(@"Download progress card not presented (host busy): %@",
-                         card.download.appName);
+                         card.manualTitle ?: card.download.appName);
         }
         return;
     }
@@ -12031,49 +12161,46 @@ static void LCUpdaterStartPluginInstall(UIViewController *host,
     if (!presenter) {
         return;
     }
-    UIAlertController *wait = [UIAlertController alertControllerWithTitle:LCLocalized(@"Updating Tweak")
-                                                                  message:LCLocalized(@"Downloading, validating, and re-signing LCAppUpdater.dylib…")
-                                                           preferredStyle:UIAlertControllerStyleAlert];
-    if (!LCUpdaterBeginWaitingOperation(@"plugin-self-update", wait)) {
+    // Same ring download card as app downloads (manual progress
+    // mode; no pause — the install cannot be paused, Cancel only
+    // dismisses the card while the work finishes).
+    LCUpdaterDownloadProgressViewController *card =
+        [[LCUpdaterDownloadProgressViewController alloc] init];
+    card.manualTitle = @"LCAppUpdater";
+    card.manualVersion = info.version;
+    if (!LCUpdaterBeginWaitingOperation(@"plugin-self-update", card)) {
         return;
     }
-    __weak UIAlertController *weakWait = wait;
-    LCUpdaterPresentWaitingAlert(presenter, wait, ^{
-        // 1.5.7: the progress block used to be nil, so this alert sat on
-        // one static line while the download ran. Now it shows the live
-        // download percent, then the verify/sign stage (the download
-        // reports real progress since 1.5.7 switched it to a download
-        // task; the 100% call marks the end of the download, after which
-        // validation and ZSign run with no finer progress to report).
-        [[LCUpdaterSelfUpdate sharedUpdater] installInfo:info progress:^(int64_t received, int64_t expected) {
-            UIAlertController *alert = weakWait;
-            if (!alert) { return; }
-            if (expected > 0 && received < expected) {
-                double pct = (double)received / (double)expected * 100.0;
-                alert.message = LCLocalizedFormat(@"Downloading LCAppUpdater.dylib… %.0f%%", pct);
-            } else if (expected > 0) {
-                alert.message = LCLocalized(@"Verifying and signing…");
-            } else {
-                // Size unknown (no Content-Length): show bytes, no percent.
-                alert.message = LCLocalizedFormat(@"Downloading LCAppUpdater.dylib… %@", LCFormatSize(@(received)));
-            }
-        } completion:^(BOOL success, NSString *message, BOOL needsRestart) {
-            LCUpdaterDismissWaitingAlert(wait, ^{
-                UIViewController *top = LCUpdaterHostTopViewController() ?: presenter;
-                if (success && needsRestart) {
-                    if (!LCUpdaterShowRestartPrompt(top, message)) {
-                        LCUpdaterLog(@"Restart prompt not shown (host busy) after plugin self-update: %@", message);
-                    }
-                    return;
+    __weak LCUpdaterDownloadProgressViewController *weakCard = card;
+    LCUpdaterPresentDownloadProgressAttempt(presenter, card, 0);
+    [[LCUpdaterSelfUpdate sharedUpdater] installInfo:info
+        progress:^(int64_t received, int64_t expected) {
+        LCUpdaterDownloadProgressViewController *progressCard = weakCard;
+        if (!progressCard) { return; }
+        NSString *status = (expected > 0 && received >= expected)
+            ? LCLocalized(@"Verifying and signing…") : nil;
+        dispatch_async(dispatch_get_main_queue(), ^{
+            [progressCard updateManualReceived:received
+                                      expected:expected
+                                        status:status];
+        });
+    } completion:^(BOOL success, NSString *message, BOOL needsRestart) {
+        [card markFinished];
+        LCUpdaterDismissWaitingAlert(card, ^{
+            UIViewController *top = LCUpdaterHostTopViewController() ?: presenter;
+            if (success && needsRestart) {
+                if (!LCUpdaterShowRestartPrompt(top, message)) {
+                    LCUpdaterLog(@"Restart prompt not shown (host busy) after plugin self-update: %@", message);
                 }
-                UIAlertController *result = [UIAlertController alertControllerWithTitle:success ? LCLocalized(@"Update Complete") : LCLocalized(@"Update Failed")
-                                                                                message:message
-                                                                         preferredStyle:UIAlertControllerStyleAlert];
-                [result addAction:[UIAlertAction actionWithTitle:LCLocalized(@"OK") style:UIAlertActionStyleDefault handler:nil]];
-                [top presentViewController:result animated:YES completion:nil];
-            });
-        }];
-    }, nil);
+                return;
+            }
+            UIAlertController *result = [UIAlertController alertControllerWithTitle:success ? LCLocalized(@"Update Complete") : LCLocalized(@"Update Failed")
+                                                                            message:message
+                                                                     preferredStyle:UIAlertControllerStyleAlert];
+            [result addAction:[UIAlertAction actionWithTitle:LCLocalized(@"OK") style:UIAlertActionStyleDefault handler:nil]];
+            [top presentViewController:result animated:YES completion:nil];
+        });
+    }];
 }
 
 static void LCUpdaterPresentPluginUpdate(UIViewController *host) {
@@ -16398,9 +16525,7 @@ static NSArray<LCUpdaterTweakItem *> *LCUpdaterAllTweakItemsOnDisk(void) {
     // Direct/.deb payloads already arrived with the update check;
     // GitHub downloads now (verified) before the sheet appears.
     if ([source.kind isEqualToString:@"github"] && !info.downloadedData.length) {
-        UIAlertController *wait = [UIAlertController alertControllerWithTitle:LCLocalized(@"Downloading Tweak")
-                                                                      message:LCLocalized(@"Downloading and verifying…")
-                                                               preferredStyle:UIAlertControllerStyleAlert];
+        UIViewController *wait = LCUpdaterMakeWaitingCard(LCLocalized(@"Downloading Tweak"), LCLocalized(@"Downloading and verifying…"));
         if (!LCUpdaterBeginWaitingOperation(
                 [NSString stringWithFormat:@"tweak-prepare:%@", item.relativePath], wait)) {
             [[LCUpdaterTweakManager sharedManager] unpinUpdateResult:info];
@@ -16427,9 +16552,7 @@ static NSArray<LCUpdaterTweakItem *> *LCUpdaterAllTweakItemsOnDisk(void) {
     presentSheet();
 }
 - (void)startInstallForItem:(LCUpdaterTweakItem *)item info:(LCUpdaterTweakUpdateInfo *)info {
-    UIAlertController *wait = [UIAlertController alertControllerWithTitle:LCLocalized(@"Updating Tweak")
-                                                                  message:LCLocalized(@"Downloading, verifying and re-signing…")
-                                                           preferredStyle:UIAlertControllerStyleAlert];
+    UIViewController *wait = LCUpdaterMakeWaitingCard(LCLocalized(@"Updating Tweak"), LCLocalized(@"Downloading, verifying and re-signing…"));
     if (!LCUpdaterBeginWaitingOperation(
             [NSString stringWithFormat:@"tweak-install:%@", item.relativePath], wait)) {
         [[LCUpdaterTweakManager sharedManager] unpinUpdateResult:info];
@@ -16623,9 +16746,7 @@ static NSArray<LCUpdaterTweakItem *> *LCUpdaterAllTweakItemsOnDisk(void) {
     [self presentViewController:alert animated:YES completion:nil];
 }
 - (void)importFromGitHubRepo:(NSString *)repo {
-    UIAlertController *wait = [UIAlertController alertControllerWithTitle:LCLocalized(@"Importing")
-                                                                  message:LCLocalized(@"Fetching releases…")
-                                                           preferredStyle:UIAlertControllerStyleAlert];
+    UIViewController *wait = LCUpdaterMakeWaitingCard(LCLocalized(@"Importing"), LCLocalized(@"Fetching releases…"));
     if (!LCUpdaterBeginWaitingOperation(
             [NSString stringWithFormat:@"tweak-import-repo:%@", repo], wait)) {
         return;
@@ -16663,9 +16784,7 @@ static NSArray<LCUpdaterTweakItem *> *LCUpdaterAllTweakItemsOnDisk(void) {
     });
 }
 - (void)importGitHubAsset:(NSString *)assetName repo:(NSString *)repo {
-    UIAlertController *wait = [UIAlertController alertControllerWithTitle:LCLocalized(@"Importing")
-                                                                  message:LCLocalized(@"Downloading…")
-                                                           preferredStyle:UIAlertControllerStyleAlert];
+    UIViewController *wait = LCUpdaterMakeWaitingCard(LCLocalized(@"Importing"), LCLocalized(@"Downloading…"));
     if (!LCUpdaterBeginWaitingOperation(
             [NSString stringWithFormat:@"tweak-import-asset:%@/%@", repo, assetName], wait)) {
         return;
@@ -16783,9 +16902,7 @@ static NSArray<LCUpdaterTweakItem *> *LCUpdaterAllTweakItemsOnDisk(void) {
     [self presentViewController:alert animated:YES completion:nil];
 }
 - (void)importFromURL:(NSURL *)url {
-    UIAlertController *wait = [UIAlertController alertControllerWithTitle:LCLocalized(@"Importing")
-                                                                  message:LCLocalized(@"Downloading…")
-                                                           preferredStyle:UIAlertControllerStyleAlert];
+    UIViewController *wait = LCUpdaterMakeWaitingCard(LCLocalized(@"Importing"), LCLocalized(@"Downloading…"));
     if (!LCUpdaterBeginWaitingOperation(
             [NSString stringWithFormat:@"tweak-import-url:%@", url.absoluteString], wait)) {
         return;
@@ -16876,9 +16993,7 @@ static NSArray<LCUpdaterTweakItem *> *LCUpdaterAllTweakItemsOnDisk(void) {
     [self presentViewController:nav animated:YES completion:nil];
 }
 - (void)signAllTapped {
-    UIAlertController *wait = [UIAlertController alertControllerWithTitle:LCLocalized(@"Signing")
-                                                                  message:LCLocalized(@"Signing tweaks in this folder…")
-                                                           preferredStyle:UIAlertControllerStyleAlert];
+    UIViewController *wait = LCUpdaterMakeWaitingCard(LCLocalized(@"Signing"), LCLocalized(@"Signing tweaks in this folder…"));
     NSString *folder = _folder;
     if (!LCUpdaterBeginWaitingOperation(
             [NSString stringWithFormat:@"tweak-sign:%@", folder ?: @""], wait)) {
@@ -17628,9 +17743,7 @@ static UIView *LCMakeTweakSummaryHeader(CGFloat width,
         LCUpdaterPresentConfirmSheet(controller, sheet);
     };
     if ([source.kind isEqualToString:@"github"] && !info.downloadedData.length) {
-        UIAlertController *wait = [UIAlertController alertControllerWithTitle:LCLocalized(@"Downloading Tweak")
-                                                                      message:LCLocalized(@"Downloading and verifying…")
-                                                               preferredStyle:UIAlertControllerStyleAlert];
+        UIViewController *wait = LCUpdaterMakeWaitingCard(LCLocalized(@"Downloading Tweak"), LCLocalized(@"Downloading and verifying…"));
         if (!LCUpdaterBeginWaitingOperation(
                 [NSString stringWithFormat:@"tweak-prepare:%@", item.relativePath], wait)) {
             [[LCUpdaterTweakManager sharedManager] unpinUpdateResult:info];
@@ -17658,9 +17771,7 @@ static UIView *LCMakeTweakSummaryHeader(CGFloat width,
 }
 
 - (void)startInstallForItem:(LCUpdaterTweakItem *)item info:(LCUpdaterTweakUpdateInfo *)info {
-    UIAlertController *wait = [UIAlertController alertControllerWithTitle:LCLocalized(@"Updating Tweak")
-                                                                  message:LCLocalized(@"Downloading, verifying and re-signing…")
-                                                           preferredStyle:UIAlertControllerStyleAlert];
+    UIViewController *wait = LCUpdaterMakeWaitingCard(LCLocalized(@"Updating Tweak"), LCLocalized(@"Downloading, verifying and re-signing…"));
     if (!LCUpdaterBeginWaitingOperation(
             [NSString stringWithFormat:@"tweak-install:%@", item.relativePath], wait)) {
         [[LCUpdaterTweakManager sharedManager] unpinUpdateResult:info];
@@ -17722,9 +17833,7 @@ static UIView *LCMakeTweakSummaryHeader(CGFloat width,
 }
 
 - (void)startRollbackForItem:(LCUpdaterTweakItem *)item {
-    UIAlertController *wait = [UIAlertController alertControllerWithTitle:LCLocalized(@"Rolling Back Tweak")
-                                                                  message:LCLocalized(@"Restoring the backup and re-signing…")
-                                                           preferredStyle:UIAlertControllerStyleAlert];
+    UIViewController *wait = LCUpdaterMakeWaitingCard(LCLocalized(@"Rolling Back Tweak"), LCLocalized(@"Restoring the backup and re-signing…"));
     if (!LCUpdaterBeginWaitingOperation(
             [NSString stringWithFormat:@"tweak-rollback:%@", item.relativePath], wait)) {
         return;
