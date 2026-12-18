@@ -947,7 +947,16 @@ static NSString *LCFormatSize(NSNumber *size) {
     if (!size) {
         return nil;
     }
-    return [NSByteCountFormatter stringFromByteCount:size.longLongValue countStyle:NSByteCountFormatterCountStyleFile];
+    // Instance formatter in the UI language: the class convenience
+    // method follows the system locale ("126 字节" in the English UI).
+    static NSByteCountFormatter *fmt;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        fmt = [[NSByteCountFormatter alloc] init];
+        fmt.countStyle = NSByteCountFormatterCountStyleFile;
+        fmt.locale = [NSLocale localeWithLocaleIdentifier:LCUpdaterUsesEnglish() ? @"en_US" : @"zh_CN"];
+    });
+    return [fmt stringFromByteCount:size.longLongValue];
 }
 
 static NSString *LCFormatDateTime(NSDate *date) {
@@ -5601,9 +5610,9 @@ static void LCUpdaterPresentAlertFromController(UIViewController *preferred, UIA
         if (size.length) {
             NSUInteger keep = LCUpdaterAppArchiveKeepCount();
             if (keep == 0) {
-                return LCLocalizedFormat(@"Total: %@. IPAs delete only after confirmed install; failed, cancelled, or unconfirmed installs keep them. 2 GB cap; oldest deleted first.", size);
+                return LCLocalizedFormat(@"Total: %@ · 2 GB cap", size);
             }
-            return LCLocalizedFormat(@"Total: %@. Latest IPAs kept per app: %lu. 2 GB cap; oldest deleted first.", size, (unsigned long)keep);
+            return LCLocalizedFormat(@"Total: %@ · Keep %lu per app · 2 GB cap", size, (unsigned long)keep);
         }
     }
     return nil;
@@ -5612,7 +5621,7 @@ static void LCUpdaterPresentAlertFromController(UIViewController *preferred, UIA
     if (indexPath.section == 0) {
         if (_downloads.count == 0) {
             LCUpdaterEmptyCell *empty = [tableView dequeueReusableCellWithIdentifier:@"empty" forIndexPath:indexPath];
-            [empty configureSymbol:@"arrow.down.circle" title:LCLocalized(@"No downloads in progress") detail:LCLocalized(@"After tapping “Update”, “Install”, or “Reinstall”, download progress will appear here.") actionTitle:nil];
+            [empty configureSymbol:@"arrow.down.circle" title:LCLocalized(@"No downloads in progress") detail:nil actionTitle:nil];
             return empty;
         }
         LCUpdaterDownloadCell *cell = [tableView dequeueReusableCellWithIdentifier:@"download" forIndexPath:indexPath];
@@ -5624,7 +5633,7 @@ static void LCUpdaterPresentAlertFromController(UIViewController *preferred, UIA
     if (indexPath.section == 1) {
         if (_archives.count == 0) {
             LCUpdaterEmptyCell *empty = [tableView dequeueReusableCellWithIdentifier:@"empty" forIndexPath:indexPath];
-            [empty configureSymbol:@"tray.and.arrow.down" title:LCLocalized(@"No Downloaded IPAs") detail:LCLocalized(@"Kept here for install or rollback without re-downloading.") actionTitle:nil];
+            [empty configureSymbol:@"tray.and.arrow.down" title:LCLocalized(@"No Downloaded IPAs") detail:nil actionTitle:nil];
             return empty;
         }
         LCUpdaterAppCell *cell = [tableView dequeueReusableCellWithIdentifier:@"app" forIndexPath:indexPath];
@@ -6923,9 +6932,9 @@ static void LCUpdaterApplySearchSuggestions(UISearchController *search) {
     if (_items.count == 0) {
         LCUpdaterEmptyCell *empty = [tableView dequeueReusableCellWithIdentifier:@"empty" forIndexPath:indexPath];
         if (!_snapshot) {
-            [empty configureSymbol:@"arrow.clockwise" title:LCLocalized(@"Reading Installed Apps") detail:LCLocalized(@"Scanning apps installed in LiveContainer…") actionTitle:nil];
+            [empty configureSymbol:@"arrow.clockwise" title:LCLocalized(@"Reading Installed Apps") detail:nil actionTitle:nil];
         } else if (_snapshot.installedApps.count == 0) {
-            [empty configureSymbol:@"apps.iphone" title:LCLocalized(@"No Installed Apps") detail:LCLocalized(@"Installed apps will appear here.") actionTitle:nil];
+            [empty configureSymbol:@"apps.iphone" title:LCLocalized(@"No Installed Apps") detail:nil actionTitle:nil];
         } else {
             [empty configureSymbol:@"magnifyingglass" title:LCLocalized(@"No matching apps") detail:LCLocalized(@"Clear the search or try another keyword.") actionTitle:nil];
         }
@@ -7454,16 +7463,10 @@ static BOOL LCManageHasDescription(LCAppUpdateMatch *match) {
     (void)tableView;
     switch ([self sectionKind:section]) {
         case LCUpdaterManageSectionSource: {
-            if (_match.bound) {
-                return LCLocalized(@"This update source was linked manually.");
-            }
             if (!_match && _binding) {
-                return LCLocalized(@"The saved update source is unavailable. Change the link or unlink it.");
+                return LCLocalized(@"Saved source unavailable. Change or unlink it.");
             }
-            if (_match) {
-                return LCLocalized(@"The update source is matched automatically by bundle ID.");
-            }
-            return LCLocalized(@"No update source matched.");
+            return _match ? nil : LCLocalized(@"No update source matched.");
         }
         case LCUpdaterManageSectionInfo:
             return _app.isShared
@@ -8121,7 +8124,7 @@ static BOOL LCManageHasDescription(LCAppUpdateMatch *match) {
                                             forIndexPath:indexPath];
         [empty configureSymbol:@"bell.slash"
                          title:LCLocalized(@"No Ignored Versions")
-                        detail:LCLocalized(@"Ignored update versions will appear here.")
+                        detail:nil
                    actionTitle:nil];
         return empty;
     }
@@ -9416,7 +9419,7 @@ measuredSourceHeadsForCurrentSurfacesWithViewport:(CGFloat)viewport {
             [LCUpdaterSourceKeyForStatus(selected) isEqualToString:_retrySourceKey];
         switch (_browseState.state) {
             case LCUpdaterBrowsePresentationStateLoading: {
-            [empty configureSymbol:@"arrow.clockwise" title:LCLocalized(@"Loading sources") detail:LCLocalized(@"Reading all JSON sources and GitHub Releases…") actionTitle:nil];
+            [empty configureSymbol:@"arrow.clockwise" title:LCLocalized(@"Loading sources") detail:nil actionTitle:nil];
             break;
             }
             case LCUpdaterBrowsePresentationStateNoMatches: {
@@ -9424,7 +9427,7 @@ measuredSourceHeadsForCurrentSurfacesWithViewport:(CGFloat)viewport {
             break;
             }
             case LCUpdaterBrowsePresentationStateNoSources: {
-            [empty configureSymbol:@"tray.full" title:LCLocalized(@"Sources are empty") detail:LCLocalized(@"Add a JSON source or GitHub repository; its apps will be grouped here by source.") actionTitle:LCLocalized(@"Add Source")];
+            [empty configureSymbol:@"tray.full" title:LCLocalized(@"Sources are empty") detail:nil actionTitle:LCLocalized(@"Add Source")];
             empty.actionButton.accessibilityLabel = LCLocalized(@"Add Source");
             empty.actionHandler = ^{
                 LCUpdaterPresentAddSource(weakSelf);
@@ -9471,7 +9474,7 @@ measuredSourceHeadsForCurrentSurfacesWithViewport:(CGFloat)viewport {
             break;
             }
             case LCUpdaterBrowsePresentationStateEmptySelectedSource: {
-            [empty configureSymbol:@"tray" title:LCLocalized(@"No apps in this source") detail:LCLocalized(@"The source did not return any installable IPA.") actionTitle:nil];
+            [empty configureSymbol:@"tray" title:LCLocalized(@"No apps in this source") detail:nil actionTitle:nil];
             break;
             }
             case LCUpdaterBrowsePresentationStateEmptyAllSources: {
@@ -9587,7 +9590,7 @@ measuredSourceHeadsForCurrentSurfacesWithViewport:(CGFloat)viewport {
     return section == 0 ? LCLocalized(@"Current Link") : LCLocalized(@"Installed Apps");
 }
 - (NSString *)tableView:(UITableView *)tableView titleForFooterInSection:(NSInteger)section {
-    return section == 0 ? LCLocalized(@"After linking, this repository's Releases participate in update checks using that bundle ID.") : nil;
+    return nil;
 }
 - (UITableViewCell *)tableView:(UITableView *)tableView cellForRowAtIndexPath:(NSIndexPath *)indexPath {
     UITableViewCell *cell = [tableView dequeueReusableCellWithIdentifier:@"b"];
@@ -10735,7 +10738,7 @@ static NSDictionary<NSString *, Class> *LCConfigBackupWhitelist(void) {
         return nil;
     }
     if (section == 7) {
-        return LCLocalized(@"Notify when a background check finds new app, tweak, or LCAppUpdater updates.");
+        return nil;
     }
     if (section == 1) {
         if (_statusMessage.length) {
@@ -11218,7 +11221,7 @@ static NSDictionary<NSString *, Class> *LCConfigBackupWhitelist(void) {
     __weak typeof(self) weakSelf = self;
     LCUpdaterChoiceViewController *choice = [[LCUpdaterChoiceViewController alloc]
         initWithTitle:LCLocalized(@"Source Refresh Interval")
-               footer:LCLocalized(@"Sources older than the interval are re-downloaded on next open; pull-to-refresh and the refresh button always force a refresh.")
+               footer:nil
               options:labels
         selectedIndex:selected
              onSelect:^(NSInteger index) {
@@ -11243,7 +11246,7 @@ static NSDictionary<NSString *, Class> *LCConfigBackupWhitelist(void) {
     __weak typeof(self) weakSelf = self;
     LCUpdaterChoiceViewController *choice = [[LCUpdaterChoiceViewController alloc]
         initWithTitle:LCLocalized(@"IPAs Kept Per App")
-               footer:LCLocalized(@"Latest IPAs kept per app. 2 GB cap; oldest deleted first. At 0, delete only after confirmed install once unused; failures, cancellations, and unconfirmed installs keep the file.")
+               footer:LCLocalized(@"2 GB cap. At 0, deleted after confirmed install.")
               options:labels
         selectedIndex:(NSInteger)MIN(current, 3)
              onSelect:^(NSInteger index) {
@@ -11274,7 +11277,7 @@ static NSDictionary<NSString *, Class> *LCConfigBackupWhitelist(void) {
     __weak typeof(self) weakSelf = self;
     LCUpdaterChoiceViewController *choice = [[LCUpdaterChoiceViewController alloc]
         initWithTitle:LCLocalized(@"Show Floating Button On")
-               footer:LCLocalized(@"Choose which LiveContainer pages show the floating button. Long-pressing the tab bar remains a backup entry point; because it is unreliable on some devices or versions, a fully hidden option is not offered.")
+               footer:nil
               options:labels
         selectedIndex:selected
              onSelect:^(NSInteger index) {
@@ -11980,7 +11983,7 @@ static void LCUpdaterConfirmSourceDeletion(UIViewController *host,
         return LCLocalizedFormat(@"%@\nGitHub Token: %@", refresh, token.length ? LCLocalized(@"Configured") : LCLocalized(@"Not configured (60 requests/hour)"));
     }
     if (section == 1 || section == 2) {
-        return LCLocalized(@"Green: OK. Orange: cached. Red: failed. Tap a source to view apps, link a repository, or delete it.");
+        return LCLocalized(@"Green OK · Orange cached · Red failed");
     }
     return nil;
 }
@@ -12390,7 +12393,7 @@ static void LCUpdaterOpenSourceManagement(UITabBarController *tabs) {
         return _status.errorMessage.length ? _status.errorMessage : nil;
     }
     if (section == 1 && _status.isGitHub) {
-        return LCLocalized(@"After linking, this repository participates in update checks using the app's bundle ID.");
+        return nil;
     }
     return nil;
 }
@@ -12477,7 +12480,7 @@ static void LCUpdaterOpenSourceManagement(UITabBarController *tabs) {
                 [weakSelf retrySingleSource];
             };
         } else {
-            [empty configureSymbol:@"tray" title:LCLocalized(@"No apps in this source") detail:LCLocalized(@"This source contains no installable IPA.") actionTitle:nil];
+            [empty configureSymbol:@"tray" title:LCLocalized(@"No apps in this source") detail:nil actionTitle:nil];
         }
         return empty;
     }
@@ -13507,12 +13510,7 @@ static void LCUpdaterOpenSourceManagement(UITabBarController *tabs) {
     return nil;
 }
 - (NSString *)tableView:(UITableView *)tableView titleForFooterInSection:(NSInteger)section {
-    if (!_folder.length && section == 1) {
-        return LCLocalized(@"Long-press a folder to manage it.");
-    }
-    if (_folder.length) {
-        return nil;
-    }
+    (void)tableView; (void)section;
     return nil;
 }
 - (NSString *)detailTextForItem:(LCUpdaterTweakItem *)item source:(LCUpdaterTweakSource *)source {
@@ -14875,26 +14873,7 @@ static UIView *LCMakeTweakSummaryHeader(CGFloat width,
 }
 
 - (NSString *)tableView:(UITableView *)tableView titleForFooterInSection:(NSInteger)section {
-    (void)tableView;
-    switch ([self sectionKind:section]) {
-        case LCUpdaterTweakManageSectionUpdates:
-            return LCLocalized(@"The check compares versions and file hashes using the current update source.");
-        case LCUpdaterTweakManageSectionSource:
-            return LCLocalized(@"Set an update source to check for and install new versions.");
-        case LCUpdaterTweakManageSectionInfo:
-            if (_item.isTweakLoader) {
-                return LCLocalized(@"TweakLoader.dylib is LiveContainer's built-in loader and cannot be disabled, deleted or updated.");
-            }
-            if (_item.isFolder) {
-                return nil;
-            }
-            if (_item.isGlobal) {
-                return nil;
-            }
-            return LCLocalized(@"Folder tweaks only load when the app using this folder launches.");
-        case LCUpdaterTweakManageSectionActions:
-            return nil;
-    }
+    (void)tableView; (void)section;
     return nil;
 }
 
@@ -14924,7 +14903,7 @@ static UIView *LCMakeTweakSummaryHeader(CGFloat width,
             cell.selectionStyle = UITableViewCellSelectionStyleNone;
         } else {
             cell.accessoryView = nil;
-            cell.detailTextLabel.text = LCLocalized(@"Check for a newer version using the current update source");
+            cell.detailTextLabel.text = nil;
         }
         return cell;
     }
@@ -14968,7 +14947,7 @@ static UIView *LCMakeTweakSummaryHeader(CGFloat width,
     LCUpdaterStyleManageCell(cell, _source ? @"pencil" : @"plus.circle",
                              [UIColor systemBlueColor], [UIColor systemBlueColor]);
     cell.textLabel.text = _source ? LCLocalized(@"Edit Update Source") : LCLocalized(@"Set Update Source");
-    cell.detailTextLabel.text = LCUpdaterTweakSourceKindName(_source) ?: LCLocalized(@"GitHub / Direct URL / .deb");
+    cell.detailTextLabel.text = nil;
     return cell;
 }
 
@@ -15042,15 +15021,8 @@ static UIView *LCMakeTweakSummaryHeader(CGFloat width,
                              deleteRow ? [UIColor systemRedColor] : [UIColor systemBlueColor],
                              deleteRow ? [UIColor systemRedColor] : [UIColor systemBlueColor]);
     cell.textLabel.text = deleteRow ? LCLocalized(@"Delete") : LCLocalized(@"Rename");
-    if (deleteRow) {
-        cell.detailTextLabel.text = _item.isFolder
-            ? LCLocalized(@"This will delete the whole folder and the tweaks inside it.")
-            : LCLocalized(@"This will delete the tweak from the Tweaks folder.");
-    } else {
-        cell.detailTextLabel.text = _item.isFolder
-            ? LCLocalized(@"After renaming a folder, apps using it need to pick the folder again.")
-            : nil;
-    }
+    // Warnings live in the confirmation alerts, not repeated here.
+    cell.detailTextLabel.text = nil;
     return cell;
 }
 
@@ -15524,13 +15496,10 @@ static UIView *LCMakeTweakSummaryHeader(CGFloat width,
 }
 - (NSString *)tableView:(UITableView *)tableView titleForFooterInSection:(NSInteger)section {
     if (section == 1 && _kindIndex == 0) {
-        return LCLocalized(@"Enter owner/repo or a full repo URL. Leave the asset name empty to match the tweak filename across Release history.");
+        return LCLocalized(@"owner/repo or a repo URL. Empty asset name matches the tweak filename.");
     }
     if (section == 1 && _kindIndex == 2) {
-        return LCLocalized(@"Only .deb files with data.tar.gz or data.tar are supported; tar.xz / tar.zst are not.");
-    }
-    if (section == 2) {
-        return LCLocalized(@"An update check runs right after saving.");
+        return LCLocalized(@".deb with data.tar.gz / data.tar only.");
     }
     return nil;
 }
