@@ -1,31 +1,6 @@
 #import "LCUpdaterSourceDecode.h"
 #import "LCUpdaterLocalization.h"
 
-// Declared here instead of importing LCUpdaterCore.h: that header pulls
-// in UIKit, which would break the Foundation-only decode unit tests.
-// The definition lives in LCUpdaterCore.m and is linked into the plugin.
-NSString *LCUpdaterHomePath(void);
-
-NSURL *LCUpdaterKeystreamFileURL(void) {
-    // Same base as the downloads archive (LCUpdaterAppDownloads): the LC
-    // home directory, NOT NSDocumentDirectory, which inside LiveContainer
-    // can resolve to a different container than the one the rest of the
-    // plugin writes to.
-    NSString *dir = [[LCUpdaterHomePath() stringByAppendingPathComponent:@"Documents"]
-        stringByAppendingPathComponent:@"LCAppUpdaterDownloads"];
-    [[NSFileManager defaultManager] createDirectoryAtPath:dir
-                              withIntermediateDirectories:YES
-                                               attributes:nil
-                                                    error:nil];
-    return [NSURL fileURLWithPath:[dir stringByAppendingPathComponent:@"keystream.bin"]];
-}
-NSData *LCUpdaterImportedKeystream(void) {
-    NSData *d = [NSData dataWithContentsOfURL:LCUpdaterKeystreamFileURL()];
-    return d.length ? d : nil;
-}
-NSData *LCUpdaterEffectiveKeystream(void) {
-    return LCUpdaterImportedKeystream() ?: LCUpdaterBundledKeystream();
-}
 /// XOR-decrypt and return the plaintext only when it is a JSON
 /// object; nil for a too-short keystream or non-JSON plaintext.
 static NSData *LCUpdaterXORDecryptedJSON(NSData *cipher, NSData *keystream) {
@@ -57,28 +32,16 @@ LCUpdaterSourceDecodeResult LCUpdaterDecodeSourceData(NSData *data, NSURL *url, 
         }
         NSData *cipher = [[NSData alloc] initWithBase64EncodedString:enc options:NSDataBase64DecodingIgnoreUnknownCharacters];
         if (!cipher.length) return Fail(outError, LCLocalized(@"Encrypted source data is missing or is not valid base64."));
-        // An imported keystream shadows the bundled one, but a
-        // too-short or mismatched import must not hard-fail a
-        // source the bundled 128 KB keystream would decode: retry
-        // bundled whenever the cipher fits it. The original error
-        // stands when the retry also fails.
         NSData *plain = nil;
         NSString *failure = nil;
         if (!keystream.length) {
-            failure = LCLocalized(@"Encrypted source could not be decoded with the built-in keystream. Import a keystream file in Settings.");
+            failure = LCLocalized(@"Encrypted source could not be decoded with the built-in keystream.");
         } else if (cipher.length > keystream.length) {
-            failure = LCLocalized(@"Keystream file is too short for this encrypted source. Import a longer keystream in Settings.");
+            failure = LCLocalized(@"This encrypted source is too large for the built-in keystream.");
         } else {
             plain = LCUpdaterXORDecryptedJSON(cipher, keystream);
             if (!plain) {
-                failure = LCLocalized(@"Decryption failed. The keystream file may not match this source.");
-            }
-        }
-        if (!plain && cipher.length <= 131072) {
-            NSData *bundled = LCUpdaterBundledKeystream();
-            if (bundled.length >= cipher.length &&
-                ![bundled isEqualToData:keystream ?: [NSData data]]) {
-                plain = LCUpdaterXORDecryptedJSON(cipher, bundled);
+                failure = LCLocalized(@"Decryption failed. The built-in keystream may not match this source.");
             }
         }
         if (!plain) return Fail(outError, failure);

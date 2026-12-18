@@ -6,19 +6,11 @@ typedef NS_ENUM(NSInteger, LCUpdaterSourceDecodeResult) {
     LCUpdaterSourceDecodeYSignRefetch,
     LCUpdaterSourceDecodeError,
 };
-/// Keystream file imported by the user; takes precedence over the
-/// built-in fallback below.
-NSURL *LCUpdaterKeystreamFileURL(void);
-NSData * _Nullable LCUpdaterImportedKeystream(void);
-/// Built-in 128 KB fallback keystream.
+/// Built-in 128 KB keystream; the only keystream used for decoding.
 NSData *LCUpdaterBundledKeystream(void);
-/// Imported keystream if present, otherwise the built-in fallback.
-NSData *LCUpdaterEffectiveKeystream(void);
-/// Decode a source response. On YSignRefetch, outRefetchURL has signature
-/// params stripped. Errors are localized user-facing messages. When the
-/// given (imported) keystream is too short or yields non-JSON and the
-/// cipher fits the bundled 128 KB keystream, decoding retries bundled
-/// before failing, so a bad import cannot shadow a working fallback.
+/// Decode a source response with the given keystream (callers pass the
+/// built-in keystream). On YSignRefetch, outRefetchURL has signature
+/// params stripped. Errors are localized user-facing messages.
 LCUpdaterSourceDecodeResult LCUpdaterDecodeSourceData(NSData *data, NSURL *url,
     NSData * _Nullable keystream, NSData * _Nullable * _Nullable outData,
     NSURL * _Nullable * _Nullable outRefetchURL, NSString * _Nullable * _Nullable outError);

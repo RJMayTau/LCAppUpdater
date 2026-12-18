@@ -1,8 +1,7 @@
 #import "LCUpdaterSourceDecode.h"
 
-// Built-in fallback keystream (128 KB) for appstore XOR encrypted
-// sources, used only when the user has not imported a keystream
-// file. An imported file always takes precedence.
+// Built-in keystream (128 KB) for appstore XOR encrypted sources;
+// the only keystream used for decoding.
 NSData *LCUpdaterBundledKeystream(void) {
     static NSData *cached;
     static dispatch_once_t once;

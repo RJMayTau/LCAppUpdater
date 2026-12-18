@@ -12246,7 +12246,7 @@ static NSDictionary<NSString *, Class> *LCConfigBackupWhitelist(void) {
 - (NSInteger)tableView:(UITableView *)tableView numberOfRowsInSection:(NSInteger)section {
     switch (section) {
         case 0: return 3;
-        case 1: return 5;
+        case 1: return 4;
         case 2: return 2;
         case 3: return 1;
         case 4: {
@@ -12311,17 +12311,6 @@ static NSDictionary<NSString *, Class> *LCConfigBackupWhitelist(void) {
         [self setSettingsRowIcon:cell symbol:@"clock.arrow.2.circlepath" tint:[UIColor systemBlueColor]];
         cell.textLabel.text = LCLocalized(@"Refresh Interval");
         cell.detailTextLabel.text = [self refreshIntervalLabel];
-        cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
-        return cell;
-    }
-    if (indexPath.section == 0 && indexPath.row == 4) {
-        UITableViewCell *cell = [tableView dequeueReusableCellWithIdentifier:@"keystream"];
-        if (!cell) cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleValue1 reuseIdentifier:@"keystream"];
-        [self styleSettingsCell:cell];
-        [self setSettingsRowIcon:cell symbol:@"key.fill" tint:[UIColor systemPurpleColor]];
-        cell.textLabel.text = LCLocalized(@"Encrypted Sources");
-        NSData *ks = LCUpdaterImportedKeystream();
-        cell.detailTextLabel.text = ks.length ? LCFormatSize(@(ks.length)) : LCLocalized(@"Built-in");
         cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
         return cell;
     }
@@ -12642,10 +12631,6 @@ static NSDictionary<NSString *, Class> *LCConfigBackupWhitelist(void) {
     }
     if (indexPath.section == 0 && indexPath.row == 3) {
         LCUpdaterImportSourcesFromClipboard(self);
-        return;
-    }
-    if (indexPath.section == 0 && indexPath.row == 4) {
-        [self manageKeystream];
         return;
     }
     if (indexPath.section == 0) {
@@ -13172,86 +13157,9 @@ static NSDictionary<NSString *, Class> *LCConfigBackupWhitelist(void) {
     [self presentViewController:alert animated:YES completion:nil];
 }
 
-- (void)manageKeystream {
-    NSData *ks = LCUpdaterImportedKeystream();
-    UIAlertController *alert = [UIAlertController alertControllerWithTitle:LCLocalized(@"Encrypted Sources")
-        message:ks.length ? LCLocalizedFormat(@"Imported: %@. Encrypted payloads up to this size can be decoded.", LCFormatSize(@(ks.length)))
-                          : LCLocalized(@"A built-in keystream decodes encrypted (appstore XOR) sources up to 128 KB. Import a longer keystream file for larger sources; it stays on this device.")
-        preferredStyle:UIAlertControllerStyleAlert];
-    __weak typeof(self) weakSelf = self;
-    [alert addAction:[UIAlertAction actionWithTitle:(ks.length ? LCLocalized(@"Replace…") : LCLocalized(@"Import…")) style:UIAlertActionStyleDefault handler:^(__unused UIAlertAction *a) {
-        LCUpdaterTokenViewController *c = weakSelf; if (!c) return;
-        c->_configBackupMode = 3;
-        UIDocumentPickerViewController *picker = [[UIDocumentPickerViewController alloc] initForOpeningContentTypes:@[UTTypeData] asCopy:YES];
-        picker.delegate = c; picker.allowsMultipleSelection = NO;
-        [c presentViewController:picker animated:YES completion:nil];
-    }]];
-    if (ks.length) {
-        [alert addAction:[UIAlertAction actionWithTitle:LCLocalized(@"Remove") style:UIAlertActionStyleDestructive handler:^(__unused UIAlertAction *a) {
-            LCUpdaterTokenViewController *c = weakSelf; if (!c) return;
-            NSError *removeError = nil;
-            if (![[NSFileManager defaultManager] removeItemAtURL:LCUpdaterKeystreamFileURL() error:&removeError]) {
-                [c showConfigBackupAlertWithTitle:LCLocalized(@"Encrypted Sources")
-                                          message:removeError.localizedDescription ?: LCLocalized(@"Could not remove the keystream file.")
-                                          success:NO];
-            } else {
-                // Like import: sources decoded with the removed
-                // keystream must not stay on screen as if still valid.
-                [[LCUpdaterService sharedService] refreshAllWithCompletion:^(LCUpdaterSnapshot *snapshot) {}];
-            }
-            [c.tableView reloadData];
-        }]];
-    }
-    [alert addAction:[UIAlertAction actionWithTitle:LCLocalized(@"Cancel") style:UIAlertActionStyleCancel handler:nil]];
-    [self presentViewController:alert animated:YES completion:nil];
-}
 #pragma mark - UIDocumentPickerDelegate (config backup / restore)
 
 - (void)documentPicker:(UIDocumentPickerViewController *)controller didPickDocumentsAtURLs:(NSArray<NSURL *> *)urls {
-    if (_configBackupMode == 3) {
-        _configBackupMode = 0;
-        // Keystream import: every failure is reported, never silent.
-        // 4 MB cap — a real keystream is far smaller, and an oversized
-        // pick is almost certainly the wrong file.
-        static const NSUInteger kLCUpdaterKeystreamMaxBytes = 4 * 1024 * 1024;
-        NSURL *picked = urls.firstObject;
-        NSNumber *pickedSize = picked
-            ? [[NSFileManager defaultManager] attributesOfItemAtPath:picked.path error:nil][NSFileSize]
-            : nil;
-        NSString *failure = nil;
-        NSData *data = nil;
-        if (pickedSize.unsignedLongLongValue > kLCUpdaterKeystreamMaxBytes) {
-            failure = LCLocalizedFormat(@"Keystream file is too large (%@). The limit is 4 MB.",
-                                        LCFormatSize(pickedSize));
-        } else {
-            data = picked ? [NSData dataWithContentsOfURL:picked] : nil;
-        }
-        if (failure.length) {
-            // Already reported below; skip the read/write checks.
-        } else if (!data.length) {
-            failure = LCLocalized(@"Could not read the keystream file.");
-        } else if (data.length > kLCUpdaterKeystreamMaxBytes) {
-            failure = LCLocalizedFormat(@"Keystream file is too large (%@). The limit is 4 MB.",
-                                        LCFormatSize(@(data.length)));
-        } else {
-            NSError *writeError = nil;
-            if ([data writeToURL:LCUpdaterKeystreamFileURL()
-                         options:NSDataWritingAtomic
-                           error:&writeError]) {
-                [[LCUpdaterService sharedService] refreshAllWithCompletion:^(LCUpdaterSnapshot *snapshot) {}];
-            } else {
-                failure = writeError.localizedDescription
-                    ?: LCLocalized(@"Could not save the keystream file.");
-            }
-        }
-        [self.tableView reloadData];
-        if (failure.length) {
-            [self showConfigBackupAlertWithTitle:LCLocalized(@"Encrypted Sources")
-                                         message:failure
-                                         success:NO];
-        }
-        return;
-    }
     if (_configBackupMode == 1) {
         _configBackupMode = 0;
         [self showConfigBackupAlertWithTitle:LCLocalized(@"Config Exported") message:LCLocalized(@"The backup file has been saved.") success:YES];

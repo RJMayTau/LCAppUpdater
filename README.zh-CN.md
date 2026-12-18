@@ -10,7 +10,7 @@ LCAppUpdater 是给 [LiveContainer](https://github.com/LiveContainer/LiveContain
 GitHub 仓库软件源、管理插件（Tweaks），并把安装交给 LiveContainer 的原生
 安装流程。
 
-- 最新正式版：**1.5.22** · 开发版：**1.5.23-beta.4**
+- 最新正式版：**1.5.22** · 开发版：**1.5.23-beta.5**
 - 系统要求：iOS 15+，arm64 · 许可：MIT
 
 ## 功能
@@ -139,7 +139,7 @@ GitHub 仓库软件源、管理插件（Tweaks），并把安装交给 LiveConta
 ## 测试版渠道
 
 「设置 → 本插件更新 → **接收测试版更新**」开关（默认关）。打开后自更新会
-接收 GitHub prerelease 测试版（如 `1.5.23-beta.4`）；关闭只接收正式版。
+接收 GitHub prerelease 测试版（如 `1.5.23-beta.5`）；关闭只接收正式版。
 测试版用于验证新功能，稳定性可能不如正式版。
 
 ## 编译

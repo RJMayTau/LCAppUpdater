@@ -7,14 +7,14 @@ kept in the language they were originally written in (Chinese).
 
 ## Unreleased (development)
 
-- Current development version: 1.5.23-beta.4. Latest stable release: 1.5.22.
+- Current development version: 1.5.23-beta.5. Latest stable release: 1.5.22.
 - Beta builds are published as GitHub prereleases and are only offered to
   users who enable the beta channel in Settings (see README).
 
 开发版变更（未发布，随 1.5.23 测试版迭代）：
 
-- **1.5.23-beta.4**：加密源解码（appstore XOR，内置 128 KB keystream，
-  更长文件可在设置导入覆盖；ysign 去签名重请求；无 Bundle ID 源仅浏览/安装并标注）；
+- **1.5.23-beta.5**：加密源解码（appstore XOR，仅内置 128 KB keystream，
+  无外置导入；ysign 去签名重请求；无 Bundle ID 源仅浏览/安装并标注）；
   三处 actionSheet 改选择列表页；等待弹窗加取消与 120 秒超时；下载进度动画
   与可见行原地更新；确认弹窗圆角打磨；Tweaks 页脚文案删减，新增批量
   启用/禁用多选、同名冲突与失效源红色提示、备份全部/从备份恢复入口；
