@@ -6,7 +6,7 @@
 #import "LCUpdaterVersionOrder.h"
 #import <CommonCrypto/CommonDigest.h>
 
-NSString * const LCUpdaterVersion = @"1.5.23-beta.7";
+NSString * const LCUpdaterVersion = @"1.5.23-beta.8";
 NSString * const LCUpdaterJSONSourceDefaultsKey = @"LCAltStoreSourceURLs";
 NSString * const LCUpdaterGitHubReposDefaultsKey = @"LCAppUpdaterGitHubRepos";
 NSString * const LCUpdaterAppBindingsDefaultsKey = @"LCAppUpdaterAppBindings";
@@ -289,6 +289,7 @@ BOOL LCVersionIsOlder(NSString *installed, NSString *installedBuild, NSString *l
     self = [super init];
     if (self) {
         _apps = @[];
+        _enabled = YES;
     }
     return self;
 }

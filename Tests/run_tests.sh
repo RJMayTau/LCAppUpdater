@@ -218,3 +218,15 @@ xcrun clang \
   -o "$TRANSLATION_OUT"
 
 "$TRANSLATION_OUT"
+
+UNLOCK_POLICY_OUT="${TMPDIR:-/tmp}/lcappupdater-unlock-policy-tests"
+
+xcrun clang \
+  -fobjc-arc \
+  -framework Foundation \
+  -I "$ROOT/Sources" \
+  "$ROOT/Sources/LCUpdaterUnlockPolicy.m" \
+  "$ROOT/Tests/LCUpdaterUnlockPolicyTests.m" \
+  -o "$UNLOCK_POLICY_OUT"
+
+"$UNLOCK_POLICY_OUT"

@@ -3612,6 +3612,193 @@ static void LCUpdaterDownloadThenInstallWithOptions(UIViewController *host,
 
 
 
+
+#pragma mark - Locked source unlock
+
+/// Locked (paid) source app: no downloadURL until the source is
+/// unlocked for this device. Prompt UDID + unlock code, redeem via
+/// unlockURL, refresh that source (now carrying ?udid=, which makes
+/// downloadURLs appear), then continue into the normal download.
+static void LCUpdaterPresentUnlock(UIViewController *host,
+                                   LCSourceApp *app,
+                                   NSString *installedVersion,
+                                   NSString *bundleIdentifier,
+                                   NSURL *iconURL, UIImage *iconImage) {
+    if (!host || !app) { return; }
+    __weak UIViewController *weakHost = host;
+    if (!app.unlockURL) {
+        UIAlertController *alert = [UIAlertController
+            alertControllerWithTitle:LCLocalized(@"Unlock")
+                             message:LCLocalized(@"This source did not provide an unlock address.")
+                      preferredStyle:UIAlertControllerStyleAlert];
+        if (app.payURL) {
+            NSURL *payURL = app.payURL;
+            [alert addAction:[UIAlertAction
+                actionWithTitle:LCLocalized(@"Buy Unlock Code")
+                          style:UIAlertActionStyleDefault
+                        handler:^(__unused UIAlertAction *action) {
+                [[UIApplication sharedApplication] openURL:payURL
+                                                   options:@{}
+                                         completionHandler:nil];
+            }]];
+        }
+        [alert addAction:[UIAlertAction actionWithTitle:LCLocalized(@"OK")
+                                                  style:UIAlertActionStyleCancel
+                                                handler:nil]];
+        LCUpdaterPresentResult(host, alert);
+        return;
+    }
+    UIAlertController *alert = [UIAlertController
+        alertControllerWithTitle:LCLocalized(@"Unlock")
+                         message:app.name
+                  preferredStyle:UIAlertControllerStyleAlert];
+    NSString *storedUDID = [[LCUpdaterService sharedService] deviceUDID];
+    [alert addTextFieldWithConfigurationHandler:^(UITextField *field) {
+        field.placeholder = @"UDID";
+        field.text = storedUDID;
+        field.autocapitalizationType = UITextAutocapitalizationTypeAllCharacters;
+        field.autocorrectionType = UITextAutocorrectionTypeNo;
+        field.clearButtonMode = UITextFieldViewModeWhileEditing;
+    }];
+    [alert addTextFieldWithConfigurationHandler:^(UITextField *field) {
+        field.placeholder = LCLocalized(@"Unlock Code");
+        field.autocapitalizationType = UITextAutocapitalizationTypeNone;
+        field.autocorrectionType = UITextAutocorrectionTypeNo;
+        field.clearButtonMode = UITextFieldViewModeWhileEditing;
+    }];
+    [alert addAction:[UIAlertAction actionWithTitle:LCLocalized(@"Cancel")
+                                              style:UIAlertActionStyleCancel
+                                            handler:nil]];
+    if (app.payURL) {
+        NSURL *payURL = app.payURL;
+        [alert addAction:[UIAlertAction
+            actionWithTitle:LCLocalized(@"Buy Unlock Code")
+                      style:UIAlertActionStyleDefault
+                    handler:^(__unused UIAlertAction *action) {
+            [[UIApplication sharedApplication] openURL:payURL
+                                               options:@{}
+                                     completionHandler:nil];
+        }]];
+    }
+    LCSourceApp *capturedApp = app;
+    [alert addAction:[UIAlertAction
+        actionWithTitle:LCLocalized(@"Unlock")
+                  style:UIAlertActionStyleDefault
+                handler:^(__unused UIAlertAction *action) {
+        UIViewController *controller = weakHost;
+        if (!controller) { return; }
+        NSString *udid = alert.textFields.firstObject.text ?: @"";
+        NSString *code = alert.textFields.count > 1
+            ? alert.textFields[1].text ?: @"" : @"";
+        UIViewController *wait = LCUpdaterMakeWaitingCard(
+            LCLocalized(@"Unlocking"), LCLocalized(@"Checking unlock code…"));
+        LCUpdaterPresentWaitingAlert(controller, wait, ^{
+            [[LCUpdaterService sharedService]
+                redeemUnlockCode:code udid:udid
+                       unlockURL:capturedApp.unlockURL
+                       sourceURL:capturedApp.sourceURL
+                      completion:^(BOOL success, NSString *message) {
+                UIViewController *host2 = weakHost;
+                if (!success) {
+                    LCUpdaterDismissWaitingAlert(wait, ^{
+                        UIAlertController *failed = [UIAlertController
+                            alertControllerWithTitle:LCLocalized(@"Unlock Failed")
+                                             message:message.length ? message
+                                                 : LCLocalized(@"Unlock failed. Check the code and try again.")
+                                      preferredStyle:UIAlertControllerStyleAlert];
+                        [failed addAction:[UIAlertAction
+                            actionWithTitle:LCLocalized(@"OK")
+                                      style:UIAlertActionStyleDefault handler:nil]];
+                        LCUpdaterPresentResult(host2, failed);
+                    });
+                    return;
+                }
+                // Redeemed: refresh only this source; the fetch now
+                // carries ?udid= so downloadURLs are filled in.
+                LCSourceStatus *status = nil;
+                NSString *key = LCUpdaterCanonicalJSONSourceKey(
+                    capturedApp.sourceURL.absoluteString);
+                for (LCSourceStatus *item in
+                     [LCUpdaterService sharedService].latestSnapshot.jsonStatuses) {
+                    NSString *itemKey = LCUpdaterCanonicalJSONSourceKey(
+                        item.url.absoluteString);
+                    if (key.length && [key isEqualToString:itemKey ?: @""]) {
+                        status = item;
+                        break;
+                    }
+                }
+                if (!status) {
+                    status = [[LCSourceStatus alloc] init];
+                    status.url = capturedApp.sourceURL;
+                }
+                [[LCUpdaterService sharedService]
+                    refreshSingleSourceWithStatus:status
+                                       completion:^(LCUpdaterSnapshot *snapshot) {
+                    [[LCUpdaterUI sharedUI] updateBadgeWithSnapshot:snapshot];
+                    [[NSNotificationCenter defaultCenter]
+                        postNotificationName:LCUpdaterSnapshotDidRefreshNotification
+                                      object:snapshot];
+                    LCSourceApp *unlocked = nil;
+                    for (LCSourceApp *candidate in snapshot.library) {
+                        BOOL sameSource = key.length &&
+                            [key isEqualToString:LCUpdaterCanonicalJSONSourceKey(
+                                candidate.sourceURL.absoluteString) ?: @""];
+                        BOOL sameApp = bundleIdentifier.length
+                            ? [candidate.bundleIdentifier
+                                  caseInsensitiveCompare:bundleIdentifier] == NSOrderedSame
+                            : [candidate.name isEqualToString:capturedApp.name];
+                        if (sameSource && sameApp) {
+                            unlocked = candidate;
+                            break;
+                        }
+                    }
+                    LCSourceVersion *version = nil;
+                    for (LCSourceVersion *candidate in unlocked.versions) {
+                        if (candidate.downloadURL) {
+                            version = candidate;
+                            break;
+                        }
+                    }
+                    LCUpdaterDismissWaitingAlert(wait, ^{
+                        UIViewController *host3 = weakHost;
+                        if (!host3) { return; }
+                        if (!version) {
+                            UIAlertController *done = [UIAlertController
+                                alertControllerWithTitle:LCLocalized(@"Unlocked")
+                                                 message:message.length ? message
+                                                     : LCLocalized(@"Unlocked. Refresh the source to download.")
+                                          preferredStyle:UIAlertControllerStyleAlert];
+                            [done addAction:[UIAlertAction
+                                actionWithTitle:LCLocalized(@"OK")
+                                          style:UIAlertActionStyleDefault handler:nil]];
+                            LCUpdaterPresentResult(host3, done);
+                            return;
+                        }
+                        LCUpdaterDownloadThenInstall(
+                            host3, unlocked.name, installedVersion,
+                            version.displayVersion, version,
+                            bundleIdentifier.length ? bundleIdentifier
+                                : unlocked.bundleIdentifier,
+                            LCLocalized(@"Install"));
+                        (void)iconURL; (void)iconImage;
+                    });
+                }];
+            }];
+        }, nil);
+    }]];
+    LCUpdaterPresentResult(host, alert);
+}
+
+/// YES when the app is locked and still has no downloadable version:
+/// the action pill is Unlock, not Install/Update.
+static BOOL LCUpdaterAppNeedsUnlock(LCSourceApp *app) {
+    if (!app.locked) { return NO; }
+    for (LCSourceVersion *version in app.versions) {
+        if (version.downloadURL) { return NO; }
+    }
+    return YES;
+}
+
 /// Translation target follows the UI language: Chinese UI gets
 /// Simplified Chinese, English UI gets English.
 static NSString *LCUpdaterTranslationTargetLanguage(void) {
@@ -5176,6 +5363,7 @@ static void LCUpdaterSigSourceApp(NSMutableString *sig, LCSourceApp *app) {
     LCUpdaterSigField(sig, app.sourceName);
     LCUpdaterSigURL(sig, app.sourceURL);
     LCUpdaterSigBool(sig, app.isGitHub);
+    LCUpdaterSigBool(sig, app.locked);
     LCUpdaterSigField(sig, app.gitHubFullName);
     LCUpdaterSigCount(sig, @"versions", app.versions.count);
     for (LCSourceVersion *version in app.versions ?: @[]) {
@@ -5313,6 +5501,7 @@ static void LCUpdaterSigStatuses(NSMutableString *sig, NSString *section,
         LCUpdaterSigDate(sig, status.lastSuccessAt);
         LCUpdaterSigDate(sig, status.lastFailureAt);
         LCUpdaterSigBool(sig, status.isGitHub);
+        LCUpdaterSigBool(sig, status.enabled);
         LCUpdaterSigField(sig, status.gitHubFullName);
         LCUpdaterSigField(sig, status.boundBundleIdentifier);
         LCUpdaterSigCount(sig, @"statusApps", status.apps.count);
@@ -6330,7 +6519,20 @@ typedef NS_ENUM(NSInteger, LCUpdaterVersionsSectionKind) {
     void (^primaryHandler)(void) = nil;
     NSString *latestLine = nil;
     LCSourceVersion *target = [self latestDownloadableVersion];
-    if (target && (_directSource ||
+    if (!target && _directSource &&
+        LCUpdaterAppNeedsUnlock(self.selectedSourceApp)) {
+        primaryTitle = LCLocalized(@"Unlock");
+        __weak typeof(self) weakSelfUnlock = self;
+        LCSourceApp *lockedApp = self.selectedSourceApp;
+        primaryHandler = ^{
+            LCUpdaterVersionsViewController *controller = weakSelfUnlock;
+            if (!controller) return;
+            LCUpdaterPresentUnlock(controller, lockedApp,
+                controller->_installed.version,
+                controller->_bundleIdentifier,
+                controller->_iconURL, controller->_installed.icon);
+        };
+    } else if (target && (_directSource ||
                    _resolution.state == LCUpdaterTargetStateUpdate)) {
         NSString *action = LCUpdaterResolutionActionTitle(
             LCUpdaterResolutionForSingleVersion(target, _installed));
@@ -6742,12 +6944,15 @@ typedef NS_ENUM(NSInteger, LCUpdaterVersionsSectionKind) {
         [cell setTranslateTitle:nil];
         cell.translateHandler = nil;
     }
-    BOOL hasAction = rowResolution.hasAllowedDownload;
+    BOOL needsUnlock = !rowResolution.hasAllowedDownload &&
+        LCUpdaterAppNeedsUnlock(self.selectedSourceApp);
+    BOOL hasAction = rowResolution.hasAllowedDownload || needsUnlock;
     cell.actionButton.hidden = !hasAction;
     cell.actionButton.enabled = hasAction;
     cell.actionButton.accessibilityElementsHidden = !hasAction;
     if (hasAction) {
-        NSString *actionTitle = LCUpdaterResolutionActionTitle(rowResolution);
+        NSString *actionTitle = needsUnlock ? LCLocalized(@"Unlock")
+            : LCUpdaterResolutionActionTitle(rowResolution);
         LCStylePillButton(cell.actionButton, actionTitle, LCUpdaterResolutionActionStyle(rowResolution));
         cell.actionButton.accessibilityLabel = LCLocalizedFormat(@"%@, %@ from %@",
             actionTitle, version.displayVersion, sourceIdentity.accessibleLabel ?: @"");
@@ -6764,9 +6969,20 @@ typedef NS_ENUM(NSInteger, LCUpdaterVersionsSectionKind) {
     NSString *capturedBundle = _bundleIdentifier;
     LCUpdaterSourceDisplayIdentity *capturedIdentity = sourceIdentity;
     NSURL *capturedIconURL = _iconURL;
+    LCSourceApp *capturedLockedApp = self.selectedSourceApp;
+    BOOL capturedNeedsUnlock = needsUnlock;
     cell.actionHandler = ^{
         LCUpdaterVersionsViewController *controller = weakSelf;
-        if (!controller || !capturedResolution.hasAllowedDownload) {
+        if (!controller) {
+            return;
+        }
+        if (capturedNeedsUnlock) {
+            LCUpdaterPresentUnlock(controller, capturedLockedApp,
+                capturedInstalled.version, capturedBundle,
+                capturedIconURL, capturedInstalled.icon);
+            return;
+        }
+        if (!capturedResolution.hasAllowedDownload) {
             return;
         }
         LCUpdaterDownloadThenInstallWithSourceIdentity(
@@ -10150,10 +10366,15 @@ static void LCUpdaterConfigureSourceAppCellWithSourceLabel(
     LCSourceVersion *target = LCUpdaterTargetVersionForResolution(resolution);
     NSString *versionTo = LCUpdaterResolutionVersionString(
         resolution, app.latestVersion.displayVersion ?: LCLocalized(@"No Version Available"));
-    NSString *actionTitle = LCUpdaterResolutionActionTitle(resolution);
+    BOOL needsUnlock = !resolution.hasAllowedDownload &&
+        LCUpdaterAppNeedsUnlock(app);
+    NSString *actionTitle = needsUnlock ? LCLocalized(@"Unlock")
+        : LCUpdaterResolutionActionTitle(resolution);
     NSString *secondary = nil;
     if (!actionTitle.length) {
         secondary = LCUpdaterResolutionHeaderStatus(resolution, installed);
+    } else if (needsUnlock) {
+        secondary = LCLocalized(@"Locked");
     }
     if (installed.icon) {
         [cell applyIcon:installed.icon];
@@ -10172,8 +10393,9 @@ static void LCUpdaterConfigureSourceAppCellWithSourceLabel(
                     : nil
             actionTitle:actionTitle
             actionStyle:LCUpdaterResolutionActionStyle(resolution)];
-    [cell setActionAccessibilityLabel:
-        LCUpdaterInstallAccessibilityLabel(resolution, app.name, versionTo, identity)];
+    [cell setActionAccessibilityLabel:needsUnlock
+        ? LCLocalizedFormat(@"Unlock %@", app.name)
+        : LCUpdaterInstallAccessibilityLabel(resolution, app.name, versionTo, identity)];
     NSString *capturedName = app.name ?: @"";
     NSString *capturedBundle = app.bundleIdentifier.length
         ? app.bundleIdentifier : installed.bundleIdentifier;
@@ -10183,7 +10405,17 @@ static void LCUpdaterConfigureSourceAppCellWithSourceLabel(
     NSURL *capturedIconURL = app.iconURL;
     UIImage *capturedIcon = installed.icon;
     __weak UIViewController *weakController = controller;
-    cell.actionHandler = capturedResolution.hasAllowedDownload
+    LCSourceApp *capturedApp = app;
+    NSString *capturedInstalledVersion = installed.version;
+    cell.actionHandler = needsUnlock
+        ? ^{
+            UIViewController *host = weakController;
+            if (!host) { return; }
+            LCUpdaterPresentUnlock(host, capturedApp,
+                capturedInstalledVersion, capturedBundle,
+                capturedIconURL, capturedIcon);
+        }
+        : (capturedResolution.hasAllowedDownload
         ? ^{
             UIViewController *host = weakController;
             if (!host || !capturedTarget) { return; }
@@ -10196,7 +10428,7 @@ static void LCUpdaterConfigureSourceAppCellWithSourceLabel(
                 capturedBundle,
                 LCUpdaterResolutionActionTitle(capturedResolution),
                 capturedIdentity, capturedIconURL, capturedIcon);
-        } : nil;
+        } : nil);
     cell.accessibilityLabel = LCUpdaterDetailsAccessibilityLabel(
         app.name, versionTo, resolution, installed, nil,
         showSourceName ? identity : nil);
@@ -10696,8 +10928,12 @@ static NSString *LCUpdaterBrowseEntryStableKey(LCSourceApp *app) {
     [_tableRefresh endRefreshing];
     [_collectionRefresh endRefreshing];
     [_topCollapser refreshMetrics];
-    NSArray *sources = [(_snapshot.jsonStatuses ?: @[]) arrayByAddingObjectsFromArray:_snapshot.gitHubStatuses ?: @[]];
-    _sources = [sources sortedArrayUsingComparator:^NSComparisonResult(LCSourceStatus *a, LCSourceStatus *b) {
+    NSArray *allSources = [(_snapshot.jsonStatuses ?: @[]) arrayByAddingObjectsFromArray:_snapshot.gitHubStatuses ?: @[]];
+    NSMutableArray<LCSourceStatus *> *enabledSources = [NSMutableArray array];
+    for (LCSourceStatus *status in allSources) {
+        if (status.enabled) { [enabledSources addObject:status]; }
+    }
+    _sources = [enabledSources sortedArrayUsingComparator:^NSComparisonResult(LCSourceStatus *a, LCSourceStatus *b) {
         return [a.name localizedStandardCompare:b.name];
     }];
     NSMutableArray<NSArray<LCSourceApp *> *> *sortedBySource =
@@ -11659,7 +11895,8 @@ measuredSourceHeadsForCurrentSurfacesWithViewport:(CGFloat)viewport {
                                                                               forIndexPath:indexPath];
     [cell configureName:app.name
                 version:LCUpdaterGridPlainVersion(resolution, version)
-                 status:LCUpdaterResolutionGridStatus(resolution, installed)
+                 status:(!resolution.hasAllowedDownload && LCUpdaterAppNeedsUnlock(app)) ? LCLocalized(@"Unlock")
+                     : LCUpdaterResolutionGridStatus(resolution, installed)
                 iconURL:app.iconURL
                    icon:installed.icon];
     [cell setDetailsAccessibilityLabel:LCUpdaterDetailsAccessibilityLabel(
@@ -12537,6 +12774,9 @@ static NSDictionary<NSString *, Class> *LCConfigBackupWhitelist(void) {
             // credential, so it may be backed up. The token stays out.
             LCUpdaterGitHubAccountDefaultsKey: [NSString class],
             LCUpdaterLanguageDefaultsKey: [NSString class],
+            // Disabled-source list is a preference; the device UDID
+            // and unlocked-source marks are device state, excluded.
+            @"LCAppUpdaterDisabledSources": [NSArray class],
             LCUpdaterSourceRefreshIntervalDefaultsKey: [NSNumber class],
             LCUpdaterAutoCheckIntervalDefaultsKey: [NSNumber class],
             // 1.5.17: per-app archive keep count (NSNumber, 0-3).
@@ -12878,7 +13118,30 @@ static NSDictionary<NSString *, Class> *LCConfigBackupWhitelist(void) {
         return;
     }
     if (!LCUpdaterTranslationAPIKeyRead()) {
-        [self editAPIKey];
+        // Tapping Model must not open the API Key dialog: without a
+        // key the model list cannot be fetched, so offer manual
+        // entry (model can be set first) or setting the key.
+        UIAlertController *alert = [UIAlertController
+            alertControllerWithTitle:LCLocalized(@"Model")
+                             message:LCLocalized(@"Set an API key to load the model list, or enter a model name manually.")
+                      preferredStyle:UIAlertControllerStyleAlert];
+        __weak typeof(self) weakSelf = self;
+        [alert addAction:[UIAlertAction
+            actionWithTitle:LCLocalized(@"Enter Manually")
+                      style:UIAlertActionStyleDefault
+                    handler:^(__unused UIAlertAction *action) {
+            [weakSelf editModelManually];
+        }]];
+        [alert addAction:[UIAlertAction
+            actionWithTitle:LCLocalized(@"Set API Key")
+                      style:UIAlertActionStyleDefault
+                    handler:^(__unused UIAlertAction *action) {
+            [weakSelf editAPIKey];
+        }]];
+        [alert addAction:[UIAlertAction
+            actionWithTitle:LCLocalized(@"Cancel")
+                      style:UIAlertActionStyleCancel handler:nil]];
+        [self presentViewController:alert animated:YES completion:nil];
         return;
     }
     _fetchingModels = YES;
@@ -14598,7 +14861,9 @@ static void LCUpdaterConfirmSourceDeletion(UIViewController *host,
     // (relative). Full times live on the source detail page.
     NSMutableArray *meta = [NSMutableArray array];
     NSString *healthState = LCLocalized(@"Normal");
-    if (status.usedCache) {
+    if (!status.enabled) {
+        healthState = LCLocalized(@"Disabled");
+    } else if (status.usedCache) {
         healthState = LCLocalized(@"Using Cache");
     } else if (status.errorMessage.length) {
         healthState = LCLocalized(@"Failed to Load");
@@ -14921,6 +15186,15 @@ static void LCUpdaterOpenSourceManagement(UITabBarController *tabs) {
         [controller applySnapshot:snapshot];
     }];
 }
+- (void)sourceEnabledToggled:(UISwitch *)toggle {
+    [[LCUpdaterService sharedService] setSourceEnabled:toggle.on
+                                             forStatus:_status];
+    LCUpdaterLightHaptic();
+    [self.tableView reloadData];
+    // Refresh rebuilds the snapshot without (or with) this source:
+    // browse, matching and badge all follow from that.
+    LCUpdaterRefreshAfterSourceChange();
+}
 - (NSInteger)numberOfSectionsInTableView:(UITableView *)tableView {
     return 3;
 }
@@ -14929,7 +15203,7 @@ static void LCUpdaterOpenSourceManagement(UITabBarController *tabs) {
         return 5; // Address, Status, Last Success, Last Failure, Error
     }
     if (section == 1) {
-        return _status.isGitHub ? 3 : 2; // Link (GitHub only) + Retry + Delete
+        return _status.isGitHub ? 4 : 3; // Enabled + Link (GitHub only) + Retry + Delete
     }
     return _status.apps.count > 0 ? (NSInteger)_status.apps.count : 1;
 }
@@ -14970,7 +15244,9 @@ static void LCUpdaterOpenSourceManagement(UITabBarController *tabs) {
         } else if (indexPath.row == 1) {
             cell.textLabel.text = LCLocalized(@"Status");
             NSString *state = LCLocalized(@"Normal");
-            if (_status.usedCache) {
+            if (!_status.enabled) {
+                state = LCLocalized(@"Disabled");
+            } else if (_status.usedCache) {
                 state = LCLocalized(@"Using Cache");
             } else if (_status.errorMessage.length) {
                 state = LCLocalized(@"Failed to Load");
@@ -15008,9 +15284,21 @@ static void LCUpdaterOpenSourceManagement(UITabBarController *tabs) {
         cell.textLabel.textColor = [UIColor labelColor];
         cell.detailTextLabel.text = nil;
         cell.accessoryType = UITableViewCellAccessoryNone;
-        BOOL isBindRow = _status.isGitHub && indexPath.row == 0;
-        BOOL isRetryRow = _status.isGitHub ? (indexPath.row == 1) : (indexPath.row == 0);
-        if (isBindRow) {
+        cell.accessoryView = nil;
+        cell.selectionStyle = UITableViewCellSelectionStyleDefault;
+        BOOL isEnabledRow = indexPath.row == 0;
+        BOOL isBindRow = _status.isGitHub && indexPath.row == 1;
+        BOOL isRetryRow = _status.isGitHub ? (indexPath.row == 2) : (indexPath.row == 1);
+        if (isEnabledRow) {
+            cell.textLabel.text = LCLocalized(@"Enabled");
+            cell.selectionStyle = UITableViewCellSelectionStyleNone;
+            UISwitch *toggle = [[UISwitch alloc] init];
+            toggle.on = _status.enabled;
+            [toggle addTarget:self action:@selector(sourceEnabledToggled:)
+             forControlEvents:UIControlEventValueChanged];
+            toggle.accessibilityLabel = LCLocalized(@"Enabled");
+            cell.accessoryView = toggle;
+        } else if (isBindRow) {
             cell.textLabel.text = LCLocalized(@"Link Installed App");
             cell.textLabel.textColor = [UIColor systemBlueColor];
             cell.detailTextLabel.text = _repo.bundleIdentifier.length ? _repo.bundleIdentifier : LCLocalized(@"Not Linked");
@@ -15033,6 +15321,8 @@ static void LCUpdaterOpenSourceManagement(UITabBarController *tabs) {
             empty.actionHandler = ^{
                 [weakSelf retrySingleSource];
             };
+        } else if (!_status.enabled) {
+            [empty configureSymbol:@"pause.circle" title:LCLocalized(@"Source Disabled") detail:nil actionTitle:nil];
         } else {
             [empty configureSymbol:@"tray" title:LCLocalized(@"No apps in this source") detail:nil actionTitle:nil];
         }
@@ -15047,13 +15337,17 @@ static void LCUpdaterOpenSourceManagement(UITabBarController *tabs) {
 - (void)tableView:(UITableView *)tableView didSelectRowAtIndexPath:(NSIndexPath *)indexPath {
     [tableView deselectRowAtIndexPath:indexPath animated:YES];
     if (indexPath.section == 1) {
-        BOOL isRetryRow = _status.isGitHub ? (indexPath.row == 1) : (indexPath.row == 0);
+        if (indexPath.row == 0) {
+            return; // Enabled switch row
+        }
+        BOOL isRetryRow = _status.isGitHub ? (indexPath.row == 2) : (indexPath.row == 1);
         if (isRetryRow) {
+            if (!_status.enabled) { return; }
             LCUpdaterLightHaptic();
             [self retrySingleSource];
             return;
         }
-        if (_status.isGitHub && indexPath.row == 0) {
+        if (_status.isGitHub && indexPath.row == 1) {
             if (_repo) {
                 LCUpdaterBindViewController *page = [[LCUpdaterBindViewController alloc] initWithRepo:_repo installed:[self installedApps]];
                 [self.navigationController pushViewController:page animated:YES];

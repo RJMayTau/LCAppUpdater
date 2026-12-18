@@ -125,6 +125,12 @@ BOOL LCVersionsAreComparable(NSString * _Nullable a, NSString * _Nullable b);
 @property (nonatomic, strong, nullable) NSURL *sourceURL;
 @property (nonatomic, assign) BOOL isGitHub;
 @property (nonatomic, copy, nullable) NSString *gitHubFullName;
+/// Locked (paid) source app: `lock: 1` with an empty downloadURL
+/// until the source is unlocked for this device's UDID. The UI
+/// shows Unlock instead of Install while no download is available.
+@property (nonatomic, assign) BOOL locked;
+@property (nonatomic, strong, nullable) NSURL *unlockURL;
+@property (nonatomic, strong, nullable) NSURL *payURL;
 @end
 
 @interface LCAppUpdateMatch : NSObject
@@ -158,6 +164,12 @@ BOOL LCVersionsAreComparable(NSString * _Nullable a, NSString * _Nullable b);
 @property (nonatomic, assign) BOOL isGitHub;
 @property (nonatomic, copy, nullable) NSString *gitHubFullName;
 @property (nonatomic, copy, nullable) NSString *boundBundleIdentifier;
+/// User-disabled source: not fetched, its apps are excluded from
+/// browse/matching/badge. The status stays listed so it can be
+/// re-enabled from source detail. Defaults YES.
+@property (nonatomic, assign) BOOL enabled;
+@property (nonatomic, strong, nullable) NSURL *unlockURL;
+@property (nonatomic, strong, nullable) NSURL *payURL;
 @end
 
 @interface LCGitHubRepo : NSObject

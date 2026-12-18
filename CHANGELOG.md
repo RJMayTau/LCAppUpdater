@@ -7,11 +7,16 @@ kept in the language they were originally written in (Chinese).
 
 ## Unreleased (development)
 
-- Current development version: 1.5.23-beta.7. Latest stable release: 1.5.22.
+- Current development version: 1.5.23-beta.8. Latest stable release: 1.5.22.
 - Beta builds are published as GitHub prereleases and are only offered to
   users who enable the beta channel in Settings (see README).
 
 开发版变更（未发布，随 1.5.23 测试版迭代）：
+
+- **1.5.23-beta.8**：锁定（付费）源解锁：lock 应用显示「解锁」而非「安装」，
+  输入 UDID + 解锁码兑换（unlockURL + udid/code），成功后带 UDID 刷新源并
+  直接下载；源详情新增启用/禁用开关，禁用源不刷新、不浏览、不计角标；
+  修复翻译设置点 Model 误弹 API Key 输入框。
 
 - **beta.7 审查修复**：翻译 Key 改为绑定完整 origin（协议/主机/端口/路径），
   配置恢复把同主机降级为 http 或改端口/路径时不再发送 Key；Keychain 写入失败

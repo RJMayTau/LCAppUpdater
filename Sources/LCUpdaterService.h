@@ -42,6 +42,26 @@ NSTimeInterval LCUpdaterSourceCacheTTL(void);
 - (void)removeGitHubRepo:(LCGitHubRepo *)repo;
 - (void)saveGitHubRepo:(LCGitHubRepo *)repo;
 
+/// Source enable/disable: a disabled source is not fetched and its
+/// apps are excluded from browse, matching and the badge; it stays
+/// in the status list (enabled=NO, no apps) so it can be re-enabled.
+- (BOOL)isSourceEnabled:(LCSourceStatus *)status;
+- (void)setSourceEnabled:(BOOL)enabled forStatus:(LCSourceStatus *)status;
+
+/// Locked (paid) sources: the device UDID the user entered for
+/// unlocking (stored locally; sent only to sources the user
+/// unlocked, as ?udid= on refresh, and to their unlockURL).
+- (nullable NSString *)deviceUDID;
+/// Redeem an unlock code: GET unlockURL + udid + &code=. On success
+/// the UDID is stored and the source is marked so refreshes carry
+/// ?udid= (which is what makes downloadURLs appear). Completion on
+/// the main queue; message is the server's msg when present.
+- (void)redeemUnlockCode:(NSString *)code
+                    udid:(NSString *)udid
+               unlockURL:(NSURL *)unlockURL
+               sourceURL:(nullable NSURL *)sourceURL
+              completion:(void (^)(BOOL success, NSString * _Nullable message))completion;
+
 /// Manual app bindings (1.5.1): an installed app with no automatic
 /// bundle-ID match can be bound to a source. Stored in NSUserDefaults
 /// under LCAppUpdaterAppBindings, keyed by lowercase bundle ID; value
