@@ -947,16 +947,39 @@ static NSString *LCFormatSize(NSNumber *size) {
     if (!size) {
         return nil;
     }
-    // Instance formatter in the UI language: the class convenience
-    // method follows the system locale ("126 字节" in the English UI).
-    static NSByteCountFormatter *fmt;
-    static dispatch_once_t once;
-    dispatch_once(&once, ^{
-        fmt = [[NSByteCountFormatter alloc] init];
-        fmt.countStyle = NSByteCountFormatterCountStyleFile;
-        fmt.locale = [NSLocale localeWithLocaleIdentifier:LCUpdaterUsesEnglish() ? @"en_US" : @"zh_CN"];
-    });
-    return [fmt stringFromByteCount:size.longLongValue];
+    // Manual formatting in the UI language: NSByteCountFormatter has no
+    // locale property on this SDK and follows the system locale
+    // ("126 字节" in the English UI). Decimal (1000-based) units, as in
+    // NSByteCountFormatterCountStyleFile; unit symbols are shared, only
+    // the byte word differs ("126 bytes" / "126 字节").
+    long long bytes = MAX(size.longLongValue, 0LL);
+    if (bytes < 1000) {
+        if (LCUpdaterUsesEnglish()) {
+            return [NSString stringWithFormat:@"%lld %@", bytes,
+                    bytes == 1 ? @"byte" : @"bytes"];
+        }
+        return [NSString stringWithFormat:@"%lld 字节", bytes];
+    }
+    static NSString * const units[] = {@"KB", @"MB", @"GB", @"TB", @"PB"};
+    double value = (double)bytes;
+    NSUInteger unit = 0;
+    while (value >= 1000.0 && unit < sizeof(units) / sizeof(units[0])) {
+        value /= 1000.0;
+        unit++;
+    }
+    // One decimal below 100 (trimmed when whole: "1.6 MB", "46 KB"),
+    // integer at/above 100 ("460 KB"). Promote on rounding overflow
+    // (999950 bytes -> "1 MB", not "1000 KB").
+    double rounded = value >= 100.0 ? round(value) : round(value * 10.0) / 10.0;
+    if (rounded >= 1000.0 && unit < sizeof(units) / sizeof(units[0])) {
+        value /= 1000.0;
+        unit++;
+        rounded = round(value * 10.0) / 10.0;
+    }
+    if (rounded == floor(rounded)) {
+        return [NSString stringWithFormat:@"%.0f %@", rounded, units[unit - 1]];
+    }
+    return [NSString stringWithFormat:@"%.1f %@", rounded, units[unit - 1]];
 }
 
 static NSString *LCFormatDateTime(NSDate *date) {
