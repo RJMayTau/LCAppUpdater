@@ -1,13 +1,4 @@
 #!/bin/sh
-# TEMP CI DIAGNOSTIC (revert): surface failure tail as annotations.
-if [ -z "${LC_CI_DIAG:-}" ]; then
-  LC_CI_DIAG=1 sh "$0" > /tmp/run_tests.log 2>&1
-  status=$?
-  if [ "$status" -ne 0 ]; then
-    tail -n 80 /tmp/run_tests.log | while IFS= read -r line; do echo "::error::$line"; done
-  fi
-  exit "$status"
-fi
 set -eu
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"

@@ -13,6 +13,16 @@ fi
 
 mkdir -p "$(dirname "$OUT")"
 
+# TEMP CI DIAGNOSTIC (revert)
+if [ -z "${LC_CI_DIAG:-}" ]; then
+  LC_CI_DIAG=1 sh "$0" "$@" > /tmp/dylib_build.log 2>&1
+  status=$?
+  if [ "$status" -ne 0 ]; then
+    grep -E "error:|warning: .*\[-W" /tmp/dylib_build.log | head -n 40 | while IFS= read -r line; do echo "::error::$line"; done
+    tail -n 20 /tmp/dylib_build.log | while IFS= read -r line; do echo "::error::$line"; done
+  fi
+  exit "$status"
+fi
 # shellcheck disable=SC2046
 xcrun clang \
   -arch arm64 \
