@@ -3,66 +3,153 @@
 //
 // Scheme: the user brings their own OpenAI-compatible API key. The
 // key lives in the Keychain (service "LCAppUpdater", account
-// "TranslationAPIKey", AfterFirstUnlockThisDeviceOnly; UserDefaults
-// fallback only when the Keychain is unavailable in the host
-// process, same as the GitHub token). Base URL and model are plain
-// preferences. Translations are cached on disk keyed by
-// SHA-256(model + target language + source text), so re-opening the
-// same notes never re-bills the user's key.
+// "TranslationAPIKey.<provider>", AfterFirstUnlockThisDeviceOnly;
+// UserDefaults fallback only when the Keychain is unavailable in
+// the host process, same as the GitHub token).
+//
+// Host binding (the key must never reach a host the user did not
+// enter it for):
+//   * Preset providers (openai/deepseek/qwen) ALWAYS use their
+//     preset base URL. Any stored base URL is ignored while a
+//     preset is selected, so a config-backup restore (which writes
+//     provider/base/model defaults directly) cannot redirect a
+//     preset provider's key.
+//   * The custom provider uses only the explicitly stored custom
+//     base URL. An empty custom base means NO endpoint (nil) —
+//     there is never a fallback to api.openai.com.
+//   * When a key is written, the effective base host at that
+//     moment is recorded per provider in UserDefaults
+//     (LCAppUpdaterTranslationKeyHost.<provider> — deliberately
+//     NOT part of any config-backup whitelist). A key is only
+//     returned while the current effective host still matches the
+//     bound host (case-insensitive). Missing/mismatched binding
+//     reads as "no key"; the user re-enters the key for the new
+//     host. Changing the custom base host therefore invalidates
+//     the saved custom key until it is re-entered, and a key
+//     entered before any custom base URL is set stays unusable
+//     until re-entered after the base URL exists.
+//   * Redirects that change host/port or downgrade https->http
+//     have the Authorization header stripped before following.
+//
+// Models are per provider (LCAppUpdaterTranslationModel.<provider>;
+// defaults gpt-4o-mini / deepseek-chat / qwen-turbo; custom has no
+// default). Translations are cached on disk keyed by
+// SHA-256(provider + model + target language + source text), so
+// re-opening the same notes never re-bills the user's key, and the
+// same model name on two providers never collides. Truncated
+// (finish_reason=length) output is an error and is never cached.
 
 #import <Foundation/Foundation.h>
 
 NS_ASSUME_NONNULL_BEGIN
 
-/// API key (trimmed), or nil when none is saved.
+/// Saved API key for the current provider (trimmed), or nil when
+/// none is saved OR the key's bound host does not match the
+/// current effective base host (see host binding above).
 NSString * _Nullable LCUpdaterTranslationAPIKeyRead(void);
-/// Save a key (nil/empty clears both stores).
+/// Save a key for the current provider, binding it to the current
+/// effective base host (nil/empty clears the key, its host
+/// binding, and any legacy single-account storage). A key saved
+/// while there is no effective base URL (custom provider with no
+/// base) is stored unbound and reads back as nil until re-entered
+/// once a base URL exists.
 void LCUpdaterTranslationAPIKeyWrite(NSString * _Nullable key);
 
-/// OpenAI-compatible base URL, default https://api.openai.com/v1.
-NSString *LCUpdaterTranslationBaseURL(void);
+/// Effective OpenAI-compatible base URL: the preset URL for
+/// preset providers (stored base ignored), the explicitly stored
+/// custom base for the custom provider, or nil when the custom
+/// provider has no (valid) base configured. Never falls back to
+/// another provider's host.
+NSString * _Nullable LCUpdaterTranslationBaseURL(void);
+/// Set the base URL. Behaviour:
+///   * Empty while a preset is selected: no-op (stays on the
+///     preset; any stored custom base is preserved untouched).
+///   * Empty while custom is selected: clears the custom base.
+///   * A URL equal to the current preset's base while that preset
+///     is selected: no-op (stays on the preset, stored custom
+///     base preserved).
+///   * Any other valid URL while a preset is selected: switches
+///     the provider to custom and stores the URL as the custom
+///     base (the preset's key stays bound to the preset host and
+///     is not sent to the new host).
+///   * While custom is selected: stores the URL as the custom
+///     base, even if it equals some preset's base.
+///   * Invalid URLs (non-http(s), no host, userinfo, query, or
+///     fragment) are rejected: no-op, nothing is stored.
 void LCUpdaterTranslationSetBaseURL(NSString * _Nullable url);
 
-/// Model name, default gpt-4o-mini.
-NSString *LCUpdaterTranslationModel(void);
+/// Model for the current provider: the per-provider saved model,
+/// else the provider default (openai gpt-4o-mini, deepseek
+/// deepseek-chat, qwen qwen-turbo), else nil (custom with no
+/// model chosen — translation then fails until one is set).
+NSString * _Nullable LCUpdaterTranslationModel(void);
+/// Save a model for the current provider only (nil/empty clears
+/// the saved value, reverting to the provider default / nil).
 void LCUpdaterTranslationSetModel(NSString * _Nullable model);
 
 /// Provider presets: @"openai" / @"deepseek" / @"qwen" / @"custom".
-/// Selecting one sets the base URL; the API key is stored per
-/// provider so switching providers does not clobber keys.
+/// Unknown stored values (e.g. from a config-backup restore) read
+/// as @"custom"; with nothing stored, a stored base matching a
+/// preset derives that preset, any other stored base derives
+/// custom, and no stored base defaults to openai. Selecting a
+/// provider never rewrites the stored custom base URL; the API
+/// key and model are stored per provider so switching providers
+/// does not clobber them.
 NSString *LCUpdaterTranslationProvider(void);
-void LCUpdaterTranslationSetProvider(NSString *provider);
-NSString *LCUpdaterTranslationProviderBaseURL(NSString *provider);
+void LCUpdaterTranslationSetProvider(NSString * _Nullable provider);
+/// Preset base URL for a provider, or nil for custom/unknown.
+NSString * _Nullable LCUpdaterTranslationProviderBaseURL(NSString * _Nullable provider);
 
 /// Fetch model ids from GET {base}/models with the saved key.
-/// Completion on the main queue; ids sorted, error user-presentable.
+/// Provider/base/key are captured when the call starts. Completion
+/// on the main queue; ids sorted, error user-presentable. Fails
+/// without a request when there is no effective base URL or no
+/// host-bound key.
 void LCUpdaterTranslationFetchModels(
     void (^completion)(NSArray<NSString *> * _Nullable models,
                        NSString * _Nullable errorMessage));
 
 /// Normalized chat-completions endpoint for a base URL (adds
-/// /chat/completions unless already present; nil when invalid).
-NSURL * _Nullable LCUpdaterTranslationEndpoint(NSString *baseURL);
+/// /chat/completions unless already present; nil when invalid:
+/// non-http(s), no host, or userinfo/query/fragment present).
+NSURL * _Nullable LCUpdaterTranslationEndpoint(NSString * _Nullable baseURL);
 
-/// Cache key for a translation (stable across launches).
-NSString *LCUpdaterTranslationCacheKey(NSString *text, NSString *model,
-                                       NSString *targetLanguage);
+/// Cache key for a translation (stable across launches; includes
+/// the provider so identical model names on different providers
+/// do not collide).
+NSString *LCUpdaterTranslationCacheKey(NSString *text,
+                                       NSString * _Nullable provider,
+                                       NSString * _Nullable model,
+                                       NSString * _Nullable targetLanguage);
 
 /// Extract translated text from a chat-completions response body;
-/// nil + error message when the body is an API error / malformed.
-NSString * _Nullable LCUpdaterTranslationParseResponse(NSData *data,
+/// nil + error message when the body is an API error, malformed,
+/// empty, or truncated (finish_reason=length). Content may be a
+/// string or an array of text parts, which are joined.
+NSString * _Nullable LCUpdaterTranslationParseResponse(NSData * _Nullable data,
                                                        NSString * _Nullable * _Nullable errorMessage);
 
-/// Cached translation for text into targetLanguage, or nil.
+/// Extract sorted model ids from a GET /models response body;
+/// nil + error message when the body is an API error or malformed
+/// (data must be an array; entries without a string id are
+/// skipped, and a body yielding no ids is an error).
+NSArray<NSString *> * _Nullable LCUpdaterTranslationParseModels(NSData * _Nullable data,
+                                                                NSString * _Nullable * _Nullable errorMessage);
+
+/// Cached translation for text into targetLanguage under the
+/// current provider/model, or nil.
 NSString * _Nullable LCUpdaterTranslationCached(NSString *text,
-                                                NSString *targetLanguage);
+                                                NSString * _Nullable targetLanguage);
 /// Drop every cached translation.
 void LCUpdaterTranslationClearCache(void);
 
-/// Translate text (cache first). Completion on the main queue.
-/// Errors are user-presentable messages (no key configured, HTTP
-/// status, API error text); the key is never logged.
-void LCUpdaterTranslateText(NSString *text, NSString *targetLanguage,
+/// Translate text (cache first). Provider/base/key/model are
+/// captured when the call starts, and the result is cached under
+/// the captured provider+model even if settings change mid-flight.
+/// Completion on the main queue. Errors are user-presentable
+/// messages (no base URL / model / key configured, HTTP status,
+/// API error text, truncated output); the key is never logged.
+void LCUpdaterTranslateText(NSString *text, NSString * _Nullable targetLanguage,
                             void (^completion)(NSString * _Nullable translated,
                                                NSString * _Nullable errorMessage));
 

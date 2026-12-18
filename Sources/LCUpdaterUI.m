@@ -51,6 +51,12 @@ static void LCUpdaterPresentWaitingAlert(UIViewController *host,
                                          void (^start)(void),
                                          void (^onFailure)(void));
 static UIViewController *LCUpdaterPresentableHost(UIViewController *host);
+static void LCUpdaterPresentResult(UIViewController *host,
+                                   UIViewController *result);
+static void LCUpdaterPushChoiceWhenFree(UIViewController *host,
+                                        NSString *title,
+                                        NSArray<NSString *> *options,
+                                        void (^onSelect)(NSInteger index));
 
 /// Resolve a caller-supplied host to the controller that can actually
 /// present right now: descend tab/navigation containers to their
@@ -108,8 +114,12 @@ static UIViewController *LCUpdaterPresentableHost(UIViewController *host) {
 /// the completion dismisses the waiting alert; entries older than
 /// three minutes are treated as abandoned (completion never fired)
 /// so a hung operation cannot block retries forever.
-static NSMutableDictionary<NSString *, NSDate *> *LCUpdaterWaitingOperations(void) {
-    static NSMutableDictionary<NSString *, NSDate *> *operations;
+// Values are [token, startDate]: after the 180s abandonment expiry a
+// retry replaces the entry, and the abandoned operation's late
+// completion must not release the retry's guard — End only removes
+// the entry when its token still matches the alert's token.
+static NSMutableDictionary<NSString *, NSArray *> *LCUpdaterWaitingOperations(void) {
+    static NSMutableDictionary<NSString *, NSArray *> *operations;
     static dispatch_once_t once;
     dispatch_once(&once, ^{
         operations = [NSMutableDictionary dictionary];
@@ -117,30 +127,89 @@ static NSMutableDictionary<NSString *, NSDate *> *LCUpdaterWaitingOperations(voi
     return operations;
 }
 static char kLCUpdaterWaitingKeyAssociation;
+static char kLCUpdaterWaitingTokenAssociation;
 static BOOL LCUpdaterBeginWaitingOperation(NSString *key, UIViewController *alert) {
     if (!key.length || !alert) {
         return NO;
     }
-    NSMutableDictionary<NSString *, NSDate *> *operations =
+    NSMutableDictionary<NSString *, NSArray *> *operations =
         LCUpdaterWaitingOperations();
-    NSDate *started = operations[key];
+    NSArray *existing = operations[key];
+    NSDate *started = existing.count > 1 ? existing[1] : nil;
     if (started && [started timeIntervalSinceNow] > -180) {
         LCUpdaterLog(@"Waiting operation already in flight, ignoring re-entry: %@", key);
         return NO;
     }
-    operations[key] = [NSDate date];
+    NSString *token = [NSUUID UUID].UUIDString;
+    operations[key] = @[token, [NSDate date]];
     objc_setAssociatedObject(alert, &kLCUpdaterWaitingKeyAssociation,
                              key, OBJC_ASSOCIATION_COPY_NONATOMIC);
+    objc_setAssociatedObject(alert, &kLCUpdaterWaitingTokenAssociation,
+                             token, OBJC_ASSOCIATION_COPY_NONATOMIC);
     return YES;
 }
 static void LCUpdaterEndWaitingOperation(UIViewController *alert) {
     NSString *key = objc_getAssociatedObject(alert,
                                              &kLCUpdaterWaitingKeyAssociation);
+    NSString *token = objc_getAssociatedObject(alert,
+                                               &kLCUpdaterWaitingTokenAssociation);
     if (key.length) {
-        [LCUpdaterWaitingOperations() removeObjectForKey:key];
+        NSArray *existing = LCUpdaterWaitingOperations()[key];
+        if (existing.count && [existing[0] isEqual:token]) {
+            [LCUpdaterWaitingOperations() removeObjectForKey:key];
+        }
         objc_setAssociatedObject(alert, &kLCUpdaterWaitingKeyAssociation,
                                  nil, OBJC_ASSOCIATION_COPY_NONATOMIC);
+        objc_setAssociatedObject(alert, &kLCUpdaterWaitingTokenAssociation,
+                                 nil, OBJC_ASSOCIATION_COPY_NONATOMIC);
     }
+}
+
+/// Present a result (alert / sheet) without dropping it when the
+/// page already shows something. Waiting cards are cancellable
+/// while work continues, so by completion time the user may have
+/// opened another modal or alert: presenting from the covered page
+/// silently fails and the result is lost. Resolve the topmost
+/// presentable host (descends the presented chain, so the result
+/// lands on top of a sheet); if that host is an alert or mid
+/// transition, retry for up to ~30s until it frees up.
+static void LCUpdaterPresentResultAttempt(UIViewController *host,
+                                          UIViewController *result,
+                                          NSUInteger attempt) {
+    if (!result || result.presentingViewController) {
+        return;
+    }
+    UIViewController *presenter = LCUpdaterPresentableHost(host) ?:
+        LCUpdaterPresentableHost(nil);
+    BOOL busy = !presenter ||
+        [presenter isKindOfClass:[UIAlertController class]] ||
+        presenter.presentedViewController != nil ||
+        presenter.isBeingPresented || presenter.isBeingDismissed ||
+        !presenter.view.window;
+    if (busy) {
+        if (attempt < 100) {
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW,
+                                         (int64_t)(0.3 * NSEC_PER_SEC)),
+                           dispatch_get_main_queue(), ^{
+                LCUpdaterPresentResultAttempt(host, result, attempt + 1);
+            });
+        } else {
+            LCUpdaterLog(@"Result not presented (host busy for 30s): %@",
+                         result.title ?: NSStringFromClass([result class]));
+        }
+        return;
+    }
+    __weak UIViewController *weakPresenter = presenter;
+    [presenter presentViewController:result animated:YES completion:^{
+        if (weakPresenter.presentedViewController != result &&
+            !result.presentingViewController && attempt < 100) {
+            LCUpdaterPresentResultAttempt(host, result, attempt + 1);
+        }
+    }];
+}
+static void LCUpdaterPresentResult(UIViewController *host,
+                                   UIViewController *result) {
+    LCUpdaterPresentResultAttempt(host, result, 0);
 }
 
 /// Present a waiting alert and only then start its work. If the host
@@ -2545,7 +2614,13 @@ static void LCUpdaterPresentConfirmSheetAttempt(UIViewController *host,
         BOOL dismissing = host.presentedViewController.isBeingDismissed ||
             presenter.presentedViewController.isBeingDismissed ||
             presenter.isBeingDismissed;
-        if (dismissing && attempt < 10) {
+        // An alert on top (user opened one after cancelling the
+        // download/waiting card) is not dismissing yet: wait for it
+        // instead of resolving the confirmation as cancelled and
+        // losing the install step. ~10s cap, then cancel as before.
+        if ((dismissing ||
+             [presenter isKindOfClass:[UIAlertController class]]) &&
+            attempt < 100) {
             dispatch_after(dispatch_time(DISPATCH_TIME_NOW,
                                          (int64_t)(0.1 * NSEC_PER_SEC)),
                            dispatch_get_main_queue(), ^{
@@ -3350,18 +3425,11 @@ static void LCUpdaterDownloadThenInstallWithOptions(UIViewController *host,
                 }
                 endFlow();
                 LCUpdaterDismissWaitingAlert(alert, ^{
-                    UIViewController *presenter =
-                        LCUpdaterPresentableHost(weakHost) ?:
-                        LCUpdaterPresentableHost(nil);
-                    if (!presenter ||
-                        [presenter isKindOfClass:[UIAlertController class]]) {
-                        return;
-                    }
                     UIAlertController *failed = [UIAlertController alertControllerWithTitle:LCLocalized(@"Download Failed")
                                                                                     message:error.localizedDescription
                                                                              preferredStyle:UIAlertControllerStyleAlert];
                     [failed addAction:[UIAlertAction actionWithTitle:LCLocalized(@"OK") style:UIAlertActionStyleDefault handler:nil]];
-                    [presenter presentViewController:failed animated:YES completion:nil];
+                    LCUpdaterPresentResult(weakHost, failed);
                 });
                 return;
             }
@@ -3374,18 +3442,11 @@ static void LCUpdaterDownloadThenInstallWithOptions(UIViewController *host,
                 endFlow();
                 if (!valid) {
                     LCUpdaterDismissWaitingAlert(alert, ^{
-                        UIViewController *presenter =
-                            LCUpdaterPresentableHost(weakHost) ?:
-                            LCUpdaterPresentableHost(nil);
-                        if (!presenter ||
-                            [presenter isKindOfClass:[UIAlertController class]]) {
-                            return;
-                        }
                         UIAlertController *failed = [UIAlertController alertControllerWithTitle:LCLocalized(@"Download Failed")
                                                                                         message:LCLocalized(@"The downloaded content does not match its source. It was not handed to LiveContainer.")
                                                                                  preferredStyle:UIAlertControllerStyleAlert];
                         [failed addAction:[UIAlertAction actionWithTitle:LCLocalized(@"OK") style:UIAlertActionStyleDefault handler:nil]];
-                        [presenter presentViewController:failed animated:YES completion:nil];
+                        LCUpdaterPresentResult(weakHost, failed);
                     });
                     return;
                 }
@@ -5626,9 +5687,11 @@ static NSString *LCUpdaterInstallAccessibilityLabel(LCUpdaterTargetResolution *r
 /// that present alerts or dismiss their own page act on the host page
 /// again instead of underneath the choice list. Falls back to a
 /// modal presentation when the host has no navigation controller.
-static void LCUpdaterPushChoice(UIViewController *host, NSString *title,
-                                NSArray<NSString *> *options,
-                                void (^onSelect)(NSInteger index)) {
+static void LCUpdaterPushChoiceAttempt(UIViewController *host, NSString *title,
+                                       NSArray<NSString *> *options,
+                                       void (^onSelect)(NSInteger index),
+                                       NSUInteger attempt,
+                                       NSUInteger maxAttempts) {
     if (!host || options.count == 0 || !onSelect) {
         return;
     }
@@ -5645,6 +5708,22 @@ static void LCUpdaterPushChoice(UIViewController *host, NSString *title,
         (visible != host &&
          ![host isKindOfClass:[UINavigationController class]] &&
          ![host isKindOfClass:[UITabBarController class]])) {
+        // A choice page already up is a double-tap: never queue a
+        // second one. Other busy states (alert/modal up after the
+        // user cancelled a waiting card) retry briefly; the
+        // WhenFree variant waits ~30s for waiting-card completions
+        // whose next step is this choice.
+        if (![visible isKindOfClass:[LCUpdaterChoiceViewController class]] &&
+            attempt < maxAttempts) {
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW,
+                                         (int64_t)(0.3 * NSEC_PER_SEC)),
+                           dispatch_get_main_queue(), ^{
+                LCUpdaterPushChoiceAttempt(host, title, options, onSelect,
+                                           attempt + 1, maxAttempts);
+            });
+        } else if (maxAttempts > 10) {
+            LCUpdaterLog(@"Choice not presented (host busy): %@", title);
+        }
         return;
     }
     __block BOOL handled = NO;
@@ -5699,6 +5778,17 @@ static void LCUpdaterPushChoice(UIViewController *host, NSString *title,
             [[UINavigationController alloc] initWithRootViewController:choice];
         [visible presentViewController:navigation animated:YES completion:nil];
     }
+}
+static void LCUpdaterPushChoice(UIViewController *host, NSString *title,
+                                NSArray<NSString *> *options,
+                                void (^onSelect)(NSInteger index)) {
+    LCUpdaterPushChoiceAttempt(host, title, options, onSelect, 0, 3);
+}
+static void LCUpdaterPushChoiceWhenFree(UIViewController *host,
+                                        NSString *title,
+                                        NSArray<NSString *> *options,
+                                        void (^onSelect)(NSInteger index)) {
+    LCUpdaterPushChoiceAttempt(host, title, options, onSelect, 0, 100);
 }
 
 
@@ -8243,7 +8333,7 @@ static void LCUpdaterApplySearchSuggestions(UISearchController *search) {
             preferredStyle:UIAlertControllerStyleAlert];
         [result addAction:[UIAlertAction actionWithTitle:LCLocalized(@"OK")
             style:UIAlertActionStyleDefault handler:nil]];
-        [controller presentViewController:result animated:YES completion:nil];
+        LCUpdaterPresentResult(controller, result);
     }];
     confirm.enabled = plan.links.count > 0;
     [alert addAction:confirm];
@@ -12132,15 +12222,28 @@ static NSString *LCUpdaterJoinSentences(NSString *first, NSString *second) {
 /// Returns YES only when the prompt was actually presented, so callers can
 /// avoid marking a one-per-session prompt as consumed when the host is busy.
 static BOOL LCUpdaterShowRestartPrompt(UIViewController *host, NSString *message) {
+    // Queued-or-shown dedupe: completions after a cancelled waiting
+    // card can land while another modal/alert is up. PresentResult
+    // waits for a free host instead of dropping the prompt (the old
+    // host-busy return lost it); a second prompt while one is
+    // queued/shown is the same restart notice, so report success.
+    static BOOL restartPromptQueuedOrShown = NO;
+    if (restartPromptQueuedOrShown) {
+        return YES;
+    }
     UIViewController *presenter = LCUpdaterHostTopViewController() ?: host;
-    if (!presenter || presenter.presentedViewController) {
+    if (!presenter) {
         return NO;
     }
+    restartPromptQueuedOrShown = YES;
     UIAlertController *alert = [UIAlertController alertControllerWithTitle:LCLocalized(@"Restart Required")
                                                                    message:message
                                                             preferredStyle:UIAlertControllerStyleAlert];
-    [alert addAction:[UIAlertAction actionWithTitle:LCLocalized(@"Later") style:UIAlertActionStyleCancel handler:nil]];
+    [alert addAction:[UIAlertAction actionWithTitle:LCLocalized(@"Later") style:UIAlertActionStyleCancel handler:^(__unused UIAlertAction *action) {
+        restartPromptQueuedOrShown = NO;
+    }]];
     [alert addAction:[UIAlertAction actionWithTitle:LCLocalized(@"Restart Now") style:UIAlertActionStyleDefault handler:^(__unused UIAlertAction *action) {
+        restartPromptQueuedOrShown = NO;
         NSError *error = nil;
         if (![[LCUpdaterSelfUpdate sharedUpdater] restartLiveContainer:&error]) {
             UIViewController *top = LCUpdaterHostTopViewController() ?: presenter;
@@ -12148,10 +12251,10 @@ static BOOL LCUpdaterShowRestartPrompt(UIViewController *host, NSString *message
                                                                          message:error.localizedDescription ?: LCLocalized(@"Remove LiveContainer from the app switcher, then open it again.")
                                                                   preferredStyle:UIAlertControllerStyleAlert];
             [fail addAction:[UIAlertAction actionWithTitle:LCLocalized(@"OK") style:UIAlertActionStyleDefault handler:nil]];
-            [top presentViewController:fail animated:YES completion:nil];
+            LCUpdaterPresentResult(top, fail);
         }
     }]];
-    [presenter presentViewController:alert animated:YES completion:nil];
+    LCUpdaterPresentResult(presenter, alert);
     return YES;
 }
 
@@ -12198,7 +12301,7 @@ static void LCUpdaterStartPluginInstall(UIViewController *host,
                                                                             message:message
                                                                      preferredStyle:UIAlertControllerStyleAlert];
             [result addAction:[UIAlertAction actionWithTitle:LCLocalized(@"OK") style:UIAlertActionStyleDefault handler:nil]];
-            [top presentViewController:result animated:YES completion:nil];
+            LCUpdaterPresentResult(top, result);
         });
     }];
 }
@@ -12353,10 +12456,17 @@ static NSDictionary<NSString *, Class> *LCConfigBackupWhitelist(void) {
             // the GitHub token above.
             LCUpdaterNotifyUpdatesDefaultsKey: [NSNumber class],
             // Translation provider/base/model are preferences; the
-            // API key itself is a credential and stays out.
+            // API key itself is a credential and stays out, as does
+            // the per-provider key host binding — restoring a base
+            // URL must never redirect a stored key to a new host
+            // (the key only reads back when the effective host
+            // matches the host it was entered for).
             @"LCAppUpdaterTranslationProvider": [NSString class],
             @"LCAppUpdaterTranslationBaseURL": [NSString class],
-            @"LCAppUpdaterTranslationModel": [NSString class],
+            @"LCAppUpdaterTranslationModel.openai": [NSString class],
+            @"LCAppUpdaterTranslationModel.deepseek": [NSString class],
+            @"LCAppUpdaterTranslationModel.qwen": [NSString class],
+            @"LCAppUpdaterTranslationModel.custom": [NSString class],
             kPillSideKey: [NSNumber class],
             kPillYKey: [NSNumber class],
         };
@@ -12620,11 +12730,14 @@ static NSDictionary<NSString *, Class> *LCConfigBackupWhitelist(void) {
             ? LCLocalized(@"Saved") : LCLocalized(@"Not configured");
     } else if (indexPath.row == 2) {
         cell.textLabel.text = LCLocalized(@"API Base URL");
-        cell.detailTextLabel.text = LCUpdaterTranslationBaseURL();
+        cell.detailTextLabel.text = LCUpdaterTranslationBaseURL()
+            ?: LCLocalized(@"Not configured");
     } else {
         cell.textLabel.text = LCLocalized(@"Model");
         cell.detailTextLabel.text = _fetchingModels
-            ? LCLocalized(@"Loading Models…") : LCUpdaterTranslationModel();
+            ? LCLocalized(@"Loading Models…")
+            : (LCUpdaterTranslationModel()
+                   ?: LCLocalized(@"Not configured"));
         cell.selectionStyle = _fetchingModels
             ? UITableViewCellSelectionStyleNone
             : UITableViewCellSelectionStyleDefault;
@@ -12673,6 +12786,7 @@ static NSDictionary<NSString *, Class> *LCConfigBackupWhitelist(void) {
     }
     _fetchingModels = YES;
     [self.tableView reloadData];
+    NSString *providerAtStart = LCUpdaterTranslationProvider();
     __weak typeof(self) weakSelf = self;
     LCUpdaterTranslationFetchModels(^(NSArray<NSString *> *models,
                                       NSString *error) {
@@ -12682,6 +12796,12 @@ static NSDictionary<NSString *, Class> *LCConfigBackupWhitelist(void) {
         }
         controller->_fetchingModels = NO;
         [controller.tableView reloadData];
+        if (![LCUpdaterTranslationProvider() isEqualToString:providerAtStart]) {
+            // Provider switched while fetching: these models belong
+            // to the previous provider; never save one as the new
+            // provider's model.
+            return;
+        }
         if (!models.count) {
             UIAlertController *alert = [UIAlertController
                 alertControllerWithTitle:LCLocalized(@"Could Not Load Models")
@@ -12722,7 +12842,34 @@ static NSDictionary<NSString *, Class> *LCConfigBackupWhitelist(void) {
     }];
 }
 
+- (void)editBaseURLWithCompletion:(void (^)(void))completion {
+    __weak typeof(self) weakSelf = self;
+    [self editTextWithTitle:LCLocalized(@"API Base URL")
+                      value:LCUpdaterTranslationBaseURL()
+                     secure:NO
+                       save:^(NSString *value) {
+        LCUpdaterTranslationSetBaseURL(value);
+        if (completion && LCUpdaterTranslationBaseURL()) {
+            // Next alert after this one dismisses.
+            dispatch_async(dispatch_get_main_queue(), ^{
+                (void)weakSelf;
+                completion();
+            });
+        }
+    }];
+}
+
 - (void)editAPIKey {
+    if (!LCUpdaterTranslationBaseURL()) {
+        // Custom provider with no base URL yet: the key binds to
+        // the host it is entered for, so set the base first —
+        // entering a key now would have nowhere safe to send it.
+        __weak typeof(self) weakSelf = self;
+        [self editBaseURLWithCompletion:^{
+            [weakSelf editAPIKey];
+        }];
+        return;
+    }
     __weak typeof(self) weakSelf = self;
     [self editTextWithTitle:@"API Key"
                       value:LCUpdaterTranslationAPIKeyRead()
@@ -12764,12 +12911,7 @@ static NSDictionary<NSString *, Class> *LCConfigBackupWhitelist(void) {
         return;
     }
     if (indexPath.row == 2) {
-        [self editTextWithTitle:LCLocalized(@"API Base URL")
-                          value:LCUpdaterTranslationBaseURL()
-                         secure:NO
-                           save:^(NSString *value) {
-            LCUpdaterTranslationSetBaseURL(value);
-        }];
+        [self editBaseURLWithCompletion:nil];
         return;
     }
     [self pickModel];
@@ -13258,7 +13400,9 @@ static NSDictionary<NSString *, Class> *LCConfigBackupWhitelist(void) {
         [self setSettingsRowIcon:cell symbol:@"character.book.closed" tint:[UIColor systemBlueColor]];
         cell.textLabel.text = LCLocalized(@"Translation");
         cell.detailTextLabel.text = LCUpdaterTranslationAPIKeyRead()
-            ? LCUpdaterTranslationModel() : LCLocalized(@"Not configured");
+            ? (LCUpdaterTranslationModel()
+                   ?: LCLocalized(@"Not configured"))
+            : LCLocalized(@"Not configured");
         cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
         return cell;
     }
@@ -15510,17 +15654,40 @@ static void LCUpdaterOpenSourceManagement(UITabBarController *tabs) {
     if ([defaults boolForKey:kOnboardingSeenKey]) {
         return;
     }
-    // Upgrading users already have plugin state; don't onboard them.
+    // Upgrading users already have plugin state; don't onboard
+    // them. JSON sources count too: adding a source is the most
+    // common setup, and a user who only did that (no bindings, no
+    // GitHub repos) was shown the first-run guide on upgrade.
+    // LCAltStoreSourceURLs is shared with LiveContainer, which
+    // does not preset entries — a non-empty list means the user
+    // added a source. Empty collections (left behind by removing
+    // the last binding/source) do not count as existing state.
+    BOOL (^hasEntries)(NSString *) = ^BOOL(NSString *key) {
+        id value = [defaults objectForKey:key];
+        return ([value isKindOfClass:[NSArray class]] ||
+                [value isKindOfClass:[NSDictionary class]])
+            ? [value count] > 0
+            : value != nil;
+    };
     BOOL existingUser =
-        [defaults objectForKey:@"LCAppUpdaterAppBindings"] != nil ||
-        [defaults objectForKey:@"LCAppUpdaterGitHubRepos"] != nil ||
-        [defaults objectForKey:@"LCAppUpdaterSearchHistory"] != nil ||
+        hasEntries(@"LCAppUpdaterAppBindings") ||
+        hasEntries(@"LCAppUpdaterGitHubRepos") ||
+        hasEntries(LCUpdaterJSONSourceDefaultsKey) ||
+        hasEntries(@"LCAppUpdaterSearchHistory") ||
+        hasEntries(@"LCAppUpdaterTweakSources") ||
+        hasEntries(@"LCAppUpdaterIgnoredVersions") ||
         [defaults objectForKey:@"LCAppUpdaterBrowseLayout"] != nil;
-    [defaults setBool:YES forKey:kOnboardingSeenKey];
-    if (existingUser || tabs.presentedViewController ||
-        !tabs.view.window) {
+    if (existingUser) {
+        [defaults setBool:YES forKey:kOnboardingSeenKey];
         return;
     }
+    if (tabs.presentedViewController || !tabs.view.window) {
+        // Cannot present now: leave the flag unset so the guide
+        // still shows on the next manager open instead of being
+        // silently consumed.
+        return;
+    }
+    [defaults setBool:YES forKey:kOnboardingSeenKey];
     LCUpdaterOnboardingViewController *onboarding =
         [[LCUpdaterOnboardingViewController alloc] init];
     onboarding.modalPresentationStyle = UIModalPresentationPageSheet;
@@ -16049,7 +16216,7 @@ static NSArray<LCUpdaterTweakItem *> *LCUpdaterAllTweakItemsOnDisk(void) {
             completion();
         });
     }]];
-    [self presentViewController:alert animated:YES completion:nil];
+    LCUpdaterPresentResult(self, alert);
 }
 - (void)showErrorMessage:(NSString *)message {
     [self showErrorMessage:message completion:nil];
@@ -16191,13 +16358,7 @@ static NSArray<LCUpdaterTweakItem *> *LCUpdaterAllTweakItemsOnDisk(void) {
                 message:message
                 preferredStyle:UIAlertControllerStyleAlert];
             [alert addAction:[UIAlertAction actionWithTitle:LCLocalized(@"OK") style:UIAlertActionStyleDefault handler:nil]];
-            UIViewController *presenter = LCUpdaterPresentableHost(controller);
-            if (presenter && ![presenter isKindOfClass:[UIAlertController class]] &&
-                !presenter.presentedViewController) {
-                [presenter presentViewController:alert animated:YES completion:nil];
-            } else {
-                LCUpdaterLog(@"Backup result not shown (host busy): %@", message);
-            }
+            LCUpdaterPresentResult(controller, alert);
         });
     });
 }
@@ -16244,27 +16405,48 @@ static NSArray<LCUpdaterTweakItem *> *LCUpdaterAllTweakItemsOnDisk(void) {
         [confirm addAction:[UIAlertAction actionWithTitle:LCLocalized(@"Roll Back")
                                                     style:UIAlertActionStyleDefault
                                                   handler:^(__unused UIAlertAction *action) {
-            [manager rollbackItem:item completion:^(BOOL success, NSString *message, BOOL needsRestart) {
-                LCUpdaterTweaksViewController *controller = weakSelf;
-                if (!controller) return;
-                [controller reload];
-                if (!success) {
-                    [controller showErrorMessage:message ?: LCLocalized(@"Unknown Error")];
-                    return;
-                }
-                if (needsRestart &&
-                    LCUpdaterShowRestartPrompt(controller, message)) {
-                    return;
-                }
-                UIAlertController *done = [UIAlertController
-                    alertControllerWithTitle:LCLocalized(@"Rollback Complete")
-                                     message:message
-                              preferredStyle:UIAlertControllerStyleAlert];
-                [done addAction:[UIAlertAction actionWithTitle:LCLocalized(@"OK")
-                                                         style:UIAlertActionStyleDefault
-                                                       handler:nil]];
-                [controller presentViewController:done animated:YES completion:nil];
-            }];
+            // Same waiting card + in-flight guard as the Manage
+            // page rollback (shared key, so the two paths cannot
+            // roll the same tweak back concurrently). This path
+            // used to run bare: no progress, and re-tapping could
+            // start a second rollback over the first.
+            LCUpdaterTweaksViewController *host = weakSelf;
+            if (!host) return;
+            UIViewController *wait = LCUpdaterMakeWaitingCard(
+                LCLocalized(@"Rolling Back Tweak"),
+                LCLocalized(@"Restoring the backup and re-signing…"));
+            if (!LCUpdaterBeginWaitingOperation(
+                    [NSString stringWithFormat:@"tweak-rollback:%@",
+                        item.relativePath], wait)) {
+                return;
+            }
+            LCUpdaterPresentWaitingAlert(host, wait, ^{
+                [manager rollbackItem:item completion:^(BOOL success, NSString *message, BOOL needsRestart) {
+                    [[LCUpdaterTweakManager sharedManager]
+                        discardCachedUpdateResultsForRelativePath:item.relativePath];
+                    LCUpdaterDismissWaitingAlert(wait, ^{
+                        LCUpdaterTweaksViewController *controller = weakSelf;
+                        if (!controller) return;
+                        [controller reload];
+                        if (!success) {
+                            [controller showErrorMessage:message ?: LCLocalized(@"Unknown Error")];
+                            return;
+                        }
+                        if (needsRestart &&
+                            LCUpdaterShowRestartPrompt(controller, message)) {
+                            return;
+                        }
+                        UIAlertController *done = [UIAlertController
+                            alertControllerWithTitle:LCLocalized(@"Rollback Complete")
+                                             message:message
+                                          preferredStyle:UIAlertControllerStyleAlert];
+                        [done addAction:[UIAlertAction actionWithTitle:LCLocalized(@"OK")
+                                                                 style:UIAlertActionStyleDefault
+                                                               handler:nil]];
+                        LCUpdaterPresentResult(controller, done);
+                    });
+                }];
+            }, nil);
         }]];
         [c presentViewController:confirm animated:YES completion:nil];
     });
@@ -16582,7 +16764,7 @@ static NSArray<LCUpdaterTweakItem *> *LCUpdaterAllTweakItemsOnDisk(void) {
                                                                                 message:message
                                                                          preferredStyle:UIAlertControllerStyleAlert];
                 [result addAction:[UIAlertAction actionWithTitle:LCLocalized(@"OK") style:UIAlertActionStyleDefault handler:nil]];
-                [controller presentViewController:result animated:YES completion:nil];
+                LCUpdaterPresentResult(controller, result);
             });
         }];
     }, ^{
@@ -16651,16 +16833,17 @@ static NSArray<LCUpdaterTweakItem *> *LCUpdaterAllTweakItemsOnDisk(void) {
         }
         return;
     }
-    if (_didShowNextLaunchNote || self.presentedViewController) {
+    if (_didShowNextLaunchNote) {
         return;
     }
     UIAlertController *result = [UIAlertController alertControllerWithTitle:title
                                                                     message:LCUpdaterJoinSentences(line, LCLocalized(@"Takes effect the next time the app launches."))
                                                              preferredStyle:UIAlertControllerStyleAlert];
     [result addAction:[UIAlertAction actionWithTitle:LCLocalized(@"OK") style:UIAlertActionStyleDefault handler:nil]];
-    [self presentViewController:result animated:YES completion:nil];
-    // 1.5.16 review: only record the note once it was really presented,
-    // like the restart branch above — not before the present call.
+    // PresentResult queues behind any modal/alert already up
+    // (waiting-card cancel case) instead of dropping the note;
+    // record it as shown once queued so it cannot stack twice.
+    LCUpdaterPresentResult(self, result);
     _didShowNextLaunchNote = YES;
 }
 - (void)importLocalFile:(NSURL *)url {
@@ -16779,7 +16962,7 @@ static NSArray<LCUpdaterTweakItem *> *LCUpdaterAllTweakItemsOnDisk(void) {
 }
 - (void)pickGitHubAsset:(NSArray<NSString *> *)names repo:(NSString *)repo {
     __weak typeof(self) weakSelf = self;
-    LCUpdaterPushChoice(self, LCLocalized(@"Choose Asset"), names, ^(NSInteger index) {
+    LCUpdaterPushChoiceWhenFree(self, LCLocalized(@"Choose Asset"), names, ^(NSInteger index) {
         [weakSelf importGitHubAsset:names[(NSUInteger)index] repo:repo];
     });
 }
@@ -16899,7 +17082,7 @@ static NSArray<LCUpdaterTweakItem *> *LCUpdaterAllTweakItemsOnDisk(void) {
     [alert addAction:[UIAlertAction actionWithTitle:LCLocalized(@"Save") style:UIAlertActionStyleDefault handler:^(__unused UIAlertAction *action) {
         [weakSelf openSourceEditorForItem:item presetKind:@"github" presetURL:nil presetRepo:repo presetVersion:version afterEditorDismissed:completion];
     }]];
-    [self presentViewController:alert animated:YES completion:nil];
+    LCUpdaterPresentResult(self, alert);
 }
 - (void)importFromURL:(NSURL *)url {
     UIViewController *wait = LCUpdaterMakeWaitingCard(LCLocalized(@"Importing"), LCLocalized(@"Downloading…"));
@@ -16970,7 +17153,7 @@ static NSArray<LCUpdaterTweakItem *> *LCUpdaterAllTweakItemsOnDisk(void) {
     [alert addAction:[UIAlertAction actionWithTitle:LCLocalized(@"Save") style:UIAlertActionStyleDefault handler:^(__unused UIAlertAction *action) {
         [weakSelf openSourceEditorForItem:item presetKind:kind presetURL:urlString presetRepo:nil presetVersion:nil afterEditorDismissed:completion];
     }]];
-    [self presentViewController:alert animated:YES completion:nil];
+    LCUpdaterPresentResult(self, alert);
 }
 - (void)openSourceEditorForItem:(LCUpdaterTweakItem *)item presetKind:(NSString *)kind presetURL:(NSString *)url presetRepo:(NSString *)repo presetVersion:(NSString *)version afterEditorDismissed:(nullable void (^)(void))afterDismissed {
     LCUpdaterTweakSourceViewController *page = [[LCUpdaterTweakSourceViewController alloc] initWithItem:item presetKind:kind presetURL:url presetRepo:repo];
@@ -16990,7 +17173,7 @@ static NSArray<LCUpdaterTweakItem *> *LCUpdaterAllTweakItemsOnDisk(void) {
         [controller checkUpdateForItem:item];
     };
     UINavigationController *nav = [[UINavigationController alloc] initWithRootViewController:page];
-    [self presentViewController:nav animated:YES completion:nil];
+    LCUpdaterPresentResult(self, nav);
 }
 - (void)signAllTapped {
     UIViewController *wait = LCUpdaterMakeWaitingCard(LCLocalized(@"Signing"), LCLocalized(@"Signing tweaks in this folder…"));
@@ -17011,7 +17194,7 @@ static NSArray<LCUpdaterTweakItem *> *LCUpdaterAllTweakItemsOnDisk(void) {
                                                                                 message:message
                                                                          preferredStyle:UIAlertControllerStyleAlert];
                 [result addAction:[UIAlertAction actionWithTitle:LCLocalized(@"OK") style:UIAlertActionStyleDefault handler:nil]];
-                [controller presentViewController:result animated:YES completion:nil];
+                LCUpdaterPresentResult(controller, result);
             });
         }];
     }, nil);
@@ -17629,8 +17812,7 @@ static UIView *LCMakeTweakSummaryHeader(CGFloat width,
     [alert addAction:[UIAlertAction actionWithTitle:LCLocalized(@"OK")
                                              style:UIAlertActionStyleDefault
                                            handler:nil]];
-    UIViewController *host = self.presentedViewController ?: self;
-    [host presentViewController:alert animated:YES completion:nil];
+    LCUpdaterPresentResult(self, alert);
 }
 
 - (void)showError:(NSError *)error {

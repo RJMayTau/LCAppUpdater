@@ -8,11 +8,19 @@
 static NSString * const kKeychainService = @"LCAppUpdater";
 static NSString * const kKeychainAccount = @"TranslationAPIKey";
 static NSString * const kFallbackKey = @"LCAppUpdaterTranslationAPIKey";
+// Stored custom base URL only. Preset providers ignore it; it is
+// never written when a preset is selected (see SetBaseURL).
 static NSString * const kBaseURLKey = @"LCAppUpdaterTranslationBaseURL";
-static NSString * const kModelKey = @"LCAppUpdaterTranslationModel";
+// Per-provider model: LCAppUpdaterTranslationModel.<provider>.
+// The legacy single LCAppUpdaterTranslationModel key is not read.
+static NSString * const kModelKeyPrefix = @"LCAppUpdaterTranslationModel.";
+// Per-provider bound host for the saved key:
+// LCAppUpdaterTranslationKeyHost.<provider>. This key must stay
+// OUT of any config-backup whitelist: restoring a backup must not
+// be able to rebind a stored key to a restored base URL's host.
+static NSString * const kKeyHostKeyPrefix = @"LCAppUpdaterTranslationKeyHost.";
 static NSString * const kProviderKey = @"LCAppUpdaterTranslationProvider";
-static NSString * const kDefaultBaseURL = @"https://api.openai.com/v1";
-static NSString * const kDefaultModel = @"gpt-4o-mini";
+static NSString * const kOpenAIBaseURL = @"https://api.openai.com/v1";
 static const NSUInteger kCacheLimit = 200;
 
 static NSString *LCTrimmed(NSString *value) {
@@ -24,11 +32,213 @@ static NSString *LCTrimmed(NSString *value) {
     return trimmed.length ? trimmed : nil;
 }
 
-#pragma mark - Keychain
+#pragma mark - Providers
+
+static BOOL LCIsPresetProvider(NSString *provider) {
+    return [provider isEqualToString:@"openai"] ||
+           [provider isEqualToString:@"deepseek"] ||
+           [provider isEqualToString:@"qwen"];
+}
+
+/// Validate a provider value from defaults/UI: known values pass
+/// (lowercased), anything else becomes custom — never a preset
+/// whose host a restored config could pair with a foreign key.
+static NSString *LCValidatedProvider(NSString *provider) {
+    NSString *normalized = LCTrimmed(provider).lowercaseString;
+    if (LCIsPresetProvider(normalized) ||
+        [normalized isEqualToString:@"custom"]) {
+        return normalized;
+    }
+    return @"custom";
+}
+
+NSString *LCUpdaterTranslationProviderBaseURL(NSString *provider) {
+    if ([provider isEqualToString:@"deepseek"]) {
+        return @"https://api.deepseek.com";
+    }
+    if ([provider isEqualToString:@"qwen"]) {
+        return @"https://dashscope.aliyuncs.com/compatible-mode/v1";
+    }
+    if ([provider isEqualToString:@"openai"]) {
+        return kOpenAIBaseURL;
+    }
+    return nil; // custom/unknown: no preset base
+}
+
+static NSString *LCDefaultModelForProvider(NSString *provider) {
+    if ([provider isEqualToString:@"deepseek"]) {
+        return @"deepseek-chat";
+    }
+    if ([provider isEqualToString:@"qwen"]) {
+        return @"qwen-turbo";
+    }
+    if ([provider isEqualToString:@"openai"]) {
+        return @"gpt-4o-mini";
+    }
+    return nil; // custom: user must choose
+}
+
+#pragma mark - Base URL validation
+
+/// Parse and validate a base URL string: http/https, a host, and
+/// no userinfo, query, or fragment (credentials or parameters in
+/// the base would leak/redirect the Authorization header).
+static NSURL *LCValidatedBaseURL(NSString *baseURL) {
+    NSString *base = LCTrimmed(baseURL);
+    if (!base ||
+        [base rangeOfCharacterFromSet:
+            [NSCharacterSet whitespaceAndNewlineCharacterSet]].location != NSNotFound) {
+        return nil;
+    }
+    NSURL *url = [NSURL URLWithString:base];
+    NSString *scheme = url.scheme.lowercaseString;
+    if (!url || !([scheme isEqualToString:@"https"] ||
+                  [scheme isEqualToString:@"http"]) ||
+        !url.host.length || url.user.length || url.password.length ||
+        url.query.length || url.fragment.length) {
+        return nil;
+    }
+    return url;
+}
+
+static NSString *LCStripTrailingSlashes(NSString *value) {
+    while ([value hasSuffix:@"/"]) {
+        value = [value substringToIndex:value.length - 1];
+    }
+    return value;
+}
+
+/// Base-URL equality ignoring trailing slashes and scheme/host
+/// case (path stays case-sensitive).
+static BOOL LCBaseURLsEqual(NSString *a, NSString *b) {
+    NSURL *urlA = LCValidatedBaseURL(a);
+    NSURL *urlB = LCValidatedBaseURL(b);
+    if (!urlA || !urlB) {
+        return NO;
+    }
+    return [urlA.scheme.lowercaseString isEqualToString:urlB.scheme.lowercaseString] &&
+           [urlA.host.lowercaseString isEqualToString:urlB.host.lowercaseString] &&
+           ((urlA.port == nil && urlB.port == nil) ||
+            [urlA.port isEqual:urlB.port]) &&
+           [LCStripTrailingSlashes(urlA.path ?: @"")
+               isEqualToString:LCStripTrailingSlashes(urlB.path ?: @"")];
+}
+
+NSString *LCUpdaterTranslationProvider(void) {
+    NSUserDefaults *defaults = [NSUserDefaults standardUserDefaults];
+    NSString *saved = LCTrimmed([defaults stringForKey:kProviderKey]);
+    if (saved) {
+        return LCValidatedProvider(saved);
+    }
+    // Nothing stored (pre-provider build or fresh install): derive
+    // from a stored base if there is one, else default to openai.
+    NSString *storedBase = LCTrimmed([defaults stringForKey:kBaseURLKey]);
+    if (!storedBase) {
+        return @"openai";
+    }
+    for (NSString *provider in @[@"openai", @"deepseek", @"qwen"]) {
+        if (LCBaseURLsEqual(storedBase,
+                            LCUpdaterTranslationProviderBaseURL(provider))) {
+            return provider;
+        }
+    }
+    return @"custom";
+}
+
+void LCUpdaterTranslationSetProvider(NSString *provider) {
+    // Only the selection changes. The stored custom base is left
+    // untouched: presets ignore it, and switching back to custom
+    // restores the user's own custom endpoint (whose key is bound
+    // to that host, so nothing leaks in either direction).
+    [[NSUserDefaults standardUserDefaults]
+        setObject:LCValidatedProvider(provider) forKey:kProviderKey];
+}
+
+NSString *LCUpdaterTranslationBaseURL(void) {
+    NSString *provider = LCUpdaterTranslationProvider();
+    NSString *preset = LCUpdaterTranslationProviderBaseURL(provider);
+    if (preset) {
+        return preset; // stored base is ignored for presets
+    }
+    NSString *stored = LCTrimmed([[NSUserDefaults standardUserDefaults]
+        stringForKey:kBaseURLKey]);
+    // Custom: only the explicitly stored base, and only if valid.
+    // Empty/invalid means no endpoint — never another host.
+    return LCValidatedBaseURL(stored) ? stored : nil;
+}
+
+void LCUpdaterTranslationSetBaseURL(NSString *url) {
+    url = LCTrimmed(url);
+    NSUserDefaults *defaults = [NSUserDefaults standardUserDefaults];
+    NSString *provider = LCUpdaterTranslationProvider();
+    NSString *preset = LCUpdaterTranslationProviderBaseURL(provider);
+    if (!url) {
+        if (!preset) {
+            [defaults removeObjectForKey:kBaseURLKey]; // clear custom
+        }
+        // Empty while preset: no-op, stay on the preset and keep
+        // any stored custom base for a later switch to custom.
+        return;
+    }
+    if (!LCValidatedBaseURL(url)) {
+        return; // invalid (userinfo/query/fragment/...): store nothing
+    }
+    if (preset && LCBaseURLsEqual(url, preset)) {
+        return; // re-entering the preset base: no-op, stay preset
+    }
+    if (preset) {
+        // A non-preset URL entered while a preset is selected is a
+        // custom endpoint. The preset's key remains bound to the
+        // preset host and will not be sent to this host.
+        [defaults setObject:@"custom" forKey:kProviderKey];
+    }
+    [defaults setObject:url forKey:kBaseURLKey];
+}
+
+NSURL *LCUpdaterTranslationEndpoint(NSString *baseURL) {
+    if (!LCValidatedBaseURL(baseURL)) {
+        return nil;
+    }
+    NSString *base = LCStripTrailingSlashes(LCTrimmed(baseURL));
+    if (![base hasSuffix:@"/chat/completions"]) {
+        base = [base stringByAppendingString:@"/chat/completions"];
+    }
+    return LCValidatedBaseURL(base);
+}
+
+#pragma mark - Model (per provider)
+
+NSString *LCUpdaterTranslationModel(void) {
+    NSString *provider = LCUpdaterTranslationProvider();
+    NSString *saved = LCTrimmed([[NSUserDefaults standardUserDefaults]
+        stringForKey:[kModelKeyPrefix stringByAppendingString:provider]]);
+    return saved ?: LCDefaultModelForProvider(provider);
+}
+
+void LCUpdaterTranslationSetModel(NSString *model) {
+    model = LCTrimmed(model);
+    NSString *key = [kModelKeyPrefix stringByAppendingString:
+        LCUpdaterTranslationProvider()];
+    NSUserDefaults *defaults = [NSUserDefaults standardUserDefaults];
+    if (model) {
+        [defaults setObject:model forKey:key];
+    } else {
+        [defaults removeObjectForKey:key];
+    }
+}
+
+#pragma mark - API key (host-bound)
 
 static NSString *LCKeychainAccountForProvider(NSString *provider) {
-    return [NSString stringWithFormat:@"%@.%@", kKeychainAccount,
-        provider.length ? provider : @"custom"];
+    return [NSString stringWithFormat:@"%@.%@", kKeychainAccount, provider];
+}
+
+static NSString *LCFallbackKeyForProvider(NSString *provider) {
+    return [NSString stringWithFormat:@"%@.%@", kFallbackKey, provider];
+}
+
+static NSString *LCKeyHostKeyForProvider(NSString *provider) {
+    return [NSString stringWithFormat:@"%@%@", kKeyHostKeyPrefix, provider];
 }
 
 static NSMutableDictionary *LCKeychainQueryForAccount(NSString *account) {
@@ -39,13 +249,28 @@ static NSMutableDictionary *LCKeychainQueryForAccount(NSString *account) {
     } mutableCopy];
 }
 
-static NSMutableDictionary *LCKeychainQuery(void) {
-    return LCKeychainQueryForAccount(
-        LCKeychainAccountForProvider(LCUpdaterTranslationProvider()));
+/// Host of the current effective base URL, lowercased, or nil
+/// when there is no effective endpoint.
+static NSString *LCEffectiveHost(void) {
+    return LCValidatedBaseURL(LCUpdaterTranslationBaseURL())
+        .host.lowercaseString;
 }
 
 NSString *LCUpdaterTranslationAPIKeyRead(void) {
-    NSMutableDictionary *query = LCKeychainQuery();
+    NSString *provider = LCUpdaterTranslationProvider();
+    // Host gate first: a key is usable only for the host it was
+    // entered for. No binding (legacy/unbound key) or a different
+    // current host (provider/base changed, backup restored) means
+    // no key — the user re-enters it for this host.
+    NSString *effectiveHost = LCEffectiveHost();
+    NSString *boundHost = LCTrimmed([[NSUserDefaults standardUserDefaults]
+        stringForKey:LCKeyHostKeyForProvider(provider)]).lowercaseString;
+    if (!effectiveHost.length || !boundHost.length ||
+        ![boundHost isEqualToString:effectiveHost]) {
+        return nil;
+    }
+    NSMutableDictionary *query = LCKeychainQueryForAccount(
+        LCKeychainAccountForProvider(provider));
     query[(__bridge id)kSecReturnData] = @YES;
     query[(__bridge id)kSecMatchLimit] = (__bridge id)kSecMatchLimitOne;
     CFTypeRef result = NULL;
@@ -62,53 +287,51 @@ NSString *LCUpdaterTranslationAPIKeyRead(void) {
         CFRelease(result);
     }
     // Keychain unavailable in the host process (or empty): the
-    // UserDefaults fallback copy, if a previous save landed there.
-    NSUserDefaults *defaults = [NSUserDefaults standardUserDefaults];
-    NSString *fallback = LCTrimmed([defaults stringForKey:
-        [NSString stringWithFormat:@"%@.%@", kFallbackKey,
-            LCUpdaterTranslationProvider()]]);
-    if (fallback) {
-        return fallback;
-    }
-    // Legacy single-account keychain item (pre-provider builds).
-    NSMutableDictionary *legacy = LCKeychainQueryForAccount(kKeychainAccount);
-    legacy[(__bridge id)kSecReturnData] = @YES;
-    legacy[(__bridge id)kSecMatchLimit] = (__bridge id)kSecMatchLimitOne;
-    CFTypeRef legacyResult = NULL;
-    if (SecItemCopyMatching((__bridge CFDictionaryRef)legacy,
-                            &legacyResult) == errSecSuccess && legacyResult) {
-        NSData *data = CFBridgingRelease(legacyResult);
-        return LCTrimmed([[NSString alloc] initWithData:data
-                                               encoding:NSUTF8StringEncoding]);
-    }
-    if (legacyResult) {
-        CFRelease(legacyResult);
-    }
-    return LCTrimmed([defaults stringForKey:kFallbackKey]);
+    // per-provider UserDefaults fallback copy, if a previous save
+    // landed there. Legacy single-account storage is NOT read: it
+    // has no provider/host binding. It is only cleaned up on clear.
+    return LCTrimmed([[NSUserDefaults standardUserDefaults]
+        stringForKey:LCFallbackKeyForProvider(provider)]);
 }
 
 void LCUpdaterTranslationAPIKeyWrite(NSString *key) {
     key = LCTrimmed(key);
+    NSString *provider = LCUpdaterTranslationProvider();
     NSUserDefaults *defaults = [NSUserDefaults standardUserDefaults];
-    NSString *fallbackKey = [NSString stringWithFormat:@"%@.%@",
-        kFallbackKey, LCUpdaterTranslationProvider()];
+    NSString *fallbackKey = LCFallbackKeyForProvider(provider);
+    NSString *keyHostKey = LCKeyHostKeyForProvider(provider);
     if (!key) {
-        SecItemDelete((__bridge CFDictionaryRef)LCKeychainQuery());
+        SecItemDelete((__bridge CFDictionaryRef)LCKeychainQueryForAccount(
+            LCKeychainAccountForProvider(provider)));
+        // Legacy single-account cleanup (never read anymore).
         SecItemDelete((__bridge CFDictionaryRef)
             LCKeychainQueryForAccount(kKeychainAccount));
         [defaults removeObjectForKey:fallbackKey];
         [defaults removeObjectForKey:kFallbackKey];
+        [defaults removeObjectForKey:keyHostKey];
         return;
     }
+    // Bind to the host effective right now. With no effective base
+    // (custom, none set) the key is stored unbound and stays
+    // unreadable until re-entered after a base exists — binding
+    // lazily on first read would let a restored base claim it.
+    NSString *effectiveHost = LCEffectiveHost();
+    if (effectiveHost.length) {
+        [defaults setObject:effectiveHost forKey:keyHostKey];
+    } else {
+        [defaults removeObjectForKey:keyHostKey];
+    }
+    NSMutableDictionary *query = LCKeychainQueryForAccount(
+        LCKeychainAccountForProvider(provider));
     NSDictionary *attributes = @{
         (__bridge id)kSecValueData: [key dataUsingEncoding:NSUTF8StringEncoding],
         (__bridge id)kSecAttrAccessible:
             (__bridge id)kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly,
     };
-    OSStatus status = SecItemUpdate((__bridge CFDictionaryRef)LCKeychainQuery(),
+    OSStatus status = SecItemUpdate((__bridge CFDictionaryRef)query,
                                     (__bridge CFDictionaryRef)attributes);
     if (status == errSecItemNotFound) {
-        NSMutableDictionary *item = LCKeychainQuery();
+        NSMutableDictionary *item = [query mutableCopy];
         [item addEntriesFromDictionary:attributes];
         status = SecItemAdd((__bridge CFDictionaryRef)item, NULL);
     }
@@ -117,88 +340,238 @@ void LCUpdaterTranslationAPIKeyWrite(NSString *key) {
         [defaults removeObjectForKey:kFallbackKey];
     } else {
         // Never lose the key: fall back like the GitHub token does.
-        (void)status; // fall through to the UserDefaults copy below
         [defaults setObject:key forKey:fallbackKey];
     }
 }
 
-#pragma mark - Preferences
+#pragma mark - Redirect-safe session
 
-NSString *LCUpdaterTranslationBaseURL(void) {
-    return LCTrimmed([[NSUserDefaults standardUserDefaults]
-        stringForKey:kBaseURLKey]) ?: kDefaultBaseURL;
+/// Strips the Authorization header when a redirect would carry it
+/// to a different host/port or downgrade https->http. (A manually
+/// set Authorization header is otherwise replayed by URLSession.)
+@interface LCRedirectGuard : NSObject <NSURLSessionTaskDelegate>
+@end
+
+@implementation LCRedirectGuard
+
+- (void)URLSession:(NSURLSession *)session
+              task:(NSURLSessionTask *)task
+    willPerformHTTPRedirection:(NSHTTPURLResponse *)response
+              newRequest:(NSURLRequest *)request
+       completionHandler:(void (^)(NSURLRequest * _Nullable))completionHandler {
+    NSURL *original = task.originalRequest.URL;
+    NSURL *target = request.URL;
+    BOOL sameHost = [original.host.lowercaseString
+        isEqualToString:target.host.lowercaseString];
+    BOOL downgrade = [original.scheme.lowercaseString isEqualToString:@"https"] &&
+                     [target.scheme.lowercaseString isEqualToString:@"http"];
+    NSNumber *originalPort = original.port ?:
+        ([original.scheme.lowercaseString isEqualToString:@"https"] ? @443 : @80);
+    NSNumber *targetPort = target.port ?:
+        ([target.scheme.lowercaseString isEqualToString:@"https"] ? @443 : @80);
+    BOOL samePort = [originalPort isEqual:targetPort];
+    if (sameHost && samePort && !downgrade) {
+        completionHandler(request);
+        return;
+    }
+    NSMutableURLRequest *stripped = [request mutableCopy];
+    [stripped setValue:nil forHTTPHeaderField:@"Authorization"];
+    completionHandler(stripped);
 }
 
-void LCUpdaterTranslationSetBaseURL(NSString *url) {
-    url = LCTrimmed(url);
-    // A hand-edited URL that matches no preset is a custom provider
-    // (provider selection itself calls this with the preset URL).
-    NSString *provider = LCUpdaterTranslationProvider();
-    NSString *preset = LCUpdaterTranslationProviderBaseURL(provider);
-    if (url && preset && ![url isEqualToString:preset]) {
-        [[NSUserDefaults standardUserDefaults] setObject:@"custom"
-                                                  forKey:kProviderKey];
-    }
-    NSUserDefaults *defaults = [NSUserDefaults standardUserDefaults];
-    if (url && ![url isEqualToString:kDefaultBaseURL]) {
-        [defaults setObject:url forKey:kBaseURLKey];
-    } else {
-        [defaults removeObjectForKey:kBaseURLKey];
-    }
+@end
+
+/// One-shot session with the redirect guard. The caller must call
+/// finishTasksAndInvalidate from the task completion handler.
+static NSURLSession *LCGuardedSession(void) {
+    return [NSURLSession
+        sessionWithConfiguration:[NSURLSessionConfiguration defaultSessionConfiguration]
+                        delegate:[[LCRedirectGuard alloc] init]
+                   delegateQueue:nil];
 }
 
-NSString *LCUpdaterTranslationModel(void) {
-    return LCTrimmed([[NSUserDefaults standardUserDefaults]
-        stringForKey:kModelKey]) ?: kDefaultModel;
+/// HTTP status, or -1 when the response is not an HTTP response
+/// (never cast blindly: a non-HTTP response has no statusCode).
+static NSInteger LCHTTPStatus(NSURLResponse *response) {
+    return [response isKindOfClass:[NSHTTPURLResponse class]]
+        ? ((NSHTTPURLResponse *)response).statusCode : -1;
 }
 
-void LCUpdaterTranslationSetModel(NSString *model) {
-    model = LCTrimmed(model);
-    NSUserDefaults *defaults = [NSUserDefaults standardUserDefaults];
-    if (model && ![model isEqualToString:kDefaultModel]) {
-        [defaults setObject:model forKey:kModelKey];
-    } else {
-        [defaults removeObjectForKey:kModelKey];
-    }
+static BOOL LCIsHTTPSuccess(NSInteger status) {
+    return status >= 200 && status < 300;
 }
 
-NSString *LCUpdaterTranslationProviderBaseURL(NSString *provider) {
-    if ([provider isEqualToString:@"deepseek"]) {
-        return @"https://api.deepseek.com";
-    }
-    if ([provider isEqualToString:@"qwen"]) {
-        return @"https://dashscope.aliyuncs.com/compatible-mode/v1";
-    }
-    if ([provider isEqualToString:@"openai"]) {
-        return kDefaultBaseURL;
-    }
-    return nil; // custom: whatever base URL the user entered
+#pragma mark - Response parsing
+
+static id LCParseJSON(NSData *data) {
+    return data.length
+        ? [NSJSONSerialization JSONObjectWithData:data options:0 error:nil]
+        : nil;
 }
 
-NSString *LCUpdaterTranslationProvider(void) {
-    NSString *saved = LCTrimmed([[NSUserDefaults standardUserDefaults]
-        stringForKey:kProviderKey]);
-    if (saved) {
-        return saved;
+/// API error message from a parsed body, or nil when the body has
+/// no error field. Handles {"error":{"message":...}} and
+/// {"error":"..."}; other shapes are a generic API error.
+static NSString *LCAPIErrorMessage(NSDictionary *parsed) {
+    id error = parsed[@"error"];
+    if (!error || [error isKindOfClass:[NSNull class]]) {
+        return nil;
     }
-    // Derive from the configured base URL for pre-provider builds.
-    NSString *base = LCUpdaterTranslationBaseURL();
-    for (NSString *provider in @[@"openai", @"deepseek", @"qwen"]) {
-        if ([base isEqualToString:LCUpdaterTranslationProviderBaseURL(provider)]) {
-            return provider;
+    if ([error isKindOfClass:[NSDictionary class]]) {
+        return LCTrimmed(error[@"message"]) ?: @"API error";
+    }
+    if ([error isKindOfClass:[NSString class]]) {
+        return LCTrimmed(error) ?: @"API error";
+    }
+    return @"API error";
+}
+
+NSString *LCUpdaterTranslationParseResponse(NSData *data,
+                                            NSString **errorMessage) {
+    id parsed = LCParseJSON(data);
+    if (![parsed isKindOfClass:[NSDictionary class]]) {
+        if (errorMessage) {
+            *errorMessage = @"Invalid response";
+        }
+        return nil;
+    }
+    NSString *apiError = LCAPIErrorMessage(parsed);
+    if (apiError) {
+        if (errorMessage) {
+            *errorMessage = apiError;
+        }
+        return nil;
+    }
+    id choices = parsed[@"choices"];
+    if (![choices isKindOfClass:[NSArray class]]) {
+        if (errorMessage) {
+            *errorMessage = @"Invalid response";
+        }
+        return nil;
+    }
+    if (!((NSArray *)choices).count) {
+        if (errorMessage) {
+            *errorMessage = @"Empty translation";
+        }
+        return nil;
+    }
+    id first = ((NSArray *)choices).firstObject;
+    if (![first isKindOfClass:[NSDictionary class]]) {
+        if (errorMessage) {
+            *errorMessage = @"Invalid response";
+        }
+        return nil;
+    }
+    // Truncated output must never be presented or cached as a
+    // complete translation, even when partial content is present.
+    id finishReason = first[@"finish_reason"];
+    if ([finishReason isKindOfClass:[NSString class]] &&
+        [finishReason isEqualToString:@"length"]) {
+        if (errorMessage) {
+            *errorMessage = @"Translation truncated (output limit reached)";
+        }
+        return nil;
+    }
+    id message = first[@"message"];
+    if (![message isKindOfClass:[NSDictionary class]]) {
+        if (errorMessage) {
+            *errorMessage = @"Invalid response";
+        }
+        return nil;
+    }
+    id content = message[@"content"];
+    NSString *text = nil;
+    if ([content isKindOfClass:[NSString class]]) {
+        text = LCTrimmed(content);
+    } else if ([content isKindOfClass:[NSArray class]]) {
+        // Array of content parts: join the text parts in order.
+        NSMutableString *joined = [NSMutableString string];
+        for (id part in (NSArray *)content) {
+            if (![part isKindOfClass:[NSDictionary class]]) {
+                continue;
+            }
+            id type = part[@"type"];
+            if ([type isKindOfClass:[NSString class]] &&
+                ![type isEqualToString:@"text"] &&
+                ![type isEqualToString:@"output_text"]) {
+                continue;
+            }
+            if ([part[@"text"] isKindOfClass:[NSString class]]) {
+                [joined appendString:part[@"text"]];
+            }
+        }
+        text = LCTrimmed(joined);
+    } else if (content && ![content isKindOfClass:[NSNull class]]) {
+        if (errorMessage) {
+            *errorMessage = @"Invalid response";
+        }
+        return nil;
+    }
+    if (!text && errorMessage) {
+        *errorMessage = @"Empty translation";
+    }
+    return text;
+}
+
+NSArray<NSString *> *LCUpdaterTranslationParseModels(NSData *data,
+                                                     NSString **errorMessage) {
+    id parsed = LCParseJSON(data);
+    if (![parsed isKindOfClass:[NSDictionary class]]) {
+        if (errorMessage) {
+            *errorMessage = @"Invalid response";
+        }
+        return nil;
+    }
+    NSString *apiError = LCAPIErrorMessage(parsed);
+    if (apiError) {
+        if (errorMessage) {
+            *errorMessage = apiError;
+        }
+        return nil;
+    }
+    id entries = parsed[@"data"];
+    if (![entries isKindOfClass:[NSArray class]]) {
+        if (errorMessage) {
+            *errorMessage = @"Invalid response";
+        }
+        return nil;
+    }
+    NSMutableArray<NSString *> *models = [NSMutableArray array];
+    for (id entry in (NSArray *)entries) {
+        if (![entry isKindOfClass:[NSDictionary class]]) {
+            continue;
+        }
+        NSString *modelId = LCTrimmed(entry[@"id"]);
+        if (modelId && ![models containsObject:modelId]) {
+            [models addObject:modelId];
         }
     }
-    return @"custom";
+    if (!models.count) {
+        if (errorMessage) {
+            *errorMessage = @"No models returned";
+        }
+        return nil;
+    }
+    [models sortUsingSelector:@selector(localizedStandardCompare:)];
+    return models;
 }
 
-void LCUpdaterTranslationSetProvider(NSString *provider) {
-    provider = LCTrimmed(provider) ?: @"custom";
-    [[NSUserDefaults standardUserDefaults] setObject:provider
-                                              forKey:kProviderKey];
-    NSString *base = LCUpdaterTranslationProviderBaseURL(provider);
-    if (base) {
-        LCUpdaterTranslationSetBaseURL(base);
+/// User-presentable failure for a non-2xx / unparseable response,
+/// preferring the API's own error text when present.
+static NSString *LCFailureMessage(NSInteger status, NSString *detail) {
+    // Generic parse failures add nothing next to the status; only
+    // the API's own error text is worth appending.
+    if ([detail isEqualToString:@"Invalid response"] ||
+        [detail isEqualToString:@"Empty translation"] ||
+        [detail isEqualToString:@"No models returned"]) {
+        detail = nil;
     }
+    if (status < 0) {
+        return detail.length ? detail : @"Invalid response";
+    }
+    return [NSString stringWithFormat:@"HTTP %ld%@",
+        (long)status,
+        detail.length ? [NSString stringWithFormat:@": %@", detail] : @""];
 }
 
 void LCUpdaterTranslationFetchModels(
@@ -211,20 +584,27 @@ void LCUpdaterTranslationFetchModels(
             }
         });
     };
+    // Capture base/key now (the key read is gated on this base's
+    // host): a settings change mid-flight must not pair this key
+    // with a different host.
+    NSString *base = LCUpdaterTranslationBaseURL();
+    if (!base) {
+        finish(nil, @"No API base URL configured");
+        return;
+    }
     NSString *apiKey = LCUpdaterTranslationAPIKeyRead();
     if (!apiKey) {
         finish(nil, @"No API key configured");
         return;
     }
-    NSString *base = LCUpdaterTranslationBaseURL();
-    while ([base hasSuffix:@"/"]) {
-        base = [base substringToIndex:base.length - 1];
+    NSString *modelsBase = LCStripTrailingSlashes(base);
+    if ([modelsBase hasSuffix:@"/chat/completions"]) {
+        modelsBase = [modelsBase substringToIndex:
+            modelsBase.length - @"/chat/completions".length];
     }
-    if ([base hasSuffix:@"/chat/completions"]) {
-        base = [base substringToIndex:base.length - @"/chat/completions".length];
-    }
-    NSURL *url = [NSURL URLWithString:[base stringByAppendingString:@"/models"]];
-    if (!url || !url.host.length) {
+    NSURL *url = LCValidatedBaseURL(
+        [modelsBase stringByAppendingString:@"/models"]);
+    if (!url) {
         finish(nil, @"Invalid API base URL");
         return;
     }
@@ -232,68 +612,38 @@ void LCUpdaterTranslationFetchModels(
     request.timeoutInterval = 30;
     [request setValue:[@"Bearer " stringByAppendingString:apiKey]
         forHTTPHeaderField:@"Authorization"];
-    [[[NSURLSession sharedSession] dataTaskWithRequest:request
+    NSURLSession *session = LCGuardedSession();
+    [[session dataTaskWithRequest:request
         completionHandler:^(NSData *data, NSURLResponse *response,
                             NSError *networkError) {
+        [session finishTasksAndInvalidate];
         if (networkError) {
             finish(nil, networkError.localizedDescription);
             return;
         }
-        id parsed = data.length
-            ? [NSJSONSerialization JSONObjectWithData:data options:0 error:nil]
-            : nil;
-        NSMutableArray<NSString *> *models = [NSMutableArray array];
-        if ([parsed isKindOfClass:[NSDictionary class]]) {
-            for (id entry in parsed[@"data"] ?: @[]) {
-                NSString *modelId = [entry isKindOfClass:[NSDictionary class]]
-                    ? LCTrimmed(entry[@"id"]) : nil;
-                if (modelId && ![models containsObject:modelId]) {
-                    [models addObject:modelId];
-                }
-            }
-        }
-        if (!models.count) {
-            NSString *parseError = nil;
-            LCUpdaterTranslationParseResponse(data, &parseError);
-            NSInteger status = [(NSHTTPURLResponse *)response statusCode];
-            finish(nil, parseError.length && status == 200
-                ? parseError
-                : [NSString stringWithFormat:@"HTTP %ld%@",
-                      (long)status,
-                      parseError.length
-                          ? [NSString stringWithFormat:@": %@", parseError] : @""]);
+        NSInteger status = LCHTTPStatus(response);
+        NSString *parseError = nil;
+        NSArray<NSString *> *models =
+            LCUpdaterTranslationParseModels(data, &parseError);
+        if (!LCIsHTTPSuccess(status)) {
+            finish(nil, LCFailureMessage(status, parseError));
             return;
         }
-        [models sortUsingSelector:@selector(localizedStandardCompare:)];
+        if (!models) {
+            finish(nil, parseError ?: @"Invalid response");
+            return;
+        }
         finish(models, nil);
     }] resume];
 }
 
-NSURL *LCUpdaterTranslationEndpoint(NSString *baseURL) {
-    NSString *base = LCTrimmed(baseURL);
-    if (!base) {
-        return nil;
-    }
-    while ([base hasSuffix:@"/"]) {
-        base = [base substringToIndex:base.length - 1];
-    }
-    if (![base hasSuffix:@"/chat/completions"]) {
-        base = [base stringByAppendingString:@"/chat/completions"];
-    }
-    NSURL *url = [NSURL URLWithString:base];
-    if (!url || !([url.scheme isEqualToString:@"https"] ||
-                  [url.scheme isEqualToString:@"http"]) || !url.host.length) {
-        return nil;
-    }
-    return url;
-}
-
 #pragma mark - Cache
 
-NSString *LCUpdaterTranslationCacheKey(NSString *text, NSString *model,
+NSString *LCUpdaterTranslationCacheKey(NSString *text, NSString *provider,
+                                       NSString *model,
                                        NSString *targetLanguage) {
-    NSString *material = [NSString stringWithFormat:@"%@\n%@\n%@",
-        model ?: @"", targetLanguage ?: @"", text ?: @""];
+    NSString *material = [NSString stringWithFormat:@"%@\n%@\n%@\n%@",
+        provider ?: @"", model ?: @"", targetLanguage ?: @"", text ?: @""];
     NSData *data = [material dataUsingEncoding:NSUTF8StringEncoding];
     unsigned char digest[CC_SHA256_DIGEST_LENGTH];
     CC_SHA256(data.bytes, (CC_LONG)data.length, digest);
@@ -307,15 +657,30 @@ NSString *LCUpdaterTranslationCacheKey(NSString *text, NSString *model,
 static NSURL *LCCacheFileURL(void) {
     NSURL *caches = [[NSFileManager defaultManager]
         URLsForDirectory:NSCachesDirectory inDomains:NSUserDomainMask].firstObject;
-    return [caches URLByAppendingPathComponent:@"LCAppUpdaterTranslationCache.json"];
+    // v2: provider-scoped keys; pre-v2 entries (which could hold
+    // truncated output cached as complete) are never read again.
+    return [caches URLByAppendingPathComponent:
+        @"LCAppUpdaterTranslationCache.v2.json"];
 }
 
 static NSMutableDictionary<NSString *, NSString *> *LCLoadCache(void) {
     NSData *data = [NSData dataWithContentsOfURL:LCCacheFileURL()];
     id parsed = data ? [NSJSONSerialization JSONObjectWithData:data
                                                         options:0 error:nil] : nil;
-    return [parsed isKindOfClass:[NSDictionary class]]
-        ? [parsed mutableCopy] : [NSMutableDictionary dictionary];
+    NSMutableDictionary<NSString *, NSString *> *cache =
+        [NSMutableDictionary dictionary];
+    if ([parsed isKindOfClass:[NSDictionary class]]) {
+        // Keep string->string entries only; anything else in the
+        // file (corruption, tampering) is dropped, never trusted.
+        for (id key in (NSDictionary *)parsed) {
+            id value = parsed[key];
+            if ([key isKindOfClass:[NSString class]] &&
+                [value isKindOfClass:[NSString class]]) {
+                cache[key] = value;
+            }
+        }
+    }
+    return cache;
 }
 
 static void LCSaveCache(NSDictionary<NSString *, NSString *> *cache) {
@@ -328,19 +693,30 @@ NSString *LCUpdaterTranslationCached(NSString *text, NSString *targetLanguage) {
     if (!text.length) {
         return nil;
     }
+    NSString *model = LCUpdaterTranslationModel();
+    if (!model) {
+        return nil;
+    }
     NSString *key = LCUpdaterTranslationCacheKey(
-        text, LCUpdaterTranslationModel(), targetLanguage);
+        text, LCUpdaterTranslationProvider(), model, targetLanguage);
     return LCTrimmed(LCLoadCache()[key]);
 }
 
 void LCUpdaterTranslationClearCache(void) {
-    [[NSFileManager defaultManager] removeItemAtURL:LCCacheFileURL() error:nil];
+    NSFileManager *files = [NSFileManager defaultManager];
+    [files removeItemAtURL:LCCacheFileURL() error:nil];
+    // Also drop the unreachable pre-v2 cache file if present.
+    NSURL *caches = [files URLsForDirectory:NSCachesDirectory
+                                  inDomains:NSUserDomainMask].firstObject;
+    [files removeItemAtURL:[caches URLByAppendingPathComponent:
+        @"LCAppUpdaterTranslationCache.json"] error:nil];
 }
 
 static void LCStoreTranslation(NSString *text, NSString *targetLanguage,
+                               NSString *provider, NSString *model,
                                NSString *translated) {
     NSMutableDictionary *cache = LCLoadCache();
-    cache[LCUpdaterTranslationCacheKey(text, LCUpdaterTranslationModel(),
+    cache[LCUpdaterTranslationCacheKey(text, provider, model,
                                        targetLanguage)] = translated;
     while (cache.count > kCacheLimit) {
         [cache removeObjectForKey:cache.allKeys.firstObject];
@@ -348,36 +724,7 @@ static void LCStoreTranslation(NSString *text, NSString *targetLanguage,
     LCSaveCache(cache);
 }
 
-#pragma mark - Request
-
-NSString *LCUpdaterTranslationParseResponse(NSData *data,
-                                            NSString **errorMessage) {
-    id parsed = data.length
-        ? [NSJSONSerialization JSONObjectWithData:data options:0 error:nil]
-        : nil;
-    if (![parsed isKindOfClass:[NSDictionary class]]) {
-        if (errorMessage) {
-            *errorMessage = @"Invalid response";
-        }
-        return nil;
-    }
-    id error = parsed[@"error"];
-    if ([error isKindOfClass:[NSDictionary class]]) {
-        if (errorMessage) {
-            *errorMessage = LCTrimmed(error[@"message"]) ?: @"API error";
-        }
-        return nil;
-    }
-    NSArray *choices = parsed[@"choices"];
-    NSDictionary *message = [choices.firstObject isKindOfClass:[NSDictionary class]]
-        ? choices.firstObject[@"message"] : nil;
-    NSString *content = [message isKindOfClass:[NSDictionary class]]
-        ? LCTrimmed(message[@"content"]) : nil;
-    if (!content && errorMessage) {
-        *errorMessage = @"Empty translation";
-    }
-    return content;
-}
+#pragma mark - Translate
 
 void LCUpdaterTranslateText(NSString *text, NSString *targetLanguage,
                             void (^completion)(NSString *, NSString *)) {
@@ -393,9 +740,24 @@ void LCUpdaterTranslateText(NSString *text, NSString *targetLanguage,
         finish(nil, @"Nothing to translate");
         return;
     }
-    NSString *cached = LCUpdaterTranslationCached(text, targetLanguage);
+    // Capture provider/base/key/model now: a settings change
+    // mid-flight must not pair this key with a different host or
+    // cache the result under a different provider/model.
+    NSString *provider = LCUpdaterTranslationProvider();
+    NSString *base = LCUpdaterTranslationBaseURL();
+    NSString *model = LCUpdaterTranslationModel();
+    if (!model) {
+        finish(nil, @"No model configured");
+        return;
+    }
+    NSString *cached = LCTrimmed(LCLoadCache()[
+        LCUpdaterTranslationCacheKey(text, provider, model, targetLanguage)]);
     if (cached) {
         finish(cached, nil);
+        return;
+    }
+    if (!base) {
+        finish(nil, @"No API base URL configured");
         return;
     }
     NSString *apiKey = LCUpdaterTranslationAPIKeyRead();
@@ -403,12 +765,11 @@ void LCUpdaterTranslateText(NSString *text, NSString *targetLanguage,
         finish(nil, @"No API key configured");
         return;
     }
-    NSURL *endpoint = LCUpdaterTranslationEndpoint(LCUpdaterTranslationBaseURL());
+    NSURL *endpoint = LCUpdaterTranslationEndpoint(base);
     if (!endpoint) {
         finish(nil, @"Invalid API base URL");
         return;
     }
-    NSString *model = LCUpdaterTranslationModel();
     NSDictionary *body = @{
         @"model": model,
         @"temperature": @0,
@@ -431,26 +792,29 @@ void LCUpdaterTranslateText(NSString *text, NSString *targetLanguage,
         forHTTPHeaderField:@"Authorization"];
     request.HTTPBody = [NSJSONSerialization dataWithJSONObject:body
                                                        options:0 error:nil];
-    [[[NSURLSession sharedSession] dataTaskWithRequest:request
+    NSURLSession *session = LCGuardedSession();
+    [[session dataTaskWithRequest:request
         completionHandler:^(NSData *data, NSURLResponse *response,
                             NSError *networkError) {
+        [session finishTasksAndInvalidate];
         if (networkError) {
             finish(nil, networkError.localizedDescription);
             return;
         }
-        NSInteger status = [(NSHTTPURLResponse *)response statusCode];
+        NSInteger status = LCHTTPStatus(response);
         NSString *parseError = nil;
         NSString *translated = LCUpdaterTranslationParseResponse(data, &parseError);
-        if (!translated) {
-            finish(nil, parseError.length && status == 200
-                ? parseError
-                : [NSString stringWithFormat:@"HTTP %ld%@",
-                      (long)status,
-                      parseError.length
-                          ? [NSString stringWithFormat:@": %@", parseError] : @""]);
+        if (!LCIsHTTPSuccess(status)) {
+            // Never accept (or cache) content from a failed
+            // response, even if the body happens to parse.
+            finish(nil, LCFailureMessage(status, parseError));
             return;
         }
-        LCStoreTranslation(text, targetLanguage, translated);
+        if (!translated) {
+            finish(nil, parseError ?: @"Empty translation");
+            return;
+        }
+        LCStoreTranslation(text, targetLanguage, provider, model, translated);
         finish(translated, nil);
     }] resume];
 }
