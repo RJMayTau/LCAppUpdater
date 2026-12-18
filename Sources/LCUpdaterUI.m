@@ -3364,7 +3364,8 @@ static void LCUpdaterDownloadThenInstallWithOptions(UIViewController *host,
 static NSString *LCUpdaterTranslationTargetLanguage(void) {
     return LCUpdaterUsesEnglish() ? @"English" : @"Simplified Chinese";
 }
-@class LCUpdaterTranslationSettingsViewController;
+@interface LCUpdaterTranslationSettingsViewController : UITableViewController
+@end
 
 // Full release notes in a scrollable view — never truncated to a footer.
 // markdown=YES renders GitHub release bodies as Markdown (headings,
@@ -12428,9 +12429,6 @@ static NSDictionary<NSString *, Class> *LCConfigBackupWhitelist(void) {
 @end
 
 #pragma mark - Translation settings
-
-@interface LCUpdaterTranslationSettingsViewController : UITableViewController
-@end
 
 @implementation LCUpdaterTranslationSettingsViewController {
     BOOL _fetchingModels;
