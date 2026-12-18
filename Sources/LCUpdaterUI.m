@@ -3773,6 +3773,357 @@ static void LCUpdaterDownloadThenInstallWithOptions(UIViewController *host,
 
 #pragma mark - Locked source unlock
 
+/// Unlock prompt as a card sheet in the same style as the
+/// download / waiting / confirm cards (solid background, small
+/// side-by-side buttons), replacing the UIAlertController whose
+/// Cancel / Buy / Unlock actions stacked into giant rows. Also
+/// used message-only when the source gave no usable unlock
+/// address (fields hidden, primary button is OK).
+@interface LCUpdaterUnlockViewController : UIViewController <UITextFieldDelegate>
+@property (nonatomic, copy) NSString *appName;
+@property (nonatomic, copy) NSString *cardMessage;
+@property (nonatomic, copy, nullable) NSString *storedUDID;
+@property (nonatomic, strong, nullable) NSURL *payURL;
+@property (nonatomic, assign) BOOL showsFields;
+@property (nonatomic, copy) void (^onUnlock)(NSString *udid, NSString *code);
+@end
+
+@implementation LCUpdaterUnlockViewController {
+    UITextField *_udidField;
+    UITextField *_codeField;
+    UIButton *_unlockButton;
+    UIStackView *_stack;
+    BOOL _resolved;
+    BOOL _didFocus;
+}
+- (UITextField *)makeFieldWithPlaceholder:(NSString *)placeholder
+                                     text:(NSString *)text
+                       autocapitalization:(UITextAutocapitalizationType)capitalization {
+    UITextField *field = [[UITextField alloc] init];
+    field.translatesAutoresizingMaskIntoConstraints = NO;
+    field.placeholder = placeholder;
+    field.text = text;
+    field.font = LCScaledFont(15, UIFontWeightRegular);
+    field.adjustsFontForContentSizeCategory = YES;
+    field.textColor = [UIColor labelColor];
+    field.backgroundColor = [UIColor secondarySystemGroupedBackgroundColor];
+    field.layer.cornerRadius = 12;
+    field.layer.cornerCurve = kCACornerCurveContinuous;
+    field.autocapitalizationType = capitalization;
+    field.autocorrectionType = UITextAutocorrectionTypeNo;
+    field.clearButtonMode = UITextFieldViewModeWhileEditing;
+    field.returnKeyType = UIReturnKeyNext;
+    field.delegate = self;
+    field.accessibilityLabel = placeholder;
+    UIView *padding = [[UIView alloc]
+        initWithFrame:CGRectMake(0, 0, 12, 1)];
+    field.leftView = padding;
+    field.leftViewMode = UITextFieldViewModeAlways;
+    [field.heightAnchor constraintGreaterThanOrEqualToConstant:48].active = YES;
+    [field addTarget:self action:@selector(fieldChanged)
+        forControlEvents:UIControlEventEditingChanged];
+    return field;
+}
+- (void)viewDidLoad {
+    [super viewDidLoad];
+    self.view.backgroundColor = [UIColor systemGroupedBackgroundColor];
+
+    UIView *iconCircle = [[UIView alloc] init];
+    iconCircle.translatesAutoresizingMaskIntoConstraints = NO;
+    iconCircle.backgroundColor =
+        [[UIColor systemBlueColor] colorWithAlphaComponent:0.12];
+    iconCircle.layer.cornerRadius = 28;
+    iconCircle.layer.cornerCurve = kCACornerCurveContinuous;
+    UIImageView *lock = [[UIImageView alloc] initWithImage:
+        [UIImage systemImageNamed:@"lock.fill"
+                withConfiguration:[UIImageSymbolConfiguration
+                    configurationWithPointSize:24
+                                        weight:UIImageSymbolWeightSemibold]]];
+    lock.tintColor = [UIColor systemBlueColor];
+    lock.contentMode = UIViewContentModeCenter;
+    lock.translatesAutoresizingMaskIntoConstraints = NO;
+    [iconCircle addSubview:lock];
+    UIView *iconRow = [[UIView alloc] init];
+    iconRow.translatesAutoresizingMaskIntoConstraints = NO;
+    [iconRow addSubview:iconCircle];
+    [NSLayoutConstraint activateConstraints:@[
+        [iconCircle.widthAnchor constraintEqualToConstant:56],
+        [iconCircle.heightAnchor constraintEqualToConstant:56],
+        [iconCircle.centerXAnchor constraintEqualToAnchor:iconRow.centerXAnchor],
+        [iconCircle.topAnchor constraintEqualToAnchor:iconRow.topAnchor],
+        [iconCircle.bottomAnchor constraintEqualToAnchor:iconRow.bottomAnchor],
+        [lock.centerXAnchor constraintEqualToAnchor:iconCircle.centerXAnchor],
+        [lock.centerYAnchor constraintEqualToAnchor:iconCircle.centerYAnchor],
+    ]];
+
+    UILabel *title = [[UILabel alloc] init];
+    title.translatesAutoresizingMaskIntoConstraints = NO;
+    title.font = LCScaledFont(17, UIFontWeightSemibold);
+    title.textColor = [UIColor labelColor];
+    title.textAlignment = NSTextAlignmentCenter;
+    title.numberOfLines = 2;
+    title.adjustsFontForContentSizeCategory = YES;
+    title.text = LCLocalized(@"Unlock");
+    title.accessibilityTraits = UIAccessibilityTraitHeader;
+    UILabel *appLabel = [[UILabel alloc] init];
+    appLabel.translatesAutoresizingMaskIntoConstraints = NO;
+    appLabel.font = LCScaledFont(15, UIFontWeightRegular);
+    appLabel.textColor = [UIColor labelColor];
+    appLabel.textAlignment = NSTextAlignmentCenter;
+    appLabel.numberOfLines = 2;
+    appLabel.adjustsFontForContentSizeCategory = YES;
+    appLabel.text = self.appName;
+    appLabel.hidden = self.appName.length == 0;
+    UILabel *message = [[UILabel alloc] init];
+    message.translatesAutoresizingMaskIntoConstraints = NO;
+    message.font = LCScaledFont(13, UIFontWeightRegular);
+    message.textColor = [UIColor secondaryLabelColor];
+    message.textAlignment = NSTextAlignmentCenter;
+    message.numberOfLines = 0;
+    message.adjustsFontForContentSizeCategory = YES;
+    message.text = self.cardMessage;
+
+    NSMutableArray<UIView *> *rows = [NSMutableArray arrayWithObjects:
+        iconRow, title, appLabel, message, nil];
+    if (self.showsFields) {
+        _udidField = [self makeFieldWithPlaceholder:@"UDID"
+                                               text:self.storedUDID
+                                 autocapitalization:UITextAutocapitalizationTypeAllCharacters];
+        _codeField = [self makeFieldWithPlaceholder:LCLocalized(@"Unlock Code")
+                                               text:nil
+                                 autocapitalization:UITextAutocapitalizationTypeNone];
+        _codeField.returnKeyType = UIReturnKeyDone;
+        [rows addObject:_udidField];
+        [rows addObject:_codeField];
+    }
+    if (self.payURL) {
+        UIButton *buy = [UIButton buttonWithType:UIButtonTypeSystem];
+        buy.translatesAutoresizingMaskIntoConstraints = NO;
+        UIButtonConfiguration *buyConfig =
+            [UIButtonConfiguration plainButtonConfiguration];
+        buyConfig.title = LCLocalized(@"Buy Unlock Code");
+        buy.configuration = buyConfig;
+        buy.titleLabel.font = LCScaledFont(15, UIFontWeightSemibold);
+        buy.accessibilityLabel = LCLocalized(@"Buy Unlock Code");
+        [buy addTarget:self action:@selector(buyTapped)
+            forControlEvents:UIControlEventTouchUpInside];
+        [buy.heightAnchor constraintGreaterThanOrEqualToConstant:44].active = YES;
+        [rows addObject:buy];
+    }
+    _stack = [[UIStackView alloc] initWithArrangedSubviews:rows];
+    _stack.axis = UILayoutConstraintAxisVertical;
+    _stack.alignment = UIStackViewAlignmentFill;
+    _stack.spacing = 12;
+    [_stack setCustomSpacing:6 afterView:title];
+    [_stack setCustomSpacing:16 afterView:message];
+    _stack.translatesAutoresizingMaskIntoConstraints = NO;
+    UIScrollView *scroll = [[UIScrollView alloc] init];
+    scroll.translatesAutoresizingMaskIntoConstraints = NO;
+    scroll.alwaysBounceVertical = YES;
+    scroll.keyboardDismissMode = UIScrollViewKeyboardDismissModeOnDrag;
+    [self.view addSubview:scroll];
+    [scroll addSubview:_stack];
+
+    UIButton *cancel = [UIButton buttonWithType:UIButtonTypeSystem];
+    cancel.translatesAutoresizingMaskIntoConstraints = NO;
+    UIButtonConfiguration *cancelConfig =
+        [UIButtonConfiguration grayButtonConfiguration];
+    cancelConfig.cornerStyle = UIButtonConfigurationCornerStyleFixed;
+    cancelConfig.background.cornerRadius = 14;
+    cancelConfig.title = LCLocalized(@"Cancel");
+    cancel.configuration = cancelConfig;
+    cancel.titleLabel.font = LCScaledFont(16, UIFontWeightSemibold);
+    cancel.accessibilityLabel = LCLocalized(@"Cancel");
+    cancel.hidden = !self.showsFields;
+    [cancel addTarget:self action:@selector(cancelTapped)
+        forControlEvents:UIControlEventTouchUpInside];
+    _unlockButton = [UIButton buttonWithType:UIButtonTypeSystem];
+    _unlockButton.translatesAutoresizingMaskIntoConstraints = NO;
+    UIButtonConfiguration *unlockConfig =
+        [UIButtonConfiguration filledButtonConfiguration];
+    unlockConfig.cornerStyle = UIButtonConfigurationCornerStyleFixed;
+    unlockConfig.background.cornerRadius = 14;
+    unlockConfig.title = self.showsFields ? LCLocalized(@"Unlock")
+                                           : LCLocalized(@"OK");
+    _unlockButton.configuration = unlockConfig;
+    _unlockButton.titleLabel.font = LCScaledFont(16, UIFontWeightSemibold);
+    _unlockButton.accessibilityLabel = unlockConfig.title;
+    [_unlockButton addTarget:self action:@selector(unlockTapped)
+        forControlEvents:UIControlEventTouchUpInside];
+    UIStackView *buttons = [[UIStackView alloc]
+        initWithArrangedSubviews:@[cancel, _unlockButton]];
+    buttons.axis = UILayoutConstraintAxisHorizontal;
+    buttons.spacing = 12;
+    buttons.distribution = UIStackViewDistributionFillEqually;
+    buttons.translatesAutoresizingMaskIntoConstraints = NO;
+    [self.view addSubview:buttons];
+
+    UILayoutGuide *safe = self.view.safeAreaLayoutGuide;
+    UILayoutGuide *content = scroll.contentLayoutGuide;
+    [NSLayoutConstraint activateConstraints:@[
+        [scroll.topAnchor constraintEqualToAnchor:safe.topAnchor],
+        [scroll.leadingAnchor constraintEqualToAnchor:safe.leadingAnchor],
+        [scroll.trailingAnchor constraintEqualToAnchor:safe.trailingAnchor],
+        [scroll.bottomAnchor constraintEqualToAnchor:buttons.topAnchor constant:-14],
+        [_stack.leadingAnchor constraintEqualToAnchor:content.leadingAnchor constant:20],
+        [_stack.trailingAnchor constraintEqualToAnchor:content.trailingAnchor constant:-20],
+        [_stack.topAnchor constraintEqualToAnchor:content.topAnchor constant:20],
+        [_stack.bottomAnchor constraintEqualToAnchor:content.bottomAnchor],
+        [_stack.widthAnchor constraintEqualToAnchor:scroll.frameLayoutGuide.widthAnchor constant:-40],
+        [buttons.leadingAnchor constraintEqualToAnchor:safe.leadingAnchor constant:20],
+        [buttons.trailingAnchor constraintEqualToAnchor:safe.trailingAnchor constant:-20],
+        [buttons.heightAnchor constraintEqualToConstant:50],
+    ]];
+    // Buttons ride above the keyboard; hidden, the guide rests at
+    // the safe-area bottom, so this is also the resting position.
+    if (@available(iOS 15.0, *)) {
+        [buttons.bottomAnchor
+            constraintEqualToAnchor:self.view.keyboardLayoutGuide.topAnchor
+                           constant:-16].active = YES;
+    } else {
+        [buttons.bottomAnchor constraintEqualToAnchor:safe.bottomAnchor
+                                             constant:-16].active = YES;
+    }
+    [self fieldChanged];
+}
+- (void)viewDidAppear:(BOOL)animated {
+    [super viewDidAppear:animated];
+    if (_didFocus || !self.showsFields) {
+        return;
+    }
+    _didFocus = YES;
+    // UDID usually prefilled: go straight to the code.
+    if (_udidField.text.length) {
+        [_codeField becomeFirstResponder];
+    } else {
+        [_udidField becomeFirstResponder];
+    }
+}
+- (void)viewDidLayoutSubviews {
+    [super viewDidLayoutSubviews];
+    CGFloat width = CGRectGetWidth(self.view.bounds);
+    if (width <= 0 || !_stack) {
+        return;
+    }
+    CGSize fitting = [_stack systemLayoutSizeFittingSize:
+        CGSizeMake(width - 40, UILayoutFittingCompressedSize.height)
+        withHorizontalFittingPriority:UILayoutPriorityRequired
+        verticalFittingPriority:UILayoutPriorityFittingSizeLevel];
+    // 20 top + stack + 14 gap + 50 buttons + 16 bottom + 12 grabber.
+    CGFloat total = ceil(fitting.height) + 112;
+    if (fabs(self.preferredContentSize.height - total) > 1) {
+        self.preferredContentSize = CGSizeMake(width, total);
+        if (@available(iOS 16.0, *)) {
+            [self.sheetPresentationController invalidateDetents];
+        }
+    }
+}
+- (void)fieldChanged {
+    if (!self.showsFields) {
+        _unlockButton.enabled = YES;
+        return;
+    }
+    NSCharacterSet *space =
+        [NSCharacterSet whitespaceAndNewlineCharacterSet];
+    _unlockButton.enabled =
+        [_udidField.text stringByTrimmingCharactersInSet:space].length > 0 &&
+        [_codeField.text stringByTrimmingCharactersInSet:space].length > 0;
+}
+- (BOOL)textFieldShouldReturn:(UITextField *)textField {
+    if (textField == _udidField) {
+        [_codeField becomeFirstResponder];
+    } else if (_unlockButton.enabled) {
+        [self unlockTapped];
+    }
+    return YES;
+}
+- (void)buyTapped {
+    // Keep the sheet up behind the purchase page so the code can
+    // be pasted straight in on return.
+    [self.view endEditing:YES];
+    if (self.payURL) {
+        [[UIApplication sharedApplication] openURL:self.payURL
+                                           options:@{}
+                                 completionHandler:nil];
+    }
+}
+- (void)cancelTapped {
+    if (_resolved) {
+        return;
+    }
+    _resolved = YES;
+    [self dismissViewControllerAnimated:YES completion:nil];
+}
+- (void)unlockTapped {
+    if (_resolved || !_unlockButton.enabled) {
+        return;
+    }
+    _resolved = YES;
+    NSCharacterSet *space =
+        [NSCharacterSet whitespaceAndNewlineCharacterSet];
+    NSString *udid = [_udidField.text
+        stringByTrimmingCharactersInSet:space] ?: @"";
+    NSString *code = [_codeField.text
+        stringByTrimmingCharactersInSet:space] ?: @"";
+    void (^block)(NSString *, NSString *) = self.onUnlock;
+    self.onUnlock = nil;
+    [self.view endEditing:YES];
+    // Dismiss first: the caller presents the waiting card from the
+    // host once redemption starts.
+    [self dismissViewControllerAnimated:YES completion:^{
+        if (block) { block(udid, code); }
+    }];
+}
+@end
+
+static void LCUpdaterPresentUnlockCardAttempt(UIViewController *host,
+                                              LCUpdaterUnlockViewController *card,
+                                              NSUInteger attempt) {
+    UIViewController *presenter = LCUpdaterPresentableHost(host);
+    if (!presenter || [presenter isKindOfClass:[UIAlertController class]] ||
+        presenter.presentedViewController) {
+        if (attempt < 50) {
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW,
+                                         (int64_t)(0.2 * NSEC_PER_SEC)),
+                           dispatch_get_main_queue(), ^{
+                LCUpdaterPresentUnlockCardAttempt(host, card, attempt + 1);
+            });
+        } else {
+            LCUpdaterLog(@"Unlock card not presented (host busy)");
+        }
+        return;
+    }
+    card.modalPresentationStyle = UIModalPresentationPageSheet;
+    CGFloat width = CGRectGetWidth(presenter.view.bounds);
+    if (width > 0) {
+        card.view.frame = CGRectMake(0, 0, width, 520);
+        [card.view layoutIfNeeded];
+    }
+    if (card.sheetPresentationController) {
+        __weak LCUpdaterUnlockViewController *weakCard = card;
+        if (@available(iOS 16.0, *)) {
+            UISheetPresentationControllerDetent *detent =
+                [UISheetPresentationControllerDetent
+                    customDetentWithIdentifier:@"LCUpdaterUnlockFit"
+                    resolver:^CGFloat(id<UISheetPresentationControllerDetentResolutionContext> context) {
+                        CGFloat height = weakCard.preferredContentSize.height;
+                        if (height <= 0) {
+                            return MIN(480, context.maximumDetentValue);
+                        }
+                        return MIN(height, context.maximumDetentValue);
+                    }];
+            card.sheetPresentationController.detents = @[detent];
+        } else {
+            card.sheetPresentationController.detents = @[
+                UISheetPresentationControllerDetent.mediumDetent];
+        }
+        card.sheetPresentationController.prefersGrabberVisible = YES;
+        card.sheetPresentationController.preferredCornerRadius = 28;
+        LCUpdaterApplySolidSheetBackground(card);
+    }
+    [presenter presentViewController:card animated:YES completion:nil];
+}
+
 /// Locked (paid) source app: no downloadURL until the source is
 /// unlocked for this device. Prompt UDID + unlock code, redeem via
 /// unlockURL, refresh that source (now carrying ?udid=, which makes
@@ -3788,76 +4139,33 @@ static void LCUpdaterPresentUnlock(UIViewController *host,
     // payURL is opened as-is: https only, any other scheme refused.
     NSURL *payURL = LCUpdaterPayURLIsAllowed(app.payURL) ? app.payURL : nil;
     if (!LCUpdaterURLIsHTTPS(app.unlockURL)) {
-        UIAlertController *alert = [UIAlertController
-            alertControllerWithTitle:LCLocalized(@"Unlock")
-                             message:app.unlockURL
-                                 ? LCLocalized(@"Unlock requires an HTTPS address.")
-                                 : LCLocalized(@"This source did not provide an unlock address.")
-                      preferredStyle:UIAlertControllerStyleAlert];
-        if (payURL) {
-            [alert addAction:[UIAlertAction
-                actionWithTitle:LCLocalized(@"Buy Unlock Code")
-                          style:UIAlertActionStyleDefault
-                        handler:^(__unused UIAlertAction *action) {
-                [[UIApplication sharedApplication] openURL:payURL
-                                                   options:@{}
-                                         completionHandler:nil];
-            }]];
-        }
-        [alert addAction:[UIAlertAction actionWithTitle:LCLocalized(@"OK")
-                                                  style:UIAlertActionStyleCancel
-                                                handler:nil]];
-        LCUpdaterPresentResult(host, alert);
+        LCUpdaterUnlockViewController *card =
+            [[LCUpdaterUnlockViewController alloc] init];
+        card.appName = app.name;
+        card.cardMessage = app.unlockURL
+            ? LCLocalized(@"Unlock requires an HTTPS address.")
+            : LCLocalized(@"This source did not provide an unlock address.");
+        card.payURL = payURL;
+        card.showsFields = NO;
+        LCUpdaterPresentUnlockCardAttempt(host, card, 0);
         return;
     }
     // Disclose exactly which host receives the UDID and code; the
     // unlock host need not be the source host.
-    NSString *message = [NSString stringWithFormat:@"%@\n%@",
-        app.name ?: @"",
-        LCLocalizedFormat(@"Your UDID and unlock code will be sent to %@.",
-                          app.unlockURL.host ?: @"")];
-    UIAlertController *alert = [UIAlertController
-        alertControllerWithTitle:LCLocalized(@"Unlock")
-                         message:message
-                  preferredStyle:UIAlertControllerStyleAlert];
-    NSString *storedUDID = [[LCUpdaterService sharedService] deviceUDID];
-    [alert addTextFieldWithConfigurationHandler:^(UITextField *field) {
-        field.placeholder = @"UDID";
-        field.text = storedUDID;
-        field.autocapitalizationType = UITextAutocapitalizationTypeAllCharacters;
-        field.autocorrectionType = UITextAutocorrectionTypeNo;
-        field.clearButtonMode = UITextFieldViewModeWhileEditing;
-    }];
-    [alert addTextFieldWithConfigurationHandler:^(UITextField *field) {
-        field.placeholder = LCLocalized(@"Unlock Code");
-        field.autocapitalizationType = UITextAutocapitalizationTypeNone;
-        field.autocorrectionType = UITextAutocorrectionTypeNo;
-        field.clearButtonMode = UITextFieldViewModeWhileEditing;
-    }];
-    [alert addAction:[UIAlertAction actionWithTitle:LCLocalized(@"Cancel")
-                                              style:UIAlertActionStyleCancel
-                                            handler:nil]];
-    if (payURL) {
-        [alert addAction:[UIAlertAction
-            actionWithTitle:LCLocalized(@"Buy Unlock Code")
-                      style:UIAlertActionStyleDefault
-                    handler:^(__unused UIAlertAction *action) {
-            [[UIApplication sharedApplication] openURL:payURL
-                                               options:@{}
-                                     completionHandler:nil];
-        }]];
-    }
     LCSourceApp *capturedApp = app;
     LCSourceVersion *capturedPreferred = preferredVersion;
-    [alert addAction:[UIAlertAction
-        actionWithTitle:LCLocalized(@"Unlock")
-                  style:UIAlertActionStyleDefault
-                handler:^(__unused UIAlertAction *action) {
+    LCUpdaterUnlockViewController *card =
+        [[LCUpdaterUnlockViewController alloc] init];
+    card.appName = app.name;
+    card.cardMessage = LCLocalizedFormat(
+        @"Your UDID and unlock code will be sent to %@.",
+        app.unlockURL.host ?: @"");
+    card.storedUDID = [[LCUpdaterService sharedService] deviceUDID];
+    card.payURL = payURL;
+    card.showsFields = YES;
+    card.onUnlock = ^(NSString *udid, NSString *code) {
         UIViewController *controller = weakHost;
         if (!controller) { return; }
-        NSString *udid = alert.textFields.firstObject.text ?: @"";
-        NSString *code = alert.textFields.count > 1
-            ? alert.textFields[1].text ?: @"" : @"";
         UIViewController *wait = LCUpdaterMakeWaitingCard(
             LCLocalized(@"Unlocking"), LCLocalized(@"Checking unlock code…"));
         LCUpdaterPresentWaitingAlert(controller, wait, ^{
@@ -4034,8 +4342,8 @@ static void LCUpdaterPresentUnlock(UIViewController *host,
             }]];
             LCUpdaterPresentResult(host2, failed);
         });
-    }]];
-    LCUpdaterPresentResult(host, alert);
+    };
+    LCUpdaterPresentUnlockCardAttempt(host, card, 0);
 }
 
 /// YES when the app is locked and still has no downloadable version:
