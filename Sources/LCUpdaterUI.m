@@ -2819,8 +2819,15 @@ static void LCUpdaterConfirmInstall(UIViewController *host,
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
         LCUpdaterIPAInfo *info = LCUpdaterReadIPAInfo(ipaPath);
         dispatch_async(dispatch_get_main_queue(), ^{
-            if (info) {
+            {
                 NSMutableArray<NSString *> *lines = [NSMutableArray array];
+                BOOL warning = NO;
+                if (!info || (expectedBundleIdentifier.length && !info.bundleIdentifier.length) ||
+                    (toVersion.length && !info.version.length)) {
+                    warning = YES;
+                    [lines addObject:LCLocalized(@"Warning: could not verify this IPA against the source listing.")];
+                }
+                if (info) {
                 if (info.bundleIdentifier.length) {
                     [lines addObject:LCLocalizedFormat(@"Bundle ID: %@", info.bundleIdentifier)];
                 }
@@ -2837,7 +2844,6 @@ static void LCUpdaterConfirmInstall(UIViewController *host,
                 if (ver.count) {
                     [lines addObject:LCLocalizedFormat(@"IPA: %@", [ver componentsJoinedByString:@" · "])];
                 }
-                BOOL warning = NO;
                 if (expectedBundleIdentifier.length && info.bundleIdentifier.length &&
                     ![info.bundleIdentifier.lowercaseString isEqualToString:expectedBundleIdentifier.lowercaseString]) {
                     warning = YES;
@@ -2850,6 +2856,7 @@ static void LCUpdaterConfirmInstall(UIViewController *host,
                     ![info.buildVersion isEqualToString:declared]) {
                     warning = YES;
                     [lines addObject:LCLocalizedFormat(@"Warning: IPA version %@ differs from the source listing %@.", info.version, toVersion)];
+                }
                 }
                 sheet.ipaInfoLine = [lines componentsJoinedByString:@"\n"];
                 sheet.ipaInfoWarning = warning;
