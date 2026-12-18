@@ -150,3 +150,16 @@ xcrun clang \
   -o "$HIT_POLICY_OUT"
 
 "$HIT_POLICY_OUT"
+
+COLLAPSE_POLICY_OUT="${TMPDIR:-/tmp}/lcappupdater-collapse-policy-tests"
+
+xcrun clang \
+  -fobjc-arc \
+  -framework Foundation \
+  -framework CoreGraphics \
+  -I "$ROOT/Sources" \
+  "$ROOT/Sources/LCUpdaterCollapsePolicy.m" \
+  "$ROOT/Tests/LCUpdaterCollapsePolicyTests.m" \
+  -o "$COLLAPSE_POLICY_OUT"
+
+"$COLLAPSE_POLICY_OUT"

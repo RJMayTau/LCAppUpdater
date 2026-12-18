@@ -1,0 +1,113 @@
+name: Bug report
+description: Report a reproducible problem in LCAppUpdater（报告可复现的问题）
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting. Please check the [README](https://github.com/RainHuih/LCAppUpdater/blob/main/README.md) and existing issues first, and fill in the versions below — they matter a lot for a tweak injected into LiveContainer.
+        感谢反馈。请先查看 README 和已有 issue，并填写下面的版本信息。
+
+  - type: input
+    id: lcappupdater-version
+    attributes:
+      label: LCAppUpdater version
+      description: Exact version, including any beta suffix（请填写完整版本号，包括 beta 后缀）.
+      placeholder: "e.g. 1.5.22 or 1.5.23-beta.1"
+    validations:
+      required: true
+
+  - type: input
+    id: livecontainer-version
+    attributes:
+      label: LiveContainer version
+      description: Version of the LiveContainer build LCAppUpdater is injected into（LCAppUpdater 所注入的 LiveContainer 版本）.
+      placeholder: "e.g. 3.5.1"
+    validations:
+      required: true
+
+  - type: input
+    id: ios-version
+    attributes:
+      label: iOS version
+      description: iOS / iPadOS version and device model if relevant（iOS 版本，如相关请附设备型号）.
+      placeholder: "e.g. iOS 18.5, iPhone 15 Pro"
+    validations:
+      required: true
+
+  - type: dropdown
+    id: install-method
+    attributes:
+      label: Install method
+      description: How LiveContainer / LCAppUpdater was installed. If none of these fit, pick "Other / Not sure" and explain under Additional context（安装方式；如不符合请选择 Other 并在下方说明）.
+      options:
+        - LiveContainer via AltStore / SideStore, LCAppUpdater release dylib
+        - LiveContainer via TrollStore, LCAppUpdater release dylib
+        - LCAppUpdater via self-update (stable channel)
+        - LCAppUpdater via self-update (beta channel)
+        - Built from source
+        - Other / Not sure
+    validations:
+      required: true
+
+  - type: dropdown
+    id: source-type
+    attributes:
+      label: Source type
+      description: Which kind of source is involved, if any（涉及的源类型；如无关请选择 Not applicable）.
+      options:
+        - JSON source (AltStore-style)
+        - GitHub repository source
+        - Tweak update source
+        - LCAppUpdater self-update
+        - Not applicable / no source involved
+        - Other / Not sure
+    validations:
+      required: true
+
+  - type: textarea
+    id: steps-to-reproduce
+    attributes:
+      label: Steps to reproduce
+      description: Minimal steps from a fresh LiveContainer launch, if possible. Name the tab and the exact taps（复现步骤；请写明所在标签页和具体操作）.
+      placeholder: |
+        1. Open LiveContainer and tap the floating button
+        2. Go to the Installed tab
+        3. ...
+    validations:
+      required: true
+
+  - type: textarea
+    id: expected-behavior
+    attributes:
+      label: Expected behavior
+      description: What you expected to happen（期望的结果）.
+    validations:
+      required: true
+
+  - type: textarea
+    id: actual-behavior
+    attributes:
+      label: Actual behavior
+      description: What actually happened. Include any error message verbatim, and attach screenshots or a screen recording if the problem is visual（如有报错请原样附上；界面问题请附截图或录屏）.
+    validations:
+      required: true
+
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs
+      description: "Open LCAppUpdater **Settings > Diagnostics**, reproduce the problem, then copy or share the relevant log lines here. Please review the log before posting and remove anything private (tokens, personal URLs)（在 设置 > 诊断 中查看日志；粘贴前请检查并移除 token 等隐私信息）."
+      placeholder: "Paste the relevant diagnostics log lines here, or write 'No relevant log lines' if there are none."
+      render: text
+    validations:
+      required: false
+
+  - type: textarea
+    id: additional-context
+    attributes:
+      label: Additional context
+      description: Anything else that may help — source URL (if public), app/tweak name and version, whether it worked in an earlier version, workarounds you tried（其他补充信息）.
+    validations:
+      required: false
