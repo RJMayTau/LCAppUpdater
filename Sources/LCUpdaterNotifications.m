@@ -183,11 +183,15 @@ static void LCUpdaterEvaluateUpdateNotificationNow(void);
 /// backgrounding the app mid-debounce does not lose the alert.
 /// The timer also runs in common modes, so it fires while the
 /// run loop is tracking (scrolling, modal presentation).
-static UIBackgroundTaskIdentifier kNotificationBackgroundTask =
-    UIBackgroundTaskInvalid;
+// UIBackgroundTaskInvalid is an extern const, not a compile-time
+// constant, so it cannot initialize a file-scope variable; track
+// "held" separately instead of using it as the sentinel value.
+static UIBackgroundTaskIdentifier kNotificationBackgroundTask;
+static BOOL kNotificationBackgroundTaskHeld = NO;
 
 static void LCUpdaterEndNotificationBackgroundTask(void) {
-    if (kNotificationBackgroundTask != UIBackgroundTaskInvalid) {
+    if (kNotificationBackgroundTaskHeld) {
+        kNotificationBackgroundTaskHeld = NO;
         [[UIApplication sharedApplication]
             endBackgroundTask:kNotificationBackgroundTask];
         kNotificationBackgroundTask = UIBackgroundTaskInvalid;
@@ -195,7 +199,7 @@ static void LCUpdaterEndNotificationBackgroundTask(void) {
 }
 
 static void LCUpdaterBeginNotificationBackgroundTask(void) {
-    if (kNotificationBackgroundTask != UIBackgroundTaskInvalid) {
+    if (kNotificationBackgroundTaskHeld) {
         return;
     }
     kNotificationBackgroundTask = [[UIApplication sharedApplication]
@@ -204,6 +208,8 @@ static void LCUpdaterBeginNotificationBackgroundTask(void) {
         // Time is up: evaluate what we have now rather than losing
         // the alert with the suspended debounce timer.
         UIBackgroundTaskIdentifier expiring = kNotificationBackgroundTask;
+        BOOL wasHeld = kNotificationBackgroundTaskHeld;
+        kNotificationBackgroundTaskHeld = NO;
         kNotificationBackgroundTask = UIBackgroundTaskInvalid;
         if (kNotificationDebounceTimer) {
             [kNotificationDebounceTimer invalidate];
@@ -211,10 +217,12 @@ static void LCUpdaterBeginNotificationBackgroundTask(void) {
             kNotificationDebounceWaits = kNotificationDebounceMaxWaits;
             LCUpdaterEvaluateUpdateNotificationNow();
         }
-        if (expiring != UIBackgroundTaskInvalid) {
+        if (wasHeld && expiring != UIBackgroundTaskInvalid) {
             [[UIApplication sharedApplication] endBackgroundTask:expiring];
         }
     }];
+    kNotificationBackgroundTaskHeld =
+        kNotificationBackgroundTask != UIBackgroundTaskInvalid;
 }
 
 static void LCUpdaterArmNotificationDebounce(void) {
