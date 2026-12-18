@@ -249,7 +249,11 @@ static void LCBatchCollectJSONDictionary(NSDictionary *dict,
 static void LCBatchCollectJSONValue(id value,
                                     NSMutableArray *entries,
                                     NSUInteger *invalidCount) {
-    if ([value isKindOfClass:[NSString class]]) {
+    if ([value isKindOfClass:[NSArray class]]) {
+        for (id item in (NSArray *)value) {
+            LCBatchCollectJSONValue(item, entries, invalidCount);
+        }
+    } else if ([value isKindOfClass:[NSString class]]) {
         LCBatchCollectJSONString(value, entries, invalidCount);
     } else if ([value isKindOfClass:[NSDictionary class]]) {
         LCBatchCollectJSONDictionary(value, entries, invalidCount);
