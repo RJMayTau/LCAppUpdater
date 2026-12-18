@@ -8913,20 +8913,20 @@ static void LCUpdaterImportSourcesFromClipboard(UIViewController *host) {
         LCUpdaterClassifySourceEntries(parsed.entries, existingKeys);
     NSMutableArray<NSString *> *lines = [NSMutableArray arrayWithObjects:
         LCLocalizedFormat(@"New sources: %lu",
-            (unsigned long)classified.newEntries.count),
+            (unsigned long)classified.addedEntries.count),
         LCLocalizedFormat(@"Duplicate sources: %lu",
             (unsigned long)classified.duplicateCount),
         LCLocalizedFormat(@"Invalid entries: %lu",
             (unsigned long)parsed.invalidCount),
         nil];
-    NSUInteger previewCount = MIN(classified.newEntries.count, (NSUInteger)5);
+    NSUInteger previewCount = MIN(classified.addedEntries.count, (NSUInteger)5);
     for (NSUInteger i = 0; i < previewCount; i++) {
-        [lines addObject:classified.newEntries[i]
+        [lines addObject:classified.addedEntries[i]
             [LCUpdaterSourceEntryValueKey]];
     }
-    if (classified.newEntries.count > previewCount) {
+    if (classified.addedEntries.count > previewCount) {
         [lines addObject:LCLocalizedFormat(@"More: %lu…",
-            (unsigned long)(classified.newEntries.count - previewCount))];
+            (unsigned long)(classified.addedEntries.count - previewCount))];
     }
     UIAlertController *alert = [UIAlertController
         alertControllerWithTitle:LCLocalized(@"Import Sources from Clipboard?")
@@ -8935,14 +8935,14 @@ static void LCUpdaterImportSourcesFromClipboard(UIViewController *host) {
     [alert addAction:[UIAlertAction actionWithTitle:LCLocalized(@"Cancel")
         style:UIAlertActionStyleCancel handler:nil]];
     __weak UIViewController *weakHost = host;
-    NSArray *newEntries = classified.newEntries;
+    NSArray *addedEntries = classified.addedEntries;
     UIAlertAction *confirm = [UIAlertAction
         actionWithTitle:LCLocalized(@"Add")
                   style:UIAlertActionStyleDefault
                 handler:^(__unused UIAlertAction *action) {
         UIViewController *controller = weakHost;
         NSUInteger added = 0;
-        for (NSDictionary *entry in newEntries) {
+        for (NSDictionary *entry in addedEntries) {
             NSError *error = nil;
             if ([entry[LCUpdaterSourceEntryKindKey]
                     isEqualToString:LCUpdaterSourceEntryKindGitHub]) {
@@ -8966,7 +8966,7 @@ static void LCUpdaterImportSourcesFromClipboard(UIViewController *host) {
             LCLocalizedFormat(@"Sources added: %lu", (unsigned long)added),
             added > 0);
     }];
-    confirm.enabled = classified.newEntries.count > 0;
+    confirm.enabled = classified.addedEntries.count > 0;
     [alert addAction:confirm];
     alert.preferredAction = confirm.enabled ? confirm : nil;
     [host presentViewController:alert animated:YES completion:nil];

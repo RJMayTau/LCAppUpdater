@@ -24,7 +24,7 @@ FOUNDATION_EXPORT NSString * const LCUpdaterSourceEntryKindGitHub;
 @end
 
 @interface LCUpdaterSourceListClassification : NSObject
-@property (nonatomic, copy) NSArray<NSDictionary<NSString *, NSString *> *> *newEntries;
+@property (nonatomic, copy) NSArray<NSDictionary<NSString *, NSString *> *> *addedEntries;
 @property (nonatomic, assign) NSUInteger duplicateCount;
 @end
 

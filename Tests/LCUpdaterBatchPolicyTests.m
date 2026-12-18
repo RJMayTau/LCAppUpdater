@@ -72,7 +72,7 @@ int main(void) {
                         @"list decoration and trailing comment are ignored");
     LCUpdaterSourceListClassification *classified =
         LCUpdaterClassifySourceEntries(plain.entries, [NSSet set]);
-    failures += LCCheck(classified.newEntries.count == 2 &&
+    failures += LCCheck(classified.addedEntries.count == 2 &&
                         classified.duplicateCount == 1,
                         @"within-import duplicate is deduped");
 
@@ -82,7 +82,7 @@ int main(void) {
     LCUpdaterSourceListClassification *againstExisting =
         LCUpdaterClassifySourceEntries(plain.entries,
                                        [NSSet setWithObject:existingKey]);
-    failures += LCCheck(againstExisting.newEntries.count == 1 &&
+    failures += LCCheck(againstExisting.addedEntries.count == 1 &&
                         againstExisting.duplicateCount == 2,
                         @"existing source counts as duplicate");
 

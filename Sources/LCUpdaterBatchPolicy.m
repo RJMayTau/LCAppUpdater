@@ -333,7 +333,7 @@ LCUpdaterSourceListClassification *LCUpdaterClassifySourceEntries(
         [seen addObject:key];
         [fresh addObject:entry];
     }
-    result.newEntries = fresh;
+    result.addedEntries = fresh;
     result.duplicateCount = duplicates;
     return result;
 }
