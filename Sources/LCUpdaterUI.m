@@ -4214,7 +4214,10 @@ static UIView *LCMakeAppSummaryHeader(CGFloat width,
                                       NSArray<LCSourceVersion *> *versions,
                                       NSString *subtitle,
                                       NSDictionary<NSString *, LCUpdaterSourceDisplayIdentity *> *displayMap,
-                                      void (^manageHandler)(void)) {
+                                      void (^manageHandler)(void),
+                                      NSString *primaryTitle,
+                                      void (^primaryHandler)(void),
+                                      NSString *latestLine) {
     UIView *wrap = [[UIView alloc] initWithFrame:CGRectMake(0, 0, MAX(width, 1), 1)];
     UIView *card = [[UIView alloc] init];
     card.translatesAutoresizingMaskIntoConstraints = NO;
@@ -4289,6 +4292,15 @@ static UIView *LCMakeAppSummaryHeader(CGFloat width,
     } else {
         status.textColor = [UIColor secondaryLabelColor];
     }
+    UILabel *latest = [[UILabel alloc] init];
+    latest.translatesAutoresizingMaskIntoConstraints = NO;
+    latest.font = LCScaledFont(13, UIFontWeightSemibold);
+    latest.textColor = [UIColor labelColor];
+    latest.numberOfLines = 0;
+    latest.adjustsFontForContentSizeCategory = YES;
+    [latest setContentCompressionResistancePriority:UILayoutPriorityRequired forAxis:UILayoutConstraintAxisVertical];
+    latest.text = latestLine;
+    latest.hidden = latestLine.length == 0;
     LCUpdaterSourceDisplayIdentity *metadataIdentity =
         LCUpdaterDisplayIdentityForResolutionSource(resolution.metadataSource, displayMap);
     LCUpdaterSourceDisplayIdentity *targetIdentity =
@@ -4339,6 +4351,23 @@ static UIView *LCMakeAppSummaryHeader(CGFloat width,
     sources.hidden = sources.text.length == 0;
     // Prominent Manage entry below the app info (the nav-bar gear alone
     // was too easy to miss, especially coming from the grid).
+    UIButton *primaryButton = nil;
+    if (primaryHandler && primaryTitle.length) {
+        primaryButton = [UIButton buttonWithType:UIButtonTypeCustom];
+        primaryButton.translatesAutoresizingMaskIntoConstraints = NO;
+        primaryButton.backgroundColor = [UIColor systemBlueColor];
+        primaryButton.layer.cornerRadius = 12;
+        primaryButton.layer.cornerCurve = kCACornerCurveContinuous;
+        [primaryButton setTitle:primaryTitle forState:UIControlStateNormal];
+        [primaryButton setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
+        primaryButton.titleLabel.font = LCScaledFont(16, UIFontWeightSemibold);
+        primaryButton.titleLabel.adjustsFontForContentSizeCategory = YES;
+        primaryButton.accessibilityLabel = primaryTitle;
+        primaryButton.accessibilityHint = LCUpdaterInstallAccessibilityHint();
+        [primaryButton addAction:[UIAction actionWithHandler:^(__unused UIAction *action) {
+            primaryHandler();
+        }] forControlEvents:UIControlEventTouchUpInside];
+    }
     UIButton *manageButton = nil;
     if (manageHandler) {
         manageButton = [UIButton buttonWithType:UIButtonTypeCustom];
@@ -4363,12 +4392,15 @@ static UIView *LCMakeAppSummaryHeader(CGFloat width,
             manageHandler();
         }] forControlEvents:UIControlEventTouchUpInside];
     }
-    UIStackView *text = [[UIStackView alloc] initWithArrangedSubviews:@[title, tagline, bundle, version, status, sources]];
+    UIStackView *text = [[UIStackView alloc] initWithArrangedSubviews:@[title, tagline, bundle, version, status, latest, sources]];
     text.axis = UILayoutConstraintAxisVertical;
     text.spacing = 4;
     text.translatesAutoresizingMaskIntoConstraints = NO;
     [card addSubview:icon];
     [card addSubview:text];
+    if (primaryButton) {
+        [card addSubview:primaryButton];
+    }
     if (manageButton) {
         [card addSubview:manageButton];
     }
@@ -4386,15 +4418,24 @@ static UIView *LCMakeAppSummaryHeader(CGFloat width,
         [card.topAnchor constraintEqualToAnchor:wrap.topAnchor constant:8],
         [card.bottomAnchor constraintEqualToAnchor:wrap.bottomAnchor constant:-4]
     ]];
-    if (manageButton) {
-        [constraints addObjectsFromArray:@[
-            [manageButton.leadingAnchor constraintEqualToAnchor:card.leadingAnchor constant:kCellMargin],
-            [manageButton.trailingAnchor constraintEqualToAnchor:card.trailingAnchor constant:-kCellMargin],
-            [manageButton.topAnchor constraintEqualToAnchor:text.bottomAnchor constant:12],
-            [manageButton.topAnchor constraintGreaterThanOrEqualToAnchor:icon.bottomAnchor constant:12],
-            [manageButton.heightAnchor constraintEqualToConstant:44],
-            [manageButton.bottomAnchor constraintEqualToAnchor:card.bottomAnchor constant:-kCellPaddingY]
-        ]];
+    NSMutableArray<UIButton *> *headerButtons = [NSMutableArray array];
+    if (primaryButton) [headerButtons addObject:primaryButton];
+    if (manageButton) [headerButtons addObject:manageButton];
+    if (headerButtons.count) {
+        UIView *above = text;
+        for (UIButton *button in headerButtons) {
+            [constraints addObjectsFromArray:@[
+                [button.leadingAnchor constraintEqualToAnchor:card.leadingAnchor constant:kCellMargin],
+                [button.trailingAnchor constraintEqualToAnchor:card.trailingAnchor constant:-kCellMargin],
+                [button.topAnchor constraintEqualToAnchor:above.bottomAnchor constant:12],
+                [button.heightAnchor constraintEqualToConstant:44]
+            ]];
+            above = button;
+        }
+        [constraints addObject:
+            [headerButtons.firstObject.topAnchor constraintGreaterThanOrEqualToAnchor:icon.bottomAnchor constant:12]];
+        [constraints addObject:
+            [above.bottomAnchor constraintEqualToAnchor:card.bottomAnchor constant:-kCellPaddingY]];
     } else {
         [constraints addObject:
             [text.bottomAnchor constraintEqualToAnchor:card.bottomAnchor constant:-kCellPaddingY]];
@@ -4571,6 +4612,46 @@ typedef NS_ENUM(NSInteger, LCUpdaterVersionsSectionKind) {
     void (^manageHandler)(void) = _installed ? ^{
         [weakSelf openManage];
     } : nil;
+    // Header primary action: Update (installed detail) or Install/
+    // Update (Sources detail) without hunting the version rows.
+    // Sources detail also pins a Latest line (version/date/size).
+    NSString *primaryTitle = nil;
+    void (^primaryHandler)(void) = nil;
+    NSString *latestLine = nil;
+    LCSourceVersion *target = [self latestDownloadableVersion];
+    if (target && (_directSource ||
+                   _resolution.state == LCUpdaterTargetStateUpdate)) {
+        NSString *action = LCUpdaterResolutionActionTitle(
+            LCUpdaterResolutionForSingleVersion(target, _installed));
+        primaryTitle = LCLocalizedFormat(@"%@ %@", action, target.displayVersion);
+        __weak typeof(self) weakSelf2 = self;
+        LCSourceVersion *picked = target;
+        LCUpdaterSourceDisplayIdentity *identity =
+            LCUpdaterDisplayIdentityForVersion(target, _displayMap);
+        primaryHandler = ^{
+            LCUpdaterVersionsViewController *controller = weakSelf2;
+            if (!controller) return;
+            LCUpdaterDownloadThenInstallWithSourceIdentity(
+                controller,
+                controller->_installed.displayName.length
+                    ? controller->_installed.displayName : controller->_pageTitle,
+                controller->_installed.version,
+                picked.displayVersion, picked,
+                controller->_bundleIdentifier, action,
+                identity, controller->_iconURL,
+                controller->_installed.icon);
+        };
+    }
+    if (_directSource && _versions.count) {
+        LCSourceVersion *latestVersion = _versions.firstObject;
+        NSMutableArray<NSString *> *parts = [NSMutableArray arrayWithObject:
+            LCLocalizedFormat(@"Latest %@", latestVersion.displayVersion)];
+        NSString *date = LCFormatDate(latestVersion.releaseDate);
+        if (date.length) [parts addObject:date];
+        NSString *size = LCFormatSize(latestVersion.size);
+        if (size.length) [parts addObject:size];
+        latestLine = [parts componentsJoinedByString:@" · "];
+    }
     LCSizeTableHeader(self.tableView,
                       LCMakeAppSummaryHeader(self.tableView.bounds.size.width,
                                              _pageTitle,
@@ -4583,7 +4664,10 @@ typedef NS_ENUM(NSInteger, LCUpdaterVersionsSectionKind) {
                                              _versions,
                                              self.appSubtitle,
                                              _displayMap,
-                                             manageHandler));
+                                             manageHandler,
+                                             primaryTitle,
+                                             primaryHandler,
+                                             latestLine));
 }
 // 1.5.20 section layout: versions first, then the optional introduction,
 // then copy actions (bundle ID / latest IPA link). Kinds are computed from
@@ -5661,7 +5745,47 @@ typedef NS_ENUM(NSInteger, LCUpdaterInstalledFilter) {
     LCUpdaterInstalledFilterUnmatched,
 };
 
-@interface LCUpdaterInstalledViewController : UIViewController <UISearchResultsUpdating,
+/// Recent search queries (max 8), shared by Installed/Sources.
+/// Shown as search suggestions when the field is empty (iOS 16+);
+/// saved on Search button / dismiss with a non-empty query.
+static NSString *const kLCUpdaterSearchHistoryKey = @"LCAppUpdaterSearchHistory";
+static NSArray<NSString *> *LCUpdaterSearchHistory(void) {
+    NSArray *stored = [[NSUserDefaults standardUserDefaults]
+        arrayForKey:kLCUpdaterSearchHistoryKey];
+    NSMutableArray<NSString *> *result = [NSMutableArray array];
+    for (id item in stored) {
+        if ([item isKindOfClass:[NSString class]] && [item length]) {
+            [result addObject:item];
+        }
+    }
+    return result;
+}
+static void LCUpdaterRecordSearchQuery(NSString *query) {
+    NSString *trimmed = [query stringByTrimmingCharactersInSet:
+        [NSCharacterSet whitespaceAndNewlineCharacterSet]];
+    if (trimmed.length < 2) return;
+    NSMutableArray<NSString *> *history =
+        [LCUpdaterSearchHistory() mutableCopy];
+    [history removeObject:trimmed];
+    [history insertObject:trimmed atIndex:0];
+    while (history.count > 8) [history removeLastObject];
+    [[NSUserDefaults standardUserDefaults] setObject:history
+                                              forKey:kLCUpdaterSearchHistoryKey];
+}
+static void LCUpdaterApplySearchSuggestions(UISearchController *search) {
+    if (@available(iOS 16.0, *)) {
+        NSMutableArray<UISearchSuggestionItem *> *items = [NSMutableArray array];
+        for (NSString *query in LCUpdaterSearchHistory()) {
+            UISearchSuggestionItem *item =
+                [[UISearchSuggestionItem alloc] initWithLocalizedSuggestion:query];
+            item.representedObject = query;
+            [items addObject:item];
+        }
+        search.searchSuggestions = items;
+    }
+}
+
+@interface LCUpdaterInstalledViewController : UIViewController <UISearchResultsUpdating, UISearchBarDelegate, UISearchControllerDelegate,
     UITableViewDataSource, UITableViewDelegate,
     UICollectionViewDataSource, UICollectionViewDelegateFlowLayout>
 /// Floating-button entry: land on the Updates filter when updates exist.
@@ -5708,6 +5832,9 @@ typedef NS_ENUM(NSInteger, LCUpdaterInstalledFilter) {
     [self refreshNavigationButtons];
     _search = [[UISearchController alloc] initWithSearchResultsController:nil];
     _search.searchResultsUpdater = self;
+    _search.delegate = self;
+    _search.searchBar.delegate = self;
+    LCUpdaterApplySearchSuggestions(_search);
     _search.obscuresBackgroundDuringPresentation = NO;
     _search.automaticallyShowsCancelButton = YES;
     _search.searchBar.placeholder = LCLocalized(@"Search apps, bundle IDs, or sources");
@@ -6377,6 +6504,23 @@ typedef NS_ENUM(NSInteger, LCUpdaterInstalledFilter) {
         [UIMenu menuWithTitle:LCLocalized(@"Layout") children:layoutActions];
     [_sortLayoutControl setLayoutSymbol:layoutSymbols[(NSUInteger)_layout]
                                   value:[self layoutTitle:_layout]];
+}
+- (void)searchBarSearchButtonClicked:(UISearchBar *)searchBar {
+    LCUpdaterRecordSearchQuery(searchBar.text);
+    LCUpdaterApplySearchSuggestions(_search);
+}
+- (void)didDismissSearchController:(UISearchController *)searchController {
+    LCUpdaterRecordSearchQuery(searchController.searchBar.text);
+    LCUpdaterApplySearchSuggestions(_search);
+}
+- (void)searchController:(UISearchController *)searchController
+    didSelectSearchSuggestion:(UISearchSuggestionItem *)searchSuggestion
+    API_AVAILABLE(ios(16.0)) {
+    NSString *query = searchSuggestion.representedObject;
+    if ([query isKindOfClass:[NSString class]]) {
+        searchController.searchBar.text = query;
+        [self updateSearchResultsForSearchController:searchController];
+    }
 }
 - (void)updateSearchResultsForSearchController:(UISearchController *)searchController {
     [self rebuildItems];
@@ -7073,7 +7217,7 @@ static BOOL LCManageHasDescription(LCAppUpdateMatch *match) {
                                             _match.allVersions ?: @[],
                                             _match.sourceApp.subtitle,
                                             _displayMap ?: @{},
-                                            nil);
+                                            nil, nil, nil, nil);
     LCSizeTableHeader(self.tableView, header);
 }
 
@@ -7963,7 +8107,7 @@ static NSString *LCUpdaterBrowseEntryStableKey(LCSourceApp *app) {
             app.name ?: @""];
 }
 
-@interface LCUpdaterBrowseViewController : UIViewController <UISearchResultsUpdating,
+@interface LCUpdaterBrowseViewController : UIViewController <UISearchResultsUpdating, UISearchBarDelegate, UISearchControllerDelegate,
     UITableViewDataSource, UITableViewDelegate,
     UICollectionViewDataSource, UICollectionViewDelegateFlowLayout>
 @end
@@ -8023,6 +8167,9 @@ static NSString *LCUpdaterBrowseEntryStableKey(LCSourceApp *app) {
     ];
     _search = [[UISearchController alloc] initWithSearchResultsController:nil];
     _search.searchResultsUpdater = self;
+    _search.delegate = self;
+    _search.searchBar.delegate = self;
+    LCUpdaterApplySearchSuggestions(_search);
     _search.obscuresBackgroundDuringPresentation = NO;
     _search.automaticallyShowsCancelButton = YES;
     _search.searchBar.placeholder = LCLocalized(@"Search apps, bundle IDs, or sources");
@@ -8973,6 +9120,23 @@ measuredSourceHeadsForCurrentSurfacesWithViewport:(CGFloat)viewport {
     _collectionView.hidden = showTable;
 }
 
+- (void)searchBarSearchButtonClicked:(UISearchBar *)searchBar {
+    LCUpdaterRecordSearchQuery(searchBar.text);
+    LCUpdaterApplySearchSuggestions(_search);
+}
+- (void)didDismissSearchController:(UISearchController *)searchController {
+    LCUpdaterRecordSearchQuery(searchController.searchBar.text);
+    LCUpdaterApplySearchSuggestions(_search);
+}
+- (void)searchController:(UISearchController *)searchController
+    didSelectSearchSuggestion:(UISearchSuggestionItem *)searchSuggestion
+    API_AVAILABLE(ios(16.0)) {
+    NSString *query = searchSuggestion.representedObject;
+    if ([query isKindOfClass:[NSString class]]) {
+        searchController.searchBar.text = query;
+        [self updateSearchResultsForSearchController:searchController];
+    }
+}
 - (void)updateSearchResultsForSearchController:(UISearchController *)searchController {
     // Debounce typing; clearing the query applies immediately.
     NSUInteger generation = ++_searchGeneration;
@@ -12406,10 +12570,17 @@ static void LCUpdaterOpenSourceManagement(UITabBarController *tabs) {
 
     UITapGestureRecognizer *tap = [[UITapGestureRecognizer alloc] initWithTarget:self action:@selector(presentManager)];
     UIPanGestureRecognizer *pan = [[UIPanGestureRecognizer alloc] initWithTarget:self action:@selector(handlePan:)];
-    // 1.3.0: no long-press-to-hide on the pill itself — the pill cannot be
-    // hidden, so there is nothing to hide it into. Drag (snap) and tap stay.
+    // Long-press = quick refresh check (badge/tweaks/self-update);
+    // the pill still cannot be hidden. Pan wins once dragging starts
+    // because long-press requires a stationary press.
+    UILongPressGestureRecognizer *longPress =
+        [[UILongPressGestureRecognizer alloc] initWithTarget:self
+                                                      action:@selector(handlePillLongPress:)];
+    longPress.minimumPressDuration = 0.5;
+    [tap requireGestureRecognizerToFail:longPress];
     [pill addGestureRecognizer:tap];
     [pill addGestureRecognizer:pan];
+    [pill addGestureRecognizer:longPress];
     [view addSubview:pill];
     _pill = pill;
     _badge = badge;
@@ -12452,6 +12623,11 @@ static void LCUpdaterOpenSourceManagement(UITabBarController *tabs) {
     }
 }
 
+- (void)handlePillLongPress:(UILongPressGestureRecognizer *)gesture {
+    if (gesture.state != UIGestureRecognizerStateBegan) return;
+    LCUpdaterLightHaptic();
+    [self refreshBadgeAfterInstall];
+}
 - (void)handlePan:(UIPanGestureRecognizer *)pan {
     UIView *view = _pill.superview;
     if (!view || !_pill) {
@@ -12650,7 +12826,7 @@ static void LCUpdaterOpenSourceManagement(UITabBarController *tabs) {
     _pill.accessibilityLabel = parts.count
         ? [parts componentsJoinedByString:LCLocalized(@", ")]
         : LCLocalized(@"Update");
-    _pill.accessibilityHint = LCLocalized(@"Tap to open LCAppUpdater. Drag to move.");
+    _pill.accessibilityHint = LCLocalized(@"Tap to open LCAppUpdater. Long-press to check for updates. Drag to move.");
 }
 
 - (void)presentManager {
