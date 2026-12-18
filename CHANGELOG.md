@@ -29,7 +29,8 @@ Chinese, kept in the language they were originally written in.
 - **1.5.23-beta.11**：修复更新通知把 LCAppUpdater 自身重复计数
   （同时出现在「应用更新」与插件更新里）；下载完成后的安装确认页
   更新日志同样自动翻译（已配置 Key 且语言不同时），插件自更新与
-  Tweaks 更新确认页一致。
+  Tweaks 更新确认页一致；Restart Required 等全部剩余系统弹窗
+  统一为卡片 sheet 风格（实色背景、圆角 28、并排小按钮）。
 
 - **1.5.23-beta.10**：修复深色模式下下载卡片被系统 Liquid Glass 材质透白、
   背后页面透出的问题，下载 / 等待 / 安装确认卡片改用实色背景；

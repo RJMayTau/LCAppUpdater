@@ -116,6 +116,276 @@ static void LCUpdaterApplySolidSheetBackground(UIViewController *controller) {
     }
 }
 
+
+/// Card-sheet replacement for every remaining system alert
+/// (Restart Required, errors, confirms, text input): same call-site
+/// API as UIAlertController/UIAlertAction via the macros below, so
+/// all 64 alert sites render in the unified card style (solid
+/// background, radius 28, small side-by-side buttons) instead of
+/// the system alert's giant stacked rows. Semantics preserved:
+/// modal-in-presentation (no swipe bypass), handler runs after
+/// dismissal, cancel/destructive/preferred styling, text fields.
+@interface LCUpdaterCardAction : NSObject
+@property (nonatomic, copy) NSString *title;
+@property (nonatomic, assign) UIAlertActionStyle style;
+@property (nonatomic, assign) BOOL enabled;
+@property (nonatomic, copy, nullable) void (^handler)(LCUpdaterCardAction *action);
++ (instancetype)actionWithTitle:(NSString *)title
+                          style:(UIAlertActionStyle)style
+                        handler:(void (^ _Nullable)(LCUpdaterCardAction *action))handler;
+@end
+@implementation LCUpdaterCardAction
++ (instancetype)actionWithTitle:(NSString *)title
+                          style:(UIAlertActionStyle)style
+                        handler:(void (^)(LCUpdaterCardAction *))handler {
+    LCUpdaterCardAction *action = [[self alloc] init];
+    action.title = title;
+    action.style = style;
+    action.enabled = YES;
+    action.handler = handler;
+    return action;
+}
+@end
+
+@interface LCUpdaterCardAlertController : UIViewController
+@property (nonatomic, copy, nullable) NSString *message;
+@property (nonatomic, strong, readonly) NSArray<LCUpdaterCardAction *> *actions;
+@property (nonatomic, strong, readonly, nullable) NSArray<UITextField *> *textFields;
+@property (nonatomic, strong, nullable) LCUpdaterCardAction *preferredAction;
++ (instancetype)alertControllerWithTitle:(NSString *)title
+                                 message:(NSString *)message
+                          preferredStyle:(UIAlertControllerStyle)style;
+- (void)addAction:(LCUpdaterCardAction *)action;
+- (void)addTextFieldWithConfigurationHandler:(void (^)(UITextField *textField))handler;
+@end
+@implementation LCUpdaterCardAlertController {
+    NSMutableArray<LCUpdaterCardAction *> *_actions;
+    NSMutableArray<UITextField *> *_textFields;
+    NSMutableArray<UIButton *> *_buttons;
+    UIStackView *_contentStack;
+    BOOL _resolved;
+    NSLayoutConstraint *_buttonsBottom;
+}
++ (instancetype)alertControllerWithTitle:(NSString *)title
+                                 message:(NSString *)message
+                          preferredStyle:(UIAlertControllerStyle)style {
+    LCUpdaterCardAlertController *alert = [[self alloc] init];
+    alert.title = title;
+    alert.message = message;
+    alert.modalPresentationStyle = UIModalPresentationPageSheet;
+    alert.modalInPresentation = YES;
+    return alert;
+}
+- (NSArray<LCUpdaterCardAction *> *)actions { return _actions ?: @[]; }
+- (NSArray<UITextField *> *)textFields { return _textFields; }
+- (void)addAction:(LCUpdaterCardAction *)action {
+    if (!_actions) { _actions = [NSMutableArray array]; }
+    if (action) { [_actions addObject:action]; }
+}
+- (void)addTextFieldWithConfigurationHandler:(void (^)(UITextField *))handler {
+    if (!_textFields) { _textFields = [NSMutableArray array]; }
+    UITextField *field = [[UITextField alloc] init];
+    field.translatesAutoresizingMaskIntoConstraints = NO;
+    field.backgroundColor = [UIColor secondarySystemBackgroundColor];
+    field.layer.cornerRadius = 12;
+    field.layer.cornerCurve = kCACornerCurveContinuous;
+    field.leftView = [[UIView alloc] initWithFrame:CGRectMake(0, 0, 12, 1)];
+    field.leftViewMode = UITextFieldViewModeAlways;
+    field.font = [UIFont preferredFontForTextStyle:UIFontTextStyleBody];
+    field.adjustsFontForContentSizeCategory = YES;
+    field.clearButtonMode = UITextFieldViewModeWhileEditing;
+    if (handler) { handler(field); }
+    [_textFields addObject:field];
+}
+- (UIButton *)buttonForAction:(LCUpdaterCardAction *)action {
+    UIButton *button = [UIButton buttonWithType:UIButtonTypeSystem];
+    button.translatesAutoresizingMaskIntoConstraints = NO;
+    BOOL primary = action == self.preferredAction ||
+        (self.actions.count <= 2 &&
+         action.style != UIAlertActionStyleCancel);
+    UIButtonConfiguration *config;
+    if (action.style == UIAlertActionStyleDestructive) {
+        config = [UIButtonConfiguration filledButtonConfiguration];
+        config.baseBackgroundColor = [UIColor systemRedColor];
+        config.baseForegroundColor = [UIColor whiteColor];
+    } else if (primary) {
+        config = [UIButtonConfiguration filledButtonConfiguration];
+    } else {
+        config = [UIButtonConfiguration grayButtonConfiguration];
+    }
+    config.cornerStyle = UIButtonConfigurationCornerStyleFixed;
+    config.background.cornerRadius = 14;
+    config.title = action.title;
+    button.configuration = config;
+    button.titleLabel.font = [UIFont systemFontOfSize:16
+                                               weight:UIFontWeightSemibold];
+    button.titleLabel.adjustsFontForContentSizeCategory = YES;
+    button.enabled = action.enabled;
+    button.accessibilityLabel = action.title;
+    [button addTarget:self action:@selector(actionTapped:)
+     forControlEvents:UIControlEventTouchUpInside];
+    button.tag = [self.actions indexOfObject:action];
+    return button;
+}
+- (void)actionTapped:(UIButton *)button {
+    if (_resolved || button.tag >= (NSInteger)self.actions.count) {
+        return;
+    }
+    _resolved = YES;
+    LCUpdaterCardAction *action = self.actions[button.tag];
+    void (^handler)(LCUpdaterCardAction *) = action.handler;
+    [self.view endEditing:YES];
+    [self dismissViewControllerAnimated:YES completion:^{
+        if (handler) { handler(action); }
+    }];
+}
+- (void)viewDidLoad {
+    [super viewDidLoad];
+    self.view.backgroundColor = [UIColor systemGroupedBackgroundColor];
+    NSMutableArray<UIView *> *rows = [NSMutableArray array];
+    if (self.title.length) {
+        UILabel *title = [[UILabel alloc] init];
+        title.translatesAutoresizingMaskIntoConstraints = NO;
+        title.font = [UIFont preferredFontForTextStyle:UIFontTextStyleHeadline];
+        title.textColor = [UIColor labelColor];
+        title.numberOfLines = 0;
+        title.adjustsFontForContentSizeCategory = YES;
+        title.text = self.title;
+        title.accessibilityTraits = UIAccessibilityTraitHeader;
+        [rows addObject:title];
+    }
+    if (self.message.length) {
+        UILabel *message = [[UILabel alloc] init];
+        message.translatesAutoresizingMaskIntoConstraints = NO;
+        message.font = [UIFont preferredFontForTextStyle:UIFontTextStyleSubheadline];
+        message.textColor = [UIColor secondaryLabelColor];
+        message.numberOfLines = 0;
+        message.adjustsFontForContentSizeCategory = YES;
+        message.text = self.message;
+        [rows addObject:message];
+    }
+    for (UITextField *field in _textFields ?: @[]) {
+        [field.heightAnchor constraintEqualToConstant:44].active = YES;
+        [rows addObject:field];
+    }
+    UIStackView *stack = [[UIStackView alloc] initWithArrangedSubviews:rows];
+    stack.axis = UILayoutConstraintAxisVertical;
+    stack.spacing = 12;
+    stack.translatesAutoresizingMaskIntoConstraints = NO;
+    _contentStack = stack;
+    UIScrollView *scroll = [[UIScrollView alloc] init];
+    scroll.translatesAutoresizingMaskIntoConstraints = NO;
+    [scroll addSubview:stack];
+    [self.view addSubview:scroll];
+
+    _buttons = [NSMutableArray array];
+    for (LCUpdaterCardAction *action in self.actions) {
+        [_buttons addObject:[self buttonForAction:action]];
+    }
+    if (_buttons.count == 0) {
+        LCUpdaterCardAction *ok = [LCUpdaterCardAction
+            actionWithTitle:@"OK" style:UIAlertActionStyleDefault handler:nil];
+        [self addAction:ok];
+        [_buttons addObject:[self buttonForAction:ok]];
+    }
+    UIStackView *buttons = [[UIStackView alloc] initWithArrangedSubviews:_buttons];
+    buttons.translatesAutoresizingMaskIntoConstraints = NO;
+    buttons.spacing = 12;
+    if (_buttons.count <= 2) {
+        buttons.axis = UILayoutConstraintAxisHorizontal;
+        buttons.distribution = UIStackViewDistributionFillEqually;
+    } else {
+        buttons.axis = UILayoutConstraintAxisVertical;
+    }
+    [self.view addSubview:buttons];
+    UILayoutGuide *safe = self.view.safeAreaLayoutGuide;
+    _buttonsBottom = [buttons.bottomAnchor
+        constraintEqualToAnchor:safe.bottomAnchor constant:-16];
+    [NSLayoutConstraint activateConstraints:@[
+        [scroll.topAnchor constraintEqualToAnchor:safe.topAnchor constant:20],
+        [scroll.leadingAnchor constraintEqualToAnchor:safe.leadingAnchor constant:20],
+        [scroll.trailingAnchor constraintEqualToAnchor:safe.trailingAnchor constant:-20],
+        [scroll.bottomAnchor constraintEqualToAnchor:buttons.topAnchor constant:-14],
+        [stack.topAnchor constraintEqualToAnchor:scroll.contentLayoutGuide.topAnchor],
+        [stack.bottomAnchor constraintEqualToAnchor:scroll.contentLayoutGuide.bottomAnchor],
+        [stack.leadingAnchor constraintEqualToAnchor:scroll.contentLayoutGuide.leadingAnchor],
+        [stack.trailingAnchor constraintEqualToAnchor:scroll.contentLayoutGuide.trailingAnchor],
+        [stack.widthAnchor constraintEqualToAnchor:scroll.frameLayoutGuide.widthAnchor],
+        [buttons.leadingAnchor constraintEqualToAnchor:safe.leadingAnchor constant:20],
+        [buttons.trailingAnchor constraintEqualToAnchor:safe.trailingAnchor constant:-20],
+        _buttonsBottom,
+    ]];
+    for (UIButton *button in _buttons) {
+        [button.heightAnchor constraintEqualToConstant:50].active = YES;
+    }
+    if (self.sheetPresentationController) {
+        __weak typeof(self) weakSelf = self;
+        if (@available(iOS 16.0, *)) {
+            self.sheetPresentationController.detents = @[
+                [UISheetPresentationControllerDetent
+                    customDetentWithIdentifier:@"LCUpdaterCardAlertFit"
+                    resolver:^CGFloat(id<UISheetPresentationControllerDetentResolutionContext> context) {
+                        CGFloat height = weakSelf.preferredContentSize.height;
+                        return height > 0
+                            ? MIN(height, context.maximumDetentValue)
+                            : context.maximumDetentValue * 0.5;
+                    }]];
+        } else {
+            self.sheetPresentationController.detents = @[
+                UISheetPresentationControllerDetent.mediumDetent];
+        }
+        self.sheetPresentationController.prefersGrabberVisible = YES;
+        self.sheetPresentationController.preferredCornerRadius = 28;
+        LCUpdaterApplySolidSheetBackground(self);
+    }
+    [[NSNotificationCenter defaultCenter] addObserver:self
+        selector:@selector(keyboardFrameChanged:)
+            name:UIKeyboardWillChangeFrameNotification object:nil];
+}
+- (void)keyboardFrameChanged:(NSNotification *)note {
+    CGRect frame = [note.userInfo[UIKeyboardFrameEndUserInfoKey] CGRectValue];
+    CGFloat overlap = MAX(0, CGRectGetMaxY(self.view.bounds) -
+        [self.view convertRect:frame fromView:nil].origin.y);
+    _buttonsBottom.constant = -16 - overlap;
+    [UIView animateWithDuration:0.25 animations:^{
+        [self.view layoutIfNeeded];
+    }];
+}
+- (void)viewDidLayoutSubviews {
+    [super viewDidLayoutSubviews];
+    for (NSUInteger i = 0; i < _buttons.count && i < self.actions.count; i++) {
+        _buttons[i].enabled = self.actions[i].enabled;
+    }
+    CGFloat width = CGRectGetWidth(self.view.bounds);
+    if (width <= 0) { return; }
+    // Scroll view has no intrinsic height: measure the content
+    // stack directly so long messages size the card (and scroll
+    // only when the detent caps it).
+    CGSize fitting = [_contentStack systemLayoutSizeFittingSize:
+        CGSizeMake(width - 40, UILayoutFittingCompressedSize.height)
+        withHorizontalFittingPriority:UILayoutPriorityRequired
+        verticalFittingPriority:UILayoutPriorityFittingSizeLevel];
+    CGFloat buttonsHeight = _buttons.count <= 2 ? 50
+        : _buttons.count * 50 + (_buttons.count - 1) * 12;
+    CGFloat total = 20 + ceil(fitting.height) + 14 + buttonsHeight + 16 + 12;
+    if (fabs(self.preferredContentSize.height - total) > 1) {
+        self.preferredContentSize = CGSizeMake(width, total);
+        if (@available(iOS 16.0, *)) {
+            [self.sheetPresentationController invalidateDetents];
+        }
+    }
+}
+- (void)viewDidAppear:(BOOL)animated {
+    [super viewDidAppear:animated];
+    if (_textFields.count) {
+        [_textFields.firstObject becomeFirstResponder];
+    }
+}
+@end
+// Every alert call site below renders as the card sheet above.
+#define UIAlertController LCUpdaterCardAlertController
+#define UIAlertAction LCUpdaterCardAction
+
 /// Resolve a caller-supplied host to the controller that can actually
 /// present right now: descend tab/navigation containers to their
 /// visible page and follow the presented chain. Presenting from a
