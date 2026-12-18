@@ -44,7 +44,7 @@ static void LCUpdaterPushChoice(UIViewController *host, NSString *title,
                                 void (^onSelect)(NSInteger index));
 static void LCUpdaterArmWaitingAlert(UIAlertController *alert);
 static BOOL LCUpdaterBeginWaitingOperation(NSString *key, UIAlertController *alert);
-static void LCUpdaterEndWaitingOperation(UIAlertController *alert);
+static void LCUpdaterEndWaitingOperation(UIViewController *alert);
 static void LCUpdaterPresentWaitingAlert(UIViewController *host,
                                          UIAlertController *alert,
                                          void (^start)(void),
