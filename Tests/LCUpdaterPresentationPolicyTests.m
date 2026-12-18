@@ -508,37 +508,37 @@ int main(void) {
                         @"non-destination guard expires after 180s only");
 
     // --- Onboarding existing-user heuristic ---
-    failures += LCCheck(!LCUpdaterDefaultsIndicateExistingUser(@{}),
+    failures += LCCheck((!LCUpdaterDefaultsIndicateExistingUser(@{})),
                         @"empty defaults: new user");
-    failures += LCCheck(!LCUpdaterDefaultsIndicateExistingUser(@{
+    failures += LCCheck((!LCUpdaterDefaultsIndicateExistingUser(@{
                             @"LCAppUpdaterLastAutoCheckApps": @123,
                             @"LCAppUpdaterSourceHealth": @{@"x": @1},
                             @"LCAppUpdaterReopenHintShown": @YES,
                             @"LCAppUpdaterOnboardingSeen": @NO,
                             @"AppleLanguages": @[@"en"],
-                        }),
+                        })),
                         @"automatic keys only: still a new user");
-    failures += LCCheck(LCUpdaterDefaultsIndicateExistingUser(@{
+    failures += LCCheck((LCUpdaterDefaultsIndicateExistingUser(@{
                             @"LCAppUpdaterBetaChannel": @YES,
-                        }),
+                        })),
                         @"settings-only user (beta toggle) is existing");
-    failures += LCCheck(LCUpdaterDefaultsIndicateExistingUser(@{
+    failures += LCCheck((LCUpdaterDefaultsIndicateExistingUser(@{
                             @"LCAppUpdaterLanguage": @"zh",
                             @"LCAppUpdaterLastAutoCheckApps": @123,
-                        }),
+                        })),
                         @"settings-only user (language) is existing");
-    failures += LCCheck(LCUpdaterDefaultsIndicateExistingUser(@{
+    failures += LCCheck((LCUpdaterDefaultsIndicateExistingUser(@{
                             @"LCAppUpdaterNotifyUpdates": @NO,
-                        }),
+                        })),
                         @"explicitly-off setting still proves prior use");
-    failures += LCCheck(!LCUpdaterDefaultsIndicateExistingUser(@{
+    failures += LCCheck((!LCUpdaterDefaultsIndicateExistingUser(@{
                             @"LCAltStoreSourceURLs": @[],
                             @"LCAppUpdaterAppBindings": @{},
-                        }),
+                        })),
                         @"emptied collections do not count");
-    failures += LCCheck(LCUpdaterDefaultsIndicateExistingUser(@{
+    failures += LCCheck((LCUpdaterDefaultsIndicateExistingUser(@{
                             @"LCAltStoreSourceURLs": @[@"https://x.example/a.json"],
-                        }),
+                        })),
                         @"added source counts");
     failures += LCCheck(!LCUpdaterDefaultsIndicateExistingUser(nil),
                         @"nil defaults: new user");
