@@ -2503,6 +2503,7 @@ static LCUpdaterAppDownloadRequest *LCUpdaterDownloadRequestForVersion(NSString 
     return request;
 }
 
+
 /// One-line progress text for the download alert ("正在下载… 42% ·
 // 120 MB / 300 MB"). Unknown totals show no percent.
 static NSString *LCUpdaterDownloadProgressText(LCUpdaterAppDownload *download) {
@@ -4818,6 +4819,10 @@ static NSString *LCUpdaterInstallAccessibilityLabel(LCUpdaterTargetResolution *r
 @property (nonatomic, copy, nullable) NSString *appSubtitle;
 /// Set only by source-scoped Browse/Source detail. nil means aggregate scope.
 @property (nonatomic, strong, nullable) LCSourceApp *selectedSourceApp;
+/// All sources carrying this bundle ID (Sources "All" merged entry).
+/// When more than one, the detail page shows a source picker and
+/// versions / install action follow the picked source.
+@property (nonatomic, copy, nullable) NSArray<LCSourceApp *> *sourceApps;
 /// Source identities captured when this detail page was opened.
 @property (nonatomic, copy, nullable) NSDictionary<NSString *, LCUpdaterSourceDisplayIdentity *> *sourceDisplayMap;
 @end
@@ -5183,7 +5188,8 @@ static UIView *LCMakeAppSummaryHeader(CGFloat width,
 static const NSUInteger kLCUpdaterCollapsedVersionCount = 3;
 
 typedef NS_ENUM(NSInteger, LCUpdaterVersionsSectionKind) {
-    LCUpdaterVersionsSectionVersions = 0,
+    LCUpdaterVersionsSectionSources = 0,
+    LCUpdaterVersionsSectionVersions,
     LCUpdaterVersionsSectionDescription,
     LCUpdaterVersionsSectionCopy,
 };
@@ -5201,6 +5207,7 @@ typedef NS_ENUM(NSInteger, LCUpdaterVersionsSectionKind) {
     NSMutableSet<NSNumber *> *_expandedRows;
     BOOL _showAllVersions;
     NSArray<NSNumber *> *_collapsedVersionIndexes;
+    NSInteger _selectedSourceIndex;
 }
 - (instancetype)initWithTitle:(NSString *)title
                     installed:(LCInstalledApp *)installed
@@ -5236,6 +5243,23 @@ typedef NS_ENUM(NSInteger, LCUpdaterVersionsSectionKind) {
     [self.tableView registerClass:[LCUpdaterEmptyCell class] forCellReuseIdentifier:@"empty"];
     _displayMap = self.sourceDisplayMap ?:
         LCUpdaterSourceDisplayMap([LCUpdaterService sharedService].latestSnapshot);
+    _sourceApps = self.sourceApps.count > 1 ? self.sourceApps : nil;
+    _selectedSourceIndex = -1;
+    if (_sourceApps) {
+        // Default to the aggregate target's source (the merged
+        // entry's representative), else the first source.
+        for (NSUInteger i = 0; i < _sourceApps.count; i++) {
+            if (_sourceApps[i] == self.selectedSourceApp) {
+                _selectedSourceIndex = (NSInteger)i;
+                break;
+            }
+        }
+        if (_selectedSourceIndex < 0) {
+            _selectedSourceIndex = 0;
+            self.selectedSourceApp = _sourceApps[0];
+            _versions = self.selectedSourceApp.versions ?: @[];
+        }
+    }
     _directSource = self.selectedSourceApp != nil;
     if (_directSource) {
         _resolution = LCUpdaterResolveSourceTarget(LCUpdaterTargetSourceFromSourceApp(self.selectedSourceApp),
@@ -5335,6 +5359,37 @@ typedef NS_ENUM(NSInteger, LCUpdaterVersionsSectionKind) {
     LCUpdaterInstalledManageViewController *page =
         [[LCUpdaterInstalledManageViewController alloc] initWithApp:_installed match:_match];
     [self.navigationController pushViewController:page animated:YES];
+}
+- (BOOL)hasSourcePicker {
+    return _sourceApps.count > 1;
+}
+- (NSInteger)versionsSectionIndex {
+    return [self hasSourcePicker] ? 1 : 0;
+}
+- (void)selectSourceAtIndex:(NSInteger)index {
+    if (index < 0 || index >= (NSInteger)_sourceApps.count ||
+        index == _selectedSourceIndex) {
+        return;
+    }
+    _selectedSourceIndex = index;
+    LCSourceApp *app = _sourceApps[(NSUInteger)index];
+    self.selectedSourceApp = app;
+    _versions = app.versions ?: @[];
+    _directSource = YES;
+    _resolution = LCUpdaterResolveSourceTarget(
+        LCUpdaterTargetSourceFromSourceApp(app),
+        _installed.version, _installed.buildVersion);
+    if (app.iconURL) {
+        _iconURL = app.iconURL;
+    }
+    self.appDescription = app.appDescription;
+    self.appSubtitle = app.subtitle;
+    [_expandedRows removeAllObjects];
+    _showAllVersions = NO;
+    _collapsedVersionIndexes = nil;
+    LCUpdaterLightHaptic();
+    [self reloadAppHeader];
+    [self.tableView reloadData];
 }
 - (void)reloadAppHeader {
     __weak typeof(self) weakSelf = self;
@@ -5473,14 +5528,22 @@ typedef NS_ENUM(NSInteger, LCUpdaterVersionsSectionKind) {
 }
 - (void)showAllVersionsTapped {
     _showAllVersions = YES;
-    [self.tableView reloadSections:[NSIndexSet indexSetWithIndex:0]
+    [self.tableView reloadSections:
+        [NSIndexSet indexSetWithIndex:(NSUInteger)[self versionsSectionIndex]]
                   withRowAnimation:UITableViewRowAnimationAutomatic];
 }
 - (LCUpdaterVersionsSectionKind)sectionKindAtIndex:(NSInteger)section {
-    if (section == 0) {
+    NSInteger index = section;
+    if ([self hasSourcePicker]) {
+        if (index == 0) {
+            return LCUpdaterVersionsSectionSources;
+        }
+        index--;
+    }
+    if (index == 0) {
         return LCUpdaterVersionsSectionVersions;
     }
-    if (section == 1 && [self hasAppDescription]) {
+    if (index == 1 && [self hasAppDescription]) {
         return LCUpdaterVersionsSectionDescription;
     }
     return LCUpdaterVersionsSectionCopy;
@@ -5488,6 +5551,9 @@ typedef NS_ENUM(NSInteger, LCUpdaterVersionsSectionKind) {
 - (NSInteger)numberOfSectionsInTableView:(UITableView *)tableView {
     (void)tableView;
     NSInteger count = 1;
+    if ([self hasSourcePicker]) {
+        count++;
+    }
     if ([self hasAppDescription]) {
         count++;
     }
@@ -5498,6 +5564,8 @@ typedef NS_ENUM(NSInteger, LCUpdaterVersionsSectionKind) {
 }
 - (NSInteger)tableView:(UITableView *)tableView numberOfRowsInSection:(NSInteger)section {
     switch ([self sectionKindAtIndex:section]) {
+        case LCUpdaterVersionsSectionSources:
+            return (NSInteger)_sourceApps.count;
         case LCUpdaterVersionsSectionDescription:
             return 1;
         case LCUpdaterVersionsSectionCopy: {
@@ -5517,6 +5585,8 @@ typedef NS_ENUM(NSInteger, LCUpdaterVersionsSectionKind) {
 }
 - (NSString *)tableView:(UITableView *)tableView titleForHeaderInSection:(NSInteger)section {
     switch ([self sectionKindAtIndex:section]) {
+        case LCUpdaterVersionsSectionSources:
+            return LCLocalized(@"Sources");
         case LCUpdaterVersionsSectionDescription:
             return LCLocalized(@"Description");
         case LCUpdaterVersionsSectionCopy:
@@ -5549,6 +5619,36 @@ typedef NS_ENUM(NSInteger, LCUpdaterVersionsSectionKind) {
 }
 - (UITableViewCell *)tableView:(UITableView *)tableView cellForRowAtIndexPath:(NSIndexPath *)indexPath {
     LCUpdaterVersionsSectionKind kind = [self sectionKindAtIndex:indexPath.section];
+    if (kind == LCUpdaterVersionsSectionSources) {
+        UITableViewCell *cell = [tableView dequeueReusableCellWithIdentifier:@"source"];
+        if (!cell) {
+            cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleSubtitle reuseIdentifier:@"source"];
+        }
+        LCSourceApp *app = _sourceApps[(NSUInteger)indexPath.row];
+        LCUpdaterSourceDisplayIdentity *identity =
+            LCUpdaterDisplayIdentityForSourceApp(app, _displayMap);
+        cell.textLabel.font = LCScaledFont(16, UIFontWeightRegular);
+        cell.textLabel.adjustsFontForContentSizeCategory = YES;
+        cell.textLabel.text = identity.wideDisplayName.length
+            ? identity.wideDisplayName
+            : (app.sourceName.length ? app.sourceName : LCLocalized(@"Source"));
+        cell.detailTextLabel.font = LCScaledFont(13, UIFontWeightRegular);
+        cell.detailTextLabel.adjustsFontForContentSizeCategory = YES;
+        cell.detailTextLabel.textColor = [UIColor secondaryLabelColor];
+        LCSourceVersion *latest = app.latestVersion ?: app.versions.firstObject;
+        cell.detailTextLabel.text = latest
+            ? LCLocalizedFormat(@"Latest %@", latest.displayVersion ?: @"?")
+            : LCLocalized(@"No Version Available");
+        BOOL selected = indexPath.row == _selectedSourceIndex;
+        cell.accessoryType = selected
+            ? UITableViewCellAccessoryCheckmark
+            : UITableViewCellAccessoryNone;
+        cell.accessibilityTraits = UIAccessibilityTraitButton |
+            (selected ? UIAccessibilityTraitSelected : 0);
+        cell.accessibilityLabel = [NSString stringWithFormat:@"%@, %@",
+            cell.textLabel.text, cell.detailTextLabel.text];
+        return cell;
+    }
     if (kind == LCUpdaterVersionsSectionDescription) {
         UITableViewCell *cell = [tableView dequeueReusableCellWithIdentifier:@"desc"];
         if (!cell) {
@@ -5741,11 +5841,16 @@ typedef NS_ENUM(NSInteger, LCUpdaterVersionsSectionKind) {
             return;
         }
     }
-    [self.tableView reloadRowsAtIndexPaths:@[[NSIndexPath indexPathForRow:row inSection:0]]
+    [self.tableView reloadRowsAtIndexPaths:@[[NSIndexPath indexPathForRow:row
+        inSection:[self versionsSectionIndex]]]
                           withRowAnimation:UITableViewRowAnimationAutomatic];
 }
 - (void)tableView:(UITableView *)tableView didSelectRowAtIndexPath:(NSIndexPath *)indexPath {
     [tableView deselectRowAtIndexPath:indexPath animated:YES];
+    if ([self sectionKindAtIndex:indexPath.section] == LCUpdaterVersionsSectionSources) {
+        [self selectSourceAtIndex:indexPath.row];
+        return;
+    }
     if ([self sectionKindAtIndex:indexPath.section] == LCUpdaterVersionsSectionVersions &&
         indexPath.row < [self visibleVersionCount]) {
         [self toggleNotesExpandedForRow:[self versionIndexForDisplayRow:indexPath.row]];
@@ -8970,6 +9075,12 @@ static BOOL LCManageHasDescription(LCAppUpdateMatch *match) {
 
 #pragma mark - Browse tab
 
+static void LCUpdaterConfigureSourceAppCellWithSourceLabel(
+    LCUpdaterAppCell *cell, LCSourceApp *app, LCUpdaterSnapshot *snapshot,
+    NSDictionary<NSString *, LCUpdaterSourceDisplayIdentity *> *displayMap,
+    UIViewController *controller, BOOL showSourceName,
+    LCUpdaterTargetResolution *cachedResolution,
+    NSString * _Nullable sourceLabelOverride);
 static void LCUpdaterConfigureSourceAppCell(LCUpdaterAppCell *cell,
                                             LCSourceApp *app,
                                             LCUpdaterSnapshot *snapshot,
@@ -8977,6 +9088,18 @@ static void LCUpdaterConfigureSourceAppCell(LCUpdaterAppCell *cell,
                                             UIViewController *controller,
                                             BOOL showSourceName,
                                             LCUpdaterTargetResolution *cachedResolution) {
+    LCUpdaterConfigureSourceAppCellWithSourceLabel(cell, app, snapshot,
+        displayMap, controller, showSourceName, cachedResolution, nil);
+}
+static void LCUpdaterConfigureSourceAppCellWithSourceLabel(
+                                            LCUpdaterAppCell *cell,
+                                            LCSourceApp *app,
+                                            LCUpdaterSnapshot *snapshot,
+                                            NSDictionary<NSString *, LCUpdaterSourceDisplayIdentity *> *displayMap,
+                                            UIViewController *controller,
+                                            BOOL showSourceName,
+                                            LCUpdaterTargetResolution *cachedResolution,
+                                            NSString * _Nullable sourceLabelOverride) {
     LCUpdaterTargetResolution *resolution = cachedResolution ?:
         LCUpdaterResolutionForSourceApp(app, snapshot);
     LCAppUpdateMatch *match = LCUpdaterMatchForBundleIdentifier(snapshot, app.bundleIdentifier);
@@ -9003,7 +9126,10 @@ static void LCUpdaterConfigureSourceAppCell(LCUpdaterAppCell *cell,
                versionTo:versionTo
            emphasizeNew:resolution.state == LCUpdaterTargetStateUpdate
               secondary:secondary
-                 source:showSourceName ? identity.wideDisplayName : nil
+                 source:showSourceName
+                    ? (sourceLabelOverride.length
+                        ? sourceLabelOverride : identity.wideDisplayName)
+                    : nil
             actionTitle:actionTitle
             actionStyle:LCUpdaterResolutionActionStyle(resolution)];
     [cell setActionAccessibilityLabel:
@@ -9089,6 +9215,9 @@ static NSString *LCUpdaterBrowseEntryStableKey(LCSourceApp *app) {
     NSArray<LCSourceStatus *> *_sources;
     NSArray<NSArray<LCSourceApp *> *> *_nameSortedAppsBySource;
     NSArray<LCSourceApp *> *_entries;
+    /// All view only: lowercase bundle ID -> every source app with
+    /// that bundle ID (one merged entry per bundle ID).
+    NSDictionary<NSString *, NSArray<LCSourceApp *> *> *_mergedGroups;
     NSString *_selectedSourceKey;
     LCUpdaterBrowseLayout _layout;
     LCUpdaterBrowseSort _sort;
@@ -9589,16 +9718,45 @@ static NSString *LCUpdaterBrowseEntryStableKey(LCSourceApp *app) {
     }];
 }
 
+- (NSArray<LCSourceApp *> *)mergedGroupForApp:(LCSourceApp *)app {
+    if (_selectedSourceKey || app.bundleIdentifier.length == 0) {
+        return nil;
+    }
+    NSArray<LCSourceApp *> *group =
+        _mergedGroups[app.bundleIdentifier.lowercaseString];
+    return group.count > 1 ? group : nil;
+}
 - (LCUpdaterTargetResolution *)resolutionForApp:(LCSourceApp *)app {
+    NSArray<LCSourceApp *> *group = [self mergedGroupForApp:app];
     // Pointer + stable key: duplicate same-source/bundle/name entries in
-    // one snapshot must not share a cached resolution.
-    NSString *key = [NSString stringWithFormat:@"%p|%@", app,
-                     LCUpdaterBrowseEntryStableKey(app)];
+    // one snapshot must not share a cached resolution. A merged All
+    // entry resolves in aggregate across its sources, so the row
+    // shows the best target and installs from that source.
+    NSString *key = group
+        ? [NSString stringWithFormat:@"merged|%@",
+              app.bundleIdentifier.lowercaseString]
+        : [NSString stringWithFormat:@"%p|%@",
+              app, LCUpdaterBrowseEntryStableKey(app)];
     LCUpdaterTargetResolution *cached = key.length ? _resolutionCache[key] : nil;
     if (cached) {
         return cached;
     }
-    LCUpdaterTargetResolution *resolution = LCUpdaterResolutionForSourceApp(app, _snapshot);
+    LCUpdaterTargetResolution *resolution;
+    if (group) {
+        LCAppUpdateMatch *match =
+            LCUpdaterMatchForBundleIdentifier(_snapshot, app.bundleIdentifier);
+        LCInstalledApp *installed = match.installed ?:
+            LCUpdaterInstalledAppForBundleIdentifier(_snapshot,
+                                                     app.bundleIdentifier);
+        NSMutableArray<LCUpdaterTargetSource *> *sources = [NSMutableArray array];
+        for (LCSourceApp *member in group) {
+            [sources addObject:LCUpdaterTargetSourceFromSourceApp(member)];
+        }
+        resolution = LCUpdaterResolveAggregateTarget(
+            sources, installed.version, installed.buildVersion);
+    } else {
+        resolution = LCUpdaterResolutionForSourceApp(app, _snapshot);
+    }
     if (key.length && resolution) {
         _resolutionCache[key] = resolution;
     }
@@ -10031,9 +10189,93 @@ measuredSourceHeadsForCurrentSurfacesWithViewport:(CGFloat)viewport {
             }
         }
     }
+    _mergedGroups = nil;
+    if (!_selectedSourceKey) {
+        // All view: one entry per bundle ID. Group first (search
+        // already matched any member), representative is the
+        // aggregate target's source so icon/name/version agree with
+        // the row action; the detail page offers every source.
+        NSMutableDictionary<NSString *, NSMutableArray<LCSourceApp *> *> *groups =
+            [NSMutableDictionary dictionary];
+        NSMutableArray<NSString *> *order = [NSMutableArray array];
+        for (LCSourceApp *app in entries) {
+            NSString *bundle = app.bundleIdentifier.lowercaseString;
+            if (bundle.length == 0) {
+                continue;
+            }
+            if (!groups[bundle]) {
+                groups[bundle] = [NSMutableArray array];
+                [order addObject:bundle];
+            }
+            // Same source listing the app twice is one picker row.
+            NSString *sourceKey = LCUpdaterTargetSourceKeyForSourceApp(app);
+            BOOL seen = NO;
+            for (LCSourceApp *member in groups[bundle]) {
+                if (sourceKey.length &&
+                    [sourceKey isEqualToString:
+                        LCUpdaterTargetSourceKeyForSourceApp(member)]) {
+                    seen = YES;
+                    break;
+                }
+            }
+            if (!seen) {
+                [groups[bundle] addObject:app];
+            }
+        }
+        NSMutableDictionary<NSString *, NSArray<LCSourceApp *> *> *merged =
+            [NSMutableDictionary dictionary];
+        NSMutableArray<LCSourceApp *> *mergedEntries = [NSMutableArray array];
+        NSMutableSet<NSString *> *emitted = [NSMutableSet set];
+        for (LCSourceApp *app in entries) {
+            NSString *bundle = app.bundleIdentifier.lowercaseString;
+            NSArray<LCSourceApp *> *group = bundle.length ? groups[bundle] : nil;
+            if (group.count <= 1) {
+                [mergedEntries addObject:app];
+                continue;
+            }
+            if ([emitted containsObject:bundle]) {
+                continue;
+            }
+            [emitted addObject:bundle];
+            merged[bundle] = group;
+            LCSourceApp *representative = group.firstObject;
+            LCAppUpdateMatch *match =
+                LCUpdaterMatchForBundleIdentifier(_snapshot, app.bundleIdentifier);
+            LCInstalledApp *installed = match.installed ?:
+                LCUpdaterInstalledAppForBundleIdentifier(_snapshot,
+                                                         app.bundleIdentifier);
+            NSMutableArray<LCUpdaterTargetSource *> *sources = [NSMutableArray array];
+            for (LCSourceApp *member in group) {
+                [sources addObject:LCUpdaterTargetSourceFromSourceApp(member)];
+            }
+            LCUpdaterTargetResolution *aggregate =
+                LCUpdaterResolveAggregateTarget(sources, installed.version,
+                                                installed.buildVersion);
+            id original = aggregate.targetSource.originalSource;
+            if ([original isKindOfClass:[LCSourceApp class]] &&
+                [group containsObject:original]) {
+                representative = original;
+            }
+            [mergedEntries addObject:representative];
+        }
+        _mergedGroups = merged;
+        entries = mergedEntries;
+    }
+    NSDictionary<NSString *, NSArray<LCSourceApp *> *> *mergedGroups = _mergedGroups;
     _entries = LCUpdaterBrowseSortedItems(entries, _sort,
         ^NSString *(LCSourceApp *app) { return app.name; },
-        ^NSDate *(LCSourceApp *app) { return app.latestVersion.releaseDate; },
+        ^NSDate *(LCSourceApp *app) {
+            NSDate *latest = app.latestVersion.releaseDate;
+            NSString *bundle = app.bundleIdentifier.lowercaseString;
+            for (LCSourceApp *member in
+                     (bundle.length ? mergedGroups[bundle] : nil) ?: @[]) {
+                NSDate *date = member.latestVersion.releaseDate;
+                if (date && (!latest || [date compare:latest] == NSOrderedDescending)) {
+                    latest = date;
+                }
+            }
+            return latest;
+        },
         ^NSString *(LCSourceApp *app) { return app.sourceName; },
         ^NSString *(LCSourceApp *app) { return app.bundleIdentifier; });
 
@@ -10167,6 +10409,7 @@ measuredSourceHeadsForCurrentSurfacesWithViewport:(CGFloat)viewport {
     page.appDescription = app.appDescription;
     page.appSubtitle = app.subtitle;
     page.selectedSourceApp = app;
+    page.sourceApps = [self mergedGroupForApp:app];
     page.sourceDisplayMap = _displayMap;
     [self.navigationController pushViewController:page animated:YES];
 }
@@ -10317,9 +10560,12 @@ measuredSourceHeadsForCurrentSurfacesWithViewport:(CGFloat)viewport {
     LCUpdaterAppCell *cell = [tableView dequeueReusableCellWithIdentifier:@"app" forIndexPath:indexPath];
     LCSourceApp *app = _entries[indexPath.row];
     cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
-    LCUpdaterConfigureSourceAppCell(cell, app, _snapshot, _displayMap ?: @{},
-                                    self, _selectedSourceKey == nil,
-                                    [self resolutionForApp:app]);
+    NSArray<LCSourceApp *> *group = [self mergedGroupForApp:app];
+    LCUpdaterConfigureSourceAppCellWithSourceLabel(cell, app, _snapshot,
+        _displayMap ?: @{}, self, _selectedSourceKey == nil,
+        [self resolutionForApp:app],
+        group ? LCLocalizedFormat(@"%lu sources", (unsigned long)group.count)
+              : nil);
     return cell;
 }
 
@@ -10891,6 +11137,11 @@ static void LCUpdaterImportSourcesFromClipboard(UIViewController *host) {
             LCUpdaterSourceEntryKindJSON, url.absoluteString);
         if (key.length) {
             [existingKeys addObject:key];
+        }
+        if (url.absoluteString.length) {
+            // Local-file sources have no batch key; dedupe by URL.
+            [existingKeys addObject:
+                [@"json:" stringByAppendingString:url.absoluteString]];
         }
     }
     for (LCGitHubRepo *repo in [service gitHubRepos]) {
@@ -11611,7 +11862,6 @@ static NSDictionary<NSString *, Class> *LCConfigBackupWhitelist(void) {
     }
 }
 - (NSString *)tableView:(UITableView *)tableView titleForFooterInSection:(NSInteger)section {
-    if (section == 4 && _statusMessage.length) return _statusMessage;
     if (section == 5 && _rateLimitText.length) return _rateLimitText;
     return nil;
 }
@@ -11710,10 +11960,10 @@ static NSDictionary<NSString *, Class> *LCConfigBackupWhitelist(void) {
             }
             [self styleSettingsCell:cell];
             [self setSettingsRowIcon:cell symbol:@"testtube.2" tint:[UIColor systemOrangeColor]];
-            cell.textLabel.text = LCLocalized(@"Beta Updates");
+            cell.textLabel.text = LCLocalized(@"Beta");
             UISwitch *toggle = [[UISwitch alloc] init];
             toggle.on = LCUpdaterBetaChannelEnabled();
-            toggle.accessibilityLabel = LCLocalized(@"Beta Updates");
+            toggle.accessibilityLabel = LCLocalized(@"Beta");
             [toggle addTarget:self action:@selector(betaChannelToggled:)
              forControlEvents:UIControlEventValueChanged];
             cell.accessoryView = toggle;
@@ -11727,7 +11977,7 @@ static NSDictionary<NSString *, Class> *LCConfigBackupWhitelist(void) {
             }
             [self styleSettingsCell:cell];
             [self setSettingsRowIcon:cell symbol:@"arrow.clockwise" tint:[UIColor systemBlueColor]];
-            cell.textLabel.text = _checkingUpdate ? LCLocalized(@"Checking…") : LCLocalized(@"Check for Updates");
+            cell.textLabel.text = _checkingUpdate ? LCLocalized(@"Checking…") : LCLocalized(@"Check Updates");
             cell.textLabel.textColor = [UIColor systemBlueColor];
             LCUpdaterSelfUpdateInfo *info = [LCUpdaterSelfUpdate sharedUpdater].latestInfo;
             if (info && !info.isNewer) {
@@ -12362,6 +12612,12 @@ static NSDictionary<NSString *, Class> *LCConfigBackupWhitelist(void) {
             // leak source-URL credentials into an exported file.
             value = LCUpdaterSanitizedAppBindings(value);
         }
+        if ([key isEqualToString:LCUpdaterJSONSourceDefaultsKey]) {
+            value = LCUpdaterMergedJSONSourceEntries(value, NULL);
+        }
+        if ([key isEqualToString:LCUpdaterGitHubReposDefaultsKey]) {
+            value = LCUpdaterMergedGitHubRepoEntries(value, NULL);
+        }
         prefs[key] = value;
     }
     NSISO8601DateFormatter *iso = [[NSISO8601DateFormatter alloc] init];
@@ -12454,6 +12710,14 @@ static NSDictionary<NSString *, Class> *LCConfigBackupWhitelist(void) {
         }
         if ([key isEqualToString:LCUpdaterAppBindingsDefaultsKey]) {
             value = LCUpdaterSanitizedAppBindings(value);
+        }
+        // A backup carrying the same source twice (or two spellings
+        // of it) restores as one source.
+        if ([key isEqualToString:LCUpdaterJSONSourceDefaultsKey]) {
+            value = LCUpdaterMergedJSONSourceEntries(value, NULL);
+        }
+        if ([key isEqualToString:LCUpdaterGitHubReposDefaultsKey]) {
+            value = LCUpdaterMergedGitHubRepoEntries(value, NULL);
         }
         [defaults setObject:value forKey:key];
         restored++;
@@ -12842,7 +13106,11 @@ static void LCUpdaterConfirmSourceDeletion(UIViewController *host,
             return item.isGitHub == status.isGitHub &&
                 [item.gitHubFullName caseInsensitiveCompare:status.gitHubFullName] == NSOrderedSame;
         }
-        return [item.url.absoluteString isEqualToString:status.url.absoluteString];
+        NSString *itemKey = LCUpdaterCanonicalJSONSourceKey(item.url.absoluteString);
+        NSString *statusKey = LCUpdaterCanonicalJSONSourceKey(status.url.absoluteString);
+        return itemKey.length && statusKey.length
+            ? [itemKey isEqualToString:statusKey]
+            : [item.url.absoluteString isEqualToString:status.url.absoluteString];
     };
     NSMutableArray<LCSourceStatus *> *json = [_snapshot.jsonStatuses mutableCopy] ?: [NSMutableArray array];
     NSMutableArray<LCSourceStatus *> *github = [_snapshot.gitHubStatuses mutableCopy] ?: [NSMutableArray array];
@@ -13246,7 +13514,11 @@ static void LCUpdaterOpenSourceManagement(UITabBarController *tabs) {
     if (_status.isGitHub) {
         return [status.gitHubFullName caseInsensitiveCompare:_status.gitHubFullName] == NSOrderedSame;
     }
-    return [status.url.absoluteString isEqualToString:_status.url.absoluteString];
+    NSString *statusKey = LCUpdaterCanonicalJSONSourceKey(status.url.absoluteString);
+    NSString *ownKey = LCUpdaterCanonicalJSONSourceKey(_status.url.absoluteString);
+    return statusKey.length && ownKey.length
+        ? [statusKey isEqualToString:ownKey]
+        : [status.url.absoluteString isEqualToString:_status.url.absoluteString];
 }
 - (void)applySnapshot:(LCUpdaterSnapshot *)snapshot {
     _snapshot = snapshot;
