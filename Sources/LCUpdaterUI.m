@@ -35,6 +35,37 @@ static const CGFloat kFloatingButtonSize = 36.0;
 static NSString * const kPillSideKey = @"LCAppUpdater.pillSnapRight";
 static NSString * const kPillYKey = @"LCAppUpdater.pillY";
 
+// Forward declarations: both helpers are called from pages defined
+// earlier in this file than their definitions (LCUpdaterPushChoice
+// needs LCUpdaterChoiceViewController, declared further down).
+static void LCUpdaterPushChoice(UIViewController *host, NSString *title,
+                                NSArray<NSString *> *options,
+                                void (^onSelect)(NSInteger index));
+static void LCUpdaterArmWaitingAlert(UIAlertController *alert);
+
+/// Waiting alerts used to have no button at all: a hung download or
+/// signing step trapped the user on a static alert. Give every such
+/// alert a Cancel button that dismisses it (the underlying work keeps
+/// running and its completion still reports the result), plus a
+/// two-minute timeout that dismisses a still-presented alert so a
+/// stuck operation can never block the UI indefinitely.
+static void LCUpdaterArmWaitingAlert(UIAlertController *alert) {
+    if (!alert || alert.actions.count > 0) {
+        return;
+    }
+    [alert addAction:[UIAlertAction actionWithTitle:LCLocalized(@"Cancel")
+                                              style:UIAlertActionStyleCancel
+                                            handler:nil]];
+    __weak UIAlertController *weakAlert = alert;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(120 * NSEC_PER_SEC)),
+                   dispatch_get_main_queue(), ^{
+        UIAlertController *strongAlert = weakAlert;
+        if (strongAlert.presentingViewController) {
+            [strongAlert dismissViewControllerAnimated:YES completion:nil];
+        }
+    });
+}
+
 @interface LCUpdaterFloatingButton : UIButton
 @end
 
@@ -4203,6 +4234,62 @@ static NSString *LCUpdaterInstallAccessibilityLabel(LCUpdaterTargetResolution *r
 @interface LCUpdaterBindViewController : UITableViewController
 - (instancetype)initWithRepo:(LCGitHubRepo *)repo installed:(NSArray<LCInstalledApp *> *)installed;
 @end
+
+/// Action-style choice list (link source / choose asset / restore):
+/// pushes LCUpdaterChoiceViewController with nothing pre-selected,
+/// pops it on selection, and only then runs the handler, so handlers
+/// that present alerts or dismiss their own page act on the host page
+/// again instead of underneath the choice list. Falls back to a
+/// modal presentation when the host has no navigation controller.
+static void LCUpdaterPushChoice(UIViewController *host, NSString *title,
+                                NSArray<NSString *> *options,
+                                void (^onSelect)(NSInteger index)) {
+    if (!host || options.count == 0 || !onSelect) {
+        return;
+    }
+    __block BOOL handled = NO;
+    __block __weak LCUpdaterChoiceViewController *weakChoice = nil;
+    LCUpdaterChoiceViewController *choice = [[LCUpdaterChoiceViewController alloc]
+        initWithTitle:title
+               footer:nil
+              options:options
+        selectedIndex:-1
+             onSelect:^(NSInteger index) {
+                 if (handled) {
+                     return;
+                 }
+                 handled = YES;
+                 LCUpdaterChoiceViewController *controller = weakChoice;
+                 UINavigationController *navigation = controller.navigationController;
+                 if (navigation && navigation.viewControllers.count > 1 &&
+                     navigation.topViewController == controller) {
+                     [navigation popViewControllerAnimated:YES];
+                     id<UIViewControllerTransitionCoordinator> coordinator =
+                         navigation.transitionCoordinator;
+                     if (coordinator) {
+                         [coordinator animateAlongsideTransition:nil
+                                                      completion:^(__unused id<UIViewControllerTransitionCoordinatorContext> context) {
+                             onSelect(index);
+                         }];
+                         return;
+                     }
+                 } else if (controller.presentingViewController) {
+                     [controller dismissViewControllerAnimated:YES completion:^{
+                         onSelect(index);
+                     }];
+                     return;
+                 }
+                 onSelect(index);
+             }];
+    weakChoice = choice;
+    if (host.navigationController) {
+        [host.navigationController pushViewController:choice animated:YES];
+    } else {
+        UINavigationController *navigation =
+            [[UINavigationController alloc] initWithRootViewController:choice];
+        [host presentViewController:navigation animated:YES completion:nil];
+    }
+}
 
 
 static UIView *LCMakeAppSummaryHeader(CGFloat width,
@@ -11387,7 +11474,7 @@ static NSDictionary<NSString *, Class> *LCConfigBackupWhitelist(void) {
         NSData *data = urls.firstObject ? [NSData dataWithContentsOfURL:urls.firstObject] : nil;
         if (data.length) {
             [data writeToURL:LCUpdaterKeystreamFileURL() atomically:YES];
-            [[LCUpdaterService sharedService] refreshAllWithCompletion:^(LCUpdaterSnapshot *snapshot) {}]];
+            [[LCUpdaterService sharedService] refreshAllWithCompletion:^(LCUpdaterSnapshot *snapshot) {}];
         }
         [self.tableView reloadData];
         return;
