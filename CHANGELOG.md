@@ -7,7 +7,7 @@ kept in the language they were originally written in (Chinese).
 
 ## Unreleased (development)
 
-- Current development version: 1.5.23-beta.1. Latest stable release: 1.5.22.
+- Current development version: 1.5.23-beta.2. Latest stable release: 1.5.22.
 - Beta builds are published as GitHub prereleases and are only offered to
   users who enable the beta channel in Settings (see README).
 

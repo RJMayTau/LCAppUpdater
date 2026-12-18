@@ -290,8 +290,19 @@ static UIView *LCUpdaterPillRowWithControl(UIScrollView *pillScrollView,
     return LCUpdaterCollapseProgress(_amount, _expandedHeight);
 }
 - (void)registerScrollView:(UIScrollView *)scrollView {
+    // We own contentInset.top; automatic adjustment adds the safe
+    // area again on first layout, then drops it after refresh,
+    // making content jump between entry and refreshed states.
+    scrollView.contentInsetAdjustmentBehavior =
+        UIScrollViewContentInsetAdjustmentNever;
     [_scrollViews addObject:scrollView];
     [self refreshMetrics];
+    // Rest at the top under the expanded header from first display.
+    if (scrollView.contentOffset.y > -scrollView.adjustedContentInset.top) {
+        scrollView.contentOffset =
+            CGPointMake(scrollView.contentOffset.x,
+                        -scrollView.adjustedContentInset.top);
+    }
 }
 /// Header top padding (2) + gap below header (2); must match the
 /// topStack top constraint in the owning view controllers.
@@ -5258,6 +5269,70 @@ static void LCUpdaterPresentAlertFromController(UIViewController *preferred, UIA
     LCUpdaterArchivedIPA *archived = _archives[indexPath.row];
     [self deleteArchivedIPA:archived];
 }
+- (UISwipeActionsConfiguration *)tableView:(UITableView *)tableView trailingSwipeActionsConfigurationForRowAtIndexPath:(NSIndexPath *)indexPath {
+    if (indexPath.section != 1 || indexPath.row >= (NSInteger)_archives.count) {
+        return nil;
+    }
+    LCUpdaterArchivedIPA *archived = _archives[indexPath.row];
+    __weak typeof(self) weakSelf = self;
+    UIContextualAction *deleteAction = [UIContextualAction contextualActionWithStyle:UIContextualActionStyleDestructive
+        title:LCLocalized(@"Delete")
+        handler:^(__unused UIContextualAction *action, __unused UIView *sourceView, void (^completionHandler)(BOOL)) {
+            [weakSelf deleteArchivedIPA:archived];
+            completionHandler(YES);
+        }];
+    UIContextualAction *share = [UIContextualAction contextualActionWithStyle:UIContextualActionStyleNormal
+        title:LCLocalized(@"Share")
+        handler:^(__unused UIContextualAction *action, UIView *sourceView, void (^completionHandler)(BOOL)) {
+            [weakSelf shareArchivedIPA:archived sourceView:sourceView];
+            completionHandler(YES);
+        }];
+    share.backgroundColor = [UIColor systemBlueColor];
+    UISwipeActionsConfiguration *config =
+        [UISwipeActionsConfiguration configurationWithActions:@[deleteAction, share]];
+    config.performsFirstActionWithFullSwipe = NO;
+    return config;
+}
+- (UIContextMenuConfiguration *)tableView:(UITableView *)tableView contextMenuConfigurationForRowAtIndexPath:(NSIndexPath *)indexPath point:(CGPoint)point {
+    if (indexPath.section != 1 || indexPath.row >= (NSInteger)_archives.count) {
+        return nil;
+    }
+    LCUpdaterArchivedIPA *archived = _archives[indexPath.row];
+    __weak typeof(self) weakSelf = self;
+    return [UIContextMenuConfiguration configurationWithIdentifier:nil
+        previewProvider:nil
+        actionProvider:^UIMenu *(__unused NSArray<UIMenuElement *> *suggestedActions) {
+            UIAction *share = [UIAction actionWithTitle:LCLocalized(@"Share")
+                image:[UIImage systemImageNamed:@"square.and.arrow.up"]
+                identifier:nil
+                handler:^(__unused UIAction *action) {
+                    UITableViewCell *cell = [tableView cellForRowAtIndexPath:indexPath];
+                    [weakSelf shareArchivedIPA:archived sourceView:cell ?: tableView];
+                }];
+            UIAction *deleteAction = [UIAction actionWithTitle:LCLocalized(@"Delete")
+                image:[UIImage systemImageNamed:@"trash"]
+                identifier:nil
+                handler:^(__unused UIAction *action) {
+                    [weakSelf deleteArchivedIPA:archived];
+                }];
+            deleteAction.attributes = UIMenuElementAttributesDestructive;
+            return [UIMenu menuWithTitle:@"" children:@[share, deleteAction]];
+        }];
+}
+- (void)shareArchivedIPA:(LCUpdaterArchivedIPA *)archived sourceView:(UIView *)sourceView {
+    if (!archived.filePath.length ||
+        ![[NSFileManager defaultManager] fileExistsAtPath:archived.filePath]) {
+        return;
+    }
+    NSURL *fileURL = [NSURL fileURLWithPath:archived.filePath];
+    UIActivityViewController *activity =
+        [[UIActivityViewController alloc] initWithActivityItems:@[fileURL]
+                                          applicationActivities:nil];
+    activity.popoverPresentationController.sourceView = sourceView ?: self.view;
+    activity.popoverPresentationController.sourceRect =
+        (sourceView ?: self.view).bounds;
+    [self presentViewController:activity animated:YES completion:nil];
+}
 - (void)clearDeletingPath:(NSString *)path {
     if (path.length) {
         [_deletingPaths removeObject:path];
@@ -5589,6 +5664,7 @@ typedef NS_ENUM(NSInteger, LCUpdaterInstalledFilter) {
     // Registered after applySnapshot so the header height (and thus
     // the content inset) is known before first layout/display.
     [self.view bringSubviewToFront:topStack];
+    [self.view layoutIfNeeded];
     [_topCollapser registerScrollView:_tableView];
     [_topCollapser registerScrollView:_collectionView];
     if (!_snapshot) {
@@ -5657,6 +5733,7 @@ typedef NS_ENUM(NSInteger, LCUpdaterInstalledFilter) {
     NSString *signature = LCUpdaterSnapshotDisplaySignature(snapshot);
     [_tableRefresh endRefreshing];
     [_collectionRefresh endRefreshing];
+    [_topCollapser refreshMetrics];
     if (signature.length && [signature isEqualToString:_lastDisplaySignature]) {
         // Badge-poll tick with no display change. Keep the old
         // snapshot object: displayed items are its objects and
@@ -7946,6 +8023,7 @@ static NSString *LCUpdaterBrowseEntryStableKey(LCSourceApp *app) {
     // Registered after applySnapshot so the header height (and thus
     // the content inset) is known before first layout/display.
     [self.view bringSubviewToFront:topStack];
+    [self.view layoutIfNeeded];
     [_topCollapser registerScrollView:_tableView];
     [_topCollapser registerScrollView:_collectionView];
     [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(snapshotArrived:) name:LCUpdaterSnapshotDidRefreshNotification object:nil];
@@ -8177,6 +8255,7 @@ static NSString *LCUpdaterBrowseEntryStableKey(LCSourceApp *app) {
     [_resolutionCache removeAllObjects];
     [_tableRefresh endRefreshing];
     [_collectionRefresh endRefreshing];
+    [_topCollapser refreshMetrics];
     NSArray *sources = [(_snapshot.jsonStatuses ?: @[]) arrayByAddingObjectsFromArray:_snapshot.gitHubStatuses ?: @[]];
     _sources = [sources sortedArrayUsingComparator:^NSComparisonResult(LCSourceStatus *a, LCSourceStatus *b) {
         return [a.name localizedStandardCompare:b.name];
@@ -9212,12 +9291,28 @@ LCUpdaterDetectSourcesInText(NSString *text) {
     stack.spacing = 12;
     stack.translatesAutoresizingMaskIntoConstraints = NO;
     [self.view addSubview:stack];
+    // Fill distribution must compress the text/preview views, never
+    // the segmented control (it clipped vertically when the
+    // keyboard shrank the sheet).
+    for (UIView *fixed in @[title, description, _segmented, _errorLabel]) {
+        [fixed setContentHuggingPriority:UILayoutPriorityRequired
+                                 forAxis:UILayoutConstraintAxisVertical];
+        [fixed setContentCompressionResistancePriority:UILayoutPriorityRequired
+                                              forAxis:UILayoutConstraintAxisVertical];
+    }
+    for (UIView *flexible in @[_textView, _previewView]) {
+        [flexible setContentHuggingPriority:UILayoutPriorityDefaultLow
+                                    forAxis:UILayoutConstraintAxisVertical];
+        [flexible setContentCompressionResistancePriority:UILayoutPriorityDefaultLow
+                                                 forAxis:UILayoutConstraintAxisVertical];
+    }
     UILayoutGuide *guide = self.view.safeAreaLayoutGuide;
     [NSLayoutConstraint activateConstraints:@[
         [stack.leadingAnchor constraintEqualToAnchor:guide.leadingAnchor constant:20],
         [stack.trailingAnchor constraintEqualToAnchor:guide.trailingAnchor constant:-20],
         [stack.topAnchor constraintEqualToAnchor:guide.topAnchor constant:16],
         [stack.bottomAnchor constraintLessThanOrEqualToAnchor:guide.bottomAnchor constant:-16],
+        [_segmented.heightAnchor constraintGreaterThanOrEqualToConstant:36],
         [_textView.heightAnchor constraintGreaterThanOrEqualToConstant:120],
         [_textView.heightAnchor constraintLessThanOrEqualToConstant:260],
         [_previewView.heightAnchor constraintGreaterThanOrEqualToConstant:72],
@@ -11437,6 +11532,48 @@ static void LCUpdaterConfirmSourceDeletion(UIViewController *host,
         [weakSelf removeSourceFromDisplay:status];
         LCUpdaterRefreshAfterSourceChange();
     });
+}
+- (UIContextMenuConfiguration *)tableView:(UITableView *)tableView contextMenuConfigurationForRowAtIndexPath:(NSIndexPath *)indexPath point:(CGPoint)point {
+    if (indexPath.section == 0 || indexPath.section == 3) {
+        return nil;
+    }
+    NSArray<LCSourceStatus *> *items = indexPath.section == 1 ? _snapshot.jsonStatuses : _snapshot.gitHubStatuses;
+    if (indexPath.row >= (NSInteger)items.count) {
+        return nil;
+    }
+    LCSourceStatus *status = items[indexPath.row];
+    BOOL github = indexPath.section == 2;
+    NSString *value = github ? status.gitHubFullName : status.url.absoluteString;
+    if (!value.length) {
+        return nil;
+    }
+    __weak typeof(self) weakSelf = self;
+    return [UIContextMenuConfiguration configurationWithIdentifier:nil
+        previewProvider:nil
+        actionProvider:^UIMenu *(__unused NSArray<UIMenuElement *> *suggestedActions) {
+            UIAction *copy = [UIAction actionWithTitle:github ? LCLocalized(@"Copy owner/repo") : LCLocalized(@"Copy URL")
+                image:[UIImage systemImageNamed:@"doc.on.doc"]
+                identifier:nil
+                handler:^(__unused UIAction *action) {
+                    [UIPasteboard generalPasteboard].string = value;
+                    LCUpdaterLightHaptic();
+                }];
+            UIAction *share = [UIAction actionWithTitle:LCLocalized(@"Share")
+                image:[UIImage systemImageNamed:@"square.and.arrow.up"]
+                identifier:nil
+                handler:^(__unused UIAction *action) {
+                    LCUpdaterSourcesViewController *controller = weakSelf;
+                    if (!controller) { return; }
+                    UIActivityViewController *activity =
+                        [[UIActivityViewController alloc] initWithActivityItems:@[value]
+                                                          applicationActivities:nil];
+                    UITableViewCell *cell = [tableView cellForRowAtIndexPath:indexPath];
+                    activity.popoverPresentationController.sourceView = cell ?: tableView;
+                    activity.popoverPresentationController.sourceRect = (cell ?: tableView).bounds;
+                    [controller presentViewController:activity animated:YES completion:nil];
+                }];
+            return [UIMenu menuWithTitle:@"" children:@[copy, share]];
+        }];
 }
 - (void)tableView:(UITableView *)tableView didSelectRowAtIndexPath:(NSIndexPath *)indexPath {
     [tableView deselectRowAtIndexPath:indexPath animated:YES];
