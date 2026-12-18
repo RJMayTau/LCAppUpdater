@@ -177,9 +177,22 @@ NSString *LCUpdaterAppGroupPath(void) {
 }
 
 NSString *LCUpdaterHomePath(void) {
+    // Host (LiveContainer's own) container, never a guest app's: every
+    // caller appends host-only paths (Documents/Applications,
+    // Documents/Tweaks, Documents/LCAppUpdaterDownloads, …). Prefer
+    // LC_HOME_PATH, which LC preserves for tweaks; do not substitute
+    // $HOME, which a guest launch can redirect to the guest's data
+    // container. The NSHomeDirectory fallback is only reached from
+    // host-gated entry points (see LCUpdaterIsHostUI), where it is the
+    // host home. Always returns a non-empty string: the header is
+    // NS_ASSUME_NONNULL and several callers insert the result (or a
+    // path derived from it) into arrays/dictionaries.
     const char *home = getenv("LC_HOME_PATH");
     if (home && home[0]) {
-        return [NSString stringWithUTF8String:home];
+        NSString *path = [NSString stringWithUTF8String:home];
+        if (path.length) {
+            return path;
+        }
     }
     NSString *nsHome = NSHomeDirectory();
     return nsHome.length ? nsHome : @"/";

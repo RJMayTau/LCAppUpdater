@@ -43,7 +43,9 @@ LCUpdaterSigningReadiness LCUpdaterSigningReadinessForUtils(Class _Nullable util
 /// App Group container path (without the `LiveContainer` suffix), or nil.
 NSString * _Nullable LCUpdaterAppGroupPath(void);
 
-/// LC home directory (`LC_HOME_PATH` / `$HOME`).
+/// LiveContainer host home directory (`LC_HOME_PATH`, falling back to
+/// `NSHomeDirectory()` in the host UI) — never a guest app's container
+/// and never `$HOME`. Always non-empty.
 NSString *LCUpdaterHomePath(void);
 
 @interface LCUpdaterCore : NSObject

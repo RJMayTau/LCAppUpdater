@@ -1,5 +1,8 @@
 #import <Foundation/Foundation.h>
 #import "LCUpdaterSourceDecode.h"
+// Stub: SourceDecode.m references LCUpdaterHomePath (defined in
+// LCUpdaterCore.m in the plugin, which pulls in UIKit).
+NSString *LCUpdaterHomePath(void){ return NSTemporaryDirectory(); }
 static int fails=0;
 #define CHECK(c) do{ if(!(c)){ NSLog(@"FAIL %d",__LINE__); fails++; } }while(0)
 int main(void){ @autoreleasepool{
@@ -22,5 +25,23 @@ int main(void){ @autoreleasepool{
     NSData *ys=[@"{\"y\":\"1\",\"d\":\"2\",\"s\":\"3\"}" dataUsingEncoding:NSUTF8StringEncoding];
     CHECK(LCUpdaterDecodeSourceData(ys,[NSURL URLWithString:@"https://a/b?signature=x&keep=1"],nil,&out,&re,&err)==LCUpdaterSourceDecodeYSignRefetch);
     CHECK([re.absoluteString isEqualToString:@"https://a/b?keep=1"]);
+    // Plaintext name/apps wins over y/d/s markers.
+    NSData *plainYS=[@"{\"name\":\"x\",\"apps\":[],\"y\":\"1\",\"s\":\"3\"}" dataUsingEncoding:NSUTF8StringEncoding];
+    CHECK(LCUpdaterDecodeSourceData(plainYS,[NSURL URLWithString:@"https://a/b?signature=x"],nil,&out,&re,&err)==LCUpdaterSourceDecodePlaintext);
+    // Non-string appstore_v2 is not a rejection token.
+    NSData *v2num=[@"{\"appstore_v2\":123,\"name\":\"x\",\"apps\":[]}" dataUsingEncoding:NSUTF8StringEncoding];
+    CHECK(LCUpdaterDecodeSourceData(v2num,[NSURL URLWithString:@"https://a/b"],nil,&out,&re,&err)==LCUpdaterSourceDecodePlaintext);
+    // Non-string appstore is an error, not plaintext.
+    NSData *encNum=[@"{\"appstore\":123}" dataUsingEncoding:NSUTF8StringEncoding];
+    CHECK(LCUpdaterDecodeSourceData(encNum,[NSURL URLWithString:@"https://a/b"],key,&out,&re,&err)==LCUpdaterSourceDecodeError);
+    // Decrypted payload must be a JSON object, not any JSON value.
+    NSData *arrPlain=[@"[1,2,3]" dataUsingEncoding:NSUTF8StringEncoding];
+    NSMutableData *arrCipher=[NSMutableData dataWithLength:arrPlain.length];
+    const uint8_t *ap=arrPlain.bytes; uint8_t *ac=arrCipher.mutableBytes;
+    for(NSUInteger i=0;i<arrPlain.length;i++) ac[i]=ap[i]^ks[i];
+    NSData *arrWrap=[NSJSONSerialization dataWithJSONObject:@{@"appstore":[arrCipher base64EncodedStringWithOptions:0]} options:0 error:nil];
+    CHECK(LCUpdaterDecodeSourceData(arrWrap,[NSURL URLWithString:@"https://a/b"],key,&out,&re,&err)==LCUpdaterSourceDecodeError);
+    // Keystream lives under LC home Documents/LCAppUpdaterDownloads.
+    CHECK([LCUpdaterKeystreamFileURL().path hasSuffix:@"Documents/LCAppUpdaterDownloads/keystream.bin"]);
     NSLog(fails?@"%d FAIL":@"ALL PASS",fails); return fails?1:0;
 }}
