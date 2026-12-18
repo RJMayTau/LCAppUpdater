@@ -7,14 +7,14 @@ kept in the language they were originally written in (Chinese).
 
 ## Unreleased (development)
 
-- Current development version: 1.5.23-beta.3. Latest stable release: 1.5.22.
+- Current development version: 1.5.23-beta.4. Latest stable release: 1.5.22.
 - Beta builds are published as GitHub prereleases and are only offered to
   users who enable the beta channel in Settings (see README).
 
 开发版变更（未发布，随 1.5.23 测试版迭代）：
 
-- **1.5.23-beta.3**：加密源解码（appstore XOR，keystream 用户自备文件在
-  设置导入，不内置；ysign 去签名重请求；无 Bundle ID 源仅浏览/安装并标注）；
+- **1.5.23-beta.4**：加密源解码（appstore XOR，内置 128 KB keystream，
+  更长文件可在设置导入覆盖；ysign 去签名重请求；无 Bundle ID 源仅浏览/安装并标注）；
   三处 actionSheet 改选择列表页；等待弹窗加取消与 90 秒超时；下载进度动画
   与可见行原地更新；确认弹窗圆角打磨；Tweaks 页脚文案删减，新增批量
   启用/禁用多选、同名冲突与失效源红色提示、备份全部/从备份恢复入口。
@@ -23,7 +23,7 @@ kept in the language they were originally written in (Chinese).
   多行文本框每行一个 JSON 软件源地址或 GitHub 仓库，可一次添加多个；
   自动检测并以数量和列表预览，重复（与已有软件源或文本内重复）和无效行
   分别计数，至少有一个新的有效软件源时「添加」才可用。加密 JSON 源的
-  地址也可添加，解码需先在设置导入 keystream 文件（见上 beta.3）。
+  地址也可添加，内置 keystream 直接解码。
 - **卡片布局移除**：已安装 / 软件源页布局只剩列表 / 3 列 / 4 列网格；
   旧版保存的卡片偏好自动迁移为列表。（1.5.22 说明中的卡片布局为历史
   记录，该布局已在本开发版移除。）

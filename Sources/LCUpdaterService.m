@@ -1228,7 +1228,7 @@ static NSString * const kSourceHealthDefaultsKey =
     }
     NSData *decoded = nil;
     LCUpdaterSourceDecodeResult result =
-        LCUpdaterDecodeSourceData(cached, url, LCUpdaterImportedKeystream(),
+        LCUpdaterDecodeSourceData(cached, url, LCUpdaterEffectiveKeystream(),
                                   &decoded, nil, nil);
     if (result != LCUpdaterSourceDecodePlaintext &&
         result != LCUpdaterSourceDecodeDecrypted) {
@@ -1274,7 +1274,7 @@ static NSString * const kSourceHealthDefaultsKey =
     BOOL decodedOK = NO;
     for (int attempt = 0; attempt < 3 && data.length; attempt++) {
         NSData *decoded = nil; NSURL *refetch = nil; NSString *decodeError = nil;
-        LCUpdaterSourceDecodeResult result = LCUpdaterDecodeSourceData(data, currentURL, LCUpdaterImportedKeystream(), &decoded, &refetch, &decodeError);
+        LCUpdaterSourceDecodeResult result = LCUpdaterDecodeSourceData(data, currentURL, LCUpdaterEffectiveKeystream(), &decoded, &refetch, &decodeError);
         if (result == LCUpdaterSourceDecodeYSignRefetch) {
             if (fromCache || !refetch) {
                 // A cached wrapper is not usable: there is nothing to

@@ -8098,20 +8098,8 @@ static BOOL LCManageHasDescription(LCAppUpdateMatch *match) {
 
 - (NSString *)tableView:(UITableView *)tableView titleForFooterInSection:(NSInteger)section {
     (void)tableView;
-    switch ([self sectionKind:section]) {
-        case LCUpdaterManageSectionSource: {
-            if (!_match && _binding) {
-                return LCLocalized(@"Saved source unavailable. Change or unlink it.");
-            }
-            return _match ? nil : LCLocalized(@"No update source matched.");
-        }
-        case LCUpdaterManageSectionInfo:
-            return _app.isShared
-                ? LCLocalized(@"Shared apps cannot be uninstalled.")
-                : LCLocalized(@"Tap the bundle ID to copy it.");
-        default:
-            return nil;
-    }
+    (void)section;
+    return nil;
 }
 
 - (NSString *)sourceStatusTitle {
@@ -11649,9 +11637,6 @@ static NSDictionary<NSString *, Class> *LCConfigBackupWhitelist(void) {
     return LCLocalized(@"GitHub Access");
 }
 - (NSString *)tableView:(UITableView *)tableView titleForFooterInSection:(NSInteger)section {
-    if (section == 9) {
-        return LCLocalized(@"Automatic checks run when LiveContainer opens or returns to the foreground, at most once per interval. Manual checks are never limited.");
-    }
     if (section == 0 || section == 3 || section == 4 || section == 5 || section == 6 || section == 8) {
         return nil;
     }
@@ -11662,9 +11647,7 @@ static NSDictionary<NSString *, Class> *LCConfigBackupWhitelist(void) {
         if (_statusMessage.length) {
             return _statusMessage;
         }
-        // 1.5.1: one short line only — the repo is fixed (see
-        // LCUpdaterSelfUpdate) and no longer shown or edited here.
-        return LCLocalized(@"Restart LiveContainer to apply.");
+        return nil;
     }
     // 1.5.6: no footer when there is no rate-limit status to show — the
     // "token is only used for the GitHub API, stored locally" note already
@@ -11720,7 +11703,7 @@ static NSDictionary<NSString *, Class> *LCConfigBackupWhitelist(void) {
         [self setSettingsRowIcon:cell symbol:@"key.fill" tint:[UIColor systemPurpleColor]];
         cell.textLabel.text = LCLocalized(@"Encrypted Source Keystream");
         NSData *ks = LCUpdaterImportedKeystream();
-        cell.detailTextLabel.text = ks.length ? LCFormatSize(@(ks.length)) : LCLocalized(@"Not imported");
+        cell.detailTextLabel.text = ks.length ? LCFormatSize(@(ks.length)) : LCLocalized(@"Built-in");
         cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
         return cell;
     }
@@ -12207,7 +12190,7 @@ static NSDictionary<NSString *, Class> *LCConfigBackupWhitelist(void) {
     __weak typeof(self) weakSelf = self;
     LCUpdaterChoiceViewController *choice = [[LCUpdaterChoiceViewController alloc]
         initWithTitle:LCLocalized(@"Auto-Check Interval")
-               footer:LCLocalized(@"Automatic checks run when LiveContainer opens or returns to the foreground, at most once per interval. Manual checks are never limited.")
+               footer:nil
               options:labels
         selectedIndex:selected
              onSelect:^(NSInteger index) {
@@ -12235,7 +12218,7 @@ static NSDictionary<NSString *, Class> *LCConfigBackupWhitelist(void) {
     __weak typeof(self) weakSelf = self;
     LCUpdaterChoiceViewController *choice = [[LCUpdaterChoiceViewController alloc]
         initWithTitle:LCLocalized(@"IPAs Kept Per App")
-               footer:LCLocalized(@"2 GB cap. At 0, deleted after confirmed install.")
+               footer:nil
               options:labels
         selectedIndex:(NSInteger)MIN(current, 3)
              onSelect:^(NSInteger index) {
@@ -12561,7 +12544,7 @@ static NSDictionary<NSString *, Class> *LCConfigBackupWhitelist(void) {
     NSData *ks = LCUpdaterImportedKeystream();
     UIAlertController *alert = [UIAlertController alertControllerWithTitle:LCLocalized(@"Encrypted Source Keystream")
         message:ks.length ? LCLocalizedFormat(@"Imported: %@. Encrypted payloads up to this size can be decoded.", LCFormatSize(@(ks.length)))
-                          : LCLocalized(@"Import a keystream file to decode encrypted (appstore XOR) sources. The file stays on this device.")
+                          : LCLocalized(@"A built-in keystream decodes encrypted (appstore XOR) sources up to 128 KB. Import a longer keystream file for larger sources; it stays on this device.")
         preferredStyle:UIAlertControllerStyleAlert];
     __weak typeof(self) weakSelf = self;
     [alert addAction:[UIAlertAction actionWithTitle:(ks.length ? LCLocalized(@"Replace…") : LCLocalized(@"Import…")) style:UIAlertActionStyleDefault handler:^(__unused UIAlertAction *a) {
@@ -12981,9 +12964,6 @@ static void LCUpdaterConfirmSourceDeletion(UIViewController *host,
         NSString *token = [[LCUpdaterService sharedService] gitHubToken];
         NSString *refresh = _snapshot.refreshedAt ? LCLocalizedFormat(@"Last refresh: %@", LCFormatRefreshText(_snapshot.refreshedAt)) : LCLocalized(@"Not refreshed yet");
         return LCLocalizedFormat(@"%@\nGitHub Token: %@", refresh, token.length ? LCLocalized(@"Configured") : LCLocalized(@"Not configured (60 requests/hour)"));
-    }
-    if (section == 1 || section == 2) {
-        return LCLocalized(@"Green OK · Orange cached · Red failed");
     }
     return nil;
 }
@@ -16752,12 +16732,7 @@ static UIView *LCMakeTweakSummaryHeader(CGFloat width,
     return LCLocalized(@"Preview");
 }
 - (NSString *)tableView:(UITableView *)tableView titleForFooterInSection:(NSInteger)section {
-    if (section == 1 && _kindIndex == 0) {
-        return LCLocalized(@"owner/repo or a repo URL. Empty asset name matches the tweak filename.");
-    }
-    if (section == 1 && _kindIndex == 2) {
-        return LCLocalized(@".deb with data.tar.gz / data.tar only.");
-    }
+    (void)tableView; (void)section;
     return nil;
 }
 - (UITableViewCell *)tableView:(UITableView *)tableView cellForRowAtIndexPath:(NSIndexPath *)indexPath {

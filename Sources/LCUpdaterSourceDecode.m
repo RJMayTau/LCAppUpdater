@@ -23,6 +23,9 @@ NSData *LCUpdaterImportedKeystream(void) {
     NSData *d = [NSData dataWithContentsOfURL:LCUpdaterKeystreamFileURL()];
     return d.length ? d : nil;
 }
+NSData *LCUpdaterEffectiveKeystream(void) {
+    return LCUpdaterImportedKeystream() ?: LCUpdaterBundledKeystream();
+}
 static LCUpdaterSourceDecodeResult Fail(NSString **e, NSString *m) { if (e) *e = m; return LCUpdaterSourceDecodeError; }
 LCUpdaterSourceDecodeResult LCUpdaterDecodeSourceData(NSData *data, NSURL *url, NSData *keystream,
     NSData **outData, NSURL **outRefetchURL, NSString **outError) {
@@ -44,7 +47,7 @@ LCUpdaterSourceDecodeResult LCUpdaterDecodeSourceData(NSData *data, NSURL *url, 
         NSData *cipher = [[NSData alloc] initWithBase64EncodedString:enc options:NSDataBase64DecodingIgnoreUnknownCharacters];
         if (!cipher.length) return Fail(outError, LCLocalized(@"Encrypted source data is missing or is not valid base64."));
         if (!keystream.length) {
-            return Fail(outError, LCLocalized(@"Encrypted source: import a keystream file in Settings first."));
+            return Fail(outError, LCLocalized(@"Encrypted source could not be decoded with the built-in keystream. Import a keystream file in Settings."));
         }
         if (cipher.length > keystream.length) {
             return Fail(outError, LCLocalized(@"Keystream file is too short for this encrypted source. Import a longer keystream in Settings."));
