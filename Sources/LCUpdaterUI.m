@@ -2529,6 +2529,27 @@ static LCUpdaterAppDownloadRequest *LCUpdaterDownloadRequestForVersion(NSString 
 - (BOOL)userDismissed { return _userDismissed; }
 - (void)viewDidLoad {
     [super viewDidLoad];
+    self.view.backgroundColor = [UIColor systemGroupedBackgroundColor];
+    self.isModalInPresentation = YES;
+
+    UIView *ring = [[UIView alloc] init];
+    ring.translatesAutoresizingMaskIntoConstraints = NO;
+    ring.isAccessibilityElement = YES;
+    ring.accessibilityLabel = LCLocalized(@"Downloading…");
+    _ringTrackLayer = [CAShapeLayer layer];
+    _ringTrackLayer.fillColor = [UIColor clearColor].CGColor;
+    _ringTrackLayer.strokeColor =
+        [[UIColor systemBlueColor] colorWithAlphaComponent:0.15].CGColor;
+    _ringTrackLayer.lineWidth = 6;
+    _ringTrackLayer.lineCap = kCALineCapRound;
+    [ring.layer addSublayer:_ringTrackLayer];
+    _ringLayer = [CAShapeLayer layer];
+    _ringLayer.fillColor = [UIColor clearColor].CGColor;
+    _ringLayer.strokeColor = [UIColor systemBlueColor].CGColor;
+    _ringLayer.lineWidth = 6;
+    _ringLayer.lineCap = kCALineCapRound;
+    _ringLayer.strokeEnd = 0;
+    [ring.layer addSublayer:_ringLayer];
 }
 - (void)refreshProgress {}
 - (void)pauseTapped {}
