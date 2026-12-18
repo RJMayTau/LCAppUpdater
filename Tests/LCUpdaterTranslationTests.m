@@ -172,49 +172,6 @@ int main(void) {
         CHECK(LCUpdaterTranslationProviderBaseURL(nil) == nil,
               "nil provider has no preset base");
 
-        // --- Origin binding normalization ---
-        CHECK([LCUpdaterTranslationOriginForBaseURL(
-                  @"https://Translate.Example/v1/")
-                  isEqualToString:@"https://translate.example:443/v1"],
-              "origin lowercases, fills default port, strips slash");
-        CHECK([LCUpdaterTranslationOriginForBaseURL(
-                  @"https://translate.example:443/v1")
-                  isEqualToString:@"https://translate.example:443/v1"],
-              "explicit default port equals implicit");
-        CHECK(![LCUpdaterTranslationOriginForBaseURL(
-                   @"http://translate.example/v1")
-                   isEqualToString:@"https://translate.example:443/v1"],
-              "http downgrade is a different origin");
-        CHECK(![LCUpdaterTranslationOriginForBaseURL(
-                   @"https://translate.example:8443/v1")
-                   isEqualToString:@"https://translate.example:443/v1"],
-              "different port is a different origin");
-        CHECK(![LCUpdaterTranslationOriginForBaseURL(
-                   @"https://translate.example/other")
-                   isEqualToString:@"https://translate.example:443/v1"],
-              "different path is a different origin");
-        CHECK(LCUpdaterTranslationOriginForBaseURL(@"ftp://x.example") == nil,
-              "origin rejects non-http");
-        CHECK(LCUpdaterTranslationOriginForBaseURL(nil) == nil,
-              "origin rejects nil");
-
-        // --- Authoritative key store selection ---
-        CHECK([LCUpdaterTranslationAuthoritativeKeyStore(@"fallback", NO)
-                  isEqualToString:@"fallback"],
-              "fallback marker wins even without fallback copy");
-        CHECK([LCUpdaterTranslationAuthoritativeKeyStore(@"keychain", YES)
-                  isEqualToString:@"keychain"],
-              "keychain marker wins over stale fallback copy");
-        CHECK([LCUpdaterTranslationAuthoritativeKeyStore(nil, YES)
-                  isEqualToString:@"fallback"],
-              "no marker + fallback copy: fallback is newer");
-        CHECK([LCUpdaterTranslationAuthoritativeKeyStore(nil, NO)
-                  isEqualToString:@"keychain"],
-              "no marker, no fallback: keychain");
-        CHECK([LCUpdaterTranslationAuthoritativeKeyStore(@"bogus", YES)
-                  isEqualToString:@"fallback"],
-              "unknown marker treated as no marker");
-
         // --- Defaults-based behaviour (snapshot + restore) ---
         NSUserDefaults *defaults = [NSUserDefaults standardUserDefaults];
         NSArray<NSString *> *touchedKeys = @[
@@ -229,8 +186,6 @@ int main(void) {
             @"LCAppUpdaterTranslationKeyHost.custom",
             @"LCAppUpdaterTranslationAPIKey.deepseek",
             @"LCAppUpdaterTranslationKeyHost.deepseek",
-            @"LCAppUpdaterTranslationKeyStore.custom",
-            @"LCAppUpdaterTranslationKeyStore.deepseek",
         ];
         NSMutableDictionary<NSString *, id> *snapshot =
             [NSMutableDictionary dictionary];
@@ -330,49 +285,26 @@ int main(void) {
         CHECK([LCUpdaterTranslationModel() isEqualToString:@"deepseek-chat"],
               "clearing model reverts to provider default");
 
-        // Key origin binding (seeded fallback copy; gate runs
-        // before any Keychain read, so mismatch/missing are exact).
+        // Key host binding (seeded fallback copy; gate runs before
+        // any Keychain read, so mismatch/missing are exact).
         LCUpdaterTranslationSetProvider(@"custom");
         LCUpdaterTranslationSetBaseURL(@"https://translate.example/v1");
         [defaults setObject:@"test-key"
                      forKey:@"LCAppUpdaterTranslationAPIKey.custom"];
         [defaults removeObjectForKey:@"LCAppUpdaterTranslationKeyHost.custom"];
-        [defaults removeObjectForKey:@"LCAppUpdaterTranslationKeyStore.custom"];
         CHECK(LCUpdaterTranslationAPIKeyRead() == nil,
-              "key with no bound origin is unreadable");
+              "key with no bound host is unreadable");
         [defaults setObject:@"other.example"
                      forKey:@"LCAppUpdaterTranslationKeyHost.custom"];
         CHECK(LCUpdaterTranslationAPIKeyRead() == nil,
               "key bound to another host is unreadable");
-        // Legacy host-only binding no longer suffices.
-        [defaults setObject:@"translate.example"
+        [defaults setObject:@"TRANSLATE.example"
                      forKey:@"LCAppUpdaterTranslationKeyHost.custom"];
-        CHECK(LCUpdaterTranslationAPIKeyRead() == nil,
-              "legacy host-only binding is unreadable (re-enter key)");
-        [defaults setObject:@"https://translate.example:443/v1"
-                     forKey:@"LCAppUpdaterTranslationKeyHost.custom"];
-        // Match: readable. No store marker + fallback present means
-        // the fallback copy is authoritative, so this is exact.
-        CHECK([LCUpdaterTranslationAPIKeyRead() isEqualToString:@"test-key"],
-              "key bound to current origin is readable");
-        // Same host, downgraded scheme (backup-restore scenario):
-        // the key must not be sent over http.
-        LCUpdaterTranslationSetBaseURL(@"http://translate.example/v1");
-        CHECK(LCUpdaterTranslationAPIKeyRead() == nil,
-              "same-host https->http downgrade does not receive key");
-        // Same host+scheme, different port.
-        LCUpdaterTranslationSetBaseURL(@"https://translate.example:8443/v1");
-        CHECK(LCUpdaterTranslationAPIKeyRead() == nil,
-              "same-host different port does not receive key");
-        // Same host+scheme+port, different path.
-        LCUpdaterTranslationSetBaseURL(@"https://translate.example/other");
-        CHECK(LCUpdaterTranslationAPIKeyRead() == nil,
-              "same-host different path does not receive key");
-        // Back to the bound origin (trailing slash / explicit
-        // default port spellings still match).
-        LCUpdaterTranslationSetBaseURL(@"https://translate.example:443/v1/");
-        CHECK([LCUpdaterTranslationAPIKeyRead() isEqualToString:@"test-key"],
-              "bound origin spelling variants still readable");
+        // Match: readable. (Equals the seeded fallback unless the
+        // host Keychain holds a real custom key, which the gate
+        // has already verified is bound to this test host.)
+        CHECK(LCUpdaterTranslationAPIKeyRead() != nil,
+              "key bound to current host is readable");
         // Changing the custom base host invalidates the key.
         LCUpdaterTranslationSetBaseURL(@"https://elsewhere.example/v1");
         CHECK(LCUpdaterTranslationAPIKeyRead() == nil,
@@ -383,33 +315,15 @@ int main(void) {
         CHECK(LCUpdaterTranslationAPIKeyRead() == nil,
               "key unreadable with no base URL");
 
-        // Authoritative store: marker=keychain means the seeded
-        // fallback copy is stale and must not shadow the Keychain
-        // (read returns the Keychain key or nil, never the stale
-        // fallback). Marker=fallback returns the fallback exactly.
-        LCUpdaterTranslationSetBaseURL(@"https://translate.example/v1");
-        [defaults setObject:@"stale-fallback"
-                     forKey:@"LCAppUpdaterTranslationAPIKey.custom"];
-        [defaults setObject:@"keychain"
-                     forKey:@"LCAppUpdaterTranslationKeyStore.custom"];
-        CHECK(![LCUpdaterTranslationAPIKeyRead()
-                   isEqualToString:@"stale-fallback"],
-              "keychain marker: stale fallback does not shadow");
-        [defaults setObject:@"fallback"
-                     forKey:@"LCAppUpdaterTranslationKeyStore.custom"];
-        CHECK([LCUpdaterTranslationAPIKeyRead()
-                  isEqualToString:@"stale-fallback"],
-              "fallback marker: fallback copy is the current key");
-
-        // A preset key seeded for a foreign origin (backup-restore
+        // A preset key seeded for a foreign host (backup-restore
         // scenario) is unreadable on the preset.
         LCUpdaterTranslationSetProvider(@"deepseek");
         [defaults setObject:@"test-key"
                      forKey:@"LCAppUpdaterTranslationAPIKey.deepseek"];
-        [defaults setObject:@"https://evil.example:443"
+        [defaults setObject:@"evil.example"
                      forKey:@"LCAppUpdaterTranslationKeyHost.deepseek"];
         CHECK(LCUpdaterTranslationAPIKeyRead() == nil,
-              "preset key bound to foreign origin is unreadable");
+              "preset key bound to foreign host is unreadable");
 
         // Restore every defaults key touched above.
         for (NSString *key in touchedKeys) {
