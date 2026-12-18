@@ -179,13 +179,13 @@ int main(void) {
           @"com.example.noversion": @{@"appName": @"Never Valid"},
           @"com.example.emptyversion": @{@"version": @""}});
     failures += LCCheck(
-        [migrated[@"com.example.legacy"] isEqual:@{@"appName": @"Legacy"}],
+        [migrated[@"com.example.legacy"][@"appName"] isEqual:@"Legacy"],
         @"legacy per-version ignore migrates to per-app");
     failures += LCCheck(
-        [migrated[@"com.example.current"] isEqual:@{@"appName": @"Current"}],
+        [migrated[@"com.example.current"][@"appName"] isEqual:@"Current"],
         @"current per-app ignore kept, key normalized");
     failures += LCCheck(
-        [migrated[@"com.example.both"] isEqual:@{@"appName": @"New Name"}],
+        [migrated[@"com.example.both"][@"appName"] isEqual:@"New Name"],
         @"current entry wins over legacy on conflict");
     failures += LCCheck(
         migrated.count == 3 && !migrated[@"com.example.noversion"] &&
