@@ -50,6 +50,12 @@ typedef NS_ENUM(NSInteger, LCUpdaterRefreshMode) {
 @end
 
 static NSString * const kUserAgent = @"LCAppUpdater/1.0 (LiveContainer; iOS)";
+/// Some encrypted-source servers answer unrecognized clients with an
+/// appstore_v2 rejection token instead of the source. They serve the
+/// plaintext (or appstore XOR) payload to esign-ecosystem clients, so
+/// a rejected JSON-source fetch is retried once with this UA. Normal
+/// sources keep the LCAppUpdater UA; GitHub/API fetches never use it.
+static NSString * const kEncryptedSourceUserAgent = @"esign/LCSign/CFNetwork";
 static const NSTimeInterval kRequestTimeout = 25.0;
 
 NSString * const LCUpdaterSourceRefreshIntervalDefaultsKey = @"LCAppUpdaterSourceRefreshInterval";
@@ -1397,6 +1403,30 @@ static NSString * const kSourceHealthDefaultsKey =
     return [self sendRequest:request returningResponse:response error:error];
 }
 
+/// JSON-source fetch with one compatibility retry: an appstore_v2
+/// rejection means the server did not recognize this client, so the
+/// same URL is fetched again with the esign/LCSign UA those servers
+/// accept. The retry response replaces the rejection wholesale
+/// (status and error included); if it also rejects, decode reports
+/// the rejection as before.
+- (NSData *)fetchJSONSourceURL:(NSURL *)url response:(NSHTTPURLResponse **)response error:(NSError **)error {
+    NSData *data = [self fetchURL:url headers:nil response:response error:error];
+    if (!LCUpdaterSourceDataIsAppstoreV2Rejection(data)) {
+        return data;
+    }
+    LCUpdaterLog(@"JSON source rejected this client; retrying with compatible UA: %@",
+                 LCUpdaterDiagnosticSourceOrigin(url));
+    NSHTTPURLResponse *retryResponse = nil;
+    NSError *retryError = nil;
+    NSData *retryData = [self fetchURL:url
+                               headers:@{@"User-Agent": kEncryptedSourceUserAgent}
+                              response:&retryResponse
+                                 error:&retryError];
+    if (response) *response = retryResponse;
+    if (error) *error = retryError;
+    return retryData;
+}
+
 #pragma mark - JSON source parsing
 
 - (NSArray<LCSourceVersion *> *)versionsFromAppResponse:(NSDictionary *)response baseURL:(NSURL *)baseURL sourceName:(NSString *)sourceName sourceURL:(NSURL *)sourceURL {
@@ -1570,7 +1600,7 @@ static NSString * const kSourceHealthDefaultsKey =
     status.apps = @[];
     NSHTTPURLResponse *response = nil;
     NSError *error = nil;
-    NSData *data = [self fetchURL:url headers:nil response:&response error:&error];
+    NSData *data = [self fetchJSONSourceURL:url response:&response error:&error];
     BOOL fromCache = NO;
     NSURL *cacheURL = [self cacheFileURLForJSONSource:url];
     if (response && response.statusCode >= 400) {
@@ -1614,7 +1644,7 @@ static NSString * const kSourceHealthDefaultsKey =
                 break;
             }
             NSHTTPURLResponse *reResponse = nil; NSError *reError = nil;
-            NSData *reData = [self fetchURL:refetch headers:nil response:&reResponse error:&reError];
+            NSData *reData = [self fetchJSONSourceURL:refetch response:&reResponse error:&reError];
             if (!reData.length || reError || reResponse.statusCode >= 400) {
                 NSString *detail = reError.localizedDescription.length
                     ? reError.localizedDescription

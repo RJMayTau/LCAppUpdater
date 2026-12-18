@@ -27,6 +27,12 @@ int main(void){ @autoreleasepool{
     CHECK(LCUpdaterDecodeSourceData(plainYS,[NSURL URLWithString:@"https://a/b?signature=x"],nil,&out,&re,&err)==LCUpdaterSourceDecodePlaintext);
     // Non-string appstore_v2 is not a rejection token.
     NSData *v2num=[@"{\"appstore_v2\":123,\"name\":\"x\",\"apps\":[]}" dataUsingEncoding:NSUTF8StringEncoding];
+    // Rejection detection drives the compatible-UA retry.
+    CHECK(LCUpdaterSourceDataIsAppstoreV2Rejection(v2));
+    CHECK(!LCUpdaterSourceDataIsAppstoreV2Rejection(v2num));
+    CHECK(!LCUpdaterSourceDataIsAppstoreV2Rejection(plain));
+    CHECK(!LCUpdaterSourceDataIsAppstoreV2Rejection(nil));
+    CHECK(!LCUpdaterSourceDataIsAppstoreV2Rejection([NSData data]));
     CHECK(LCUpdaterDecodeSourceData(v2num,[NSURL URLWithString:@"https://a/b"],nil,&out,&re,&err)==LCUpdaterSourceDecodePlaintext);
     // Non-string appstore is an error, not plaintext.
     NSData *encNum=[@"{\"appstore\":123}" dataUsingEncoding:NSUTF8StringEncoding];

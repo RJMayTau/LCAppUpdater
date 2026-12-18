@@ -12,6 +12,12 @@ static NSData *LCUpdaterXORDecryptedJSON(NSData *cipher, NSData *keystream) {
     id decrypted = [NSJSONSerialization JSONObjectWithData:plain options:0 error:nil];
     return [decrypted isKindOfClass:[NSDictionary class]] ? plain : nil;
 }
+BOOL LCUpdaterSourceDataIsAppstoreV2Rejection(NSData *data) {
+    if (!data.length) return NO;
+    id json = [NSJSONSerialization JSONObjectWithData:data options:0 error:nil];
+    NSDictionary *dict = [json isKindOfClass:[NSDictionary class]] ? json : nil;
+    return [dict[@"appstore_v2"] isKindOfClass:[NSString class]];
+}
 static LCUpdaterSourceDecodeResult Fail(NSString **e, NSString *m) { if (e) *e = m; return LCUpdaterSourceDecodeError; }
 LCUpdaterSourceDecodeResult LCUpdaterDecodeSourceData(NSData *data, NSURL *url, NSData *keystream,
     NSData **outData, NSURL **outRefetchURL, NSString **outError) {
@@ -22,7 +28,7 @@ LCUpdaterSourceDecodeResult LCUpdaterDecodeSourceData(NSData *data, NSURL *url, 
     if (!dict) { if (outData) *outData = data; return LCUpdaterSourceDecodePlaintext; }
     // appstore_v2 is a rejection token only when it is a string; a
     // non-string value is some other field and must not reject the source.
-    if ([dict[@"appstore_v2"] isKindOfClass:[NSString class]]) {
+    if (LCUpdaterSourceDataIsAppstoreV2Rejection(data)) {
         return Fail(outError, LCLocalized(@"This encrypted source rejected the request. It may require a different client or a signed link."));
     }
     id enc = dict[@"appstore"];
