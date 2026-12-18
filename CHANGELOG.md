@@ -23,6 +23,8 @@ kept in the language they were originally written in (Chinese).
   更新日志翻译完整化：详情页 notes 不再 480 字截断，长日志分块翻译
   （每块 max_tokens 4096，截断自动拆半重试）；已配置 Key 且日志语言
   与界面不同时自动翻译，无需手动点，同语言不再显示翻译按钮。
+  应用描述（简介与副标题）同样自动翻译：详情页与管理页打开即译，
+  可切回原文，同语言不显示翻译按钮。
 
 - **beta.7 审查修复**：翻译 Key 改为绑定完整 origin（协议/主机/端口/路径），
   配置恢复把同主机降级为 http 或改端口/路径时不再发送 Key；Keychain 写入失败

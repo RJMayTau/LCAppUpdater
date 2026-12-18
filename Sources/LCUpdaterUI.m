@@ -3903,6 +3903,212 @@ static NSString *LCUpdaterTranslationTargetLanguage(void) {
 @interface LCUpdaterTranslationSettingsViewController : UITableViewController
 @end
 
+/// Auto/manual translation state for an app's description + subtitle
+/// (tagline), shared by the detail page and the Manage page. Same
+/// rules as release-notes translation: with an API key configured
+/// and the text's language differing from the UI, it translates on
+/// its own; the toggle row switches Original/Translate; with no key
+/// the toggle opens translation settings; same-language text shows
+/// no toggle at all. Description and subtitle translate together so
+/// the header tagline and the Description section never disagree.
+@interface LCUpdaterDescriptionTranslator : NSObject
+/// Point at the current originals; a change (source switch, refresh,
+/// UI language change) drops any translation of the old text.
+- (void)setDescription:(NSString * _Nullable)description
+              subtitle:(NSString * _Nullable)subtitle;
+@property (nonatomic, readonly) NSString * _Nullable displayDescription;
+@property (nonatomic, readonly) NSString * _Nullable displaySubtitle;
+/// Toggle row visibility: needs translation, showing it, or busy.
+@property (nonatomic, readonly) BOOL showsToggle;
+@property (nonatomic, readonly) NSString *toggleTitle;
+/// Translate once on its own when eligible; failure is silent and
+/// leaves the manual toggle for retry.
+- (void)autoTranslateWithReload:(void (^)(void))reload;
+- (void)toggleFromHost:(UIViewController *)host
+                reload:(void (^)(void))reload;
+@end
+
+@implementation LCUpdaterDescriptionTranslator {
+    NSString *_description;
+    NSString *_subtitle;
+    NSString *_translatedDescription;
+    NSString *_translatedSubtitle;
+    NSString *_language;
+    BOOL _needsDescription;
+    BOOL _needsSubtitle;
+    BOOL _showing;
+    BOOL _translating;
+    BOOL _autoAttempted;
+    BOOL _incomplete;
+    NSUInteger _generation;
+}
+- (void)setDescription:(NSString *)description
+              subtitle:(NSString *)subtitle {
+    NSString *language = LCUpdaterTranslationTargetLanguage();
+    BOOL same = (_description == description ||
+                 [_description isEqualToString:description ?: @""]) &&
+                (_subtitle == subtitle ||
+                 [_subtitle isEqualToString:subtitle ?: @""]) &&
+                [_language isEqualToString:language];
+    if (same && _language) {
+        return;
+    }
+    _description = [description copy];
+    _subtitle = [subtitle copy];
+    _language = language;
+    _translatedDescription = nil;
+    _translatedSubtitle = nil;
+    _showing = NO;
+    _translating = NO;
+    _autoAttempted = NO;
+    _incomplete = NO;
+    _generation++;
+    _needsDescription = _description.length &&
+        LCUpdaterTextNeedsTranslation(_description, language);
+    _needsSubtitle = _subtitle.length &&
+        LCUpdaterTextNeedsTranslation(_subtitle, language);
+}
+- (NSString *)displayDescription {
+    return _showing && _translatedDescription.length
+        ? _translatedDescription : _description;
+}
+- (NSString *)displaySubtitle {
+    return _showing && _translatedSubtitle.length
+        ? _translatedSubtitle : _subtitle;
+}
+- (BOOL)hasTranslation {
+    return _translatedDescription.length || _translatedSubtitle.length;
+}
+- (BOOL)showsToggle {
+    return _needsDescription || _needsSubtitle ||
+        _showing || _translating;
+}
+- (NSString *)toggleTitle {
+    if (_translating) {
+        return LCLocalized(@"Translating…");
+    }
+    return _showing ? LCLocalized(@"Original")
+                    : LCLocalized(@"Translate");
+}
+- (void)startFromHost:(UIViewController * _Nullable)host
+               manual:(BOOL)manual
+               reload:(void (^)(void))reload {
+    if (_translating || (!_needsDescription && !_needsSubtitle)) {
+        return;
+    }
+    _translating = YES;
+    if (reload) {
+        reload();
+    }
+    NSUInteger generation = _generation;
+    NSString *language = _language;
+    __block NSUInteger pending =
+        (_needsDescription ? 1 : 0) + (_needsSubtitle ? 1 : 0);
+    __block NSString *descriptionResult = nil;
+    __block NSString *subtitleResult = nil;
+    __block NSString *firstError = nil;
+    __weak typeof(self) weakSelf = self;
+    void (^finishOne)(void) = ^{
+        LCUpdaterDescriptionTranslator *translator = weakSelf;
+        if (!translator || translator->_generation != generation) {
+            return;
+        }
+        if (--pending > 0) {
+            return;
+        }
+        translator->_translating = NO;
+        if (firstError.length && !descriptionResult.length &&
+            !subtitleResult.length) {
+            if (reload) {
+                reload();
+            }
+            if (manual && host) {
+                UIAlertController *alert = [UIAlertController
+                    alertControllerWithTitle:LCLocalized(@"Translation Failed")
+                                     message:firstError
+                              preferredStyle:UIAlertControllerStyleAlert];
+                [alert addAction:[UIAlertAction
+                    actionWithTitle:LCLocalized(@"OK")
+                              style:UIAlertActionStyleDefault handler:nil]];
+                [host presentViewController:alert animated:YES
+                                 completion:nil];
+            }
+            return;
+        }
+        // Partial success still shows what translated; the field
+        // that failed keeps its original text.
+        translator->_translatedDescription = descriptionResult;
+        translator->_translatedSubtitle = subtitleResult;
+        translator->_incomplete = firstError.length > 0;
+        translator->_showing = YES;
+        if (reload) {
+            reload();
+        }
+    };
+    if (_needsDescription) {
+        LCUpdaterTranslateText(_description, language,
+            ^(NSString *result, NSString *error) {
+            if (result.length) {
+                descriptionResult = result;
+            } else if (!firstError.length) {
+                firstError = error;
+            }
+            finishOne();
+        });
+    }
+    if (_needsSubtitle) {
+        LCUpdaterTranslateText(_subtitle, language,
+            ^(NSString *result, NSString *error) {
+            if (result.length) {
+                subtitleResult = result;
+            } else if (!firstError.length) {
+                firstError = error;
+            }
+            finishOne();
+        });
+    }
+}
+- (void)autoTranslateWithReload:(void (^)(void))reload {
+    if (_autoAttempted || _translating || _showing ||
+        [self hasTranslation] ||
+        (!_needsDescription && !_needsSubtitle) ||
+        !LCUpdaterTranslationAPIKeyRead()) {
+        return;
+    }
+    _autoAttempted = YES;
+    [self startFromHost:nil manual:NO reload:reload];
+}
+- (void)toggleFromHost:(UIViewController *)host
+                reload:(void (^)(void))reload {
+    if (_translating) {
+        return;
+    }
+    if (_showing) {
+        _showing = NO;
+        if (reload) {
+            reload();
+        }
+        return;
+    }
+    if ([self hasTranslation] && !_incomplete) {
+        _showing = YES;
+        if (reload) {
+            reload();
+        }
+        return;
+    }
+    if (!LCUpdaterTranslationAPIKeyRead()) {
+        LCUpdaterTranslationSettingsViewController *settings =
+            [[LCUpdaterTranslationSettingsViewController alloc]
+                initWithStyle:UITableViewStyleInsetGrouped];
+        [host.navigationController pushViewController:settings
+                                             animated:YES];
+        return;
+    }
+    [self startFromHost:host manual:YES reload:reload];
+}
+@end
+
 // Full release notes in a scrollable view — never truncated to a footer.
 // markdown=YES renders GitHub release bodies as Markdown (headings,
 // bold, lists, links); NO keeps plain prose (e.g. the Token help).
@@ -6434,6 +6640,7 @@ typedef NS_ENUM(NSInteger, LCUpdaterVersionsSectionKind) {
     NSMutableSet<NSNumber *> *_translationHidden;
     NSMutableSet<NSNumber *> *_translatingRows;
     NSMutableSet<NSNumber *> *_autoTranslateAttempted;
+    LCUpdaterDescriptionTranslator *_descriptionTranslator;
     BOOL _showAllVersions;
     NSArray<NSNumber *> *_collapsedVersionIndexes;
     NSInteger _selectedSourceIndex;
@@ -6457,6 +6664,7 @@ typedef NS_ENUM(NSInteger, LCUpdaterVersionsSectionKind) {
         _translationHidden = [NSMutableSet set];
         _translatingRows = [NSMutableSet set];
         _autoTranslateAttempted = [NSMutableSet set];
+        _descriptionTranslator = [[LCUpdaterDescriptionTranslator alloc] init];
     }
     return self;
 }
@@ -6729,6 +6937,10 @@ typedef NS_ENUM(NSInteger, LCUpdaterVersionsSectionKind) {
     if (_installed) {
         [self refreshDetailNavigationButtons];
     }
+    // Returning from translation settings may have added a key or
+    // changed the UI language: re-sync and auto-translate now.
+    [self syncDescriptionTranslation];
+    [self.tableView reloadData];
 }
 - (void)openManage {
     if (!_installed) return;
@@ -6799,7 +7011,31 @@ typedef NS_ENUM(NSInteger, LCUpdaterVersionsSectionKind) {
     return rowKey.length && [rowKey isEqualToString:lockedKey ?: @""]
         ? locked : nil;
 }
+/// Point the description translator at the current originals and
+/// kick auto-translation (key configured + language differs). The
+/// reload rebuilds the header tagline and the Description section.
+- (void)syncDescriptionTranslation {
+    [_descriptionTranslator setDescription:self.appDescription
+                                  subtitle:self.appSubtitle];
+    __weak typeof(self) weakSelf = self;
+    [_descriptionTranslator autoTranslateWithReload:^{
+        LCUpdaterVersionsViewController *controller = weakSelf;
+        if (!controller || !controller.isViewLoaded) {
+            return;
+        }
+        [controller reloadAppHeader];
+        if ([controller hasAppDescription]) {
+            NSInteger section = [controller versionsSectionIndex] + 1;
+            if (section < [controller numberOfSectionsInTableView:controller.tableView]) {
+                [controller.tableView reloadSections:
+                    [NSIndexSet indexSetWithIndex:(NSUInteger)section]
+                    withRowAnimation:UITableViewRowAnimationAutomatic];
+            }
+        }
+    }];
+}
 - (void)reloadAppHeader {
+    [self syncDescriptionTranslation];
     __weak typeof(self) weakSelf = self;
     void (^manageHandler)(void) = _installed ? ^{
         [weakSelf openManage];
@@ -6872,7 +7108,7 @@ typedef NS_ENUM(NSInteger, LCUpdaterVersionsSectionKind) {
                                              _bundleIdentifier,
                                              _iconURL,
                                              _versions,
-                                             self.appSubtitle,
+                                             _descriptionTranslator.displaySubtitle,
                                              _displayMap,
                                              manageHandler,
                                              primaryTitle,
@@ -6993,7 +7229,7 @@ typedef NS_ENUM(NSInteger, LCUpdaterVersionsSectionKind) {
         case LCUpdaterVersionsSectionSources:
             return (NSInteger)_sourceApps.count;
         case LCUpdaterVersionsSectionDescription:
-            return 1;
+            return 1 + (_descriptionTranslator.showsToggle ? 1 : 0);
         case LCUpdaterVersionsSectionCopy: {
             NSInteger rows = 0;
             if (_bundleIdentifier.length > 0) {
@@ -7108,6 +7344,20 @@ typedef NS_ENUM(NSInteger, LCUpdaterVersionsSectionKind) {
         return cell;
     }
     if (kind == LCUpdaterVersionsSectionDescription) {
+        if (indexPath.row > 0) {
+            UITableViewCell *toggle = [tableView dequeueReusableCellWithIdentifier:@"desc-translate"];
+            if (!toggle) {
+                toggle = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleDefault reuseIdentifier:@"desc-translate"];
+            }
+            toggle.selectionStyle = UITableViewCellSelectionStyleDefault;
+            toggle.textLabel.numberOfLines = 1;
+            toggle.textLabel.font = LCScaledFont(15, UIFontWeightRegular);
+            toggle.textLabel.textColor = [UIColor systemBlueColor];
+            toggle.textLabel.adjustsFontForContentSizeCategory = YES;
+            toggle.textLabel.text = _descriptionTranslator.toggleTitle;
+            toggle.accessoryType = UITableViewCellAccessoryNone;
+            return toggle;
+        }
         UITableViewCell *cell = [tableView dequeueReusableCellWithIdentifier:@"desc"];
         if (!cell) {
             cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleDefault reuseIdentifier:@"desc"];
@@ -7117,11 +7367,12 @@ typedef NS_ENUM(NSInteger, LCUpdaterVersionsSectionKind) {
         cell.textLabel.font = LCScaledFont(14, UIFontWeightRegular);
         cell.textLabel.textColor = [UIColor labelColor];
         cell.textLabel.adjustsFontForContentSizeCategory = YES;
-        NSAttributedString *notes = LCDescriptionAttributedString(self.appDescription);
+        NSString *displayDescription = _descriptionTranslator.displayDescription;
+        NSAttributedString *notes = LCDescriptionAttributedString(displayDescription);
         if (notes.length) {
             cell.textLabel.attributedText = notes;
         } else {
-            NSString *bounded = LCUpdaterBoundedTextPrefix(self.appDescription, 30000, 20000, @"…", NULL);
+            NSString *bounded = LCUpdaterBoundedTextPrefix(displayDescription, 30000, 20000, @"…", NULL);
             cell.textLabel.text = [bounded stringByTrimmingCharactersInSet:
                 [NSCharacterSet whitespaceAndNewlineCharacterSet]];
         }
@@ -7428,6 +7679,20 @@ typedef NS_ENUM(NSInteger, LCUpdaterVersionsSectionKind) {
     if ([self sectionKindAtIndex:indexPath.section] == LCUpdaterVersionsSectionVersions &&
         indexPath.row < [self visibleVersionCount]) {
         [self toggleNotesExpandedForRow:[self versionIndexForDisplayRow:indexPath.row]];
+        return;
+    }
+    if ([self sectionKindAtIndex:indexPath.section] == LCUpdaterVersionsSectionDescription) {
+        if (indexPath.row > 0) {
+            __weak typeof(self) weakSelf = self;
+            [_descriptionTranslator toggleFromHost:self reload:^{
+                LCUpdaterVersionsViewController *controller = weakSelf;
+                if (!controller) {
+                    return;
+                }
+                [controller reloadAppHeader];
+                [controller.tableView reloadData];
+            }];
+        }
         return;
     }
     if ([self sectionKindAtIndex:indexPath.section] != LCUpdaterVersionsSectionCopy) {
@@ -9539,6 +9804,7 @@ static BOOL LCManageHasDescription(LCAppUpdateMatch *match) {
     NSDictionary<NSString *, LCUpdaterSourceDisplayIdentity *> *_displayMap;
     NSMutableArray<NSNumber *> *_sections;
     BOOL _searchingGitHub;
+    LCUpdaterDescriptionTranslator *_descriptionTranslator;
 }
 
 - (instancetype)initWithApp:(LCInstalledApp *)app match:(LCAppUpdateMatch *)match {
@@ -9550,6 +9816,7 @@ static BOOL LCManageHasDescription(LCAppUpdateMatch *match) {
         _displayMap = LCUpdaterSourceDisplayMap(_snapshot);
         _binding = [[LCUpdaterService sharedService] appBindingForBundleIdentifier:app.bundleIdentifier];
         _sections = [NSMutableArray array];
+        _descriptionTranslator = [[LCUpdaterDescriptionTranslator alloc] init];
     }
     return self;
 }
@@ -9718,7 +9985,22 @@ static BOOL LCManageHasDescription(LCAppUpdateMatch *match) {
     return rows;
 }
 
+/// Same description auto-translation as the detail page.
+- (void)syncDescriptionTranslation {
+    [_descriptionTranslator setDescription:_match.sourceApp.appDescription
+                                  subtitle:_match.sourceApp.subtitle];
+    __weak typeof(self) weakSelf = self;
+    [_descriptionTranslator autoTranslateWithReload:^{
+        LCUpdaterInstalledManageViewController *controller = weakSelf;
+        if (!controller || !controller.isViewLoaded) {
+            return;
+        }
+        [controller refreshHeader];
+        [controller.tableView reloadData];
+    }];
+}
 - (void)refreshHeader {
+    [self syncDescriptionTranslation];
     CGFloat width = self.tableView.bounds.size.width ?: self.view.bounds.size.width;
     LCUpdaterTargetResolution *resolution = _match
         ? LCUpdaterResolutionForMatch(_match)
@@ -9732,7 +10014,7 @@ static BOOL LCManageHasDescription(LCAppUpdateMatch *match) {
                                             _app.bundleIdentifier,
                                             _match.sourceApp.iconURL,
                                             _match.allVersions ?: @[],
-                                            _match.sourceApp.subtitle,
+                                            _descriptionTranslator.displaySubtitle,
                                             _displayMap ?: @{},
                                             nil, nil, nil, nil);
     LCSizeTableHeader(self.tableView, header);
@@ -9751,6 +10033,7 @@ static BOOL LCManageHasDescription(LCAppUpdateMatch *match) {
         case LCUpdaterManageSectionSource:
             return (NSInteger)[self sourceRows].count;
         case LCUpdaterManageSectionDescription:
+            return 1 + (_descriptionTranslator.showsToggle ? 1 : 0);
         case LCUpdaterManageSectionInfo:
         case LCUpdaterManageSectionDanger:
             return 1;
@@ -9997,6 +10280,23 @@ static BOOL LCManageHasDescription(LCAppUpdateMatch *match) {
                                             row:(LCUpdaterManageSourceRow)rows[indexPath.row].integerValue];
         }
         case LCUpdaterManageSectionDescription: {
+            if (indexPath.row > 0) {
+                UITableViewCell *toggle = [tableView dequeueReusableCellWithIdentifier:@"manage-description-translate"];
+                if (!toggle) {
+                    toggle = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleDefault
+                                                    reuseIdentifier:@"manage-description-translate"];
+                }
+                toggle.selectionStyle = UITableViewCellSelectionStyleDefault;
+                toggle.textLabel.numberOfLines = 1;
+                toggle.textLabel.font = LCScaledFont(15, UIFontWeightRegular);
+                toggle.textLabel.textColor = [UIColor systemBlueColor];
+                toggle.textLabel.adjustsFontForContentSizeCategory = YES;
+                toggle.textLabel.text = _descriptionTranslator.toggleTitle;
+                toggle.detailTextLabel.text = nil;
+                toggle.imageView.image = nil;
+                toggle.accessoryType = UITableViewCellAccessoryNone;
+                return toggle;
+            }
             UITableViewCell *cell = [tableView dequeueReusableCellWithIdentifier:@"manage-description"];
             if (!cell) {
                 cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleDefault
@@ -10007,11 +10307,12 @@ static BOOL LCManageHasDescription(LCAppUpdateMatch *match) {
             cell.textLabel.font = LCScaledFont(14, UIFontWeightRegular);
             cell.textLabel.textColor = [UIColor labelColor];
             cell.textLabel.adjustsFontForContentSizeCategory = YES;
-            NSAttributedString *notes = LCDescriptionAttributedString(_match.sourceApp.appDescription);
+            NSString *displayDescription = _descriptionTranslator.displayDescription;
+            NSAttributedString *notes = LCDescriptionAttributedString(displayDescription);
             if (notes.length) {
                 cell.textLabel.attributedText = notes;
             } else {
-                cell.textLabel.text = [_match.sourceApp.appDescription stringByTrimmingCharactersInSet:
+                cell.textLabel.text = [displayDescription stringByTrimmingCharactersInSet:
                     [NSCharacterSet whitespaceAndNewlineCharacterSet]];
             }
             cell.accessoryType = UITableViewCellAccessoryNone;
@@ -10108,6 +10409,17 @@ static BOOL LCManageHasDescription(LCAppUpdateMatch *match) {
             return;
         }
         case LCUpdaterManageSectionDescription:
+            if (indexPath.row > 0) {
+                __weak typeof(self) weakSelf = self;
+                [_descriptionTranslator toggleFromHost:self reload:^{
+                    LCUpdaterInstalledManageViewController *controller = weakSelf;
+                    if (!controller) {
+                        return;
+                    }
+                    [controller refreshHeader];
+                    [controller.tableView reloadData];
+                }];
+            }
             return;
         case LCUpdaterManageSectionInfo:
             [UIPasteboard generalPasteboard].string = _app.bundleIdentifier;

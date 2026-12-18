@@ -19,7 +19,8 @@ install flow.
 
 Four tabs: **Installed / Sources / Tweaks / Settings**. There is no separate
 Update tab and no "Update All" — updatable apps are filtered and updated one
-by one from the Installed tab.
+by one from the Installed tab. First launch shows a short onboarding
+(add a source → link apps → update); existing users are not interrupted.
 
 - **Installed** — all installed apps, with pill filters
   (All / Updates / Up to date / No matching source), search, sorting
@@ -38,9 +39,18 @@ by one from the Installed tab.
   Default Order / Recently Updated / Name A–Z, and the pill header
   collapses the same way. Source Management shows each
   source's health status, app count, and last successful refresh; the
-  detail page shows full last-success / last-failure times and the error.
-  The source list can be copied to / imported from the clipboard in batch
-  (JSON array/objects or plain lines, validated and deduped with a preview).
+  detail page shows full last-success / last-failure times and the error,
+  and has an **Enabled** toggle (disabled sources are not refreshed,
+  browsed, or counted in the badge). The source list can be copied to /
+  imported from the clipboard in batch (JSON array/objects or plain lines,
+  validated and deduped with a preview). Duplicate sources (spelling
+  variants of the same URL) merge into one, and the same app from several
+  sources shows once in **All** — its detail page lets you pick which
+  source to install/update from. Five recommended sources are offered on
+  the empty Sources tab and in Add Source. Encrypted sources
+  (appstore XOR / ysign-wrapped) decode automatically; locked (paid)
+  apps show **Unlock** instead of Install — enter your UDID and unlock
+  code to redeem, then the source refreshes and the download starts.
 - **Download-then-confirm installs** — updating or installing first downloads
   the IPA locally (progress, pause/resume/cancel; size and, for GitHub
   sources, SHA-256 verified), then shows a confirmation sheet (icon,
@@ -51,27 +61,39 @@ by one from the Installed tab.
   (per-app retention 0/1/2/3, default 2; 2 GB total cap), with install and
   swipe-to-delete. Retention 0 auto-deletes only after a confirmed
   successful install.
-- **Tweaks** — manage global and per-app tweaks: enable/disable, rename,
-  delete, import (`.dylib` / `.deb` / `.framework`, direct link, or GitHub
-  repository), per-tweak update sources, update checks, pre-update backups
-  with rollback, and re-signing.
-- **Settings** — Source Management, LCAppUpdater Update (including the
-  Receive Beta Updates toggle), GitHub Access, Download Manager, floating-button
-  page selection, update notifications (off by default; permission is
-  requested only when enabled, and the same update set is not renotified),
-  ignored-versions list with restore, config backup/restore (sources, tweak
-  update sources, links, ignored apps, and settings; the GitHub token
-  is never exported), and diagnostic logs.
+- **Tweaks** — manage global and per-app tweaks: enable/disable (including
+  multi-select batch enable/disable), rename, delete, import (`.dylib` /
+  `.deb` / `.framework`, direct link, or GitHub repository), per-tweak
+  update sources, update checks, pre-update backups with rollback, and
+  re-signing. Same-name conflicts and dead update sources are flagged in
+  red; back up all tweaks / restore from backup is in the Tweaks menu.
+- **Settings** — grouped as Update Checks (auto-check interval
+  1/3/6/12/24 h or manual; Update Alerts notifications, off by default,
+  permission requested only when enabled, the same update set is not
+  renotified), Sources, Downloads, Interface (language, translation,
+  floating-button pages), LCAppUpdater (Check Updates, Beta toggle),
+  GitHub Access, and Data (ignored apps, config backup/restore — sources,
+  tweak update sources, links, ignored apps, and settings; the GitHub
+  token and translation keys are never exported — and diagnostic logs).
 - **Floating button** — a compact icon button on LiveContainer's Apps page
   (optionally the Sources page, or both), draggable and edge-snapping, with a
-  combined update-count badge. It cannot be hidden; long-pressing
-  LiveContainer's tab bar is a fallback entry. On iOS 26 it uses a Liquid
+  combined update-count badge. It cannot be hidden; long-press it for a
+  quick update check, and long-pressing LiveContainer's tab bar is a
+  fallback entry. On iOS 26 it uses a Liquid
   Glass (`UIGlassEffect`) backdrop; earlier systems keep the solid style.
 - **Self-update** — checks `RainHuih/LCAppUpdater` (fixed, not editable),
   verifies the downloaded dylib (arm64 Mach-O, size, SHA-256), replaces and
   re-signs it, then prompts to restart LiveContainer.
-- **Localization** — Simplified Chinese and English, following the system
-  language; other languages fall back to English.
+- **Translation** — bring your own API key (Settings → Interface →
+  Translation; DeepSeek / OpenAI / Qwen / custom OpenAI-compatible
+  providers, model list fetched after entering the key, key kept in the
+  Keychain per provider). Release notes and app descriptions/subtitles
+  then translate automatically when their language differs from the UI,
+  with an Original toggle; translations are cached locally so reopening
+  never re-bills. Long notes are translated in chunks, in full.
+- **Localization** — Simplified Chinese and English; Settings → Interface →
+  Language picks System / English / 中文 (takes effect immediately),
+  other system languages fall back to English.
 
 ## Install
 
@@ -108,15 +130,19 @@ delete or rename (`*.dylib.disabled`) the offending file under
 - **Add a source** — Settings → Source Management → `+` (or from an empty
   Sources tab). The Add Source sheet has **Manual** / **Pasteboard**
   segments and a multiline field: one JSON source URL or GitHub repository
-  per line, multiple at once. Detected sources are previewed as a count and
-  list (duplicates and invalid lines counted separately), and **Add** is
-  enabled when at least one new valid source is detected.
+  per line, multiple at once (encrypted-source URLs work too). Detected
+  sources are previewed as a count and list (duplicates and invalid lines
+  counted separately), and **Add** is enabled when at least one new valid
+  source is detected. Recommended sources can be added individually or
+  all at once from the same sheet.
 - **Link an update source** — if an installed app has no matching source,
   link it to a source app or a GitHub repository from its Manage page for
   accurate update checks. The No matching source filter also has
   **Auto-Link**: it first refreshes every configured source, then links
   exact bundle-ID matches in batch, skipping ambiguous apps and reporting
-  sources that could not be loaded.
+  sources that could not be loaded. Unmatched apps can also **Search
+  GitHub** from Manage to find and link a repository by bundle ID / name
+  (candidates are confirmed before linking).
 - **Ignore an app** — long-press an app (or use its detail / Manage page)
   to ignore all its updates, whatever version appears. Stop ignoring it
   from the Manage page or Settings → Ignored Apps. Ignores saved by older
@@ -127,8 +153,8 @@ delete or rename (`*.dylib.disabled`) the offending file under
   version in LiveContainer's `UserDefaults` migrates on first read, and
   `UserDefaults` remains the fallback if the Keychain is unavailable), and
   never included in config backups.
-- **Update the plugin itself** — Settings → LCAppUpdater Update →
-  Check for LCAppUpdater Updates; restart LiveContainer after installing.
+- **Update the plugin itself** — Settings → LCAppUpdater → Check Updates;
+  restart LiveContainer after installing.
 
 ## Sources format
 
@@ -160,7 +186,11 @@ Two kinds of app sources are supported:
 
   Optional fields such as `subtitle`, `iconURL`, and `developerName` are used
   when present. Download URLs must be http/https (local files only for local
-  JSON sources).
+  JSON sources). Encrypted variants (`{"appstore": "<base64 XOR>"}` and
+  ysign-wrapped sources) are decoded automatically, and locked apps
+  (`lock` with empty `downloadURL`, plus top-level `unlockURL` / `payURL`)
+  use the unlock flow described above. Apps without a `bundleIdentifier`
+  can be browsed and installed but cannot be matched for update checks.
 
 - **GitHub repository sources** — add `owner/repo`,
   `https://github.com/owner/repo`, or its `/releases` URL. Releases with
@@ -172,7 +202,7 @@ repository (optional asset name), a direct `.dylib` link, or a `.deb` link.
 
 ## Beta channel
 
-Settings → LCAppUpdater Update → **Receive Beta Updates** (off by default). When
+Settings → LCAppUpdater → **Beta** (off by default). When
 enabled, self-update also offers GitHub prerelease builds (e.g.
 `1.5.23-beta.8`); when disabled, only stable releases are offered. Beta
 builds are for testing and may be less stable.
