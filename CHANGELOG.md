@@ -8,11 +8,13 @@ Chinese, kept in the language they were originally written in.
 
 ## Unreleased (development) / 未发布（开发版）
 
-- Current development version: 1.5.23-beta.11. Latest stable release: 1.5.22.
+- Latest stable release: 1.5.23.
 - Beta builds are published as GitHub prereleases and are only offered to
   users who enable the beta channel in Settings (see README).
 
-> EN (1.5.23 betas so far): English-primary localization and copy audit,
+## v1.5.23 — Encrypted sources, translation, notifications / 加密源、翻译、更新通知
+
+> EN: English-primary localization and copy audit,
 > Cards layout removed, update notifications, batch auto-link, clipboard
 > source import/export, Add Source sheet, per-app ignore, source health,
 > swipe gestures, five recommended sources, encrypted/locked sources with
@@ -24,7 +26,7 @@ Chinese, kept in the language they were originally written in.
 > dark-mode solid card backgrounds, long-press copy of tweak source
 > addresses.
 
-开发版变更（随 1.5.23 测试版迭代，最新在前）：
+正式版变更（经 1.5.23-beta.1 至 beta.11 迭代，最新在前）：
 
 - **1.5.23-beta.11**：修复更新通知把 LCAppUpdater 自身重复计数
   （同时出现在「应用更新」与插件更新里）；下载完成后的安装确认页
