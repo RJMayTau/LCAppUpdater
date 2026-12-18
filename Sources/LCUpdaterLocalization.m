@@ -6,25 +6,29 @@
 NSString * const LCUpdaterLanguageDefaultsKey = @"LCAppUpdaterLanguage";
 
 BOOL LCUpdaterUsesEnglish(void) {
-    static BOOL english = NO;
+    // The Settings language picker (System / English / 中文) writes
+    // this override; read it every time so a change applies without
+    // restarting LiveContainer. Only the system-language result is
+    // cached.
+    NSString *override = [[NSUserDefaults standardUserDefaults]
+        stringForKey:LCUpdaterLanguageDefaultsKey];
+    if (override.length) {
+        return [override.lowercaseString hasPrefix:@"en"];
+    }
+    static BOOL systemEnglish = NO;
     static dispatch_once_t once;
     dispatch_once(&once, ^{
-        NSString *override = [[NSUserDefaults standardUserDefaults] stringForKey:LCUpdaterLanguageDefaultsKey];
-        if (override.length) {
-            english = [override.lowercaseString hasPrefix:@"en"];
-            return;
-        }
         NSString *preferred = [NSLocale preferredLanguages].firstObject ?: @"";
         if ([preferred.lowercaseString hasPrefix:@"en"]) {
-            english = YES;
+            systemEnglish = YES;
         } else if ([preferred.lowercaseString hasPrefix:@"zh"]) {
-            english = NO;
+            systemEnglish = NO;
         } else {
             NSString *code = [NSLocale currentLocale].languageCode.lowercaseString ?: @"";
-            english = ![code hasPrefix:@"zh"];
+            systemEnglish = ![code hasPrefix:@"zh"];
         }
     });
-    return english;
+    return systemEnglish;
 }
 
 static NSDictionary<NSString *, NSString *> *LCUpdaterChineseStrings(void) {
@@ -418,6 +422,8 @@ static NSDictionary<NSString *, NSString *> *LCUpdaterChineseStrings(void) {
             @"Modified": @"修改时间",
             @"New Folder": @"新建文件夹",
             @"Next": @"下一步",
+            @"Language": @"语言",
+            @"System": @"跟随系统",
             @"Translate": @"翻译",
             @"Original": @"原文",
             @"Translating…": @"翻译中…",

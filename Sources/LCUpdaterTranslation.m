@@ -416,8 +416,9 @@ void LCUpdaterTranslateText(NSString *text, NSString *targetLanguage,
             @{@"role": @"system",
               @"content": [NSString stringWithFormat:
                   @"Translate the user's release notes into %@. "
-                  @"Preserve Markdown formatting, version numbers, "
-                  @"URLs and code exactly. Output only the translation.",
+                  @"Preserve Markdown formatting exactly (headings, lists, "
+                  @"links, code blocks), version numbers and URLs. "
+                  @"Output only the translation.",
                   targetLanguage ?: @"Simplified Chinese"]},
             @{@"role": @"user", @"content": text},
         ],

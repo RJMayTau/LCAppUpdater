@@ -12823,7 +12823,7 @@ static NSDictionary<NSString *, Class> *LCConfigBackupWhitelist(void) {
         case 0: { NSInteger logical[] = {9, 7, 8}; section = logical[MIN(row, 2)]; row = 0; break; }
         case 1: section = 0; break;
         case 2: section = 3; break;
-        case 3: if (row == 0) { section = 4; } else { section = 10; } row = 0; break;
+        case 3: { NSInteger logical[] = {4, 10, 11}; section = logical[MIN(row, 2)]; row = 0; break; }
         case 4: section = 1; break;
         case 5: section = 2; break;
         default: if (row < 2) { section = 5; } else { section = 6; row = 0; } break;
@@ -12836,7 +12836,7 @@ static NSDictionary<NSString *, Class> *LCConfigBackupWhitelist(void) {
         case 0: return 3;
         case 1: return 4;
         case 2: return 2;
-        case 3: return 2;
+        case 3: return 3;
         case 4: {
             LCUpdaterSelfUpdateInfo *info = [LCUpdaterSelfUpdate sharedUpdater].latestInfo;
             return ((info.isNewer && info.notes.length) ? 2 : 1) + 1;
@@ -13137,6 +13137,23 @@ static NSDictionary<NSString *, Class> *LCConfigBackupWhitelist(void) {
         cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
         return cell;
     }
+    if (indexPath.section == 11) {
+        UITableViewCell *cell = [tableView dequeueReusableCellWithIdentifier:@"language"];
+        if (!cell) {
+            cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleValue1 reuseIdentifier:@"language"];
+        }
+        [self styleSettingsCell:cell];
+        [self setSettingsRowIcon:cell symbol:@"globe" tint:[UIColor systemBlueColor]];
+        cell.textLabel.text = LCLocalized(@"Language");
+        NSString *override = [[NSUserDefaults standardUserDefaults]
+            stringForKey:LCUpdaterLanguageDefaultsKey];
+        cell.detailTextLabel.text = !override.length
+            ? LCLocalized(@"System")
+            : ([override.lowercaseString hasPrefix:@"en"]
+                ? @"English" : @"中文");
+        cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
+        return cell;
+    }
     if (indexPath.section == 5) {
         // 1.5.6: no subtitles — the row titles are the actions. Tapping a
         // row shows a short explanation alert first, then the file picker
@@ -13249,6 +13266,10 @@ static NSDictionary<NSString *, Class> *LCConfigBackupWhitelist(void) {
     }
     if (indexPath.section == 4 && indexPath.row == 0) {
         [self pickFloatingPageMode];
+        return;
+    }
+    if (indexPath.section == 11) {
+        [self pickLanguage];
         return;
     }
     if (indexPath.section == 10) {
@@ -13440,6 +13461,27 @@ static NSDictionary<NSString *, Class> *LCConfigBackupWhitelist(void) {
              }];
     [self.navigationController pushViewController:choice animated:YES];
 }
+- (void)pickLanguage {
+    NSArray<NSString *> *options = @[LCLocalized(@"System"), @"English", @"中文"];
+    __weak typeof(self) weakSelf = self;
+    LCUpdaterPushChoice(self, LCLocalized(@"Language"), options,
+        ^(NSInteger index) {
+        NSUserDefaults *defaults = [NSUserDefaults standardUserDefaults];
+        if (index == 0) {
+            [defaults removeObjectForKey:LCUpdaterLanguageDefaultsKey];
+        } else {
+            [defaults setObject:index == 1 ? @"en" : @"zh-CN"
+                         forKey:LCUpdaterLanguageDefaultsKey];
+        }
+        // Rebuild the manager so every tab/page re-renders in the
+        // chosen language (translation target follows it too).
+        UITabBarController *tabs = weakSelf.tabBarController;
+        [tabs dismissViewControllerAnimated:YES completion:^{
+            [[LCUpdaterUI sharedUI] presentManager];
+        }];
+    });
+}
+
 - (void)pickFloatingPageMode {
     if (self.navigationController.topViewController != self ||
         self.presentedViewController) return;
