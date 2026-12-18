@@ -66,6 +66,56 @@ static void LCUpdaterPushChoiceWhenFree(UIViewController *host,
                                         NSArray<NSString *> *options,
                                         void (^onSelect)(NSInteger index));
 
+/// Keep the compact card sheets opaque. On iOS 26.1+, a small
+/// page-sheet detent otherwise gets the system's Liquid Glass
+/// material, which washes the card out in Dark Mode and lets the
+/// page behind show through even though the card view itself has
+/// an opaque grouped-background color. Replace that material with
+/// a solid UIColorEffect in the same color. Resolved dynamically:
+/// older systems keep the existing opaque view background, and the
+/// dylib still builds against older SDKs. Call after the sheet's
+/// detents are assigned so per-detent effects are covered too.
+static void LCUpdaterApplySolidSheetBackground(UIViewController *controller) {
+    if (!controller) {
+        return;
+    }
+    UIColor *background = [UIColor systemGroupedBackgroundColor];
+    if (controller.isViewLoaded) {
+        controller.view.backgroundColor = background;
+        controller.view.opaque = YES;
+    }
+    UISheetPresentationController *sheet =
+        controller.sheetPresentationController;
+    if (!sheet) {
+        return;
+    }
+    Class colorEffectClass = NSClassFromString(@"UIColorEffect");
+    SEL factory = NSSelectorFromString(@"effectWithColor:");
+    SEL setter = NSSelectorFromString(@"setBackgroundEffect:");
+    if (!colorEffectClass ||
+        ![colorEffectClass respondsToSelector:factory]) {
+        return;
+    }
+    id (^makeEffect)(void) = ^id {
+        return ((id (*)(id, SEL, id))objc_msgSend)(
+            (id)colorEffectClass, factory, background);
+    };
+    if ([sheet respondsToSelector:setter]) {
+        id effect = makeEffect();
+        if (effect) {
+            ((void (*)(id, SEL, id))objc_msgSend)(sheet, setter, effect);
+        }
+    }
+    for (id detent in sheet.detents) {
+        if ([detent respondsToSelector:setter]) {
+            id effect = makeEffect();
+            if (effect) {
+                ((void (*)(id, SEL, id))objc_msgSend)(detent, setter, effect);
+            }
+        }
+    }
+}
+
 /// Resolve a caller-supplied host to the controller that can actually
 /// present right now: descend tab/navigation containers to their
 /// visible page and follow the presented chain. Presenting from a
@@ -325,6 +375,7 @@ static void LCUpdaterPresentWaitingAlertAttempt(UIViewController *host,
         }
         alert.sheetPresentationController.prefersGrabberVisible = NO;
         alert.sheetPresentationController.preferredCornerRadius = 28;
+        LCUpdaterApplySolidSheetBackground(alert);
     }
     [presenter presentViewController:alert animated:YES completion:^{
         if (alert.presentingViewController) {
@@ -2762,6 +2813,7 @@ static void LCUpdaterPresentConfirmSheetAttempt(UIViewController *host,
         }
         sheet.sheetPresentationController.prefersGrabberVisible = YES;
         sheet.sheetPresentationController.preferredCornerRadius = 28;
+        LCUpdaterApplySolidSheetBackground(sheet);
     }
     __weak UIViewController *weakPresenter = presenter;
     [presenter presentViewController:sheet animated:YES completion:^{
@@ -3426,6 +3478,7 @@ static void LCUpdaterPresentDownloadProgressAttempt(UIViewController *host,
         }
         card.sheetPresentationController.prefersGrabberVisible = NO;
         card.sheetPresentationController.preferredCornerRadius = 28;
+        LCUpdaterApplySolidSheetBackground(card);
     }
     [presenter presentViewController:card animated:YES completion:nil];
 }

@@ -7,12 +7,14 @@ kept in the language they were originally written in (Chinese).
 
 ## Unreleased (development)
 
-- Current development version: 1.5.23-beta.9. Latest stable release: 1.5.22.
+- Current development version: 1.5.23-beta.10. Latest stable release: 1.5.22.
 - Beta builds are published as GitHub prereleases and are only offered to
   users who enable the beta channel in Settings (see README).
 
 开发版变更（未发布，随 1.5.23 测试版迭代）：
 
+- **1.5.23-beta.10**：修复深色模式下下载卡片被系统 Liquid Glass 材质透白、
+  背后页面透出的问题，下载 / 等待 / 安装确认卡片改用实色背景。
 - **1.5.23-beta.9**：下载显示速度与剩余时间（平滑采样，下载卡片与下载列表；自更新同样）；安装确认页显示 IPA 实际信息（解析包内 Info.plist：Bundle ID、版本/构建号、文件大小、最低 iOS），与源标注的 Bundle ID/版本不一致时橙色警告。
 - **1.5.23-beta.8**：锁定（付费）源解锁：lock 应用显示「解锁」而非「安装」，
   输入 UDID + 解锁码兑换（unlockURL + udid/code），成功后带 UDID 刷新源并
