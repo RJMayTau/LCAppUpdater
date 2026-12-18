@@ -97,7 +97,6 @@ delete or rename (`*.dylib.disabled`) the offending file under
 ## Usage
 
 - **Open the plugin** — tap the floating button (or long-press the tab bar).
-- **Open the plugin** — tap the floating button (or long-press the tab bar).
   It opens on Installed, switching to the Updates filter when updates are
   available.
 - **Update an app** — in Installed → Updates, swipe right on the app's row
@@ -123,8 +122,10 @@ delete or rename (`*.dylib.disabled`) the offending file under
   Settings → Ignored Versions.
 - **GitHub token (optional)** — Settings → GitHub Access. A
   fine-grained token (Contents: Read for private repos) avoids the anonymous
-  API rate limit. It is stored in LiveContainer's `UserDefaults`, not the
-  keychain, and never included in config backups.
+  API rate limit. It is stored in the Keychain (a token saved by an older
+  version in LiveContainer's `UserDefaults` migrates on first read, and
+  `UserDefaults` remains the fallback if the Keychain is unavailable), and
+  never included in config backups.
 - **Update the plugin itself** — Settings → LCAppUpdater Update →
   Check for LCAppUpdater Updates; restart LiveContainer after installing.
 

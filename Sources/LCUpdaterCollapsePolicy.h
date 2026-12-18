@@ -47,7 +47,7 @@ CGFloat LCUpdaterCollapseRescaledAmount(CGFloat amount,
                                         CGFloat newExpandedHeight);
 
 /// Top content inset reserving room for the expanded header:
-/// header height plus 8 (4 top padding + 4 gap below), 0 before the
+/// header height plus 4 (2 top padding + 2 gap below), 0 before the
 /// header is measured.
 CGFloat LCUpdaterCollapseTopInset(CGFloat expandedHeight);
 

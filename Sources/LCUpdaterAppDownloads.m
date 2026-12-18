@@ -155,7 +155,7 @@ static NSString *LCUpdaterSHA256OfFileAtPath(NSString *path) {
 }
 
 static NSError *LCUpdaterDownloadError(NSString *message) {
-    return [NSError errorWithDomain:@"LCAppUpdater.AppDownloads" code:1 userInfo:@{NSLocalizedDescriptionKey: message ?: LCLocalized(@"下载失败")}];
+    return [NSError errorWithDomain:@"LCAppUpdater.AppDownloads" code:1 userInfo:@{NSLocalizedDescriptionKey: message ?: LCLocalized(@"Download Failed")}];
 }
 
 static NSString *LCUpdaterFormatRetryDate(NSDate *date) {
@@ -179,7 +179,7 @@ static NSError *LCUpdaterArchiveDeleteError(LCUpdaterAppDownloadsDeleteErrorCode
     NSMutableDictionary *userInfo = [NSMutableDictionary dictionary];
     userInfo[NSLocalizedDescriptionKey] = message.length
         ? message
-        : LCLocalizedFormat(@"删除 IPA 失败：%@。请稍后重试。", LCLocalized(@"未知错误"));
+        : LCLocalizedFormat(@"Could not delete the IPA: %@. Please try again later.", LCLocalized(@"Unknown Error"));
     if (underlying) {
         userInfo[NSUnderlyingErrorKey] = underlying;
     }
@@ -188,7 +188,7 @@ static NSError *LCUpdaterArchiveDeleteError(LCUpdaterAppDownloadsDeleteErrorCode
 
 static NSError *LCUpdaterProtectedArchiveError(NSDate *expiry) {
     NSString *message = LCLocalizedFormat(
-        @"该 IPA 仍处于安装保护期，LiveContainer 可能还在使用它。请等安装完成后重试；保护最晚于 %@ 自动解除。",
+        @"This IPA is still protected while LiveContainer may be using it. Wait for the installation to finish, then try again; protection is automatically released no later than %@.",
         LCUpdaterFormatRetryDate(expiry));
     return LCUpdaterArchiveDeleteError(LCUpdaterAppDownloadsDeleteErrorProtected, message, nil);
 }
@@ -197,22 +197,22 @@ static NSError *LCUpdaterArchiveRemovalError(NSError *rawError) {
     switch (LCUpdaterClassifyArchiveDeleteError(rawError)) {
         case LCUpdaterArchiveDeleteFailureNotFound:
             return LCUpdaterArchiveDeleteError(LCUpdaterAppDownloadsDeleteErrorNotFound,
-                                               LCLocalized(@"该 IPA 文件已不存在，列表已刷新。"),
+                                               LCLocalized(@"This IPA file no longer exists. The list has been refreshed."),
                                                rawError);
         case LCUpdaterArchiveDeleteFailureBusy:
             return LCUpdaterArchiveDeleteError(LCUpdaterAppDownloadsDeleteErrorBusy,
-                                               LCLocalized(@"该 IPA 文件正在被占用。请等待占用它的操作结束后重试。"),
+                                               LCLocalized(@"This IPA file is currently in use. Wait for the operation using it to finish, then try again."),
                                                rawError);
         case LCUpdaterArchiveDeleteFailurePermissionDenied:
             return LCUpdaterArchiveDeleteError(LCUpdaterAppDownloadsDeleteErrorPermissionDenied,
-                                               LCLocalized(@"没有权限删除该 IPA 文件。请检查文件权限后重试。"),
+                                               LCLocalized(@"You do not have permission to delete this IPA file. Check its permissions and try again."),
                                                rawError);
         case LCUpdaterArchiveDeleteFailureOther:
         case LCUpdaterArchiveDeleteFailureNone:
         default: {
-            NSString *detail = rawError.localizedDescription ?: LCLocalized(@"未知错误");
+            NSString *detail = rawError.localizedDescription ?: LCLocalized(@"Unknown Error");
             return LCUpdaterArchiveDeleteError(LCUpdaterAppDownloadsDeleteErrorFailed,
-                                               LCLocalizedFormat(@"删除 IPA 失败：%@。请稍后重试。", detail),
+                                               LCLocalizedFormat(@"Could not delete the IPA: %@. Please try again later.", detail),
                                                rawError);
         }
     }
@@ -738,7 +738,7 @@ willPerformHTTPRedirection:(NSHTTPURLResponse *)response
             LCUpdaterEvaluateArchiveDownloadURL(request.URL, download.sourceURL, download.sourceIsGitHub);
         if (!policy.allowed) {
             dispatch_sync(_queue, ^{
-                download.finishErrorMessage = LCLocalized(@"下载不可用");
+                download.finishErrorMessage = LCLocalized(@"Download unavailable");
             });
             completionHandler(nil);
             return;
@@ -1239,7 +1239,7 @@ willPerformHTTPRedirection:(NSHTTPURLResponse *)response
     LCUpdaterArchiveIdentity *identity = [self identityForRequest:request];
     NSString *key = [self provenanceKeyForIdentity:identity];
     if (!policy.allowed || !identity.isValid || key.length == 0) {
-        NSString *message = policy.allowed ? LCLocalized(@"缺少归档来源信息。") : LCLocalized(@"下载不可用");
+        NSString *message = policy.allowed ? LCLocalized(@"Archive source information is missing.") : LCLocalized(@"Download unavailable");
         NSError *error = LCUpdaterDownloadError(message);
         LCUpdaterAppDownload *failed = [[LCUpdaterAppDownload alloc] init];
         failed.appName = request.appName;
@@ -1383,7 +1383,7 @@ willPerformHTTPRedirection:(NSHTTPURLResponse *)response
     NSString *provenanceKey = [self provenanceKeyForIdentity:identity];
     if (!identity.isValid || provenanceKey.length == 0) {
         [self completeDownload:download archivedFileURL:nil
-                         error:LCUpdaterDownloadError(LCLocalized(@"下载不可用"))];
+                         error:LCUpdaterDownloadError(LCLocalized(@"Download unavailable"))];
         return;
     }
     NSURLSessionDownloadTask *task = nil;
@@ -1397,7 +1397,7 @@ willPerformHTTPRedirection:(NSHTTPURLResponse *)response
         [self clearResumeDataForDownload:download];
         download.resumeFileName = nil;
         [self completeDownload:download archivedFileURL:nil
-                         error:LCUpdaterDownloadError(LCLocalized(@"下载链接已失效，请从软件源重新开始下载。"))];
+                         error:LCUpdaterDownloadError(LCLocalized(@"The download link is no longer usable. Start the download again from its source."))];
         return;
     }
     if (resumeData.length) {
@@ -1412,7 +1412,7 @@ willPerformHTTPRedirection:(NSHTTPURLResponse *)response
             download.resumeFileName = nil;
             if (redactedURL) {
                 [self completeDownload:download archivedFileURL:nil
-                                 error:LCUpdaterDownloadError(LCLocalized(@"下载链接已失效，请从软件源重新开始下载。"))];
+                                 error:LCUpdaterDownloadError(LCLocalized(@"The download link is no longer usable. Start the download again from its source."))];
                 return;
             }
             task = [_session downloadTaskWithRequest:[self requestForURL:download.remoteURL]];
@@ -1722,7 +1722,7 @@ willPerformHTTPRedirection:(NSHTTPURLResponse *)response
 #pragma mark - Session delegate
 
 static NSError *LCUpdaterDownloadCancelledError(void) {
-    return [NSError errorWithDomain:@"LCAppUpdater.AppDownloads" code:-999 userInfo:@{NSLocalizedDescriptionKey: LCLocalized(@"已取消")}];
+    return [NSError errorWithDomain:@"LCAppUpdater.AppDownloads" code:-999 userInfo:@{NSLocalizedDescriptionKey: LCLocalized(@"Cancelled")}];
 }
 
 - (void)URLSession:(__unused NSURLSession *)session
@@ -1762,13 +1762,13 @@ didFinishDownloadingToURL:(NSURL *)location {
         // here — never archive it as an IPA.
         NSHTTPURLResponse *http = [downloadTask.response isKindOfClass:[NSHTTPURLResponse class]] ? (NSHTTPURLResponse *)downloadTask.response : nil;
         if (http && http.statusCode >= 400) {
-            download.finishErrorMessage = LCLocalizedFormat(@"下载失败（HTTP %ld）。", (long)http.statusCode);
+            download.finishErrorMessage = LCLocalizedFormat(@"Download failed (HTTP %ld).", (long)http.statusCode);
             return;
         }
         NSDictionary *attrs = [fm attributesOfItemAtPath:location.path error:nil];
         int64_t size = [(NSNumber *)attrs[NSFileSize] longLongValue];
         if (size <= 0) {
-            download.finishErrorMessage = LCLocalized(@"下载完成但没有收到文件。");
+            download.finishErrorMessage = LCLocalized(@"The download finished but no file was received.");
             return;
         }
         // ZIP magic: an IPA is a ZIP. This catches HTML error pages
@@ -1777,23 +1777,23 @@ didFinishDownloadingToURL:(NSURL *)location {
         NSData *magic = [handle readDataOfLength:4];
         [handle closeFile];
         if (magic.length < 2 || ((const char *)magic.bytes)[0] != 'P' || ((const char *)magic.bytes)[1] != 'K') {
-            download.finishErrorMessage = LCLocalized(@"下载内容不是有效的 IPA 文件（可能是登录页或错误页），已取消保存。");
+            download.finishErrorMessage = LCLocalized(@"The download is not a valid IPA file (it may be a login or error page). Not saved.");
             return;
         }
         NSNumber *declaredSize = LCUpdaterNormalizedDeclaredSize(download.expectedSize);
         if (declaredSize && size != declaredSize.longLongValue) {
-            download.finishErrorMessage = LCLocalized(@"下载大小与软件源声明的不一致，已取消保存。");
+            download.finishErrorMessage = LCLocalized(@"The download size does not match what the source declared. Not saved.");
             return;
         }
         NSString *dir = [self archiveDirectory];
         if (![fm createDirectoryAtPath:dir withIntermediateDirectories:YES attributes:nil error:nil]) {
-            download.finishErrorMessage = LCLocalized(@"无法创建下载目录。");
+            download.finishErrorMessage = LCLocalized(@"Could not create the download directory.");
             return;
         }
         LCUpdaterArchiveIdentity *identity = [self identityForDownload:download];
         NSString *fileName = identity.isValid ? [identity slotFileName] : nil;
         if (fileName.length == 0) {
-            download.finishErrorMessage = LCLocalized(@"下载不可用");
+            download.finishErrorMessage = LCLocalized(@"Download unavailable");
             return;
         }
         NSString *staged = [[dir stringByAppendingPathComponent:fileName] stringByAppendingString:@".part"];
@@ -1803,7 +1803,7 @@ didFinishDownloadingToURL:(NSURL *)location {
             LCUpdaterRemoveContainedRegularFile(staged, dir, nil);
         }
         if (![fm moveItemAtPath:location.path toPath:staged error:nil]) {
-            download.finishErrorMessage = LCLocalized(@"无法保存下载的 IPA 文件。");
+            download.finishErrorMessage = LCLocalized(@"Could not save the downloaded IPA file.");
             return;
         }
         download.stagedPath = staged;
@@ -1861,8 +1861,8 @@ didFinishDownloadingToURL:(NSURL *)location {
             [commitError.domain isEqualToString:LCUpdaterArchiveStoreErrorDomain] &&
             commitError.code == LCUpdaterArchiveStoreErrorDestinationProtected;
         NSString *failure = protectedDestination
-            ? LCLocalized(@"该 IPA 仍处于安装保护期，新的下载未覆盖它。请等安装完成后重试。")
-            : LCLocalized(@"下载内容与软件源声明的校验不一致，已取消保存。");
+            ? LCLocalized(@"This IPA is still install-protected, so the new download did not overwrite it. Try again after installation finishes.")
+            : LCLocalized(@"The download does not match the source's declared size or SHA-256. Not saved.");
         if (protectedDestination) {
             LCUpdaterLog(@"Download commit refused (install-protected destination): %@ %@",
                          download.appName, download.version);
@@ -1914,7 +1914,7 @@ didCompleteWithError:(nullable NSError *)error {
                 NSHTTPURLResponse *http = [task.response isKindOfClass:[NSHTTPURLResponse class]] ? (NSHTTPURLResponse *)task.response : nil;
                 NSString *message = error.localizedDescription;
                 if (http && http.statusCode >= 400) {
-                    message = LCLocalizedFormat(@"下载失败（HTTP %ld）。", (long)http.statusCode);
+                    message = LCLocalizedFormat(@"Download failed (HTTP %ld).", (long)http.statusCode);
                 }
                 [self completeDownload:download archivedFileURL:nil error:LCUpdaterDownloadError(message)];
             }
@@ -1925,7 +1925,7 @@ didCompleteWithError:(nullable NSError *)error {
             download.resumeFileName = nil;
             [self completeDownload:download archivedFileURL:[NSURL fileURLWithPath:download.verifiedArchivePath] error:nil];
         } else {
-            [self completeDownload:download archivedFileURL:nil error:LCUpdaterDownloadError(LCLocalized(@"下载完成但没有收到文件。"))];
+            [self completeDownload:download archivedFileURL:nil error:LCUpdaterDownloadError(LCLocalized(@"The download finished but no file was received."))];
         }
     });
 }
@@ -1995,7 +1995,7 @@ didCompleteWithError:(nullable NSError *)error {
     if (!path.length) {
         if (completion) {
             NSError *error = LCUpdaterArchiveDeleteError(LCUpdaterAppDownloadsDeleteErrorNotFound,
-                                                         LCLocalized(@"该 IPA 文件已不存在，列表已刷新。"), nil);
+                                                         LCLocalized(@"This IPA file no longer exists. The list has been refreshed."), nil);
             dispatch_async(dispatch_get_main_queue(), ^{
                 completion(error);
             });
@@ -2044,7 +2044,7 @@ didCompleteWithError:(nullable NSError *)error {
                 result = nil;
             } else {
                 result = LCUpdaterArchiveDeleteError(LCUpdaterAppDownloadsDeleteErrorNotFound,
-                                                     LCLocalized(@"该 IPA 文件已不存在，列表已刷新。"), nil);
+                                                     LCLocalized(@"This IPA file no longer exists. The list has been refreshed."), nil);
             }
             [self removeArchiveIndexForFileName:key.lastPathComponent];
             if (handoff) {
@@ -2107,7 +2107,7 @@ didCompleteWithError:(nullable NSError *)error {
         if (!identity.isValid) {
             if (completion) {
                 dispatch_async(dispatch_get_main_queue(), ^{
-                    completion(nil, NO, LCUpdaterDownloadError(LCLocalized(@"下载不可用")));
+                    completion(nil, NO, LCUpdaterDownloadError(LCLocalized(@"Download unavailable")));
                 });
             }
             return;
@@ -2170,7 +2170,7 @@ didCompleteWithError:(nullable NSError *)error {
             LCUpdaterInstallHandoff *handoff = _handoffs[key];
             if (handoff && !handoff.completed && [handoff.protectionExpiry timeIntervalSinceDate:now] > 0) {
                 NSString *message = LCLocalizedFormat(
-                    @"%@ 仍处于安装保护期，LiveContainer 可能还在使用它。请在安装完成后重试；保护最晚于 %@ 自动解除。",
+                    @"%@ is still protected while LiveContainer may be using it. Try again after installation finishes; protection is automatically released no later than %@.",
                     item.fileName,
                     LCUpdaterFormatRetryDate(handoff.protectionExpiry));
                 [skipped addObject:message];
@@ -2187,7 +2187,7 @@ didCompleteWithError:(nullable NSError *)error {
                 }
             } else {
                 NSError *localized = LCUpdaterArchiveRemovalError(rawError);
-                [skipped addObject:LCLocalizedFormat(@"%@：%@", item.fileName, localized.localizedDescription)];
+                [skipped addObject:LCLocalizedFormat(@"%@: %@", item.fileName, localized.localizedDescription)];
             }
         }
         if (handoffsChanged) {

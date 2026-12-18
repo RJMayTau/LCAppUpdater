@@ -127,6 +127,12 @@ FOUNDATION_EXPORT NSString * const LCUpdaterTweakUpdatesDidChangeNotification;
 /// without a registered source). Results keyed by relativePath.
 - (void)checkAllUpdatesForItems:(NSArray<LCUpdaterTweakItem *> *)items
                      completion:(void (^)(NSDictionary<NSString *, LCUpdaterTweakUpdateInfo *> *results))completion;
+/// Same bulk check, also reporting per-tweak failures keyed by
+/// relativePath. The results-only variant silently dropped errors,
+/// so a dead source looked exactly like "up to date" after check-all.
+- (void)checkAllUpdatesForItems:(NSArray<LCUpdaterTweakItem *> *)items
+                     completion:(void (^)(NSDictionary<NSString *, LCUpdaterTweakUpdateInfo *> *results,
+                                          NSDictionary<NSString *, NSError *> *errors))completion;
 
 /// Number of managed tweaks whose cached check says an update is
 /// available, excluding LCAppUpdater itself (its update is counted
@@ -142,12 +148,13 @@ FOUNDATION_EXPORT NSString * const LCUpdaterTweakUpdatesDidChangeNotification;
 @property (nonatomic, readonly) BOOL backgroundUpdateCheckRunning;
 @property (nonatomic, readonly) BOOL backgroundUpdateCheckCompleted;
 /// Background check of every registered tweak (root + folders) for the
-/// floating-button badge (1.5.21, Issue #26). Throttled to one run per
-/// 60 minutes and never overlapping; results land in sharedUpdateResults
+/// floating-button badge (1.5.21, Issue #26). Throttled by the
+/// Settings auto-check interval (manual = no automatic run) and never
+/// overlapping; results land in sharedUpdateResults
 /// exactly like a manual "check all", so the Tweaks tab shows them too.
 /// Call on the main queue.
 - (void)checkAllTweakUpdatesInBackgroundIfNeeded;
-/// Same background check, bypassing the 60-minute throttle (after an
+/// Same background check, bypassing the auto-check interval (after an
 /// install handoff / foreground return, so the badge is not stale).
 /// Still never overlaps a running check. Main queue only.
 - (void)checkAllTweakUpdatesInBackgroundForced;

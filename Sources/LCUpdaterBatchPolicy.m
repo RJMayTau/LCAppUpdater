@@ -10,6 +10,44 @@ NSString * const LCUpdaterSourceEntryValueKey = @"value";
 NSString * const LCUpdaterSourceEntryKeyKey = @"key";
 NSString * const LCUpdaterSourceEntryKindJSON = @"json";
 NSString * const LCUpdaterSourceEntryKindGitHub = @"github";
+NSString * const LCUpdaterRecommendedSourceNameKey = @"name";
+NSString * const LCUpdaterRecommendedSourceURLKey = @"url";
+
+NSArray<NSDictionary<NSString *, NSString *> *> *
+LCUpdaterRecommendedSources(void) {
+    static NSArray<NSDictionary<NSString *, NSString *> *> *sources;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        sources = @[
+            @{
+                LCUpdaterRecommendedSourceNameKey: @"SideStore Community",
+                LCUpdaterRecommendedSourceURLKey:
+                    @"https://community-apps.sidestore.io/sidecommunity.json",
+            },
+            @{
+                LCUpdaterRecommendedSourceNameKey: @"AltGallery",
+                LCUpdaterRecommendedSourceURLKey:
+                    @"https://raw.githubusercontent.com/bebound/AltGallery/master/all-apps-proxy.json",
+            },
+            @{
+                LCUpdaterRecommendedSourceNameKey: @"CyPwn",
+                LCUpdaterRecommendedSourceURLKey:
+                    @"https://ipa.cypwn.xyz/cypwn.json",
+            },
+            @{
+                LCUpdaterRecommendedSourceNameKey: @"Quantum Source++",
+                LCUpdaterRecommendedSourceURLKey:
+                    @"https://quarksources.github.io/quantumsource++.json",
+            },
+            @{
+                LCUpdaterRecommendedSourceNameKey: @"WuXu",
+                LCUpdaterRecommendedSourceURLKey:
+                    @"https://wuxu1.github.io/wuxu-complete-plus.json",
+            },
+        ];
+    });
+    return sources;
+}
 
 @implementation LCUpdaterSourceListParseResult
 @end

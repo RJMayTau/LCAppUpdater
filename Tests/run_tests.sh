@@ -181,3 +181,27 @@ xcrun clang -fobjc-arc -framework Foundation -I "$ROOT/Sources" \
   "$ROOT/Sources/LCUpdaterSourceDecode.m" "$ROOT/Sources/LCUpdaterLocalization.m" \
   "$ROOT/Tests/LCUpdaterSourceDecodeTests.m" -o "${TMPDIR:-/tmp}/lcappupdater-decode-tests"
 "${TMPDIR:-/tmp}/lcappupdater-decode-tests"
+
+AUTO_CHECK_OUT="${TMPDIR:-/tmp}/lcappupdater-auto-check-policy-tests"
+
+xcrun clang \
+  -fobjc-arc \
+  -framework Foundation \
+  -I "$ROOT/Sources" \
+  "$ROOT/Sources/LCUpdaterAutoCheckPolicy.m" \
+  "$ROOT/Tests/LCUpdaterAutoCheckPolicyTests.m" \
+  -o "$AUTO_CHECK_OUT"
+
+"$AUTO_CHECK_OUT"
+
+GITHUB_SEARCH_OUT="${TMPDIR:-/tmp}/lcappupdater-github-search-tests"
+
+xcrun clang \
+  -fobjc-arc \
+  -framework Foundation \
+  -I "$ROOT/Sources" \
+  "$ROOT/Sources/LCUpdaterGitHubSearchPolicy.m" \
+  "$ROOT/Tests/LCUpdaterGitHubSearchPolicyTests.m" \
+  -o "$GITHUB_SEARCH_OUT"
+
+"$GITHUB_SEARCH_OUT"

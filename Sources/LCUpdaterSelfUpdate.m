@@ -2,6 +2,7 @@
 // Copyright (c) 2026 LCAppUpdater contributors. MIT License.
 
 #import "LCUpdaterSelfUpdate.h"
+#import "LCUpdaterAutoCheckPolicy.h"
 #import "LCUpdaterCore.h"
 #import "LCUpdaterLocalization.h"
 #import "LCUpdaterLog.h"
@@ -225,7 +226,6 @@ static NSString *LCStripTag(NSString *tag) {
     LCUpdaterAuthRedirector *_redirector;
     dispatch_queue_t _queue;
     NSMutableArray *_pending;
-    NSDate *_lastAttempt;
     BOOL _checking;
     // Channel the cached _latestInfo was fetched under. An offer from
     // the other channel must never be shown or installed.
@@ -537,7 +537,10 @@ static NSArray<NSDictionary *> *LCUpdaterDylibAssetsInReleaseJSON(NSDictionary *
         if (self->_checking) {
             return;
         }
-        if (!force && self->_lastAttempt && [[NSDate date] timeIntervalSinceDate:self->_lastAttempt] < 30 * 60) {
+        // Automatic checks obey the Settings auto-check interval
+        // (persisted across launches; manual = never). The leg is
+        // stamped below on every network attempt, forced or not.
+        if (!force && !LCUpdaterAutoCheckDueForLeg(LCUpdaterAutoCheckLegSelfUpdate)) {
             LCUpdaterSelfUpdateInfo *cached = self.latestInfo;
             NSArray *blocks = [self->_pending copy];
             [self->_pending removeAllObjects];
@@ -565,7 +568,7 @@ static NSArray<NSDictionary *> *LCUpdaterDylibAssetsInReleaseJSON(NSDictionary *
             return;
         }
         self->_checking = YES;
-        self->_lastAttempt = [NSDate date];
+        LCUpdaterAutoCheckMarkChecked(LCUpdaterAutoCheckLegSelfUpdate);
         NSString *repo = self.repositoryFullName;
         BOOL channelAtStart = LCUpdaterBetaChannelEnabled();
         if (channelAtStart) {

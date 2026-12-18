@@ -27,6 +27,7 @@ xcrun clang \
   -framework CoreGraphics \
   -framework UniformTypeIdentifiers \
   -framework UserNotifications \
+  -framework Security \
   -lz \
   -install_name '@rpath/LCAppUpdater.dylib' \
   "$ROOT"/Sources/*.m \

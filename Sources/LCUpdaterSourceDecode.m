@@ -38,14 +38,14 @@ LCUpdaterSourceDecodeResult LCUpdaterDecodeSourceData(NSData *data, NSURL *url, 
     }
     id enc = dict[@"appstore"];
     if (enc) {
-        if (![enc isKindOfClass:[NSString class]]) {
-            return Fail(outError, LCLocalized(@"Encrypted source data is not valid base64."));
+        if (![enc isKindOfClass:[NSString class]] || ![enc length]) {
+            return Fail(outError, LCLocalized(@"Encrypted source data is missing or is not valid base64."));
         }
+        NSData *cipher = [[NSData alloc] initWithBase64EncodedString:enc options:NSDataBase64DecodingIgnoreUnknownCharacters];
+        if (!cipher.length) return Fail(outError, LCLocalized(@"Encrypted source data is missing or is not valid base64."));
         if (!keystream.length) {
             return Fail(outError, LCLocalized(@"Encrypted source: import a keystream file in Settings first."));
         }
-        NSData *cipher = [[NSData alloc] initWithBase64EncodedString:enc options:NSDataBase64DecodingIgnoreUnknownCharacters];
-        if (!cipher.length) return Fail(outError, LCLocalized(@"Encrypted source data is not valid base64."));
         if (cipher.length > keystream.length) {
             return Fail(outError, LCLocalized(@"Keystream file is too short for this encrypted source. Import a longer keystream in Settings."));
         }

@@ -3,6 +3,7 @@
 
 #import "LCUpdaterCore.h"
 #import "LCUpdaterAppDownloads.h"
+#import "LCUpdaterAutoCheckPolicy.h"
 #import "LCUpdaterLog.h"
 #import "LCUpdaterNotifications.h"
 #import "LCUpdaterService.h"
@@ -256,8 +257,8 @@ NSString *LCUpdaterHomePath(void) {
                 LCUpdaterEvaluateUpdateNotification();
             }];
         // 1.5.21 (Issue #26): managed tweak updates feed the same
-        // badge; check them in the background too (60-min throttle
-        // inside, results shared with the Tweaks tab).
+        // badge; check them in the background too (auto-check
+        // interval throttle inside, results shared with the Tweaks tab).
         [[LCUpdaterTweakManager sharedManager] checkAllTweakUpdatesInBackgroundIfNeeded];
     });
     NSNotificationCenter *center = [NSNotificationCenter defaultCenter];
@@ -283,8 +284,8 @@ NSString *LCUpdaterHomePath(void) {
                 // 1.5.21 (Issue #26): re-check for a plugin update on
                 // foreground too, not only at cold launch, so a
                 // long-lived LiveContainer still badges a new release.
-                // checkForUpdateForced:NO throttles to one network
-                // check per 30 minutes.
+                // checkForUpdateForced:NO throttles to the Settings
+                // auto-check interval (manual = no automatic check).
                 [[LCUpdaterSelfUpdate sharedUpdater] checkForUpdateForced:NO
                     completion:^(__unused LCUpdaterSelfUpdateInfo *info,
                                  __unused NSError *error) {
@@ -308,15 +309,29 @@ NSString *LCUpdaterHomePath(void) {
         return;
     }
     _lastBackgroundRefresh = [NSDate date];
+    // Auto-check interval: the network refresh runs at most once per
+    // interval (never, when set to manual). Between automatic checks
+    // a cache-only rebuild still rescans installed apps, so the badge
+    // stays correct after installs without touching the network. The
+    // per-source cache TTL still applies on top of the interval.
+    BOOL autoCheckDue = LCUpdaterAutoCheckDueForLeg(LCUpdaterAutoCheckLegApps);
+    if (autoCheckDue) {
+        LCUpdaterAutoCheckMarkChecked(LCUpdaterAutoCheckLegApps);
+    }
     __weak typeof(self) weakSelf = self;
-    [[LCUpdaterService sharedService] refreshAllIfNeededWithCompletion:^(__unused LCUpdaterSnapshot *snapshot) {
+    void (^completion)(LCUpdaterSnapshot *) = ^(__unused LCUpdaterSnapshot *snapshot) {
         LCUpdaterCore *core = weakSelf;
         if (!core) {
             return;
         }
         [[LCUpdaterUI sharedUI] updateBadgeWithSnapshot:snapshot];
         LCUpdaterEvaluateUpdateNotification();
-    }];
+    };
+    if (autoCheckDue) {
+        [[LCUpdaterService sharedService] refreshAllIfNeededWithCompletion:completion];
+    } else {
+        [[LCUpdaterService sharedService] refreshCacheOnlyWithCompletion:completion];
+    }
 }
 
 @end

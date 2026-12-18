@@ -60,6 +60,18 @@ FOUNDATION_EXPORT NSString *LCUpdaterSourceListExportText(
     NSArray<NSString *> *jsonSourceURLs,
     NSArray<NSString *> *gitHubFullNames);
 
+/// One recommended JSON source: {name: display name, url: source URL}.
+/// Names are proper names and are not localized; the surrounding UI
+/// (section title, Add / Added / Add All) is.
+FOUNDATION_EXPORT NSString * const LCUpdaterRecommendedSourceNameKey;
+FOUNDATION_EXPORT NSString * const LCUpdaterRecommendedSourceURLKey;
+
+/// The built-in recommended JSON sources, in display order. Every URL
+/// parses through LCUpdaterSourceEntryFromString, so callers dedupe
+/// them against existing sources with the usual entry keys.
+FOUNDATION_EXPORT NSArray<NSDictionary<NSString *, NSString *> *> *
+LCUpdaterRecommendedSources(void);
+
 /// Batch auto-link plan. Candidates are dictionaries
 /// {bundleID, key, binding} where `key` identifies the distinct
 /// source (same source listed twice is one candidate, not ambiguity)

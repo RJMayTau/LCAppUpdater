@@ -3,6 +3,7 @@
 // Copyright (c) 2026 LCAppUpdater contributors. MIT License.
 
 #import "LCUpdaterTweaks.h"
+#import "LCUpdaterAutoCheckPolicy.h"
 #import "LCUpdaterBadgePolicy.h"
 #import "LCUpdaterCore.h"
 #import "LCUpdaterDownloadURLPolicy.h"
@@ -87,7 +88,8 @@ static void LCTweakTryPatchRPath(NSString *path) {
                 completion:(void (^)(LCUpdaterTweakUpdateInfo *, NSError *))completion;
 - (void)checkAllUpdatesForItems:(NSArray<LCUpdaterTweakItem *> *)items
     preserveCachedResultsOnFailure:(BOOL)preserve
-                     completion:(void (^)(NSDictionary<NSString *, LCUpdaterTweakUpdateInfo *> *))completion;
+                     completion:(void (^)(NSDictionary<NSString *, LCUpdaterTweakUpdateInfo *> *,
+                                          NSDictionary<NSString *, NSError *> *))completion;
 @end
 
 @implementation LCUpdaterTweakManager {
@@ -97,7 +99,6 @@ static void LCTweakTryPatchRPath(NSString *path) {
     // extraction dir must survive until the confirm/install releases it.
     NSMutableSet<LCUpdaterTweakUpdateInfo *> *_pinnedUpdateResults;
     // 1.5.21: background badge check throttle / re-entry guard.
-    NSDate *_lastBackgroundTweakCheck;
     BOOL _backgroundTweakCheckRunning;
     BOOL _backgroundTweakCheckCompleted;
 }
@@ -1037,14 +1038,31 @@ static NSString *LCUpdaterVersionFromFileName(NSString *fileName) {
 
 - (void)checkAllUpdatesForItems:(NSArray<LCUpdaterTweakItem *> *)items
                      completion:(void (^)(NSDictionary<NSString *, LCUpdaterTweakUpdateInfo *> *))completion {
-    [self checkAllUpdatesForItems:items preserveCachedResultsOnFailure:NO completion:completion];
+    [self checkAllUpdatesForItems:items
+        preserveCachedResultsOnFailure:NO
+                           completion:^(NSDictionary<NSString *, LCUpdaterTweakUpdateInfo *> *results,
+                                        __unused NSDictionary<NSString *, NSError *> *errors) {
+        if (completion) {
+            completion(results);
+        }
+    }];
+}
+
+- (void)checkAllUpdatesForItems:(NSArray<LCUpdaterTweakItem *> *)items
+                     completion:(void (^)(NSDictionary<NSString *, LCUpdaterTweakUpdateInfo *> *,
+                                          NSDictionary<NSString *, NSError *> *))completion {
+    [self checkAllUpdatesForItems:items
+        preserveCachedResultsOnFailure:NO
+                           completion:completion];
 }
 
 - (void)checkAllUpdatesForItems:(NSArray<LCUpdaterTweakItem *> *)items
     preserveCachedResultsOnFailure:(BOOL)preserve
-                     completion:(void (^)(NSDictionary<NSString *, LCUpdaterTweakUpdateInfo *> *))completion {
+                     completion:(void (^)(NSDictionary<NSString *, LCUpdaterTweakUpdateInfo *> *,
+                                          NSDictionary<NSString *, NSError *> *))completion {
     dispatch_group_t group = dispatch_group_create();
     NSMutableDictionary<NSString *, LCUpdaterTweakUpdateInfo *> *results = [NSMutableDictionary dictionary];
+    NSMutableDictionary<NSString *, NSError *> *errors = [NSMutableDictionary dictionary];
     for (LCUpdaterTweakItem *item in items) {
         if (item.isFolder || item.isFramework || item.isTweakLoader) {
             continue;
@@ -1054,9 +1072,11 @@ static NSString *LCUpdaterVersionFromFileName(NSString *fileName) {
         }
         dispatch_group_enter(group);
         [self checkUpdateForItem:item preserveCachedResultOnFailure:preserve completion:^(LCUpdaterTweakUpdateInfo *info, NSError *error) {
-            if (info) {
-                @synchronized (results) {
+            @synchronized (results) {
+                if (info) {
                     results[item.relativePath] = info;
+                } else if (error) {
+                    errors[item.relativePath] = error;
                 }
             }
             dispatch_group_leave(group);
@@ -1064,7 +1084,7 @@ static NSString *LCUpdaterVersionFromFileName(NSString *fileName) {
     }
     dispatch_group_notify(group, dispatch_get_main_queue(), ^{
         if (completion) {
-            completion(results);
+            completion(results, errors);
         }
     });
 }
@@ -1165,8 +1185,12 @@ static NSString *LCUpdaterVersionFromFileName(NSString *fileName) {
     if (_backgroundTweakCheckRunning) {
         return;
     }
-    if (!force && _lastBackgroundTweakCheck &&
-        [[NSDate date] timeIntervalSinceDate:_lastBackgroundTweakCheck] < 60 * 60) {
+    // Automatic checks obey the Settings auto-check interval
+    // (persisted across launches; manual = never). Marking the leg
+    // completed on a skip keeps notification coalescing from waiting
+    // on a check that will not run.
+    if (!force && !LCUpdaterAutoCheckDueForLeg(LCUpdaterAutoCheckLegTweaks)) {
+        _backgroundTweakCheckCompleted = YES;
         return;
     }
     NSMutableArray<LCUpdaterTweakItem *> *all = [NSMutableArray array];
@@ -1192,9 +1216,9 @@ static NSString *LCUpdaterVersionFromFileName(NSString *fileName) {
         return;
     }
     _backgroundTweakCheckRunning = YES;
-    _lastBackgroundTweakCheck = [NSDate date];
+    LCUpdaterAutoCheckMarkChecked(LCUpdaterAutoCheckLegTweaks);
     __weak typeof(self) weakSelf = self;
-    [self checkAllUpdatesForItems:all preserveCachedResultsOnFailure:YES completion:^(NSDictionary<NSString *, LCUpdaterTweakUpdateInfo *> *results) {
+    [self checkAllUpdatesForItems:all preserveCachedResultsOnFailure:YES completion:^(NSDictionary<NSString *, LCUpdaterTweakUpdateInfo *> *results, __unused NSDictionary<NSString *, NSError *> *errors) {
         LCUpdaterTweakManager *manager = weakSelf;
         if (!manager) {
             return;
@@ -1659,11 +1683,15 @@ static NSString *LCUpdaterVersionFromFileName(NSString *fileName) {
             }
             NSString *message = installedCount == 1
                 ? LCLocalizedFormat(@"Updated to %@ and signed.", LCLocalized(@"new version"))
-                : LCLocalizedFormat(@"Tweaks updated and signed: %lu", (unsigned long)installedCount);
+                : LCLocalizedFormat(@"Tweaks updated and signed: %lu.", (unsigned long)installedCount);
+            // Sentence separator: English needs the space, Chinese not.
+            NSString *separator = LCUpdaterUsesEnglish() ? @" " : @"";
             if (!needsRestart) {
-                message = [message stringByAppendingString:LCLocalized(@"Takes effect the next time the app launches.")];
+                message = [message stringByAppendingFormat:@"%@%@", separator,
+                           LCLocalized(@"Takes effect the next time the app launches.")];
             } else {
-                message = [message stringByAppendingString:LCLocalized(@"Restart LiveContainer to take effect.")];
+                message = [message stringByAppendingFormat:@"%@%@", separator,
+                           LCLocalized(@"Restart LiveContainer to take effect.")];
             }
             done(YES, message, needsRestart);
         }];

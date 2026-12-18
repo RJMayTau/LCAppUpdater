@@ -2,6 +2,7 @@
 // Copyright (c) 2026 LCAppUpdater contributors. MIT License.
 
 #import <Foundation/Foundation.h>
+#import "LCUpdaterGitHubSearchPolicy.h"
 #import "LCUpdaterModel.h"
 
 NS_ASSUME_NONNULL_BEGIN
@@ -69,6 +70,8 @@ NSTimeInterval LCUpdaterSourceCacheTTL(void);
 - (nullable LCSourceApp *)boundSourceAppForInstalledApp:(LCInstalledApp *)app
                                               inLibrary:(NSArray<LCSourceApp *> *)library;
 
+/// Keychain-backed; a legacy UserDefaults token migrates on first
+/// read, with UserDefaults as fallback (see LCUpdaterTokenStore).
 - (nullable NSString *)gitHubToken;
 - (void)setGitHubToken:(nullable NSString *)token;
 /// Optional GitHub account name (1.5.9): only used to check that the token
@@ -115,6 +118,17 @@ NSTimeInterval LCUpdaterSourceCacheTTL(void);
 /// valid=NO with a 401 error means the token is invalid/revoked; remaining/limit
 /// come from /rate_limit (60/hour unauthenticated, 5000/hour with a token).
 - (void)checkGitHubTokenWithCompletion:(void (^)(BOOL valid, NSString * _Nullable login, NSInteger remaining, NSInteger limit, NSDate * _Nullable resetDate, NSError * _Nullable error))completion;
+
+/// GitHub-wide search for an unmatched app's update source: repository
+/// search by bundle ID first, then by app name, merged and scored
+/// (LCUpdaterGitHubSearchPolicy), with a Releases IPA check on the
+/// best candidates. Uses the stored token when present. Completion
+/// is on the main queue; a partial failure (one query or a release
+/// check) still returns the candidates that were found, with no
+/// error — the error is only set when nothing could be searched.
+- (void)searchGitHubCandidatesForAppName:(nullable NSString *)appName
+                        bundleIdentifier:(nullable NSString *)bundleIdentifier
+                              completion:(void (^)(NSArray<LCUpdaterGitHubCandidate *> *candidates, NSError * _Nullable error))completion;
 
 /// Dismiss-aware install is handled by the UI. This posts
 /// `InstallAppNotification` and/or opens `livecontainer://install?url=…`.

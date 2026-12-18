@@ -23,7 +23,7 @@ CGFloat LCUpdaterCollapseRescaledAmount(CGFloat amount,
 }
 
 CGFloat LCUpdaterCollapseTopInset(CGFloat expandedHeight) {
-    return expandedHeight > 0 ? expandedHeight + 8 : 0;
+    return expandedHeight > 0 ? expandedHeight + 4 : 0;
 }
 
 CGFloat LCUpdaterCollapseMaxOffset(CGFloat contentHeight,
