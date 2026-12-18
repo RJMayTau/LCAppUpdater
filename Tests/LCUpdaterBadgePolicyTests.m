@@ -112,6 +112,10 @@ int main(void) {
             !LCUpdaterAppMatchIsSelfPlugin(@"someone/LCAppUpdater",
                 @"https://example.com/source.json"),
             @"other repo same name counts");
+        failures += LCExpect(
+            !LCUpdaterAppMatchIsSelfPlugin(nil,
+                @"https://github.com/RainHuih/LCAppUpdater2/releases"),
+            @"similar repo name counts");
 
         // Aggregation across a mixed cache.
         failures += LCExpect(

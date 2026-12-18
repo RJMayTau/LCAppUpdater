@@ -36,8 +36,20 @@ BOOL LCUpdaterAppMatchIsSelfPlugin(NSString *gitHubFullName,
         return YES;
     }
     NSString *url = sourceURLString.lowercaseString ?: @"";
-    return [url containsString:@"github.com/rainhuih/lcappupdater"] ||
-        [url containsString:@"api.github.com/repos/rainhuih/lcappupdater"];
+    // Boundary after the repo name so RainHuih/LCAppUpdater2 (a
+    // different repo) is not mistaken for the plugin itself.
+    for (NSString *needle in @[@"github.com/rainhuih/lcappupdater",
+                               @"api.github.com/repos/rainhuih/lcappupdater"]) {
+        NSRange range = [url rangeOfString:needle];
+        if (range.location == NSNotFound) { continue; }
+        NSUInteger end = NSMaxRange(range);
+        if (end >= url.length) { return YES; }
+        unichar next = [url characterAtIndex:end];
+        if (next == '/' || next == '.' || next == '?' || next == '#') {
+            return YES;
+        }
+    }
+    return NO;
 }
 
 NSUInteger LCUpdaterBadgeTweakUpdateCount(
