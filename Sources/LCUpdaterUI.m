@@ -1555,14 +1555,12 @@ static NSString *LCFormatDate(NSDate *date) {
     if (!date) {
         return nil;
     }
-    static NSDateFormatter *fmt;
-    static dispatch_once_t once;
-    dispatch_once(&once, ^{
-        fmt = [[NSDateFormatter alloc] init];
-        fmt.locale = [NSLocale localeWithLocaleIdentifier:LCUpdaterUsesEnglish() ? @"en_US" : @"zh_CN"];
-        fmt.dateStyle = NSDateFormatterMediumStyle;
-        fmt.timeStyle = NSDateFormatterNoStyle;
-    });
+    // Per-call formatter: a cached one would keep the locale from
+    // before a language-picker change and mix languages.
+    NSDateFormatter *fmt = [[NSDateFormatter alloc] init];
+    fmt.locale = LCUpdaterUILocale();
+    fmt.dateStyle = NSDateFormatterMediumStyle;
+    fmt.timeStyle = NSDateFormatterNoStyle;
     return [fmt stringFromDate:date];
 }
 
@@ -1625,14 +1623,10 @@ static NSString *LCUpdaterSpeedETAText(double bps, double eta) {
 }
 static NSString *LCFormatDateTime(NSDate *date) {
     if (!date) { return nil; }
-    static NSDateFormatter *fmt;
-    static dispatch_once_t once;
-    dispatch_once(&once, ^{
-        fmt = [[NSDateFormatter alloc] init];
-        fmt.locale = [NSLocale localeWithLocaleIdentifier:LCUpdaterUsesEnglish() ? @"en_US" : @"zh_CN"];
-        fmt.dateStyle = NSDateFormatterMediumStyle;
-        fmt.timeStyle = NSDateFormatterShortStyle;
-    });
+    NSDateFormatter *fmt = [[NSDateFormatter alloc] init];
+    fmt.locale = LCUpdaterUILocale();
+    fmt.dateStyle = NSDateFormatterMediumStyle;
+    fmt.timeStyle = NSDateFormatterShortStyle;
     return [fmt stringFromDate:date];
 }
 
@@ -1641,14 +1635,10 @@ static NSString *LCFormatDateTime(NSDate *date) {
 /// (hours:minutes, no seconds) stay untouched for release dates.
 static NSString *LCFormatRefreshDateTime(NSDate *date) {
     if (!date) { return nil; }
-    static NSDateFormatter *fmt;
-    static dispatch_once_t once;
-    dispatch_once(&once, ^{
-        NSLocale *locale = [NSLocale localeWithLocaleIdentifier:LCUpdaterUsesEnglish() ? @"en_US" : @"zh_CN"];
-        fmt = [[NSDateFormatter alloc] init];
-        fmt.locale = locale;
-        fmt.dateFormat = [NSDateFormatter dateFormatFromTemplate:@"MMM d HH:mm:ss" options:0 locale:locale];
-    });
+    NSLocale *locale = LCUpdaterUILocale();
+    NSDateFormatter *fmt = [[NSDateFormatter alloc] init];
+    fmt.locale = locale;
+    fmt.dateFormat = [NSDateFormatter dateFormatFromTemplate:@"MMM d HH:mm:ss" options:0 locale:locale];
     return [fmt stringFromDate:date];
 }
 
@@ -3948,7 +3938,7 @@ static void LCUpdaterDownloadThenInstallWithOptions(UIViewController *host,
                 endFlow();
                 LCUpdaterDismissWaitingAlert(alert, ^{
                     UIAlertController *failed = [UIAlertController alertControllerWithTitle:LCLocalized(@"Download Failed")
-                                                                                    message:error.localizedDescription
+                                                                                    message:LCUpdaterLocalizedErrorMessage(error)
                                                                              preferredStyle:UIAlertControllerStyleAlert];
                     [failed addAction:[UIAlertAction actionWithTitle:LCLocalized(@"OK") style:UIAlertActionStyleDefault handler:nil]];
                     LCUpdaterPresentResult(weakHost, failed);
@@ -4918,7 +4908,8 @@ static void LCUpdaterPresentFullNotes(UIViewController *host, NSString *title, N
         [textView.bottomAnchor constraintEqualToAnchor:page.view.bottomAnchor]
     ]];
     __weak UIViewController *weakPage = page;
-    page.navigationItem.rightBarButtonItem = [[UIBarButtonItem alloc] initWithBarButtonSystemItem:UIBarButtonSystemItemDone
+    page.navigationItem.rightBarButtonItem = [[UIBarButtonItem alloc] initWithTitle:LCLocalized(@"Done")
+                                                                                     style:UIBarButtonItemStyleDone
                                                                                      primaryAction:[UIAction actionWithHandler:^(__unused UIAction *action) {
         [weakPage dismissViewControllerAnimated:YES completion:nil];
     }]];
@@ -9142,7 +9133,7 @@ static void LCUpdaterPresentAlertFromController(UIViewController *preferred, UIA
 }
 - (void)presentArchiveDeleteError:(NSError *)error forArchived:(LCUpdaterArchivedIPA *)archived {
     UIAlertController *alert = [UIAlertController alertControllerWithTitle:LCLocalized(@"Unable to Delete IPA")
-                                                                   message:error.localizedDescription
+                                                                   message:LCUpdaterLocalizedErrorMessage(error)
                                                             preferredStyle:UIAlertControllerStyleAlert];
     [alert addAction:[UIAlertAction actionWithTitle:LCLocalized(@"OK") style:UIAlertActionStyleDefault handler:nil]];
     BOOL retryable = [error.domain isEqualToString:LCUpdaterAppDownloadsDeleteErrorDomain] &&
@@ -9218,7 +9209,7 @@ static void LCUpdaterPresentAlertFromController(UIViewController *preferred, UIA
                 if (reloadController) {
                     [reloadController reloadFromManager];
                     NSString *message = deleteError
-                        ? LCLocalizedFormat(@"This IPA no longer matches its download record, and it could not be deleted: %@", deleteError.localizedDescription)
+                        ? LCLocalizedFormat(@"This IPA no longer matches its download record, and it could not be deleted: %@", LCUpdaterLocalizedErrorMessage(deleteError))
                         : LCLocalized(@"This IPA file no longer matches its download record. It has been deleted; please download it again.");
                     UIAlertController *damaged = [UIAlertController alertControllerWithTitle:LCLocalized(@"Downloaded File Damaged")
                                                                                      message:message
@@ -11360,7 +11351,7 @@ static BOOL LCManageHasDescription(LCAppUpdateMatch *match) {
             }
             NSError *addError = [service addGitHubRepoFromInput:input];
             if (addError && addError.code != 5) {
-                [controller showBindError:addError.localizedDescription];
+                [controller showBindError:LCUpdaterLocalizedErrorMessage(addError)];
                 return;
             }
             binding[@"kind"] = @"github";
@@ -11369,7 +11360,7 @@ static BOOL LCManageHasDescription(LCAppUpdateMatch *match) {
         } else {
             NSError *addError = [service addJSONSourceURLString:input];
             if (addError && addError.code != 3) {
-                [controller showBindError:addError.localizedDescription];
+                [controller showBindError:LCUpdaterLocalizedErrorMessage(addError)];
                 return;
             }
             NSURL *url = LCSafeURL([input stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]], nil);
@@ -11452,7 +11443,7 @@ static BOOL LCManageHasDescription(LCAppUpdateMatch *match) {
         [controller.tableView reloadData];
         if (error) {
             [controller showManageAlertWithTitle:LCLocalized(@"GitHub Search Failed")
-                                         message:error.localizedDescription
+                                         message:LCUpdaterLocalizedErrorMessage(error)
                                         popOnOK:NO];
             return;
         }
@@ -11531,7 +11522,7 @@ static BOOL LCManageHasDescription(LCAppUpdateMatch *match) {
     LCUpdaterService *service = [LCUpdaterService sharedService];
     NSError *addError = [service addGitHubRepoFromInput:candidate.fullName];
     if (addError && addError.code != 5) {
-        [self showBindError:addError.localizedDescription];
+        [self showBindError:LCUpdaterLocalizedErrorMessage(addError)];
         return;
     }
     NSDictionary *binding = @{
@@ -13488,7 +13479,7 @@ LCUpdaterDetectSourcesInText(NSString *text) {
     self.title = LCLocalized(@"Add Source");
     self.view.backgroundColor = [UIColor systemGroupedBackgroundColor];
     self.navigationItem.leftBarButtonItem = [[UIBarButtonItem alloc]
-        initWithBarButtonSystemItem:UIBarButtonSystemItemCancel
+        initWithTitle:LCLocalized(@"Cancel") style:UIBarButtonItemStylePlain
                              target:self action:@selector(cancel)];
     _addItem = [[UIBarButtonItem alloc]
         initWithTitle:LCLocalized(@"Add")
@@ -13726,7 +13717,7 @@ LCUpdaterDetectSourcesInText(NSString *text) {
                 addJSONSourceURLString:entry[LCUpdaterSourceEntryValueKey]];
         }
         if (error) {
-            [errors addObject:error.localizedDescription ?: @""];
+            [errors addObject:LCUpdaterLocalizedErrorMessage(error) ?: @""];
         } else {
             added++;
         }
@@ -13968,7 +13959,7 @@ static BOOL LCUpdaterShowRestartPrompt(UIViewController *host, NSString *message
         if (![[LCUpdaterSelfUpdate sharedUpdater] restartLiveContainer:&error]) {
             UIViewController *top = LCUpdaterHostTopViewController() ?: presenter;
             UIAlertController *fail = [UIAlertController alertControllerWithTitle:LCLocalized(@"Automatic Restart Failed")
-                                                                         message:error.localizedDescription ?: LCLocalized(@"Remove LiveContainer from the app switcher, then open it again.")
+                                                                         message:LCUpdaterLocalizedErrorMessage(error) ?: LCLocalized(@"Remove LiveContainer from the app switcher, then open it again.")
                                                                   preferredStyle:UIAlertControllerStyleAlert];
             [fail addAction:[UIAlertAction actionWithTitle:LCLocalized(@"OK") style:UIAlertActionStyleDefault handler:nil]];
             LCUpdaterPresentResult(top, fail);
@@ -14328,7 +14319,8 @@ static NSDictionary<NSString *, Class> *LCConfigBackupWhitelist(void) {
 }
 - (void)applyCancelButton {
     self.navigationItem.leftBarButtonItem = _showsCancelButton
-        ? [[UIBarButtonItem alloc] initWithBarButtonSystemItem:UIBarButtonSystemItemCancel
+        ? [[UIBarButtonItem alloc] initWithTitle:LCLocalized(@"Cancel")
+                                                        style:UIBarButtonItemStylePlain
                                                         target:self
                                                         action:@selector(cancelTapped)]
         : nil;
@@ -15660,11 +15652,11 @@ static NSDictionary<NSString *, Class> *LCConfigBackupWhitelist(void) {
         if (error) {
             controller->_lastCheckFailed = YES;
             LCUpdaterNotifyHaptic(NO);
-            controller->_statusMessage = error.localizedDescription;
+            controller->_statusMessage = LCUpdaterLocalizedErrorMessage(error);
             [controller refreshHeaderCard];
             [controller.tableView reloadData];
             UIAlertController *alert = [UIAlertController alertControllerWithTitle:LCLocalized(@"Update Check Failed")
-                                                                           message:error.localizedDescription
+                                                                           message:LCUpdaterLocalizedErrorMessage(error)
                                                                     preferredStyle:UIAlertControllerStyleAlert];
             [alert addAction:[UIAlertAction actionWithTitle:LCLocalized(@"OK") style:UIAlertActionStyleDefault handler:nil]];
             [controller presentViewController:alert animated:YES completion:nil];
@@ -16024,7 +16016,7 @@ static NSDictionary<NSString *, Class> *LCConfigBackupWhitelist(void) {
         NSString *message = nil;
         if (error || !valid) {
             LCUpdaterNotifyHaptic(NO);
-            message = error.localizedDescription ?: LCLocalized(@"Token is invalid");
+            message = LCUpdaterLocalizedErrorMessage(error) ?: LCLocalized(@"Token is invalid");
         } else if (![login isKindOfClass:NSString.class] || !login.length || login.length > 100) {
             LCUpdaterNotifyHaptic(NO);
             message = LCLocalized(@"GitHub returned incomplete account information. Please try again later.");
@@ -18112,7 +18104,7 @@ static UIContextMenuConfiguration *LCUpdaterTweakSourceCopyMenu(LCUpdaterTweakSo
     [self showErrorMessage:message completion:nil];
 }
 - (void)showError:(NSError *)error completion:(nullable void (^)(void))completion {
-    [self showErrorMessage:error.localizedDescription ?: LCLocalized(@"Unknown Error") completion:completion];
+    [self showErrorMessage:LCUpdaterLocalizedErrorMessage(error) ?: LCLocalized(@"Unknown Error") completion:completion];
 }
 - (void)showError:(NSError *)error {
     [self showError:error completion:nil];
@@ -18125,7 +18117,7 @@ static UIContextMenuConfiguration *LCUpdaterTweakSourceCopyMenu(LCUpdaterTweakSo
     [self setEditing:YES animated:YES];
     _batchEnableItem = [[UIBarButtonItem alloc] initWithTitle:LCLocalized(@"Enable") style:UIBarButtonItemStylePlain target:self action:@selector(batchEnable)];
     _batchDisableItem = [[UIBarButtonItem alloc] initWithTitle:LCLocalized(@"Disable") style:UIBarButtonItemStylePlain target:self action:@selector(batchDisable)];
-    UIBarButtonItem *done = [[UIBarButtonItem alloc] initWithBarButtonSystemItem:UIBarButtonSystemItemDone target:self action:@selector(endBatchSelect)];
+    UIBarButtonItem *done = [[UIBarButtonItem alloc] initWithTitle:LCLocalized(@"Done") style:UIBarButtonItemStyleDone target:self action:@selector(endBatchSelect)];
     UIBarButtonItem *flex = [[UIBarButtonItem alloc] initWithBarButtonSystemItem:UIBarButtonSystemItemFlexibleSpace target:nil action:nil];
     self.toolbarItems = @[_batchEnableItem, flex, _batchDisableItem, flex, done];
     self.navigationController.toolbarHidden = NO;
@@ -18448,7 +18440,7 @@ static UIContextMenuConfiguration *LCUpdaterTweakSourceCopyMenu(LCUpdaterTweakSo
             // Record after the reload (reload clears stale errors), so
             // this failure's dead-source warning actually shows.
             if (error) {
-                controller->_sourceErrors[item.relativePath] = error.localizedDescription ?: @"";
+                controller->_sourceErrors[item.relativePath] = LCUpdaterLocalizedErrorMessage(error) ?: @"";
                 [controller.tableView reloadData];
             }
             [controller showError:error];
@@ -18523,7 +18515,7 @@ static UIContextMenuConfiguration *LCUpdaterTweakSourceCopyMenu(LCUpdaterTweakSo
         for (LCUpdaterTweaksViewController *page in pages) {
             for (NSString *key in errors) {
                 page->_sourceErrors[key] =
-                    errors[key].localizedDescription ?: @"";
+                    LCUpdaterLocalizedErrorMessage(errors[key]) ?: @"";
             }
             [page.tableView reloadData];
         }
@@ -18538,7 +18530,7 @@ static UIContextMenuConfiguration *LCUpdaterTweakSourceCopyMenu(LCUpdaterTweakSo
                 break;
             }
             [lines addObject:[NSString stringWithFormat:@"%@: %@",
-                              key, errors[key].localizedDescription ?: @""]];
+                              key, LCUpdaterLocalizedErrorMessage(errors[key]) ?: @""]];
         }
         UIAlertController *alert = [UIAlertController
             alertControllerWithTitle:LCLocalized(@"Check for Updates")
@@ -19789,7 +19781,7 @@ static UIView *LCMakeTweakSummaryHeader(CGFloat width,
 
 - (void)showError:(NSError *)error {
     [self showAlertWithTitle:LCLocalized(@"Operation Failed")
-                     message:error.localizedDescription ?: LCLocalized(@"Unknown Error")];
+                     message:LCUpdaterLocalizedErrorMessage(error) ?: LCLocalized(@"Unknown Error")];
 }
 
 - (void)checkForUpdates {

@@ -2,6 +2,7 @@
 // Copyright (c) 2026 LCAppUpdater contributors. MIT License.
 
 #import "LCUpdaterLocalization.h"
+#import <errno.h>
 
 NSString * const LCUpdaterLanguageDefaultsKey = @"LCAppUpdaterLanguage";
 
@@ -59,6 +60,7 @@ static NSDictionary<NSString *, NSString *> *LCUpdaterChineseStrings(void) {
             @"App": @"应用",
             @"App updates: %lu": @"应用更新：%lu",
             @"Cancel": @"取消",
+            @"Done": @"完成",
             @"Clear": @"清空",
             @"Close": @"关闭",
             @"Collapse": @"收起",
@@ -838,6 +840,38 @@ static NSDictionary<NSString *, NSString *> *LCUpdaterChineseStrings(void) {
             @"⚠ Same-name conflict": @"⚠ 同名冲突",
             @"⚠ Update source unavailable": @"⚠ 更新源不可用",
             @"Total: %@ · 2 GB cap": @"共 %@ · 上限 2 GB",
+            @"The Internet connection appears to be offline.": @"似乎已断开与互联网的连接。",
+            @"The request timed out.": @"请求超时。",
+            @"The network connection was lost.": @"网络连接已中断。",
+            @"The server could not be found.": @"找不到服务器。",
+            @"Could not connect to the server.": @"无法连接到服务器。",
+            @"The URL is invalid.": @"URL 无效。",
+            @"This URL is not supported.": @"不支持此 URL。",
+            @"The server returned an invalid response.": @"服务器返回了无效响应。",
+            @"The response could not be read.": @"无法读取响应。",
+            @"Authentication is required.": @"需要身份验证。",
+            @"Authentication was cancelled.": @"身份验证已取消。",
+            @"The secure connection failed.": @"安全连接失败。",
+            @"The server certificate is not trusted.": @"服务器证书不受信任。",
+            @"A secure connection is required.": @"需要安全连接。",
+            @"Mobile data is not allowed for this request.": @"此请求不允许使用移动数据。",
+            @"The request was cancelled.": @"请求已取消。",
+            @"The network request failed (%ld).": @"网络请求失败（%ld）。",
+            @"The file could not be found.": @"找不到文件。",
+            @"Permission was denied.": @"权限不足。",
+            @"There is not enough storage space.": @"存储空间不足。",
+            @"The file already exists.": @"文件已存在。",
+            @"The data could not be read.": @"无法读取数据。",
+            @"The operation could not be completed.": @"无法完成此操作。",
+            @"API error": @"API 错误",
+            @"Invalid response": @"响应无效",
+            @"Empty translation": @"翻译结果为空",
+            @"No models returned": @"未返回模型",
+            @"No API base URL configured": @"未配置 API 地址",
+            @"No API key configured": @"未配置 API Key",
+            @"Invalid API base URL": @"API 地址无效",
+            @"Nothing to translate": @"没有可翻译的内容",
+            @"No model configured": @"未配置模型",
             @"Total: %@ · Keep %lu per app · 2 GB cap": @"共 %@ · 每应用保留 %lu 个 · 上限 2 GB",
         };
     });
@@ -851,6 +885,135 @@ NSString *LCLocalized(NSString *key) {
         return key;
     }
     return LCUpdaterChineseStrings()[key] ?: key;
+}
+
+NSLocale *LCUpdaterUILocale(void) {
+    return [NSLocale localeWithLocaleIdentifier:
+        LCUpdaterUsesEnglish() ? @"en_US" : @"zh_CN"];
+}
+
+static BOOL LCTextContainsCJK(NSString *text) {
+    for (NSUInteger i = 0; i < text.length; i++) {
+        unichar c = [text characterAtIndex:i];
+        if ((c >= 0x4E00 && c <= 0x9FFF) || (c >= 0x3400 && c <= 0x4DBF)) {
+            return YES;
+        }
+    }
+    return NO;
+}
+
+NSString *LCUpdaterLocalizedErrorMessage(NSError *error) {
+    if (!error) {
+        return nil; // preserve callers' ?: fallback semantics
+    }
+    NSString *domain = error.domain ?: @"";
+    if ([domain isEqualToString:NSURLErrorDomain]) {
+        switch (error.code) {
+            case NSURLErrorCancelled:
+                return LCLocalized(@"The request was cancelled.");
+            case NSURLErrorBadURL:
+            case NSURLErrorRedirectToNonExistentLocation:
+                return LCLocalized(@"The URL is invalid.");
+            case NSURLErrorTimedOut:
+                return LCLocalized(@"The request timed out.");
+            case NSURLErrorUnsupportedURL:
+                return LCLocalized(@"This URL is not supported.");
+            case NSURLErrorCannotFindHost:
+            case NSURLErrorDNSLookupFailed:
+                return LCLocalized(@"The server could not be found.");
+            case NSURLErrorCannotConnectToHost:
+            case NSURLErrorCannotLoadFromNetwork:
+                return LCLocalized(@"Could not connect to the server.");
+            case NSURLErrorNetworkConnectionLost:
+                return LCLocalized(@"The network connection was lost.");
+            case NSURLErrorNotConnectedToInternet:
+            case NSURLErrorInternationalRoamingOff:
+                return LCLocalized(@"The Internet connection appears to be offline.");
+            case NSURLErrorBadServerResponse:
+            case NSURLErrorHTTPTooManyRedirects:
+            case NSURLErrorResourceUnavailable:
+            case NSURLErrorZeroByteResource:
+                return LCLocalized(@"The server returned an invalid response.");
+            case NSURLErrorCannotDecodeRawData:
+            case NSURLErrorCannotDecodeContentData:
+            case NSURLErrorCannotParseResponse:
+            case NSURLErrorDownloadDecodingFailedMidStream:
+            case NSURLErrorDownloadDecodingFailedToComplete:
+                return LCLocalized(@"The response could not be read.");
+            case NSURLErrorUserCancelledAuthentication:
+                return LCLocalized(@"Authentication was cancelled.");
+            case NSURLErrorUserAuthenticationRequired:
+            case NSURLErrorClientCertificateRequired:
+            case NSURLErrorClientCertificateRejected:
+                return LCLocalized(@"Authentication is required.");
+            case NSURLErrorSecureConnectionFailed:
+                return LCLocalized(@"The secure connection failed.");
+            case NSURLErrorServerCertificateHasBadDate:
+            case NSURLErrorServerCertificateUntrusted:
+            case NSURLErrorServerCertificateHasUnknownRoot:
+            case NSURLErrorServerCertificateNotYetValid:
+                return LCLocalized(@"The server certificate is not trusted.");
+            case NSURLErrorAppTransportSecurityRequiresSecureConnection:
+                return LCLocalized(@"A secure connection is required.");
+            case NSURLErrorDataNotAllowed:
+            case NSURLErrorCallIsActive:
+                return LCLocalized(@"Mobile data is not allowed for this request.");
+            case NSURLErrorFileDoesNotExist:
+                return LCLocalized(@"The file could not be found.");
+            case NSURLErrorNoPermissionsToReadFile:
+                return LCLocalized(@"Permission was denied.");
+            default:
+                return LCLocalizedFormat(@"The network request failed (%ld).",
+                                          (long)error.code);
+        }
+    }
+    if ([domain isEqualToString:NSPOSIXErrorDomain]) {
+        switch (error.code) {
+            case ENOENT: return LCLocalized(@"The file could not be found.");
+            case EACCES:
+            case EPERM: return LCLocalized(@"Permission was denied.");
+            case ENOSPC: return LCLocalized(@"There is not enough storage space.");
+            case EEXIST: return LCLocalized(@"The file already exists.");
+            default: break;
+        }
+    }
+    if ([domain isEqualToString:NSCocoaErrorDomain]) {
+        switch (error.code) {
+            case NSFileNoSuchFileError:
+            case NSFileReadNoSuchFileError:
+                return LCLocalized(@"The file could not be found.");
+            case NSFileReadNoPermissionError:
+            case NSFileWriteNoPermissionError:
+                return LCLocalized(@"Permission was denied.");
+            case NSFileWriteOutOfSpaceError:
+                return LCLocalized(@"There is not enough storage space.");
+            case NSFileWriteFileExistsError:
+                return LCLocalized(@"The file already exists.");
+            case NSPropertyListReadCorruptError:
+            case NSPropertyListWriteInvalidError:
+                return LCLocalized(@"The data could not be read.");
+            default: break;
+        }
+    }
+    NSError *underlying = error.userInfo[NSUnderlyingErrorKey];
+    if ([underlying isKindOfClass:[NSError class]] &&
+        ![domain hasPrefix:@"LCAppUpdater"]) {
+        return LCUpdaterLocalizedErrorMessage(underlying);
+    }
+    NSString *description = error.localizedDescription;
+    if (!description.length) {
+        return LCLocalized(@"Unknown Error");
+    }
+    // Our own errors are already localized at creation. Foreign
+    // (system/host) text is kept only when its script matches the UI
+    // language; otherwise it would mix languages in one sentence.
+    if (![domain hasPrefix:@"LCAppUpdater"]) {
+        BOOL cjk = LCTextContainsCJK(description);
+        if (LCUpdaterUsesEnglish() == cjk) {
+            return LCLocalized(@"The operation could not be completed.");
+        }
+    }
+    return description;
 }
 
 NSString *LCLocalizedFormat(NSString *format, ...) {

@@ -163,14 +163,10 @@ static NSString *LCUpdaterFormatRetryDate(NSDate *date) {
     if (!date) {
         return @"";
     }
-    static NSDateFormatter *formatter;
-    static dispatch_once_t once;
-    dispatch_once(&once, ^{
-        formatter = [[NSDateFormatter alloc] init];
-        formatter.locale = [NSLocale localeWithLocaleIdentifier:LCUpdaterUsesEnglish() ? @"en_US" : @"zh_CN"];
-        formatter.dateStyle = NSDateFormatterShortStyle;
-        formatter.timeStyle = NSDateFormatterShortStyle;
-    });
+    NSDateFormatter *formatter = [[NSDateFormatter alloc] init];
+    formatter.locale = LCUpdaterUILocale();
+    formatter.dateStyle = NSDateFormatterShortStyle;
+    formatter.timeStyle = NSDateFormatterShortStyle;
     return [formatter stringFromDate:date];
 }
 
@@ -211,7 +207,7 @@ static NSError *LCUpdaterArchiveRemovalError(NSError *rawError) {
         case LCUpdaterArchiveDeleteFailureOther:
         case LCUpdaterArchiveDeleteFailureNone:
         default: {
-            NSString *detail = rawError.localizedDescription ?: LCLocalized(@"Unknown Error");
+            NSString *detail = LCUpdaterLocalizedErrorMessage(rawError) ?: LCLocalized(@"Unknown Error");
             return LCUpdaterArchiveDeleteError(LCUpdaterAppDownloadsDeleteErrorFailed,
                                                LCLocalizedFormat(@"Could not delete the IPA: %@. Please try again later.", detail),
                                                rawError);
@@ -1164,7 +1160,7 @@ willPerformHTTPRedirection:(NSHTTPURLResponse *)response
                 [_handoffs removeObjectForKey:path];
                 changed = YES;
                 LCUpdaterLog(@"Auto-delete failed; retained file and released handoff: %@ (%@)",
-                             path.lastPathComponent, rawError.localizedDescription ?: @"unknown error");
+                             path.lastPathComponent, LCUpdaterLocalizedErrorMessage(rawError) ?: @"unknown error");
             }
         }
     }
@@ -1212,12 +1208,12 @@ willPerformHTTPRedirection:(NSHTTPURLResponse *)response
     if (error) {
         download.state = ([error.domain isEqualToString:@"LCAppUpdater.AppDownloads"] && error.code == -999)
             ? LCUpdaterAppDownloadStateCancelled : LCUpdaterAppDownloadStateFailed;
-        download.errorMessage = error.localizedDescription;
+        download.errorMessage = LCUpdaterLocalizedErrorMessage(error);
         if (download.state == LCUpdaterAppDownloadStateCancelled) {
             [_downloads removeObject:download];
             LCUpdaterLog(@"Download cancelled: %@ %@", download.appName, download.version);
         } else {
-            LCUpdaterLog(@"Download failed: %@ %@ (%@)", download.appName, download.version, error.localizedDescription);
+            LCUpdaterLog(@"Download failed: %@ %@ (%@)", download.appName, download.version, LCUpdaterLocalizedErrorMessage(error));
         }
     } else {
         download.state = LCUpdaterAppDownloadStateFinished;
@@ -1939,7 +1935,7 @@ didCompleteWithError:(nullable NSError *)error {
                 [self completeDownload:download archivedFileURL:nil error:LCUpdaterDownloadCancelledError()];
             } else {
                 NSHTTPURLResponse *http = [task.response isKindOfClass:[NSHTTPURLResponse class]] ? (NSHTTPURLResponse *)task.response : nil;
-                NSString *message = error.localizedDescription;
+                NSString *message = LCUpdaterLocalizedErrorMessage(error);
                 if (http && http.statusCode >= 400) {
                     message = LCLocalizedFormat(@"Download failed (HTTP %ld).", (long)http.statusCode);
                 }
@@ -1999,7 +1995,7 @@ didCompleteWithError:(nullable NSError *)error {
         } else if (LCUpdaterClassifyArchiveDeleteError(rawError) == LCUpdaterArchiveDeleteFailureNotFound) {
             [self removeArchiveIndexForFileName:entry.path.lastPathComponent];
         } else {
-            LCUpdaterLog(@"Archive prune failed: %@ (%@)", entry.path.lastPathComponent, rawError.localizedDescription ?: @"unknown error");
+            LCUpdaterLog(@"Archive prune failed: %@ (%@)", entry.path.lastPathComponent, LCUpdaterLocalizedErrorMessage(rawError) ?: @"unknown error");
         }
     }
 }
@@ -2056,7 +2052,7 @@ didCompleteWithError:(nullable NSError *)error {
                     [self persistHandoffsOnQueue];
                     changed = YES;
                 } else {
-                    LCUpdaterLog(@"Archive delete failed: %@ (%@)", key.lastPathComponent, rawError.localizedDescription ?: @"unknown error");
+                    LCUpdaterLog(@"Archive delete failed: %@ (%@)", key.lastPathComponent, LCUpdaterLocalizedErrorMessage(rawError) ?: @"unknown error");
                     if (handoff.completed && failure != LCUpdaterArchiveDeleteFailureBusy) {
                         [_handoffs removeObjectForKey:key];
                         [self persistHandoffsOnQueue];
@@ -2117,7 +2113,7 @@ didCompleteWithError:(nullable NSError *)error {
         if (!valid) {
             LCUpdaterLog(@"Archive verification failed: %@ (%@)",
                          path.lastPathComponent,
-                         verifyError.localizedDescription ?: @"unsupported content");
+                         LCUpdaterLocalizedErrorMessage(verifyError) ?: @"unsupported content");
         }
         if (completion) {
             dispatch_async(dispatch_get_main_queue(), ^{
@@ -2214,7 +2210,7 @@ didCompleteWithError:(nullable NSError *)error {
                 }
             } else {
                 NSError *localized = LCUpdaterArchiveRemovalError(rawError);
-                [skipped addObject:LCLocalizedFormat(@"%@: %@", item.fileName, localized.localizedDescription)];
+                [skipped addObject:LCLocalizedFormat(@"%@: %@", item.fileName, LCUpdaterLocalizedErrorMessage(localized))];
             }
         }
         if (handoffsChanged) {

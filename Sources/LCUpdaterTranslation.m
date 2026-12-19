@@ -2,6 +2,7 @@
 // Copyright (c) 2026 LCAppUpdater contributors. MIT License.
 
 #import "LCUpdaterTranslation.h"
+#import "LCUpdaterLocalization.h"
 #import <CommonCrypto/CommonDigest.h>
 #import <Security/Security.h>
 
@@ -475,12 +476,12 @@ static NSString *LCAPIErrorMessage(NSDictionary *parsed) {
         return nil;
     }
     if ([error isKindOfClass:[NSDictionary class]]) {
-        return LCTrimmed(error[@"message"]) ?: @"API error";
+        return LCTrimmed(error[@"message"]) ?: LCLocalized(@"API error");
     }
     if ([error isKindOfClass:[NSString class]]) {
-        return LCTrimmed(error) ?: @"API error";
+        return LCTrimmed(error) ?: LCLocalized(@"API error");
     }
-    return @"API error";
+    return LCLocalized(@"API error");
 }
 
 NSString *LCUpdaterTranslationParseResponse(NSData *data,
@@ -488,7 +489,7 @@ NSString *LCUpdaterTranslationParseResponse(NSData *data,
     id parsed = LCParseJSON(data);
     if (![parsed isKindOfClass:[NSDictionary class]]) {
         if (errorMessage) {
-            *errorMessage = @"Invalid response";
+            *errorMessage = LCLocalized(@"Invalid response");
         }
         return nil;
     }
@@ -502,20 +503,20 @@ NSString *LCUpdaterTranslationParseResponse(NSData *data,
     id choices = parsed[@"choices"];
     if (![choices isKindOfClass:[NSArray class]]) {
         if (errorMessage) {
-            *errorMessage = @"Invalid response";
+            *errorMessage = LCLocalized(@"Invalid response");
         }
         return nil;
     }
     if (!((NSArray *)choices).count) {
         if (errorMessage) {
-            *errorMessage = @"Empty translation";
+            *errorMessage = LCLocalized(@"Empty translation");
         }
         return nil;
     }
     id first = ((NSArray *)choices).firstObject;
     if (![first isKindOfClass:[NSDictionary class]]) {
         if (errorMessage) {
-            *errorMessage = @"Invalid response";
+            *errorMessage = LCLocalized(@"Invalid response");
         }
         return nil;
     }
@@ -532,7 +533,7 @@ NSString *LCUpdaterTranslationParseResponse(NSData *data,
     id message = first[@"message"];
     if (![message isKindOfClass:[NSDictionary class]]) {
         if (errorMessage) {
-            *errorMessage = @"Invalid response";
+            *errorMessage = LCLocalized(@"Invalid response");
         }
         return nil;
     }
@@ -560,12 +561,12 @@ NSString *LCUpdaterTranslationParseResponse(NSData *data,
         text = LCTrimmed(joined);
     } else if (content && ![content isKindOfClass:[NSNull class]]) {
         if (errorMessage) {
-            *errorMessage = @"Invalid response";
+            *errorMessage = LCLocalized(@"Invalid response");
         }
         return nil;
     }
     if (!text && errorMessage) {
-        *errorMessage = @"Empty translation";
+        *errorMessage = LCLocalized(@"Empty translation");
     }
     return text;
 }
@@ -575,7 +576,7 @@ NSArray<NSString *> *LCUpdaterTranslationParseModels(NSData *data,
     id parsed = LCParseJSON(data);
     if (![parsed isKindOfClass:[NSDictionary class]]) {
         if (errorMessage) {
-            *errorMessage = @"Invalid response";
+            *errorMessage = LCLocalized(@"Invalid response");
         }
         return nil;
     }
@@ -589,7 +590,7 @@ NSArray<NSString *> *LCUpdaterTranslationParseModels(NSData *data,
     id entries = parsed[@"data"];
     if (![entries isKindOfClass:[NSArray class]]) {
         if (errorMessage) {
-            *errorMessage = @"Invalid response";
+            *errorMessage = LCLocalized(@"Invalid response");
         }
         return nil;
     }
@@ -605,7 +606,7 @@ NSArray<NSString *> *LCUpdaterTranslationParseModels(NSData *data,
     }
     if (!models.count) {
         if (errorMessage) {
-            *errorMessage = @"No models returned";
+            *errorMessage = LCLocalized(@"No models returned");
         }
         return nil;
     }
@@ -618,13 +619,13 @@ NSArray<NSString *> *LCUpdaterTranslationParseModels(NSData *data,
 static NSString *LCFailureMessage(NSInteger status, NSString *detail) {
     // Generic parse failures add nothing next to the status; only
     // the API's own error text is worth appending.
-    if ([detail isEqualToString:@"Invalid response"] ||
-        [detail isEqualToString:@"Empty translation"] ||
-        [detail isEqualToString:@"No models returned"]) {
+    if ([detail isEqualToString:LCLocalized(@"Invalid response")] ||
+        [detail isEqualToString:LCLocalized(@"Empty translation")] ||
+        [detail isEqualToString:LCLocalized(@"No models returned")]) {
         detail = nil;
     }
     if (status < 0) {
-        return detail.length ? detail : @"Invalid response";
+        return detail.length ? detail : LCLocalized(@"Invalid response");
     }
     return [NSString stringWithFormat:@"HTTP %ld%@",
         (long)status,
@@ -646,12 +647,12 @@ void LCUpdaterTranslationFetchModels(
     // with a different host.
     NSString *base = LCUpdaterTranslationBaseURL();
     if (!base) {
-        finish(nil, @"No API base URL configured");
+        finish(nil, LCLocalized(@"No API base URL configured"));
         return;
     }
     NSString *apiKey = LCUpdaterTranslationAPIKeyRead();
     if (!apiKey) {
-        finish(nil, @"No API key configured");
+        finish(nil, LCLocalized(@"No API key configured"));
         return;
     }
     NSString *modelsBase = LCStripTrailingSlashes(base);
@@ -662,7 +663,7 @@ void LCUpdaterTranslationFetchModels(
     NSURL *url = LCValidatedBaseURL(
         [modelsBase stringByAppendingString:@"/models"]);
     if (!url) {
-        finish(nil, @"Invalid API base URL");
+        finish(nil, LCLocalized(@"Invalid API base URL"));
         return;
     }
     NSMutableURLRequest *request = [NSMutableURLRequest requestWithURL:url];
@@ -675,7 +676,7 @@ void LCUpdaterTranslationFetchModels(
                             NSError *networkError) {
         [session finishTasksAndInvalidate];
         if (networkError) {
-            finish(nil, networkError.localizedDescription);
+            finish(nil, LCUpdaterLocalizedErrorMessage(networkError));
             return;
         }
         NSInteger status = LCHTTPStatus(response);
@@ -687,7 +688,7 @@ void LCUpdaterTranslationFetchModels(
             return;
         }
         if (!models) {
-            finish(nil, parseError ?: @"Invalid response");
+            finish(nil, parseError ?: LCLocalized(@"Invalid response"));
             return;
         }
         finish(models, nil);
@@ -895,7 +896,7 @@ static void LCTranslateChunk(NSString *chunk, NSURL *endpoint,
                             NSError *networkError) {
         [session finishTasksAndInvalidate];
         if (networkError) {
-            completion(nil, networkError.localizedDescription);
+            completion(nil, LCUpdaterLocalizedErrorMessage(networkError));
             return;
         }
         NSInteger status = LCHTTPStatus(response);
@@ -937,7 +938,7 @@ static void LCTranslateChunk(NSString *chunk, NSURL *endpoint,
                     return;
                 }
             }
-            completion(nil, parseError ?: @"Empty translation");
+            completion(nil, parseError ?: LCLocalized(@"Empty translation"));
             return;
         }
         completion(translated, nil);
@@ -955,7 +956,7 @@ void LCUpdaterTranslateText(NSString *text, NSString *targetLanguage,
         });
     };
     if (!text.length) {
-        finish(nil, @"Nothing to translate");
+        finish(nil, LCLocalized(@"Nothing to translate"));
         return;
     }
     // Capture provider/base/key/model now: a settings change
@@ -965,7 +966,7 @@ void LCUpdaterTranslateText(NSString *text, NSString *targetLanguage,
     NSString *base = LCUpdaterTranslationBaseURL();
     NSString *model = LCUpdaterTranslationModel();
     if (!model) {
-        finish(nil, @"No model configured");
+        finish(nil, LCLocalized(@"No model configured"));
         return;
     }
     NSString *cached = LCTrimmed(LCLoadCache()[
@@ -975,17 +976,17 @@ void LCUpdaterTranslateText(NSString *text, NSString *targetLanguage,
         return;
     }
     if (!base) {
-        finish(nil, @"No API base URL configured");
+        finish(nil, LCLocalized(@"No API base URL configured"));
         return;
     }
     NSString *apiKey = LCUpdaterTranslationAPIKeyRead();
     if (!apiKey) {
-        finish(nil, @"No API key configured");
+        finish(nil, LCLocalized(@"No API key configured"));
         return;
     }
     NSURL *endpoint = LCUpdaterTranslationEndpoint(base);
     if (!endpoint) {
-        finish(nil, @"Invalid API base URL");
+        finish(nil, LCLocalized(@"Invalid API base URL"));
         return;
     }
     NSArray<NSString *> *chunks = LCUpdaterTranslationChunks(text, 4000);
@@ -997,7 +998,7 @@ void LCUpdaterTranslateText(NSString *text, NSString *targetLanguage,
             NSString *translated =
                 [parts componentsJoinedByString:@"\n\n"];
             if (!translated.length) {
-                finish(nil, @"Empty translation");
+                finish(nil, LCLocalized(@"Empty translation"));
                 return;
             }
             LCStoreTranslation(text, targetLanguage, provider, model,

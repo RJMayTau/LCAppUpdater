@@ -9,6 +9,10 @@ Chinese, kept in the language they were originally written in.
 ## Unreleased (development) / 未发布（开发版）
 
 - Latest stable release: 1.5.23.
+- **1.5.24-beta.1**：修复中英文夹杂——系统错误（NSURLError 等）此前按
+  设备语言显示（如英文界面出现「似乎已断开与互联网的连接」），现按界面
+  语言映射；翻译模块硬编码英文错误、系统 Done/Cancel 按钮、日期格式
+  缓存旧语言一并修复。
 - Beta builds are published as GitHub prereleases and are only offered to
   users who enable the beta channel in Settings (see README).
 

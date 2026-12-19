@@ -145,7 +145,7 @@ void LCUpdaterRequestUpdateNotificationPermission(
         completionHandler:^(BOOL granted, NSError * _Nullable error) {
             if (error) {
                 LCUpdaterLog(@"Notification permission request failed: %@",
-                             error.localizedDescription);
+                             LCUpdaterLocalizedErrorMessage(error));
             }
             dispatch_async(dispatch_get_main_queue(), ^{
                 if (completion) {
@@ -435,7 +435,7 @@ static void LCUpdaterEvaluateUpdateNotificationNow(void) {
                         if (error) {
                             LCUpdaterLog(
                                 @"Update notification failed: %@",
-                                error.localizedDescription);
+                                LCUpdaterLocalizedErrorMessage(error));
                         } else {
                             [[NSUserDefaults standardUserDefaults]
                                 setObject:fingerprint

@@ -374,7 +374,7 @@ static UIImage *LCLoadAppIcon(NSString *bundlePath, NSDictionary *info) {
         NSFileManager *fm = [NSFileManager defaultManager];
         NSError *error = nil;
         if (![fm removeItemAtPath:app.bundlePath error:&error]) {
-            NSString *message = error.localizedDescription ?: LCLocalized(@"Could not delete the app files.");
+            NSString *message = LCUpdaterLocalizedErrorMessage(error) ?: LCLocalized(@"Could not delete the app files.");
             dispatch_async(dispatch_get_main_queue(), ^{ completion(NO, message); });
             return;
         }
@@ -615,8 +615,8 @@ static NSString * const kUnlockedSourcesKey = @"LCAppUpdaterUnlockedSources";
         BOOL success = LCUpdaterParseUnlockResponseWithStatus(
             data, response ? response.statusCode : 0, &message);
         if (!success && !message.length) {
-            message = error.localizedDescription.length
-                ? error.localizedDescription
+            message = LCUpdaterLocalizedErrorMessage(error).length
+                ? LCUpdaterLocalizedErrorMessage(error)
                 : LCLocalized(@"Unlock failed. Check the code and try again.");
         }
         if (success) {
@@ -1961,7 +1961,7 @@ static NSString * const kSourceHealthDefaultsKey =
             data = cached;
             fromCache = YES;
         } else {
-            status.errorMessage = error.localizedDescription ?: LCLocalized(@"Unable to download the source.");
+            status.errorMessage = LCUpdaterLocalizedErrorMessage(error) ?: LCLocalized(@"Unable to download the source.");
             LCUpdaterLog(@"JSON source failed: %@", LCUpdaterDiagnosticSourceOrigin(url));
             [self recordHealthForStatus:status success:NO date:[NSDate date]];
             return @[];
@@ -1986,8 +1986,8 @@ static NSString * const kSourceHealthDefaultsKey =
                 // empty source as a success. When the cache was reached
                 // because the network fetch failed, that failure is the
                 // real cause — report it, not the wrapper.
-                decodeFailure = (fromCache && error.localizedDescription.length)
-                    ? error.localizedDescription
+                decodeFailure = (fromCache && LCUpdaterLocalizedErrorMessage(error).length)
+                    ? LCUpdaterLocalizedErrorMessage(error)
                     : LCLocalized(@"This wrapped source could not be re-fetched without its signature.");
                 break;
             }
@@ -2006,8 +2006,8 @@ static NSString * const kSourceHealthDefaultsKey =
                                           cachePolicy:cachePolicy
                                              response:&reResponse error:&reError];
             if (!reData.length || reError || reResponse.statusCode >= 400) {
-                NSString *detail = reError.localizedDescription.length
-                    ? reError.localizedDescription
+                NSString *detail = LCUpdaterLocalizedErrorMessage(reError).length
+                    ? LCUpdaterLocalizedErrorMessage(reError)
                     : (reResponse.statusCode >= 400
                         ? [NSString stringWithFormat:@"HTTP %ld", (long)reResponse.statusCode]
                         : LCLocalized(@"Empty response."));
@@ -2097,8 +2097,8 @@ static NSString * const kSourceHealthDefaultsKey =
         if (error) {
             // error already says why (network, decode, or parse);
             // prefixing a guessed cause duplicated or mislabelled it.
-            status.errorMessage = error.localizedDescription.length
-                ? LCLocalizedFormat(@"Using cache. %@", error.localizedDescription)
+            status.errorMessage = LCUpdaterLocalizedErrorMessage(error).length
+                ? LCLocalizedFormat(@"Using cache. %@", LCUpdaterLocalizedErrorMessage(error))
                 : LCLocalized(@"Using cache.");
             [self recordHealthForStatus:status success:NO date:[NSDate date]];
         }
@@ -2208,7 +2208,7 @@ static NSString * const kSourceHealthDefaultsKey =
             data = cached;
             fromCache = YES;
         } else {
-            status.errorMessage = error.localizedDescription ?: LCLocalized(@"Unable to fetch GitHub Releases.");
+            status.errorMessage = LCUpdaterLocalizedErrorMessage(error) ?: LCLocalized(@"Unable to fetch GitHub Releases.");
             LCUpdaterLog(@"GitHub source failed: %@ (%@)", repo.fullName, status.errorMessage);
             [self recordHealthForStatus:status success:NO date:[NSDate date]];
             return @[];
@@ -2228,8 +2228,8 @@ static NSString * const kSourceHealthDefaultsKey =
     status.lastRefresh = [NSDate date];
     if (fromCache) {
         if (error) {
-            status.errorMessage = error.localizedDescription.length
-                ? LCLocalizedFormat(@"Using cache. %@", error.localizedDescription)
+            status.errorMessage = LCUpdaterLocalizedErrorMessage(error).length
+                ? LCLocalizedFormat(@"Using cache. %@", LCUpdaterLocalizedErrorMessage(error))
                 : LCLocalized(@"Using cache.");
             [self recordHealthForStatus:status success:NO date:[NSDate date]];
         }

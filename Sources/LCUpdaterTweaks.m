@@ -769,7 +769,7 @@ static NSString * const LCUpdaterTweakOriginalSHA256DefaultsKey = @"LCAppUpdater
             if (success) {
                 done(YES, nil);
             } else {
-                done(NO, signError.localizedDescription ?: LCLocalized(@"Signing failed."));
+                done(NO, LCUpdaterLocalizedErrorMessage(signError) ?: LCLocalized(@"Signing failed."));
             }
         });
     } @catch (NSException *exception) {
@@ -1486,7 +1486,7 @@ static NSString *LCUpdaterVersionFromFileName(NSString *fileName) {
     BOOL needsRestart = item.isGlobal;
     // Same date+time format as the Manage page's backup row.
     NSDateFormatter *formatter = [[NSDateFormatter alloc] init];
-    formatter.locale = [NSLocale localeWithLocaleIdentifier:LCUpdaterUsesEnglish() ? @"en_US" : @"zh_CN"];
+    formatter.locale = LCUpdaterUILocale();
     formatter.dateStyle = NSDateFormatterMediumStyle;
     formatter.timeStyle = NSDateFormatterShortStyle;
     NSString *label = [formatter stringFromDate:backupDate ?: [NSDate date]];
@@ -1598,7 +1598,7 @@ static NSString *LCUpdaterVersionFromFileName(NSString *fileName) {
     }
     [[LCUpdaterSelfUpdate sharedUpdater] downloadDataFromURL:url accept:@"*/*" completion:^(NSData *data, NSInteger status, NSError *error) {
         if (error || status >= 400 || !data.length) {
-            done(NO, error.localizedDescription ?: LCLocalizedFormat(@"Download failed (HTTP %ld).", (long)status));
+            done(NO, LCUpdaterLocalizedErrorMessage(error) ?: LCLocalizedFormat(@"Download failed (HTTP %ld).", (long)status));
             return;
         }
         NSString *sha = nil;
@@ -1614,7 +1614,7 @@ static NSString *LCUpdaterVersionFromFileName(NSString *fileName) {
             NSError *debError = nil;
             NSArray<NSString *> *extracted = LCUpdaterDebExtractDylibs(data, &debError);
             if (!extracted) {
-                NSString *message = debError.localizedDescription;
+                NSString *message = LCUpdaterLocalizedErrorMessage(debError);
                 done(NO, message.length ? message : LCLocalized(@"Could not extract the .deb file."));
                 return;
             }
@@ -1700,7 +1700,7 @@ static NSString *LCUpdaterVersionFromFileName(NSString *fileName) {
     NSString *accept = info.releaseInfo.apiAssetURL ? @"application/octet-stream" : @"*/*";
     [[LCUpdaterSelfUpdate sharedUpdater] downloadDataFromURL:assetURL accept:accept completion:^(NSData *data, NSInteger status, NSError *error) {
         if (error || status >= 400 || !data.length) {
-            done(NO, error.localizedDescription ?: LCLocalizedFormat(@"Download failed (HTTP %ld).", (long)status));
+            done(NO, LCUpdaterLocalizedErrorMessage(error) ?: LCLocalizedFormat(@"Download failed (HTTP %ld).", (long)status));
             return;
         }
         if (!LCUpdaterDataIsMachODylib(data)) {
@@ -1813,7 +1813,7 @@ static NSString *LCUpdaterVersionFromFileName(NSString *fileName) {
                           completion:^(NSUInteger installedCount, NSError *installError) {
             [[NSFileManager defaultManager] removeItemAtPath:tempDir error:nil];
             if (installError) {
-                done(NO, installError.localizedDescription, NO);
+                done(NO, LCUpdaterLocalizedErrorMessage(installError), NO);
                 return;
             }
             NSString *message = installedCount == 1

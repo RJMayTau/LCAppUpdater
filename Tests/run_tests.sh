@@ -213,7 +213,7 @@ xcrun clang \
   -framework Foundation \
   -framework Security \
   -I "$ROOT/Sources" \
-  "$ROOT/Sources/LCUpdaterTranslation.m" \
+  "$ROOT/Sources/LCUpdaterTranslation.m" "$ROOT/Sources/LCUpdaterLocalization.m" \
   "$ROOT/Tests/LCUpdaterTranslationTests.m" \
   -o "$TRANSLATION_OUT"
 
@@ -236,3 +236,9 @@ xcrun clang -fobjc-arc -framework Foundation -I "$ROOT/Sources" \
   "$ROOT/Sources/LCUpdaterDownloadSpeedPolicy.m" "$ROOT/Sources/LCUpdaterIPAInfo.m" \
   "$ROOT/Tests/LCUpdaterSpeedIPAInfoTests.m" -lz -o "$SPEED_IPA_OUT"
 "$SPEED_IPA_OUT"
+
+LOCALIZATION_OUT="${TMPDIR:-/tmp}/lcappupdater-localization-tests"
+xcrun clang -fobjc-arc -framework Foundation -I "$ROOT/Sources" \
+  "$ROOT/Sources/LCUpdaterLocalization.m" \
+  "$ROOT/Tests/LCUpdaterLocalizationTests.m" -o "$LOCALIZATION_OUT"
+"$LOCALIZATION_OUT"

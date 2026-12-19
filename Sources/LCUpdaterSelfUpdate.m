@@ -682,7 +682,7 @@ static NSArray<NSDictionary *> *LCUpdaterDylibAssetsInReleaseJSON(NSDictionary *
                     LCUpdaterLog(@"Plugin update check (beta): %@",
                                  info.isNewer ? [NSString stringWithFormat:@"newer version %@", info.version] : @"up to date");
                 } else if (err) {
-                    LCUpdaterLog(@"Plugin update check (beta) failed: %@", err.localizedDescription);
+                    LCUpdaterLog(@"Plugin update check (beta) failed: %@", LCUpdaterLocalizedErrorMessage(err));
                 }
                 [self finishCheckWithInfo:info error:err channelAtStart:channelAtStart];
             }];
@@ -694,7 +694,7 @@ static NSArray<NSDictionary *> *LCUpdaterDylibAssetsInReleaseJSON(NSDictionary *
                 if (info) {
                     LCUpdaterLog(@"Plugin update check: %@", info.isNewer ? [NSString stringWithFormat:@"newer version %@", info.version] : @"up to date");
                 } else if (err) {
-                    LCUpdaterLog(@"Plugin update check failed: %@", err.localizedDescription);
+                    LCUpdaterLog(@"Plugin update check failed: %@", LCUpdaterLocalizedErrorMessage(err));
                 }
                 [self finishCheckWithInfo:info error:err channelAtStart:channelAtStart];
             };
@@ -1238,7 +1238,7 @@ static NSArray<NSDictionary *> *LCUpdaterDylibAssetsInReleaseJSON(NSDictionary *
         strongSelf->_installSession = nil;
         if (error || http.statusCode >= 400 || data.length == 0) {
             BOOL token = [[LCUpdaterService sharedService] gitHubToken].length > 0;
-            NSString *message = error.localizedDescription ?: [strongSelf messageForStatus:http.statusCode tokenPresent:token];
+            NSString *message = LCUpdaterLocalizedErrorMessage(error) ?: [strongSelf messageForStatus:http.statusCode tokenPresent:token];
             done(NO, message, NO);
             return;
         }
@@ -1358,13 +1358,13 @@ static NSArray<NSDictionary *> *LCUpdaterDylibAssetsInReleaseJSON(NSDictionary *
     NSString *temporary = [destination stringByAppendingFormat:@".%@.tmp", NSUUID.UUID.UUIDString];
     NSError *ioError = nil;
     if (![fm copyItemAtPath:destination toPath:backup error:&ioError]) {
-        completion(NO, ioError.localizedDescription ?: LCLocalized(@"Unable to back up the current tweak. Update cancelled."), NO);
+        completion(NO, LCUpdaterLocalizedErrorMessage(ioError) ?: LCLocalized(@"Unable to back up the current tweak. Update cancelled."), NO);
         return;
     }
     if (![binary writeToFile:temporary options:NSDataWritingAtomic error:&ioError]) {
         [fm removeItemAtPath:backup error:nil];
         [fm removeItemAtPath:temporary error:nil];
-        completion(NO, ioError.localizedDescription ?: LCLocalized(@"Unable to write the temporary file."), NO);
+        completion(NO, LCUpdaterLocalizedErrorMessage(ioError) ?: LCLocalized(@"Unable to write the temporary file."), NO);
         return;
     }
     struct stat info;
@@ -1401,7 +1401,7 @@ static NSArray<NSDictionary *> *LCUpdaterDylibAssetsInReleaseJSON(NSDictionary *
                 return;
             }
             [fm removeItemAtPath:backup error:nil];
-            completion(NO, LCLocalizedFormat(@"Automatic signing failed. The old plugin was restored. %@", signError.localizedDescription ?: LCLocalized(@"Check LiveContainer's signing certificate.")), NO);
+            completion(NO, LCLocalizedFormat(@"Automatic signing failed. The old plugin was restored. %@", LCUpdaterLocalizedErrorMessage(signError) ?: LCLocalized(@"Check LiveContainer's signing certificate.")), NO);
         });
     };
     @try {
