@@ -1221,6 +1221,14 @@ static NSString * const kSourceHealthDefaultsKey =
                     NSString *lastError = LCSafeString(dropped[@"lastError"]);
                     if (lastError.length) {
                         survivor[@"lastError"] = lastError;
+                        NSString *tag =
+                            LCSafeString(dropped[@"lastErrorLanguage"]);
+                        if (tag.length) {
+                            survivor[@"lastErrorLanguage"] = tag;
+                        } else {
+                            [survivor removeObjectForKey:
+                                @"lastErrorLanguage"];
+                        }
                     }
                 }
             }
@@ -1228,6 +1236,10 @@ static NSString * const kSourceHealthDefaultsKey =
         if (!survivor[@"lastError"] &&
             LCSafeString(dropped[@"lastError"]).length) {
             survivor[@"lastError"] = dropped[@"lastError"];
+            NSString *tag = LCSafeString(dropped[@"lastErrorLanguage"]);
+            if (tag.length) {
+                survivor[@"lastErrorLanguage"] = tag;
+            }
         }
         all[survivorKey] = survivor;
         [all removeObjectForKey:droppedKey];
@@ -1270,7 +1282,16 @@ static NSString * const kSourceHealthDefaultsKey =
              NSOrderedDescending)) {
         NSString *lastError = LCSafeString(entry[@"lastError"]);
         if (lastError.length) {
-            status.errorMessage = lastError;
+            // Stored text was localized when recorded; after a
+            // language switch (or from a build that stored
+            // device-language text) it would mix languages, so only
+            // restore it when its language tag matches the UI.
+            NSString *tag = LCSafeString(entry[@"lastErrorLanguage"]);
+            BOOL matches = [tag isEqualToString:
+                LCUpdaterUsesEnglish() ? @"en" : @"zh"];
+            status.errorMessage = matches
+                ? lastError
+                : LCLocalized(@"This source failed to load");
             if (status.apps.count > 0) {
                 status.usedCache = YES;
             }
@@ -1301,6 +1322,8 @@ static NSString * const kSourceHealthDefaultsKey =
             @(date.timeIntervalSince1970);
         if (!success && status.errorMessage.length) {
             entry[@"lastError"] = status.errorMessage;
+            entry[@"lastErrorLanguage"] =
+                LCUpdaterUsesEnglish() ? @"en" : @"zh";
         }
         all[key] = entry;
         [[self defaults] setObject:all forKey:kSourceHealthDefaultsKey];

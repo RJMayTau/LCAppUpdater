@@ -9380,6 +9380,13 @@ static void LCUpdaterApplySearchSuggestions(UISearchController *search) {
     LCUpdaterApplySearchSuggestions(_search);
     _search.obscuresBackgroundDuringPresentation = NO;
     _search.automaticallyShowsCancelButton = YES;
+    // System Cancel title follows the device language; pin it to
+    // the UI language like the Done/Cancel bar buttons.
+    @try {
+        [_search.searchBar setValue:LCLocalized(@"Cancel")
+                             forKey:@"cancelButtonText"];
+    } @catch (__unused NSException *exception) {
+    }
     _search.searchBar.placeholder = LCLocalized(@"Search apps, bundle IDs, or sources");
     _search.searchBar.searchBarStyle = UISearchBarStyleMinimal;
     self.navigationItem.searchController = _search;
@@ -11941,6 +11948,13 @@ static NSString *LCUpdaterBrowseEntryStableKey(LCSourceApp *app) {
     LCUpdaterApplySearchSuggestions(_search);
     _search.obscuresBackgroundDuringPresentation = NO;
     _search.automaticallyShowsCancelButton = YES;
+    // System Cancel title follows the device language; pin it to
+    // the UI language like the Done/Cancel bar buttons.
+    @try {
+        [_search.searchBar setValue:LCLocalized(@"Cancel")
+                             forKey:@"cancelButtonText"];
+    } @catch (__unused NSException *exception) {
+    }
     _search.searchBar.placeholder = LCLocalized(@"Search apps, bundle IDs, or sources");
     _search.searchBar.searchBarStyle = UISearchBarStyleMinimal;
     self.navigationItem.searchController = _search;
