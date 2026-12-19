@@ -125,8 +125,9 @@ int main(void) {
                 @{@"com.baselined.y": @{@"version": @"1.0"}},
                 @[@[@"com.baselined", @"com.baselined.y"],
                   @[@"com.dual", @"com.dual.y"]]);
-        CHECK([stillAwaiting
-                  isEqual:@[@"com.waiting", @"com.dual"]],
+        NSArray *expectedAwaiting =
+            @[@"com.waiting", @"com.dual"];
+        CHECK([stillAwaiting isEqual:expectedAwaiting],
               "restore keeps only still-followed unbaselined pending");
 
         // Identities.
