@@ -362,6 +362,7 @@ BOOL LCUpdaterUnlockRecoveryShouldMarkForAppFacts(
     NSArray<NSDictionary *> *appFacts,
     NSString *bundleIdentifier,
     NSString *targetName,
+    BOOL targetWasLockedUndownloadable,
     BOOL *outTargetPresent,
     BOOL *outAnyLockedPresent) {
     NSString *bundle = LCUpdaterTrimmed(bundleIdentifier);
@@ -369,7 +370,9 @@ BOOL LCUpdaterUnlockRecoveryShouldMarkForAppFacts(
     BOOL exactPresent = NO;
     BOOL exactDownloadable = NO;
     BOOL nameOnlyPresent = NO;
-    BOOL nameOnlyDownloadable = NO;
+    BOOL nameOnlyLockedDownloadable = NO;
+    BOOL nameOnlyFreeDownloadable = NO;
+    BOOL nameOnlyLockedUndownloadable = NO;
     BOOL anyLockedPresent = NO;
     BOOL anyLockedDownloadable = NO;
     for (id rawFact in appFacts ?: @[]) {
@@ -411,12 +414,19 @@ BOOL LCUpdaterUnlockRecoveryShouldMarkForAppFacts(
         // a locked, still-undownloadable listing beside a
         // free downloadable same-name listing is exactly
         // the still-locked target beside its free twin, so
-        // only a LOCKED downloadable name-only listing
-        // proves recovery (the unlocked state of a locked
-        // app: lock flag kept, downloadURL filled). A free
-        // downloadable name-only listing proves nothing —
-        // it was downloadable before any unlock — and must
-        // not mark the source recovered or gate the redeem.
+        // the free listing alone never proves recovery
+        // while that twin is present. A LOCKED downloadable
+        // listing always proves it (lock flag kept,
+        // downloadURL filled). A free downloadable listing
+        // (server dropped the lock flag on unlock) proves
+        // it only given the known pre-state — the target
+        // the user tapped was locked and undownloadable,
+        // the only state Unlock is offered in — and with
+        // no locked undownloadable twin beside it: then
+        // the listing the UDID fetch shows downloadable is
+        // that target unlocked, and refusing to mark it
+        // left the authorization unpersisted and the source
+        // re-locking on every refresh.
         NSString *name = LCUpdaterTrimmed(fact[@"name"]);
         if (!appBundle.length && name.length &&
             target.length &&
@@ -424,10 +434,18 @@ BOOL LCUpdaterUnlockRecoveryShouldMarkForAppFacts(
                 NSOrderedSame) {
             nameOnlyPresent = YES;
             if (locked && downloadable) {
-                nameOnlyDownloadable = YES;
+                nameOnlyLockedDownloadable = YES;
+            } else if (locked) {
+                nameOnlyLockedUndownloadable = YES;
+            } else if (downloadable) {
+                nameOnlyFreeDownloadable = YES;
             }
         }
     }
+    BOOL nameOnlyDownloadable = nameOnlyLockedDownloadable ||
+        (targetWasLockedUndownloadable &&
+         nameOnlyFreeDownloadable &&
+         !nameOnlyLockedUndownloadable);
     BOOL targetPresent = exactPresent || nameOnlyPresent;
     BOOL targetDownloadable = exactPresent
         ? exactDownloadable : nameOnlyDownloadable;

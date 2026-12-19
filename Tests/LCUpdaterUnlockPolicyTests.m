@@ -184,7 +184,7 @@ int main(void) {
                       @"name": @"Other",
                       @"locked": @YES, @"downloadable": @YES}],
                   @"com.example.app", @"Example",
-                  &factsTargetPresent, &factsAnyLockedPresent) &&
+                  NO, &factsTargetPresent, &factsAnyLockedPresent) &&
                   factsTargetPresent && factsAnyLockedPresent,
               @"exact bundle downloadable marks recovery");
         // Two same-name apps: the exact-bundle target still
@@ -200,7 +200,7 @@ int main(void) {
                       @"name": @"Example",
                       @"locked": @NO, @"downloadable": @YES}],
                   @"com.example.app", @"Example",
-                  &factsTargetPresent, &factsAnyLockedPresent) &&
+                  NO, &factsTargetPresent, &factsAnyLockedPresent) &&
                   factsTargetPresent && factsAnyLockedPresent,
               @"same-name downloadable neighbour does not mark");
         Check(!LCUpdaterUnlockRecoveryShouldMarkForAppFacts(
@@ -210,7 +210,7 @@ int main(void) {
                       @"name": @"Example",
                       @"locked": @YES, @"downloadable": @NO}],
                   @"com.example.app", @"Example",
-                  &factsTargetPresent, &factsAnyLockedPresent) &&
+                  NO, &factsTargetPresent, &factsAnyLockedPresent) &&
                   factsTargetPresent,
               @"blank-bundle same-name does not outrank exact");
         // No exact-bundle app: a blank-bundle same-name
@@ -219,14 +219,14 @@ int main(void) {
                   @[@{@"name": @" example ",
                       @"locked": @YES, @"downloadable": @YES}],
                   @"com.example.app", @"Example",
-                  &factsTargetPresent, &factsAnyLockedPresent) &&
+                  NO, &factsTargetPresent, &factsAnyLockedPresent) &&
                   factsTargetPresent && factsAnyLockedPresent,
               @"blank-bundle name match marks without exact");
         Check(!LCUpdaterUnlockRecoveryShouldMarkForAppFacts(
                   @[@{@"name": @"Example",
                       @"locked": @YES, @"downloadable": @NO}],
                   @"com.example.app", @"Example",
-                  &factsTargetPresent, &factsAnyLockedPresent) &&
+                  NO, &factsTargetPresent, &factsAnyLockedPresent) &&
                   factsTargetPresent && factsAnyLockedPresent,
               @"blank-bundle name match still locked");
         // Blank-bundle name twins: the locked, still-
@@ -241,7 +241,7 @@ int main(void) {
                     @{@"name": @"Example",
                       @"locked": @NO, @"downloadable": @YES}],
                   @"com.example.app", @"Example",
-                  &factsTargetPresent, &factsAnyLockedPresent) &&
+                  NO, &factsTargetPresent, &factsAnyLockedPresent) &&
                   factsTargetPresent && factsAnyLockedPresent,
               @"blank twins: free twin does not mark recovery");
         Check(!LCUpdaterUnlockRecoveryShouldMarkForAppFacts(
@@ -250,20 +250,82 @@ int main(void) {
                     @{@"name": @"Example",
                       @"locked": @YES, @"downloadable": @NO}],
                   nil, @"Example",
-                  &factsTargetPresent, &factsAnyLockedPresent) &&
+                  NO, &factsTargetPresent, &factsAnyLockedPresent) &&
                   factsTargetPresent && factsAnyLockedPresent,
               @"blank twins, blank target bundle: no recovery");
         // A free downloadable blank-bundle name listing
-        // alone proves nothing either: it was downloadable
-        // before any unlock. Only locked + downloadable
-        // (above) is the unlocked state of a locked app.
+        // alone, WITHOUT the known pre-state, proves
+        // nothing: it was downloadable before any unlock.
         Check(!LCUpdaterUnlockRecoveryShouldMarkForAppFacts(
                   @[@{@"name": @"Example",
                       @"locked": @NO, @"downloadable": @YES}],
                   @"com.example.app", @"Example",
-                  &factsTargetPresent, &factsAnyLockedPresent) &&
+                  NO, &factsTargetPresent, &factsAnyLockedPresent) &&
                   factsTargetPresent && !factsAnyLockedPresent,
               @"free blank-bundle name match alone marks nothing");
+        // With the pre-state (Unlock is only offered for a
+        // locked, undownloadable target), the same listing
+        // is a server that dropped lock:"1" on unlock and
+        // filled downloadURL: it proves recovery, so the
+        // authorization persists instead of re-locking.
+        // Blank target bundle ID too.
+        Check(LCUpdaterUnlockRecoveryShouldMarkForAppFacts(
+                  @[@{@"name": @"Example",
+                      @"locked": @NO, @"downloadable": @YES}],
+                  @"com.example.app", @"Example",
+                  YES, &factsTargetPresent, &factsAnyLockedPresent) &&
+                  factsTargetPresent && !factsAnyLockedPresent,
+              @"free blank-bundle marks with locked pre-state");
+        Check(LCUpdaterUnlockRecoveryShouldMarkForAppFacts(
+                  @[@{@"name": @"Example",
+                      @"locked": @NO, @"downloadable": @YES}],
+                  nil, @"Example",
+                  YES, &factsTargetPresent, &factsAnyLockedPresent) &&
+                  factsTargetPresent && !factsAnyLockedPresent,
+              @"free blank-bundle, blank target bundle, pre-state");
+        // The pre-state does not weaken the twin guard: a
+        // locked undownloadable same-name twin beside the
+        // free downloadable one is still the still-locked
+        // target beside its free twin (either order).
+        Check(!LCUpdaterUnlockRecoveryShouldMarkForAppFacts(
+                  @[@{@"name": @"Example",
+                      @"locked": @YES, @"downloadable": @NO},
+                    @{@"name": @"Example",
+                      @"locked": @NO, @"downloadable": @YES}],
+                  @"com.example.app", @"Example",
+                  YES, &factsTargetPresent, &factsAnyLockedPresent) &&
+                  factsTargetPresent && factsAnyLockedPresent,
+              @"pre-state: locked twin still blocks free twin");
+        Check(!LCUpdaterUnlockRecoveryShouldMarkForAppFacts(
+                  @[@{@"name": @"Example",
+                      @"locked": @NO, @"downloadable": @YES},
+                    @{@"name": @"Example",
+                      @"locked": @YES, @"downloadable": @NO}],
+                  nil, @"Example",
+                  YES, &factsTargetPresent, &factsAnyLockedPresent) &&
+                  factsTargetPresent && factsAnyLockedPresent,
+              @"pre-state: locked twin blocks, blank bundle");
+        // Nor does it outrank an exact-bundle still-locked
+        // target beside a free blank-bundle neighbour.
+        Check(!LCUpdaterUnlockRecoveryShouldMarkForAppFacts(
+                  @[@{@"name": @"Example",
+                      @"locked": @NO, @"downloadable": @YES},
+                    @{@"bundleIdentifier": @"com.example.app",
+                      @"name": @"Example",
+                      @"locked": @YES, @"downloadable": @NO}],
+                  @"com.example.app", @"Example",
+                  YES, &factsTargetPresent, &factsAnyLockedPresent) &&
+                  factsTargetPresent && factsAnyLockedPresent,
+              @"pre-state: exact still-locked outranks free name");
+        // A free listing that is not downloadable proves
+        // nothing even with the pre-state.
+        Check(!LCUpdaterUnlockRecoveryShouldMarkForAppFacts(
+                  @[@{@"name": @"Example",
+                      @"locked": @NO, @"downloadable": @NO}],
+                  @"com.example.app", @"Example",
+                  YES, &factsTargetPresent, &factsAnyLockedPresent) &&
+                  factsTargetPresent && !factsAnyLockedPresent,
+              @"pre-state: free undownloadable marks nothing");
         // Locked downloadable twin beside the locked
         // undownloadable one: the locked downloadable
         // listing is the proof.
@@ -273,7 +335,7 @@ int main(void) {
                     @{@"name": @"Example",
                       @"locked": @YES, @"downloadable": @YES}],
                   @"com.example.app", @"Example",
-                  &factsTargetPresent, &factsAnyLockedPresent) &&
+                  NO, &factsTargetPresent, &factsAnyLockedPresent) &&
                   factsTargetPresent && factsAnyLockedPresent,
               @"blank twins: locked downloadable marks recovery");
         // A different-bundle same-name app alone is not the
@@ -284,7 +346,7 @@ int main(void) {
                       @"name": @"Example",
                       @"locked": @NO, @"downloadable": @YES}],
                   @"com.example.app", @"Example",
-                  &factsTargetPresent, &factsAnyLockedPresent) &&
+                  NO, &factsTargetPresent, &factsAnyLockedPresent) &&
                   !factsTargetPresent && !factsAnyLockedPresent,
               @"different-bundle same-name is not target");
         // Target absent entirely: another locked app
@@ -294,12 +356,12 @@ int main(void) {
                       @"name": @"Other",
                       @"locked": @YES, @"downloadable": @YES}],
                   @"com.example.app", @"Example",
-                  &factsTargetPresent, &factsAnyLockedPresent) &&
+                  NO, &factsTargetPresent, &factsAnyLockedPresent) &&
                   !factsTargetPresent && factsAnyLockedPresent,
               @"locked downloadable marks when target absent");
         Check(!LCUpdaterUnlockRecoveryShouldMarkForAppFacts(
                   nil, nil, nil,
-                  &factsTargetPresent, &factsAnyLockedPresent) &&
+                  NO, &factsTargetPresent, &factsAnyLockedPresent) &&
                   !factsTargetPresent && !factsAnyLockedPresent,
               @"blank target and empty payload mark nothing");
 

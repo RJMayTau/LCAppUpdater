@@ -135,12 +135,20 @@ LCUpdaterUnlockPreflightDecision LCUpdaterUnlockPreflightDecide(
 ///   with a blank bundle ID (the listing that has no bundle
 ///   identity of its own to contradict the name). A
 ///   different-bundle same-name app is a different app.
-///   And only a locked downloadable blank-bundle name
-///   listing proves recovery: a locked undownloadable
-///   listing beside a free downloadable same-name twin is
-///   the still-locked target beside its free twin, and a
-///   free listing was downloadable before any unlock, so
-///   it proves nothing either way.
+///   A locked downloadable blank-bundle name listing
+///   proves recovery (lock flag kept, downloadURL filled).
+///   A FREE downloadable one (lock flag dropped on unlock,
+///   downloadURL filled) proves it only with the known
+///   pre-state `targetWasLockedUndownloadable` — Unlock is
+///   only offered for a currently locked, undownloadable
+///   target, so that listing becoming downloadable in the
+///   UDID fetch is the unlock taking effect — and only
+///   when no locked undownloadable same-name twin is
+///   present: that twin beside a free downloadable one is
+///   the still-locked target beside its free twin, which
+///   must never mark recovery or gate the redeem. Without
+///   the pre-state a free listing proves nothing either
+///   way, as it was downloadable before any unlock.
 /// The out params report the resolved target presence and
 /// whether any locked-flagged app is present, for the
 /// preflight's is-this-source gate.
@@ -148,6 +156,7 @@ BOOL LCUpdaterUnlockRecoveryShouldMarkForAppFacts(
     NSArray<NSDictionary *> * _Nullable appFacts,
     NSString * _Nullable bundleIdentifier,
     NSString * _Nullable targetName,
+    BOOL targetWasLockedUndownloadable,
     BOOL * _Nullable outTargetPresent,
     BOOL * _Nullable outAnyLockedPresent);
 

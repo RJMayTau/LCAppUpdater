@@ -23,6 +23,19 @@ Chinese, kept in the language they were originally written in.
   sweeps clockwise: 0% is an empty ring (no round-cap dot), the
   first progress value lands without sweeping in from a full
   ring, and the indeterminate arc also starts at the top.
+  Encrypted/locked sources: the UDID entered in the Unlock
+  dialog is now saved as soon as Unlock is tapped, even when
+  the code fails or the blank-code check cannot confirm the
+  unlock, so it no longer has to be retyped; and blank-code
+  recovery now also recognizes servers that drop the lock
+  flag once unlocked (download URL filled, lock cleared) for
+  listings without a bundle ID, so the unlocked state is
+  saved instead of the source re-locking on every refresh.
+  Settings → source management: tapping into a source now
+  offers search and sorting (Default Order / Recently
+  Updated / Name A–Z, same as Sources) for its app list, and
+  the status dot and JSON/GitHub badge on source rows are
+  vertically centered with the full row.
   - 文件大小：已安装 / 软件源详情页和管理页显示带标签的
     「文件大小」（目标 / 最新可下载版本，无可下载版本时为
     最新版本），版本行在已知大小时也显示。大小来源：软件源
@@ -32,7 +45,15 @@ Chinese, kept in the language they were originally written in.
     IPA 实际大小；未知时不显示，不估算。下载进度环从
     12 点方向开始顺时针扫过：0% 为空环（无圆头端点圆点），
     首个进度值直接落位、不再从满环扫入，不确定进度弧同样
-    从顶部开始。
+    从顶部开始。加密源：解锁对话框输入的 UDID 在点「解锁」
+    时即保存，解锁码失败或留空检查未能确认时也不丢失，不再
+    需要反复重输；留空恢复检查现在也能识别解锁后去掉锁定
+    标记的服务器（已填下载地址、lock 清除）对无 Bundle ID
+    条目的解锁状态，解密状态会被保存，不再每次刷新重新
+    锁定。设置 → 软件源管理：点进每个软件源后，其应用列表
+    支持搜索和排序（默认排序 / 最近更新 / 名称 A–Z，与软件
+    源页一致）；软件源行左侧状态点和右侧 JSON/GitHub 标签
+    改为与整行内容垂直居中。
 - **1.5.24-beta.4** — EN: Follow / priority alerts. Follow an app
   from its Installed or Sources detail page (or Manage page) to get
   exactly one priority notification naming the app and version when

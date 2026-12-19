@@ -761,25 +761,28 @@ static NSString * const kUnlockedSourcesKey = @"LCAppUpdaterUnlockedSources";
     }
 }
 
-/// Persist UDID + exact authorization for a configured source
-/// URL (https variant when configured over http) and drop the
-/// locked disk cache. Shared by redeem and UDID-only recovery.
-/// Returns NO, writing nothing, when the source is no longer
-/// configured (removed while the redeem/recovery ran).
-- (BOOL)persistUnlockAuthorizationForSourceURL:(NSURL *)sourceURL
-                                          udid:(NSString *)udid {
-    NSString *key =
-        LCUpdaterUnlockAuthorizationKeyForSourceURL(sourceURL);
-    @synchronized (_persistLock) {
-        if (![self unlockAuthorizationStillConfigured:key]) {
-            return NO;
-        }
-    }
+/// Store the entered device UDID as soon as the user submits
+/// Unlock (redeem or blank-code recovery, after validation),
+/// regardless of the outcome: a failed redeem / unconfirmed
+/// recovery must not lose the UDID, or the dialog comes back
+/// empty and the user retypes it every attempt. This stores
+/// the UDID only — no source is authorized to receive it
+/// until a redeem/recovery actually succeeds
+/// (persistUnlockAuthorizationForSourceURL:udid:). A UDID
+/// change drops the old UDID's unlocked caches and unlabels
+/// snapshot statuses exactly as the success path always did,
+/// since authorized sources fetch with the stored UDID from
+/// this moment. Only ever called on submit, never on typing
+/// or cancel; the dialog discloses the hosts up front.
+- (void)storeDeviceUDID:(NSString *)udid
+         forSourceURL:(NSURL *)sourceURL {
     NSString *trimmedUDID = [udid stringByTrimmingCharactersInSet:
         [NSCharacterSet whitespaceAndNewlineCharacterSet]];
+    if (!trimmedUDID.length) {
+        return;
+    }
     NSString *previousUDID = [self deviceUDID];
-    BOOL udidChanged = trimmedUDID.length &&
-        previousUDID.length &&
+    BOOL udidChanged = previousUDID.length &&
         ![previousUDID isEqualToString:trimmedUDID];
     if (udidChanged) {
         // Unlocked payloads are per-UDID: drop every configured
@@ -811,6 +814,44 @@ static NSString * const kUnlockedSourcesKey = @"LCAppUpdaterUnlockedSources";
             status.unlockedUDIDHash = nil;
         }
     }
+    NSString *storedUDID = LCSafeString(
+        [[self defaults] stringForKey:kDeviceUDIDKey]);
+    if (![storedUDID isEqualToString:trimmedUDID]) {
+        @synchronized (_persistLock) {
+            [[self defaults] setObject:trimmedUDID
+                                 forKey:kDeviceUDIDKey];
+            [[self defaults] synchronize];
+        }
+        if (udidChanged) {
+            // Authorized fetches now carry a different UDID:
+            // in-flight snapshot work classified under the
+            // old one must not publish over this change.
+            [self bumpStateGeneration];
+        }
+    }
+}
+
+/// Persist UDID + exact authorization for a configured source
+/// URL (https variant when configured over http) and drop the
+/// locked disk cache. Shared by redeem and UDID-only recovery.
+/// Returns NO, writing no authorization, when the source is
+/// no longer configured (removed while the redeem/recovery
+/// ran); the UDID itself was already stored on submit.
+- (BOOL)persistUnlockAuthorizationForSourceURL:(NSURL *)sourceURL
+                                          udid:(NSString *)udid {
+    NSString *key =
+        LCUpdaterUnlockAuthorizationKeyForSourceURL(sourceURL);
+    @synchronized (_persistLock) {
+        if (![self unlockAuthorizationStillConfigured:key]) {
+            return NO;
+        }
+    }
+    NSString *trimmedUDID = [udid stringByTrimmingCharactersInSet:
+        [NSCharacterSet whitespaceAndNewlineCharacterSet]];
+    // Idempotent: the submit-time store already ran the
+    // UDID-change cleanup; this covers any path that reaches
+    // persist without it.
+    [self storeDeviceUDID:trimmedUDID forSourceURL:sourceURL];
     @synchronized (_persistLock) {
         // Authoritative re-check, atomic with the write: a
         // removal landing since the check above wins.
@@ -850,8 +891,12 @@ static NSString * const kUnlockedSourcesKey = @"LCAppUpdaterUnlockedSources";
 /// blank-code recovery and the redeem preflight, which is
 /// the same fetch): the target app downloadable is the
 /// proof. Identity is resolved over the whole payload by
-/// LCUpdaterUnlockRecoveryShouldMarkForAppFacts — an exact
-/// bundle-ID listing outranks same-named neighbours, so a
+/// LCUpdaterUnlockRecoveryShouldMarkForAppFacts, with the
+/// tapped target's locked-undownloadable pre-state (the only
+/// state Unlock is offered in) so a server that drops the
+/// lock flag on unlock still proves recovery for a
+/// blank-bundle listing — an exact bundle-ID listing
+/// outranks same-named neighbours, so a
 /// downloadable name collision beside the still-locked
 /// target never proves recovery (and never gates the
 /// redeem). The out params report the payload facts the
@@ -860,6 +905,7 @@ static NSString * const kUnlockedSourcesKey = @"LCAppUpdaterUnlockedSources";
 - (BOOL)unlockRecoveryShouldMarkForApps:(NSArray<LCSourceApp *> *)apps
                        bundleIdentifier:(NSString *)bundleIdentifier
                                 appName:(NSString *)appName
+         targetWasLockedUndownloadable:(BOOL)targetWasLockedUndownloadable
                           targetPresent:(BOOL *)outTargetPresent
                        anyLockedPresent:(BOOL *)outAnyLockedPresent {
     NSMutableArray<NSDictionary *> *facts =
@@ -894,6 +940,7 @@ static NSString * const kUnlockedSourcesKey = @"LCAppUpdaterUnlockedSources";
     }
     return LCUpdaterUnlockRecoveryShouldMarkForAppFacts(
         facts, bundleIdentifier, appName,
+        targetWasLockedUndownloadable,
         outTargetPresent, outAnyLockedPresent);
 }
 
@@ -903,6 +950,7 @@ static NSString * const kUnlockedSourcesKey = @"LCAppUpdaterUnlockedSources";
                sourceURL:(NSURL *)sourceURL
         bundleIdentifier:(NSString *)bundleIdentifier
                  appName:(NSString *)appName
+targetWasLockedUndownloadable:(BOOL)targetWasLockedUndownloadable
               completion:(void (^)(BOOL, NSString * _Nullable))completion {
     void (^done)(BOOL, NSString *) = ^(BOOL success, NSString *message) {
         if (completion) {
@@ -938,6 +986,9 @@ static NSString * const kUnlockedSourcesKey = @"LCAppUpdaterUnlockedSources";
     }
     NSString *trimmedUDID = [udid stringByTrimmingCharactersInSet:
         [NSCharacterSet whitespaceAndNewlineCharacterSet]];
+    // Submitted and validated: keep the UDID whatever the
+    // preflight/redeem outcome (see storeDeviceUDID:).
+    [self storeDeviceUDID:trimmedUDID forSourceURL:sourceURL];
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
         // Released before the completion runs, so a follow-up
         // attempt from the completion handler is not refused
@@ -989,6 +1040,8 @@ static NSString * const kUnlockedSourcesKey = @"LCAppUpdaterUnlockedSources";
                 [self unlockRecoveryShouldMarkForApps:preflightApps
                                      bundleIdentifier:bundleIdentifier
                                               appName:appName
+                       targetWasLockedUndownloadable:
+                           targetWasLockedUndownloadable
                                         targetPresent:&targetPresent
                                      anyLockedPresent:&anyLockedPresent];
             BOOL payloadIsSource = fetchable &&
@@ -1089,6 +1142,7 @@ static NSString * const kUnlockedSourcesKey = @"LCAppUpdaterUnlockedSources";
                              udid:(NSString *)udid
                  bundleIdentifier:(NSString *)bundleIdentifier
                           appName:(NSString *)appName
+   targetWasLockedUndownloadable:(BOOL)targetWasLockedUndownloadable
                        completion:(void (^)(BOOL recovered))completion {
     void (^done)(BOOL) = ^(BOOL recovered) {
         if (completion) {
@@ -1110,6 +1164,9 @@ static NSString * const kUnlockedSourcesKey = @"LCAppUpdaterUnlockedSources";
         done(NO);
         return;
     }
+    // Submitted and validated: keep the UDID even when this
+    // check cannot confirm the unlock (see storeDeviceUDID:).
+    [self storeDeviceUDID:trimmedUDID forSourceURL:sourceURL];
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
         LCSourceStatus *status = [[LCSourceStatus alloc] init];
         NSArray<LCSourceApp *> *apps =
@@ -1124,6 +1181,8 @@ static NSString * const kUnlockedSourcesKey = @"LCAppUpdaterUnlockedSources";
             [self unlockRecoveryShouldMarkForApps:apps
                                  bundleIdentifier:bundleIdentifier
                                           appName:appName
+                   targetWasLockedUndownloadable:
+                       targetWasLockedUndownloadable
                                     targetPresent:&targetPresent
                                  anyLockedPresent:&anyLockedPresent];
         if (fetchable &&

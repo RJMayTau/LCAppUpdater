@@ -93,7 +93,9 @@ NSTimeInterval LCUpdaterSourceCacheTTL(void);
 /// refresh, and to that source's unlockURL).
 - (nullable NSString *)deviceUDID;
 /// Redeem an unlock code: GET unlockURL + udid + &code= (HTTPS
-/// only). On success the UDID is stored and exactly sourceURL is
+/// only). The entered UDID is stored on submit (after
+/// validation), whatever the outcome, so a failed attempt does
+/// not lose it; on success exactly sourceURL is
 /// authorized so its refreshes carry ?udid= (which is what makes
 /// downloadURLs appear); canonical variants (http/www/proxy) are
 /// not authorized, and removing the source revokes it. One
@@ -123,8 +125,10 @@ NSTimeInterval LCUpdaterSourceCacheTTL(void);
                sourceURL:(nullable NSURL *)sourceURL
         bundleIdentifier:(nullable NSString *)bundleIdentifier
                  appName:(nullable NSString *)appName
+targetWasLockedUndownloadable:(BOOL)targetWasLockedUndownloadable
               completion:(void (^)(BOOL success, NSString * _Nullable message))completion;
-/// UDID-only unlock recovery (no code): fetch the configured
+/// UDID-only unlock recovery (no code): the entered UDID is
+/// likewise stored on submit, confirmed or not. Fetch the configured
 /// source with ?udid= (https variant) and, when the target app
 /// (exact bundle ID; a same-name blank-bundle listing only
 /// when no exact-bundle app is present, so a name collision
@@ -139,11 +143,18 @@ NSTimeInterval LCUpdaterSourceCacheTTL(void);
 /// seed-pending observation (still-locked followed apps clear
 /// pending without a baseline, persisted synchronously), so a
 /// later unlock alerts instead of seeding the floor.
+/// targetWasLockedUndownloadable is the tapped target's
+/// pre-state (Unlock is only offered then): with it, a
+/// blank-bundle same-name listing the UDID fetch shows
+/// downloadable with its lock flag dropped still proves
+/// recovery, unless a locked undownloadable same-name twin
+/// is present (see LCUpdaterUnlockRecoveryShouldMarkForAppFacts).
 /// Completion on the main queue.
 - (void)recoverUnlockForSourceURL:(nullable NSURL *)sourceURL
                              udid:(NSString *)udid
                  bundleIdentifier:(nullable NSString *)bundleIdentifier
                           appName:(nullable NSString *)appName
+   targetWasLockedUndownloadable:(BOOL)targetWasLockedUndownloadable
                        completion:(void (^)(BOOL recovered))completion;
 
 /// Manual app bindings (1.5.1): an installed app with no automatic

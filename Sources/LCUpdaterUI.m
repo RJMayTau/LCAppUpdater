@@ -5467,6 +5467,8 @@ static void LCUpdaterPresentUnlockCardAttempt(UIViewController *host,
     [presenter presentViewController:card animated:YES completion:nil];
 }
 
+static BOOL LCUpdaterAppNeedsUnlock(LCSourceApp *app);
+
 /// Locked (paid) source app: no downloadURL until the source is
 /// unlocked for this device. Prompt UDID + unlock code, redeem via
 /// unlockURL, refresh that source (now carrying ?udid=, which makes
@@ -5483,6 +5485,12 @@ static void LCUpdaterPresentUnlock(UIViewController *host,
     NSURL *payURL = LCUpdaterPayURLIsAllowed(app.payURL) ? app.payURL : nil;
     LCSourceApp *capturedApp = app;
     LCSourceVersion *capturedPreferred = preferredVersion;
+    // Known pre-state for the recovery verdict: Unlock is
+    // only offered for a locked, undownloadable target, and
+    // that is what lets a lock-flag-dropped blank-bundle
+    // listing in the UDID fetch prove recovery.
+    BOOL capturedTargetWasLockedUndownloadable =
+        LCUpdaterAppNeedsUnlock(app);
     // Resolve the exact configured source status up front: the
     // authorization must bind to the configured URL that will be
     // refreshed (exact spelling first, canonical variant as
@@ -5719,6 +5727,8 @@ static void LCUpdaterPresentUnlock(UIViewController *host,
                                          udid:udid
                              bundleIdentifier:bundleIdentifier
                                       appName:capturedApp.name
+               targetWasLockedUndownloadable:
+                   capturedTargetWasLockedUndownloadable
                                    completion:^(BOOL recovered) {
                     if (recovered) {
                         proceedAfterUnlock(nil);
@@ -5746,6 +5756,8 @@ static void LCUpdaterPresentUnlock(UIViewController *host,
                        sourceURL:configuredURL
                 bundleIdentifier:bundleIdentifier
                          appName:capturedApp.name
+  targetWasLockedUndownloadable:
+      capturedTargetWasLockedUndownloadable
                       completion:^(BOOL success, NSString *message) {
                 if (!success) {
                     UIViewController *host2 = weakHost;
@@ -7059,14 +7071,16 @@ typedef NS_ENUM(NSInteger, LCUpdaterSourceHealth) {
         [self.contentView addSubview:_detailLabel];
         [NSLayoutConstraint activateConstraints:@[
             [_statusDot.leadingAnchor constraintEqualToAnchor:self.contentView.leadingAnchor constant:kCellMargin],
-            [_statusDot.centerYAnchor constraintEqualToAnchor:_titleLabel.centerYAnchor],
+            // Centered on the full row content (title + detail),
+            // not the title's first line, which sat visibly high.
+            [_statusDot.centerYAnchor constraintEqualToAnchor:self.contentView.centerYAnchor],
             [_statusDot.widthAnchor constraintEqualToConstant:8],
             [_statusDot.heightAnchor constraintEqualToConstant:8],
             [_titleLabel.leadingAnchor constraintEqualToAnchor:_statusDot.trailingAnchor constant:10],
             [_titleLabel.topAnchor constraintEqualToAnchor:self.contentView.topAnchor constant:kAppCellPaddingY],
             [_titleLabel.trailingAnchor constraintEqualToAnchor:_badgeLabel.leadingAnchor constant:-8],
             [_badgeLabel.trailingAnchor constraintEqualToAnchor:self.contentView.trailingAnchor constant:-4],
-            [_badgeLabel.centerYAnchor constraintEqualToAnchor:_titleLabel.centerYAnchor],
+            [_badgeLabel.centerYAnchor constraintEqualToAnchor:self.contentView.centerYAnchor],
             [_detailLabel.leadingAnchor constraintEqualToAnchor:_titleLabel.leadingAnchor],
             [_detailLabel.trailingAnchor constraintEqualToAnchor:_badgeLabel.trailingAnchor],
             [_detailLabel.topAnchor constraintEqualToAnchor:_titleLabel.bottomAnchor constant:5],
@@ -11625,6 +11639,11 @@ typedef NS_ENUM(NSInteger, LCUpdaterInstalledFilter) {
 /// Shown as search suggestions when the field is empty (iOS 16+);
 /// saved on Search button / dismiss with a non-empty query.
 static NSString *const kLCUpdaterSearchHistoryKey = @"LCAppUpdaterSearchHistory";
+/// Per-source app list sort (Settings source management detail),
+/// stored with the browse sort values but under its own key, so
+/// sorting one source's apps does not reorder the Sources tab.
+static NSString *const kLCUpdaterSourceDetailSortKey =
+    @"LCAppUpdaterSourceDetailSort";
 static NSArray<NSString *> *LCUpdaterSearchHistory(void) {
     NSArray *stored = [[NSUserDefaults standardUserDefaults]
         arrayForKey:kLCUpdaterSearchHistoryKey];
@@ -17139,6 +17158,7 @@ static NSDictionary<NSString *, Class> *LCConfigBackupWhitelist(void) {
             // 1.5.20: browse-page layout and sort preferences.
             LCUpdaterBrowseLayoutDefaultsKey: [NSString class],
             LCUpdaterBrowseSortDefaultsKey: [NSString class],
+            kLCUpdaterSourceDetailSortKey: [NSString class],
             LCUpdaterBetaChannelDefaultsKey: [NSNumber class],
             // Fallback-source toggle (default on).
             LCUpdaterFallbackSourceDefaultsKey: [NSNumber class],
@@ -19441,6 +19461,8 @@ static void LCUpdaterConfirmSourceDeletion(UIViewController *host,
 }
 
 @interface LCUpdaterSourceDetailViewController : UITableViewController
+    <UISearchResultsUpdating, UISearchBarDelegate,
+     UISearchControllerDelegate>
 - (instancetype)initWithStatus:(LCSourceStatus *)status repo:(LCGitHubRepo * _Nullable)repo;
 @end
 
@@ -19887,6 +19909,11 @@ typedef NS_ENUM(NSInteger, LCUpdaterSourceManageRow) {
     LCUpdaterSnapshot *_snapshot;
     NSDictionary<NSString *, LCUpdaterSourceDisplayIdentity *> *_displayMap;
     UIRefreshControl *_refresh;
+    UISearchController *_search;
+    UIBarButtonItem *_sortItem;
+    LCUpdaterBrowseSort _sort;
+    NSArray<LCSourceApp *> *_displayedApps;
+    NSUInteger _searchGeneration;
 }
 - (instancetype)initWithStatus:(LCSourceStatus *)status repo:(LCGitHubRepo *)repo {
     self = [super initWithStyle:UITableViewStyleInsetGrouped];
@@ -19908,6 +19935,36 @@ typedef NS_ENUM(NSInteger, LCUpdaterSourceManageRow) {
     _refresh = [[UIRefreshControl alloc] init];
     [_refresh addTarget:self action:@selector(manualRefresh) forControlEvents:UIControlEventValueChanged];
     self.tableView.refreshControl = _refresh;
+    // Search + sort for this source's app list, same field,
+    // suggestions and sort choices as Installed/Sources.
+    _sort = LCUpdaterBrowseSortFromStoredValue(
+        [[NSUserDefaults standardUserDefaults]
+            objectForKey:kLCUpdaterSourceDetailSortKey]);
+    _displayedApps = @[];
+    _sortItem = [[UIBarButtonItem alloc]
+        initWithImage:[UIImage systemImageNamed:@"arrow.up.arrow.down"]
+                 menu:nil];
+    _sortItem.accessibilityLabel = LCLocalized(@"Sort");
+    _sortItem.accessibilityHint = LCLocalized(@"Opens sort options");
+    self.navigationItem.rightBarButtonItem = _sortItem;
+    [self refreshSortMenu];
+    _search = [[UISearchController alloc] initWithSearchResultsController:nil];
+    _search.searchResultsUpdater = self;
+    _search.delegate = self;
+    _search.searchBar.delegate = self;
+    LCUpdaterApplySearchSuggestions(_search);
+    _search.obscuresBackgroundDuringPresentation = NO;
+    _search.automaticallyShowsCancelButton = YES;
+    @try {
+        [_search.searchBar setValue:LCLocalized(@"Cancel")
+                             forKey:@"cancelButtonText"];
+    } @catch (__unused NSException *exception) {
+    }
+    _search.searchBar.placeholder = LCLocalized(@"Search apps, bundle IDs, or sources");
+    _search.searchBar.searchBarStyle = UISearchBarStyleMinimal;
+    self.navigationItem.searchController = _search;
+    self.navigationItem.hidesSearchBarWhenScrolling = NO;
+    self.definesPresentationContext = YES;
     [self applySnapshot:[LCUpdaterService sharedService].latestSnapshot];
     [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(snapshotArrived:) name:LCUpdaterSnapshotDidRefreshNotification object:nil];
 }
@@ -19915,7 +19972,17 @@ typedef NS_ENUM(NSInteger, LCUpdaterSourceManageRow) {
     [super viewWillAppear:animated];
     BOOL bindingChanged = _status.isGitHub && _repo &&
         ![_repo.bundleIdentifier ?: @"" isEqualToString:_status.boundBundleIdentifier ?: @""];
+    // Pick up a sort restored from a config backup while this
+    // page already existed.
+    LCUpdaterBrowseSort sort = LCUpdaterBrowseSortFromStoredValue(
+        [[NSUserDefaults standardUserDefaults]
+            objectForKey:kLCUpdaterSourceDetailSortKey]);
+    if (sort != _sort) {
+        _sort = sort;
+        [self refreshSortMenu];
+    }
     [self refreshRepo];
+    [self rebuildDisplayedApps];
     [self.tableView reloadData];
     if (bindingChanged) {
         [self manualRefresh];
@@ -19955,7 +20022,115 @@ typedef NS_ENUM(NSInteger, LCUpdaterSourceManageRow) {
     self.title = identity.wideDisplayName.length
         ? identity.wideDisplayName : LCLocalized(@"Source Details");
     [self refreshRepo];
+    [self rebuildDisplayedApps];
     [self.tableView reloadData];
+}
+- (NSString *)sortTitle:(LCUpdaterBrowseSort)sort {
+    switch (sort) {
+        case LCUpdaterBrowseSortRecent: return LCLocalized(@"Recently Updated");
+        case LCUpdaterBrowseSortName: return LCLocalized(@"Name A–Z");
+        case LCUpdaterBrowseSortDefault:
+        default: return LCLocalized(@"Default Order");
+    }
+}
+- (void)refreshSortMenu {
+    __weak typeof(self) weakSelf = self;
+    NSMutableArray<UIMenuElement *> *sortActions = [NSMutableArray array];
+    NSArray<NSNumber *> *sorts = @[@(LCUpdaterBrowseSortDefault),
+                                   @(LCUpdaterBrowseSortRecent),
+                                   @(LCUpdaterBrowseSortName)];
+    NSArray<NSString *> *sortSymbols = @[@"arrow.up.arrow.down", @"clock",
+                                         @"textformat.abc"];
+    for (NSUInteger i = 0; i < sorts.count; i++) {
+        LCUpdaterBrowseSort sort =
+            (LCUpdaterBrowseSort)sorts[i].integerValue;
+        UIAction *action = [UIAction actionWithTitle:[self sortTitle:sort]
+                                               image:[UIImage systemImageNamed:sortSymbols[i]]
+                                          identifier:nil
+                                             handler:^(__unused UIAction *a) {
+            [weakSelf selectSort:sort];
+        }];
+        action.state = sort == _sort ? UIMenuElementStateOn
+                                     : UIMenuElementStateOff;
+        [sortActions addObject:action];
+    }
+    _sortItem.menu = [UIMenu menuWithTitle:LCLocalized(@"Sort")
+                                 children:sortActions];
+    _sortItem.accessibilityValue =
+        LCLocalizedFormat(@"Current: %@", [self sortTitle:_sort]);
+}
+- (void)selectSort:(LCUpdaterBrowseSort)sort {
+    if (sort == _sort) {
+        return;
+    }
+    _sort = sort;
+    [[NSUserDefaults standardUserDefaults]
+        setObject:LCUpdaterBrowseSortStoredValue(sort)
+           forKey:kLCUpdaterSourceDetailSortKey];
+    LCUpdaterLightHaptic();
+    [self refreshSortMenu];
+    [self rebuildDisplayedApps];
+    [self.tableView reloadData];
+}
+/// This source's apps after the search query and sort, in the
+/// same matching/ordering semantics as the Sources list
+/// (default = the order the source lists them in).
+- (void)rebuildDisplayedApps {
+    NSString *query =
+        LCUpdaterNormalizeBrowseQuery(_search.searchBar.text);
+    NSMutableArray<LCSourceApp *> *matched = [NSMutableArray array];
+    for (LCSourceApp *app in _status.apps ?: @[]) {
+        if (LCUpdaterBrowseMatchesQuery(query, app.name,
+                                        app.bundleIdentifier,
+                                        app.sourceName,
+                                        app.gitHubFullName)) {
+            [matched addObject:app];
+        }
+    }
+    _displayedApps = LCUpdaterBrowseSortedItems(matched, _sort,
+        ^NSString *(LCSourceApp *app) { return app.name; },
+        ^NSDate *(LCSourceApp *app) {
+            return app.latestVersion.releaseDate;
+        },
+        ^NSString *(LCSourceApp *app) { return app.sourceName; },
+        ^NSString *(LCSourceApp *app) {
+            return LCTrimmedBundleIdentifier(app.bundleIdentifier);
+        });
+}
+- (void)searchBarSearchButtonClicked:(UISearchBar *)searchBar {
+    LCUpdaterRecordSearchQuery(searchBar.text);
+    LCUpdaterApplySearchSuggestions(_search);
+}
+- (void)didDismissSearchController:(UISearchController *)searchController {
+    LCUpdaterRecordSearchQuery(searchController.searchBar.text);
+    LCUpdaterApplySearchSuggestions(_search);
+}
+- (void)searchController:(UISearchController *)searchController
+    didSelectSearchSuggestion:(UISearchSuggestionItem *)searchSuggestion
+    API_AVAILABLE(ios(16.0)) {
+    NSString *query = searchSuggestion.representedObject;
+    if ([query isKindOfClass:[NSString class]]) {
+        searchController.searchBar.text = query;
+        [self updateSearchResultsForSearchController:searchController];
+    }
+}
+- (void)updateSearchResultsForSearchController:(UISearchController *)searchController {
+    // Debounce typing; clearing the query applies immediately.
+    NSUInteger generation = ++_searchGeneration;
+    if (LCUpdaterNormalizeBrowseQuery(_search.searchBar.text).length == 0) {
+        [self rebuildDisplayedApps];
+        [self.tableView reloadData];
+        return;
+    }
+    __weak typeof(self) weakSelf = self;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.25 * NSEC_PER_SEC)),
+                   dispatch_get_main_queue(), ^{
+        LCUpdaterSourceDetailViewController *controller = weakSelf;
+        if (controller && controller->_searchGeneration == generation) {
+            [controller rebuildDisplayedApps];
+            [controller.tableView reloadData];
+        }
+    });
 }
 - (void)refreshRepo {
     if (_status.isGitHub) {
@@ -20035,7 +20210,7 @@ typedef NS_ENUM(NSInteger, LCUpdaterSourceManageRow) {
     if (section == 1) {
         return (NSInteger)[self manageRowKinds].count;
     }
-    return _status.apps.count > 0 ? (NSInteger)_status.apps.count : 1;
+    return _displayedApps.count > 0 ? (NSInteger)_displayedApps.count : 1;
 }
 - (NSString *)tableView:(UITableView *)tableView titleForHeaderInSection:(NSInteger)section {
     if (section == 0) {
@@ -20044,7 +20219,7 @@ typedef NS_ENUM(NSInteger, LCUpdaterSourceManageRow) {
     if (section == 1) {
         return LCLocalized(@"Manage");
     }
-    return LCLocalizedFormat(@"Apps · %lu", (unsigned long)_status.apps.count);
+    return LCLocalizedFormat(@"Apps · %lu", (unsigned long)_displayedApps.count);
 }
 - (NSString *)tableView:(UITableView *)tableView titleForFooterInSection:(NSInteger)section {
     if (section == 0) {
@@ -20146,9 +20321,12 @@ typedef NS_ENUM(NSInteger, LCUpdaterSourceManageRow) {
         }
         return cell;
     }
-    if (_status.apps.count == 0) {
+    if (_displayedApps.count == 0) {
         LCUpdaterEmptyCell *empty = [tableView dequeueReusableCellWithIdentifier:@"empty" forIndexPath:indexPath];
-        if (_status.errorMessage.length) {
+        empty.actionHandler = nil;
+        if (_status.apps.count > 0) {
+            [empty configureSymbol:@"magnifyingglass" title:LCLocalized(@"No matching apps") detail:LCLocalized(@"Try another keyword or clear the search.") actionTitle:nil];
+        } else if (_status.errorMessage.length) {
             [empty configureSymbol:@"exclamationmark.triangle" title:LCLocalized(@"This source failed to load") detail:_status.errorMessage actionTitle:LCLocalized(@"Retry This Source")];
             __weak typeof(self) weakSelf = self;
             empty.actionHandler = ^{
@@ -20162,7 +20340,7 @@ typedef NS_ENUM(NSInteger, LCUpdaterSourceManageRow) {
         return empty;
     }
     LCUpdaterAppCell *cell = [tableView dequeueReusableCellWithIdentifier:@"app" forIndexPath:indexPath];
-    LCSourceApp *app = _status.apps[indexPath.row];
+    LCSourceApp *app = _displayedApps[indexPath.row];
     cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
     LCUpdaterConfigureSourceAppCell(cell, app, _snapshot, _displayMap ?: @{}, self, NO, nil);
     return cell;
@@ -20214,8 +20392,8 @@ typedef NS_ENUM(NSInteger, LCUpdaterSourceManageRow) {
         });
         return;
     }
-    if (indexPath.section == 2 && _status.apps.count > 0) {
-        LCSourceApp *app = _status.apps[indexPath.row];
+    if (indexPath.section == 2 && _displayedApps.count > 0) {
+        LCSourceApp *app = _displayedApps[indexPath.row];
         LCAppUpdateMatch *match = LCUpdaterMatchForBundleIdentifier(_snapshot, app.bundleIdentifier);
         LCInstalledApp *installed = match.installed ?: LCUpdaterInstalledAppForBundleIdentifier(_snapshot, app.bundleIdentifier);
         LCUpdaterVersionsViewController *page = [[LCUpdaterVersionsViewController alloc] initWithTitle:app.name
