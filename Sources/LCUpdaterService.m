@@ -2445,7 +2445,7 @@ static NSString * const kSourceHealthDefaultsKey =
     if (versions.count == 0) {
         if (!status.errorMessage.length) {
             status.errorMessage = status.hasTweakReleaseAssets
-                ? LCLocalized(@"This repository's Releases contain no .ipa files, but they do contain tweak files. Use Import as Tweak to import it.")
+                ? LCLocalized(@"This repository has tweak files but no .ipa. Import it as a tweak instead.")
                 : LCLocalized(@"This repository's Releases contain no .ipa files.");
         }
         status.appCount = 0;

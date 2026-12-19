@@ -159,8 +159,8 @@ GitHub 仓库软件源、管理插件（Tweaks），并把安装交给 LiveConta
 
 GitHub 仓库只有一个统一导入入口：在这里添加单个 `owner/repo`（或用
 「插件 → + → 从 GitHub 仓库导入」），由 Release 资源决定去向——`.ipa`
-Release 成为应用源，`.dylib` / `.deb` Release 导入为插件，两者都有时
-询问要哪一种，都没有时说明暂时没有可导入的内容。
+Release 成为软件源，`.dylib` / `.deb` Release 导入为插件，两者都有时
+询问要哪一种，都没有时说明暂时没有可导入的内容，但仍可添加。
 
 ### 4. 关联更新源
 
@@ -220,7 +220,7 @@ LiveContainer `UserDefaults` 里的 Token 会在首次读取时自动迁移；�
   或其 `/releases` 链接即可。带 `.ipa` / `.tipa` 资源的 Release 会成为可安装
   版本；一个 Release 有多个 IPA 时分别列出。仅由本插件管理。同一个入口会
   自动识别插件仓库：Release 只有 `.dylib` / `.deb` 资源的仓库会提示导入为
-  插件，而不是作为应用源报错；两者都有的仓库会询问要哪一种。
+  插件，而不是作为软件源报错；两者都有的仓库会询问要哪一种。
 
 插件更新源（在「插件」页为每个插件单独设置）支持 GitHub 仓库（可选
 `.dylib` / `.deb` 资源名）、`.dylib` 直链和 `.deb` 直链。

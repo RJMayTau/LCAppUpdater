@@ -11528,8 +11528,8 @@ static BOOL LCManageHasDescription(LCAppUpdateMatch *match) {
                       LCUpdaterGitHubCandidateReasonHasTweak);
     if (candidate.reasons & LCUpdaterGitHubCandidateReasonNoIPA) {
         [lines addObject:tweakOnly
-            ? LCLocalized(@"This repository's Releases contain no .ipa files, so binding it will not provide updates yet. It does contain tweak files — import it as a tweak instead?")
-            : LCLocalized(@"This repository's Releases contain no .ipa files, so binding it will not provide updates yet.")];
+            ? LCLocalized(@"This repository has no .ipa, so linking it won't provide updates yet. It has tweak files — import it as a tweak instead?")
+            : LCLocalized(@"This repository has no .ipa, so linking it won't provide updates yet.")];
     }
     [lines addObject:LCLocalized(
         @"The repository will be added as a GitHub source, then linked to this app.")];
@@ -13863,13 +13863,13 @@ LCUpdaterDetectSourcesInText(NSString *text) {
     NSString *message = nil;
     if (hasIPA && hasTweak) {
         message = LCLocalizedFormat(
-            @"%@ has both .ipa and tweak (.dylib/.deb) releases. Add it as an app source, or import the tweak?", repo);
+            @"%@ has both .ipa and tweak (.dylib/.deb) files in its releases. Add it as an app source, or import the tweak?", repo);
     } else if (hasTweak) {
         message = LCLocalizedFormat(
-            @"%@ has no .ipa releases, but it has tweak (.dylib/.deb) releases. Import it as a tweak?", repo);
+            @"%@ has tweak (.dylib/.deb) files but no .ipa in its releases. Import it as a tweak?", repo);
     } else {
         message = LCLocalizedFormat(
-            @"%@ has no .ipa, .dylib or .deb releases, so there is nothing to import yet.", repo);
+            @"%@ has no .ipa, .dylib, or .deb files in its releases, so there is nothing to import yet.", repo);
     }
     UIAlertController *card = [UIAlertController
         alertControllerWithTitle:LCLocalized(@"Import from GitHub Repo")
@@ -19078,7 +19078,7 @@ static UIContextMenuConfiguration *LCUpdaterTweakSourceCopyMenu(LCUpdaterTweakSo
 }
 - (void)importFromGitHubTapped {
     UIAlertController *alert = [UIAlertController alertControllerWithTitle:LCLocalized(@"Import from GitHub Repo")
-                                                                   message:LCLocalized(@"Enter the repo (owner/repo) or a GitHub repo link. App (.ipa) and tweak (.dylib/.deb) releases are detected automatically.")
+                                                                   message:LCLocalized(@"Enter owner/repo or a GitHub link. Apps and tweaks are detected automatically.")
                                                             preferredStyle:UIAlertControllerStyleAlert];
     [alert addTextFieldWithConfigurationHandler:^(UITextField *textField) {
         textField.placeholder = @"owner/repo";
@@ -19136,7 +19136,7 @@ static UIContextMenuConfiguration *LCUpdaterTweakSourceCopyMenu(LCUpdaterTweakSo
                         break;
                     case LCUpdaterRepoImportRouteGuidance:
                         [controller showErrorMessage:LCLocalized(
-                            @"This repository's Release history has no .ipa, .dylib or .deb asset, so there is nothing to import yet.")];
+                            @"This repository has no .ipa, .dylib, or .deb file in its releases, so there is nothing to import yet.")];
                         break;
                 }
             });
@@ -19163,9 +19163,9 @@ static UIContextMenuConfiguration *LCUpdaterTweakSourceCopyMenu(LCUpdaterTweakSo
     BOOL hasTweak = (assets & LCUpdaterRepoAssetTweak) != 0;
     NSString *message = hasTweak
         ? LCLocalizedFormat(
-              @"%@ has both .ipa and tweak (.dylib/.deb) releases. Import the tweak, or add it as an app source?", repo)
+              @"%@ has both .ipa and tweak (.dylib/.deb) files in its releases. Import the tweak, or add it as an app source?", repo)
         : LCLocalizedFormat(
-              @"%@ has no tweak (.dylib/.deb) releases, but it has .ipa releases. Add it as an app source?", repo);
+              @"%@ has .ipa files but no tweak (.dylib/.deb) files in its releases. Add it as an app source?", repo);
     UIAlertController *card = [UIAlertController
         alertControllerWithTitle:LCLocalized(@"Import from GitHub Repo")
                          message:message
@@ -20842,7 +20842,7 @@ static UIView *LCMakeTweakSummaryHeader(CGFloat width,
             return;
         }
         if (names.count == 0) {
-            [strongSelf showErrorMessage:LCLocalized(@"This repository's Release history has no .dylib or .deb asset. For an .ipa repo, add it as an app source instead.")];
+            [strongSelf showErrorMessage:LCLocalized(@"This repository has no .dylib or .deb file in its releases. For an .ipa repo, add it as an app source instead.")];
             return;
         }
         LCUpdaterPushChoice(strongSelf, LCLocalized(@"Choose Asset"), names, ^(NSInteger index) {

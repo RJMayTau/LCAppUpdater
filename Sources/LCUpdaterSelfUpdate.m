@@ -1130,8 +1130,8 @@ static NSArray<NSDictionary *> *LCUpdaterDylibAssetsInReleaseJSON(NSDictionary *
             NSString *message = nil;
             if (names.count == 0) {
                 message = debAsset
-                    ? LCLocalized(@"The Release history has no .dylib or .deb asset.")
-                    : LCLocalized(@"The Release history has no .dylib asset.");
+                    ? LCLocalized(@"No .dylib or .deb file was found in its releases.")
+                    : LCLocalized(@"No .dylib file was found in its releases.");
             } else if (assetName.length) {
                 message = LCLocalizedFormat(
                     @"Recent Releases checked: %lu. Asset %@ not found. Check the asset name or repository.",

@@ -199,8 +199,8 @@ GitHub repositories use one unified import entry: add a single
 `owner/repo` here (or use **Tweaks → + → Import from GitHub Repo**) and
 the Release assets decide where it goes — `.ipa` releases become an app
 source, `.dylib` / `.deb` releases are imported as a tweak, a repo with
-both asks which you want, and a repo with neither explains that there is
-nothing to import yet.
+both asks which you want, and a repo with neither can still be added
+for later.
 
 ### 4. Link an update source
 

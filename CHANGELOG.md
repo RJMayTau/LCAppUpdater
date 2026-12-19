@@ -13,10 +13,10 @@ Chinese, kept in the language they were originally written in.
   设备语言显示（如英文界面出现「似乎已断开与互联网的连接」），现按界面
   语言映射；翻译模块硬编码英文错误、系统 Done/Cancel 按钮、日期格式
   缓存旧语言一并修复。GitHub 仓库改为统一导入入口「从 GitHub 仓库
-  导入」：添加软件源与插件页 + 共用同一入口，按 Release 资源自动识别
-  ——有 .ipa 添加为应用源，只有 .dylib/.deb 导入为插件（.deb 资源现可
-  直接导入并绑定更新源），两者都有时询问选哪种，都没有时给出说明；
-  已误加为应用源的插件仓库可在源详情/浏览页一键「导入为插件」（#30）。
+  导入」：添加软件源与插件页 + 共用同一入口，按 Releases 中的资源自动识别
+  ——有 .ipa 添加为软件源，只有 .dylib/.deb 导入为插件（.deb 资源现可
+  直接导入并绑定更新源），两者都有时让用户选，都没有时给出说明但仍可
+  添加；已误加为软件源的插件仓库可在源详情/浏览页一键「导入为插件」（#30）。
 - Beta builds are published as GitHub prereleases and are only offered to
   users who enable the beta channel in Settings (see README).
 
