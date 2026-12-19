@@ -868,29 +868,28 @@ BOOL LCUpdaterParseInstallHandoffRecordEx(
     }
     // Optional attribution fields: malformed values are dropped
     // individually, never trusted and never fatal to the record.
-    struct {
-        NSString *key;
-        NSString **out;
-        BOOL fileNameOnly;
-    } optionalFields[] = {
-        { @"targetVersion", outTargetVersion, NO },
-        { @"targetBuild", outTargetBuild, NO },
-        { @"backupFile", outBackupFile, YES },
-        { @"backupDesignation", outBackupDesignation, NO },
+    NSString *optionalKeys[] = {
+        @"targetVersion", @"targetBuild", @"backupFile",
+        @"backupDesignation",
     };
+    NSString *__autoreleasing *optionalOuts[] = {
+        outTargetVersion, outTargetBuild, outBackupFile,
+        outBackupDesignation,
+    };
+    BOOL optionalFileNameOnly[] = { NO, NO, YES, NO };
     for (NSUInteger i = 0;
-         i < sizeof(optionalFields) / sizeof(optionalFields[0]); i++) {
-        if (!optionalFields[i].out) {
+         i < sizeof(optionalKeys) / sizeof(optionalKeys[0]); i++) {
+        if (!optionalOuts[i]) {
             continue;
         }
-        id value = dict[optionalFields[i].key];
+        id value = dict[optionalKeys[i]];
         if ([value isKindOfClass:[NSString class]] &&
             [(NSString *)value length] > 0 &&
             [(NSString *)value length] <= 512 &&
-            (!optionalFields[i].fileNameOnly ||
+            (!optionalFileNameOnly[i] ||
              [(NSString *)value rangeOfString:@"/"].location ==
                  NSNotFound)) {
-            *optionalFields[i].out = value;
+            *optionalOuts[i] = value;
         }
     }
     return YES;
