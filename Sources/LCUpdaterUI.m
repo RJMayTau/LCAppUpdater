@@ -14263,21 +14263,44 @@ static NSString *LCUpdaterBrowseEntryStableKey(LCSourceApp *app) {
     _errorLabel.translatesAutoresizingMaskIntoConstraints = NO;
     [_errorLabel setContentCompressionResistancePriority:UILayoutPriorityDefaultLow
                                                  forAxis:UILayoutConstraintAxisHorizontal];
+    [_errorLabel setContentHuggingPriority:UILayoutPriorityDefaultLow
+                                   forAxis:UILayoutConstraintAxisHorizontal];
     [_errorLabel setContentCompressionResistancePriority:UILayoutPriorityRequired
                                                  forAxis:UILayoutConstraintAxisVertical];
     _errorRetryButton = [UIButton buttonWithType:UIButtonTypeSystem];
     _errorRetryButton.translatesAutoresizingMaskIntoConstraints = NO;
     UIButtonConfiguration *retryConfig = [UIButtonConfiguration grayButtonConfiguration];
     retryConfig.cornerStyle = UIButtonConfigurationCornerStyleCapsule;
-    retryConfig.contentInsets = NSDirectionalEdgeInsetsMake(8, 12, 8, 12);
+    retryConfig.contentInsets = NSDirectionalEdgeInsetsMake(6, 14, 6, 14);
     retryConfig.title = LCLocalized(@"Retry");
+    retryConfig.titleTextAttributesTransformer =
+        ^NSDictionary<NSAttributedStringKey, id> *
+        (NSDictionary<NSAttributedStringKey, id> *attributes) {
+            NSMutableDictionary<NSAttributedStringKey, id> *updated =
+                [attributes mutableCopy];
+            updated[NSFontAttributeName] =
+                [UIFont systemFontOfSize:13
+                                  weight:UIFontWeightSemibold];
+            return updated;
+        };
     _errorRetryButton.configuration = retryConfig;
     [_errorRetryButton addTarget:self
                           action:@selector(retrySelectedSource)
                 forControlEvents:UIControlEventTouchUpInside];
+    // Compact content-sized pill pinned right: the button hugs
+    // its title and the error text takes the remaining width.
+    // Without required hugging, the horizontal stack stretched
+    // Retry into a half-screen capsule beside a squeezed label.
+    [_errorRetryButton setContentHuggingPriority:UILayoutPriorityRequired
+                                         forAxis:UILayoutConstraintAxisHorizontal];
+    [_errorRetryButton setContentCompressionResistancePriority:UILayoutPriorityRequired
+                                                       forAxis:UILayoutConstraintAxisHorizontal];
+    [_errorRetryButton setContentHuggingPriority:UILayoutPriorityRequired
+                                         forAxis:UILayoutConstraintAxisVertical];
     [NSLayoutConstraint activateConstraints:@[
-        [_errorRetryButton.widthAnchor constraintGreaterThanOrEqualToConstant:44],
-        [_errorRetryButton.heightAnchor constraintGreaterThanOrEqualToConstant:44]
+        [_errorRetryButton.widthAnchor constraintGreaterThanOrEqualToConstant:64],
+        [_errorRetryButton.heightAnchor constraintGreaterThanOrEqualToConstant:36],
+        [_errorRetryButton.heightAnchor constraintLessThanOrEqualToConstant:44]
     ]];
     _errorContainer = [[UIView alloc] init];
     _errorContainer.translatesAutoresizingMaskIntoConstraints = NO;
