@@ -103,6 +103,47 @@ int main(void) {
             [NSURL URLWithString:@"https://user:pass@example.com/appstore"]) == nil,
             @"userinfo refused in authorization identity");
 
+        // Http-configured locked source: authorization binds to
+        // the https variant and the ?udid= fetch upgrades scheme,
+        // instead of authorizing nothing and consuming the code.
+        Check([LCUpdaterUnlockAuthorizationKeyForSourceURL(
+                   [NSURL URLWithString:@"http://example.com/appstore"])
+                  isEqualToString:exact],
+              @"http source authorizes via https variant key");
+        Check([LCUpdaterUnlockAuthorizationKeyForSourceURL(
+                   [NSURL URLWithString:@"http://example.com:80/appstore"])
+                  isEqualToString:exact],
+              @"http default port drops in https variant key");
+        Check([LCUpdaterUnlockHTTPSVariantURL(
+                   [NSURL URLWithString:@"http://example.com:8080/appstore?a=b"])
+                  .absoluteString
+                  isEqualToString:@"https://example.com:8080/appstore?a=b"],
+              @"https variant keeps non-default port and query");
+        Check([LCUpdaterUnlockFetchURL(
+                   [NSURL URLWithString:@"http://example.com/appstore"],
+                   @"UDID1").absoluteString
+                  isEqualToString:@"https://example.com/appstore?udid=UDID1"],
+              @"unlock fetch upgrades http and appends udid");
+        Check(LCUpdaterUnlockAuthorizationKeyForSourceURL(
+                  [NSURL URLWithString:@"https://user:pass@example.com/appstore"]) == nil,
+              @"userinfo source cannot be authorized (redeem refused first)");
+        Check(LCUpdaterUnlockFetchURL(
+                  [NSURL URLWithString:@"ftp://example.com/appstore"],
+                  @"UDID1") == nil,
+              @"non-http(s) source has no unlock fetch URL");
+        Check(LCUpdaterUnlockFetchURL(
+                  [NSURL URLWithString:@"https://example.com/appstore"],
+                  @" ") == nil,
+              @"blank udid has no unlock fetch URL");
+
+        // UDID-only recovery decision.
+        Check(LCUpdaterUnlockRecoveryShouldMark(YES, NO),
+              @"recovery marks when target app downloadable");
+        Check(LCUpdaterUnlockRecoveryShouldMark(NO, YES),
+              @"recovery marks when a locked app downloadable");
+        Check(!LCUpdaterUnlockRecoveryShouldMark(NO, NO),
+              @"recovery marks nothing while still locked");
+
         Check(LCUpdaterPayURLIsAllowed(
             [NSURL URLWithString:@"https://pay.example.com/buy"]), @"https pay allowed");
         Check(!LCUpdaterPayURLIsAllowed(

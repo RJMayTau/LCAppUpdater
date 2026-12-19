@@ -20,7 +20,12 @@ Chinese, kept in the language they were originally written in.
   baseline (respellings/downgrades do not alert), and a locked or
   otherwise undownloadable newest source version alerts once it
   becomes downloadable. Settings → Followed Apps
-  manages the list; follows are in the config backup.
+  manages the list; follows are in the config backup. Locked-source
+  unlock recovery: leave the code blank in the Unlock dialog to
+  check an already-authorized UDID without consuming a code;
+  http-configured locked sources authorize/fetch via their https
+  variant, and a code is never redeemed when no authorization
+  could be persisted.
   - 关注提醒：在已安装 / 软件源详情页（或管理页）关注应用，更新时发
     一条注明应用与版本的优先通知，独立于普通「更新提醒」开关，也不会
     在普通通知里重复计数。通知上关注优先于忽略（角标行为不变）；
@@ -38,7 +43,10 @@ Chinese, kept in the language they were originally written in.
     通知重复触发。设置 → 已关注应用可查看、左滑取消关注、全部取消
     关注（确认卡片）。关注列表与基线进配置备份，导入时校验去重
     （Bundle ID 大小写不敏感，畸形条目丢弃）；优先提醒去重记录不进
-    备份，恢复备份不会吞掉本机从未提醒过的更新。
+    备份，恢复备份不会吞掉本机从未提醒过的更新。锁定源解锁恢复：
+    解锁弹窗中解锁码留空即可检查已授权的 UDID，不消耗解锁码；
+    http 配置的锁定源改走 https 变体授权/拉取，无法保存授权时
+    不会先兑换消耗解锁码。
 - **1.5.24-beta.3** — EN: fallback-source retry for failed app
   downloads (same bundle ID + version, up to two other configured
   sources), pre-update backup protection with one-tap rollback,

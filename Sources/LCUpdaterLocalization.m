@@ -110,6 +110,8 @@ static NSDictionary<NSString *, NSString *> *LCUpdaterChineseStrings(void) {
             @"Unlock requires an HTTPS address.": @"解锁需要 HTTPS 地址。",
             @"Your UDID and unlock code will be sent to %@.": @"你的 UDID 和解锁码将发送到 %@。",
             @"Unlock could not start. Try again.": @"解锁未能开始，请重试。",
+            @"Already unlocked for this UDID? Leave the code blank and tap Unlock to check without using a code.": @"此 UDID 已解锁？解锁码留空，点「解锁」即可检查，不会消耗解锁码。",
+            @"This UDID is not unlocked for this source yet. Enter an unlock code to continue.": @"此 UDID 尚未解锁该软件源，请输入解锁码继续。",
             @"Source Disabled": @"软件源已停用",
             @"Set API Key": @"设置 API Key",
             @"Set an API key to load the model list, or enter a model name manually.": @"设置 API Key 后可加载模型列表，或手动输入模型名称。",

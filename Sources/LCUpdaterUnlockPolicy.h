@@ -37,6 +37,40 @@ BOOL LCUpdaterPayURLIsAllowed(NSURL * _Nullable url);
 /// prefix) are not authorization keys and must be ignored.
 NSString * _Nullable LCUpdaterUnlockAuthorizationKey(NSURL * _Nullable url);
 
+/// HTTPS form of a configured source URL: an http URL upgrades to
+/// https on the same host/path/query (port 80 dropped, other
+/// ports kept), an https URL is itself, anything else (userinfo,
+/// other schemes, no host) is nil. Locked sources are commonly
+/// configured over http while their unlockURL is https; the UDID
+/// must still only travel over https, so authorization and the
+/// ?udid= fetch use this upgraded form instead of silently
+/// authorizing nothing (which consumed the code server-side and
+/// left the source locked forever).
+NSURL * _Nullable LCUpdaterUnlockHTTPSVariantURL(NSURL * _Nullable url);
+
+/// Authorization key for a configured source URL, http included:
+/// the exact key of its HTTPS variant. nil when no HTTPS variant
+/// exists — redeem must refuse before contacting the server, so
+/// a code is never consumed for a source that cannot be
+/// authorized.
+NSString * _Nullable LCUpdaterUnlockAuthorizationKeyForSourceURL(
+    NSURL * _Nullable url);
+
+/// Fetch URL for an authorized source: its HTTPS variant carrying
+/// ?udid=. Nil when the source has no HTTPS variant or the UDID
+/// is blank.
+NSURL * _Nullable LCUpdaterUnlockFetchURL(NSURL * _Nullable url,
+                                          NSString * _Nullable udid);
+
+/// Recovery decision for a UDID-only check (no code): mark the
+/// source unlocked when the ?udid= fetch shows the target app
+/// downloadable, or any still-locked-flagged app downloadable
+/// (the server authorized this UDID; a free app being
+/// downloadable proves nothing).
+BOOL LCUpdaterUnlockRecoveryShouldMark(
+    BOOL matchingAppDownloadable,
+    BOOL anyLockedAppDownloadable);
+
 /// Build the redeem URL: unlockURL may already end in "udid=" (the
 /// common shape), carry other query items, or have no query at all.
 /// The UDID and code are strict percent-encoded ('+' included, so a

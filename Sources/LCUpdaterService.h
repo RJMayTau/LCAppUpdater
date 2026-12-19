@@ -88,6 +88,20 @@ NSTimeInterval LCUpdaterSourceCacheTTL(void);
                unlockURL:(NSURL *)unlockURL
                sourceURL:(nullable NSURL *)sourceURL
               completion:(void (^)(BOOL success, NSString * _Nullable message))completion;
+/// UDID-only unlock recovery (no code): fetch the configured
+/// source with ?udid= (https variant) and, when the target app
+/// (bundle ID, else name) or any locked-flagged app now carries
+/// a downloadURL, persist the authorization exactly as a redeem
+/// would. For a UDID the server already authorized — e.g. a code
+/// was redeemed but the authorization was not applied, so a
+/// second redeem only reports the code as used. Never consumes
+/// a code; a still-locked payload marks nothing. Completion on
+/// the main queue.
+- (void)recoverUnlockForSourceURL:(nullable NSURL *)sourceURL
+                             udid:(NSString *)udid
+                 bundleIdentifier:(nullable NSString *)bundleIdentifier
+                          appName:(nullable NSString *)appName
+                       completion:(void (^)(BOOL recovered))completion;
 
 /// Manual app bindings (1.5.1): an installed app with no automatic
 /// bundle-ID match can be bound to a source. Stored in NSUserDefaults

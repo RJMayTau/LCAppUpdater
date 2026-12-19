@@ -180,6 +180,48 @@ NSURL *LCUpdaterURLByAppendingUDID(NSURL *url, NSString *udid) {
                                            @{@"udid": trimmed}) ?: url;
 }
 
+NSURL *LCUpdaterUnlockHTTPSVariantURL(NSURL *url) {
+    NSString *scheme = url.scheme.lowercaseString;
+    if (!url.host.length ||
+        (![scheme isEqualToString:@"https"] &&
+         ![scheme isEqualToString:@"http"])) {
+        return nil;
+    }
+    NSURLComponents *components =
+        [NSURLComponents componentsWithURL:url resolvingAgainstBaseURL:NO];
+    if (!components || components.percentEncodedUser.length ||
+        components.percentEncodedPassword.length) {
+        return nil;
+    }
+    if ([scheme isEqualToString:@"https"]) {
+        return url;
+    }
+    components.scheme = @"https";
+    if (components.port.integerValue == 80) {
+        components.port = nil;
+    }
+    return components.URL;
+}
+
+NSString *LCUpdaterUnlockAuthorizationKeyForSourceURL(NSURL *url) {
+    return LCUpdaterUnlockAuthorizationKey(
+        LCUpdaterUnlockHTTPSVariantURL(url));
+}
+
+NSURL *LCUpdaterUnlockFetchURL(NSURL *url, NSString *udid) {
+    NSURL *variant = LCUpdaterUnlockHTTPSVariantURL(url);
+    if (!variant || LCUpdaterTrimmed(udid).length == 0) {
+        return nil;
+    }
+    return LCUpdaterURLByAppendingUDID(variant, udid);
+}
+
+BOOL LCUpdaterUnlockRecoveryShouldMark(
+    BOOL matchingAppDownloadable,
+    BOOL anyLockedAppDownloadable) {
+    return matchingAppDownloadable || anyLockedAppDownloadable;
+}
+
 NSURL *LCUpdaterUnlockRedeemURL(NSURL *unlockURL, NSString *udid, NSString *code) {
     NSString *trimmedUDID = LCUpdaterTrimmed(udid);
     NSString *trimmedCode = LCUpdaterTrimmed(code);

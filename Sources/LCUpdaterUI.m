@@ -5241,9 +5241,10 @@ static void LCUpdaterDownloadThenInstallAttempt(
     }
     NSCharacterSet *space =
         [NSCharacterSet whitespaceAndNewlineCharacterSet];
+    // Code may stay blank: Unlock then runs the UDID-only
+    // recovery check instead of redeeming.
     _unlockButton.enabled =
-        [_udidField.text stringByTrimmingCharactersInSet:space].length > 0 &&
-        [_codeField.text stringByTrimmingCharactersInSet:space].length > 0;
+        [_udidField.text stringByTrimmingCharactersInSet:space].length > 0;
 }
 - (BOOL)textFieldShouldReturn:(UITextField *)textField {
     if (textField == _udidField) {
@@ -5381,12 +5382,44 @@ static void LCUpdaterPresentUnlock(UIViewController *host,
     // unlock host need not be the source host.
     LCSourceApp *capturedApp = app;
     LCSourceVersion *capturedPreferred = preferredVersion;
+    // Resolve the exact configured source status up front: the
+    // authorization must bind to the configured URL that will be
+    // refreshed (exact spelling first, canonical variant as
+    // fallback), not merely to the app entry's sourceURL — a
+    // spelling mismatch there left the refresh carrying no UDID
+    // after a successful redeem.
+    LCSourceStatus *configuredStatus = nil;
+    NSString *canonicalKey = LCUpdaterCanonicalJSONSourceKey(
+        app.sourceURL.absoluteString);
+    for (LCSourceStatus *item in
+         [LCUpdaterService sharedService].latestSnapshot.jsonStatuses) {
+        if ([item.url.absoluteString
+                isEqualToString:app.sourceURL.absoluteString ?: @""]) {
+            configuredStatus = item;
+            break;
+        }
+    }
+    if (!configuredStatus) {
+        for (LCSourceStatus *item in
+             [LCUpdaterService sharedService].latestSnapshot.jsonStatuses) {
+            NSString *itemKey = LCUpdaterCanonicalJSONSourceKey(
+                item.url.absoluteString);
+            if (canonicalKey.length &&
+                [canonicalKey isEqualToString:itemKey ?: @""]) {
+                configuredStatus = item;
+                break;
+            }
+        }
+    }
+    NSURL *configuredURL = configuredStatus.url ?: app.sourceURL;
     LCUpdaterUnlockViewController *card =
         [[LCUpdaterUnlockViewController alloc] init];
     card.appName = app.name;
-    card.cardMessage = LCLocalizedFormat(
-        @"Your UDID and unlock code will be sent to %@.",
-        app.unlockURL.host ?: @"");
+    card.cardMessage = [NSString stringWithFormat:@"%@ %@",
+        LCLocalizedFormat(
+            @"Your UDID and unlock code will be sent to %@.",
+            app.unlockURL.host ?: @""),
+        LCLocalized(@"Already unlocked for this UDID? Leave the code blank and tap Unlock to check without using a code.")];
     card.storedUDID = [[LCUpdaterService sharedService] deviceUDID];
     card.payURL = payURL;
     card.showsFields = YES;
@@ -5396,56 +5429,17 @@ static void LCUpdaterPresentUnlock(UIViewController *host,
         UIViewController *wait = LCUpdaterMakeWaitingCard(
             LCLocalized(@"Unlocking"), LCLocalized(@"Checking unlock code…"));
         LCUpdaterPresentWaitingAlert(controller, wait, ^{
-            [[LCUpdaterService sharedService]
-                redeemUnlockCode:code udid:udid
-                       unlockURL:capturedApp.unlockURL
-                       sourceURL:capturedApp.sourceURL
-                      completion:^(BOOL success, NSString *message) {
-                UIViewController *host2 = weakHost;
-                if (!success) {
-                    LCUpdaterDismissWaitingAlert(wait, ^{
-                        UIAlertController *failed = [UIAlertController
-                            alertControllerWithTitle:LCLocalized(@"Unlock Failed")
-                                             message:message.length ? message
-                                                 : LCLocalized(@"Unlock failed. Check the code and try again.")
-                                      preferredStyle:UIAlertControllerStyleAlert];
-                        [failed addAction:[UIAlertAction
-                            actionWithTitle:LCLocalized(@"OK")
-                                      style:UIAlertActionStyleDefault handler:nil]];
-                        LCUpdaterPresentResult(host2, failed);
-                    });
-                    return;
-                }
-                // Redeemed: refresh only this source; the fetch now
-                // carries ?udid= so downloadURLs are filled in.
-                // Match the status by exact configured URL first —
-                // the authorization is exact, a canonical variant
-                // status would refresh without the UDID.
-                LCSourceStatus *status = nil;
-                NSString *key = LCUpdaterCanonicalJSONSourceKey(
-                    capturedApp.sourceURL.absoluteString);
-                for (LCSourceStatus *item in
-                     [LCUpdaterService sharedService].latestSnapshot.jsonStatuses) {
-                    if ([item.url.absoluteString
-                            isEqualToString:capturedApp.sourceURL.absoluteString ?: @""]) {
-                        status = item;
-                        break;
-                    }
-                }
-                if (!status) {
-                    for (LCSourceStatus *item in
-                         [LCUpdaterService sharedService].latestSnapshot.jsonStatuses) {
-                        NSString *itemKey = LCUpdaterCanonicalJSONSourceKey(
-                            item.url.absoluteString);
-                        if (key.length && [key isEqualToString:itemKey ?: @""]) {
-                            status = item;
-                            break;
-                        }
-                    }
-                }
+            // Shared post-unlock continuation (redeem or UDID-only
+            // recovery): refresh only this source; the fetch now
+            // carries ?udid= so downloadURLs are filled in, then
+            // continue into the download below.
+            void (^proceedAfterUnlock)(NSString *) =
+                ^(NSString *message) {
+                LCSourceStatus *status = configuredStatus;
+                NSString *key = canonicalKey;
                 if (!status) {
                     status = [[LCSourceStatus alloc] init];
-                    status.url = capturedApp.sourceURL;
+                    status.url = configuredURL;
                 }
                 [[LCUpdaterService sharedService]
                     refreshSingleSourceWithStatus:status
@@ -5542,6 +5536,57 @@ static void LCUpdaterPresentUnlock(UIViewController *host,
                         (void)iconURL; (void)iconImage;
                     });
                 }];
+            };
+            if (code.length == 0) {
+                // UDID-only recovery: the server may already have
+                // authorized this UDID (a code redeemed earlier
+                // whose authorization was not applied). Check
+                // without consuming a code.
+                [[LCUpdaterService sharedService]
+                    recoverUnlockForSourceURL:configuredURL
+                                         udid:udid
+                             bundleIdentifier:bundleIdentifier
+                                      appName:capturedApp.name
+                                   completion:^(BOOL recovered) {
+                    if (recovered) {
+                        proceedAfterUnlock(nil);
+                        return;
+                    }
+                    UIViewController *host2 = weakHost;
+                    LCUpdaterDismissWaitingAlert(wait, ^{
+                        UIAlertController *failed = [UIAlertController
+                            alertControllerWithTitle:LCLocalized(@"Unlock Failed")
+                                             message:LCLocalized(@"This UDID is not unlocked for this source yet. Enter an unlock code to continue.")
+                                      preferredStyle:UIAlertControllerStyleAlert];
+                        [failed addAction:[UIAlertAction
+                            actionWithTitle:LCLocalized(@"OK")
+                                      style:UIAlertActionStyleDefault handler:nil]];
+                        LCUpdaterPresentResult(host2, failed);
+                    });
+                }];
+                return;
+            }
+            [[LCUpdaterService sharedService]
+                redeemUnlockCode:code udid:udid
+                       unlockURL:capturedApp.unlockURL
+                       sourceURL:configuredURL
+                      completion:^(BOOL success, NSString *message) {
+                if (!success) {
+                    UIViewController *host2 = weakHost;
+                    LCUpdaterDismissWaitingAlert(wait, ^{
+                        UIAlertController *failed = [UIAlertController
+                            alertControllerWithTitle:LCLocalized(@"Unlock Failed")
+                                             message:message.length ? message
+                                                 : LCLocalized(@"Unlock failed. Check the code and try again.")
+                                      preferredStyle:UIAlertControllerStyleAlert];
+                        [failed addAction:[UIAlertAction
+                            actionWithTitle:LCLocalized(@"OK")
+                                      style:UIAlertActionStyleDefault handler:nil]];
+                        LCUpdaterPresentResult(host2, failed);
+                    });
+                    return;
+                }
+                proceedAfterUnlock(message);
             }];
         }, ^{
             // Waiting card could not be presented: the unlock never
