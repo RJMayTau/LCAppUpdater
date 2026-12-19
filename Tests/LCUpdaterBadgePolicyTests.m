@@ -127,6 +127,12 @@ int main(void) {
                  @"https://github.com/%52ainHuih/LCApp%55pdater/releases",
                  @"github.com/RainHuih/LCAppUpdater",
                  @"https://www.github.com/RainHuih/LCAppUpdater.git",
+                 // Trailing-dot hosts are the same DNS name.
+                 @"https://github.com./RainHuih/LCAppUpdater/releases",
+                 @"https://raw.githubusercontent.com./RainHuih/LCAppUpdater/main/source.json",
+                 @"https://cdn.jsdelivr.net./gh/RainHuih/LCAppUpdater@main/source.json",
+                 @"https://api.github.com./repos/RainHuih/LCAppUpdater/releases",
+                 @"https://fastly.jsdelivr.net./gh/RainHuih/LCAppUpdater/source.json",
              ]) {
             failures += LCExpect(
                 LCUpdaterAppMatchIsSelfPlugin(nil, url),
@@ -140,6 +146,8 @@ int main(void) {
                  @"https://github.com.evil.example/RainHuih/LCAppUpdater",
                  @"https://example.com/RainHuih/LCAppUpdater",
                  @"https://api.github.com/users/RainHuih/LCAppUpdater",
+                 @"https://raw.githubusercontent.com.evil.example/RainHuih/LCAppUpdater/main/source.json",
+                 @"https://github.com../RainHuih/LCAppUpdater2/releases",
              ]) {
             failures += LCExpect(
                 !LCUpdaterAppMatchIsSelfPlugin(nil, url),

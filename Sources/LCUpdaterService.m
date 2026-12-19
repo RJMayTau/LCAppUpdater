@@ -467,6 +467,10 @@ static NSString * const kUnlockedSourcesKey = @"LCAppUpdaterUnlockedSources";
         return _stateGeneration;
     }
 }
+- (NSUInteger)noteRestoredSourceConfiguration {
+    [self bumpStateGeneration];
+    return [self stateGeneration];
+}
 - (void)setSourceEnabled:(BOOL)enabled forStatus:(LCSourceStatus *)status {
     NSString *key = status.isGitHub
         ? [self disabledKeyForGitHubFullName:status.gitHubFullName]
@@ -1423,6 +1427,33 @@ static NSString * const kUnlockedSourcesKey = @"LCAppUpdaterUnlockedSources";
     [self bumpStateGeneration];
 }
 
+/// Drop seed-pending entries for unfollowed identities: the
+/// pending seed belongs to the follow, and leaving it behind
+/// would swallow a later re-follow's first source version as
+/// its baseline instead of alerting.
+static void LCUpdaterClearSeedPendingForBundleIdentifiers(
+    NSUserDefaults *defaults, NSArray<NSString *> *bundleIdentifiers) {
+    id stored = [defaults objectForKey:
+        LCUpdaterFollowBaselineSeedPendingDefaultsKey];
+    if (![stored isKindOfClass:[NSArray class]]) {
+        if (stored) {
+            [defaults removeObjectForKey:
+                LCUpdaterFollowBaselineSeedPendingDefaultsKey];
+        }
+        return;
+    }
+    NSArray<NSString *> *remaining =
+        LCUpdaterFollowSeedPendingKeysRemovingBundleKeys(
+            (NSArray *)stored, bundleIdentifiers);
+    if (remaining.count) {
+        [defaults setObject:remaining forKey:
+            LCUpdaterFollowBaselineSeedPendingDefaultsKey];
+    } else {
+        [defaults removeObjectForKey:
+            LCUpdaterFollowBaselineSeedPendingDefaultsKey];
+    }
+}
+
 #pragma mark - Followed apps
 
 - (NSDictionary<NSString *, NSDictionary *> *)followedApps {
@@ -1475,11 +1506,17 @@ static NSString * const kUnlockedSourcesKey = @"LCAppUpdaterUnlockedSources";
         return;
     }
     @synchronized (_persistLock) {
+        // Pending seeds go with the follows — even when none
+        // of these identities is currently followed, a residue
+        // entry must not survive to swallow a re-follow.
+        LCUpdaterClearSeedPendingForBundleIdentifiers(
+            [self defaults], bundleIdentifiers);
         NSDictionary *all = [self followedApps];
         NSDictionary *remaining =
             LCUpdaterFollowedAppsRemovingBundleKeys(
                 all, bundleIdentifiers);
         if (remaining.count == all.count) {
+            [[self defaults] synchronize];
             return;
         }
         if (remaining.count) {
@@ -1520,6 +1557,8 @@ static NSString * const kUnlockedSourcesKey = @"LCAppUpdaterUnlockedSources";
             LCUpdaterFollowedAppsDefaultsKey];
         [[self defaults] removeObjectForKey:
             LCUpdaterFollowBaselinesDefaultsKey];
+        [[self defaults] removeObjectForKey:
+            LCUpdaterFollowBaselineSeedPendingDefaultsKey];
         [[self defaults] synchronize];
     }
     [self bumpStateGeneration];
@@ -2128,6 +2167,7 @@ static NSString * const kSourceHealthDefaultsKey =
 /// Used for the first paint after a relaunch and when the persisted
 /// snapshot is gone. Returns nil when nothing usable is cached yet.
 - (LCUpdaterSnapshot *)snapshotFromDiskCaches {
+    NSUInteger generation = [self stateGeneration];
     NSArray<LCInstalledApp *> *installed = [self scanInstalledApps];
     NSMutableArray<LCSourceStatus *> *jsonStatuses = [NSMutableArray array];
     NSMutableArray<LCSourceStatus *> *gitHubStatuses = [NSMutableArray array];
@@ -2182,6 +2222,7 @@ static NSString * const kSourceHealthDefaultsKey =
     snapshot.jsonStatuses = jsonStatuses;
     snapshot.gitHubStatuses = gitHubStatuses;
     snapshot.refreshedAt = latest ?: [NSDate date];
+    snapshot.stateGeneration = generation;
     [self fillMatchesForSnapshot:snapshot installed:installed library:library];
     return snapshot;
 }
@@ -3182,6 +3223,7 @@ static NSString * const kSourceHealthDefaultsKey =
 /// retained even if it carries an error. No network, whatever the TTL
 /// (TTL=0 included) and however stale the cache is.
 - (LCUpdaterSnapshot *)buildCacheOnlySnapshot {
+    NSUInteger generation = [self stateGeneration];
     NSArray<LCInstalledApp *> *installed = [self scanInstalledApps];
     NSDictionary<NSString *, LCSourceStatus *> *previous =
         [self statusMapForSnapshot:self.latestSnapshot];
@@ -3248,6 +3290,7 @@ static NSString * const kSourceHealthDefaultsKey =
     // Source data did not refresh; keep the previous refresh time so
     // "last refreshed" does not claim a fetch that never happened.
     snapshot.refreshedAt = self.latestSnapshot.refreshedAt ?: [NSDate date];
+    snapshot.stateGeneration = generation;
     [self fillMatchesForSnapshot:snapshot installed:installed library:library];
     return snapshot;
 }
@@ -3441,6 +3484,7 @@ static NSString * const kSourceHealthDefaultsKey =
 /// previous snapshot, then from its (shared) cache file, and only then
 /// fetched. 1.5.16.
 - (LCUpdaterSnapshot *)buildSnapshotForced:(BOOL)forced {
+    NSUInteger generation = [self stateGeneration];
     NSArray<LCInstalledApp *> *installed = [self scanInstalledApps];
     NSArray<NSURL *> *jsonURLs = [self jsonSourceURLs];
     NSArray<LCGitHubRepo *> *repos = [self gitHubRepos];
@@ -3557,6 +3601,7 @@ static NSString * const kSourceHealthDefaultsKey =
     snapshot.jsonStatuses = jsonStatuses;
     snapshot.gitHubStatuses = gitHubStatuses;
     snapshot.refreshedAt = latest ?: [NSDate date];
+    snapshot.stateGeneration = generation;
     [self fillMatchesForSnapshot:snapshot installed:installed library:library];
     return snapshot;
 }
@@ -3682,6 +3727,10 @@ static NSString * const kSourceHealthDefaultsKey =
         // refreshedAt = when this single source was reloaded; the other
         // statuses keep their own lastRefresh, shown per source.
         snapshot.refreshedAt = [NSDate date];
+        // A merge into the base snapshot is only as fresh as
+        // the base for every other source: keep its stamp so
+        // a pre-restore base cannot pose as post-restore.
+        snapshot.stateGeneration = base.stateGeneration;
         [self fillMatchesForSnapshot:snapshot installed:installed library:library];
         self.latestSnapshot = snapshot;
         if (completion) {

@@ -28,6 +28,14 @@ NSTimeInterval LCUpdaterSourceCacheTTL(void);
 /// Notification coalescing waits on this leg like the tweak and
 /// plugin legs instead of announcing a partial set.
 @property (atomic, assign, readonly) BOOL refreshInFlight;
+/// Configuration written outside the service (a config
+/// restore replacing sources/bindings/disabled sources):
+/// bumps the state generation so an in-flight build
+/// classified from the old configuration is discarded and
+/// rebuilt, and returns the new generation. Snapshots built
+/// from the restored configuration are stamped at or after
+/// it; the pre-restore snapshot is stamped older.
+- (NSUInteger)noteRestoredSourceConfiguration;
 
 - (NSArray<LCInstalledApp *> *)scanInstalledApps;
 

@@ -70,6 +70,17 @@ void LCUpdaterEvaluateUpdateNotification(void);
 void LCUpdaterSeedFollowBaselineForBundleIdentifier(
     NSString *bundleIdentifier);
 
+/// A config restore replaced the sources/bindings, so the
+/// current snapshot predates the restored configuration:
+/// until the post-restore refresh publishes a snapshot built
+/// from it, notification evaluation and pending-baseline
+/// seeding are deferred (a background wave landing in the
+/// window must not seed or alert from the stale snapshot).
+/// Call after writing the restored keys, before applying
+/// restored follows and before refreshing; evaluate again in
+/// the refresh completion. Main queue only.
+void LCUpdaterDeferUpdateEvaluationUntilRefreshedSnapshot(void);
+
 /// Apply a config restore's follows+baselines pair as one
 /// reconciled unit (either argument nil when the backup does
 /// not carry that key): baselines for non-followed apps drop,
@@ -79,7 +90,10 @@ void LCUpdaterSeedFollowBaselineForBundleIdentifier(
 /// the first evaluation where their source appears — before
 /// priority selection — so a restored follow never alerts for
 /// the version that was current at restore, and never inherits
-/// a stale orphan baseline. Main queue.
+/// a stale orphan baseline. When evaluation is deferred for
+/// a sources/bindings restore (above), no baseline seeds from
+/// the pre-restore snapshot: missing baselines stay pending
+/// until the post-refresh snapshot. Main queue.
 void LCUpdaterApplyRestoredFollowState(
     NSDictionary<NSString *, NSDictionary *> * _Nullable restoredFollows,
     NSDictionary<NSString *, NSDictionary *> * _Nullable restoredBaselines);

@@ -46,7 +46,7 @@ static NSDictionary<NSString *, NSString *> *LCUpdaterChineseStrings(void) {
         // Entries are alphabetical by key within each section.
 
         // ============================================================
-        // MARK: - Common (54)
+        // MARK: - Common
         // Shared actions, format strings, badges and labels used on more
         // than one page.
         // ============================================================
@@ -147,7 +147,7 @@ static NSDictionary<NSString *, NSString *> *LCUpdaterChineseStrings(void) {
             @"Updates Available": @"有可用更新",
 
         // ============================================================
-        // MARK: - Installed / Sources (142)
+        // MARK: - Installed / Sources
         // Installed tab, Sources (browse) tab, source management and
         // source detail, add-source flow.
         // ============================================================
@@ -291,7 +291,7 @@ static NSDictionary<NSString *, NSString *> *LCUpdaterChineseStrings(void) {
             @"Will link: %lu": @"将关联：%lu",
 
         // ============================================================
-        // MARK: - App Detail / Linking / Install Confirmation (102)
+        // MARK: - App Detail / Linking / Install Confirmation
         // App manage/detail page, version history, update-source
         // linking, and the download-then-confirm install sheet.
         // ============================================================
@@ -396,7 +396,7 @@ static NSDictionary<NSString *, NSString *> *LCUpdaterChineseStrings(void) {
             @"Version History · %lu": @"历史版本 · %lu",
 
         // ============================================================
-        // MARK: - Tweaks (169)
+        // MARK: - Tweaks
         // Tweaks tab, tweak/folder manage pages, tweak update-source
         // editor, import, signing and rollback.
         // ============================================================
@@ -623,7 +623,7 @@ static NSDictionary<NSString *, NSString *> *LCUpdaterChineseStrings(void) {
             @"Version: %@": @"版本：%@",
 
         // ============================================================
-        // MARK: - Settings / GitHub / Self-Update (126)
+        // MARK: - Settings / GitHub / Self-Update
         // Settings page, GitHub access/token, config backup/restore,
         // diagnostics log, and LCAppUpdater self-update.
         // ============================================================
@@ -800,7 +800,7 @@ static NSDictionary<NSString *, NSString *> *LCUpdaterChineseStrings(void) {
             @"View Log": @"查看日志",
 
         // ============================================================
-        // MARK: - Download Manager (57)
+        // MARK: - Download Manager
         // Download Manager page (Settings > Download Manager) and IPA
         // management, including keep-copies settings.
         // ============================================================
@@ -871,7 +871,7 @@ static NSDictionary<NSString *, NSString *> *LCUpdaterChineseStrings(void) {
             @"You do not have permission to delete this IPA file. Check its permissions and try again.": @"没有权限删除该 IPA 文件。请检查文件权限后重试。",
 
         // ============================================================
-        // MARK: - Errors (17)
+        // MARK: - Errors
         // Cross-cutting service-layer messages surfaced from more than
         // one page (GitHub API/token, source fetch/parse, signing API).
         // Errors tied to a single page stay in that page's section.

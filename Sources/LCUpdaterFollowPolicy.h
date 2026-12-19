@@ -36,7 +36,9 @@ LCUpdaterSanitizedFollowedApps(id _Nullable raw);
 /// {version, build?}}. A baseline records the source version that
 /// was current when a not-yet-installed app was followed, so only
 /// a later version alerts. Entries without a non-empty string
-/// version are dropped; case-variant duplicates collapse.
+/// version are dropped; case-variant duplicates collapse to
+/// the newest baseline (never merely the spelling that sorts
+/// first — that could lower the floor and re-alert).
 NSDictionary<NSString *, NSDictionary *> *
 LCUpdaterSanitizedFollowBaselines(id _Nullable raw);
 
@@ -81,6 +83,29 @@ NSDictionary<NSString *, NSDictionary *> *
 LCUpdaterFollowBaselinesRemovingBundleKeys(
     NSDictionary<NSString *, NSDictionary *> * _Nullable baselines,
     NSArray<NSString *> * _Nullable bundleKeys);
+
+/// Seed-pending keys with every given bundle key removed (any
+/// spelling), canonicalized and deduped: unfollowing an app
+/// must also drop its pending baseline seed, or a later
+/// re-follow inherits the stale pending entry and its first
+/// source version is silently swallowed as the baseline.
+NSArray<NSString *> *
+LCUpdaterFollowSeedPendingKeysRemovingBundleKeys(
+    NSArray<NSString *> * _Nullable pendingKeys,
+    NSArray<NSString *> * _Nullable bundleKeys);
+
+/// Seed-pending keys still awaiting a seed after a restore
+/// reconciliation: only keys whose app is still followed
+/// (under its own ID or a binding equivalent) and still has
+/// no baseline (under any equivalent). Residue for apps the
+/// restore unfollowed, or that gained a baseline, drops
+/// instead of unioning forever.
+NSArray<NSString *> *
+LCUpdaterFollowSeedPendingKeysStillAwaitingSeed(
+    NSArray<NSString *> * _Nullable pendingKeys,
+    NSDictionary<NSString *, NSDictionary *> * _Nullable followedApps,
+    NSDictionary<NSString *, NSDictionary *> * _Nullable baselines,
+    NSArray<NSArray<NSString *> *> * _Nullable bindingPairs);
 
 /// Baselines after applying a seed/advance to a whole
 /// equivalent group: the newest baseline wins — among the

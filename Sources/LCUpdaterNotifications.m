@@ -39,13 +39,46 @@ static NSString * const kNotificationIdentifier =
 static NSString * const kFollowNotificationIdentifierPrefix =
     @"LCAppUpdater.follow.";
 /// Restored follows still waiting for a baseline seed (their
-/// source version was unknown at restore). Persisted so a
-/// relaunch before the source appears cannot alert for the
-/// version current at restore; seeded (and cleared) at the
-/// first evaluation where the source is known. Transient
-/// state, deliberately not in the config-backup whitelist.
-static NSString * const kFollowBaselineSeedPendingKey =
-    @"LCAppUpdaterFollowBaselineSeedPending";
+/// source version was unknown at restore) live under
+/// LCUpdaterFollowBaselineSeedPendingDefaultsKey. Persisted
+/// so a relaunch before the source appears cannot alert for
+/// the version current at restore; seeded (and cleared) at
+/// the first evaluation where the source is known. Transient
+/// state, deliberately not in the config-backup whitelist;
+/// unfollowing clears an app's entry (LCUpdaterService).
+
+/// Deferred evaluation after a sources/bindings restore:
+/// snapshots stamped with an older state generation than
+/// `kDeferredRestoreGeneration` were built from the
+/// pre-restore configuration and must neither seed pending
+/// baselines nor drive a notification wave. The post-restore
+/// refresh publishes a snapshot stamped at or after it,
+/// which clears the deferral. Main queue only, like the
+/// evaluation itself.
+static BOOL kDeferredRestoreEvaluation = NO;
+static NSUInteger kDeferredRestoreGeneration = 0;
+
+void LCUpdaterDeferUpdateEvaluationUntilRefreshedSnapshot(void) {
+    kDeferredRestoreGeneration =
+        [[LCUpdaterService sharedService]
+            noteRestoredSourceConfiguration];
+    kDeferredRestoreEvaluation = YES;
+}
+
+static BOOL LCUpdaterSnapshotPredatesDeferredRestore(
+    LCUpdaterSnapshot *snapshot) {
+    return kDeferredRestoreEvaluation &&
+        (!snapshot ||
+         snapshot.stateGeneration < kDeferredRestoreGeneration);
+}
+
+static void LCUpdaterClearDeferredRestoreIfRefreshed(
+    LCUpdaterSnapshot *snapshot) {
+    if (kDeferredRestoreEvaluation && snapshot &&
+        snapshot.stateGeneration >= kDeferredRestoreGeneration) {
+        kDeferredRestoreEvaluation = NO;
+    }
+}
 
 BOOL LCUpdaterNotifyUpdatesEnabled(void) {
     return [[NSUserDefaults standardUserDefaults]
@@ -690,7 +723,7 @@ static void LCUpdaterAdvanceFollowBaseline(
 
 static NSArray<NSString *> *LCUpdaterBaselineSeedPendingKeys(void) {
     id stored = [[NSUserDefaults standardUserDefaults]
-        objectForKey:kFollowBaselineSeedPendingKey];
+        objectForKey:LCUpdaterFollowBaselineSeedPendingDefaultsKey];
     if (![stored isKindOfClass:[NSArray class]]) {
         return @[];
     }
@@ -708,9 +741,9 @@ static void LCUpdaterStoreBaselineSeedPendingKeys(
     NSArray<NSString *> *keys) {
     NSUserDefaults *defaults = [NSUserDefaults standardUserDefaults];
     if (keys.count) {
-        [defaults setObject:keys forKey:kFollowBaselineSeedPendingKey];
+        [defaults setObject:keys forKey:LCUpdaterFollowBaselineSeedPendingDefaultsKey];
     } else {
-        [defaults removeObjectForKey:kFollowBaselineSeedPendingKey];
+        [defaults removeObjectForKey:LCUpdaterFollowBaselineSeedPendingDefaultsKey];
     }
 }
 
@@ -724,6 +757,14 @@ static void LCUpdaterStoreBaselineSeedPendingKeys(
 /// baseline, never an immediate alert.
 static void LCUpdaterSeedPendingFollowBaselines(
     LCUpdaterSnapshot *snapshot) {
+    if (LCUpdaterSnapshotPredatesDeferredRestore(snapshot)) {
+        // Built from the pre-restore sources/bindings: seeding
+        // from it would floor restored follows at versions the
+        // restored configuration may not even list. Stay
+        // pending until the post-refresh snapshot.
+        return;
+    }
+    LCUpdaterClearDeferredRestoreIfRefreshed(snapshot);
     NSArray<NSString *> *pending =
         LCUpdaterBaselineSeedPendingKeys();
     if (!pending.count || !snapshot) {
@@ -786,13 +827,19 @@ void LCUpdaterApplyRestoredFollowState(
     }
     LCUpdaterService *service = [LCUpdaterService sharedService];
     LCUpdaterSnapshot *snapshot = service.latestSnapshot;
+    // The backup also replaced sources/bindings: this snapshot
+    // predates them, so its versions must not seed baselines.
+    // Missing baselines fall through to seed-pending and seed
+    // from the post-refresh snapshot instead.
+    BOOL snapshotStale =
+        LCUpdaterSnapshotPredatesDeferredRestore(snapshot);
     // Current seed versions from the snapshot as it stands:
     // newest downloadable across each follow's equivalents.
     NSMutableDictionary<NSString *, NSDictionary *> *currentVersions =
         [NSMutableDictionary dictionary];
     NSDictionary *seedSource = restoredFollows
         ?: [service followedApps];
-    if (snapshot) {
+    if (snapshot && !snapshotStale) {
         for (NSString *key in seedSource) {
             NSString *canonical = LCUpdaterFollowBundleKey(key);
             if (!canonical || currentVersions[canonical]) {
@@ -833,10 +880,15 @@ void LCUpdaterApplyRestoredFollowState(
     }
     LCUpdaterStoreFollowBaselines(baselines);
     // Pending seeds merge with any already waiting (an earlier
-    // restore's source may still be unknown); keys the
-    // reconcile seeded or dropped no longer wait.
+    // restore's source may still be unknown) — but only the
+    // ones still followed with no baseline after this
+    // reconcile; residue for apps this restore unfollowed or
+    // baselined drops instead of unioning forever.
     NSMutableArray<NSString *> *pending =
-        [LCUpdaterBaselineSeedPendingKeys() mutableCopy];
+        [LCUpdaterFollowSeedPendingKeysStillAwaitingSeed(
+            LCUpdaterBaselineSeedPendingKeys(), follows, baselines,
+            snapshot ? LCUpdaterBindingPairs(snapshot) : @[])
+            mutableCopy];
     for (NSString *key in seedPending ?: @[]) {
         if (![pending containsObject:key]) {
             [pending addObject:key];
@@ -844,7 +896,7 @@ void LCUpdaterApplyRestoredFollowState(
     }
     LCUpdaterStoreBaselineSeedPendingKeys(pending);
     [defaults synchronize];
-    if (snapshot) {
+    if (snapshot && !snapshotStale) {
         LCUpdaterSeedPendingFollowBaselines(snapshot);
     }
 }
@@ -1003,6 +1055,17 @@ static void LCUpdaterEvaluateUpdateNotificationNow(void) {
         LCUpdaterEndNotificationBackgroundTask();
         return;
     }
+    if (LCUpdaterSnapshotPredatesDeferredRestore(snapshot)) {
+        // A sources/bindings restore is waiting on its refresh:
+        // this snapshot predates the restored configuration, so
+        // seeding or alerting from it could floor/alert
+        // restored follows at versions the restored sources do
+        // not list. The refresh completion re-evaluates against
+        // the post-restore snapshot.
+        LCUpdaterEndNotificationBackgroundTask();
+        return;
+    }
+    LCUpdaterClearDeferredRestoreIfRefreshed(snapshot);
 
     LCUpdaterService *service = [LCUpdaterService sharedService];
     // Restored follows waiting for a baseline seed first: the

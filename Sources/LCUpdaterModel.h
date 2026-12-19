@@ -14,6 +14,7 @@ FOUNDATION_EXPORT NSString * const LCUpdaterAppBindingsDefaultsKey;  // LCAppUpd
 FOUNDATION_EXPORT NSString * const LCUpdaterIgnoredAppsDefaultsKey; // LCAppUpdaterIgnoredApps
 FOUNDATION_EXPORT NSString * const LCUpdaterFollowedAppsDefaultsKey; // LCAppUpdaterFollowedApps
 FOUNDATION_EXPORT NSString * const LCUpdaterFollowBaselinesDefaultsKey; // LCAppUpdaterFollowedAppBaselines
+FOUNDATION_EXPORT NSString * const LCUpdaterFollowBaselineSeedPendingDefaultsKey; // LCAppUpdaterFollowBaselineSeedPending (transient, not backed up)
 FOUNDATION_EXPORT NSString * const LCUpdaterLegacyIgnoredVersionsDefaultsKey; // LCAppUpdaterIgnoredVersions (pre per-app ignore, migrated on read)
 FOUNDATION_EXPORT NSString * const LCUpdaterGitHubTokenDefaultsKey;  // LCAppUpdaterGitHubToken
 FOUNDATION_EXPORT NSString * const LCUpdaterGitHubAccountDefaultsKey;  // LCAppUpdaterGitHubAccount (1.5.9: optional display name for the token owner)
@@ -237,6 +238,13 @@ BOOL LCVersionsAreComparable(NSString * _Nullable a, NSString * _Nullable b);
 @property (nonatomic, copy) NSArray<LCSourceStatus *> *gitHubStatuses;
 @property (nonatomic, strong, nullable) NSDate *refreshedAt;
 @property (nonatomic, assign) NSUInteger updateCount;
+/// Service state generation this snapshot was built from. A
+/// config restore that replaces sources/bindings bumps the
+/// generation, so a snapshot stamped older predates the
+/// restored configuration and must not seed follow baselines
+/// or drive a notification wave until the post-restore
+/// refresh publishes a snapshot stamped at or after it.
+@property (nonatomic, assign) NSUInteger stateGeneration;
 @end
 
 NS_ASSUME_NONNULL_END

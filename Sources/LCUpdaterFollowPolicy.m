@@ -79,18 +79,27 @@ LCUpdaterSanitizedFollowedApps(id raw) {
     return [sanitized copy];
 }
 
+/// Defined below with the baseline-applying helpers.
+static NSDictionary *LCUpdaterNewestBaselineEntry(
+    NSArray<NSDictionary *> *entries);
+
 NSDictionary<NSString *, NSDictionary *> *
 LCUpdaterSanitizedFollowBaselines(id raw) {
     if (![raw isKindOfClass:[NSDictionary class]]) {
         return @{};
     }
     NSDictionary *store = (NSDictionary *)raw;
-    NSMutableDictionary<NSString *, NSDictionary *> *sanitized =
+    // Group case-variant duplicates first, then keep the
+    // newest baseline per canonical key: taking the spelling
+    // that sorts first could keep an older floor (1.2 over
+    // 9.9) and re-alert a version already current.
+    NSMutableDictionary<NSString *,
+                        NSMutableArray<NSDictionary *> *> *grouped =
         [NSMutableDictionary dictionary];
     for (id rawKey in LCUpdaterFollowSortedRawKeys(store)) {
         NSString *key = LCUpdaterFollowBundleKey(rawKey);
         id entry = store[rawKey];
-        if (!key || sanitized[key] ||
+        if (!key ||
             ![entry isKindOfClass:[NSDictionary class]]) {
             continue;
         }
@@ -101,9 +110,24 @@ LCUpdaterSanitizedFollowBaselines(id raw) {
         }
         NSString *build = LCUpdaterFollowTrimmedName(
             ((NSDictionary *)entry)[@"build"]);
-        sanitized[key] = build
+        NSDictionary *baseline = build
             ? @{@"version": version, @"build": build}
             : @{@"version": version};
+        NSMutableArray<NSDictionary *> *entries = grouped[key];
+        if (!entries) {
+            entries = [NSMutableArray array];
+            grouped[key] = entries;
+        }
+        [entries addObject:baseline];
+    }
+    NSMutableDictionary<NSString *, NSDictionary *> *sanitized =
+        [NSMutableDictionary dictionary];
+    for (NSString *key in grouped) {
+        NSDictionary *newest =
+            LCUpdaterNewestBaselineEntry(grouped[key]);
+        if (newest) {
+            sanitized[key] = newest;
+        }
     }
     return [sanitized copy];
 }
@@ -204,6 +228,54 @@ LCUpdaterFollowBaselinesRemovingBundleKeys(
         [LCUpdaterSanitizedFollowBaselines(baselines) mutableCopy];
     for (NSString *key in LCUpdaterCanonicalBundleKeys(bundleKeys)) {
         [result removeObjectForKey:key];
+    }
+    return [result copy];
+}
+
+NSArray<NSString *> *
+LCUpdaterFollowSeedPendingKeysRemovingBundleKeys(
+    NSArray<NSString *> * _Nullable pendingKeys,
+    NSArray<NSString *> * _Nullable bundleKeys) {
+    NSSet<NSString *> *removing = [NSSet setWithArray:
+        LCUpdaterCanonicalBundleKeys(bundleKeys)];
+    NSMutableArray<NSString *> *result = [NSMutableArray array];
+    for (NSString *key in
+         LCUpdaterCanonicalBundleKeys(pendingKeys)) {
+        if (![removing containsObject:key]) {
+            [result addObject:key];
+        }
+    }
+    return [result copy];
+}
+
+NSArray<NSString *> *
+LCUpdaterFollowSeedPendingKeysStillAwaitingSeed(
+    NSArray<NSString *> * _Nullable pendingKeys,
+    NSDictionary<NSString *, NSDictionary *> * _Nullable followedApps,
+    NSDictionary<NSString *, NSDictionary *> * _Nullable baselines,
+    NSArray<NSArray<NSString *> *> * _Nullable bindingPairs) {
+    NSDictionary *follows =
+        LCUpdaterSanitizedFollowedApps(followedApps);
+    NSDictionary *baselineStore =
+        LCUpdaterSanitizedFollowBaselines(baselines);
+    NSMutableArray<NSString *> *result = [NSMutableArray array];
+    for (NSString *key in
+         LCUpdaterCanonicalBundleKeys(pendingKeys)) {
+        NSArray<NSString *> *equivalents =
+            LCUpdaterFollowEquivalentBundleKeys(key, bindingPairs);
+        BOOL followed = NO;
+        BOOL hasBaseline = NO;
+        for (NSString *equivalent in equivalents) {
+            if (follows[equivalent]) {
+                followed = YES;
+            }
+            if (baselineStore[equivalent]) {
+                hasBaseline = YES;
+            }
+        }
+        if (followed && !hasBaseline) {
+            [result addObject:key];
+        }
     }
     return [result copy];
 }

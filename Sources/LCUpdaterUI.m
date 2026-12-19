@@ -18864,6 +18864,9 @@ static NSArray<NSString *> *LCUpdaterDiagnosticsExactSecrets(void) {
     // two independent keys (see LCUpdaterApplyRestoredFollowState).
     NSDictionary *restoredFollows = nil;
     NSDictionary *restoredBaselines = nil;
+    // Sources/bindings in the backup make the current snapshot
+    // stale for seeding/evaluation until the refresh below.
+    BOOL sourcesOrBindingsRestored = NO;
     for (NSString *key in prefs) {
         Class expected = allowed[key];
         if (!expected) { continue; } // never write arbitrary keys; the token is not whitelisted
@@ -18923,6 +18926,12 @@ static NSArray<NSString *> *LCUpdaterDiagnosticsExactSecrets(void) {
         }
         [defaults setObject:value forKey:key];
         restored++;
+        if ([key isEqualToString:LCUpdaterJSONSourceDefaultsKey] ||
+            [key isEqualToString:LCUpdaterGitHubReposDefaultsKey] ||
+            [key isEqualToString:LCUpdaterAppBindingsDefaultsKey] ||
+            [key isEqualToString:@"LCAppUpdaterDisabledSources"]) {
+            sourcesOrBindingsRestored = YES;
+        }
         if ([key isEqualToString:LCUpdaterAppArchiveKeepCountDefaultsKey]) {
             archiveKeepChanged = YES;
         }
@@ -18933,6 +18942,16 @@ static NSArray<NSString *> *LCUpdaterDiagnosticsExactSecrets(void) {
     if (restored == 0) {
         [self showConfigBackupAlertWithTitle:LCLocalized(@"Restore Failed") message:LCLocalized(@"Not a valid LCAppUpdater backup file") success:NO];
         return;
+    }
+    if (sourcesOrBindingsRestored) {
+        // The snapshot still describes the pre-restore
+        // sources/bindings: defer baseline seeding and
+        // notification evaluation until the refresh below
+        // publishes a snapshot built from the restored
+        // configuration (missing baselines stay seed-pending
+        // meanwhile, and a background wave landing in the
+        // window cannot seed or alert from the stale one).
+        LCUpdaterDeferUpdateEvaluationUntilRefreshedSnapshot();
     }
     // A restored legacy per-version ignore store migrates to
     // per-app ignores now (merged with any restored per-app store).
@@ -18964,11 +18983,18 @@ static NSArray<NSString *> *LCUpdaterDiagnosticsExactSecrets(void) {
     // pending alerts when already authorized and never prompts
     // from restore.
     [self refreshNotifyAuthorization];
-    LCUpdaterEvaluateUpdateNotification();
+    if (!sourcesOrBindingsRestored) {
+        LCUpdaterEvaluateUpdateNotification();
+    }
     __weak typeof(self) weakSelf = self;
     [[LCUpdaterService sharedService] refreshAllWithCompletion:^(LCUpdaterSnapshot *snapshot) {
         LCUpdaterTokenViewController *controller = weakSelf;
         if (controller) { [controller.tableView reloadData]; }
+        if (sourcesOrBindingsRestored) {
+            // Post-refresh snapshot: seed pending baselines and
+            // evaluate against the restored configuration.
+            LCUpdaterEvaluateUpdateNotification();
+        }
     }];
     [self.tableView reloadData];
     NSString *message = LCLocalizedFormat(@"Items restored: %lu.", (unsigned long)restored);
@@ -19282,6 +19308,7 @@ static void LCUpdaterConfirmSourceDeletion(UIViewController *host,
     display.gitHubStatuses = keepGitHub;
     display.refreshedAt = _snapshot.refreshedAt;
     display.updateCount = _snapshot.updateCount;
+    display.stateGeneration = _snapshot.stateGeneration;
     _snapshot = display;
     _displayMap = LCUpdaterSourceDisplayMap(_snapshot);
     [self.tableView reloadData];

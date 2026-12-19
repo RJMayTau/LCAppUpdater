@@ -33,7 +33,8 @@ BOOL LCUpdaterBadgeKeyIsSelfPlugin(NSString *relativePath,
 /// string) is what closes the spellings that used to bypass
 /// the self-plugin exclusion: an explicit port
 /// (github.com:443/…), percent-encoded owner/repo
-/// (%52ainHuih/…), and the raw/jsDelivr mirrors of the repo.
+/// (%52ainHuih/…), a trailing-dot host (github.com./… is the
+/// same DNS name), and the raw/jsDelivr mirrors of the repo.
 /// A schemeless "github.com/owner/repo" still parses.
 static NSArray<NSString *> *LCUpdaterDecodedPathComponents(
     NSString *urlString, NSString **outHost) {
@@ -49,7 +50,14 @@ static NSArray<NSString *> *LCUpdaterDecodedPathComponents(
             [@"https://" stringByAppendingString:text]];
     }
     if (outHost) {
-        *outHost = url.host.lowercaseString ?: @"";
+        NSString *host = url.host.lowercaseString ?: @"";
+        // A trailing dot is the DNS root label: github.com.
+        // resolves exactly like github.com, so it must not
+        // slip past the host comparisons below.
+        while ([host hasSuffix:@"."]) {
+            host = [host substringToIndex:host.length - 1];
+        }
+        *outHost = host;
     }
     NSString *path = url.path ?: @"";
     NSString *decoded =

@@ -13,6 +13,7 @@ NSString * const LCUpdaterAppBindingsDefaultsKey = @"LCAppUpdaterAppBindings";
 NSString * const LCUpdaterIgnoredAppsDefaultsKey = @"LCAppUpdaterIgnoredApps";
 NSString * const LCUpdaterFollowedAppsDefaultsKey = @"LCAppUpdaterFollowedApps";
 NSString * const LCUpdaterFollowBaselinesDefaultsKey = @"LCAppUpdaterFollowedAppBaselines";
+NSString * const LCUpdaterFollowBaselineSeedPendingDefaultsKey = @"LCAppUpdaterFollowBaselineSeedPending";
 NSString * const LCUpdaterLegacyIgnoredVersionsDefaultsKey = @"LCAppUpdaterIgnoredVersions";
 NSString * const LCUpdaterGitHubTokenDefaultsKey = @"LCAppUpdaterGitHubToken";
 NSString * const LCUpdaterGitHubAccountDefaultsKey = @"LCAppUpdaterGitHubAccount";

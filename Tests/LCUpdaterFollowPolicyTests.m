@@ -86,9 +86,47 @@ int main(void) {
             @"com.bad": @"1.0",
         });
         CHECK(baselines.count == 1, "malformed baselines dropped");
+        // Newest wins, not the spelling that sorts first:
+        // Com.Example.App (1.2) sorts before com.example.app
+        // (9.9), but 9.9 is the floor that must survive.
         CHECK([baselines[@"com.example.app"][@"version"]
-                  isEqualToString:@"1.2"],
-              "baseline case duplicate collapses");
+                  isEqualToString:@"9.9"],
+              "baseline case duplicate keeps newest");
+        NSDictionary *buildTie = LCUpdaterSanitizedFollowBaselines(@{
+            @"Com.Example.App": @{@"version": @"1.2", @"build": @"3"},
+            @"com.example.app": @{@"version": @"1.2", @"build": @"10"},
+        });
+        CHECK([buildTie[@"com.example.app"][@"build"]
+                  isEqualToString:@"10"],
+              "baseline case duplicate keeps newest build");
+
+        // Seed-pending residue: unfollow removal and restore
+        // filtering, case-insensitively.
+        CHECK([LCUpdaterFollowSeedPendingKeysRemovingBundleKeys(
+                  @[@"Com.Example.App", @"com.other",
+                    @"com.example.app", @""],
+                  @[@"COM.EXAMPLE.APP"])
+                  isEqual:@[@"com.other"]],
+              "unfollow clears its seed-pending entry");
+        CHECK(LCUpdaterFollowSeedPendingKeysRemovingBundleKeys(
+                  @[@"com.example.app"], @[]).count == 1,
+              "seed-pending kept when nothing removed");
+        // Still awaiting: followed with no baseline (own ID or
+        // equivalent). Dropped: unfollowed by the restore, or
+        // baselined under an equivalent.
+        NSArray *stillAwaiting =
+            LCUpdaterFollowSeedPendingKeysStillAwaitingSeed(
+                @[@"com.waiting", @"com.gone", @"com.baselined",
+                  @"com.dual"],
+                @{@"com.waiting": @{},
+                  @"com.baselined": @{},
+                  @"com.dual.y": @{}},
+                @{@"com.baselined.y": @{@"version": @"1.0"}},
+                @[@[@"com.baselined", @"com.baselined.y"],
+                  @[@"com.dual", @"com.dual.y"]]);
+        CHECK([stillAwaiting
+                  isEqual:@[@"com.waiting", @"com.dual"]],
+              "restore keeps only still-followed unbaselined pending");
 
         // Identities.
         CHECK([LCUpdaterFollowNotificationIdentifier(
@@ -878,6 +916,19 @@ int main(void) {
         CHECK(restoredBaselinesOut.count == 0 &&
               [seedPendingOut isEqual:@[@"com.example.app"]],
               "restore unknown current: seed pending, orphan cleared");
+        // Sources/bindings restored too: currentVersions is
+        // withheld (the snapshot predates the restored
+        // configuration), so a missing baseline stays
+        // seed-pending for the post-refresh snapshot instead
+        // of seeding from the stale one.
+        LCUpdaterReconcileRestoredFollowState(
+            @{@"com.example.app": @{@"appName": @"Example"}},
+            @{}, @{}, @{}, nil, @[],
+            &restoredFollowsOut, &restoredBaselinesOut,
+            &seedPendingOut);
+        CHECK(restoredBaselinesOut.count == 0 &&
+              [seedPendingOut isEqual:@[@"com.example.app"]],
+              "restore with stale snapshot: missing baseline pending");
         // Backup carries baselines only: non-followed baselines
         // drop, followed keep theirs, missing seeds current.
         LCUpdaterReconcileRestoredFollowState(
