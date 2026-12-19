@@ -905,11 +905,16 @@ int main(void) {
             @[@[@"com.example.x", @"com.example.y"]],
             &restoredFollowsOut, &restoredBaselinesOut,
             &seedPendingOut);
+        // com.other is followed with its own baseline in the
+        // fixture, so it keeps 1.0 — only non-followed
+        // baselines drop.
         CHECK([restoredBaselinesOut[@"com.example.x"][@"version"]
                   isEqualToString:@"2.1"] &&
               [restoredBaselinesOut[@"com.example.y"][@"version"]
                   isEqualToString:@"2.1"] &&
-              restoredBaselinesOut[@"com.other"] == nil,
+              [restoredBaselinesOut[@"com.other"][@"version"]
+                  isEqualToString:@"1.0"] &&
+              seedPendingOut.count == 0,
               "restore dual equivalents share newest baseline");
         // Already followed before restore, backup follows only:
         // the existing floor is trusted, not reseeded.
