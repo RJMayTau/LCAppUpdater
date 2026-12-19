@@ -370,14 +370,13 @@ NSString *LCUpdaterDiagnosticsScrubbedTextWithSecrets(
     // Authorization headers, any scheme (Bearer/Basic/Digest/
     // Token/custom), with or without the colon.
     result = LCDiagnosticsReplace(result,
-        @"\\b((?:proxy-)?authorization\\s*[:=]\\s*)"
-        @"(?:[A-Za-z][A-Za-z0-9_-]*\\s+)?"
-        @"(?:\"[^\"]*\"|'[^']*'|[^\\s,;]+)",
+        @"\\b((?:proxy-)?authorization\\s*[:=]\\s*)[^\\r\\n]+",
         @"$1***");
     result = LCDiagnosticsReplace(result,
         @"\\b((?:proxy-)?authorization\\s+)"
         @"(?:[A-Za-z][A-Za-z0-9_-]*\\s+)?"
-        @"[A-Za-z0-9._~+/=-]*[0-9._~+/=-][A-Za-z0-9._~+/=-]{6,}",
+        @"(?=[A-Za-z0-9._~+/=-]*[0-9._~+/=-])"
+        @"[A-Za-z0-9._~+/=-]{8,}",
         @"$1***");
     result = LCDiagnosticsReplace(result,
         @"\\bbearer\\s+[A-Za-z0-9._~+/=-]{8,}", @"Bearer ***");
@@ -387,6 +386,9 @@ NSString *LCUpdaterDiagnosticsScrubbedTextWithSecrets(
         @"\\b(cookie|set-cookie)(\\s*[:=]\\s*)[^\\r\\n]+", @"$1$2***");
     result = LCDiagnosticsReplace(result,
         @"\\b(cookie|set-cookie)(\\s+)(?=[^\\s=;]+=[^\\s;]+)[^\\r\\n]+",
+        @"$1$2***");
+    result = LCDiagnosticsReplace(result,
+        @"\\b(cookie|set-cookie)(\\s+)(?=\\S*[0-9=;])[^\\r\\n]+",
         @"$1$2***");
     // API-key headers without a colon.
     result = LCDiagnosticsReplace(result,
@@ -408,6 +410,10 @@ NSString *LCUpdaterDiagnosticsScrubbedTextWithSecrets(
         @"device)[_\\- ]?code)(\\s+(?:is\\s+)?|\\s*[:=]\\s*)"
         @"[A-Za-z0-9][A-Za-z0-9._-]{2,}"
         @"(?:[- ][A-Za-z0-9]{2,})*",
+        @"$1$2***");
+    result = LCDiagnosticsReplace(result,
+        @"\\b(code)(\\s*[:=]?\\s+)"
+        @"[A-Za-z0-9]{4}(?:-[A-Za-z0-9]{4}){2,}\\b",
         @"$1$2***");
     // Quoted credential fields, either quote style for the name
     // and the value: "access_token": 'value with spaces'.
@@ -450,21 +456,21 @@ NSString *LCUpdaterDiagnosticsScrubbedTextWithSecrets(
     result = LCDiagnosticsReplace(result,
         @"\\bxox[baprs]-[A-Za-z0-9-]{10,}\\b", @"***");
     result = LCDiagnosticsReplace(result,
-        @"\\b(?:AKIA|ASIA)[0-9A-Z]{16}\\b", @"***");
+        @"\\b(?:AKIA|ASIA)[0-9A-Z]{12,}\\b", @"***");
     result = LCDiagnosticsReplace(result,
         @"\\bAIza[0-9A-Za-z_-]{20,}\\b", @"***");
     result = LCDiagnosticsReplace(result,
-        @"\\bgsk_[A-Za-z0-9]{20,}\\b", @"***");
+        @"\\bgsk_[A-Za-z0-9]{12,}\\b", @"***");
     result = LCDiagnosticsReplace(result,
-        @"\\bhf_[A-Za-z0-9]{20,}\\b", @"***");
+        @"\\bhf_[A-Za-z0-9]{12,}\\b", @"***");
     result = LCDiagnosticsReplace(result,
-        @"\\bglpat-[A-Za-z0-9_-]{16,}\\b", @"***");
+        @"\\bglpat-[A-Za-z0-9_-]{12,}\\b", @"***");
     result = LCDiagnosticsReplace(result,
-        @"\\bnpm_[A-Za-z0-9]{20,}\\b", @"***");
+        @"\\bnpm_[A-Za-z0-9]{12,}\\b", @"***");
     result = LCDiagnosticsReplace(result,
-        @"\\bxai-[A-Za-z0-9]{20,}\\b", @"***");
+        @"\\bxai-[A-Za-z0-9]{12,}\\b", @"***");
     result = LCDiagnosticsReplace(result,
-        @"\\b\\d{8,10}:[A-Za-z0-9_-]{35}\\b", @"***");
+        @"\\b\\d{8,10}:[A-Za-z0-9_-]{30,}\\b", @"***");
     // JWTs.
     result = LCDiagnosticsReplace(result,
         @"\\beyJ[A-Za-z0-9_-]{8,}\\.[A-Za-z0-9_-]{8,}\\."
