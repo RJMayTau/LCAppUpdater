@@ -40,23 +40,26 @@ NSString *LCUpdaterDiagnosticsRedactedURLString(NSString *rawURL) {
 
 /// One regex replacement pass. Patterns are compiled once; a pattern
 /// that fails to compile is skipped rather than crashing an export.
-static NSString *LCDiagnosticsReplace(NSString *text, NSString *pattern,
-                                      NSString *template) {
+static NSString *LCDiagnosticsReplaceWithOptions(
+        NSString *text, NSString *pattern, NSString *template,
+        NSRegularExpressionOptions options) {
     static NSMutableDictionary<NSString *, NSRegularExpression *> *cache;
     static dispatch_once_t once;
     dispatch_once(&once, ^{
         cache = [NSMutableDictionary dictionary];
     });
+    NSString *cacheKey = [NSString stringWithFormat:@"%lu\n%@",
+        (unsigned long)options, pattern];
     NSRegularExpression *regex;
     @synchronized (cache) {
-        regex = cache[pattern];
+        regex = cache[cacheKey];
         if (!regex) {
             regex = [NSRegularExpression
                 regularExpressionWithPattern:pattern
-                                     options:NSRegularExpressionCaseInsensitive
+                                     options:options
                                        error:nil];
             if (regex) {
-                cache[pattern] = regex;
+                cache[cacheKey] = regex;
             }
         }
     }
@@ -69,6 +72,22 @@ static NSString *LCDiagnosticsReplace(NSString *text, NSString *pattern,
                                       withTemplate:template];
 }
 
+static NSString *LCDiagnosticsReplace(NSString *text, NSString *pattern,
+                                      NSString *template) {
+    return LCDiagnosticsReplaceWithOptions(
+        text, pattern, template,
+        NSRegularExpressionCaseInsensitive);
+}
+
+/// Case-sensitive variant for camelCase credential names, where
+/// the capital letter is the component boundary ("refreshToken",
+/// "tokenValue") and prose lookalikes ("author:", "tokenize:")
+/// must stay readable.
+static NSString *LCDiagnosticsReplaceCaseSensitive(
+        NSString *text, NSString *pattern, NSString *template) {
+    return LCDiagnosticsReplaceWithOptions(text, pattern, template, 0);
+}
+
 /// Credential name components. A full assignment name may carry
 /// any prefix/suffix components around one of these
 /// ("access_token", "x-api-key", "client_secret", "session_id",
@@ -79,7 +98,8 @@ static NSString *LCDiagnosticsCredentialNamePattern(void) {
     return @"(?:[A-Za-z0-9]+[_-])*(?:token|secret|password|passwd|pwd|"
            @"api[_-]?key|apikey|access[_-]?key|private[_-]?key|"
            @"signing[_-]?key|client[_-]?secret|auth|session|"
-           @"signature|sig|credential|bearer|cookie|"
+           @"signature|sig|credential|bearer|cookie|csrf|"
+           @"passphrase|phpsessid|jsessionid|"
            @"(?:unlock|verification|activation|redemption|device)"
            @"[_-]?code|udid)(?:[_-][A-Za-z0-9]+)*";
 }
@@ -444,6 +464,60 @@ NSString *LCUpdaterDiagnosticsScrubbedTextWithSecrets(
     result = LCDiagnosticsReplace(result,
         [NSString stringWithFormat:
             @"((?:[?&#;]|&amp;)(?:%@|code|key)=)[^&\\s\"'<>]+", name],
+        @"$1***");
+    // Explicit session/CSRF names whose separators are not the
+    // usual [_-] (connect.sid, _csrf) plus the named camelCase
+    // forms, quoted or bare, either separator.
+    NSString *explicitName =
+        @"(?:refreshToken|authToken|secretKey|tokenValue|"
+        @"passwordHash|sessionId|cookieValue|accessKeyId|"
+        @"accountKey|sharedAccessSignature|phpsessid|jsessionid|"
+        @"connect\\.sid|_csrf|passphrase)";
+    result = LCDiagnosticsReplace(result,
+        [NSString stringWithFormat:
+            @"(\\b[\"']?%@[\"']?\\s*[:=]\\s*)([\"'])(?:(?!\\2)[^\\r\\n])*\\2",
+            explicitName],
+        @"$1$2***$2");
+    result = LCDiagnosticsReplace(result,
+        [NSString stringWithFormat:
+            @"(\\b[\"']?%@[\"']?\\s*[:=]\\s*)[^\\s\"',;&\\]}]+",
+            explicitName],
+        @"$1***");
+    // Generic camelCase credential names: a credential core
+    // joined to its neighbours by capital letters instead of
+    // [_-] ("myRefreshTokenValue", "userPasswordHash",
+    // "sessionId"). Case-sensitive so the capital is a real
+    // boundary: "author:", "authenticate:", "tokenize:" and
+    // "secretary:" have no capital after the core and stay.
+    NSString *camelName =
+        @"(?:[A-Za-z][A-Za-z0-9]*?)?"
+        @"(?:Token|Secret|Password|Passwd|Session|Cookie|"
+        @"Signature|Credential|Bearer|Auth|ApiKey|APIKey|"
+        @"AccessKey|PrivateKey|SigningKey|ClientSecret|"
+        @"AccountKey|Passphrase|"
+        @"token|secret|password|passwd|session|cookie|"
+        @"signature|credential|bearer|auth|apiKey|accessKey|"
+        @"privateKey|signingKey|clientSecret|accountKey|"
+        @"passphrase)"
+        @"(?:[A-Z][A-Za-z0-9]*)*[0-9]*";
+    result = LCDiagnosticsReplaceCaseSensitive(result,
+        [NSString stringWithFormat:
+            @"(\\b[\"']?%@[\"']?\\s*[:=]\\s*)([\"'])(?:(?!\\2)[^\\r\\n])*\\2",
+            camelName],
+        @"$1$2***$2");
+    result = LCDiagnosticsReplaceCaseSensitive(result,
+        [NSString stringWithFormat:
+            @"(\\b[\"']?%@[\"']?\\s*[:=]\\s*)[^\\s\"',;&\\]}]+",
+            camelName],
+        @"$1***");
+    // Bare "code=" assignment (equals only): an OAuth/unlock
+    // code in assignment form is a credential, while prose
+    // "error code: 404" keeps its readable status.
+    result = LCDiagnosticsReplace(result,
+        @"(\\b[\"']?code[\"']?\\s*=\\s*)([\"'])(?:(?!\\2)[^\\r\\n])*\\2",
+        @"$1$2***$2");
+    result = LCDiagnosticsReplace(result,
+        @"(\\b[\"']?code[\"']?\\s*=\\s*)(?![=])[^\\s\"',;&\\]}]+",
         @"$1***");
     // Known token shapes (GitHub, OpenAI-style, Slack, AWS,
     // Google, Groq, Hugging Face, GitLab, npm, xAI, Telegram).

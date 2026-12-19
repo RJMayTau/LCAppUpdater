@@ -32,6 +32,9 @@
 NS_ASSUME_NONNULL_BEGIN
 
 FOUNDATION_EXTERN const NSUInteger LCUpdaterChangelogHighlightMaxLength;
+/// Cap on applied highlight ranges per scan, so keyword-dense
+/// adversarial notes cannot stall styling on the main thread.
+FOUNDATION_EXTERN const NSUInteger LCUpdaterChangelogHighlightMaxRanges;
 
 /// Keyword ranges in `text`, sorted by location and non-overlapping.
 /// Scanning is linear and bounded: only the first

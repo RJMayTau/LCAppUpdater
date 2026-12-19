@@ -216,6 +216,32 @@ FOUNDATION_EXPORT BOOL LCUpdaterShouldAutoDeleteAfterInstall(
     BOOL installSucceeded,
     BOOL fileBusy);
 
+/// Ambiguity decay for retained handoffs. An expired handoff
+/// record kept for backup attribution must not make every later
+/// install ambiguous forever: an identified handoff counts
+/// toward ambiguity only inside its protection window plus
+/// `graceInterval`, and an unidentified handoff (which could
+/// belong to any bundle) only inside the protection window
+/// itself. The backup's own handoff is exempted by the caller,
+/// which knows the linkage.
+FOUNDATION_EXPORT BOOL LCUpdaterHandoffCountsForAmbiguity(
+    NSDate * _Nullable handoffDate,
+    NSString * _Nullable bundleIdentifier,
+    NSDate *now,
+    NSTimeInterval protectionInterval,
+    NSTimeInterval graceInterval);
+
+/// Paths whose recorded target the marker proves installed:
+/// identified bundle, known target version/build matching the
+/// marker, installation succeeded, at or after the handoff.
+/// Such a retained record no longer creates ambiguity and can
+/// be dropped even when several handoffs overlapped. A handoff
+/// without a recorded target is never proven this way.
+FOUNDATION_EXPORT NSSet<NSString *> *
+LCUpdaterHandoffPathsProvenInstalledByMarkers(
+    NSArray<LCUpdaterPendingHandoffSummary *> *pending,
+    NSArray<LCUpdaterInstalledAppMarker *> *markers);
+
 typedef NS_ENUM(NSInteger, LCUpdaterArchiveDeleteFailure) {
     LCUpdaterArchiveDeleteFailureNone = 0,
     LCUpdaterArchiveDeleteFailureNotFound,

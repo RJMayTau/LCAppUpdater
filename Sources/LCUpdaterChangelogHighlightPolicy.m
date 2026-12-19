@@ -14,6 +14,7 @@
 #import <string.h>
 
 const NSUInteger LCUpdaterChangelogHighlightMaxLength = 20000;
+const NSUInteger LCUpdaterChangelogHighlightMaxRanges = 256;
 
 static BOOL LCIsASCIIWordChar(unichar c) {
     return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
@@ -418,6 +419,9 @@ NSArray<NSValue *> *LCUpdaterChangelogKeywordRanges(
                 return ra.location < rb.location ? NSOrderedAscending
                                                  : NSOrderedDescending;
             }
+            if (ra.length == rb.length) {
+                return NSOrderedSame;
+            }
             return ra.length > rb.length ? NSOrderedAscending
                                          : NSOrderedDescending;
         }];
@@ -480,6 +484,10 @@ NSArray<NSValue *> *LCUpdaterChangelogKeywordRanges(
             }
             [matches addObject:[NSValue valueWithRange:
                 NSMakeRange(i, end - i)]];
+            if (matches.count >=
+                LCUpdaterChangelogHighlightMaxRanges) {
+                break;
+            }
             i = end;
             matched = YES;
             break;

@@ -16,10 +16,12 @@
 //   the same bundle ID + version is currently in progress/paused
 //   (the archive is the copy that download is refreshing).
 // - Duplicate IPAs: copies beyond the keeper within one bundle ID +
-//   version group whose size also matches the keeper's (and whose
-//   indexed SHA-256 matches when both are recorded) — same
-//   bundle+version alone does not prove two files are the same
-//   build. The keeper is the newest protected copy when the
+//   version group whose size also matches the keeper's and whose
+//   build matches the keeper's — same bundle+version alone does
+//   not prove two files are the same build. When either build is
+//   unknown or the builds differ, only an equal indexed SHA-256
+//   on both copies proves the duplicate; when both builds are
+//   known and equal, a recorded SHA-256 mismatch still excludes. The keeper is the newest protected copy when the
 //   group has one (a protected copy is never deleted, so it is the
 //   copy that stays), otherwise the newest copy. Every other
 //   protected copy also stays; only unprotected redundant copies
@@ -73,6 +75,9 @@ typedef NS_OPTIONS(NSUInteger, LCUpdaterStorageProtection) {
 @property (nonatomic, strong, nullable) NSDate *modifiedDate;
 @property (nonatomic, copy, nullable) NSString *bundleIdentifier;
 @property (nonatomic, copy, nullable) NSString *version;
+/// Build number for archives when recorded (duplicate proof);
+/// nil when unknown.
+@property (nonatomic, copy, nullable) NSString *buildVersion;
 @property (nonatomic, assign) LCUpdaterStorageProtection protection;
 @property (nonatomic, readonly) BOOL isProtected;
 /// Indexed SHA-256 for archives when recorded (duplicate proof);

@@ -138,6 +138,26 @@ static BOOL LCUpdaterStorageItemIsNewer(LCUpdaterStorageItem *candidate,
     return [candidate.path compare:current.path] == NSOrderedDescending;
 }
 
+/// Direct duplicate proof of `item` against a keeper: equal
+/// known builds (with no SHA-256 mismatch), or — when a build is
+/// unknown or the builds differ — an equal recorded SHA-256 on
+/// both copies. Size equality is grouped before this is asked.
+static BOOL LCUpdaterStorageItemProvesDuplicateOfKeeper(
+    LCUpdaterStorageItem *item, LCUpdaterStorageItem *keeper) {
+    NSString *itemBuild = LCUpdaterStorageTrimmed(item.buildVersion);
+    NSString *keeperBuild =
+        LCUpdaterStorageTrimmed(keeper.buildVersion);
+    BOOL shaBoth = item.sha256.length && keeper.sha256.length;
+    BOOL shaEqual = shaBoth &&
+        [item.sha256 caseInsensitiveCompare:keeper.sha256] ==
+            NSOrderedSame;
+    if (itemBuild.length && keeperBuild.length &&
+        [itemBuild isEqualToString:keeperBuild]) {
+        return !shaBoth || shaEqual;
+    }
+    return shaEqual;
+}
+
 NSArray<LCUpdaterStorageItem *> *LCUpdaterStorageDuplicateItems(
     NSArray<LCUpdaterStorageItem *> *archiveItems) {
     NSMutableDictionary<NSString *, NSMutableArray<LCUpdaterStorageItem *> *>
@@ -162,40 +182,45 @@ NSArray<LCUpdaterStorageItem *> *LCUpdaterStorageDuplicateItems(
     }
     NSMutableArray<LCUpdaterStorageItem *> *redundant = [NSMutableArray array];
     for (NSString *key in groups) {
-        NSArray<LCUpdaterStorageItem *> *group = groups[key];
-        if (group.count < 2) {
-            continue;
-        }
-        // Keeper: the newest protected copy when one exists (it can
-        // never be deleted, so it is the copy that stays and newer
-        // unprotected copies are still redundant), else the newest.
-        LCUpdaterStorageItem *keeper = nil;
-        for (LCUpdaterStorageItem *item in group) {
-            if (item.isProtected &&
-                LCUpdaterStorageItemIsNewer(item, keeper)) {
-                keeper = item;
-            }
-        }
-        if (!keeper) {
-            for (LCUpdaterStorageItem *item in group) {
-                if (LCUpdaterStorageItemIsNewer(item, keeper)) {
+        NSMutableArray<LCUpdaterStorageItem *> *remaining =
+            [groups[key] mutableCopy];
+        // Keeper rounds: copies that do not prove duplicate of
+        // this keeper (a different build without matching SHA)
+        // stay for their own round, where copies among
+        // themselves can still be redundant.
+        while (remaining.count >= 2) {
+            // Keeper: the newest protected copy when one exists
+            // (it can never be deleted, so it is the copy that
+            // stays and newer unprotected copies are still
+            // redundant), else the newest.
+            LCUpdaterStorageItem *keeper = nil;
+            for (LCUpdaterStorageItem *item in remaining) {
+                if (item.isProtected &&
+                    LCUpdaterStorageItemIsNewer(item, keeper)) {
                     keeper = item;
                 }
             }
-        }
-        for (LCUpdaterStorageItem *item in group) {
-            if (item == keeper) {
-                continue;
+            if (!keeper) {
+                for (LCUpdaterStorageItem *item in remaining) {
+                    if (LCUpdaterStorageItemIsNewer(item, keeper)) {
+                        keeper = item;
+                    }
+                }
             }
-            // When both copies carry an indexed SHA-256 they must
-            // match; a mismatch is a different build at the same
-            // size, never a proven duplicate.
-            if (item.sha256.length && keeper.sha256.length &&
-                [item.sha256 caseInsensitiveCompare:keeper.sha256] !=
-                    NSOrderedSame) {
-                continue;
+            NSMutableArray<LCUpdaterStorageItem *> *next =
+                [NSMutableArray array];
+            for (LCUpdaterStorageItem *item in remaining) {
+                if (item == keeper) {
+                    continue;
+                }
+                if (LCUpdaterStorageItemProvesDuplicateOfKeeper(
+                        item, keeper)) {
+                    [redundant addObject:item];
+                } else {
+                    [next addObject:item];
+                }
             }
-            [redundant addObject:item];
+            remaining = next;
         }
     }
     return [redundant sortedArrayUsingComparator:

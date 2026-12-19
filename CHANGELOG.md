@@ -15,7 +15,8 @@ Chinese, kept in the language they were originally written in.
   changelog keyword highlighting, redacted diagnostics export, and
   a storage cleanup page that never deletes protected files.
   - 备用源自动切换（设置 > 软件源，默认开启）：应用
-    下载失败（下载错误、下载内容与源声明不符、下载链接不受支持）时，
+    下载失败（下载错误、下载内容与源声明不符、下载的 IPA 包名与
+    源声明不一致、下载链接不受支持）时，
     自动改从其他已配置软件源重试同一 Bundle ID、同一版本，最多尝试
     2 个备用源，同一软件源与同一下载链接不重复尝试；备用下载走相同
     的下载后确认流程，确认页显示备用源的版本/构建号与来源。禁用源、
@@ -52,9 +53,9 @@ Chinese, kept in the language they were originally written in.
     整包导出前再过一遍脱敏。「查看日志」的分享同样导出脱敏副本，
     不再分享原始日志文件（设备上查看仍为原文）。
   - 存储清理页（设置 > 数据 > 存储空间）。按类别显示
-    占用：已下载 IPA、重复 IPA（同一 Bundle ID + 版本 + 大小一致、
-    有索引 SHA-256 时还须一致的多余副本，保留
-    最新一份，受保护副本优先保留）、插件备份、软件源缓存、图标缓存、
+    占用：已下载 IPA、重复 IPA（同一 Bundle ID + 版本 + 大小 +
+    构建号一致的多余副本；构建号未知或不一致时须索引 SHA-256
+    一致才算重复，保留最新一份，受保护副本优先保留）、插件备份、软件源缓存、图标缓存、
     翻译缓存与其他缓存（孤立的续传数据等），总计不重复计算重复 IPA。
     每类可一键清理，清理前弹确认卡片显示将删除的数量与大小、受保护
     保留的数量与大小，清理后显示实际释放空间。待安装归档（安装交接

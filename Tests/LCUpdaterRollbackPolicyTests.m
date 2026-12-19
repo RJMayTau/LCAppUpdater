@@ -366,6 +366,199 @@ int main(void) {
             designations.count == 2,
             @"backup entry parses target build and designations");
 
+        // --- Ordered candidates for actual-identity fall-through ---
+        LCUpdaterRollbackArchiveCandidate *exactOld =
+            [LCUpdaterRollbackArchiveCandidate
+                candidateWithPath:@"/a/exact-old.ipa"
+                 bundleIdentifier:bundle version:@"1.2.3"
+                     buildVersion:@"45"
+                     modifiedDate:[NSDate dateWithTimeIntervalSince1970:100]
+                             size:100];
+        LCUpdaterRollbackArchiveCandidate *exactNew =
+            [LCUpdaterRollbackArchiveCandidate
+                candidateWithPath:@"/a/exact-new.ipa"
+                 bundleIdentifier:bundle version:@"1.2.3"
+                     buildVersion:@"45"
+                     modifiedDate:[NSDate dateWithTimeIntervalSince1970:300]
+                             size:100];
+        NSArray<LCUpdaterRollbackArchiveCandidate *> *ordered =
+            LCUpdaterOrderedPreUpdateBackupCandidates(
+                @[unknownBuild, exactOld, otherBuild, exactNew],
+                bundle, @"1.2.3", @"45", nil);
+        failures += LCExpect(
+            ordered.count == 3 && ordered[0] == exactNew &&
+            ordered[1] == exactOld && ordered[2] == unknownBuild,
+            @"backup candidates ordered exact-build newest, then unknown");
+        NSArray<LCUpdaterRollbackArchiveCandidate *> *orderedRollback =
+            LCUpdaterOrderedRollbackCandidates(
+                @[LCArchive(@"/a/r1.ipa", bundle, @"1.2.0", 300),
+                  LCArchive(@"/a/r2.ipa", bundle, @"1.2.2", 100),
+                  LCArchive(@"/a/r3.ipa", bundle, @"1.2.2", 200)],
+                bundle, @"1.2.3", nil);
+        failures += LCExpect(
+            orderedRollback.count == 3 &&
+            [orderedRollback[0].path isEqualToString:@"/a/r3.ipa"] &&
+            [orderedRollback[2].path isEqualToString:@"/a/r1.ipa"],
+            @"rollback candidates ordered highest older, newest duplicate");
+
+        // --- Actual IPA identity verification ---
+        failures += LCExpect(
+            LCUpdaterArchiveActualIdentityMatches(
+                bundle, @"1.2.3", @"45",
+                @"Com.Example.App", @"1.2.3", @"45", YES),
+            @"actual identity exact match");
+        failures += LCExpect(
+            !LCUpdaterArchiveActualIdentityMatches(
+                bundle, @"1.2.3", @"45",
+                @"com.other.app", @"1.2.3", @"45", YES) &&
+            !LCUpdaterArchiveActualIdentityMatches(
+                bundle, @"1.2.3", @"45",
+                bundle, @"1.2.4", @"45", YES) &&
+            !LCUpdaterArchiveActualIdentityMatches(
+                bundle, @"1.2.3", @"45",
+                bundle, @"1.2.3", @"46", YES) &&
+            !LCUpdaterArchiveActualIdentityMatches(
+                bundle, @"1.2.3", @"45",
+                bundle, @"1.2.3", nil, YES) &&
+            !LCUpdaterArchiveActualIdentityMatches(
+                bundle, @"1.2.3", nil,
+                bundle, @"1.2.3", nil, YES) &&
+            !LCUpdaterArchiveActualIdentityMatches(
+                bundle, @"1.2.3", nil, nil, nil, nil, NO),
+            @"actual identity mismatch or unverified build excluded");
+        failures += LCExpect(
+            LCUpdaterArchiveActualIdentityMatches(
+                bundle, @"1.2.3", nil,
+                bundle, @"v1.2.3", @"45", NO),
+            @"actual identity without expected build matches version");
+
+        // --- Token-aware designation records ---
+        NSDate *t0 = [NSDate dateWithTimeIntervalSince1970:1000000];
+        LCUpdaterBackupDesignation *recA =
+            [LCUpdaterBackupDesignation
+                designationWithToken:@"TOKEN-A"
+                     designatedSince:t0
+                          forVersion:@"1.3.0" forBuild:@"50"];
+        recA.handoffDate = [t0 dateByAddingTimeInterval:60];
+        recA.updateFile = @"update-a.ipa";
+        LCUpdaterBackupDesignation *recB =
+            [LCUpdaterBackupDesignation
+                designationWithToken:@"TOKEN-B"
+                     designatedSince:[t0 dateByAddingTimeInterval:120]
+                          forVersion:@"1.3.1" forBuild:@"51"];
+        NSDictionary *recordEntry = @{
+            LCUpdaterPreUpdateBackupIndexKey: @YES,
+            LCUpdaterPreUpdateBackupDesignationsIndexKey:
+                @[[recA dictionaryValue], [recB dictionaryValue]],
+        };
+        NSArray<LCUpdaterBackupDesignation *> *records =
+            LCUpdaterBackupDesignationsFromIndexEntry(recordEntry);
+        failures += LCExpect(
+            records.count == 2 &&
+            records[0].handoffDate != nil &&
+            records[1].handoffDate == nil &&
+            [records[1].forVersion isEqualToString:@"1.3.1"],
+            @"designation records parse with per-flow handoff");
+        // Confirming flow A removes only its record; B keeps the
+        // flag and the shared handoff mirror clears.
+        NSArray<LCUpdaterBackupDesignation *> *afterConfirm =
+            LCUpdaterBackupDesignationsRemovingToken(records,
+                                                     @"TOKEN-A");
+        NSDictionary *mirror =
+            LCUpdaterBackupIndexFieldsForDesignations(afterConfirm);
+        failures += LCExpect(
+            afterConfirm.count == 1 &&
+            [mirror[LCUpdaterPreUpdateBackupIndexKey] boolValue] &&
+            mirror[LCUpdaterPreUpdateBackupHandoffDateIndexKey] == nil &&
+            mirror[LCUpdaterPreUpdateBackupUpdateFileIndexKey] == nil &&
+            [mirror[LCUpdaterPreUpdateBackupForVersionIndexKey]
+                isEqualToString:@"1.3.1"],
+            @"confirmed flow removal keeps other token, clears handoff mirror");
+        // Expiry drops only old unhanded records.
+        LCUpdaterBackupDesignation *stale =
+            [LCUpdaterBackupDesignation
+                designationWithToken:@"TOKEN-STALE"
+                     designatedSince:[t0 dateByAddingTimeInterval:
+                                         -25 * 60 * 60]
+                          forVersion:@"1.3.0" forBuild:nil];
+        NSArray<LCUpdaterBackupDesignation *> *afterExpiry =
+            LCUpdaterBackupDesignationsByExpiring(
+                @[stale, recA, recB], t0);
+        failures += LCExpect(
+            afterExpiry.count == 2 &&
+            LCUpdaterBackupDesignationsPending(afterExpiry, t0) &&
+            !LCUpdaterBackupDesignationsPending(@[stale], t0),
+            @"expiry drops old unhanded token only, recent/handed survive");
+        // Legacy bare tokens: shared handoff attributed to first.
+        NSArray<LCUpdaterBackupDesignation *> *legacyRecords =
+            LCUpdaterBackupDesignationsFromIndexEntry(@{
+                LCUpdaterPreUpdateBackupIndexKey: @YES,
+                LCUpdaterPreUpdateBackupSinceIndexKey: @1000,
+                LCUpdaterPreUpdateBackupHandoffDateIndexKey: @2000,
+                LCUpdaterPreUpdateBackupUpdateFileIndexKey:
+                    @"new.ipa",
+                LCUpdaterPreUpdateBackupDesignationsIndexKey:
+                    @[@"UUID-ONE", @"UUID-TWO"],
+            });
+        failures += LCExpect(
+            legacyRecords.count == 2 &&
+            legacyRecords[0].handoffDate != nil &&
+            legacyRecords[1].handoffDate == nil,
+            @"legacy tokens parse, handoff on first only");
+
+        // --- Ambiguity decay ---
+        NSDate *handoffAt = [NSDate dateWithTimeIntervalSince1970:2000000];
+        failures += LCExpect(
+            LCUpdaterHandoffCountsForAmbiguity(
+                handoffAt, bundle,
+                [handoffAt dateByAddingTimeInterval:29 * 60],
+                30 * 60, 30 * 60) &&
+            LCUpdaterHandoffCountsForAmbiguity(
+                handoffAt, bundle,
+                [handoffAt dateByAddingTimeInterval:59 * 60],
+                30 * 60, 30 * 60) &&
+            !LCUpdaterHandoffCountsForAmbiguity(
+                handoffAt, bundle,
+                [handoffAt dateByAddingTimeInterval:61 * 60],
+                30 * 60, 30 * 60),
+            @"identified handoff ambiguity decays after grace");
+        failures += LCExpect(
+            LCUpdaterHandoffCountsForAmbiguity(
+                handoffAt, nil,
+                [handoffAt dateByAddingTimeInterval:29 * 60],
+                30 * 60, 30 * 60) &&
+            !LCUpdaterHandoffCountsForAmbiguity(
+                handoffAt, nil,
+                [handoffAt dateByAddingTimeInterval:31 * 60],
+                30 * 60, 30 * 60),
+            @"unidentified handoff ambiguity ends with protection window");
+        LCUpdaterPendingHandoffSummary *provenSummary =
+            [LCUpdaterPendingHandoffSummary
+                summaryWithPath:@"/a/update.ipa"
+               bundleIdentifier:bundle
+                    handoffDate:handoffAt];
+        provenSummary.targetVersion = @"1.3.0";
+        provenSummary.targetBuild = @"50";
+        LCUpdaterInstalledAppMarker *provenMarker =
+            [LCUpdaterInstalledAppMarker
+                markerWithBundleIdentifier:bundle
+                         installationDate:
+                             [handoffAt dateByAddingTimeInterval:300]
+                               bundlePath:nil
+                    installationSucceeded:YES];
+        provenMarker.installedVersion = @"1.3.0";
+        provenMarker.installedBuild = @"50";
+        failures += LCExpect(
+            [LCUpdaterHandoffPathsProvenInstalledByMarkers(
+                 @[provenSummary], @[provenMarker])
+                containsObject:@"/a/update.ipa"],
+            @"marker proving target installed drops retained handoff");
+        provenMarker.installedBuild = @"51";
+        failures += LCExpect(
+            LCUpdaterHandoffPathsProvenInstalledByMarkers(
+                @[provenSummary], @[provenMarker]).count == 0,
+            @"marker with different build does not prove handoff");
+
         if (failures) {
             fprintf(stderr, "%d rollback policy test(s) failed\n",
                     failures);

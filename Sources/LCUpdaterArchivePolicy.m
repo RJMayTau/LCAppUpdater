@@ -966,6 +966,47 @@ NSSet<NSString *> *LCUpdaterAutoDeleteHandoffPaths(
     return [paths copy];
 }
 
+BOOL LCUpdaterHandoffCountsForAmbiguity(
+    NSDate *handoffDate,
+    NSString *bundleIdentifier,
+    NSDate *now,
+    NSTimeInterval protectionInterval,
+    NSTimeInterval graceInterval) {
+    if (!handoffDate || !now) {
+        return NO;
+    }
+    NSTimeInterval age = [now timeIntervalSinceDate:handoffDate];
+    if (age < 0) {
+        age = 0;
+    }
+    BOOL identified =
+        LCUpdaterTrimmedBundleID(bundleIdentifier).length > 0;
+    NSTimeInterval limit = protectionInterval +
+        (identified ? MAX(0, graceInterval) : 0);
+    return age <= limit;
+}
+
+NSSet<NSString *> *LCUpdaterHandoffPathsProvenInstalledByMarkers(
+    NSArray<LCUpdaterPendingHandoffSummary *> *pending,
+    NSArray<LCUpdaterInstalledAppMarker *> *markers) {
+    NSMutableSet<NSString *> *paths = [NSMutableSet set];
+    for (LCUpdaterPendingHandoffSummary *summary in pending ?: @[]) {
+        if (summary.path.length == 0 ||
+            summary.bundleIdentifier.length == 0 ||
+            !summary.handoffDate ||
+            summary.targetVersion.length == 0) {
+            continue;
+        }
+        if (LCUpdaterInstallHandoffMatches(
+                summary.bundleIdentifier, summary.handoffDate,
+                markers, YES, summary.targetVersion,
+                summary.targetBuild)) {
+            [paths addObject:summary.path];
+        }
+    }
+    return [paths copy];
+}
+
 BOOL LCUpdaterShouldAutoDeleteAfterInstall(
     NSUInteger keepCount,
     BOOL installSucceeded,

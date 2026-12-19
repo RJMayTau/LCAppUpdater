@@ -165,7 +165,8 @@ BOOL LCUpdaterInstallReplacesInstalledVersion(NSString *currentVersion,
         currentVersion, nil, targetVersion, nil);
 }
 
-LCUpdaterRollbackArchiveCandidate *LCUpdaterSelectPreUpdateBackupWithBuild(
+NSArray<LCUpdaterRollbackArchiveCandidate *> *
+LCUpdaterOrderedPreUpdateBackupCandidates(
     NSArray<LCUpdaterRollbackArchiveCandidate *> *candidates,
     NSString *bundleIdentifier,
     NSString *currentVersion,
@@ -176,14 +177,16 @@ LCUpdaterRollbackArchiveCandidate *LCUpdaterSelectPreUpdateBackupWithBuild(
     LCUpdaterSplitArchiveVersion(currentVersion, &currentClean,
                                  &currentSuffixBuild);
     if (!currentClean.length) {
-        return nil;
+        return @[];
     }
     NSString *wantedBuild =
         LCUpdaterRollbackTrimmed(currentBuild).length
             ? LCUpdaterRollbackTrimmed(currentBuild)
             : currentSuffixBuild;
-    LCUpdaterRollbackArchiveCandidate *bestExactBuild = nil;
-    LCUpdaterRollbackArchiveCandidate *bestUnknownBuild = nil;
+    NSMutableArray<LCUpdaterRollbackArchiveCandidate *> *exactBuild =
+        [NSMutableArray array];
+    NSMutableArray<LCUpdaterRollbackArchiveCandidate *> *unknownBuild =
+        [NSMutableArray array];
     for (LCUpdaterRollbackArchiveCandidate *candidate in candidates ?: @[]) {
         if (candidate.path.length == 0 || candidate.size <= 0 ||
             !LCUpdaterRollbackBundleMatches(candidate.bundleIdentifier,
@@ -206,16 +209,37 @@ LCUpdaterRollbackArchiveCandidate *LCUpdaterSelectPreUpdateBackupWithBuild(
         }
         if (wantedBuild.length &&
             [candidateBuild isEqualToString:wantedBuild]) {
-            if (LCUpdaterRollbackCandidateIsNewer(candidate,
-                                                  bestExactBuild)) {
-                bestExactBuild = candidate;
-            }
-        } else if (LCUpdaterRollbackCandidateIsNewer(
-                       candidate, bestUnknownBuild)) {
-            bestUnknownBuild = candidate;
+            [exactBuild addObject:candidate];
+        } else {
+            [unknownBuild addObject:candidate];
         }
     }
-    return bestExactBuild ?: bestUnknownBuild;
+    // Newest first within each preference tier; the path tie
+    // break matches LCUpdaterRollbackCandidateIsNewer.
+    NSComparator newestFirst =
+        ^NSComparisonResult(LCUpdaterRollbackArchiveCandidate *a,
+                            LCUpdaterRollbackArchiveCandidate *b) {
+            if (a == b) {
+                return NSOrderedSame;
+            }
+            return LCUpdaterRollbackCandidateIsNewer(a, b)
+                ? NSOrderedAscending : NSOrderedDescending;
+        };
+    [exactBuild sortUsingComparator:newestFirst];
+    [unknownBuild sortUsingComparator:newestFirst];
+    [exactBuild addObjectsFromArray:unknownBuild];
+    return [exactBuild copy];
+}
+
+LCUpdaterRollbackArchiveCandidate *LCUpdaterSelectPreUpdateBackupWithBuild(
+    NSArray<LCUpdaterRollbackArchiveCandidate *> *candidates,
+    NSString *bundleIdentifier,
+    NSString *currentVersion,
+    NSString *currentBuild,
+    NSString *excludingPath) {
+    return LCUpdaterOrderedPreUpdateBackupCandidates(
+        candidates, bundleIdentifier, currentVersion, currentBuild,
+        excludingPath).firstObject;
 }
 
 LCUpdaterRollbackArchiveCandidate *LCUpdaterSelectPreUpdateBackup(
@@ -272,12 +296,14 @@ BOOL LCUpdaterArchiveVersionIsRollback(NSString *version,
         version, nil, installedVersion, nil);
 }
 
-LCUpdaterRollbackArchiveCandidate *LCUpdaterSelectRollbackArchiveWithBuild(
+NSArray<LCUpdaterRollbackArchiveCandidate *> *
+LCUpdaterOrderedRollbackCandidates(
     NSArray<LCUpdaterRollbackArchiveCandidate *> *candidates,
     NSString *bundleIdentifier,
     NSString *installedVersion,
     NSString *installedBuild) {
-    LCUpdaterRollbackArchiveCandidate *best = nil;
+    NSMutableArray<LCUpdaterRollbackArchiveCandidate *> *eligible =
+        [NSMutableArray array];
     for (LCUpdaterRollbackArchiveCandidate *candidate in candidates ?: @[]) {
         if (candidate.path.length == 0 || candidate.size <= 0 ||
             !LCUpdaterRollbackBundleMatches(candidate.bundleIdentifier,
@@ -287,20 +313,35 @@ LCUpdaterRollbackArchiveCandidate *LCUpdaterSelectRollbackArchiveWithBuild(
                 installedVersion, installedBuild)) {
             continue;
         }
-        if (!best) {
-            best = candidate;
-            continue;
-        }
-        NSComparisonResult order = LCUpdaterVersionCompare(
-            candidate.version, candidate.buildVersion,
-            best.version, best.buildVersion);
-        if (order == NSOrderedDescending ||
-            (order == NSOrderedSame &&
-             LCUpdaterRollbackCandidateIsNewer(candidate, best))) {
-            best = candidate;
-        }
+        [eligible addObject:candidate];
     }
-    return best;
+    [eligible sortUsingComparator:
+        ^NSComparisonResult(LCUpdaterRollbackArchiveCandidate *a,
+                            LCUpdaterRollbackArchiveCandidate *b) {
+            if (a == b) {
+                return NSOrderedSame;
+            }
+            NSComparisonResult order = LCUpdaterVersionCompare(
+                a.version, a.buildVersion, b.version, b.buildVersion);
+            if (order != NSOrderedSame) {
+                // Highest older version first.
+                return order == NSOrderedDescending
+                    ? NSOrderedAscending : NSOrderedDescending;
+            }
+            return LCUpdaterRollbackCandidateIsNewer(a, b)
+                ? NSOrderedAscending : NSOrderedDescending;
+        }];
+    return [eligible copy];
+}
+
+LCUpdaterRollbackArchiveCandidate *LCUpdaterSelectRollbackArchiveWithBuild(
+    NSArray<LCUpdaterRollbackArchiveCandidate *> *candidates,
+    NSString *bundleIdentifier,
+    NSString *installedVersion,
+    NSString *installedBuild) {
+    return LCUpdaterOrderedRollbackCandidates(
+        candidates, bundleIdentifier, installedVersion,
+        installedBuild).firstObject;
 }
 
 LCUpdaterRollbackArchiveCandidate *LCUpdaterSelectRollbackArchive(
@@ -380,7 +421,11 @@ BOOL LCUpdaterPreUpdateBackupProtectionFromIndexEntryEx(
         id value = entry[LCUpdaterPreUpdateBackupDesignationsIndexKey];
         if ([value isKindOfClass:[NSArray class]]) {
             NSMutableArray<NSString *> *tokens = [NSMutableArray array];
-            for (id token in (NSArray *)value) {
+            for (id element in (NSArray *)value) {
+                // Records persist as dictionaries; legacy entries
+                // are bare token strings.
+                id token = [element isKindOfClass:[NSDictionary class]]
+                    ? ((NSDictionary *)element)[@"token"] : element;
                 if ([token isKindOfClass:[NSString class]] &&
                     [(NSString *)token length] > 0 &&
                     [(NSString *)token length] <= 128 &&
@@ -432,4 +477,314 @@ BOOL LCUpdaterPreUpdateBackupDesignationExpired(NSDate *designatedSince,
         return YES;
     }
     return [now timeIntervalSinceDate:designatedSince] > 24 * 60 * 60;
+}
+
+
+#pragma mark - Token-aware designation records
+
+static NSDate *LCUpdaterBackupDateFromValue(id value) {
+    if (![value isKindOfClass:[NSNumber class]]) {
+        return nil;
+    }
+    double seconds = [(NSNumber *)value doubleValue];
+    if (!isfinite(seconds) || seconds <= 0) {
+        return nil;
+    }
+    return [NSDate dateWithTimeIntervalSince1970:seconds];
+}
+
+static NSString *LCUpdaterBackupStringFromValue(id value,
+                                                BOOL fileNameOnly) {
+    if (![value isKindOfClass:[NSString class]] ||
+        [(NSString *)value length] == 0 ||
+        [(NSString *)value length] > 512 ||
+        (fileNameOnly &&
+         [(NSString *)value rangeOfString:@"/"].location !=
+             NSNotFound)) {
+        return nil;
+    }
+    return value;
+}
+
+@implementation LCUpdaterBackupDesignation
++ (instancetype)designationWithToken:(NSString *)token
+                     designatedSince:(NSDate *)designatedSince
+                          forVersion:(NSString *)forVersion
+                            forBuild:(NSString *)forBuild {
+    LCUpdaterBackupDesignation *designation =
+        [[LCUpdaterBackupDesignation alloc] init];
+    designation.token = token ?: @"";
+    designation.designatedSince = designatedSince;
+    designation.forVersion = forVersion.length ? forVersion : nil;
+    designation.forBuild = forBuild.length ? forBuild : nil;
+    return designation;
+}
+- (NSDictionary *)dictionaryValue {
+    NSMutableDictionary *dict = [NSMutableDictionary dictionary];
+    dict[@"token"] = self.token ?: @"";
+    if (self.designatedSince) {
+        dict[@"since"] =
+            @(self.designatedSince.timeIntervalSince1970);
+    }
+    if (self.handoffDate) {
+        dict[@"handoff"] =
+            @(self.handoffDate.timeIntervalSince1970);
+    }
+    if (self.updateFile.length) {
+        dict[@"updateFile"] = self.updateFile;
+    }
+    if (self.forVersion.length) {
+        dict[@"forVersion"] = self.forVersion;
+    }
+    if (self.forBuild.length) {
+        dict[@"forBuild"] = self.forBuild;
+    }
+    return [dict copy];
+}
+@end
+
+NSArray<LCUpdaterBackupDesignation *> *
+LCUpdaterBackupDesignationsFromIndexEntry(NSDictionary *entry) {
+    NSString *sharedForVersion = nil;
+    NSString *sharedForBuild = nil;
+    NSDate *sharedSince = nil;
+    NSDate *sharedHandoff = nil;
+    NSString *sharedUpdateFile = nil;
+    if (!LCUpdaterPreUpdateBackupProtectionFromIndexEntryEx(
+            entry, &sharedForVersion, &sharedForBuild, &sharedSince,
+            &sharedHandoff, &sharedUpdateFile, NULL)) {
+        return @[];
+    }
+    id value = entry[LCUpdaterPreUpdateBackupDesignationsIndexKey];
+    if (![value isKindOfClass:[NSArray class]]) {
+        return @[];
+    }
+    NSMutableArray<LCUpdaterBackupDesignation *> *records =
+        [NSMutableArray array];
+    NSMutableSet<NSString *> *seen = [NSMutableSet set];
+    BOOL legacyHandoffAttributed = NO;
+    for (id element in (NSArray *)value) {
+        LCUpdaterBackupDesignation *record = nil;
+        if ([element isKindOfClass:[NSDictionary class]]) {
+            NSDictionary *dict = (NSDictionary *)element;
+            NSString *token =
+                LCUpdaterBackupStringFromValue(dict[@"token"], NO);
+            if (!token || token.length > 128) {
+                continue;
+            }
+            record = [LCUpdaterBackupDesignation
+                designationWithToken:token
+                     designatedSince:LCUpdaterBackupDateFromValue(
+                                         dict[@"since"])
+                          forVersion:LCUpdaterBackupStringFromValue(
+                                         dict[@"forVersion"], NO)
+                            forBuild:LCUpdaterBackupStringFromValue(
+                                         dict[@"forBuild"], NO)];
+            record.handoffDate =
+                LCUpdaterBackupDateFromValue(dict[@"handoff"]);
+            record.updateFile =
+                LCUpdaterBackupStringFromValue(dict[@"updateFile"],
+                                               YES);
+            if (!record.handoffDate) {
+                record.updateFile = nil;
+            }
+        } else if ([element isKindOfClass:[NSString class]] &&
+                   [(NSString *)element length] > 0 &&
+                   [(NSString *)element length] <= 128) {
+            // Legacy bare token: the shared fields are all that
+            // was recorded. The shared handoff belongs to one
+            // flow only, so attribute it to the first legacy
+            // token; the rest stay unhanded (releasable and
+            // expirable on their own) instead of every token
+            // awaiting a confirmation that is not theirs.
+            record = [LCUpdaterBackupDesignation
+                designationWithToken:(NSString *)element
+                     designatedSince:sharedSince
+                          forVersion:sharedForVersion
+                            forBuild:sharedForBuild];
+            if (sharedHandoff && !legacyHandoffAttributed) {
+                record.handoffDate = sharedHandoff;
+                record.updateFile = sharedUpdateFile;
+                legacyHandoffAttributed = YES;
+            }
+        }
+        if (!record || [seen containsObject:record.token]) {
+            continue;
+        }
+        [seen addObject:record.token];
+        [records addObject:record];
+        if (records.count >= 64) {
+            break;
+        }
+    }
+    return [records copy];
+}
+
+NSArray<NSString *> *LCUpdaterBackupProtectionIndexKeys(void) {
+    return @[
+        LCUpdaterPreUpdateBackupIndexKey,
+        LCUpdaterPreUpdateBackupForVersionIndexKey,
+        LCUpdaterPreUpdateBackupSinceIndexKey,
+        LCUpdaterPreUpdateBackupHandoffDateIndexKey,
+        LCUpdaterPreUpdateBackupUpdateFileIndexKey,
+        LCUpdaterPreUpdateBackupDesignationsIndexKey,
+        LCUpdaterPreUpdateBackupForBuildIndexKey,
+    ];
+}
+
+NSDictionary<NSString *, id> *
+LCUpdaterBackupIndexFieldsForDesignations(
+    NSArray<LCUpdaterBackupDesignation *> *designations) {
+    if (!designations.count) {
+        return @{};
+    }
+    // Mirror record: earliest handed-off, else earliest. The
+    // shared handoff fields therefore clear as soon as the
+    // confirming flow's record is removed and only unhanded
+    // records remain.
+    LCUpdaterBackupDesignation *mirror = nil;
+    for (LCUpdaterBackupDesignation *record in designations) {
+        if (!record.handoffDate) {
+            continue;
+        }
+        if (!mirror ||
+            [record.handoffDate compare:mirror.handoffDate] ==
+                NSOrderedAscending) {
+            mirror = record;
+        }
+    }
+    if (!mirror) {
+        for (LCUpdaterBackupDesignation *record in designations) {
+            if (!mirror) {
+                mirror = record;
+                continue;
+            }
+            NSDate *candidate = record.designatedSince;
+            NSDate *current = mirror.designatedSince;
+            if (candidate &&
+                (!current ||
+                 [candidate compare:current] ==
+                     NSOrderedAscending)) {
+                mirror = record;
+            }
+        }
+    }
+    NSMutableArray<NSDictionary *> *stored =
+        [NSMutableArray arrayWithCapacity:designations.count];
+    for (LCUpdaterBackupDesignation *record in designations) {
+        [stored addObject:[record dictionaryValue]];
+    }
+    NSMutableDictionary<NSString *, id> *fields =
+        [NSMutableDictionary dictionary];
+    fields[LCUpdaterPreUpdateBackupIndexKey] = @YES;
+    fields[LCUpdaterPreUpdateBackupDesignationsIndexKey] =
+        [stored copy];
+    if (mirror.designatedSince) {
+        fields[LCUpdaterPreUpdateBackupSinceIndexKey] =
+            @(mirror.designatedSince.timeIntervalSince1970);
+    }
+    if (mirror.forVersion.length) {
+        fields[LCUpdaterPreUpdateBackupForVersionIndexKey] =
+            mirror.forVersion;
+    }
+    if (mirror.forBuild.length) {
+        fields[LCUpdaterPreUpdateBackupForBuildIndexKey] =
+            mirror.forBuild;
+    }
+    if (mirror.handoffDate) {
+        fields[LCUpdaterPreUpdateBackupHandoffDateIndexKey] =
+            @(mirror.handoffDate.timeIntervalSince1970);
+        if (mirror.updateFile.length) {
+            fields[LCUpdaterPreUpdateBackupUpdateFileIndexKey] =
+                mirror.updateFile;
+        }
+    }
+    return [fields copy];
+}
+
+NSArray<LCUpdaterBackupDesignation *> *
+LCUpdaterBackupDesignationsRemovingToken(
+    NSArray<LCUpdaterBackupDesignation *> *designations,
+    NSString *token) {
+    if (!token.length) {
+        return designations ?: @[];
+    }
+    NSMutableArray<LCUpdaterBackupDesignation *> *remaining =
+        [NSMutableArray array];
+    for (LCUpdaterBackupDesignation *record in designations ?: @[]) {
+        if (![record.token isEqualToString:token]) {
+            [remaining addObject:record];
+        }
+    }
+    return [remaining copy];
+}
+
+NSArray<LCUpdaterBackupDesignation *> *
+LCUpdaterBackupDesignationsByExpiring(
+    NSArray<LCUpdaterBackupDesignation *> *designations,
+    NSDate *now) {
+    NSMutableArray<LCUpdaterBackupDesignation *> *remaining =
+        [NSMutableArray array];
+    for (LCUpdaterBackupDesignation *record in designations ?: @[]) {
+        if (!LCUpdaterPreUpdateBackupDesignationExpired(
+                record.designatedSince, record.handoffDate, now)) {
+            [remaining addObject:record];
+        }
+    }
+    return [remaining copy];
+}
+
+BOOL LCUpdaterBackupDesignationsPending(
+    NSArray<LCUpdaterBackupDesignation *> *designations,
+    NSDate *now) {
+    for (LCUpdaterBackupDesignation *record in designations ?: @[]) {
+        if (record.handoffDate ||
+            !LCUpdaterPreUpdateBackupDesignationExpired(
+                record.designatedSince, nil, now)) {
+            return YES;
+        }
+    }
+    return NO;
+}
+
+BOOL LCUpdaterArchiveActualIdentityMatches(
+    NSString *expectedBundleIdentifier,
+    NSString *expectedVersion,
+    NSString *expectedBuild,
+    NSString *actualBundleIdentifier,
+    NSString *actualVersion,
+    NSString *actualBuild,
+    BOOL requireActualBuild) {
+    if (!LCUpdaterRollbackBundleMatches(actualBundleIdentifier,
+                                        expectedBundleIdentifier)) {
+        return NO;
+    }
+    NSString *expectedClean = nil;
+    NSString *expectedSuffixBuild = nil;
+    LCUpdaterSplitArchiveVersion(expectedVersion, &expectedClean,
+                                 &expectedSuffixBuild);
+    NSString *actualClean = nil;
+    NSString *actualSuffixBuild = nil;
+    LCUpdaterSplitArchiveVersion(actualVersion, &actualClean,
+                                 &actualSuffixBuild);
+    if (!expectedClean.length || !actualClean.length ||
+        !LCUpdaterVersionMatchesInstalled(actualClean, nil,
+                                          expectedClean, nil)) {
+        return NO;
+    }
+    NSString *wantedBuild =
+        LCUpdaterRollbackTrimmed(expectedBuild).length
+            ? LCUpdaterRollbackTrimmed(expectedBuild)
+            : expectedSuffixBuild;
+    NSString *actualTrimmedBuild =
+        LCUpdaterRollbackTrimmed(actualBuild).length
+            ? LCUpdaterRollbackTrimmed(actualBuild)
+            : actualSuffixBuild;
+    if (wantedBuild.length) {
+        return [actualTrimmedBuild isEqualToString:wantedBuild];
+    }
+    // No expected build to compare: when the installed build is
+    // known the archive must still prove its own build, so an
+    // identity without one is unverified, not a match.
+    return !requireActualBuild || actualTrimmedBuild.length > 0;
 }

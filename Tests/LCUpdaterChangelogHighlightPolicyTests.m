@@ -224,6 +224,25 @@ int main(void) {
         failures += (
             LCUpdaterChangelogKeywordRanges(ticks, nil).count >= 1 ? LCPass(@"backtick runs do not stall or swallow prose") : LCFail(@"adversarial highlight case"));
 
+        NSMutableString *keywordDense = [NSMutableString string];
+        for (NSUInteger i = 0; i < 1000; i++) {
+            [keywordDense appendString:@"fix "];
+        }
+        failures += (
+            LCUpdaterChangelogKeywordRanges(keywordDense, nil).count ==
+                LCUpdaterChangelogHighlightMaxRanges
+                ? LCPass(@"highlight ranges capped")
+                : LCFail(@"highlight cap case"));
+        NSArray<NSValue *> *equalExcluded = @[
+            [NSValue valueWithRange:NSMakeRange(0, 3)],
+            [NSValue valueWithRange:NSMakeRange(0, 3)],
+        ];
+        failures += (
+            LCUpdaterChangelogKeywordRanges(@"fix warning",
+                                            equalExcluded).count == 1
+                ? LCPass(@"equal excluded ranges handled")
+                : LCFail(@"equal excluded ranges case"));
+
         if (failures) {
             fprintf(stderr, "%d changelog highlight test(s) failed\n",
                     failures);

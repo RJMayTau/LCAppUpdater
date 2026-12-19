@@ -202,4 +202,110 @@ FOUNDATION_EXPORT BOOL LCUpdaterPreUpdateBackupDesignationExpired(
     NSDate * _Nullable handoffDate,
     NSDate *now);
 
+/// One flow's hold on a designated backup. Protection is
+/// token-aware end to end: every prepare adds its own record
+/// (even when another flow already handed the backup off), a
+/// confirmed install removes only its own record, expiry drops
+/// only records that never reached handoff and are older than
+/// 24 hours, and the shared index fields are a mirror of the
+/// earliest handed-off record (or earliest record before any
+/// handoff) for legacy readers. Records persist as dictionaries
+/// in the designations list; legacy bare token strings parse
+/// with the shared fields (the shared handoff, when present, is
+/// attributed to the first legacy token only).
+@interface LCUpdaterBackupDesignation : NSObject
+@property (nonatomic, copy) NSString *token;
+@property (nonatomic, strong, nullable) NSDate *designatedSince;
+@property (nonatomic, strong, nullable) NSDate *handoffDate;
+@property (nonatomic, copy, nullable) NSString *updateFile;
+@property (nonatomic, copy, nullable) NSString *forVersion;
+@property (nonatomic, copy, nullable) NSString *forBuild;
++ (instancetype)designationWithToken:(NSString *)token
+                     designatedSince:(nullable NSDate *)designatedSince
+                          forVersion:(nullable NSString *)forVersion
+                            forBuild:(nullable NSString *)forBuild;
+- (NSDictionary *)dictionaryValue;
+@end
+
+/// Designation records of a flagged index entry (empty when not
+/// flagged or when the flag carries no tokens).
+FOUNDATION_EXPORT NSArray<LCUpdaterBackupDesignation *> *
+LCUpdaterBackupDesignationsFromIndexEntry(
+    NSDictionary * _Nullable entry);
+
+/// Index fields mirroring a designation list: the flag, the
+/// records, and the shared since/for-version/for-build/handoff
+/// fields of the earliest handed-off record (earliest record
+/// when none handed off). Empty list yields an empty dictionary;
+/// the caller then removes every protection key. Keys absent
+/// from the result must be removed by the caller (see
+/// LCUpdaterBackupProtectionIndexKeys).
+FOUNDATION_EXPORT NSDictionary<NSString *, id> *
+LCUpdaterBackupIndexFieldsForDesignations(
+    NSArray<LCUpdaterBackupDesignation *> *designations);
+
+/// Every index key that carries backup protection, for removal
+/// when the last designation goes away.
+FOUNDATION_EXPORT NSArray<NSString *> *
+LCUpdaterBackupProtectionIndexKeys(void);
+
+/// The list with one token removed (unchanged when absent).
+FOUNDATION_EXPORT NSArray<LCUpdaterBackupDesignation *> *
+LCUpdaterBackupDesignationsRemovingToken(
+    NSArray<LCUpdaterBackupDesignation *> *designations,
+    NSString * _Nullable token);
+
+/// The list with expired records dropped: only records that
+/// never reached handoff and are older than 24 hours (or carry
+/// no designation time) expire; a handed-off record and a recent
+/// record always survive, however old a sibling is.
+FOUNDATION_EXPORT NSArray<LCUpdaterBackupDesignation *> *
+LCUpdaterBackupDesignationsByExpiring(
+    NSArray<LCUpdaterBackupDesignation *> *designations,
+    NSDate *now);
+
+/// YES while any record awaits install confirmation (handed
+/// off) or is an unexpired designation.
+FOUNDATION_EXPORT BOOL LCUpdaterBackupDesignationsPending(
+    NSArray<LCUpdaterBackupDesignation *> *designations,
+    NSDate *now);
+
+/// Backup candidates in preference order (exact build newest
+/// first, then build-unknown newest; other known builds
+/// excluded), so a caller verifying each archive's actual IPA
+/// identity can fall through duplicates on mismatch. The first
+/// element is LCUpdaterSelectPreUpdateBackupWithBuild's result.
+FOUNDATION_EXPORT NSArray<LCUpdaterRollbackArchiveCandidate *> *
+LCUpdaterOrderedPreUpdateBackupCandidates(
+    NSArray<LCUpdaterRollbackArchiveCandidate *> *candidates,
+    NSString * _Nullable bundleIdentifier,
+    NSString * _Nullable currentVersion,
+    NSString * _Nullable currentBuild,
+    NSString * _Nullable excludingPath);
+
+/// Rollback candidates in preference order (highest older
+/// version/build first, newest copy among duplicates).
+FOUNDATION_EXPORT NSArray<LCUpdaterRollbackArchiveCandidate *> *
+LCUpdaterOrderedRollbackCandidates(
+    NSArray<LCUpdaterRollbackArchiveCandidate *> *candidates,
+    NSString * _Nullable bundleIdentifier,
+    NSString * _Nullable installedVersion,
+    NSString * _Nullable installedBuild);
+
+/// YES when an archive's actual IPA identity (from its own
+/// Info.plist) is the expected bundle + clean version, and the
+/// build matches whenever an expected build is known. When
+/// `requireActualBuild` is set (an installed build is known and
+/// the backup must prove it is that build), an actual identity
+/// without a build never matches. Unreadable identity (nil
+/// actual bundle/version) never matches.
+FOUNDATION_EXPORT BOOL LCUpdaterArchiveActualIdentityMatches(
+    NSString * _Nullable expectedBundleIdentifier,
+    NSString * _Nullable expectedVersion,
+    NSString * _Nullable expectedBuild,
+    NSString * _Nullable actualBundleIdentifier,
+    NSString * _Nullable actualVersion,
+    NSString * _Nullable actualBuild,
+    BOOL requireActualBuild);
+
 NS_ASSUME_NONNULL_END

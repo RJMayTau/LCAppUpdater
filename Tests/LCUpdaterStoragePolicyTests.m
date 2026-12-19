@@ -23,13 +23,15 @@ static LCUpdaterStorageItem *Item(NSString *path, int64_t size,
                                   NSTimeInterval modified,
                                   NSString *bundle, NSString *version,
                                   LCUpdaterStorageProtection protection) {
-    return [LCUpdaterStorageItem
+    LCUpdaterStorageItem *item = [LCUpdaterStorageItem
         itemWithPath:path
                 size:size
         modifiedDate:[NSDate dateWithTimeIntervalSince1970:modified]
     bundleIdentifier:bundle
              version:version
           protection:protection];
+    item.buildVersion = @"10";
+    return item;
 }
 
 static NSSet<NSString *> *Paths(NSArray<LCUpdaterStorageItem *> *items) {
@@ -245,6 +247,69 @@ int main(void) {
               LCUpdaterStorageIsAtomicTempFileName(@"x~") &&
               !LCUpdaterStorageIsAtomicTempFileName(@"20261219-120000.dylib"),
               "atomic temp file names recognized");
+
+        // --- Duplicate proof includes build; SHA required when
+        // build unknown or differing.
+        LCUpdaterStorageItem *unknownA =
+            Item(@"/a/ua.ipa", 100, 30, @"com.a", @"1.0",
+                 LCUpdaterStorageProtectionNone);
+        unknownA.buildVersion = nil;
+        LCUpdaterStorageItem *unknownB =
+            Item(@"/a/ub.ipa", 100, 10, @"com.a", @"1.0",
+                 LCUpdaterStorageProtectionNone);
+        unknownB.buildVersion = nil;
+        CHECK(LCUpdaterStorageDuplicateItems(
+                  @[unknownA, unknownB]).count == 0,
+              "unknown build without SHA is not a proven duplicate");
+        unknownA.sha256 = @"cccc";
+        unknownB.sha256 = @"cccc";
+        CHECK([Paths(LCUpdaterStorageDuplicateItems(
+                   @[unknownA, unknownB]))
+                  isEqualToSet:[NSSet setWithObject:@"/a/ub.ipa"]],
+              "unknown build with equal SHA is a duplicate");
+        LCUpdaterStorageItem *buildA =
+            Item(@"/a/ba.ipa", 100, 30, @"com.a", @"1.0",
+                 LCUpdaterStorageProtectionNone);
+        LCUpdaterStorageItem *buildB =
+            Item(@"/a/bb.ipa", 100, 10, @"com.a", @"1.0",
+                 LCUpdaterStorageProtectionNone);
+        buildB.buildVersion = @"11";
+        CHECK(LCUpdaterStorageDuplicateItems(
+                  @[buildA, buildB]).count == 0,
+              "differing builds without SHA are not duplicates");
+        buildA.sha256 = @"dddd";
+        buildB.sha256 = @"dddd";
+        CHECK([Paths(LCUpdaterStorageDuplicateItems(@[buildA, buildB]))
+                  isEqualToSet:[NSSet setWithObject:@"/a/bb.ipa"]],
+              "differing builds with equal SHA are duplicates");
+        buildB.sha256 = @"eeee";
+        CHECK(LCUpdaterStorageDuplicateItems(
+                  @[buildA, buildB]).count == 0,
+              "differing builds with differing SHA are not duplicates");
+        LCUpdaterStorageItem *sameBuildDiffSHA =
+            Item(@"/a/sb.ipa", 100, 10, @"com.a", @"1.0",
+                 LCUpdaterStorageProtectionNone);
+        sameBuildDiffSHA.sha256 = @"ffff";
+        CHECK(LCUpdaterStorageDuplicateItems(
+                  @[buildA, sameBuildDiffSHA]).count == 0,
+              "same build with differing SHA is not a duplicate");
+        // Different-build subgroup: copies among themselves can
+        // still be redundant behind another build's keeper.
+        LCUpdaterStorageItem *subKeeper =
+            Item(@"/a/sub-new.ipa", 100, 40, @"com.a", @"1.0",
+                 LCUpdaterStorageProtectionNone);
+        LCUpdaterStorageItem *subOld1 =
+            Item(@"/a/sub-old1.ipa", 100, 20, @"com.a", @"1.0",
+                 LCUpdaterStorageProtectionNone);
+        subOld1.buildVersion = @"11";
+        LCUpdaterStorageItem *subOld2 =
+            Item(@"/a/sub-old2.ipa", 100, 10, @"com.a", @"1.0",
+                 LCUpdaterStorageProtectionNone);
+        subOld2.buildVersion = @"11";
+        CHECK([Paths(LCUpdaterStorageDuplicateItems(
+                   @[subKeeper, subOld1, subOld2]))
+                  isEqualToSet:[NSSet setWithObject:@"/a/sub-old2.ipa"]],
+              "different-build subgroup keeps its own keeper");
 
         if (failures) {
             fprintf(stderr, "%d storage policy test(s) failed\n", failures);

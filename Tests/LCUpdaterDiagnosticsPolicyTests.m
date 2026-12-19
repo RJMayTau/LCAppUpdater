@@ -338,6 +338,34 @@ int main(void) {
               LCContains(settingsText, @"someone"),
               "settings secrets and credential keys dropped");
 
+        // --- camelCase credential names and session cores.
+        NSString *camel = LCUpdaterDiagnosticsScrubbedText(
+            @"refreshToken=leak1 authToken: leak2 secretKey=leak3 "
+            @"tokenValue=leak4 passwordHash=leak5 sessionId=leak6 "
+            @"cookieValue=leak7 accessKeyId=leak8 AccountKey=leak9 "
+            @"SharedAccessSignature=leak10 myRefreshTokenValue=leak11 "
+            @"userPasswordHash=leak12");
+        CHECK(!LCContains(camel, @"leak"),
+              "camelCase credential names scrubbed");
+        NSString *sessionNames = LCUpdaterDiagnosticsScrubbedText(
+            @"PHPSESSID=leakA JSESSIONID=leakB connect.sid=leakC "
+            @"_csrf=leakD passphrase=leakE csrf_token=leakF");
+        CHECK(!LCContains(sessionNames, @"leak"),
+              "session and csrf credential names scrubbed");
+        NSString *bareCode = LCUpdaterDiagnosticsScrubbedText(
+            @"code=UNLOCK99 error code: 404 author: Jane "
+            @"authenticate: yes tokenize: no secretary: x");
+        CHECK(!LCContains(bareCode, @"UNLOCK99") &&
+              LCContains(bareCode, @"error code: 404") &&
+              LCContains(bareCode, @"author: Jane") &&
+              LCContains(bareCode, @"authenticate: yes"),
+              "bare code= scrubbed, prose code/author preserved");
+        NSString *quotedCamel = LCUpdaterDiagnosticsScrubbedText(
+            @"\"refreshToken\": \"leak with spaces\" "
+            @"code = 'leak too'");
+        CHECK(!LCContains(quotedCamel, @"leak"),
+              "quoted camelCase and code assignments scrubbed");
+
         if (failures) {
             fprintf(stderr, "%d diagnostics policy test(s) failed\n",
                     failures);

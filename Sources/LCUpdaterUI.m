@@ -2016,13 +2016,12 @@ static NSAttributedString *LCVersionTransitionText(NSString *from, NSString *to,
 // color alone), skipping links, code spans and fenced code blocks.
 // App descriptions pass NO — marketing copy is not a changelog.
 static NSAttributedString *LCMarkdownAttributedString(NSString *notes, CGFloat maxFontSize, UIColor *textColor, BOOL highlightKeywords) {
-    // Cumulative bound: adversarial notes cannot make the main
-    // thread parse/highlight more than 20k characters, however
-    // many lines they split into.
-    if (notes.length > LCUpdaterChangelogHighlightMaxLength) {
-        notes = [notes substringToIndex:
-            LCUpdaterChangelogHighlightMaxLength];
-    }
+    // The input is never truncated here: callers apply their own
+    // bounded caps (detail/description 30k/20k graphemes with an
+    // ellipsis, confirm excerpt, full-notes page untruncated).
+    // Only the keyword-highlight scan is cumulatively bounded
+    // (highlightBudget below), so long notes render in full and
+    // simply stop highlighting past the scan bound.
     NSString *text = [notes stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
     if (text.length == 0) {
         return nil;
@@ -2036,6 +2035,11 @@ static NSAttributedString *LCMarkdownAttributedString(NSString *notes, CGFloat m
     BOOL inCodeFence = NO;
     NSMutableArray<NSValue *> *headingRanges = [NSMutableArray array];
     NSMutableArray<NSValue *> *highlightRanges = [NSMutableArray array];
+    NSUInteger highlightBudget =
+        LCUpdaterChangelogHighlightMaxLength;
+    // Batch attribute edits: one editing session for the whole
+    // build instead of a change notification per run.
+    [out beginEditing];
     for (NSString *rawLine in lines) {
         NSString *line = rawLine;
         NSString *trimmedLine = [line stringByTrimmingCharactersInSet:
@@ -2167,7 +2171,10 @@ static NSAttributedString *LCMarkdownAttributedString(NSString *notes, CGFloat m
             paragraphStyle.headIndent = 16;
         }
         [out addAttribute:NSParagraphStyleAttributeName value:paragraphStyle range:lineRange];
-        if (highlightKeywords && !lineIsCode) {
+        if (highlightKeywords && !lineIsCode &&
+            highlightBudget > 0 &&
+            highlightRanges.count <
+                LCUpdaterChangelogHighlightMaxRanges) {
             // Exclude what only the parsed line can identify: link
             // runs and code spans (monospaced font, or the Markdown
             // parser's inline-presentation-intent code bit). The
@@ -2209,8 +2216,19 @@ static NSAttributedString *LCMarkdownAttributedString(NSString *notes, CGFloat m
             }];
             NSString *lineText =
                 [out.string substringWithRange:lineRange];
+            if (lineText.length > highlightBudget) {
+                // Scan only the budgeted prefix, cut grapheme-safe.
+                lineText = LCUpdaterBoundedTextPrefix(
+                    lineText, highlightBudget, highlightBudget,
+                    nil, NULL);
+            }
+            highlightBudget -= MIN(highlightBudget, lineText.length);
             for (NSValue *value in
                  LCUpdaterChangelogKeywordRanges(lineText, excluded)) {
+                if (highlightRanges.count >=
+                    LCUpdaterChangelogHighlightMaxRanges) {
+                    break;
+                }
                 NSRange range = value.rangeValue;
                 [highlightRanges addObject:[NSValue valueWithRange:
                     NSMakeRange(range.location + lineRange.location,
@@ -2220,6 +2238,7 @@ static NSAttributedString *LCMarkdownAttributedString(NSString *notes, CGFloat m
     }
     NSRange full = NSMakeRange(0, out.length);
     if (full.length == 0) {
+        [out endEditing];
         return nil;
     }
     // No post-hoc size cap: preview body/heading sizes are set
@@ -2280,7 +2299,10 @@ static NSAttributedString *LCMarkdownAttributedString(NSString *notes, CGFloat m
         [out addAttribute:NSForegroundColorAttributeName
                     value:[UIColor labelColor] range:range];
     }
-    return out;
+    [out endEditing];
+    // Immutable copy: callers cache and share the result, so it
+    // must not be the mutable string still being built here.
+    return [out copy];
 }
 
 static NSAttributedString *LCNotesAttributedStringUncached(NSString *notes) {
@@ -4377,6 +4399,10 @@ static LCUpdaterFallbackCandidate *LCUpdaterNextFallbackCandidate(
 @property (nonatomic, copy, nullable) NSString *backupStatus;
 @property (nonatomic, assign) BOOL backupStatusWarning;
 @property (nonatomic, assign) BOOL backupHandedOff;
+/// Downloading an older version than installed (rollback by
+/// download): identity checks are strict, like archived
+/// rollback, even when no backup archive exists.
+@property (nonatomic, assign) BOOL isRollbackDownload;
 @end
 
 @implementation LCUpdaterDownloadFallbackState
@@ -4448,6 +4474,10 @@ static void LCUpdaterDownloadThenInstallWithOptions(UIViewController *host,
             break;
         }
     }
+    state.isRollbackDownload =
+        LCUpdaterArchiveVersionBuildIsRollback(
+            version.version, version.buildVersion,
+            fromVersion, state.fromBuildVersion);
     if (LCUpdaterInstallReplacesInstalledVersionBuild(
             fromVersion, state.fromBuildVersion,
             version.version, version.buildVersion)) {
@@ -4612,6 +4642,45 @@ static void LCUpdaterDownloadThenInstallAttempt(
                       style:UIAlertActionStyleDefault handler:nil]];
         LCUpdaterPresentResult(weakHost, failed);
     };
+    // Strict identity when a backup guards this install or the
+    // download itself is a rollback: a version/build mismatch
+    // blocks instead of warning, on both the confirm sheet and
+    // the no-confirmation check, fresh and archived alike.
+    BOOL (^strictIdentity)(void) = ^{
+        return state.backupPath.length > 0 ||
+            state.isRollbackDownload;
+    };
+    // Bundle-mismatch identity block is fallback-eligible: this
+    // source served another app's package, so delete the archive
+    // (never reuse it in a loop) and let failWithTitle try the
+    // next source. Returns YES when it handled the file.
+    BOOL (^handleBundleMismatch)(NSString *, LCUpdaterIPAInfo *) =
+        ^BOOL(NSString *path, LCUpdaterIPAInfo *info) {
+        if (!info.bundleIdentifier.length ||
+            !bundleIdentifier.length ||
+            [info.bundleIdentifier
+                caseInsensitiveCompare:bundleIdentifier] ==
+                NSOrderedSame) {
+            return NO;
+        }
+        LCUpdaterLog(@"Downloaded IPA bundle mismatch (%@ != %@), "
+                     @"deleting archive and trying fallback: %@",
+                     info.bundleIdentifier, bundleIdentifier,
+                     path.lastPathComponent);
+        void (^fail)(void) = ^{
+            failWithTitle(LCLocalized(@"Download Failed"),
+                LCLocalized(@"The downloaded content does not match its source. It was not handed to LiveContainer."));
+        };
+        if ([path isEqualToString:state.backupPath]) {
+            fail();
+        } else {
+            [manager deleteArchivedFileAtPath:path
+                                  completion:^(__unused NSError *e) {
+                fail();
+            }];
+        }
+        return YES;
+    };
     LCUpdaterDownloadURLPolicyResult *policy = version.downloadURL
         ? LCUpdaterEvaluateArchiveDownloadURL(version.downloadURL, version.sourceURL, version.isGitHub)
         : nil;
@@ -4699,12 +4768,15 @@ static void LCUpdaterDownloadThenInstallAttempt(
                     });
                     return;
                 }
-                endFlow();
                 // Hui 2026-12-17: confirm after the download, right
                 // before the jump to LiveContainer's install flow.
                 // Cancel keeps the downloaded archive (Downloads page)
                 // and does not jump. This replaces the old
                 // pre-download confirm, so there is exactly one.
+                // The flow stays open until identity is checked: a
+                // bundle mismatch deletes the archive and tries a
+                // fallback source instead of stranding the user on
+                // a blocked confirm sheet.
                 void (^handoff)(void) = ^{
                     state.backupHandedOff = YES;
                     [manager beginInstallHandoffForPath:fileURL.path
@@ -4722,20 +4794,27 @@ static void LCUpdaterDownloadThenInstallAttempt(
                     }
                 };
                 LCUpdaterDismissWaitingAlert(alert, ^{
-                    if (!requiresConfirmation) {
-                        // No confirm sheet to block on: verify the
-                        // package identity here and refuse the
-                        // handoff on a bundle mismatch.
-                        dispatch_async(dispatch_get_global_queue(
-                                           QOS_CLASS_USER_INITIATED, 0), ^{
-                            LCUpdaterIPAInfo *info =
-                                LCUpdaterReadIPAInfo(fileURL.path);
-                            LCUpdaterIPAIdentityVerdict verdict =
-                                LCUpdaterIPAIdentityCheck(
-                                    info, bundleIdentifier,
-                                    version.version,
-                                    version.buildVersion, NO);
-                            dispatch_async(dispatch_get_main_queue(), ^{
+                    dispatch_async(dispatch_get_global_queue(
+                                       QOS_CLASS_USER_INITIATED, 0), ^{
+                        LCUpdaterIPAInfo *info =
+                            LCUpdaterReadIPAInfo(fileURL.path);
+                        dispatch_async(dispatch_get_main_queue(), ^{
+                            if (handleBundleMismatch(fileURL.path,
+                                                     info)) {
+                                return;
+                            }
+                            endFlow();
+                            if (!requiresConfirmation) {
+                                // No confirm sheet to block on:
+                                // verify identity here, strict
+                                // when backup-guarded or a
+                                // rollback download.
+                                LCUpdaterIPAIdentityVerdict verdict =
+                                    LCUpdaterIPAIdentityCheck(
+                                        info, bundleIdentifier,
+                                        version.version,
+                                        version.buildVersion,
+                                        strictIdentity());
                                 if (verdict ==
                                     LCUpdaterIPAIdentityBlocked) {
                                     LCUpdaterLog(@"Install handoff blocked: IPA identity mismatch for %@",
@@ -4744,22 +4823,22 @@ static void LCUpdaterDownloadThenInstallAttempt(
                                     return;
                                 }
                                 handoff();
+                                return;
+                            }
+                            UIViewController *presenter = weakHost ?: LCUpdaterHostTopViewController();
+                            if (!presenter) {
+                                LCUpdaterReleaseFlowBackup(state);
+                                return;
+                            }
+                            LCUpdaterRefreshFlowBackupStatus(state);
+                            LCUpdaterConfirmInstall(presenter, appName, fromVersion,
+                                                    toVersion, version, sourceIdentity,
+                                                    confirmTitle, iconURL, iconImage, fileURL.path, bundleIdentifier,
+                                                    state.backupStatus, state.backupStatusWarning,
+                                                    version.version, version.buildVersion, strictIdentity(), handoff, ^{
+                                LCUpdaterReleaseFlowBackup(state);
                             });
                         });
-                        return;
-                    }
-                    UIViewController *presenter = weakHost ?: LCUpdaterHostTopViewController();
-                    if (!presenter) {
-                        LCUpdaterReleaseFlowBackup(state);
-                        return;
-                    }
-                    LCUpdaterRefreshFlowBackupStatus(state);
-                    LCUpdaterConfirmInstall(presenter, appName, fromVersion,
-                                            toVersion, version, sourceIdentity,
-                                            confirmTitle, iconURL, iconImage, fileURL.path, bundleIdentifier,
-                                            state.backupStatus, state.backupStatusWarning,
-                                            version.version, version.buildVersion, NO, handoff, ^{
-                        LCUpdaterReleaseFlowBackup(state);
                     });
                 });
             }];
@@ -4804,34 +4883,44 @@ static void LCUpdaterDownloadThenInstallAttempt(
             }
             [manager verifyArchiveForRequest:request filePath:archived.path completion:^(BOOL valid, BOOL provenanceMiss) {
                 if (valid) {
-                    endFlow();
-                    // Already downloaded: this confirm is the
-                    // post-download one; cancel keeps the archive.
-                    if (requiresConfirmation) {
-                        UIViewController *presenter = weakHost ?: LCUpdaterHostTopViewController();
-                        if (presenter) {
-                            LCUpdaterRefreshFlowBackupStatus(state);
-                            LCUpdaterConfirmInstall(presenter, appName, fromVersion,
-                                                    toVersion, version, sourceIdentity,
-                                                    confirmTitle, iconURL, iconImage, archived.path, bundleIdentifier,
-                                                    state.backupStatus, state.backupStatusWarning,
-                                                    version.version, version.buildVersion, NO, installArchived, ^{
-                                LCUpdaterReleaseFlowBackup(state);
-                            });
-                        } else {
-                            LCUpdaterReleaseFlowBackup(state);
-                        }
-                    } else {
-                        dispatch_async(dispatch_get_global_queue(
-                                           QOS_CLASS_USER_INITIATED, 0), ^{
-                            LCUpdaterIPAInfo *info =
-                                LCUpdaterReadIPAInfo(archived.path);
-                            LCUpdaterIPAIdentityVerdict verdict =
-                                LCUpdaterIPAIdentityCheck(
-                                    info, bundleIdentifier,
-                                    version.version,
-                                    version.buildVersion, NO);
-                            dispatch_async(dispatch_get_main_queue(), ^{
+                    // Identity first, flow still open: a bundle
+                    // mismatch deletes the reused archive and
+                    // tries a fallback source, so the same wrong
+                    // archive is never offered again in a loop.
+                    dispatch_async(dispatch_get_global_queue(
+                                       QOS_CLASS_USER_INITIATED, 0), ^{
+                        LCUpdaterIPAInfo *info =
+                            LCUpdaterReadIPAInfo(archived.path);
+                        dispatch_async(dispatch_get_main_queue(), ^{
+                            if (handleBundleMismatch(archived.path,
+                                                     info)) {
+                                return;
+                            }
+                            endFlow();
+                            // Already downloaded: this confirm is
+                            // the post-download one; cancel keeps
+                            // the archive.
+                            if (requiresConfirmation) {
+                                UIViewController *presenter = weakHost ?: LCUpdaterHostTopViewController();
+                                if (presenter) {
+                                    LCUpdaterRefreshFlowBackupStatus(state);
+                                    LCUpdaterConfirmInstall(presenter, appName, fromVersion,
+                                                            toVersion, version, sourceIdentity,
+                                                            confirmTitle, iconURL, iconImage, archived.path, bundleIdentifier,
+                                                            state.backupStatus, state.backupStatusWarning,
+                                                            version.version, version.buildVersion, strictIdentity(), installArchived, ^{
+                                        LCUpdaterReleaseFlowBackup(state);
+                                    });
+                                } else {
+                                    LCUpdaterReleaseFlowBackup(state);
+                                }
+                            } else {
+                                LCUpdaterIPAIdentityVerdict verdict =
+                                    LCUpdaterIPAIdentityCheck(
+                                        info, bundleIdentifier,
+                                        version.version,
+                                        version.buildVersion,
+                                        strictIdentity());
                                 if (verdict ==
                                     LCUpdaterIPAIdentityBlocked) {
                                     LCUpdaterLog(@"Install handoff blocked: IPA identity mismatch for %@",
@@ -4840,9 +4929,9 @@ static void LCUpdaterDownloadThenInstallAttempt(
                                     return;
                                 }
                                 installArchived();
-                            });
+                            }
                         });
-                    }
+                    });
                     return;
                 }
                 if (provenanceMiss) {
@@ -10161,7 +10250,8 @@ static void LCUpdaterInstallArchivedIPA(
     if (archived.bundleIdentifier.length) {
         for (LCInstalledApp *app in snapshot.installedApps ?: @[]) {
             if ([app.bundleIdentifier
-                    isEqualToString:archived.bundleIdentifier]) {
+                    caseInsensitiveCompare:archived.bundleIdentifier] ==
+                NSOrderedSame) {
                 installedVersion = app.version;
                 installedBuild = app.buildVersion;
                 installedIcon = app.icon;
