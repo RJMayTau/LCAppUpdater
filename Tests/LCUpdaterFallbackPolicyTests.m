@@ -197,6 +197,38 @@ int main(void) {
                 @"", nil, [NSSet set], [NSSet set], YES, NO, 0).count == 0,
             @"empty version selects nothing");
 
+        // Version build suffix: "1.2.3 (45)" in the version
+        // field matches target "1.2.3", and the suffix build
+        // counts as the exact build for ranking; the reverse
+        // (suffix on the target) matches too. A different
+        // version with a suffix still never matches.
+        LCUpdaterFallbackCandidate *suffix =
+            LCEntry(@"source-b", @"https://b.example/app.ipa");
+        suffix.version = @"1.2.3 (45)";
+        suffix.buildVersion = nil;
+        LCUpdaterFallbackCandidate *suffixDiffBuild =
+            LCEntry(@"source-c", @"https://c.example/app.ipa");
+        suffixDiffBuild.version = @"1.2.3 (44)";
+        suffixDiffBuild.buildVersion = nil;
+        suffixDiffBuild.hasSHA256 = YES;
+        NSArray *suffixRanked = LCSelect(@[suffixDiffBuild, suffix]);
+        failures += LCExpect(
+            suffixRanked.count == 2 &&
+                suffixRanked[0] == suffix &&
+                suffixRanked[1] == suffixDiffBuild,
+            @"version suffix split, suffix build ranks exact");
+        failures += LCExpect(
+            LCUpdaterFallbackCandidates(@[other], @"com.example.app",
+                @"1.2.3 (45)", nil, [NSSet set], [NSSet set],
+                YES, NO, 0).count == 1,
+            @"target version suffix split");
+        LCUpdaterFallbackCandidate *suffixOtherVersion =
+            LCEntry(@"source-b", @"https://b.example/app.ipa");
+        suffixOtherVersion.version = @"1.2.4 (45)";
+        suffixOtherVersion.buildVersion = nil;
+        failures += LCExpect(LCSelect(@[suffixOtherVersion]).count == 0,
+                             @"different version with suffix excluded");
+
         // Toggle resolution: missing/invalid defaults ON, a stored
         // NSNumber is honored either way.
         failures += LCExpect(LCUpdaterFallbackEnabledFromStoredValue(nil),

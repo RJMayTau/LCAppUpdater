@@ -138,24 +138,40 @@ static BOOL LCUpdaterStorageItemIsNewer(LCUpdaterStorageItem *candidate,
     return [candidate.path compare:current.path] == NSOrderedDescending;
 }
 
-/// Direct duplicate proof of `item` against a keeper: equal
-/// known builds (with no SHA-256 mismatch), or — when a build is
-/// unknown or the builds differ — an equal recorded SHA-256 on
-/// both copies. Size equality is grouped before this is asked.
+/// A recorded actual SHA-256, validated: exactly 64 hex digits
+/// (surrounding whitespace ignored), normalized lowercase. A
+/// declared/short/non-hex value is not proof of anything and
+/// returns nil.
+static NSString *LCUpdaterStorageValidatedSHA256(NSString *value) {
+    NSString *trimmed =
+        LCUpdaterStorageTrimmed(value).lowercaseString;
+    if (trimmed.length != 64) {
+        return nil;
+    }
+    for (NSUInteger i = 0; i < trimmed.length; i++) {
+        unichar c = [trimmed characterAtIndex:i];
+        if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f'))) {
+            return nil;
+        }
+    }
+    return trimmed;
+}
+
+/// Direct duplicate proof of `item` against a keeper: a validated
+/// actual SHA-256 recorded on BOTH copies and equal. Equal
+/// bundle/version/size/build alone never proves two files are
+/// byte-identical (a re-signed or re-packed build can share all
+/// four), and a source-declared SHA is not the file's actual
+/// hash, so neither is accepted here; the caller only ever
+/// supplies the indexed actual SHA-256. Size equality is grouped
+/// before this is asked.
 static BOOL LCUpdaterStorageItemProvesDuplicateOfKeeper(
     LCUpdaterStorageItem *item, LCUpdaterStorageItem *keeper) {
-    NSString *itemBuild = LCUpdaterStorageTrimmed(item.buildVersion);
-    NSString *keeperBuild =
-        LCUpdaterStorageTrimmed(keeper.buildVersion);
-    BOOL shaBoth = item.sha256.length && keeper.sha256.length;
-    BOOL shaEqual = shaBoth &&
-        [item.sha256 caseInsensitiveCompare:keeper.sha256] ==
-            NSOrderedSame;
-    if (itemBuild.length && keeperBuild.length &&
-        [itemBuild isEqualToString:keeperBuild]) {
-        return !shaBoth || shaEqual;
-    }
-    return shaEqual;
+    NSString *itemSHA = LCUpdaterStorageValidatedSHA256(item.sha256);
+    NSString *keeperSHA =
+        LCUpdaterStorageValidatedSHA256(keeper.sha256);
+    return itemSHA && keeperSHA &&
+        [itemSHA isEqualToString:keeperSHA];
 }
 
 NSArray<LCUpdaterStorageItem *> *LCUpdaterStorageDuplicateItems(

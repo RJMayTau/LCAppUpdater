@@ -3169,8 +3169,12 @@ didCompleteWithError:(nullable NSError *)error {
         NSDictionary *entry = index[archived.fileName];
         item.buildVersion = archived.buildVersion.length
             ? archived.buildVersion : suffixBuild;
-        item.sha256 = LCSafeString(entry[@"actualSHA256"])
-            ?: LCSafeString(entry[@"sha256"]);
+        // Duplicate proof rests on the actual hash recorded at
+        // archive time only, validated as 64 hex digits. The
+        // declared @"sha256" is what the source claimed, not
+        // what this file is, so it is never a fallback here.
+        item.sha256 = LCUpdaterNormalizedDeclaredSHA256(
+            entry[@"actualSHA256"]);
         struct stat fileStat;
         memset(&fileStat, 0, sizeof(fileStat));
         if (lstat(pathKey.fileSystemRepresentation, &fileStat) == 0 &&

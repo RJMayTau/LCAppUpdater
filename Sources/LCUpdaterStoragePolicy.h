@@ -16,12 +16,12 @@
 //   the same bundle ID + version is currently in progress/paused
 //   (the archive is the copy that download is refreshing).
 // - Duplicate IPAs: copies beyond the keeper within one bundle ID +
-//   version group whose size also matches the keeper's and whose
-//   build matches the keeper's — same bundle+version alone does
-//   not prove two files are the same build. When either build is
-//   unknown or the builds differ, only an equal indexed SHA-256
-//   on both copies proves the duplicate; when both builds are
-//   known and equal, a recorded SHA-256 mismatch still excludes. The keeper is the newest protected copy when the
+//   version group whose size also matches the keeper's AND whose
+//   validated actual SHA-256 (exactly 64 hex digits, recorded at
+//   archive time) is present on both copies and equal. Same
+//   bundle/version/size/build alone does not prove two files are
+//   byte-identical, and a source-declared SHA-256 is not the
+//   file's actual hash, so neither proves a duplicate. The keeper is the newest protected copy when the
 //   group has one (a protected copy is never deleted, so it is the
 //   copy that stays), otherwise the newest copy. Every other
 //   protected copy also stays; only unprotected redundant copies
@@ -75,13 +75,14 @@ typedef NS_OPTIONS(NSUInteger, LCUpdaterStorageProtection) {
 @property (nonatomic, strong, nullable) NSDate *modifiedDate;
 @property (nonatomic, copy, nullable) NSString *bundleIdentifier;
 @property (nonatomic, copy, nullable) NSString *version;
-/// Build number for archives when recorded (duplicate proof);
-/// nil when unknown.
+/// Build number for archives when recorded; nil when unknown.
+/// Display/grouping only — never duplicate proof.
 @property (nonatomic, copy, nullable) NSString *buildVersion;
 @property (nonatomic, assign) LCUpdaterStorageProtection protection;
 @property (nonatomic, readonly) BOOL isProtected;
-/// Indexed SHA-256 for archives when recorded (duplicate proof);
-/// nil when unknown.
+/// Indexed ACTUAL SHA-256 for archives when recorded (the only
+/// duplicate proof, validated as 64 hex digits by the policy);
+/// nil when unknown. Never a source-declared hash.
 @property (nonatomic, copy, nullable) NSString *sha256;
 /// File identity snapshot (inode + mtime sec/nsec) for fd-based
 /// contained deletion: a file changed since enumeration is kept.

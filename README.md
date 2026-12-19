@@ -130,7 +130,8 @@ install flow.
   **View Log** likewise exports a redacted copy, never the raw log file
   (viewing the log on device stays raw). **Storage** (Settings → Data)
   shows usage by category (downloaded IPAs, duplicate IPAs — same bundle,
-  version and size, with matching SHA-256 when indexed — tweak backups,
+  version and size, with a matching recorded actual SHA-256 on both
+  copies — tweak backups,
   and source/icon/translation/other caches) with one-tap cleaning that
   always keeps protected files (pending installs, pre-update backups,
   in-use resume data, and tweak backups of a tweak being updated or

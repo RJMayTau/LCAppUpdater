@@ -445,7 +445,11 @@ NSArray<NSValue *> *LCUpdaterChangelogKeywordRanges(
     NSMutableArray<NSValue *> *matches = [NSMutableArray array];
     NSUInteger excludedIndex = 0;
     NSUInteger i = 0;
-    while (i < length) {
+    // The range cap ends the whole scan, not just the keyword
+    // loop below: checking it in the outer condition is what
+    // stops a keyword-dense text at MaxRanges matches.
+    while (i < length &&
+           matches.count < LCUpdaterChangelogHighlightMaxRanges) {
         while (excludedIndex < merged.count &&
                NSMaxRange(merged[excludedIndex].rangeValue) <= i) {
             excludedIndex++;

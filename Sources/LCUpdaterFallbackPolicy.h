@@ -15,7 +15,10 @@
 // (Tests/LCUpdaterFallbackPolicyTests.m).
 //
 // Matching is deliberately narrow: same bundle ID and same clean
-// version (a leading "v" is ignored). A different version is never
+// version (a leading "v" is ignored, and a trailing " (build)"
+// suffix in the version field is split off — "1.2.3 (45)" matches
+// "1.2.3", its build counting for exact-build ranking when no
+// explicit build is recorded). A different version is never
 // substituted silently — rolling back to a picked older version
 // must not turn into the newest build from another source. Within
 // the same version an exact build match ranks first; a differing

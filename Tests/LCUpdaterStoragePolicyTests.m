@@ -31,6 +31,10 @@ static LCUpdaterStorageItem *Item(NSString *path, int64_t size,
              version:version
           protection:protection];
     item.buildVersion = @"10";
+    // A real 64-hex actual SHA-256: duplicates are proven by
+    // hash alone, so fixtures carry one unless a case clears it.
+    item.sha256 = @"e3b0c44298fc1c149afbf4c8996fb924"
+                  @"27ae41e4649b934ca495991b7852b855";
     return item;
 }
 
@@ -215,15 +219,18 @@ int main(void) {
         LCUpdaterStorageItem *shaKeeper =
             Item(@"/a/new.ipa", 100, 30, @"com.a", @"1.0",
                  LCUpdaterStorageProtectionNone);
-        shaKeeper.sha256 = @"aaaa";
+        shaKeeper.sha256 = @"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+                        @"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
         LCUpdaterStorageItem *shaSame =
             Item(@"/a/old.ipa", 100, 10, @"com.a", @"1.0",
                  LCUpdaterStorageProtectionNone);
-        shaSame.sha256 = @"aaaa";
+        shaSame.sha256 = @"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+                      @"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
         LCUpdaterStorageItem *shaDiff =
             Item(@"/a/diff.ipa", 100, 20, @"com.a", @"1.0",
                  LCUpdaterStorageProtectionNone);
-        shaDiff.sha256 = @"bbbb";
+        shaDiff.sha256 = @"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+                      @"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
         CHECK([Paths(LCUpdaterStorageDuplicateItems(
                    @[shaKeeper, shaSame, shaDiff]))
                   isEqualToSet:[NSSet setWithObject:@"/a/old.ipa"]],
@@ -258,11 +265,15 @@ int main(void) {
             Item(@"/a/ub.ipa", 100, 10, @"com.a", @"1.0",
                  LCUpdaterStorageProtectionNone);
         unknownB.buildVersion = nil;
+        unknownA.sha256 = nil;
+        unknownB.sha256 = nil;
         CHECK(LCUpdaterStorageDuplicateItems(
                   @[unknownA, unknownB]).count == 0,
               "unknown build without SHA is not a proven duplicate");
-        unknownA.sha256 = @"cccc";
-        unknownB.sha256 = @"cccc";
+        unknownA.sha256 = @"cccccccccccccccccccccccccccccccc"
+                       @"cccccccccccccccccccccccccccccccc";
+        unknownB.sha256 = @"cccccccccccccccccccccccccccccccc"
+                       @"cccccccccccccccccccccccccccccccc";
         CHECK([Paths(LCUpdaterStorageDuplicateItems(
                    @[unknownA, unknownB]))
                   isEqualToSet:[NSSet setWithObject:@"/a/ub.ipa"]],
@@ -274,22 +285,29 @@ int main(void) {
             Item(@"/a/bb.ipa", 100, 10, @"com.a", @"1.0",
                  LCUpdaterStorageProtectionNone);
         buildB.buildVersion = @"11";
+        buildA.sha256 = nil;
+        buildB.sha256 = nil;
         CHECK(LCUpdaterStorageDuplicateItems(
                   @[buildA, buildB]).count == 0,
               "differing builds without SHA are not duplicates");
-        buildA.sha256 = @"dddd";
-        buildB.sha256 = @"dddd";
+        buildA.sha256 = @"dddddddddddddddddddddddddddddddd"
+                     @"dddddddddddddddddddddddddddddddd";
+        buildB.sha256 = @"dddddddddddddddddddddddddddddddd"
+                     @"dddddddddddddddddddddddddddddddd";
         CHECK([Paths(LCUpdaterStorageDuplicateItems(@[buildA, buildB]))
                   isEqualToSet:[NSSet setWithObject:@"/a/bb.ipa"]],
               "differing builds with equal SHA are duplicates");
-        buildB.sha256 = @"eeee";
+        buildB.sha256 = @"eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
+                     @"eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee";
         CHECK(LCUpdaterStorageDuplicateItems(
                   @[buildA, buildB]).count == 0,
               "differing builds with differing SHA are not duplicates");
         LCUpdaterStorageItem *sameBuildDiffSHA =
             Item(@"/a/sb.ipa", 100, 10, @"com.a", @"1.0",
                  LCUpdaterStorageProtectionNone);
-        sameBuildDiffSHA.sha256 = @"ffff";
+        sameBuildDiffSHA.sha256 =
+            @"ffffffffffffffffffffffffffffffff"
+            @"ffffffffffffffffffffffffffffffff";
         CHECK(LCUpdaterStorageDuplicateItems(
                   @[buildA, sameBuildDiffSHA]).count == 0,
               "same build with differing SHA is not a duplicate");
@@ -306,10 +324,58 @@ int main(void) {
             Item(@"/a/sub-old2.ipa", 100, 10, @"com.a", @"1.0",
                  LCUpdaterStorageProtectionNone);
         subOld2.buildVersion = @"11";
+        // The build-11 copies are byte-identical to each other
+        // but not to the keeper: their own subgroup keeper stays.
+        NSString *subSHA = @"11111111111111111111111111111111"
+                           @"11111111111111111111111111111111";
+        subOld1.sha256 = subSHA;
+        subOld2.sha256 = subSHA;
         CHECK([Paths(LCUpdaterStorageDuplicateItems(
                    @[subKeeper, subOld1, subOld2]))
                   isEqualToSet:[NSSet setWithObject:@"/a/sub-old2.ipa"]],
               "different-build subgroup keeps its own keeper");
+
+        // --- Proof strength: build alone, one-sided, short, and
+        // non-hex SHA values never prove a duplicate.
+        LCUpdaterStorageItem *buildOnlyA =
+            Item(@"/a/boa.ipa", 100, 30, @"com.a", @"1.0",
+                 LCUpdaterStorageProtectionNone);
+        LCUpdaterStorageItem *buildOnlyB =
+            Item(@"/a/bob.ipa", 100, 10, @"com.a", @"1.0",
+                 LCUpdaterStorageProtectionNone);
+        buildOnlyA.sha256 = nil;
+        buildOnlyB.sha256 = nil;
+        CHECK(LCUpdaterStorageDuplicateItems(
+                  @[buildOnlyA, buildOnlyB]).count == 0,
+              "same bundle/version/size/build without SHA is not a duplicate");
+        buildOnlyA.sha256 = @"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+                            @"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+        CHECK(LCUpdaterStorageDuplicateItems(
+                  @[buildOnlyA, buildOnlyB]).count == 0,
+              "one-sided SHA is not a duplicate");
+        buildOnlyB.sha256 = @"aaaa";
+        buildOnlyA.sha256 = @"aaaa";
+        CHECK(LCUpdaterStorageDuplicateItems(
+                  @[buildOnlyA, buildOnlyB]).count == 0,
+              "short equal SHA strings are not proof");
+        buildOnlyA.sha256 = @"gggggggggggggggggggggggggggggggg"
+                            @"gggggggggggggggggggggggggggggggg";
+        buildOnlyB.sha256 = buildOnlyA.sha256;
+        CHECK(LCUpdaterStorageDuplicateItems(
+                  @[buildOnlyA, buildOnlyB]).count == 0,
+              "64-char non-hex SHA strings are not proof");
+        buildOnlyA.sha256 = @"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+                            @"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+        buildOnlyB.sha256 = buildOnlyA.sha256;
+        CHECK(LCUpdaterStorageDuplicateItems(
+                  @[buildOnlyA, buildOnlyB]).count == 0,
+              "63-hex SHA strings are not proof");
+        buildOnlyA.sha256 = @"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+                            @"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+        buildOnlyB.sha256 = buildOnlyA.sha256;
+        CHECK(LCUpdaterStorageDuplicateItems(
+                  @[buildOnlyA, buildOnlyB]).count == 0,
+              "65-hex SHA strings are not proof");
 
         if (failures) {
             fprintf(stderr, "%d storage policy test(s) failed\n", failures);

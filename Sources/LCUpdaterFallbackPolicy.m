@@ -33,11 +33,63 @@ static NSString *LCUpdaterFallbackTrimmed(NSString *value) {
         [NSCharacterSet whitespaceAndNewlineCharacterSet]] ?: @"";
 }
 
-/// Version identity for matching: trimmed, one leading "v"/"V"
-/// dropped when a digit follows ("v1.2" == "1.2", but a version
+/// Split a trailing " (build)" suffix off a version, the form
+/// some listings carry in the version field itself
+/// ("1.2.3 (45)"). Only a final parenthesised group with no
+/// nested parens/space inside is a build; anything else is
+/// part of the version as written. Mirrors the archive-version
+/// split in the rollback policy (kept local so this file stays
+/// dependency-free).
+static void LCUpdaterFallbackSplitVersion(NSString *version,
+                                          NSString **outClean,
+                                          NSString **outBuild) {
+    NSString *trimmed = LCUpdaterFallbackTrimmed(version);
+    NSString *clean = trimmed;
+    NSString *build = nil;
+    if ([trimmed hasSuffix:@")"]) {
+        NSRange open = [trimmed rangeOfString:@" ("
+                                      options:NSBackwardsSearch];
+        if (open.location != NSNotFound && open.location > 0) {
+            NSString *inner = [trimmed substringWithRange:
+                NSMakeRange(open.location + 2,
+                            trimmed.length - open.location - 3)];
+            NSString *innerTrimmed = [inner
+                stringByTrimmingCharactersInSet:
+                    [NSCharacterSet whitespaceCharacterSet]];
+            if (innerTrimmed.length &&
+                [innerTrimmed rangeOfCharacterFromSet:
+                    [NSCharacterSet characterSetWithCharactersInString:
+                        @"() \t"]].location == NSNotFound) {
+                clean = [trimmed substringToIndex:open.location];
+                build = innerTrimmed;
+            }
+        }
+    }
+    if (outClean) { *outClean = clean; }
+    if (outBuild) { *outBuild = build; }
+}
+
+/// Effective build: the explicit build when recorded, else the
+/// build split off the version suffix.
+static NSString *LCUpdaterFallbackEffectiveBuild(NSString *version,
+                                                 NSString *build) {
+    NSString *explicit = LCUpdaterFallbackTrimmed(build);
+    if (explicit.length) {
+        return explicit;
+    }
+    NSString *suffixBuild = nil;
+    LCUpdaterFallbackSplitVersion(version, NULL, &suffixBuild);
+    return suffixBuild ?: @"";
+}
+
+/// Version identity for matching: build suffix split off,
+/// trimmed, one leading "v"/"V" dropped when a digit follows
+/// ("v1.2" == "1.2", "1.2.3 (45)" == "1.2.3", but a version
 /// literally named "version2" keeps its letter).
 static NSString *LCUpdaterFallbackNormalizedVersion(NSString *version) {
-    NSString *trimmed = LCUpdaterFallbackTrimmed(version);
+    NSString *clean = nil;
+    LCUpdaterFallbackSplitVersion(version, &clean, NULL);
+    NSString *trimmed = clean ?: @"";
     if (trimmed.length > 1 &&
         ([trimmed hasPrefix:@"v"] || [trimmed hasPrefix:@"V"])) {
         unichar next = [trimmed characterAtIndex:1];
@@ -68,7 +120,8 @@ NSArray<LCUpdaterFallbackCandidate *> *LCUpdaterFallbackCandidates(
     if (!targetBundle.length || !targetVersion.length) {
         return @[];
     }
-    NSString *targetBuild = LCUpdaterFallbackTrimmed(buildVersion);
+    NSString *targetBuild =
+        LCUpdaterFallbackEffectiveBuild(version, buildVersion);
 
     NSMutableArray<LCUpdaterFallbackCandidate *> *eligible =
         [NSMutableArray array];
@@ -107,10 +160,10 @@ NSArray<LCUpdaterFallbackCandidate *> *LCUpdaterFallbackCandidates(
         ^NSComparisonResult(LCUpdaterFallbackCandidate *a,
                             LCUpdaterFallbackCandidate *b) {
         BOOL aExactBuild = targetBuild.length &&
-            [LCUpdaterFallbackTrimmed(a.buildVersion)
+            [LCUpdaterFallbackEffectiveBuild(a.version, a.buildVersion)
                 isEqualToString:targetBuild];
         BOOL bExactBuild = targetBuild.length &&
-            [LCUpdaterFallbackTrimmed(b.buildVersion)
+            [LCUpdaterFallbackEffectiveBuild(b.version, b.buildVersion)
                 isEqualToString:targetBuild];
         if (aExactBuild != bExactBuild) {
             return aExactBuild ? NSOrderedAscending : NSOrderedDescending;

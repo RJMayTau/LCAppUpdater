@@ -95,13 +95,26 @@ static NSString *LCDiagnosticsReplaceCaseSensitive(
 /// slip past a bare-name pattern. Component boundaries keep prose
 /// words that merely contain a component ("author:") unmatched.
 static NSString *LCDiagnosticsCredentialNamePattern(void) {
-    return @"(?:[A-Za-z0-9]+[_-])*(?:token|secret|password|passwd|pwd|"
-           @"api[_-]?key|apikey|access[_-]?key|private[_-]?key|"
-           @"signing[_-]?key|client[_-]?secret|auth|session|"
-           @"signature|sig|credential|bearer|cookie|csrf|"
-           @"passphrase|phpsessid|jsessionid|"
-           @"(?:unlock|verification|activation|redemption|device)"
-           @"[_-]?code|udid)(?:[_-][A-Za-z0-9]+)*";
+    // Separators may be [_-.] ("session.id", "connect.sid");
+    // concatenated spellings are cores of their own
+    // ("ACCESSTOKEN", "licensekey", "2fasecret") because no
+    // separator exists for the prefix rule to anchor on. A bare
+    // "key" core covers every *_key compound ("license_key");
+    // "monkey:" still cannot match, as no separator precedes
+    // its "key". Over-scrubbing a "key:"/"pin:" value is
+    // accepted; leaking one is not.
+    return @"(?:[A-Za-z0-9]+[._-])*(?:"
+           @"(?:access|refresh|auth|id|session|bearer|csrf|xsrf)?token|"
+           @"(?:client|app|shared|2fa|mfa|totp)?secret|"
+           @"password|passwd|passcode|passphrase|pwd|otp|pin|"
+           @"sid|sessid|api[_-]?key|apikey|"
+           @"(?:license|encryption|master|consumer|ssh|activation|"
+           @"product|access|private|signing|secret)key|key|"
+           @"auth|session|sessionid|signature|sig|credential|"
+           @"bearer|cookie|csrf|xsrf|phpsessid|jsessionid|2fa|"
+           @"(?:unlock|verification|activation|redemption|device|"
+           @"login|sms|one[_-]?time)[_-]?code|udid)"
+           @"(?:[._-][A-Za-z0-9]+)*";
 }
 
 /// Host part of a URL-looking token, or nil when the token is not
@@ -378,6 +391,21 @@ NSString *LCUpdaterDiagnosticsScrubbedTextWithSecrets(
             }
         }
     }
+    // PEM private key blocks, whole block including the base64
+    // body (also when \n-escaped inside a JSON string). An
+    // unterminated block scrubs to end of text: a truncated
+    // private key is still private key material.
+    result = LCDiagnosticsReplaceWithOptions(result,
+        @"-----BEGIN [^-\\r\\n]*PRIVATE KEY[^-\\r\\n]*-----"
+        @".*?-----END [^-\\r\\n]*PRIVATE KEY[^-\\r\\n]*-----",
+        @"***",
+        NSRegularExpressionCaseInsensitive |
+            NSRegularExpressionDotMatchesLineSeparators);
+    result = LCDiagnosticsReplaceWithOptions(result,
+        @"-----BEGIN [^-\\r\\n]*PRIVATE KEY[^-\\r\\n]*-----.*",
+        @"***",
+        NSRegularExpressionCaseInsensitive |
+            NSRegularExpressionDotMatchesLineSeparators);
     // Container / home paths carry per-install UUIDs and usernames.
     result = LCDiagnosticsReplace(result,
         @"(/private)?/var/(mobile/)?[Cc]ontainers/[^/\\s]+/[^/\\s]+"
@@ -439,12 +467,12 @@ NSString *LCUpdaterDiagnosticsScrubbedTextWithSecrets(
     // and the value: "access_token": 'value with spaces'.
     result = LCDiagnosticsReplace(result,
         [NSString stringWithFormat:
-            @"([\"']%@[\"']\\s*[:=]\\s*)([\"'])(?:(?!\\2)[^\\r\\n])*\\2",
+            @"([\"'][_-]*%@[\"']\\s*[:=]\\s*)([\"'])(?:\\\\.|(?!\\2)[^\\r\\n])*\\2",
             name],
         @"$1$2***$2");
     result = LCDiagnosticsReplace(result,
         [NSString stringWithFormat:
-            @"([\"']%@[\"']\\s*[:=]\\s*)[^\\s\"',;&\\]}]+", name],
+            @"([\"'][_-]*%@[\"']\\s*[:=]\\s*)[^\\s\"',;&\\]}]+", name],
         @"$1***");
     // key=value / key: value assignments with compound names and
     // quoted values containing spaces. Bare "code" is excluded so
@@ -452,18 +480,18 @@ NSString *LCUpdaterDiagnosticsScrubbedTextWithSecrets(
     // and query-style code= are covered separately.
     result = LCDiagnosticsReplace(result,
         [NSString stringWithFormat:
-            @"\\b(%@)(\\s*[:=]\\s*)([\"'])(?:(?!\\3)[^\\r\\n])*\\3",
+            @"\\b([_-]*%@)(\\s*[:=]\\s*)([\"'])(?:\\\\.|(?!\\3)[^\\r\\n])*\\3",
             name],
         @"$1$2$3***$3");
     result = LCDiagnosticsReplace(result,
         [NSString stringWithFormat:
-            @"\\b(%@)(\\s*[:=]\\s*)[^\\s\"',;&\\]}]+", name],
+            @"\\b([_-]*%@)(\\s*[:=]\\s*)[^\\s\"',;&\\]}]+", name],
         @"$1$2***");
     // Query/fragment parameters with compound names, including
     // inside opaque-scheme strings ("json:ghraw:…?access_token=").
     result = LCDiagnosticsReplace(result,
         [NSString stringWithFormat:
-            @"((?:[?&#;]|&amp;)(?:%@|code|key)=)[^&\\s\"'<>]+", name],
+            @"((?:[?&#;]|&amp;)[_-]*(?:%@|code|key)=)[^&\\s\"'<>]+", name],
         @"$1***");
     // Explicit session/CSRF names whose separators are not the
     // usual [_-] (connect.sid, _csrf) plus the named camelCase
@@ -472,15 +500,18 @@ NSString *LCUpdaterDiagnosticsScrubbedTextWithSecrets(
         @"(?:refreshToken|authToken|secretKey|tokenValue|"
         @"passwordHash|sessionId|cookieValue|accessKeyId|"
         @"accountKey|sharedAccessSignature|phpsessid|jsessionid|"
-        @"connect\\.sid|_csrf|passphrase)";
+        @"connect\\.sid|session\\.id|_csrf|passphrase|passcode|"
+        @"passCode|otp|pin|sid|sessid|xsrf|loginCode|smsCode|"
+        @"oneTimeCode|licenseKey|encryptionKey|masterKey|"
+        @"consumerKey|sshKey|activationKey|productKey)";
     result = LCDiagnosticsReplace(result,
         [NSString stringWithFormat:
-            @"(\\b[\"']?%@[\"']?\\s*[:=]\\s*)([\"'])(?:(?!\\2)[^\\r\\n])*\\2",
+            @"(\\b[\"']?[_-]*%@[\"']?\\s*[:=]\\s*)([\"'])(?:\\\\.|(?!\\2)[^\\r\\n])*\\2",
             explicitName],
         @"$1$2***$2");
     result = LCDiagnosticsReplace(result,
         [NSString stringWithFormat:
-            @"(\\b[\"']?%@[\"']?\\s*[:=]\\s*)[^\\s\"',;&\\]}]+",
+            @"(\\b[\"']?[_-]*%@[\"']?\\s*[:=]\\s*)[^\\s\"',;&\\]}]+",
             explicitName],
         @"$1***");
     // Generic camelCase credential names: a credential core
@@ -490,34 +521,82 @@ NSString *LCUpdaterDiagnosticsScrubbedTextWithSecrets(
     // boundary: "author:", "authenticate:", "tokenize:" and
     // "secretary:" have no capital after the core and stay.
     NSString *camelName =
-        @"(?:[A-Za-z][A-Za-z0-9]*?)?"
-        @"(?:Token|Secret|Password|Passwd|Session|Cookie|"
-        @"Signature|Credential|Bearer|Auth|ApiKey|APIKey|"
-        @"AccessKey|PrivateKey|SigningKey|ClientSecret|"
-        @"AccountKey|Passphrase|"
-        @"token|secret|password|passwd|session|cookie|"
+        @"(?:[A-Za-z0-9][A-Za-z0-9]*?)?"
+        @"(?:Token|Secret|Password|Passwd|Passcode|PassCode|"
+        @"Session|Cookie|Signature|Credential|Bearer|Auth|"
+        @"ApiKey|APIKey|AccessKey|PrivateKey|SigningKey|"
+        @"ClientSecret|AccountKey|Passphrase|LoginCode|"
+        @"SmsCode|SMSCode|OneTimeCode|OTP|Otp|PIN|Pin|SID|Sid|"
+        @"XSRF|Xsrf|CSRF|Csrf|Key|"
+        @"token|secret|password|passwd|passCode|session|cookie|"
         @"signature|credential|bearer|auth|apiKey|accessKey|"
         @"privateKey|signingKey|clientSecret|accountKey|"
-        @"passphrase)"
+        @"passphrase|loginCode|smsCode|oneTimeCode|otp|pin|sid|"
+        @"sessid|xsrf|csrf)"
         @"(?:[A-Z][A-Za-z0-9]*)*[0-9]*";
     result = LCDiagnosticsReplaceCaseSensitive(result,
         [NSString stringWithFormat:
-            @"(\\b[\"']?%@[\"']?\\s*[:=]\\s*)([\"'])(?:(?!\\2)[^\\r\\n])*\\2",
+            @"(\\b[\"']?[_-]*%@[\"']?\\s*[:=]\\s*)([\"'])(?:\\\\.|(?!\\2)[^\\r\\n])*\\2",
             camelName],
         @"$1$2***$2");
     result = LCDiagnosticsReplaceCaseSensitive(result,
         [NSString stringWithFormat:
-            @"(\\b[\"']?%@[\"']?\\s*[:=]\\s*)[^\\s\"',;&\\]}]+",
+            @"(\\b[\"']?[_-]*%@[\"']?\\s*[:=]\\s*)[^\\s\"',;&\\]}]+",
             camelName],
         @"$1***");
     // Bare "code=" assignment (equals only): an OAuth/unlock
     // code in assignment form is a credential, while prose
     // "error code: 404" keeps its readable status.
     result = LCDiagnosticsReplace(result,
-        @"(\\b[\"']?code[\"']?\\s*=\\s*)([\"'])(?:(?!\\2)[^\\r\\n])*\\2",
+        @"(\\b[\"']?[_-]*code[\"']?\\s*=\\s*)([\"'])(?:\\\\.|(?!\\2)[^\\r\\n])*\\2",
         @"$1$2***$2");
     result = LCDiagnosticsReplace(result,
-        @"(\\b[\"']?code[\"']?\\s*=\\s*)(?![=])[^\\s\"',;&\\]}]+",
+        @"(\\b[\"']?[_-]*code[\"']?\\s*=\\s*)(?![=])[^\\s\"',;&\\]}]+",
+        @"$1***");
+    // Unterminated quoted credential value: the quoted passes
+    // above need a closing quote, so a value that runs to end
+    // of line (truncated log, escaped quote with no real close)
+    // is scrubbed whole here. An already-scrubbed "***" value
+    // is left alone so the pass stays idempotent.
+    result = LCDiagnosticsReplace(result,
+        [NSString stringWithFormat:
+            @"\\b([\"']?[_-]*%@[\"']?\\s*[:=]\\s*)([\"'])"
+            @"(?!\\*\\*\\*\\2)[^\\r\\n]*", name],
+        @"$1$2***");
+    result = LCDiagnosticsReplaceCaseSensitive(result,
+        [NSString stringWithFormat:
+            @"\\b([\"']?[_-]*%@[\"']?\\s*[:=]\\s*)([\"'])"
+            @"(?!\\*\\*\\*\\2)[^\\r\\n]*", camelName],
+        @"$1$2***");
+    // Multi-word unquoted password/passphrase/passcode, with
+    // ':', '=', 'is', or a bare space: everything to end of
+    // line is the value ("password: word1 word2" — the
+    // assignment pass only took word1, leaving "*** word2"
+    // for this pass). A quoted "***" value is already safe
+    // and does not take the rest of the line with it.
+    result = LCDiagnosticsReplace(result,
+        @"\\b([_-]*(?:password|passphrase|passcode)[\"']?\\s*"
+        @"(?:[:=]\\s*|\\s+is\\s+|\\s+was\\s+|\\s+))"
+        @"(?:\\*\\*\\*[ \\t]+[^\\r\\n]+|(?![\"'])(?!\\*\\*\\*[\"'])\\S[^\\r\\n]*)",
+        @"$1***");
+    // Space/prose form for every other credential name:
+    // "refreshToken <value>", "otp is 123456", "pin 1234".
+    // The value must look like a value — quoted, containing a
+    // digit, or a long token — so prose like "token expired"
+    // or "session ended" stays readable.
+    result = LCDiagnosticsReplace(result,
+        [NSString stringWithFormat:
+            @"\\b([\"']?[_-]*%@[\"']?\\s+(?:is\\s+|was\\s+)?)"
+            @"(?:([\"'])(?:\\\\.|(?!\\2)[^\\r\\n])*\\2|"
+            @"(?=[^\\s,;]*[0-9])[^\\s,;]+|"
+            @"[A-Za-z0-9._~+/=-]{8,})", name],
+        @"$1***");
+    result = LCDiagnosticsReplaceCaseSensitive(result,
+        [NSString stringWithFormat:
+            @"\\b([\"']?[_-]*%@[\"']?\\s+(?:is\\s+|was\\s+)?)"
+            @"(?:([\"'])(?:\\\\.|(?!\\2)[^\\r\\n])*\\2|"
+            @"(?=[^\\s,;]*[0-9])[^\\s,;]+|"
+            @"[A-Za-z0-9._~+/=-]{8,})", camelName],
         @"$1***");
     // Known token shapes (GitHub, OpenAI-style, Slack, AWS,
     // Google, Groq, Hugging Face, GitLab, npm, xAI, Telegram).
@@ -624,23 +703,62 @@ static BOOL LCDiagnosticsKeyLooksSecret(NSString *key) {
             @"udid", @"unlock", @"verification", @"credential",
             @"authorization", @"auth", @"session", @"cookie",
             @"signature", @"sig", @"bearer", @"apikey",
+            @"csrf", @"xsrf", @"passphrase", @"passcode", @"otp",
+            @"pin", @"sid", @"sessid", @"key", @"totp", @"mfa",
+            @"2fa",
+            // Concatenated spellings with no component boundary
+            // to split on ("ACCESSTOKEN", "licensekey").
+            @"accesstoken", @"refreshtoken", @"authtoken",
+            @"idtoken", @"sessionid", @"csrftoken", @"xsrftoken",
+            @"licensekey", @"encryptionkey", @"masterkey",
+            @"consumerkey", @"sshkey", @"activationkey",
+            @"productkey", @"secretkey", @"privatekey",
+            @"signingkey", @"accesskey", @"accountkey",
+            @"logincode", @"smscode", @"onetimecode",
+            @"2fasecret", @"mfasecret", @"totpsecret",
+            @"clientsecret", @"appsecret", @"sharedsecret",
         ]];
     });
     for (NSString *component in components) {
         if ([needles containsObject:component]) {
             return YES;
         }
+        // A component ending in a credential core with no
+        // boundary ("mytoken", "usersecret", "userpassword").
+        for (NSString *core in @[@"token", @"secret", @"password",
+                                 @"passphrase", @"passcode"]) {
+            if (component.length > core.length &&
+                [component hasSuffix:core]) {
+                return YES;
+            }
+        }
     }
     // Pairs whose parts are innocuous alone: api+key,
-    // private+key, signing+key, access+key, client+secret is
-    // already caught by "secret".
+    // private+key, signing+key, access+key, pass+code,
+    // login+code, sms+code (client+secret is already caught
+    // by "secret"). Any pair ending in "key" is a *Key
+    // compound ("licenseKey", "license_key") — the bare
+    // "key" needle above already catches those, this keeps
+    // the rule explicit if the needle list ever narrows.
     for (NSUInteger i = 0; i + 1 < components.count; i++) {
         NSString *pair = [NSString stringWithFormat:@"%@%@",
             components[i], components[i + 1]];
         if ([pair isEqualToString:@"apikey"] ||
             [pair isEqualToString:@"privatekey"] ||
             [pair isEqualToString:@"signingkey"] ||
-            [pair isEqualToString:@"accesskey"]) {
+            [pair isEqualToString:@"accesskey"] ||
+            [pair isEqualToString:@"passcode"] ||
+            [pair isEqualToString:@"logincode"] ||
+            [pair isEqualToString:@"smscode"] ||
+            [components[i + 1] isEqualToString:@"key"]) {
+            return YES;
+        }
+    }
+    // one+time+code, the one triple whose parts are innocuous.
+    for (NSUInteger i = 0; i + 2 < components.count; i++) {
+        if ([components[i] isEqualToString:@"one"] &&
+            [components[i + 1] isEqualToString:@"time"] &&
+            [components[i + 2] isEqualToString:@"code"]) {
             return YES;
         }
     }

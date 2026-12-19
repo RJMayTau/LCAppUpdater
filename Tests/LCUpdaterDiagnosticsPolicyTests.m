@@ -366,6 +366,131 @@ int main(void) {
         CHECK(!LCContains(quotedCamel, @"leak"),
               "quoted camelCase and code assignments scrubbed");
 
+        // --- Review leaks: more credential names, *Key
+        // compounds, all-caps/underscore/dotted spellings, PEM
+        // blocks, escaped quotes, space/prose forms, numeric
+        // values under secret keys.
+        NSArray<NSArray<NSString *> *> *moreLeaks = @[
+            @[@"passcode=leakA1", @"leakA1"],
+            @[@"passCode: leakA2", @"leakA2"],
+            @[@"otp=123456", @"123456"],
+            @[@"{\"otp\":123456}", @"123456"],
+            @[@"loginCode=leakA3", @"leakA3"],
+            @[@"smsCode: leakA4", @"leakA4"],
+            @[@"oneTimeCode=leakA5", @"leakA5"],
+            @[@"pin=1234", @"1234"],
+            @[@"sid=leakA6", @"leakA6"],
+            @[@"sessid=leakA7", @"leakA7"],
+            @[@"xsrf=leakA8", @"leakA8"],
+            @[@"licenseKey=leakB1", @"leakB1"],
+            @[@"encryptionKey: leakB2", @"leakB2"],
+            @[@"masterKey=leakB3", @"leakB3"],
+            @[@"consumerKey=leakB4", @"leakB4"],
+            @[@"sshKey=leakB5", @"leakB5"],
+            @[@"activationKey=leakB6", @"leakB6"],
+            @[@"productKey=leakB7", @"leakB7"],
+            @[@"license_key=leakB8", @"leakB8"],
+            @[@"ACCESSTOKEN=leakC1", @"leakC1"],
+            @[@"_refreshToken=leakC2", @"leakC2"],
+            @[@"_token=leakC3", @"leakC3"],
+            @[@"__secret=leakC4", @"leakC4"],
+            @[@"\"_token\": \"leakC5\"", @"leakC5"],
+            @[@"session.id=leakC6", @"leakC6"],
+            @[@"session.id: leakC7", @"leakC7"],
+            @[@"2faSecret=leakC8", @"leakC8"],
+            @[@"refreshToken leakD1value", @"leakD1value"],
+            @[@"password is leakD2value", @"leakD2value"],
+            @[@"password: word1leak word2leak", @"word2leak"],
+            @[@"password: word1leak word2leak", @"word1leak"],
+            @[@"passphrase: word1leak word2leak", @"word2leak"],
+            @[@"otp is 654321", @"654321"],
+            @[@"pin 9876", @"9876"],
+            @[@"licenseKey leakD3value", @"leakD3value"],
+        ];
+        for (NSArray<NSString *> *testCase in moreLeaks) {
+            NSString *scrubbed =
+                LCUpdaterDiagnosticsScrubbedText(testCase[0]);
+            CHECK(!LCContains(scrubbed, testCase[1]),
+                  "review leak case scrubbed");
+            CHECK([LCUpdaterDiagnosticsScrubbedText(scrubbed)
+                      isEqualToString:scrubbed],
+                  "review leak scrub idempotent");
+        }
+        // PEM private key block: header, body and footer all go.
+        NSString *pem = LCUpdaterDiagnosticsScrubbedText(
+            @"key follows\n"
+            @"-----BEGIN RSA PRIVATE KEY-----\n"
+            @"MIIEowIBAAKCAQEAleakpemBODYleakpemBODY\n"
+            @"leakpemBODYleakpemBODYleakpemBODY\n"
+            @"-----END RSA PRIVATE KEY-----\n"
+            @"done");
+        CHECK(!LCContains(pem, @"leakpem") &&
+              !LCContains(pem, @"PRIVATE KEY") &&
+              LCContains(pem, @"done"),
+              "PEM private key block scrubbed");
+        NSString *pemOpen = LCUpdaterDiagnosticsScrubbedText(
+            @"-----BEGIN PRIVATE KEY-----\nleakpemBODY");
+        CHECK(!LCContains(pemOpen, @"leakpem"),
+              "unterminated PEM block scrubbed");
+        // Escaped quote inside a quoted value must not leave
+        // the tail behind.
+        NSString *escapedQuote = LCUpdaterDiagnosticsScrubbedText(
+            @"password=\"leak\\\"tailleak\" end");
+        CHECK(!LCContains(escapedQuote, @"leak"),
+              "escaped quote in quoted value scrubbed whole");
+        NSString *escapedSingle = LCUpdaterDiagnosticsScrubbedText(
+            @"password='leak\\'tailleak' end");
+        CHECK(!LCContains(escapedSingle, @"leak"),
+              "escaped single quote in quoted value scrubbed whole");
+        NSString *unterminated = LCUpdaterDiagnosticsScrubbedText(
+            @"token=\"leakunterminated tail");
+        CHECK(!LCContains(unterminated, @"leak"),
+              "unterminated quoted value scrubbed to end of line");
+        // Prose that merely mentions credentials stays readable.
+        NSString *prose = LCUpdaterDiagnosticsScrubbedText(
+            @"token expired, session ended, author: Jane, "
+            @"error code: 404");
+        CHECK(LCContains(prose, @"token expired") &&
+              LCContains(prose, @"session ended") &&
+              LCContains(prose, @"author: Jane") &&
+              LCContains(prose, @"error code: 404"),
+              "credential prose preserved");
+        // Settings: secret keys drop at any depth whatever the
+        // value type — numeric OTP/PIN included — and *Key
+        // compounds / csrf / passphrase / sid / xsrf drop too.
+        NSDictionary *secretSettings =
+            LCUpdaterDiagnosticsSanitizedSettings(
+                @{@"otp": @123456,
+                  @"pin": @9876,
+                  @"licenseKey": @"leakE1",
+                  @"csrf": @"leakE2",
+                  @"passphrase": @"leakE3",
+                  @"passcode": @"leakE4",
+                  @"sid": @"leakE5",
+                  @"xsrf": @"leakE6",
+                  @"ACCESSTOKEN": @"leakE7",
+                  @"nested": @{@"otp": @111222,
+                               @"masterKey": @333444,
+                               @"note": @"keepme"}},
+                @{@"otp": [NSNumber class],
+                  @"pin": [NSNumber class],
+                  @"licenseKey": [NSString class],
+                  @"csrf": [NSString class],
+                  @"passphrase": [NSString class],
+                  @"passcode": [NSString class],
+                  @"sid": [NSString class],
+                  @"xsrf": [NSString class],
+                  @"ACCESSTOKEN": [NSString class],
+                  @"nested": [NSDictionary class]});
+        NSString *secretText = secretSettings.description;
+        CHECK(!LCContains(secretText, @"123456") &&
+              !LCContains(secretText, @"9876") &&
+              !LCContains(secretText, @"leakE") &&
+              !LCContains(secretText, @"111222") &&
+              !LCContains(secretText, @"333444") &&
+              LCContains(secretText, @"keepme"),
+              "numeric and *Key secret settings dropped");
+
         if (failures) {
             fprintf(stderr, "%d diagnostics policy test(s) failed\n",
                     failures);

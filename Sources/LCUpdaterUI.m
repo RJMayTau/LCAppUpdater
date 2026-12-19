@@ -2015,13 +2015,27 @@ static NSAttributedString *LCVersionTransitionText(NSString *from, NSString *to,
 // and friends get semibold text on a subtle orange tint (never
 // color alone), skipping links, code spans and fenced code blocks.
 // App descriptions pass NO — marketing copy is not a changelog.
+/// Hard bound on Markdown parsing, which runs on the main
+/// thread line by line. Notes past this are never truncated:
+/// this returns nil and every caller falls back to plain text
+/// showing the full notes (the full-notes page included).
+/// Detail/description/confirm inputs are already capped far
+/// below this; only the full-notes page can reach it.
+static const NSUInteger LCMarkdownMaxParseLength = 200000;
+
 static NSAttributedString *LCMarkdownAttributedString(NSString *notes, CGFloat maxFontSize, UIColor *textColor, BOOL highlightKeywords) {
     // The input is never truncated here: callers apply their own
     // bounded caps (detail/description 30k/20k graphemes with an
-    // ellipsis, confirm excerpt, full-notes page untruncated).
-    // Only the keyword-highlight scan is cumulatively bounded
-    // (highlightBudget below), so long notes render in full and
-    // simply stop highlighting past the scan bound.
+    // ellipsis, confirm excerpt), and input past
+    // LCMarkdownMaxParseLength returns nil for the caller's
+    // plain-text fallback instead of parsing unbounded text on
+    // the main thread. Only the keyword-highlight scan is
+    // cumulatively bounded (highlightBudget below), so long
+    // notes render in full and simply stop highlighting past
+    // the scan bound.
+    if (notes.length > LCMarkdownMaxParseLength) {
+        return nil;
+    }
     NSString *text = [notes stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
     if (text.length == 0) {
         return nil;
@@ -4671,7 +4685,18 @@ static void LCUpdaterDownloadThenInstallAttempt(
             failWithTitle(LCLocalized(@"Download Failed"),
                 LCLocalized(@"The downloaded content does not match its source. It was not handed to LiveContainer."));
         };
-        if ([path isEqualToString:state.backupPath]) {
+        // Never auto-delete a designated pre-update backup —
+        // this flow's own, or another flow's (the index flag is
+        // the designation record; a second install flow may be
+        // relying on this exact file for rollback).
+        NSDictionary *indexEntry = path.length
+            ? [manager archiveIndexEntryForFileName:path.lastPathComponent]
+            : nil;
+        BOOL designatedBackup =
+            [path isEqualToString:state.backupPath] ||
+            LCUpdaterPreUpdateBackupProtectionFromIndexEntry(
+                indexEntry, NULL, NULL, NULL, NULL);
+        if (designatedBackup) {
             fail();
         } else {
             [manager deleteArchivedFileAtPath:path
@@ -5786,6 +5811,8 @@ static void LCUpdaterPresentFullNotes(UIViewController *host, NSString *title, N
     textView.textContainerInset = UIEdgeInsetsMake(16, 16, 16, 16);
     NSString *plain = notes.length ? notes : LCLocalized(@"This release did not include update notes.");
     if (markdown) {
+        // Past LCMarkdownMaxParseLength this is nil and the
+        // full notes show as plain text, never truncated.
         NSAttributedString *parsed = LCMarkdownAttributedString(plain, 0, [UIColor labelColor], YES);
         if (parsed) {
             textView.attributedText = parsed;
