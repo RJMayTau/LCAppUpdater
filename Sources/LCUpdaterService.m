@@ -1998,6 +1998,62 @@ static NSString * const kSourceHealthDefaultsKey =
     return nil;
 }
 
+- (NSArray<NSArray<NSString *> *> *)followBindingPairsForSnapshot:
+    (nullable LCUpdaterSnapshot *)snapshot {
+    if (!snapshot) {
+        return @[];
+    }
+    NSArray<LCSourceApp *> *library = snapshot.library ?: @[];
+    // Resolve every stored binding, not only bound matches:
+    // after X is uninstalled no match remains, but its
+    // binding to source bundle Y must still make the
+    // equivalence symmetric from Y's side. The pure policy
+    // canonicalizes/dedupes and drops a pair whose installed
+    // key is installed AND bundle-listed (binding ignored
+    // for matching then), keeping uninstalled pairs.
+    NSMutableArray<NSArray<NSString *> *> *resolved =
+        [NSMutableArray array];
+    NSDictionary *bindings = [self sanitizedStoredAppBindings];
+    NSArray<NSString *> *bindingKeys =
+        [bindings.allKeys sortedArrayUsingSelector:
+            @selector(compare:)];
+    for (NSString *bindingKey in bindingKeys) {
+        LCInstalledApp *probe = [[LCInstalledApp alloc] init];
+        probe.bundleIdentifier = bindingKey;
+        LCSourceApp *bound =
+            [self boundSourceAppForInstalledApp:probe
+                                      inLibrary:library];
+        if (bound) {
+            [resolved addObject:
+                @[bindingKey, bound.bundleIdentifier ?: @""]];
+        }
+    }
+    NSMutableArray<NSString *> *installedKeys =
+        [NSMutableArray array];
+    for (LCInstalledApp *app in snapshot.installedApps ?: @[]) {
+        if (app.bundleIdentifier.length) {
+            [installedKeys addObject:app.bundleIdentifier];
+        }
+    }
+    NSMutableArray<NSString *> *libraryKeys =
+        [NSMutableArray array];
+    for (LCSourceApp *app in library) {
+        if (app.bundleIdentifier.length) {
+            [libraryKeys addObject:app.bundleIdentifier];
+        }
+    }
+    return LCUpdaterFollowBindingPairs(resolved, installedKeys,
+                                       libraryKeys);
+}
+
+- (NSArray<NSString *> *)followEquivalentBundleKeysForBundleIdentifier:
+    (nullable NSString *)bundleIdentifier
+    inSnapshot:(nullable LCUpdaterSnapshot *)snapshot {
+    return LCUpdaterFollowEquivalentBundleKeys(
+        bundleIdentifier,
+        [self followBindingPairsForSnapshot:snapshot]);
+}
+
 - (NSError *)addSourceFromInput:(NSString *)input {
     if ([LCUpdaterService inputLooksLikeGitHubRepo:input]) {
         return [self addGitHubRepoFromInput:input];
@@ -2563,12 +2619,17 @@ static NSString * const kSourceHealthDefaultsKey =
     NSString *fetchUDID = forcedUDID.length
         ? forcedUDID : [self fetchUDIDForJSONSource:url];
     BOOL unlocked = fetchUDID.length > 0;
-    // An unlocked fetch carries ?udid= and must bypass the URL
-    // cache: the pre-unlock response for this URL is cacheable and
-    // would otherwise be served as the post-unlock result.
-    NSURLRequestCachePolicy cachePolicy = unlocked
-        ? NSURLRequestReloadIgnoringLocalCacheData
-        : NSURLRequestUseProtocolCachePolicy;
+    // Source-payload fetches always bypass URLCache
+    // (LCUpdaterSourcePayloadCachePolicy): provenance
+    // (payloadSuccessfullyFetched) claims a network fetch,
+    // and a URLCache-served response could be older than
+    // the version current at follow/restore time, which
+    // baseline seeding must never floor from. This also
+    // covers the unlocked ?udid= fetch (the pre-unlock
+    // response must not pose as the post-unlock result) and
+    // the ysign refetch below, which reuses this policy.
+    NSURLRequestCachePolicy cachePolicy =
+        LCUpdaterSourcePayloadCachePolicy();
     NSURL *fetchURL = [self fetchURLForJSONSource:url
                                              udid:fetchUDID];
     NSData *data = [self fetchJSONSourceURL:fetchURL
@@ -2856,7 +2917,13 @@ static NSString * const kSourceHealthDefaultsKey =
         // working while the API is paused.
         error = [LCUpdaterSelfUpdate gitHubRateLimitError];
     } else {
-        data = api ? [self fetchURL:api headers:headers response:&response error:&error] : nil;
+        // Source payload: bypass URLCache like the JSON
+        // fetch, so payloadSuccessfullyFetched is a network
+        // fact baseline seeding can trust, never URLCache
+        // bytes posing as a successful fetch.
+        data = api ? [self fetchURL:api headers:headers
+                        cachePolicy:LCUpdaterSourcePayloadCachePolicy()
+                           response:&response error:&error] : nil;
     }
     BOOL fromCache = NO;
     NSURL *cacheURL = [self cacheFileURLForGitHubRepo:repo];
@@ -3650,20 +3717,29 @@ static NSString * const kSourceHealthDefaultsKey =
             return;
         }
         // The merge below is only valid while `base` is still
-        // the published snapshot and no state change bumped
-        // the generation during the load. A restore (or any
-        // toggle/ignore/unlock) landing meanwhile publishes a
-        // newer snapshot; merging into the captured base and
-        // publishing it would resurrect the pre-change
-        // snapshot over it. Checked before merging (the merge
-        // mutates shared status objects) and again before
-        // publishing; either failure falls back to a full
-        // refresh, which rebuilds from the current state.
+        // the published snapshot and the base's own generation
+        // stamp, the capture generation and the current
+        // generation all agree. A restore (or any
+        // toggle/ignore/unlock) landing before capture may
+        // leave a stale base still published (no newer
+        // snapshot yet), and one landing during the load
+        // publishes a newer snapshot; merging into the
+        // captured base either way would resurrect the
+        // pre-change snapshot. Checked immediately (fail
+        // fast, before spending the load), before merging
+        // (the merge mutates shared status objects) and again
+        // before publishing; any failure falls back to a
+        // full refresh, which rebuilds from current state.
         BOOL (^mergeCanPublish)(void) = ^BOOL {
             return LCUpdaterSingleSourceMergeCanPublish(
                 self.latestSnapshot == base,
+                base.stateGeneration,
                 generationAtCapture, [self stateGeneration]);
         };
+        if (!mergeCanPublish()) {
+            [self refreshAllWithCompletion:completion];
+            return;
+        }
         NSArray<LCInstalledApp *> *installed = base.installedApps.count ? base.installedApps : [self scanInstalledApps];
         LCSourceStatus *fresh = [[LCSourceStatus alloc] init];
         NSArray<LCSourceApp *> *apps = @[];

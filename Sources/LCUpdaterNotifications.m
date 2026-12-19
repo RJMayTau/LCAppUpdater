@@ -489,61 +489,27 @@ static NSString *LCUpdaterTrimmedVersionComponent(NSString *value) {
     return trimmed.length ? trimmed : nil;
 }
 
-/// Manual-binding identity pairs in this snapshot: installed X
-/// bound to a source listing bundle Y is one app under both
-/// IDs. Only bound-derived matches count (a binding ignored
-/// because a bundle match exists does not merge identities).
+/// Manual-binding identity pairs in this snapshot, from the
+/// service's one shared builder: every stored binding
+/// resolved against the library (an uninstalled X bound to
+/// source bundle Y keeps its pair, so the equivalence is
+/// symmetric from Y's side), minus a binding ignored
+/// because installed X also bundle-matches.
 static NSArray<NSArray<NSString *> *> *
 LCUpdaterBindingPairs(LCUpdaterSnapshot *snapshot) {
-    NSMutableArray<NSArray<NSString *> *> *pairs =
-        [NSMutableArray array];
-    NSArray<LCAppUpdateMatch *> *matches =
-        [(snapshot.updates ?: @[])
-            arrayByAddingObjectsFromArray:snapshot.upToDate ?: @[]];
-    for (LCAppUpdateMatch *match in matches) {
-        if (!match.bound) {
-            continue;
-        }
-        LCSourceApp *bound = [[LCUpdaterService sharedService]
-            boundSourceAppForInstalledApp:match.installed
-                                inLibrary:snapshot.library ?: @[]];
-        NSString *installedKey = LCUpdaterFollowBundleKey(
-            match.installed.bundleIdentifier);
-        NSString *sourceKey =
-            LCUpdaterFollowBundleKey(bound.bundleIdentifier);
-        if (installedKey && sourceKey &&
-            ![installedKey isEqualToString:sourceKey]) {
-            [pairs addObject:@[installedKey, sourceKey]];
-        }
-    }
-    return pairs;
+    return [[LCUpdaterService sharedService]
+        followBindingPairsForSnapshot:snapshot];
 }
 
-/// Bundle keys naming the same app as `bundleKey`: binding
-/// equivalents in the snapshot, plus the forward binding
-/// resolution (following installed X whose bound source lists
-/// Y, even after X is uninstalled and no match remains).
+/// Bundle keys naming the same app as `bundleKey` through
+/// manual bindings, symmetric from either identity (the
+/// source identity Y resolves to X even after X is
+/// uninstalled and no match remains).
 static NSArray<NSString *> *LCUpdaterEquivalentBundleKeys(
     LCUpdaterSnapshot *snapshot, NSString *bundleKey) {
-    NSMutableSet<NSString *> *keys = [NSMutableSet setWithArray:
-        LCUpdaterFollowEquivalentBundleKeys(
-            bundleKey, LCUpdaterBindingPairs(snapshot))];
-    if (bundleKey.length) {
-        LCInstalledApp *probe = [[LCInstalledApp alloc] init];
-        probe.bundleIdentifier = bundleKey;
-        LCSourceApp *bound = [[LCUpdaterService sharedService]
-            boundSourceAppForInstalledApp:probe
-                                inLibrary:snapshot.library ?: @[]];
-        NSString *sourceKey =
-            LCUpdaterFollowBundleKey(bound.bundleIdentifier);
-        if (sourceKey) {
-            [keys addObjectsFromArray:
-                LCUpdaterFollowEquivalentBundleKeys(
-                    sourceKey, LCUpdaterBindingPairs(snapshot))];
-        }
-    }
-    return [keys.allObjects
-        sortedArrayUsingSelector:@selector(compare:)];
+    return [[LCUpdaterService sharedService]
+        followEquivalentBundleKeysForBundleIdentifier:bundleKey
+                                           inSnapshot:snapshot];
 }
 
 /// Newest source versions of an app across ALL versions of
@@ -563,6 +529,8 @@ static NSArray<NSString *> *LCUpdaterEquivalentBundleKeys(
 /// provenance: `successfullyFetched` only when that status's
 /// payload came from a successful network fetch — not a
 /// disk-cache read (relaunch/TTL, where usedCache is NO),
+/// not a URLCache-served response (source-payload fetches
+/// bypass URLCache via LCUpdaterSourcePayloadCachePolicy),
 /// not an error fallback serving cached bytes, and not a
 /// disabled source (whose apps the library excludes too).
 /// Seed-pending baselines seed only from such a version.
@@ -1171,9 +1139,9 @@ static void LCUpdaterEvaluateUpdateNotificationNow(void) {
     // Pending identities expanded through their equivalents:
     // a pending installed key X bound to source bundle Y
     // must suppress Y's source-only candidate too, even when
-    // X is uninstalled and no binding pair names the
-    // equivalence from Y's side (forward resolution only
-    // runs X -> Y).
+    // X is uninstalled (the binding pair survives the
+    // uninstall, so the equivalence resolves from either
+    // identity).
     NSMutableSet<NSString *> *seedPendingEquivalentKeys =
         [NSMutableSet set];
     for (NSString *pendingKey in

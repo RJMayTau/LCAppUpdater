@@ -34,11 +34,14 @@ BOOL LCUpdaterBadgeKeyIsSelfPlugin(NSString *relativePath,
 /// closes the spellings that used to bypass the self-plugin
 /// exclusion: an explicit port (github.com:443/…),
 /// percent-encoded owner/repo (%52ainHuih/…), a trailing-dot
-/// host (github.com./… is the same DNS name), dot segments
+/// host (github.com./… is the same DNS name), one leading
+/// "www." label (www.raw.githubusercontent.com/…,
+/// www.api.github.com/…), dot segments
 /// (github.com/./RainHuih/…, github.com/foo/../RainHuih/…,
 /// and their %2e spellings, which percent-decoding turns
-/// into "." / ".." components), and the raw/jsDelivr mirrors
-/// of the repo. A schemeless "github.com/owner/repo" still
+/// into "." / ".." components), and the raw/jsDelivr/
+/// statically/githack mirrors and the GitHub Pages site of
+/// the repo. A schemeless "github.com/owner/repo" still
 /// parses. `outDecodedPath` returns the decoded path itself
 /// for the embedded-URL (proxy prefix) check below.
 static NSArray<NSString *> *LCUpdaterDecodedPathComponents(
@@ -68,6 +71,14 @@ static NSArray<NSString *> *LCUpdaterDecodedPathComponents(
         // slip past the host comparisons below.
         while ([host hasSuffix:@"."]) {
             host = [host substringToIndex:host.length - 1];
+        }
+        // One leading "www." label is the same site
+        // (www.github.com, www.raw.githubusercontent.com,
+        // www.api.github.com, www.rainhuih.github.io, …).
+        // Exactly one: www.www.github.com is a different
+        // host and must not normalize into github.com.
+        if ([host hasPrefix:@"www."]) {
+            host = [host substringFromIndex:@"www.".length];
         }
         *outHost = host;
     }
@@ -192,23 +203,37 @@ BOOL LCUpdaterAppMatchIsSelfPlugin(NSString *gitHubFullName,
         LCUpdaterDecodedPathComponents(sourceURLString, &host,
                                        &decodedPath);
     BOOL direct = NO;
-    if (host.length && components.count >= 2) {
+    // >= 1, not 2: the GitHub Pages spelling names the repo
+    // in the first (possibly only) component. The owner/repo
+    // branches still require their second component via
+    // LCUpdaterComponentsNameSelfRepo.
+    if (host.length && components.count >= 1) {
         if ([host isEqualToString:@"github.com"] ||
-            [host isEqualToString:@"www.github.com"] ||
             [host isEqualToString:@"raw.githubusercontent.com"] ||
             [host isEqualToString:@"raw.github.com"] ||
-            [host isEqualToString:@"codeload.github.com"]) {
-            // /<owner>/<repo>/…
+            [host isEqualToString:@"codeload.github.com"] ||
+            [host isEqualToString:@"raw.githack.com"] ||
+            [host isEqualToString:@"rawcdn.githack.com"]) {
+            // /<owner>/<repo>/… (host already www.-stripped)
             direct = LCUpdaterComponentsNameSelfRepo(components, 0);
         } else if ([host isEqualToString:@"api.github.com"]) {
             // /repos/<owner>/<repo>/…
             direct = [components[0] isEqualToString:@"repos"] &&
                 LCUpdaterComponentsNameSelfRepo(components, 1);
         } else if ([host isEqualToString:@"cdn.jsdelivr.net"] ||
-                   [host hasSuffix:@".jsdelivr.net"]) {
-            // /gh/<owner>/<repo>@<version>/…
+                   [host hasSuffix:@".jsdelivr.net"] ||
+                   [host isEqualToString:@"cdn.statically.io"]) {
+            // /gh/<owner>/<repo>@<version>/… — statically's
+            // /gl/ (GitLab) and /npm/ forms are other
+            // registries and never match.
             direct = [components[0] isEqualToString:@"gh"] &&
                 LCUpdaterComponentsNameSelfRepo(components, 1);
+        } else if ([host isEqualToString:@"rainhuih.github.io"]) {
+            // GitHub Pages project site: /<repo>/… with the
+            // owner in the host. Bare /LCAppUpdater and any
+            // path under it; LCAppUpdater2 is another project.
+            direct = [LCUpdaterNormalizedRepoComponent(components[0])
+                isEqualToString:@"lcappupdater"];
         }
     }
     if (direct) {

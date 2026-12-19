@@ -68,6 +68,26 @@ NSArray<NSString *> *LCUpdaterFollowEquivalentBundleKeys(
     NSString * _Nullable bundleIdentifier,
     NSArray<NSArray<NSString *> *> * _Nullable bindingPairs);
 
+/// Binding-equivalence pairs from every resolved manual
+/// binding. `resolvedPairs` holds [installedBundleID,
+/// sourceBundleID] for each stored binding that resolved to a
+/// library source app (any spelling); `installedBundleKeys`
+/// and `libraryBundleKeys` name what is installed / listed
+/// (any spelling). Pairs are canonicalized, deduped, and
+/// self/malformed pairs drop. A pair also drops when its
+/// installed key is installed AND the library lists that
+/// bundle: a bundle-ID match exists then, the binding is
+/// ignored for matching, and merging the identities would
+/// follow/alert the wrong app. A pair whose installed key
+/// is NOT installed is kept: after X is uninstalled, its
+/// binding to source bundle Y must still make X and Y one
+/// app from Y's side too (source page, source-only
+/// candidate, unfollow), not only from X's.
+NSArray<NSArray<NSString *> *> *LCUpdaterFollowBindingPairs(
+    NSArray<NSArray<NSString *> *> * _Nullable resolvedPairs,
+    NSArray<NSString *> * _Nullable installedBundleKeys,
+    NSArray<NSString *> * _Nullable libraryBundleKeys);
+
 /// Followed store with every given bundle key removed (any
 /// spelling): unfollowing one identity of a binding-equivalent
 /// app unfollows the app, so a dual follow recorded under both
@@ -147,15 +167,38 @@ BOOL LCUpdaterFollowSeedPendingCoversBundleKeys(
 /// Whether a single-source refresh may publish its merge
 /// into the snapshot it started from (`base`). The merge is
 /// only valid while that base is still the published
-/// snapshot and no state change (restore, toggle, ignore,
-/// unlock) bumped the generation during the load: otherwise
-/// publishing would resurrect the pre-change snapshot over
-/// the newer one the change already produced, and the caller
-/// must fall back to a full refresh instead.
+/// snapshot and all generations agree: the base's own stamp
+/// (`baseGeneration`), the generation at capture, and the
+/// current generation. A base already stale at capture
+/// (built before a restore/toggle/ignore/unlock bumped the
+/// generation, with no newer snapshot published yet) must
+/// not merge either — capture and current agreeing with
+/// each other does not make the pre-change base current —
+/// and a generation bump during the load likewise means
+/// publishing would resurrect the pre-change snapshot. The
+/// caller falls back to a full refresh instead.
 BOOL LCUpdaterSingleSourceMergeCanPublish(
     BOOL latestSnapshotIsBase,
+    NSUInteger baseGeneration,
     NSUInteger generationAtCapture,
     NSUInteger currentGeneration);
+
+/// Cache policy for source-payload fetches (JSON source and
+/// its ysign refetch, GitHub Releases): always
+/// NSURLRequestReloadIgnoringLocalCacheData. Provenance
+/// depends on it: `payloadSuccessfullyFetched` /
+/// `successfullyFetched` claim a successful network fetch,
+/// and follow baseline seeding trusts that claim. Under
+/// NSURLRequestUseProtocolCachePolicy the shared URLCache
+/// could serve a still-fresh cached response as an apparent
+/// network success — bytes possibly older than the version
+/// current at follow/restore time — so seeding from it
+/// would clear seed-pending and then alert for that
+/// already-current version. Bypassing URLCache on every
+/// source-payload fetch keeps "successfully fetched" a
+/// network fact. (Other fetches keep their own policies;
+/// this is not the fetchURL default.)
+NSURLRequestCachePolicy LCUpdaterSourcePayloadCachePolicy(void);
 
 /// Baselines after applying a seed/advance to a whole
 /// equivalent group: the newest baseline wins — among the
@@ -247,8 +290,11 @@ BOOL LCUpdaterNotificationSettingsPresentable(
 /// Per-version provenance: the owning source status's payload
 /// came from a successful network fetch — not the disk cache
 /// (relaunch / TTL cache read, where `usedCache` is NO), not
-/// an error fallback serving cached bytes, and not a disabled
-/// source. Baseline seeding from seed-pending trusts only
+/// a URLCache-served response (source-payload fetches bypass
+/// URLCache via LCUpdaterSourcePayloadCachePolicy, so a
+/// success is a network success), not an error fallback
+/// serving cached bytes, and not a disabled source.
+/// Baseline seeding from seed-pending trusts only
 /// this: a cache/error payload may list a version older than
 /// the one current at restore/follow time, and seeding from
 /// it would clear the pending entry and then alert for that

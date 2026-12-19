@@ -43,13 +43,16 @@ BOOL LCUpdaterBadgeKeyIsSelfPlugin(NSString *relativePath,
 /// in notifications. Name alone is not enough (another app could share
 /// it); the repo identity must match. URL identity is parsed from
 /// host + percent-decoded, dot-segment-normalized path
-/// (case-insensitive), recognizing github.com (any port,
-/// trailing-dot host, ./.. and %2e segment spellings),
-/// api.github.com/repos/…, raw.githubusercontent.com/… and
-/// jsDelivr /gh/… mirrors, and recursing into an http(s) URL
-/// embedded in the path (proxy-prefixed spellings, including
-/// percent-encoded and single-slash forms), so those
-/// spellings cannot bypass the exclusion.
+/// (case-insensitive; host trailing dots and one leading
+/// "www." label normalized away), recognizing github.com
+/// (any port, ./.. and %2e segment spellings),
+/// api.github.com/repos/…, raw.githubusercontent.com/…,
+/// raw.githack.com/rawcdn.githack.com/…, jsDelivr and
+/// cdn.statically.io /gh/… mirrors, and the GitHub Pages
+/// site rainhuih.github.io/LCAppUpdater…, and recursing
+/// into an http(s) URL embedded in the path (proxy-prefixed
+/// spellings, including percent-encoded and single-slash
+/// forms), so those spellings cannot bypass the exclusion.
 BOOL LCUpdaterAppMatchIsSelfPlugin(NSString *_Nullable gitHubFullName,
                                    NSString *_Nullable sourceURLString);
 

@@ -162,6 +162,28 @@ NSTimeInterval LCUpdaterSourceCacheTTL(void);
 - (nullable LCSourceApp *)boundSourceAppForInstalledApp:(LCInstalledApp *)app
                                               inLibrary:(NSArray<LCSourceApp *> *)library;
 
+/// Follow binding-equivalence pairs for a snapshot: EVERY
+/// stored binding resolved against the snapshot library (not
+/// only bound matches — an uninstalled X bound to source
+/// bundle Y has no match, yet X and Y stay one app from
+/// either identity), filtered by LCUpdaterFollowBindingPairs
+/// (a binding ignored because installed X also bundle-matches
+/// does not merge identities). Nil snapshot yields no pairs.
+/// The one builder Notifications and UI share, so follow
+/// state can never diverge between pages and alerts.
+- (NSArray<NSArray<NSString *> *> *)followBindingPairsForSnapshot:
+    (nullable LCUpdaterSnapshot *)snapshot;
+
+/// Bundle keys naming the same app as `bundleIdentifier`
+/// through manual bindings in this snapshot (transitive
+/// closure, sorted; just its own key when unbound, empty
+/// when it has no key). Symmetric: the source identity Y
+/// resolves to installed/uninstalled X exactly as X
+/// resolves to Y.
+- (NSArray<NSString *> *)followEquivalentBundleKeysForBundleIdentifier:
+    (nullable NSString *)bundleIdentifier
+    inSnapshot:(nullable LCUpdaterSnapshot *)snapshot;
+
 /// Keychain-backed; a legacy UserDefaults token migrates on first
 /// read, with UserDefaults as fallback (see LCUpdaterTokenStore).
 - (nullable NSString *)gitHubToken;

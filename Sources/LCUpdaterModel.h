@@ -187,9 +187,13 @@ BOOL LCVersionsAreComparable(NSString * _Nullable a, NSString * _Nullable b);
 /// network fetch in this launch. Disk-cache reads (relaunch
 /// snapshot, TTL cache) and error fallbacks serving cached
 /// bytes are NO — `usedCache` alone cannot tell them apart,
-/// because a plain disk-cache read sets it NO. Follow
-/// baseline seeding from seed-pending trusts only a
-/// successfully fetched payload (see LCUpdaterFollowPolicy).
+/// because a plain disk-cache read sets it NO. A URLCache-
+/// served response is likewise not a network fetch:
+/// source-payload fetches bypass URLCache
+/// (LCUpdaterSourcePayloadCachePolicy), so YES never rests
+/// on URLCache bytes. Follow baseline seeding from
+/// seed-pending trusts only a successfully fetched payload
+/// (see LCUpdaterFollowPolicy).
 @property (nonatomic, assign) BOOL payloadSuccessfullyFetched;
 @property (nonatomic, strong, nullable) NSDate *lastRefresh;
 /// Source health: last successful fetch (or cache write) and last

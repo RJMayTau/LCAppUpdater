@@ -208,6 +208,47 @@ static NSArray<NSString *> *LCUpdaterCanonicalBundleKeys(
     return keys;
 }
 
+NSArray<NSArray<NSString *> *> *LCUpdaterFollowBindingPairs(
+    NSArray<NSArray<NSString *> *> * _Nullable resolvedPairs,
+    NSArray<NSString *> * _Nullable installedBundleKeys,
+    NSArray<NSString *> * _Nullable libraryBundleKeys) {
+    NSSet<NSString *> *installed = [NSSet setWithArray:
+        LCUpdaterCanonicalBundleKeys(installedBundleKeys)];
+    NSSet<NSString *> *library = [NSSet setWithArray:
+        LCUpdaterCanonicalBundleKeys(libraryBundleKeys)];
+    NSMutableArray<NSArray<NSString *> *> *pairs =
+        [NSMutableArray array];
+    for (id entry in resolvedPairs ?: @[]) {
+        if (![entry isKindOfClass:[NSArray class]] ||
+            [(NSArray *)entry count] != 2) {
+            continue;
+        }
+        NSString *installedKey =
+            LCUpdaterFollowBundleKey(entry[0]);
+        NSString *sourceKey =
+            LCUpdaterFollowBundleKey(entry[1]);
+        if (!installedKey || !sourceKey ||
+            [installedKey isEqualToString:sourceKey]) {
+            continue;
+        }
+        if ([installed containsObject:installedKey] &&
+            [library containsObject:installedKey]) {
+            // Installed and bundle-matched: the binding is
+            // ignored for matching, so it must not merge the
+            // identities for following either. (Uninstalled
+            // keeps the pair — see the header — so the
+            // equivalence stays symmetric from the source
+            // identity after an uninstall.)
+            continue;
+        }
+        NSArray<NSString *> *pair = @[installedKey, sourceKey];
+        if (![pairs containsObject:pair]) {
+            [pairs addObject:pair];
+        }
+    }
+    return [pairs copy];
+}
+
 NSDictionary<NSString *, NSDictionary *> *
 LCUpdaterFollowedAppsRemovingBundleKeys(
     NSDictionary<NSString *, NSDictionary *> * _Nullable followedApps,
@@ -326,10 +367,25 @@ BOOL LCUpdaterFollowSeedPendingCoversBundleKeys(
 
 BOOL LCUpdaterSingleSourceMergeCanPublish(
     BOOL latestSnapshotIsBase,
+    NSUInteger baseGeneration,
     NSUInteger generationAtCapture,
     NSUInteger currentGeneration) {
+    // All three generations must agree: a base stamped older
+    // than the capture generation was already stale when the
+    // refresh started (a state change landed before capture
+    // but had not published a newer snapshot yet), and
+    // merging into it would resurrect that pre-change base
+    // even though capture and current never moved apart.
     return latestSnapshotIsBase &&
+        baseGeneration == generationAtCapture &&
         generationAtCapture == currentGeneration;
+}
+
+NSURLRequestCachePolicy LCUpdaterSourcePayloadCachePolicy(void) {
+    // Bypass URLCache for source payloads: a URLCache-served
+    // response must never pose as the successful network
+    // fetch baseline seeding trusts (see the header).
+    return NSURLRequestReloadIgnoringLocalCacheData;
 }
 
 /// Newest baseline entry among `entries` ({version, build?})

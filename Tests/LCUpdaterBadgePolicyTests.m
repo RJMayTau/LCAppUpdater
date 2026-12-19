@@ -154,6 +154,26 @@ int main(void) {
                  @"https://a.example/https://b.example/https://github.com/RainHuih/LCAppUpdater/releases",
                  @"https://gh-proxy.example/https://cdn.jsdelivr.net/gh/RainHuih/LCAppUpdater@main/source.json",
                  @"https://gh-proxy.example/HTTPS://GITHUB.COM./RainHuih/LCAppUpdater/releases",
+                 // One leading www. label on any mirror host.
+                 @"https://www.raw.githubusercontent.com/RainHuih/LCAppUpdater/main/source.json",
+                 @"https://www.api.github.com/repos/RainHuih/LCAppUpdater/releases",
+                 @"https://www.raw.github.com/RainHuih/LCAppUpdater/main/source.json",
+                 @"https://www.codeload.github.com/RainHuih/LCAppUpdater/zip/main",
+                 @"https://www.cdn.jsdelivr.net/gh/RainHuih/LCAppUpdater@main/source.json",
+                 // GitHub Pages project site, bare and with path.
+                 @"https://rainhuih.github.io/LCAppUpdater",
+                 @"https://rainhuih.github.io/LCAppUpdater/",
+                 @"https://rainhuih.github.io/LCAppUpdater/source.json",
+                 @"https://www.rainhuih.github.io/LCAppUpdater/source.json",
+                 @"https://rainhuih.github.io./lcappupdater/source.json",
+                 // statically /gh/ and githack mirrors.
+                 @"https://cdn.statically.io/gh/RainHuih/LCAppUpdater/main/source.json",
+                 @"https://cdn.statically.io/gh/RainHuih/LCAppUpdater@main/source.json",
+                 @"https://www.cdn.statically.io/gh/RainHuih/LCAppUpdater/main/source.json",
+                 @"https://raw.githack.com/RainHuih/LCAppUpdater/main/source.json",
+                 @"https://rawcdn.githack.com/RainHuih/LCAppUpdater/main/source.json",
+                 @"https://www.raw.githack.com/RainHuih/LCAppUpdater/main/source.json",
+                 @"https://www.rawcdn.githack.com/RainHuih/LCAppUpdater/main/source.json",
              ]) {
             failures += LCExpect(
                 LCUpdaterAppMatchIsSelfPlugin(nil, url),
@@ -177,6 +197,28 @@ int main(void) {
                  @"https://gh-proxy.example/https://github.com/someone/LCAppUpdater/releases",
                  @"https://gh-proxy.example/https://github.com/RainHuih/LCAppUpdater2/releases",
                  @"https://gh-proxy.example/https%3A%2F%2Fgithub.com%2Fsomeone%2FLCAppUpdater",
+                 // Evil/lookalike hosts of the new mirrors.
+                 @"https://raw.githack.com.evil.example/RainHuih/LCAppUpdater/main/source.json",
+                 @"https://rawcdn.githack.com.evil.example/RainHuih/LCAppUpdater/main/source.json",
+                 @"https://cdn.statically.io.evil.example/gh/RainHuih/LCAppUpdater/main/source.json",
+                 @"https://rainhuih.github.io.evil.example/LCAppUpdater/source.json",
+                 @"https://evilrainhuih.github.io/LCAppUpdater/source.json",
+                 // Pages: another owner, another project, no project.
+                 @"https://someone.github.io/LCAppUpdater/source.json",
+                 @"https://rainhuih.github.io/LCAppUpdater2/source.json",
+                 @"https://rainhuih.github.io/other/source.json",
+                 @"https://rainhuih.github.io/",
+                 // statically non-GitHub registries.
+                 @"https://cdn.statically.io/gl/RainHuih/LCAppUpdater/main/source.json",
+                 @"https://cdn.statically.io/npm/lcappupdater/source.json",
+                 @"https://cdn.statically.io/gh/someone/LCAppUpdater/main/source.json",
+                 @"https://cdn.statically.io/gh/RainHuih/LCAppUpdater2/main/source.json",
+                 @"https://raw.githack.com/someone/LCAppUpdater/main/source.json",
+                 @"https://rawcdn.githack.com/RainHuih/LCAppUpdater2/main/source.json",
+                 // Only ONE www. label strips.
+                 @"https://www.www.github.com/RainHuih/LCAppUpdater/releases",
+                 @"https://www.www.raw.githubusercontent.com/RainHuih/LCAppUpdater/main/source.json",
+                 @"https://www.www.rainhuih.github.io/LCAppUpdater/source.json",
              ]) {
             failures += LCExpect(
                 !LCUpdaterAppMatchIsSelfPlugin(nil, url),

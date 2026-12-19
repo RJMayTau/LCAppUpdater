@@ -6224,51 +6224,14 @@ static BOOL LCUpdaterMatchOrSourcesAreSelfPlugin(
 /// source listing bundle Y is one app under both IDs, so the
 /// Follow state on Y's page (and X's Manage page) must reflect
 /// a follow recorded under either identity instead of offering
-/// a second Follow.
+/// a second Follow. Delegates to the service's shared
+/// builder, symmetric from either identity — including
+/// after X is uninstalled and no match remains.
 static NSArray<NSString *> *LCUpdaterFollowEquivalentKeysForBundle(
     NSString *bundleIdentifier, LCUpdaterSnapshot *snapshot) {
-    NSString *key = LCUpdaterFollowBundleKey(bundleIdentifier);
-    if (!key) {
-        return @[];
-    }
-    NSMutableArray<NSArray<NSString *> *> *pairs =
-        [NSMutableArray array];
-    NSArray<LCAppUpdateMatch *> *matches =
-        [(snapshot.updates ?: @[])
-            arrayByAddingObjectsFromArray:snapshot.upToDate ?: @[]];
-    for (LCAppUpdateMatch *match in matches) {
-        if (!match.bound) {
-            continue;
-        }
-        LCSourceApp *bound = [[LCUpdaterService sharedService]
-            boundSourceAppForInstalledApp:match.installed
-                                inLibrary:snapshot.library ?: @[]];
-        NSString *installedKey = LCUpdaterFollowBundleKey(
-            match.installed.bundleIdentifier);
-        NSString *sourceKey =
-            LCUpdaterFollowBundleKey(bound.bundleIdentifier);
-        if (installedKey && sourceKey &&
-            ![installedKey isEqualToString:sourceKey]) {
-            [pairs addObject:@[installedKey, sourceKey]];
-        }
-    }
-    NSMutableSet<NSString *> *keys = [NSMutableSet setWithArray:
-        LCUpdaterFollowEquivalentBundleKeys(key, pairs)];
-    // Forward binding resolution too (X followed, bound source
-    // lists Y, X currently unmatched/uninstalled).
-    LCInstalledApp *probe = [[LCInstalledApp alloc] init];
-    probe.bundleIdentifier = key;
-    LCSourceApp *bound = [[LCUpdaterService sharedService]
-        boundSourceAppForInstalledApp:probe
-                            inLibrary:snapshot.library ?: @[]];
-    NSString *sourceKey =
-        LCUpdaterFollowBundleKey(bound.bundleIdentifier);
-    if (sourceKey) {
-        [keys addObjectsFromArray:
-            LCUpdaterFollowEquivalentBundleKeys(sourceKey, pairs)];
-    }
-    return [keys.allObjects
-        sortedArrayUsingSelector:@selector(compare:)];
+    return [[LCUpdaterService sharedService]
+        followEquivalentBundleKeysForBundleIdentifier:bundleIdentifier
+                                           inSnapshot:snapshot];
 }
 
 /// The followed identity for this app, if any: its own key

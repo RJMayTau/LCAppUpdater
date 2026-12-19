@@ -716,6 +716,101 @@ int main(void) {
                              @"app:com.example.y|2.0|"]]),
               "pending keeps marks under both identities");
 
+        // Binding pairs are symmetric: every stored binding
+        // resolves, so after X is uninstalled (no match, X
+        // not installed — even though the library still lists
+        // bundle X) the pair survives and Y's equivalents
+        // close over X exactly as X's close over Y.
+        NSArray *pairsAfterUninstall = LCUpdaterFollowBindingPairs(
+            @[@[@"Com.Example.X", @"com.example.y"]],
+            @[],
+            @[@"com.example.y", @"com.example.x"]);
+        NSArray *expectedPairXY =
+            @[@[@"com.example.x", @"com.example.y"]];
+        CHECK(([pairsAfterUninstall isEqual:expectedPairXY]),
+              "uninstalled binding pair kept");
+        NSArray *expectedEquivalentsXY =
+            @[@"com.example.x", @"com.example.y"];
+        CHECK(([LCUpdaterFollowEquivalentBundleKeys(
+                    @"com.example.y", pairsAfterUninstall)
+                isEqual:expectedEquivalentsXY]),
+              "source identity closes over uninstalled bound app");
+        CHECK(([LCUpdaterFollowEquivalentBundleKeys(
+                    @"com.example.x", pairsAfterUninstall)
+                isEqual:expectedEquivalentsXY]),
+              "installed identity closes over source bundle");
+        // Guard: installed X that the library also lists by
+        // bundle ID bundle-matches, the binding is ignored,
+        // and the pair must not merge identities. Installed
+        // X with only Y listed is the bound match: kept.
+        NSArray *guardedPairs = LCUpdaterFollowBindingPairs(
+            @[@[@"com.example.x", @"com.example.y"]],
+            @[@"COM.EXAMPLE.X"],
+            @[@"com.example.x", @"com.example.y"]);
+        CHECK((guardedPairs.count == 0),
+              "bundle-matched installed binding pair dropped");
+        NSArray *boundMatchPairs = LCUpdaterFollowBindingPairs(
+            @[@[@"com.example.x", @"com.example.y"]],
+            @[@"com.example.x"],
+            @[@"com.example.y"]);
+        CHECK(([boundMatchPairs isEqual:expectedPairXY]),
+              "bound-match installed binding pair kept");
+        // Reverse chain: X -> Y and Y -> Z close from Z back
+        // to X, not only from X forward.
+        NSArray *chainPairs = LCUpdaterFollowBindingPairs(
+            @[@[@"com.example.x", @"com.example.y"],
+              @[@"com.example.y", @"com.example.z"]],
+            @[],
+            @[@"com.example.y", @"com.example.z"]);
+        NSArray *expectedChainEquivalents =
+            @[@"com.example.x", @"com.example.y",
+              @"com.example.z"];
+        CHECK(([LCUpdaterFollowEquivalentBundleKeys(
+                    @"com.example.z", chainPairs)
+                isEqual:expectedChainEquivalents]),
+              "binding chain closes in reverse");
+        // Canonicalization: spellings collapse, duplicates
+        // dedupe, self/malformed pairs drop.
+        NSArray *canonicalPairs = LCUpdaterFollowBindingPairs(
+            @[@[@"  Com.Example.X ", @"COM.EXAMPLE.Y"],
+              @[@"com.example.x", @"com.example.y"],
+              @[@"com.example.x", @"COM.EXAMPLE.X"],
+              @[@"com.example.only"],
+              @[@"", @"com.example.y"],
+              @[@42, @"com.example.y"],
+              @"junk"],
+            @[],
+            @[@"com.example.y"]);
+        CHECK(([canonicalPairs isEqual:expectedPairXY]),
+              "binding pairs canonicalize dedupe drop malformed");
+        CHECK((LCUpdaterFollowBindingPairs(nil, nil, nil).count
+               == 0),
+              "nil binding inputs yield no pairs");
+        // Dual unfollow from the source identity: removing
+        // Y's equivalents removes both follows and baselines.
+        NSDictionary *dualFollowedXY = @{
+            @"com.example.x": @{},
+            @"com.example.y": @{},
+            @"com.other": @{},
+        };
+        NSDictionary *dualBaselinesXY = @{
+            @"com.example.x": @{@"version": @"1.0"},
+            @"com.example.y": @{@"version": @"1.0"},
+        };
+        NSArray *sourceSideEquivalents =
+            LCUpdaterFollowEquivalentBundleKeys(
+                @"com.example.y", pairsAfterUninstall);
+        NSDictionary *afterSourceUnfollow =
+            LCUpdaterFollowedAppsRemovingBundleKeys(
+                dualFollowedXY, sourceSideEquivalents);
+        CHECK((afterSourceUnfollow.count == 1 &&
+               afterSourceUnfollow[@"com.other"] != nil),
+              "unfollow from source identity removes dual follow");
+        CHECK((LCUpdaterFollowBaselinesRemovingBundleKeys(
+                   dualBaselinesXY, sourceSideEquivalents).count
+               == 0),
+              "unfollow from source identity removes baselines");
+
         // Presentable: authorized with every surface off does
         // not post; any surface, or provisional, does.
         CHECK(!LCUpdaterNotificationSettingsPresentable(
@@ -1072,24 +1167,39 @@ int main(void) {
               "manual follow blank bundle adds no pending");
 
         // Finding 3: a single-source merge publishes only
-        // while its base is still the latest snapshot and the
-        // generation is unchanged; either change means a full
-        // refresh instead of resurrecting the base.
-        CHECK((LCUpdaterSingleSourceMergeCanPublish(YES, 7, 7)),
+        // while its base is still the latest snapshot and
+        // the base stamp, capture generation and current
+        // generation all agree; any disagreement means a
+        // full refresh instead of resurrecting the base.
+        CHECK((LCUpdaterSingleSourceMergeCanPublish(YES, 7, 7, 7)),
               "single-source merge publishes when base current");
-        CHECK((!LCUpdaterSingleSourceMergeCanPublish(NO, 7, 7)),
+        CHECK((!LCUpdaterSingleSourceMergeCanPublish(NO, 7, 7, 7)),
               "single-source merge blocked when base superseded");
-        CHECK((!LCUpdaterSingleSourceMergeCanPublish(YES, 7, 8)),
+        CHECK((!LCUpdaterSingleSourceMergeCanPublish(YES, 7, 7, 8)),
               "single-source merge blocked when generation moved");
-        CHECK((!LCUpdaterSingleSourceMergeCanPublish(NO, 7, 8)),
+        CHECK((!LCUpdaterSingleSourceMergeCanPublish(NO, 7, 7, 8)),
               "single-source merge blocked when both moved");
+        // Base already stale at capture: capture and current
+        // agree (7), but the base predates the state change
+        // (6) and no newer snapshot has published yet.
+        CHECK((!LCUpdaterSingleSourceMergeCanPublish(YES, 6, 7, 7)),
+              "single-source merge blocked when base stale at capture");
 
         // Finding 4: seed-pending seeds only from a
         // successfully fetched owning status. Cache/error
         // payloads (successfullyFetched NO — the disk-cache
         // relaunch case included, where usedCache is NO) keep
         // the app pending, and its source-only candidate is
-        // suppressed while unseeded.
+        // suppressed while unseeded. Provenance also rests
+        // on the fetch itself bypassing URLCache: under the
+        // protocol cache policy a URLCache-served response
+        // could pose as a network success and seed from
+        // bytes older than the version current at follow
+        // time, so source payloads always reload ignoring
+        // the local cache.
+        CHECK((LCUpdaterSourcePayloadCachePolicy() ==
+               NSURLRequestReloadIgnoringLocalCacheData),
+              "source payload fetch bypasses URLCache");
         LCUpdaterFollowSourceVersion *(^provenanceVersion)(
             NSString *, BOOL, BOOL) =
             ^LCUpdaterFollowSourceVersion *(NSString *version,
