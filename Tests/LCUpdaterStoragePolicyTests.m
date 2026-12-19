@@ -129,9 +129,9 @@ int main(void) {
         NSArray<LCUpdaterStorageItem *> *dupes = @[
             Item(@"/a/old.ipa", 100, 10, @"com.a", @"1.0",
                  LCUpdaterStorageProtectionNone),
-            Item(@"/a/new.ipa", 120, 30, @"com.a", @"v1.0",
+            Item(@"/a/new.ipa", 100, 30, @"com.a", @"v1.0",
                  LCUpdaterStorageProtectionNone),
-            Item(@"/a/mid.ipa", 110, 20, @"com.a", @"1.0",
+            Item(@"/a/mid.ipa", 100, 20, @"com.a", @"1.0",
                  LCUpdaterStorageProtectionNone),
             Item(@"/a/other.ipa", 500, 40, @"com.a", @"2.0",
                  LCUpdaterStorageProtectionNone),
@@ -146,7 +146,7 @@ int main(void) {
         LCUpdaterStorageSummary *dupeSummary =
             LCUpdaterStorageDuplicateSummary(dupes);
         CHECK(dupeSummary.totalCount == 2 &&
-                  dupeSummary.eligibleBytes == 210 &&
+                  dupeSummary.eligibleBytes == 200 &&
                   dupeSummary.protectedCount == 0,
               "duplicate summary totals redundant copies only");
 
@@ -155,9 +155,9 @@ int main(void) {
         NSArray<LCUpdaterStorageItem *> *protectedDupes = @[
             Item(@"/a/backup.ipa", 100, 10, @"com.a", @"1.0",
                  LCUpdaterStorageProtectionPreUpdateBackup),
-            Item(@"/a/newer.ipa", 120, 30, @"com.a", @"1.0",
+            Item(@"/a/newer.ipa", 100, 30, @"com.a", @"1.0",
                  LCUpdaterStorageProtectionNone),
-            Item(@"/a/handoff.ipa", 110, 20, @"com.a", @"1.0",
+            Item(@"/a/handoff.ipa", 100, 20, @"com.a", @"1.0",
                  LCUpdaterStorageProtectionInstallHandoff),
         ];
         NSArray<LCUpdaterStorageItem *> *protectedRedundant =
