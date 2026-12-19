@@ -84,6 +84,17 @@ install flow.
   source listing) before handing the local file to LiveContainer.
 - Cancelling keeps the download in the archive, so reinstalling or rolling
   back to a downloaded version needs no re-download.
+- **Fallback Source** (Settings → Sources, on by default) — if a download
+  fails, the same bundle ID and version is retried from up to two other
+  configured sources (never a disabled source, a locked entry, or an
+  ignored app; pause/cancel does not trigger it), ending at the same
+  confirmation sheet.
+- **Pre-update backup & rollback** — before an update, the archived copy of
+  the installed version (when Downloads has one) is protected from cleanup
+  until the install is confirmed; the confirmation sheet says whether a
+  backup is kept. Archived older versions install as **Roll Back** from
+  Download Manager, and an app's Manage page offers **Roll Back to Previous
+  Version** when a previous version is archived.
 - **Download Manager** (Settings) shows archived IPAs (per-app retention
   0/1/2/3, default 2; 2 GB total cap), with install, share, and
   swipe-to-delete. Retention 0 auto-deletes only after a confirmed
@@ -110,7 +121,18 @@ install flow.
   floating-button pages), LCAppUpdater (Check Updates, Beta toggle),
   GitHub Access, and Data (ignored apps, config backup/restore — sources,
   tweak update sources, links, ignored apps, and settings; the GitHub
-  token and translation keys are never exported — and diagnostic logs).
+  token and translation keys are never exported — diagnostic logs,
+  **Export Diagnostics**, and **Storage**).
+- **Export Diagnostics** (Settings → Data) shares a redacted `.txt` bundle
+  (versions, counts, source hosts only, whitelisted settings, recent log)
+  for issue reports; tokens, API keys, UDID, and unlock codes are never
+  included. **Storage** (Settings → Data) shows usage by category
+  (downloaded/duplicate IPAs, tweak backups, source/icon/translation/other
+  caches) with one-tap cleaning that always keeps protected files
+  (pending installs, pre-update backups, in-use resume data).
+- Release-note keywords (**breaking change**, **security**, **fix**,
+  重要 / 警告 / 修复 …) are highlighted in version rows, the confirmation
+  sheet, and full release notes, original and translated alike.
 - **Floating button** — a compact icon button on LiveContainer's Apps page
   (optionally the Sources page, or both), draggable and edge-snapping, with
   a combined update-count badge. It cannot be hidden; long-press it for a
@@ -278,7 +300,7 @@ link, or a `.deb` link.
 ## Beta channel
 
 Settings → LCAppUpdater → **Beta** (off by default). When enabled,
-self-update also offers GitHub prerelease builds (e.g. `1.5.24-beta.2`);
+self-update also offers GitHub prerelease builds (e.g. `1.5.24-beta.3`);
 when disabled, only stable releases are offered. Beta builds are for
 testing and may be less stable.
 

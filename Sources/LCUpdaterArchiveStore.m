@@ -152,6 +152,40 @@ static NSDictionary *LCUpdaterArchiveStoreSanitizedIndexEntry(NSDictionary *entr
     }
 }
 
+- (BOOL)updateIndexEntryForFileName:(NSString *)fileName
+                             fields:(NSDictionary *)fields
+                       removingKeys:(NSArray<NSString *> *)removingKeys {
+    if (fileName.length == 0) {
+        return NO;
+    }
+    NSMutableArray<NSDictionary *> *next = [NSMutableArray array];
+    BOOL found = NO;
+    for (NSDictionary *old in [self indexEntries]) {
+        id oldFile = old[@"file"];
+        if (!found && [oldFile isKindOfClass:[NSString class]] &&
+            [(NSString *)oldFile isEqualToString:fileName]) {
+            NSMutableDictionary *merged = [old mutableCopy];
+            for (NSString *key in removingKeys ?: @[]) {
+                [merged removeObjectForKey:key];
+            }
+            for (NSString *key in fields ?: @{}) {
+                merged[key] = fields[key];
+            }
+            // The file identity itself is not updatable through here.
+            merged[@"file"] = fileName;
+            [next addObject:merged];
+            found = YES;
+        } else {
+            [next addObject:old];
+        }
+    }
+    if (!found) {
+        return NO;
+    }
+    [self setIndexEntries:next];
+    return YES;
+}
+
 - (void)putIndexEntry:(NSDictionary *)entry {
     NSString *file = entry[@"file"];
     NSMutableArray *next = [NSMutableArray array];

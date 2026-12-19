@@ -248,3 +248,38 @@ xcrun clang -fobjc-arc -framework Foundation -I "$ROOT/Sources" \
   "$ROOT/Sources/LCUpdaterLocalization.m" \
   "$ROOT/Tests/LCUpdaterLocalizationTests.m" -o "$LOCALIZATION_OUT"
 "$LOCALIZATION_OUT"
+
+FALLBACK_POLICY_OUT="${TMPDIR:-/tmp}/lcappupdater-fallback-policy-tests"
+xcrun clang -fobjc-arc -framework Foundation -I "$ROOT/Sources" \
+  "$ROOT/Sources/LCUpdaterFallbackPolicy.m" \
+  "$ROOT/Tests/LCUpdaterFallbackPolicyTests.m" -o "$FALLBACK_POLICY_OUT"
+"$FALLBACK_POLICY_OUT"
+
+ROLLBACK_POLICY_OUT="${TMPDIR:-/tmp}/lcappupdater-rollback-policy-tests"
+xcrun clang -fobjc-arc -framework Foundation -I "$ROOT/Sources" \
+  "$ROOT/Sources/LCUpdaterVersionOrder.m" \
+  "$ROOT/Sources/LCUpdaterArchivePolicy.m" \
+  "$ROOT/Sources/LCUpdaterRollbackPolicy.m" \
+  "$ROOT/Tests/LCUpdaterRollbackPolicyTests.m" -o "$ROLLBACK_POLICY_OUT"
+"$ROLLBACK_POLICY_OUT"
+
+CHANGELOG_HIGHLIGHT_OUT="${TMPDIR:-/tmp}/lcappupdater-changelog-highlight-policy-tests"
+xcrun clang -fobjc-arc -framework Foundation -I "$ROOT/Sources" \
+  "$ROOT/Sources/LCUpdaterChangelogHighlightPolicy.m" \
+  "$ROOT/Tests/LCUpdaterChangelogHighlightPolicyTests.m" \
+  -o "$CHANGELOG_HIGHLIGHT_OUT"
+"$CHANGELOG_HIGHLIGHT_OUT"
+
+DIAGNOSTICS_POLICY_OUT="${TMPDIR:-/tmp}/lcappupdater-diagnostics-policy-tests"
+xcrun clang -fobjc-arc -framework Foundation -I "$ROOT/Sources" \
+  "$ROOT/Sources/LCUpdaterDiagnosticsPolicy.m" \
+  "$ROOT/Tests/LCUpdaterDiagnosticsPolicyTests.m" \
+  -o "$DIAGNOSTICS_POLICY_OUT"
+"$DIAGNOSTICS_POLICY_OUT"
+
+STORAGE_POLICY_OUT="${TMPDIR:-/tmp}/lcappupdater-storage-policy-tests"
+xcrun clang -fobjc-arc -framework Foundation -I "$ROOT/Sources" \
+  "$ROOT/Sources/LCUpdaterStoragePolicy.m" \
+  "$ROOT/Tests/LCUpdaterStoragePolicyTests.m" \
+  -o "$STORAGE_POLICY_OUT"
+"$STORAGE_POLICY_OUT"

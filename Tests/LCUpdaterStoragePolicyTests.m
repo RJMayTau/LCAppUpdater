@@ -1,0 +1,211 @@
+// LCAppUpdater — macOS tests for storage cleanup eligibility.
+//
+// Pins the bulk-clean safety rules: protected archives (pending
+// install handoff, pre-update backup, in-progress download) are
+// never eligible, duplicate cleanup keeps the newest copy — or a
+// protected copy when one exists — and category totals split
+// eligible/protected without double-counting duplicates.
+
+#import <Foundation/Foundation.h>
+#import "LCUpdaterStoragePolicy.h"
+
+static int failures = 0;
+#define CHECK(cond, name) do { \
+    if (!(cond)) { \
+        fprintf(stderr, "FAIL: %s\n", name); \
+        failures++; \
+    } else { \
+        printf("PASS: %s\n", name); \
+    } \
+} while (0)
+
+static LCUpdaterStorageItem *Item(NSString *path, int64_t size,
+                                  NSTimeInterval modified,
+                                  NSString *bundle, NSString *version,
+                                  LCUpdaterStorageProtection protection) {
+    return [LCUpdaterStorageItem
+        itemWithPath:path
+                size:size
+        modifiedDate:[NSDate dateWithTimeIntervalSince1970:modified]
+    bundleIdentifier:bundle
+             version:version
+          protection:protection];
+}
+
+static NSSet<NSString *> *Paths(NSArray<LCUpdaterStorageItem *> *items) {
+    NSMutableSet<NSString *> *paths = [NSMutableSet set];
+    for (LCUpdaterStorageItem *item in items) {
+        [paths addObject:item.path];
+    }
+    return paths;
+}
+
+int main(void) {
+    @autoreleasepool {
+        NSDate *now = [NSDate dateWithTimeIntervalSince1970:1000000];
+
+        // --- Protection mask from live archive state.
+        CHECK(LCUpdaterStorageArchiveProtection(NO, nil, now, NO) ==
+                  LCUpdaterStorageProtectionNone,
+              "plain archive unprotected");
+        CHECK(LCUpdaterStorageArchiveProtection(
+                  NO, [now dateByAddingTimeInterval:600], now, NO) ==
+                  LCUpdaterStorageProtectionInstallHandoff,
+              "pending handoff inside window protects");
+        CHECK(LCUpdaterStorageArchiveProtection(
+                  NO, [now dateByAddingTimeInterval:-1], now, NO) ==
+                  LCUpdaterStorageProtectionNone,
+              "expired handoff no longer protects");
+        CHECK(LCUpdaterStorageArchiveProtection(
+                  NO, [now dateByAddingTimeInterval:600], nil, NO) ==
+                  LCUpdaterStorageProtectionInstallHandoff,
+              "unknown now fails closed for handoff");
+        CHECK(LCUpdaterStorageArchiveProtection(YES, nil, now, NO) ==
+                  LCUpdaterStorageProtectionPreUpdateBackup,
+              "pre-update backup flag protects");
+        CHECK(LCUpdaterStorageArchiveProtection(NO, nil, now, YES) ==
+                  LCUpdaterStorageProtectionInUse,
+              "active download match protects");
+        LCUpdaterStorageProtection all = LCUpdaterStorageArchiveProtection(
+            YES, [now dateByAddingTimeInterval:60], now, YES);
+        CHECK((all & LCUpdaterStorageProtectionPreUpdateBackup) &&
+                  (all & LCUpdaterStorageProtectionInstallHandoff) &&
+                  (all & LCUpdaterStorageProtectionInUse),
+              "protections combine");
+
+        // --- Category summary: protected excluded from eligible.
+        NSArray<LCUpdaterStorageItem *> *archives = @[
+            Item(@"/a/one.ipa", 100, 10, @"com.a", @"1.0",
+                 LCUpdaterStorageProtectionNone),
+            Item(@"/a/two.ipa", 200, 20, @"com.b", @"2.0",
+                 LCUpdaterStorageProtectionPreUpdateBackup),
+            Item(@"/a/three.ipa", 300, 30, @"com.c", @"3.0",
+                 LCUpdaterStorageProtectionInstallHandoff),
+            Item(@"/a/four.ipa", 400, 40, @"com.d", @"4.0",
+                 LCUpdaterStorageProtectionInUse),
+        ];
+        LCUpdaterStorageSummary *summary =
+            LCUpdaterStorageCategorySummary(archives);
+        CHECK(summary.totalCount == 4 && summary.totalBytes == 1000,
+              "archive total counts everything");
+        CHECK(summary.eligibleCount == 1 && summary.eligibleBytes == 100,
+              "only the unprotected archive is eligible");
+        CHECK(summary.protectedCount == 3 && summary.protectedBytes == 900,
+              "protected split reported");
+        CHECK([Paths(LCUpdaterStorageEligibleItems(archives))
+                  isEqualToSet:[NSSet setWithObject:@"/a/one.ipa"]],
+              "eligible set excludes every protection kind");
+
+        // Duplicate paths and junk entries never double-count.
+        LCUpdaterStorageSummary *deduped = LCUpdaterStorageCategorySummary(@[
+            Item(@"/a/one.ipa", 100, 10, nil, nil,
+                 LCUpdaterStorageProtectionNone),
+            Item(@"/a/one.ipa", 100, 10, nil, nil,
+                 LCUpdaterStorageProtectionNone),
+            Item(@"", 999, 10, nil, nil, LCUpdaterStorageProtectionNone),
+            Item(@"/a/neg.ipa", -50, 10, nil, nil,
+                 LCUpdaterStorageProtectionNone),
+        ]);
+        CHECK(deduped.totalCount == 2 && deduped.totalBytes == 100,
+              "duplicate paths once, empty path ignored, size clamped");
+        CHECK(LCUpdaterStorageCategorySummary(nil).totalCount == 0,
+              "nil items summarize to zero");
+
+        // --- Duplicate grouping key normalization.
+        CHECK([LCUpdaterStorageDuplicateGroupKey(@" Com.A ", @"v1.2")
+                  isEqualToString:
+                      LCUpdaterStorageDuplicateGroupKey(@"com.a", @"1.2")],
+              "bundle case/space and leading v normalize");
+        CHECK(LCUpdaterStorageDuplicateGroupKey(nil, @"1.2") == nil &&
+                  LCUpdaterStorageDuplicateGroupKey(@"com.a", @"") == nil &&
+                  LCUpdaterStorageDuplicateGroupKey(@"  ", @"1.2") == nil,
+              "missing bundle or version is never a duplicate");
+        CHECK(![LCUpdaterStorageDuplicateGroupKey(@"com.a", @"1.2")
+                   isEqualToString:
+                       LCUpdaterStorageDuplicateGroupKey(@"com.a", @"1.3")],
+              "different versions are different groups");
+
+        // --- Duplicate keeper: newest wins when nothing protected.
+        NSArray<LCUpdaterStorageItem *> *dupes = @[
+            Item(@"/a/old.ipa", 100, 10, @"com.a", @"1.0",
+                 LCUpdaterStorageProtectionNone),
+            Item(@"/a/new.ipa", 120, 30, @"com.a", @"v1.0",
+                 LCUpdaterStorageProtectionNone),
+            Item(@"/a/mid.ipa", 110, 20, @"com.a", @"1.0",
+                 LCUpdaterStorageProtectionNone),
+            Item(@"/a/other.ipa", 500, 40, @"com.a", @"2.0",
+                 LCUpdaterStorageProtectionNone),
+            Item(@"/a/unknown.ipa", 600, 50, nil, @"1.0",
+                 LCUpdaterStorageProtectionNone),
+        ];
+        NSArray<LCUpdaterStorageItem *> *redundant =
+            LCUpdaterStorageDuplicateItems(dupes);
+        CHECK(([Paths(redundant) isEqualToSet:
+                   [NSSet setWithObjects:@"/a/old.ipa", @"/a/mid.ipa", nil]]),
+              "newest copy kept, older copies redundant, singles untouched");
+        LCUpdaterStorageSummary *dupeSummary =
+            LCUpdaterStorageDuplicateSummary(dupes);
+        CHECK(dupeSummary.totalCount == 2 &&
+                  dupeSummary.eligibleBytes == 210 &&
+                  dupeSummary.protectedCount == 0,
+              "duplicate summary totals redundant copies only");
+
+        // --- Protected copy is the keeper, even when a newer
+        // unprotected copy exists; other protected copies stay too.
+        NSArray<LCUpdaterStorageItem *> *protectedDupes = @[
+            Item(@"/a/backup.ipa", 100, 10, @"com.a", @"1.0",
+                 LCUpdaterStorageProtectionPreUpdateBackup),
+            Item(@"/a/newer.ipa", 120, 30, @"com.a", @"1.0",
+                 LCUpdaterStorageProtectionNone),
+            Item(@"/a/handoff.ipa", 110, 20, @"com.a", @"1.0",
+                 LCUpdaterStorageProtectionInstallHandoff),
+        ];
+        NSArray<LCUpdaterStorageItem *> *protectedRedundant =
+            LCUpdaterStorageDuplicateItems(protectedDupes);
+        CHECK(([Paths(protectedRedundant) isEqualToSet:
+                   [NSSet setWithObjects:@"/a/backup.ipa",
+                                         @"/a/newer.ipa", nil]]),
+              "newest protected copy is keeper, rest redundant");
+        CHECK([Paths(LCUpdaterStorageEligibleItems(protectedRedundant))
+                  isEqualToSet:[NSSet setWithObject:@"/a/newer.ipa"]],
+              "protected redundant copy never eligible");
+        LCUpdaterStorageSummary *protectedSummary =
+            LCUpdaterStorageDuplicateSummary(protectedDupes);
+        CHECK(protectedSummary.eligibleCount == 1 &&
+                  protectedSummary.protectedCount == 1 &&
+                  protectedSummary.protectedBytes == 100,
+              "duplicate summary splits eligible and protected");
+
+        // Same-date copies: deterministic keeper by path.
+        NSArray<LCUpdaterStorageItem *> *sameDate = @[
+            Item(@"/a/aaa.ipa", 100, 10, @"com.a", @"1.0",
+                 LCUpdaterStorageProtectionNone),
+            Item(@"/a/bbb.ipa", 100, 10, @"com.a", @"1.0",
+                 LCUpdaterStorageProtectionNone),
+        ];
+        CHECK([Paths(LCUpdaterStorageDuplicateItems(sameDate))
+                  isEqualToSet:[NSSet setWithObject:@"/a/aaa.ipa"]],
+              "same-date keeper is deterministic");
+
+        // --- Grand total excludes the duplicate subset.
+        LCUpdaterStorageSummary *tweakBackups =
+            LCUpdaterStorageCategorySummary(@[
+                Item(@"/b/x.dylib", 50, 10, nil, nil,
+                     LCUpdaterStorageProtectionNone),
+                Item(@"/b/y.dylib", 70, 10, nil, nil,
+                     LCUpdaterStorageProtectionInUse),
+            ]);
+        int64_t grand = LCUpdaterStorageGrandTotalBytes(
+            @[summary, tweakBackups]);
+        CHECK(grand == 1120, "grand total sums category totals");
+        CHECK(LCUpdaterStorageGrandTotalBytes(nil) == 0,
+              "nil summaries total zero");
+
+        if (failures) {
+            fprintf(stderr, "%d storage policy test(s) failed\n", failures);
+            return 1;
+        }
+        printf("Storage policy tests passed\n");
+    }
+    return 0;
+}
