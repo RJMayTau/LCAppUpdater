@@ -23,11 +23,17 @@ NS_ASSUME_NONNULL_BEGIN
 NSString * _Nullable LCUpdaterFollowBundleKey(id _Nullable bundleIdentifier);
 
 /// Sanitize a stored/imported followed-apps value into the
-/// canonical store: {lowercaseBundleID: {appName?}}. Malformed
-/// entries are dropped (non-string/blank bundle IDs, values that
-/// are neither a dictionary nor a name string); a string value is
-/// read as the app name. Case-variant duplicates collapse to one
-/// entry, preferring one that carries a name. Non-dictionary input
+/// canonical store: {lowercaseBundleID: {appName?, sourceRepos?}}.
+/// `sourceRepos` records the GitHub repos (owner/repo) that listed
+/// this bundle ID when the follow was recorded or last observed:
+/// a repo with no linked bundle ID only *suggests* one from the
+/// installed apps, so after uninstall its source app carries a
+/// blank bundle ID and the follow would die without the recorded
+/// repo identity. Malformed entries are dropped (non-string/blank
+/// bundle IDs, values that are neither a dictionary nor a name
+/// string); a string value is read as the app name. Case-variant
+/// duplicates collapse to one entry, preferring one that carries
+/// a name and merging their repo identities. Non-dictionary input
 /// yields an empty dictionary.
 NSDictionary<NSString *, NSDictionary *> *
 LCUpdaterSanitizedFollowedApps(id _Nullable raw);
@@ -266,11 +272,58 @@ BOOL LCUpdaterNotificationSettingsPresentable(
     BOOL authorized, BOOL provisional, BOOL alertEnabled,
     BOOL notificationCenterEnabled, BOOL lockScreenEnabled);
 
+/// Whether one source version counts as downloadable for follow
+/// seeding/candidates. This matches the UI's unlock semantics:
+/// the lock flag alone does not make a version undownloadable —
+/// a post-unlock payload keeps lock:1 while carrying real
+/// download URLs, and the UI only offers Unlock when a locked
+/// app has NO downloadable version. So a version with a
+/// policy-allowed, non-rejected download URL is downloadable
+/// whether or not its app is flagged locked; `locked` is taken
+/// (and deliberately ignored) so call sites state the semantics
+/// instead of re-deriving them.
+BOOL LCUpdaterFollowVersionIsDownloadable(BOOL locked,
+                                          BOOL downloadRejected,
+                                          BOOL downloadURLAllowed);
+
+/// Whether a manual binding's source identity may stand in for
+/// the bound bundle key in follow selection. Mirrors the
+/// binding-pair rule: when the bound app is installed AND the
+/// library lists its bundle ID, a bundle match exists, the
+/// binding is ignored for matching, and following it into the
+/// bound source would alert/seed from the wrong app. Otherwise
+/// (uninstalled, or no bundle listing) the binding is the only
+/// identity a blank-bundle source app has, and it must count.
+BOOL LCUpdaterFollowBindingIdentityUsable(BOOL boundKeyInstalled,
+                                          BOOL libraryListsBoundKey);
+
+/// Whether a source app belongs to a followed app's source-only
+/// selection. `sourceBundleKey` is the app's canonical bundle
+/// key (nil when blank), `wantedBundleKeys` the followed key
+/// plus its binding equivalents, `storedSourceRepos` the repo
+/// identities recorded on the follow entry, and
+/// `boundToWantedKey` whether a usable manual binding (above)
+/// resolves a wanted key to exactly this app. Included when:
+/// the bundle key is wanted; or the app is the bound source
+/// (its bundle may be blank — that is the point); or it is a
+/// GitHub app from a recorded repo whose bundle is blank or
+/// wanted. A recorded repo now listing a DIFFERENT bundle is
+/// excluded: it was re-linked/re-suggested to another app, and
+/// following it would re-point the follow at that app.
+BOOL LCUpdaterFollowSourceAppIncluded(
+    NSString * _Nullable sourceBundleKey,
+    BOOL isGitHub,
+    NSString * _Nullable gitHubFullName,
+    NSArray<NSString *> * _Nullable wantedBundleKeys,
+    NSArray<NSString *> * _Nullable storedSourceRepos,
+    BOOL boundToWantedKey);
+
 /// One source version reduced to what source-only follow
-/// selection needs. `downloadable` is per-version: the owning
-/// source app is not locked and this version's download passes
-/// the download-URL policy (a locked app's older version, or a
-/// rejected download on the newest version, must not hide a
+/// selection needs. `downloadable` is per-version
+/// (LCUpdaterFollowVersionIsDownloadable): this version's
+/// download passes the download-URL policy, lock flag or not
+/// (a locked app's downloadable version, or a rejected
+/// download on the newest version, must not hide a
 /// downloadable version elsewhere in the list).
 @interface LCUpdaterFollowSourceVersion : NSObject
 @property (nonatomic, copy) NSString *bundleIdentifier;

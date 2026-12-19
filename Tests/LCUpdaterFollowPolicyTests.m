@@ -1328,6 +1328,87 @@ int main(void) {
                    .count == 1),
               "installed update alerts despite seed-pending");
 
+        // Downloadable semantics match the UI: the lock flag
+        // alone never makes a version undownloadable
+        // (post-unlock payloads keep lock:1 with real URLs);
+        // only a rejected / policy-refused download does.
+        CHECK((LCUpdaterFollowVersionIsDownloadable(
+                   YES, NO, YES)),
+              "locked-flagged downloadable version counts");
+        CHECK((LCUpdaterFollowVersionIsDownloadable(
+                   NO, NO, YES)),
+              "unlocked downloadable version counts");
+        CHECK((!LCUpdaterFollowVersionIsDownloadable(
+                   YES, YES, YES)),
+              "rejected download never counts");
+        CHECK((!LCUpdaterFollowVersionIsDownloadable(
+                   YES, NO, NO)),
+              "policy-refused download never counts");
+        CHECK((!LCUpdaterFollowVersionIsDownloadable(
+                   NO, NO, NO)),
+              "missing download never counts");
+
+        // Recorded repo identities survive sanitizing;
+        // malformed ones drop; case duplicates merge repos.
+        NSDictionary *repoFollows = LCUpdaterSanitizedFollowedApps(@{
+            @"Com.Example.App": @{
+                @"appName": @"Example",
+                @"sourceRepos": @[@"Owner/Repo", @"owner/repo",
+                                  @"no-slash", @"has space/x",
+                                  @7, @"  Other/App  "],
+            },
+            @"com.example.app": @{
+                @"sourceRepos": @[@"Third/App"],
+            },
+            @"com.bad-repos": @{@"sourceRepos": @"Owner/Repo"},
+        });
+        CHECK(([[NSSet setWithArray:
+                   repoFollows[@"com.example.app"][@"sourceRepos"]]
+                   isEqual:[NSSet setWithArray:
+                       @[@"Owner/Repo", @"Other/App",
+                         @"Third/App"]]]),
+              "source repos sanitized, deduped, merged");
+        CHECK((repoFollows[@"com.bad-repos"][@"sourceRepos"] == nil),
+              "non-array source repos dropped");
+
+        // Source-app inclusion: bundle key, bound identity,
+        // recorded repo with blank bundle; a recorded repo
+        // listing another bundle is re-pointed and excluded.
+        NSArray<NSString *> *wanted = @[@"com.example.app"];
+        NSArray<NSString *> *repos = @[@"Owner/Repo"];
+        CHECK((LCUpdaterFollowSourceAppIncluded(
+                   @"com.example.app", NO, nil, wanted, repos, NO)),
+              "bundle-key match included");
+        CHECK((LCUpdaterFollowSourceAppIncluded(
+                   nil, NO, nil, wanted, repos, YES)),
+              "bound blank-bundle app included");
+        CHECK((LCUpdaterFollowSourceAppIncluded(
+                   @"", YES, @"owner/repo", wanted, repos, NO)),
+              "recorded repo blank bundle included");
+        CHECK((!LCUpdaterFollowSourceAppIncluded(
+                   @"com.other.app", YES, @"Owner/Repo",
+                   wanted, repos, NO)),
+              "recorded repo re-pointed excluded");
+        CHECK((!LCUpdaterFollowSourceAppIncluded(
+                   nil, YES, @"Someone/Else", wanted, repos, NO)),
+              "unrecorded repo blank bundle excluded");
+        CHECK((!LCUpdaterFollowSourceAppIncluded(
+                   nil, NO, nil, wanted, repos, NO)),
+              "unbound blank-bundle app excluded");
+        CHECK((!LCUpdaterFollowSourceAppIncluded(
+                   @"com.other.app", NO, nil, wanted, repos, NO)),
+              "other bundle excluded");
+
+        // Binding identity gate mirrors the pair rule.
+        CHECK((LCUpdaterFollowBindingIdentityUsable(NO, NO)),
+              "binding usable when uninstalled unlisted");
+        CHECK((LCUpdaterFollowBindingIdentityUsable(NO, YES)),
+              "binding usable when uninstalled listed");
+        CHECK((LCUpdaterFollowBindingIdentityUsable(YES, NO)),
+              "binding usable when installed unlisted");
+        CHECK((!LCUpdaterFollowBindingIdentityUsable(YES, YES)),
+              "binding ignored when installed and listed");
+
         if (failures) {
             NSLog(@"%d follow policy test(s) failed", failures);
             return 1;

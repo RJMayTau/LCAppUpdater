@@ -325,6 +325,21 @@ BOOL LCUpdaterUnlockRecoveryShouldMark(
     return !targetAppPresent && anyLockedAppDownloadable;
 }
 
+LCUpdaterUnlockPreflightDecision LCUpdaterUnlockPreflightDecide(
+    BOOL sourceConfiguredOverHTTP,
+    BOOL httpsVariantFetchable,
+    BOOL recoveryShouldMark) {
+    if (!sourceConfiguredOverHTTP) {
+        return LCUpdaterUnlockPreflightProceedToRedeem;
+    }
+    if (!httpsVariantFetchable) {
+        return LCUpdaterUnlockPreflightRefuseCodeUntouched;
+    }
+    return recoveryShouldMark
+        ? LCUpdaterUnlockPreflightRecoveredWithoutCode
+        : LCUpdaterUnlockPreflightProceedToRedeem;
+}
+
 BOOL LCUpdaterUnlockTargetMatches(NSString *appBundleIdentifier,
                                   NSString *appName,
                                   NSString *bundleIdentifier,

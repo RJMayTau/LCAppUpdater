@@ -9,6 +9,7 @@
 #import "LCUpdaterDownloadURLPolicy.h"
 #import "LCUpdaterFollowPolicy.h"
 #import "LCUpdaterLocalization.h"
+#import "LCUpdaterNotifications.h"
 #import "LCUpdaterLog.h"
 #import "LCUpdaterSelfUpdate.h"
 #import "LCUpdaterSourceDecode.h"
@@ -141,6 +142,11 @@ willPerformHTTPRedirection:(__unused NSHTTPURLResponse *)response
     LCUpdaterRefreshMode _pendingMode;
     BOOL _hasPendingMode;
     NSMutableArray *_refreshWaiters;
+    // Authorization keys with a redeem/recovery in flight:
+    // one at a time per source, held to completion, so a
+    // cancelled waiting card cannot leave work running that a
+    // second redeem races (consuming a second code).
+    NSMutableSet<NSString *> *_unlockInFlightKeys;
 }
 
 + (instancetype)sharedService {
@@ -166,6 +172,7 @@ willPerformHTTPRedirection:(__unused NSHTTPURLResponse *)response
         _persistLock = [[NSObject alloc] init];
         _refreshStateQueue = dispatch_queue_create("com.lcappupdater.refresh", DISPATCH_QUEUE_SERIAL);
         _refreshWaiters = [NSMutableArray array];
+        _unlockInFlightKeys = [NSMutableSet set];
     }
     return self;
 }
@@ -681,11 +688,74 @@ static NSString * const kUnlockedSourcesKey = @"LCAppUpdaterUnlockedSources";
     return LCUpdaterUnlockFetchURL(url, udid)
         ?: LCUpdaterSafeFetchURLForConfiguredSourceURL(url);
 }
+/// One redeem/recovery at a time per authorization key, held
+/// to completion: cancelling the waiting card leaves the work
+/// running, and without this a second redeem could consume a
+/// second code (or race the first one's persist). The second
+/// attempt is refused immediately, never queued.
+- (BOOL)beginUnlockForAuthorizationKey:(NSString *)key {
+    if (!key.length) {
+        return NO;
+    }
+    @synchronized (_persistLock) {
+        if ([_unlockInFlightKeys containsObject:key]) {
+            return NO;
+        }
+        [_unlockInFlightKeys addObject:key];
+        return YES;
+    }
+}
+
+- (void)endUnlockForAuthorizationKey:(NSString *)key {
+    @synchronized (_persistLock) {
+        [_unlockInFlightKeys removeObject:key ?: @""];
+    }
+}
+
+/// Whether a source this authorization would actually unlock
+/// is still configured: a stored entry whose authorization
+/// key (https variant, exact) equals `key`. Checked at
+/// persist time so removing the source during a redeem does
+/// not resurrect its authorization (re-adding it later must
+/// not silently resume UDID sending). Caller holds
+/// _persistLock, making check-and-write atomic against the
+/// removal write (which takes the same lock, and whose
+/// authorization clear runs after it either way).
+- (BOOL)unlockAuthorizationStillConfigured:(NSString *)key {
+    if (!key.length) {
+        return NO;
+    }
+    NSArray *stored = LCSafeArray([[self defaults]
+        arrayForKey:LCUpdaterJSONSourceDefaultsKey]);
+    for (id item in stored ?: @[]) {
+        NSString *text = [LCSafeString(item)
+            stringByTrimmingCharactersInSet:
+                [NSCharacterSet whitespaceAndNewlineCharacterSet]];
+        NSURL *url = text.length ? LCSafeURL(text, nil) : nil;
+        NSString *storedKey =
+            LCUpdaterUnlockAuthorizationKeyForSourceURL(url);
+        if (storedKey.length &&
+            [storedKey isEqualToString:key]) {
+            return YES;
+        }
+    }
+    return NO;
+}
+
 /// Persist UDID + exact authorization for a configured source
 /// URL (https variant when configured over http) and drop the
 /// locked disk cache. Shared by redeem and UDID-only recovery.
-- (void)persistUnlockAuthorizationForSourceURL:(NSURL *)sourceURL
+/// Returns NO, writing nothing, when the source is no longer
+/// configured (removed while the redeem/recovery ran).
+- (BOOL)persistUnlockAuthorizationForSourceURL:(NSURL *)sourceURL
                                           udid:(NSString *)udid {
+    NSString *key =
+        LCUpdaterUnlockAuthorizationKeyForSourceURL(sourceURL);
+    @synchronized (_persistLock) {
+        if (![self unlockAuthorizationStillConfigured:key]) {
+            return NO;
+        }
+    }
     NSString *trimmedUDID = [udid stringByTrimmingCharactersInSet:
         [NSCharacterSet whitespaceAndNewlineCharacterSet]];
     NSString *previousUDID = [self deviceUDID];
@@ -723,11 +793,14 @@ static NSString * const kUnlockedSourcesKey = @"LCAppUpdaterUnlockedSources";
         }
     }
     @synchronized (_persistLock) {
+        // Authoritative re-check, atomic with the write: a
+        // removal landing since the check above wins.
+        if (![self unlockAuthorizationStillConfigured:key]) {
+            return NO;
+        }
         if (trimmedUDID.length) {
             [[self defaults] setObject:trimmedUDID forKey:kDeviceUDIDKey];
         }
-        NSString *key =
-            LCUpdaterUnlockAuthorizationKeyForSourceURL(sourceURL);
         NSMutableSet<NSString *> *keys =
             [[self unlockedSourceKeys] mutableCopy];
         if (key.length) {
@@ -751,12 +824,60 @@ static NSString * const kUnlockedSourcesKey = @"LCAppUpdaterUnlockedSources";
                                                   error:nil];
     }
     [self bumpStateGeneration];
+    return YES;
+}
+
+/// Recovery verdict for one fetched payload (shared by the
+/// blank-code recovery and the http redeem preflight, which
+/// is the same fetch): the target app downloadable is the
+/// proof, per LCUpdaterUnlockRecoveryShouldMark.
+- (BOOL)unlockRecoveryShouldMarkForApps:(NSArray<LCSourceApp *> *)apps
+                       bundleIdentifier:(NSString *)bundleIdentifier
+                                appName:(NSString *)appName {
+    BOOL targetPresent = NO;
+    BOOL targetDownloadable = NO;
+    BOOL anyLockedDownloadable = NO;
+    for (LCSourceApp *app in apps ?: @[]) {
+        BOOL downloadable = NO;
+        for (LCSourceVersion *version in app.versions ?: @[]) {
+            // A rejected download URL is present but
+            // unusable; counting it would mark the source
+            // unlocked on a payload that cannot download.
+            if (!version.downloadRejected &&
+                LCUpdaterEvaluateArchiveDownloadURL(
+                    version.downloadURL,
+                    version.sourceURL ?: app.sourceURL,
+                    app.isGitHub).allowed) {
+                downloadable = YES;
+                break;
+            }
+        }
+        if (app.locked && downloadable) {
+            anyLockedDownloadable = YES;
+        }
+        // Bundle OR name: either identifier may be the one
+        // the source kept stable for the target app.
+        if (LCUpdaterUnlockTargetMatches(app.bundleIdentifier,
+                                         app.name,
+                                         bundleIdentifier,
+                                         appName)) {
+            targetPresent = YES;
+            if (downloadable) {
+                targetDownloadable = YES;
+            }
+        }
+    }
+    return LCUpdaterUnlockRecoveryShouldMark(
+        targetPresent, targetDownloadable,
+        anyLockedDownloadable);
 }
 
 - (void)redeemUnlockCode:(NSString *)code
                     udid:(NSString *)udid
                unlockURL:(NSURL *)unlockURL
                sourceURL:(NSURL *)sourceURL
+        bundleIdentifier:(NSString *)bundleIdentifier
+                 appName:(NSString *)appName
               completion:(void (^)(BOOL, NSString * _Nullable))completion {
     void (^done)(BOOL, NSString *) = ^(BOOL success, NSString *message) {
         if (completion) {
@@ -769,7 +890,9 @@ static NSString * const kUnlockedSourcesKey = @"LCAppUpdaterUnlockedSources";
         done(NO, LCLocalized(@"Unlock requires an HTTPS address."));
         return;
     }
-    if (!LCUpdaterUnlockAuthorizationKeyForSourceURL(sourceURL)) {
+    NSString *authorizationKey =
+        LCUpdaterUnlockAuthorizationKeyForSourceURL(sourceURL);
+    if (!authorizationKey) {
         // No authorization could be persisted for this source
         // (userinfo / non-http(s) configured URL): refuse BEFORE
         // redeeming, or the code is consumed server-side while
@@ -783,9 +906,73 @@ static NSString * const kUnlockedSourcesKey = @"LCAppUpdaterUnlockedSources";
         done(NO, LCLocalized(@"Enter the UDID and unlock code."));
         return;
     }
+    if (![self beginUnlockForAuthorizationKey:authorizationKey]) {
+        done(NO, LCLocalized(
+            @"An unlock for this source is already in progress."));
+        return;
+    }
     NSString *trimmedUDID = [udid stringByTrimmingCharactersInSet:
         [NSCharacterSet whitespaceAndNewlineCharacterSet]];
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+        // Released before the completion runs, so a follow-up
+        // attempt from the completion handler is not refused
+        // by its own predecessor.
+        void (^finish)(BOOL, NSString *) =
+            ^(BOOL success, NSString *message) {
+            [self endUnlockForAuthorizationKey:authorizationKey];
+            done(success, message);
+        };
+        // Http-configured source: authorization and refreshes
+        // use the HTTPS variant, so prove it fetchable BEFORE
+        // spending the code — a dead https variant would
+        // otherwise consume the code and break the source
+        // permanently. The preflight is the blank-code
+        // recovery fetch: already authorized recovers without
+        // the code, unusable refuses with the code untouched.
+        BOOL configuredOverHTTP =
+            [sourceURL.scheme.lowercaseString
+                isEqualToString:@"http"];
+        if (configuredOverHTTP) {
+            LCSourceStatus *preflightStatus =
+                [[LCSourceStatus alloc] init];
+            NSArray<LCSourceApp *> *preflightApps =
+                [self loadJSONSource:sourceURL
+                              status:preflightStatus
+                          forcedUDID:trimmedUDID];
+            BOOL fetchable =
+                preflightStatus.payloadSuccessfullyFetched &&
+                !preflightStatus.usedCache &&
+                !preflightStatus.errorMessage.length;
+            BOOL shouldMark = fetchable &&
+                [self unlockRecoveryShouldMarkForApps:preflightApps
+                                     bundleIdentifier:bundleIdentifier
+                                              appName:appName];
+            LCUpdaterUnlockPreflightDecision decision =
+                LCUpdaterUnlockPreflightDecide(
+                    YES, fetchable, shouldMark);
+            if (decision ==
+                    LCUpdaterUnlockPreflightRefuseCodeUntouched) {
+                finish(NO, LCLocalized(
+                    @"This source's HTTPS address could not be loaded, so your unlock code was not used. Try again later."));
+                return;
+            }
+            if (decision ==
+                    LCUpdaterUnlockPreflightRecoveredWithoutCode) {
+                BOOL persisted =
+                    [self persistUnlockAuthorizationForSourceURL:sourceURL
+                                                            udid:trimmedUDID];
+                if (persisted) {
+                    LCUpdaterLog(
+                        @"Source unlock recovered for UDID (source %@)",
+                        LCUpdaterDiagnosticSourceOrigin(sourceURL));
+                    finish(YES, nil);
+                } else {
+                    finish(NO, LCLocalized(
+                        @"The source was removed, so the unlock was not applied. Re-add the source and leave the code blank to check without using a code."));
+                }
+                return;
+            }
+        }
         NSHTTPURLResponse *response = nil;
         NSError *error = nil;
         NSData *data = [self fetchURL:redeemURL
@@ -801,12 +988,23 @@ static NSString * const kUnlockedSourcesKey = @"LCAppUpdaterUnlockedSources";
                 : LCLocalized(@"Unlock failed. Check the code and try again.");
         }
         if (success) {
-            [self persistUnlockAuthorizationForSourceURL:sourceURL
-                                                    udid:trimmedUDID];
-            LCUpdaterLog(@"Source unlocked for UDID (source %@)",
-                         LCUpdaterDiagnosticSourceOrigin(sourceURL));
+            BOOL persisted =
+                [self persistUnlockAuthorizationForSourceURL:sourceURL
+                                                        udid:trimmedUDID];
+            if (persisted) {
+                LCUpdaterLog(@"Source unlocked for UDID (source %@)",
+                             LCUpdaterDiagnosticSourceOrigin(sourceURL));
+            } else {
+                // Removed mid-redeem: the code is spent
+                // server-side, but no authorization is
+                // resurrected for a source that is gone; the
+                // blank-code check recovers after re-adding.
+                success = NO;
+                message = LCLocalized(
+                    @"The source was removed, so the unlock was not applied. Re-add the source and leave the code blank to check without using a code.");
+            }
         }
-        done(success, message);
+        finish(success, message);
     });
 }
 
@@ -824,8 +1022,14 @@ static NSString * const kUnlockedSourcesKey = @"LCAppUpdaterUnlockedSources";
     };
     NSString *trimmedUDID = [udid stringByTrimmingCharactersInSet:
         [NSCharacterSet whitespaceAndNewlineCharacterSet]];
+    NSString *authorizationKey =
+        LCUpdaterUnlockAuthorizationKeyForSourceURL(sourceURL);
     if (!sourceURL || trimmedUDID.length == 0 ||
-        !LCUpdaterUnlockAuthorizationKeyForSourceURL(sourceURL)) {
+        !authorizationKey) {
+        done(NO);
+        return;
+    }
+    if (![self beginUnlockForAuthorizationKey:authorizationKey]) {
         done(NO);
         return;
     }
@@ -835,48 +1039,21 @@ static NSString * const kUnlockedSourcesKey = @"LCAppUpdaterUnlockedSources";
             [self loadJSONSource:sourceURL
                           status:status
                       forcedUDID:trimmedUDID];
-        BOOL targetPresent = NO;
-        BOOL targetDownloadable = NO;
-        BOOL anyLockedDownloadable = NO;
-        for (LCSourceApp *app in apps ?: @[]) {
-            BOOL downloadable = NO;
-            for (LCSourceVersion *version in app.versions ?: @[]) {
-                // A rejected download URL is present but
-                // unusable; counting it would mark the source
-                // unlocked on a payload that cannot download.
-                if (!version.downloadRejected &&
-                    LCUpdaterEvaluateArchiveDownloadURL(
-                        version.downloadURL,
-                        version.sourceURL ?: app.sourceURL,
-                        app.isGitHub).allowed) {
-                    downloadable = YES;
-                    break;
-                }
-            }
-            if (app.locked && downloadable) {
-                anyLockedDownloadable = YES;
-            }
-            // Bundle OR name: either identifier may be the one
-            // the source kept stable for the target app.
-            if (LCUpdaterUnlockTargetMatches(app.bundleIdentifier,
-                                             app.name,
-                                             bundleIdentifier,
-                                             appName)) {
-                targetPresent = YES;
-                if (downloadable) {
-                    targetDownloadable = YES;
-                }
-            }
-        }
-        BOOL recovered = LCUpdaterUnlockRecoveryShouldMark(
-            targetPresent, targetDownloadable,
-            anyLockedDownloadable);
+        BOOL recovered =
+            [self unlockRecoveryShouldMarkForApps:apps
+                                 bundleIdentifier:bundleIdentifier
+                                          appName:appName];
         if (recovered) {
-            [self persistUnlockAuthorizationForSourceURL:sourceURL
-                                                    udid:trimmedUDID];
-            LCUpdaterLog(@"Source unlock recovered for UDID (source %@)",
-                         LCUpdaterDiagnosticSourceOrigin(sourceURL));
+            recovered =
+                [self persistUnlockAuthorizationForSourceURL:sourceURL
+                                                        udid:trimmedUDID];
+            if (recovered) {
+                LCUpdaterLog(
+                    @"Source unlock recovered for UDID (source %@)",
+                    LCUpdaterDiagnosticSourceOrigin(sourceURL));
+            }
         }
+        [self endUnlockForAuthorizationKey:authorizationKey];
         done(recovered);
     });
 }
@@ -1471,12 +1648,56 @@ static void LCUpdaterClearSeedPendingForBundleIdentifiers(
     return key.length ? [self followedApps][key] : nil;
 }
 
+/// GitHub repos whose source app currently lists one of these
+/// bundle keys. A repo with no linked bundle ID only suggests
+/// one from the installed apps; recording the repo on the
+/// follow entry is what keeps the follow alive after the app
+/// is uninstalled and the suggestion (and bundle ID) vanishes.
+- (NSArray<NSString *> *)followSourceReposForBundleKeys:
+        (NSArray<NSString *> *)bundleKeys
+    inSnapshot:(LCUpdaterSnapshot *)snapshot {
+    NSMutableSet<NSString *> *wanted = [NSMutableSet set];
+    for (NSString *bundleKey in bundleKeys ?: @[]) {
+        NSString *key = LCUpdaterFollowBundleKey(bundleKey);
+        if (key) {
+            [wanted addObject:key];
+        }
+    }
+    NSMutableArray<NSString *> *repos = [NSMutableArray array];
+    for (LCSourceApp *app in snapshot.library ?: @[]) {
+        NSString *key =
+            LCUpdaterFollowBundleKey(app.bundleIdentifier);
+        if (!app.isGitHub || !app.gitHubFullName.length ||
+            !key || ![wanted containsObject:key]) {
+            continue;
+        }
+        BOOL seen = NO;
+        for (NSString *repo in repos) {
+            if ([repo caseInsensitiveCompare:app.gitHubFullName] ==
+                    NSOrderedSame) {
+                seen = YES;
+                break;
+            }
+        }
+        if (!seen) {
+            [repos addObject:app.gitHubFullName];
+        }
+    }
+    return repos;
+}
+
 - (void)followAppName:(NSString *)appName
     forBundleIdentifier:(NSString *)bundleIdentifier {
     NSString *key = LCUpdaterFollowBundleKey(bundleIdentifier);
     if (!key.length) {
         return;
     }
+    // Capture the repo identities listing this bundle now,
+    // while the bundle ID is observable; union with any
+    // already recorded so re-following never loses one.
+    NSArray<NSString *> *observedRepos =
+        [self followSourceReposForBundleKeys:@[key]
+                                  inSnapshot:self.latestSnapshot];
     @synchronized (_persistLock) {
         NSMutableDictionary *all = [[self followedApps] mutableCopy];
         NSString *name = [LCSafeString(appName)
@@ -1489,12 +1710,87 @@ static void LCUpdaterClearSeedPendingForBundleIdentifiers(
         if (!name.length) {
             name = all[key][@"appName"];
         }
-        all[key] = name.length ? @{@"appName": name} : @{};
+        NSMutableDictionary *entry =
+            [NSMutableDictionary dictionary];
+        if (name.length) {
+            entry[@"appName"] = name;
+        }
+        NSArray<NSString *> *repos =
+            [(all[key][@"sourceRepos"] ?: @[])
+                arrayByAddingObjectsFromArray:observedRepos];
+        if (repos.count) {
+            entry[@"sourceRepos"] = repos;
+        }
+        // Through the sanitizer, so what is stored is exactly
+        // what a later read returns (dedupe/cap included).
+        all[key] = LCUpdaterSanitizedFollowedApps(
+            @{key: entry})[key] ?: @{};
         [[self defaults] setObject:all
                             forKey:LCUpdaterFollowedAppsDefaultsKey];
         [[self defaults] synchronize];
     }
     [self bumpStateGeneration];
+}
+
+/// Backfill recorded repo identities for existing follows from
+/// a snapshot where their bundle ID is still observable (the
+/// repo may have been added, or started suggesting this
+/// bundle, after the follow was recorded). Writes only when
+/// an identity is actually added; never resurrects an
+/// unfollowed app.
+- (void)recordFollowedSourceIdentitiesFromSnapshot:
+    (LCUpdaterSnapshot *)snapshot {
+    if (!snapshot) {
+        return;
+    }
+    NSDictionary<NSString *, NSDictionary *> *followed =
+        [self followedApps];
+    if (!followed.count) {
+        return;
+    }
+    NSMutableDictionary<NSString *, NSArray<NSString *> *> *
+        observed = [NSMutableDictionary dictionary];
+    for (NSString *key in followed) {
+        NSArray<NSString *> *equivalents =
+            [self followEquivalentBundleKeysForBundleIdentifier:key
+                                                     inSnapshot:snapshot];
+        NSArray<NSString *> *repos =
+            [self followSourceReposForBundleKeys:equivalents
+                                      inSnapshot:snapshot];
+        if (repos.count) {
+            observed[key] = repos;
+        }
+    }
+    if (!observed.count) {
+        return;
+    }
+    @synchronized (_persistLock) {
+        NSMutableDictionary *all = [[self followedApps] mutableCopy];
+        BOOL changed = NO;
+        for (NSString *key in observed) {
+            NSDictionary *entry = all[key];
+            if (!entry) {
+                continue; // unfollowed meanwhile
+            }
+            NSArray<NSString *> *unionRepos =
+                [(entry[@"sourceRepos"] ?: @[])
+                    arrayByAddingObjectsFromArray:observed[key]];
+            NSMutableDictionary *merged =
+                [entry mutableCopy];
+            merged[@"sourceRepos"] = unionRepos;
+            NSDictionary *clean = LCUpdaterSanitizedFollowedApps(
+                @{key: merged})[key];
+            if (clean && ![clean isEqualToDictionary:entry]) {
+                all[key] = clean;
+                changed = YES;
+            }
+        }
+        if (changed) {
+            [[self defaults] setObject:all
+                                forKey:LCUpdaterFollowedAppsDefaultsKey];
+            [[self defaults] synchronize];
+        }
+    }
 }
 
 - (void)removeFollowedAppForBundleIdentifier:(NSString *)bundleIdentifier {
@@ -2565,7 +2861,12 @@ static NSString * const kSourceHealthDefaultsKey =
         app.isGitHub = NO;
         app.locked = LCUpdaterSourceAppIsLocked(dict);
         app.unlockURL = unlockURL;
-        app.payURL = LCSafeURL(dict[@"payURL"], baseURL) ?: payURL;
+        // Per-app payURL resolves against the https variant
+        // like the top-level one: against an http baseURL a
+        // relative payURL inherited http and shadowed the
+        // top-level https payURL, so Buy was refused.
+        app.payURL = LCSafeURL(dict[@"payURL"], unlockBaseURL)
+            ?: payURL;
         [apps addObject:app];
     }
     status.appCount = apps.count;
@@ -3272,6 +3573,17 @@ static NSString * const kSourceHealthDefaultsKey =
             }
             dispatch_async(dispatch_get_main_queue(), ^{
                 self.latestSnapshot = snapshot;
+                if (mode != LCUpdaterRefreshModeCacheOnly) {
+                    // Seed pending follow baselines from the
+                    // fetched snapshot at publication: manual /
+                    // single-source / post-unlock refreshes do
+                    // not evaluate, and a later cache-only
+                    // foreground rebuild would overwrite this
+                    // snapshot's fetched provenance before any
+                    // evaluation could seed from it.
+                    LCUpdaterSeedPendingFollowBaselinesFromSnapshot(
+                        snapshot);
+                }
             });
             self->_refreshing = NO;
             self.refreshInFlight = self->_hasPendingMode;
@@ -3849,9 +4161,16 @@ static NSString * const kSourceHealthDefaultsKey =
             return;
         }
         self.latestSnapshot = snapshot;
-        if (completion) {
-            dispatch_async(dispatch_get_main_queue(), ^{ completion(snapshot); });
-        }
+        dispatch_async(dispatch_get_main_queue(), ^{
+            // Same publication seeding as a full refresh: the
+            // post-unlock refresh lands here, and it must seed
+            // pending baselines from the fetched payload even
+            // though it never evaluates.
+            LCUpdaterSeedPendingFollowBaselinesFromSnapshot(snapshot);
+            if (completion) {
+                completion(snapshot);
+            }
+        });
     });
 }
 

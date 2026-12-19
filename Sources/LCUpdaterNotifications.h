@@ -17,6 +17,8 @@
 
 #import <Foundation/Foundation.h>
 
+@class LCUpdaterSnapshot;
+
 NS_ASSUME_NONNULL_BEGIN
 
 FOUNDATION_EXPORT NSString * const LCUpdaterNotifyUpdatesDefaultsKey;
@@ -69,6 +71,23 @@ void LCUpdaterEvaluateUpdateNotification(void);
 /// after saving the follow, before evaluating. Main queue.
 void LCUpdaterSeedFollowBaselineForBundleIdentifier(
     NSString *bundleIdentifier);
+
+/// Seed any seed-pending follow baselines from a just-published
+/// snapshot, without evaluating or posting anything. Called by
+/// the service when a fetched (non-cache-only) snapshot is
+/// published — manual, single-source and post-unlock refreshes
+/// included — because those refreshes do not evaluate, and
+/// seeding only in evaluation left restored/manual follows
+/// pending forever under a manual auto-check interval (the
+/// next foreground cache-only rebuild overwrote the fetched
+/// snapshot's provenance before any evaluation could seed).
+/// Seeds only from successfully fetched payloads, exactly as
+/// evaluation does; a cache/error-only version stays pending.
+/// Also records followed apps' GitHub repo identities while
+/// their bundle ID is observable. Main queue (dispatches
+/// there when called off it).
+void LCUpdaterSeedPendingFollowBaselinesFromSnapshot(
+    LCUpdaterSnapshot * _Nullable snapshot);
 
 /// A config restore replaced the sources/bindings, so the
 /// current snapshot predates the restored configuration:

@@ -5617,6 +5617,8 @@ static void LCUpdaterPresentUnlock(UIViewController *host,
                 redeemUnlockCode:code udid:udid
                        unlockURL:capturedApp.unlockURL
                        sourceURL:configuredURL
+                bundleIdentifier:bundleIdentifier
+                         appName:capturedApp.name
                       completion:^(BOOL success, NSString *message) {
                 if (!success) {
                     UIViewController *host2 = weakHost;
@@ -15485,13 +15487,15 @@ measuredSourceHeadsForCurrentSurfacesWithViewport:(CGFloat)viewport {
         _errorLabel.text = nil;
         _errorContainer.hidden = YES;
     }
-    BOOL retryingSelected = _retrying &&
-        [LCUpdaterSourceKeyForStatus(selected) isEqualToString:_retrySourceKey];
-    NSString *retryTitle = retryingSelected ? LCLocalized(@"Retrying…") : LCLocalized(@"Retry");
+    // Any retry in flight disables the capsule, not only a
+    // retry of the selected source: the handler refuses while
+    // _retrying, so an enabled Retry for a different source
+    // was a dead button.
+    NSString *retryTitle = _retrying ? LCLocalized(@"Retrying…") : LCLocalized(@"Retry");
     UIButtonConfiguration *retryConfig = _errorRetryButton.configuration;
     retryConfig.title = retryTitle;
     _errorRetryButton.configuration = retryConfig;
-    _errorRetryButton.enabled = !retryingSelected;
+    _errorRetryButton.enabled = !_retrying;
     _errorRetryButton.accessibilityLabel = [self retryControlTitleForSelectedSource:selected];
     if (_entries.count == 0) {
         [_topCollapser expandAnimated:YES];
@@ -15638,9 +15642,7 @@ measuredSourceHeadsForCurrentSurfacesWithViewport:(CGFloat)viewport {
 }
 
 - (NSString *)retryControlTitleForSelectedSource:(LCSourceStatus *)selected {
-    BOOL retryingSelected = _retrying && selected &&
-        [LCUpdaterSourceKeyForStatus(selected) isEqualToString:_retrySourceKey];
-    if (retryingSelected) {
+    if (_retrying) {
         return LCLocalized(@"Retrying…");
     }
     LCUpdaterSourceDisplayIdentity *identity =
@@ -15671,8 +15673,9 @@ measuredSourceHeadsForCurrentSurfacesWithViewport:(CGFloat)viewport {
                 _displayMap, LCUpdaterSourceKeyForStatus(selected), selected.name,
                 selected.url, selected.isGitHub, selected.gitHubFullName)
             : nil;
-        BOOL retryingSelected = _retrying && selected &&
-            [LCUpdaterSourceKeyForStatus(selected) isEqualToString:_retrySourceKey];
+        // Disabled whenever any retry is in flight (the
+        // handler refuses), not only this source's retry.
+        BOOL retryInFlight = _retrying;
         switch (_browseState.state) {
             case LCUpdaterBrowsePresentationStateLoading: {
             [empty configureSymbol:@"arrow.clockwise" title:LCLocalized(@"Loading sources") detail:nil actionTitle:nil];
@@ -15717,8 +15720,8 @@ measuredSourceHeadsForCurrentSurfacesWithViewport:(CGFloat)viewport {
                              detail:LCLocalizedFormat(@"%@ · %@",
                                                       selected.errorMessage ?: @"",
                                                       identity.accessibleLabel ?: @"")
-                        actionTitle:retryingSelected ? LCLocalized(@"Retrying…") : LCLocalized(@"Retry")];
-            empty.actionButton.enabled = !retryingSelected;
+                        actionTitle:retryInFlight ? LCLocalized(@"Retrying…") : LCLocalized(@"Retry")];
+            empty.actionButton.enabled = !retryInFlight;
             empty.actionButton.accessibilityLabel =
                 [self retryControlTitleForSelectedSource:selected];
             empty.actionHandler = ^{

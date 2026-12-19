@@ -341,6 +341,28 @@ int main(void) {
                   YES, nil, YES, @"hash-a"),
               @"unlocked status without hash not reusable");
 
+        // Http redeem preflight: never spend the code before
+        // the HTTPS variant is proven fetchable; already
+        // authorized recovers without the code.
+        Check(LCUpdaterUnlockPreflightDecide(NO, NO, NO) ==
+                  LCUpdaterUnlockPreflightProceedToRedeem,
+              @"https source redeems without preflight");
+        Check(LCUpdaterUnlockPreflightDecide(NO, NO, YES) ==
+                  LCUpdaterUnlockPreflightProceedToRedeem,
+              @"https source ignores preflight inputs");
+        Check(LCUpdaterUnlockPreflightDecide(YES, NO, NO) ==
+                  LCUpdaterUnlockPreflightRefuseCodeUntouched,
+              @"dead https variant refuses, code untouched");
+        Check(LCUpdaterUnlockPreflightDecide(YES, NO, YES) ==
+                  LCUpdaterUnlockPreflightRefuseCodeUntouched,
+              @"unfetchable variant never recovers");
+        Check(LCUpdaterUnlockPreflightDecide(YES, YES, YES) ==
+                  LCUpdaterUnlockPreflightRecoveredWithoutCode,
+              @"already authorized recovers without code");
+        Check(LCUpdaterUnlockPreflightDecide(YES, YES, NO) ==
+                  LCUpdaterUnlockPreflightProceedToRedeem,
+              @"fetchable still-locked proceeds to redeem");
+
         if (failures) {
             NSLog(@"%d unlock policy test(s) failed", failures);
             return 1;

@@ -89,12 +89,23 @@ NSTimeInterval LCUpdaterSourceCacheTTL(void);
 /// only). On success the UDID is stored and exactly sourceURL is
 /// authorized so its refreshes carry ?udid= (which is what makes
 /// downloadURLs appear); canonical variants (http/www/proxy) are
-/// not authorized, and removing the source revokes it. Completion
+/// not authorized, and removing the source revokes it. One
+/// redeem/recovery per source runs at a time (a second attempt
+/// while one is in flight is refused, never queued into a
+/// second code consumption), and the authorization is persisted
+/// only if the source is still configured at that moment. For
+/// an http-configured source the HTTPS variant is preflighted
+/// first (the blank-code recovery fetch, targeted by
+/// bundleIdentifier/appName): already-authorized recovers
+/// without spending the code, and an unusable HTTPS variant
+/// refuses the redeem with the code untouched. Completion
 /// on the main queue; message is the server's msg when present.
 - (void)redeemUnlockCode:(NSString *)code
                     udid:(NSString *)udid
                unlockURL:(NSURL *)unlockURL
                sourceURL:(nullable NSURL *)sourceURL
+        bundleIdentifier:(nullable NSString *)bundleIdentifier
+                 appName:(nullable NSString *)appName
               completion:(void (^)(BOOL success, NSString * _Nullable message))completion;
 /// UDID-only unlock recovery (no code): fetch the configured
 /// source with ?udid= (https variant) and, when the target app
@@ -131,7 +142,11 @@ NSTimeInterval LCUpdaterSourceCacheTTL(void);
 - (void)removeAllIgnoredApps;
 
 /// Followed apps (1.5.24-beta.4), keyed by lowercase bundle ID;
-/// value {appName}. Following is a per-app opt-in to priority
+/// value {appName, sourceRepos?} — sourceRepos records the
+/// GitHub repos listing the bundle when observed, so a follow
+/// whose source bundle was only suggested from the installed
+/// apps survives uninstall (the repo identity remains when
+/// the suggested bundle ID vanishes). Following is a per-app opt-in to priority
 /// update notifications, independent of the ordinary Update
 /// Alerts toggle and of ignore (follow wins for notifications;
 /// the badge is unchanged). An unmatched installed app can be
@@ -152,6 +167,11 @@ NSTimeInterval LCUpdaterSourceCacheTTL(void);
 - (void)removeFollowedAppsForBundleIdentifiers:
     (NSArray<NSString *> *)bundleIdentifiers;
 - (void)removeAllFollowedApps;
+/// Record GitHub repo identities for existing follows from a
+/// snapshot where their bundle ID is still observable (see
+/// sourceRepos above). No-op when nothing is added.
+- (void)recordFollowedSourceIdentitiesFromSnapshot:
+    (nullable LCUpdaterSnapshot *)snapshot;
 
 - (nullable NSDictionary *)appBindingForBundleIdentifier:(NSString *)bundleIdentifier;
 - (void)saveAppBinding:(NSDictionary *)binding forBundleIdentifier:(NSString *)bundleIdentifier;

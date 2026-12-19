@@ -43,6 +43,39 @@ static NSArray *LCUpdaterFollowSortedRawKeys(NSDictionary *raw) {
         }];
 }
 
+/// Recorded GitHub repo identities on a follow entry: trimmed
+/// owner/repo strings only (no whitespace, exactly the shape the
+/// recorder writes), deduped case-insensitively, capped so a
+/// malformed backup cannot bloat the store. Anything else drops.
+static NSArray<NSString *> *LCUpdaterFollowSanitizedSourceRepos(
+    id raw) {
+    if (![raw isKindOfClass:[NSArray class]]) {
+        return @[];
+    }
+    NSMutableArray<NSString *> *repos = [NSMutableArray array];
+    NSMutableSet<NSString *> *seen = [NSMutableSet set];
+    for (id item in (NSArray *)raw) {
+        NSString *repo = LCUpdaterFollowTrimmedName(item);
+        if (!repo || repo.length > 200 ||
+            ![repo containsString:@"/"] ||
+            [repo rangeOfCharacterFromSet:
+                [NSCharacterSet whitespaceAndNewlineCharacterSet]]
+                    .location != NSNotFound) {
+            continue;
+        }
+        NSString *folded = repo.lowercaseString;
+        if ([seen containsObject:folded]) {
+            continue;
+        }
+        [seen addObject:folded];
+        [repos addObject:repo];
+        if (repos.count >= 16) {
+            break;
+        }
+    }
+    return repos;
+}
+
 NSDictionary<NSString *, NSDictionary *> *
 LCUpdaterSanitizedFollowedApps(id raw) {
     if (![raw isKindOfClass:[NSDictionary class]]) {
@@ -58,9 +91,12 @@ LCUpdaterSanitizedFollowedApps(id raw) {
         }
         id entry = store[rawKey];
         NSString *name = nil;
+        NSArray<NSString *> *sourceRepos = @[];
         if ([entry isKindOfClass:[NSDictionary class]]) {
             name = LCUpdaterFollowTrimmedName(
                 ((NSDictionary *)entry)[@"appName"]);
+            sourceRepos = LCUpdaterFollowSanitizedSourceRepos(
+                ((NSDictionary *)entry)[@"sourceRepos"]);
         } else if ([entry isKindOfClass:[NSString class]]) {
             name = LCUpdaterFollowTrimmedName(entry);
         } else {
@@ -69,14 +105,94 @@ LCUpdaterSanitizedFollowedApps(id raw) {
             continue;
         }
         NSDictionary *existing = sanitized[key];
-        if (existing && (existing[@"appName"] || !name)) {
-            // Case-variant duplicate: the first entry wins, unless
-            // it has no name and this one does.
+        if (existing) {
+            // Case-variant duplicate: the first entry wins for
+            // the name, unless it has none and this one does;
+            // repo identities merge either way, so collapsing
+            // spellings never loses a recorded source.
+            NSMutableDictionary *merged =
+                [existing mutableCopy];
+            if (!merged[@"appName"] && name) {
+                merged[@"appName"] = name;
+            }
+            NSArray<NSString *> *unionRepos =
+                LCUpdaterFollowSanitizedSourceRepos(
+                    [(existing[@"sourceRepos"] ?: @[])
+                        arrayByAddingObjectsFromArray:sourceRepos]);
+            if (unionRepos.count) {
+                merged[@"sourceRepos"] = unionRepos;
+            } else {
+                [merged removeObjectForKey:@"sourceRepos"];
+            }
+            sanitized[key] = [merged copy];
             continue;
         }
-        sanitized[key] = name ? @{@"appName": name} : @{};
+        NSMutableDictionary *clean =
+            [NSMutableDictionary dictionary];
+        if (name) {
+            clean[@"appName"] = name;
+        }
+        if (sourceRepos.count) {
+            clean[@"sourceRepos"] = sourceRepos;
+        }
+        sanitized[key] = [clean copy];
     }
     return [sanitized copy];
+}
+
+BOOL LCUpdaterFollowVersionIsDownloadable(BOOL locked,
+                                          BOOL downloadRejected,
+                                          BOOL downloadURLAllowed) {
+    // The lock flag is deliberately not consulted (see header):
+    // post-unlock payloads keep lock:1 with real download URLs.
+    (void)locked;
+    return !downloadRejected && downloadURLAllowed;
+}
+
+BOOL LCUpdaterFollowBindingIdentityUsable(BOOL boundKeyInstalled,
+                                          BOOL libraryListsBoundKey) {
+    return !(boundKeyInstalled && libraryListsBoundKey);
+}
+
+BOOL LCUpdaterFollowSourceAppIncluded(
+    NSString *sourceBundleKey,
+    BOOL isGitHub,
+    NSString *gitHubFullName,
+    NSArray<NSString *> *wantedBundleKeys,
+    NSArray<NSString *> *storedSourceRepos,
+    BOOL boundToWantedKey) {
+    NSString *key = LCUpdaterFollowBundleKey(sourceBundleKey);
+    NSMutableSet<NSString *> *wanted = [NSMutableSet set];
+    for (id item in wantedBundleKeys ?: @[]) {
+        NSString *wantedKey = LCUpdaterFollowBundleKey(item);
+        if (wantedKey) {
+            [wanted addObject:wantedKey];
+        }
+    }
+    if (key && [wanted containsObject:key]) {
+        return YES;
+    }
+    if (boundToWantedKey) {
+        return YES;
+    }
+    if (!isGitHub || key) {
+        // A recorded repo listing another bundle was re-pointed
+        // at that app; only a blank bundle (suggestion gone
+        // after uninstall) still names the followed app.
+        return NO;
+    }
+    NSString *repo = LCUpdaterFollowTrimmedName(gitHubFullName);
+    if (!repo) {
+        return NO;
+    }
+    for (NSString *stored in
+         LCUpdaterFollowSanitizedSourceRepos(storedSourceRepos)) {
+        if ([stored caseInsensitiveCompare:repo] ==
+                NSOrderedSame) {
+            return YES;
+        }
+    }
+    return NO;
 }
 
 /// Defined below with the baseline-applying helpers.
