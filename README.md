@@ -80,7 +80,10 @@ install flow.
 - Encrypted sources (appstore XOR / ysign-wrapped) decode automatically;
   locked (paid) apps show **Unlock** instead of Install — enter your UDID
   and unlock code to redeem, then the source refreshes and the download
-  starts.
+  starts. Already unlocked for this UDID (for example a code redeemed
+  earlier)? Leave the code blank and tap **Unlock** to check without
+  consuming a code; the UDID and code only ever travel over HTTPS
+  (an http-configured source is fetched via its https variant).
 
 ### Downloads & installs
 

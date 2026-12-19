@@ -450,6 +450,122 @@ int main(void) {
                        @"com.example.app", @"1|2", nil)]]),
               "prune retains pending legacy mark canonically");
 
+        // F2: dedupe identity normalization. Respellings of the
+        // same version are one identity; a known different
+        // build is a different update.
+        CHECK([LCUpdaterFollowNotificationIdentifier(
+                  @"com.example.app", @"v2.0", @"20")
+                  isEqualToString:
+                      LCUpdaterFollowNotificationIdentifier(
+                          @"com.example.app", @"2.0.0", @"020.0")],
+              "v2.0 / 2.0.0 / build 020.0 normalize to one identity");
+        CHECK([LCUpdaterFollowNotificationIdentifier(
+                  @"com.example.app", @"2", nil)
+                  isEqualToString:@"follow:com.example.app|2.0|"],
+              "bare major version pads to two components");
+        CHECK(![LCUpdaterFollowNotificationIdentifier(
+                   @"com.example.app", @"2.0", @"21")
+                  isEqualToString:
+                      LCUpdaterFollowNotificationIdentifier(
+                          @"com.example.app", @"2.0", @"20")],
+              "known different build is a different identity");
+        CHECK([LCUpdaterCanonicalizedNotificationIdentifier(
+                  @"app:com.example.app|v2.0.0|020")
+                  isEqualToString:@"app:com.example.app|2.0|20"],
+              "legacy respelled mark canonicalizes normalized");
+        // Priority dedupe against legacy/respelled marks and
+        // build unknown -> known (and known -> unknown): no
+        // re-notify. A new build or version still notifies.
+        CHECK(LCUpdaterPriorityFollowCandidates(
+                  @[Candidate(@"com.example.app", @"2.0.0", @"20",
+                              YES, NO)],
+                  followed, @{},
+                  @[@"follow:com.example.app|v2.0|"]).count == 0,
+              "legacy v-spelled unknown-build mark dedupes known build");
+        CHECK(LCUpdaterPriorityFollowCandidates(
+                  @[Candidate(@"com.example.app", @"2.0", nil,
+                              YES, NO)],
+                  followed, @{},
+                  @[@"follow:com.example.app|2.0.0|20"]).count == 0,
+              "known-build mark dedupes later unknown build");
+        CHECK(LCUpdaterPriorityFollowCandidates(
+                  @[Candidate(@"com.example.app", @"2.0", @"21",
+                              YES, NO)],
+                  followed, @{},
+                  @[@"follow:com.example.app|v2.0|20"]).count == 1,
+              "new known build notifies past respelled mark");
+        CHECK(!LCUpdaterShouldNotifyOrdinarySet(
+                  YES, @[@"app:com.example.app|2.0.0|20"],
+                  @[@"app:com.example.app|v2.0|"]),
+              "ordinary seen legacy respelling dedupes");
+
+        // F1: baseline seeded from the newest downloadable
+        // version (2.0), not the locked newest (3.0): unlocking
+        // 3.0 alerts instead of comparing equal to its own
+        // baseline. In one wave, an unavailable newest does not
+        // hide an older downloadable update.
+        NSDictionary *downloadableBaseline = @{
+            @"com.example.app": @{@"version": @"2.0"},
+        };
+        CHECK(LCUpdaterPriorityFollowCandidates(
+                  @[Candidate(@"com.example.app", @"3.0", nil,
+                              NO, NO)],
+                  followed, downloadableBaseline, @[]).count == 1,
+              "unlocked formerly-locked version alerts past downloadable baseline");
+        LCUpdaterFollowCandidate *lockedNewest =
+            Candidate(@"com.example.app", @"3.0", nil, NO, NO);
+        lockedNewest.sourceDownloadUnavailable = YES;
+        NSArray *mixedWave = LCUpdaterPriorityFollowCandidates(
+            @[lockedNewest,
+              Candidate(@"com.example.app", @"2.1", nil, NO, NO)],
+            followed, downloadableBaseline, @[]);
+        CHECK(mixedWave.count == 1 &&
+                  [((LCUpdaterFollowCandidate *)mixedWave[0]).version
+                      isEqualToString:@"2.1"],
+              "unavailable newest does not hide downloadable update");
+
+        // F3a: an unavailable source-only candidate stays
+        // pending, so authoritative pruning keeps its ordinary
+        // seen mark while it is locked.
+        NSArray *unavailablePending =
+            LCUpdaterPendingAppIdentifiers(@[lockedNewest]);
+        CHECK([unavailablePending isEqual:
+                  @[@"app:com.example.app|3.0|"]],
+              "unavailable source-only candidate is pending");
+        NSArray *keptWhileLocked =
+            LCUpdaterOrdinarySeenIdentifiersAfterAuthoritativeEvaluation(
+                @[],
+                @[@"app:com.example.app|3.0|"],
+                unavailablePending, NO);
+        CHECK([keptWhileLocked isEqual:
+                  @[@"app:com.example.app|3.0|"]],
+              "prune keeps seen mark while version locked");
+
+        // F3b: priority-announced version disappears (ordinary
+        // mark pruned), returns after unfollow: the follow
+        // dedupe store still suppresses the ordinary re-fire,
+        // in respelled/unknown-build form too. A genuinely new
+        // version still fires.
+        NSArray *prunedAfterDisappear =
+            LCUpdaterOrdinarySeenIdentifiersAfterAuthoritativeEvaluation(
+                @[], @[@"app:com.example.app|2.0|20"], @[], NO);
+        CHECK(prunedAfterDisappear.count == 0,
+              "disappeared version ordinary mark pruned");
+        CHECK(LCUpdaterShouldNotifyOrdinarySet(
+                  YES, @[@"app:com.example.app|2.0|20"],
+                  prunedAfterDisappear),
+              "without follow store the return would re-fire");
+        CHECK(!LCUpdaterShouldNotifyOrdinarySetWithFollowNotified(
+                  YES, @[@"app:com.example.app|2.0.0|20"],
+                  prunedAfterDisappear,
+                  @[@"follow:com.example.app|v2.0|"]),
+              "follow store suppresses ordinary re-fire after unfollow");
+        CHECK(LCUpdaterShouldNotifyOrdinarySetWithFollowNotified(
+                  YES, @[@"app:com.example.app|2.1|21"],
+                  prunedAfterDisappear,
+                  @[@"follow:com.example.app|v2.0|20"]),
+              "new version fires past follow store");
+
         if (failures) {
             NSLog(@"%d follow policy test(s) failed", failures);
             return 1;

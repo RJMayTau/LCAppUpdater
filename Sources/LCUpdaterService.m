@@ -758,7 +758,11 @@ static NSString * const kUnlockedSourcesKey = @"LCAppUpdaterUnlockedSources";
         for (LCSourceApp *app in apps ?: @[]) {
             BOOL downloadable = NO;
             for (LCSourceVersion *version in app.versions ?: @[]) {
-                if (version.downloadURL) {
+                // A rejected download URL is present but
+                // unusable; counting it would mark the source
+                // unlocked on a payload that cannot download.
+                if (version.downloadURL &&
+                    !version.downloadRejected) {
                     downloadable = YES;
                     break;
                 }
@@ -2295,9 +2299,18 @@ static NSString * const kSourceHealthDefaultsKey =
         name = baseURL.host.length ? baseURL.host : LCLocalized(@"Unnamed Source");
     }
     status.name = name;
-    NSURL *unlockURL = LCSafeURL(json[@"unlockURL"], baseURL);
-    NSURL *payURL = LCSafeURL(json[@"payURL"], baseURL)
-        ?: LCSafeURL(json[@"buyUrl"], baseURL);
+    // A relative unlockURL/payURL resolves against the https
+    // variant of the source URL: resolved against an
+    // http-configured source it would inherit http and the
+    // unlock flow would refuse its own address. An absolute
+    // http unlockURL stays http (and refused) — only the
+    // relative form, which names no scheme of its own, takes
+    // the upgraded base.
+    NSURL *unlockBaseURL =
+        LCUpdaterUnlockHTTPSVariantURL(baseURL) ?: baseURL;
+    NSURL *unlockURL = LCSafeURL(json[@"unlockURL"], unlockBaseURL);
+    NSURL *payURL = LCSafeURL(json[@"payURL"], unlockBaseURL)
+        ?: LCSafeURL(json[@"buyUrl"], unlockBaseURL);
     status.unlockURL = unlockURL;
     status.payURL = payURL;
     NSMutableArray<LCSourceApp *> *apps = [NSMutableArray array];
@@ -2440,17 +2453,27 @@ static NSString * const kSourceHealthDefaultsKey =
                                 arguments:nil];
                 break;
             }
-            // The refetch URL is derived from the configured URL,
-            // so it lost the ?udid= the initial fetch carried;
-            // re-append it for an unlocked source (https only —
-            // the UDID never travels over http). Identity stays
-            // the configured URL either way.
+            // The refetch URL is derived from the configured
+            // URL, so it lost both the https upgrade and the
+            // ?udid= the initial unlocked fetch carried.
+            // Rebuild it as an unlock fetch (https variant +
+            // ?udid=): refetching an http-configured source
+            // over http without the UDID returned the locked
+            // payload, which then poisoned the unlocked cache.
+            // When no safe unlock fetch exists, fail instead of
+            // fetching locked bytes into the unlocked cache.
+            // Identity stays the configured URL either way.
             NSURL *refetchURL = refetch;
-            if (unlocked && LCUpdaterURLIsHTTPS(refetch)) {
-                refetchURL = LCUpdaterURLByAppendingUDID(
+            if (unlocked) {
+                refetchURL = LCUpdaterUnlockFetchURL(
                     refetch, forcedUDID.length ? forcedUDID
-                                                : [self deviceUDID])
-                    ?: refetch;
+                                                : [self deviceUDID]);
+                if (!refetchURL) {
+                    decodeFailure = [self errorWithCode:3
+                        messageKey:@"This wrapped source could not be re-fetched without its signature."
+                         arguments:nil];
+                    break;
+                }
             }
             NSHTTPURLResponse *reResponse = nil; NSError *reError = nil;
             NSData *reData = [self fetchJSONSourceURL:refetchURL
@@ -3189,7 +3212,11 @@ static NSString * const kSourceHealthDefaultsKey =
                 }
                 BOOL downloadable = NO;
                 for (LCSourceVersion *version in candidate.versions) {
-                    if (version.downloadURL) { downloadable = YES; break; }
+                    if (version.downloadURL &&
+                        !version.downloadRejected) {
+                        downloadable = YES;
+                        break;
+                    }
                 }
                 if (!downloadable) { lockedApp = candidate; break; }
             }

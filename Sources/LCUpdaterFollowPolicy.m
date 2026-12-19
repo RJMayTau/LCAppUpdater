@@ -205,6 +205,108 @@ static NSString *LCUpdaterIdentityFromComponents(
         [parts componentsJoinedByString:@"|"]];
 }
 
+/// Normalized version/build component for dedupe identity.
+/// Clean numeric spellings collapse the way the shared version
+/// comparator equates them: a leading "v" before a digit is
+/// dropped, numeric components lose leading zeros, trailing
+/// zero components drop (a version keeps at least two
+/// components, a build at least one, so "v2.0" / "2" / "2.0.0"
+/// are all "2.0" and build "020.0" is "20"), and a clean
+/// suffix is lowercased behind "-" ("2.0-Beta" is "2.0-beta").
+/// Anything else (non-numeric text, a suffix carrying identity
+/// separators or other punctuation) keeps its exact trimmed
+/// spelling, so crafted components neither collide with a
+/// different update nor change shape under normalization.
+static NSString *LCUpdaterNormalizedVersionComponent(
+    NSString *value, BOOL isBuild) {
+    NSString *text = LCUpdaterFollowTrimmedName(value) ?: @"";
+    if (text.length > 1 &&
+        ([text characterAtIndex:0] == 'v' ||
+         [text characterAtIndex:0] == 'V')) {
+        unichar next = [text characterAtIndex:1];
+        if (next >= '0' && next <= '9') {
+            text = [text substringFromIndex:1];
+        }
+    }
+    NSUInteger length = text.length;
+    if (!length) {
+        return @"";
+    }
+    unichar first = [text characterAtIndex:0];
+    if (first < '0' || first > '9') {
+        return text;
+    }
+    NSMutableArray<NSString *> *components =
+        [NSMutableArray array];
+    NSUInteger i = 0;
+    while (i < length) {
+        unichar ch = [text characterAtIndex:i];
+        if (ch < '0' || ch > '9') {
+            break;
+        }
+        NSUInteger start = i;
+        while (i < length) {
+            unichar digit = [text characterAtIndex:i];
+            if (digit < '0' || digit > '9') {
+                break;
+            }
+            i++;
+        }
+        NSString *component =
+            [text substringWithRange:NSMakeRange(start, i - start)];
+        while (component.length > 1 &&
+               [component characterAtIndex:0] == '0') {
+            component = [component substringFromIndex:1];
+        }
+        [components addObject:component];
+        if (i < length && [text characterAtIndex:i] == '.') {
+            // A dot only separates when a digit follows; "2..1"
+            // and "2." leave the rest to the suffix check below.
+            if (i + 1 < length) {
+                unichar after = [text characterAtIndex:i + 1];
+                if (after >= '0' && after <= '9') {
+                    i++;
+                    continue;
+                }
+            }
+            break;
+        }
+        break;
+    }
+    NSString *suffix = @"";
+    if (i < length) {
+        NSString *rest = [text substringFromIndex:i];
+        // Only a clean suffix normalizes; anything carrying
+        // separators/punctuation outside the comparator's own
+        // suffix shape keeps the exact spelling.
+        NSCharacterSet *clean = [NSCharacterSet
+            characterSetWithCharactersInString:
+                @"abcdefghijklmnopqrstuvwxyz"
+                @"ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+                @"0123456789.-+_ "];
+        if ([rest rangeOfCharacterFromSet:
+                [clean invertedSet]].location != NSNotFound) {
+            return LCUpdaterFollowTrimmedName(value) ?: @"";
+        }
+        suffix = [[rest stringByTrimmingCharactersInSet:
+            [NSCharacterSet characterSetWithCharactersInString:
+                @".-+_ "]] lowercaseString];
+    }
+    NSUInteger minimum = isBuild ? 1 : 2;
+    while (components.count > minimum &&
+           [components.lastObject isEqualToString:@"0"]) {
+        [components removeLastObject];
+    }
+    while (components.count < minimum) {
+        [components addObject:@"0"];
+    }
+    NSString *normalized =
+        [components componentsJoinedByString:@"."];
+    return suffix.length
+        ? [NSString stringWithFormat:@"%@-%@", normalized, suffix]
+        : normalized;
+}
+
 /// The pre-escaping identity spelling (raw version/build, padded
 /// or crafted), still recognized as the same update so a stored
 /// mark from before escaping dedupes instead of re-notifying.
@@ -229,8 +331,8 @@ static NSString *LCUpdaterFollowIdentity(NSString *prefix,
     }
     return LCUpdaterIdentityFromComponents(prefix, @[
         key,
-        LCUpdaterFollowTrimmedName(version) ?: @"",
-        LCUpdaterFollowTrimmedName(buildVersion) ?: @"",
+        LCUpdaterNormalizedVersionComponent(version, NO),
+        LCUpdaterNormalizedVersionComponent(buildVersion, YES),
     ]);
 }
 
@@ -250,7 +352,7 @@ NSString *LCUpdaterOrdinaryAppIdentifier(
 
 NSString *LCUpdaterPluginUpdateIdentifier(NSString *version) {
     return LCUpdaterIdentityFromComponents(@"plugin", @[
-        LCUpdaterFollowTrimmedName(version) ?: @"",
+        LCUpdaterNormalizedVersionComponent(version, NO),
     ]);
 }
 
@@ -323,12 +425,157 @@ NSString *LCUpdaterCanonicalizedNotificationIdentifier(
     if ([prefix isEqualToString:@"tweak"]) {
         return LCUpdaterIdentityFromComponents(@"tweak", @[
             components[0],
-            LCUpdaterFollowTrimmedName(components[1]) ?: @"",
+            LCUpdaterNormalizedVersionComponent(components[1], NO),
             (LCUpdaterFollowTrimmedName(components[2]) ?: @"")
                 .lowercaseString,
         ]);
     }
     return identifier;
+}
+
+static NSSet<NSString *> *LCUpdaterFollowIdentifierSet(
+    NSArray<NSString *> *identifiers) {
+    NSMutableSet<NSString *> *set = [NSMutableSet set];
+    for (id identifier in identifiers ?: @[]) {
+        if ([identifier isKindOfClass:[NSString class]] &&
+            [(NSString *)identifier length]) {
+            [set addObject:identifier];
+        }
+    }
+    return set;
+}
+
+/// Canonical spellings of a stored identifier list, for writing
+/// a seen set back: legacy respellings ("v2.0", "2.0.0", padded)
+/// are rewritten once instead of accumulating beside the
+/// current spelling.
+static NSMutableSet<NSString *> *LCUpdaterCanonicalIdentifierSet(
+    NSArray<NSString *> *identifiers) {
+    NSMutableSet<NSString *> *set = [NSMutableSet set];
+    for (NSString *identifier in
+         LCUpdaterFollowIdentifierSet(identifiers)) {
+        NSString *canonical =
+            LCUpdaterCanonicalizedNotificationIdentifier(identifier);
+        if (canonical.length) {
+            [set addObject:canonical];
+        }
+    }
+    return set;
+}
+
+/// Split an identifier into prefix + decoded components. NO for
+/// an unknown prefix or an ambiguous component count (a legacy
+/// crafted '|' inside a component), where only the legacy
+/// spelling comparison below can match.
+static BOOL LCUpdaterParseNotificationIdentifier(
+    NSString *identifier, NSString **outPrefix,
+    NSArray<NSString *> **outComponents) {
+    NSRange colon = [identifier rangeOfString:@":"];
+    if (colon.location == NSNotFound) {
+        return NO;
+    }
+    NSString *prefix = [identifier substringToIndex:colon.location];
+    NSArray<NSString *> *raw = [[identifier
+        substringFromIndex:colon.location + 1]
+        componentsSeparatedByString:@"|"];
+    BOOL known = ([prefix isEqualToString:@"plugin"] &&
+                  raw.count == 1) ||
+        (([prefix isEqualToString:@"app"] ||
+          [prefix isEqualToString:@"follow"] ||
+          [prefix isEqualToString:@"tweak"]) && raw.count == 3);
+    if (!known) {
+        return NO;
+    }
+    NSMutableArray<NSString *> *components = [NSMutableArray array];
+    for (NSString *component in raw) {
+        [components addObject:
+            LCUpdaterUnescapedIdentityComponent(component)];
+    }
+    if (outPrefix) {
+        *outPrefix = prefix;
+    }
+    if (outComponents) {
+        *outComponents = components;
+    }
+    return YES;
+}
+
+/// YES when two identifiers name the same update: same prefix
+/// and bundle/path, normalized version equal, and build equal
+/// or unknown on either side (build unknown -> known is the
+/// same update learning its build, not a new one; two known
+/// different builds are different updates). Legacy spellings
+/// (unescaped, padded, "v2.0" / "2.0.0" respellings) match the
+/// current identity, so a stored mark from before
+/// normalization dedupes instead of re-notifying.
+static BOOL LCUpdaterNotificationIdentifiersEquivalent(
+    NSString *a, NSString *b) {
+    if ([a isEqualToString:b]) {
+        return YES;
+    }
+    NSString *prefixA = nil, *prefixB = nil;
+    NSArray<NSString *> *componentsA = nil, *componentsB = nil;
+    if (!LCUpdaterParseNotificationIdentifier(a, &prefixA,
+                                              &componentsA) ||
+        !LCUpdaterParseNotificationIdentifier(b, &prefixB,
+                                              &componentsB)) {
+        return [a isEqualToString:
+                    LCUpdaterLegacySpellingOfIdentifier(b)] ||
+            [b isEqualToString:
+                    LCUpdaterLegacySpellingOfIdentifier(a)];
+    }
+    if (![prefixA isEqualToString:prefixB]) {
+        return NO;
+    }
+    if ([prefixA isEqualToString:@"plugin"]) {
+        return [LCUpdaterNormalizedVersionComponent(
+                    componentsA[0], NO)
+            isEqualToString:LCUpdaterNormalizedVersionComponent(
+                                componentsB[0], NO)];
+    }
+    if ([prefixA isEqualToString:@"tweak"]) {
+        return [componentsA[0] isEqualToString:componentsB[0]] &&
+            [LCUpdaterNormalizedVersionComponent(componentsA[1], NO)
+                isEqualToString:
+                    LCUpdaterNormalizedVersionComponent(
+                        componentsB[1], NO)] &&
+            [(LCUpdaterFollowTrimmedName(componentsA[2]) ?: @"")
+                    .lowercaseString
+                isEqualToString:
+                    (LCUpdaterFollowTrimmedName(componentsB[2]) ?: @"")
+                        .lowercaseString];
+    }
+    NSString *buildA =
+        LCUpdaterNormalizedVersionComponent(componentsA[2], YES);
+    NSString *buildB =
+        LCUpdaterNormalizedVersionComponent(componentsB[2], YES);
+    return [LCUpdaterFollowBundleKey(componentsA[0])
+               isEqualToString:
+                   LCUpdaterFollowBundleKey(componentsB[0]) ?: @""] &&
+        [LCUpdaterNormalizedVersionComponent(componentsA[1], NO)
+            isEqualToString:LCUpdaterNormalizedVersionComponent(
+                                componentsB[1], NO)] &&
+        (!buildA.length || !buildB.length ||
+         [buildA isEqualToString:buildB]);
+}
+
+/// YES when `stored` already marks this update, in canonical,
+/// legacy or respelled form, with an unknown build either side
+/// counting as the same update.
+static BOOL LCUpdaterIdentifierSetContainsUpdate(
+    NSSet<NSString *> *stored, NSString *identifier) {
+    if ([stored containsObject:identifier] ||
+        [stored containsObject:
+            LCUpdaterLegacySpellingOfIdentifier(identifier)]) {
+        return YES;
+    }
+    for (NSString *mark in stored) {
+        if (LCUpdaterNotificationIdentifiersEquivalent(mark,
+                                                       identifier)) {
+            return YES;
+        }
+    }
+    return NO;
 }
 
 NSArray<LCUpdaterFollowCandidate *> *LCUpdaterPriorityFollowCandidates(
@@ -366,7 +613,12 @@ NSArray<LCUpdaterFollowCandidate *> *LCUpdaterPriorityFollowCandidates(
         NSString *legacyIdentifier = LCUpdaterLegacyFollowIdentity(
             @"follow", candidate.bundleIdentifier, candidate.version,
             candidate.buildVersion);
-        if (!identifier || [notified containsObject:identifier] ||
+        // Dedupe by equivalence, not exact string: a stored mark
+        // spelled "v2.0" / "2.0.0", or with the build unknown
+        // when first announced, is this same update.
+        if (!identifier ||
+            LCUpdaterIdentifierSetContainsUpdate(notified,
+                                                 identifier) ||
             (legacyIdentifier &&
              [notified containsObject:legacyIdentifier])) {
             continue;
@@ -414,7 +666,9 @@ NSArray<NSString *> *LCUpdaterOrdinaryVisibleAppIdentifiers(
         NSString *identifier = LCUpdaterOrdinaryAppIdentifier(
             candidate.bundleIdentifier, candidate.version,
             candidate.buildVersion);
-        if (identifier && ![identifiers containsObject:identifier]) {
+        if (identifier &&
+            !LCUpdaterIdentifierSetContainsUpdate(
+                [NSSet setWithArray:identifiers], identifier)) {
             [identifiers addObject:identifier];
         }
     }
@@ -425,63 +679,88 @@ NSArray<NSString *> *LCUpdaterPendingAppIdentifiers(
     NSArray<LCUpdaterFollowCandidate *> *candidates) {
     NSMutableArray<NSString *> *identifiers = [NSMutableArray array];
     for (LCUpdaterFollowCandidate *candidate in candidates ?: @[]) {
+        // Source-only candidates are pending too, unavailable
+        // (locked) ones included: their priority post marks the
+        // ordinary seen set, and pruning must keep that mark
+        // while the source version is current or merely locked
+        // (else installing + unfollowing, or unlocking after an
+        // unfollow, renotifies the same version ordinarily).
+        // They are never ordinary-visible.
         if (![candidate isKindOfClass:[LCUpdaterFollowCandidate class]] ||
-            !candidate.installed || candidate.selfPlugin) {
+            candidate.selfPlugin) {
             continue;
         }
         NSString *identifier = LCUpdaterOrdinaryAppIdentifier(
             candidate.bundleIdentifier, candidate.version,
             candidate.buildVersion);
-        if (identifier && ![identifiers containsObject:identifier]) {
+        if (identifier &&
+            !LCUpdaterIdentifierSetContainsUpdate(
+                [NSSet setWithArray:identifiers], identifier)) {
             [identifiers addObject:identifier];
         }
     }
     return [identifiers copy];
 }
 
-static NSSet<NSString *> *LCUpdaterFollowIdentifierSet(
-    NSArray<NSString *> *identifiers) {
-    NSMutableSet<NSString *> *set = [NSMutableSet set];
-    for (id identifier in identifiers ?: @[]) {
-        if ([identifier isKindOfClass:[NSString class]] &&
-            [(NSString *)identifier length]) {
-            [set addObject:identifier];
+NSArray<NSString *> *
+LCUpdaterOrdinaryNewIdentifiersWithFollowNotified(
+    NSArray<NSString *> *visibleIdentifiers,
+    NSArray<NSString *> *seenIdentifiers,
+    NSArray<NSString *> *followNotifiedIdentifiers) {
+    NSMutableSet<NSString *> *seen =
+        [LCUpdaterFollowIdentifierSet(seenIdentifiers) mutableCopy];
+    // A priority-announced version is never new ordinarily:
+    // its follow-store mark counts as seen even when the
+    // ordinary mark was pruned while the version had
+    // disappeared/locked and the app was unfollowed meanwhile.
+    // The follow store is never pruned, so this cannot go
+    // stale the way the ordinary mark did.
+    for (NSString *identifier in
+         LCUpdaterFollowIdentifierSet(followNotifiedIdentifiers)) {
+        if ([identifier hasPrefix:@"follow:"]) {
+            [seen addObject:[@"app:" stringByAppendingString:
+                [identifier substringFromIndex:
+                    @"follow:".length]]];
         }
     }
-    return set;
-}
-
-/// YES when `stored` already marks this update, in canonical or
-/// legacy (unescaped) spelling.
-static BOOL LCUpdaterIdentifierSetContainsUpdate(
-    NSSet<NSString *> *stored, NSString *identifier) {
-    return [stored containsObject:identifier] ||
-        [stored containsObject:
-            LCUpdaterLegacySpellingOfIdentifier(identifier)];
+    NSMutableArray<NSString *> *fresh = [NSMutableArray array];
+    for (NSString *identifier in
+         LCUpdaterFollowIdentifierSet(visibleIdentifiers)) {
+        if (!LCUpdaterIdentifierSetContainsUpdate(seen, identifier) &&
+            !LCUpdaterIdentifierSetContainsUpdate(
+                [NSSet setWithArray:fresh], identifier)) {
+            [fresh addObject:
+                LCUpdaterCanonicalizedNotificationIdentifier(
+                    identifier)];
+        }
+    }
+    return [fresh sortedArrayUsingSelector:@selector(compare:)];
 }
 
 NSArray<NSString *> *LCUpdaterOrdinaryNewIdentifiers(
     NSArray<NSString *> *visibleIdentifiers,
     NSArray<NSString *> *seenIdentifiers) {
-    NSSet<NSString *> *seen =
-        LCUpdaterFollowIdentifierSet(seenIdentifiers);
-    NSMutableArray<NSString *> *fresh = [NSMutableArray array];
-    for (NSString *identifier in
-         LCUpdaterFollowIdentifierSet(visibleIdentifiers)) {
-        if (!LCUpdaterIdentifierSetContainsUpdate(seen, identifier)) {
-            [fresh addObject:identifier];
-        }
-    }
-    return [fresh sortedArrayUsingSelector:@selector(compare:)];
+    return LCUpdaterOrdinaryNewIdentifiersWithFollowNotified(
+        visibleIdentifiers, seenIdentifiers, nil);
+}
+
+BOOL LCUpdaterShouldNotifyOrdinarySetWithFollowNotified(
+    BOOL enabled,
+    NSArray<NSString *> *visibleIdentifiers,
+    NSArray<NSString *> *seenIdentifiers,
+    NSArray<NSString *> *followNotifiedIdentifiers) {
+    return enabled &&
+        LCUpdaterOrdinaryNewIdentifiersWithFollowNotified(
+            visibleIdentifiers, seenIdentifiers,
+            followNotifiedIdentifiers).count > 0;
 }
 
 BOOL LCUpdaterShouldNotifyOrdinarySet(
     BOOL enabled,
     NSArray<NSString *> *visibleIdentifiers,
     NSArray<NSString *> *seenIdentifiers) {
-    return enabled &&
-        LCUpdaterOrdinaryNewIdentifiers(visibleIdentifiers,
-                                        seenIdentifiers).count > 0;
+    return LCUpdaterShouldNotifyOrdinarySetWithFollowNotified(
+        enabled, visibleIdentifiers, seenIdentifiers, nil);
 }
 
 /// Previously seen marks that are still pending, kept in
@@ -497,7 +776,9 @@ static NSMutableSet<NSString *> *LCUpdaterRetainedSeenIdentifiers(
          LCUpdaterFollowIdentifierSet(pendingIdentifiers)) {
         if (LCUpdaterIdentifierSetContainsUpdate(previous,
                                                  identifier)) {
-            [seen addObject:identifier];
+            [seen addObject:
+                LCUpdaterCanonicalizedNotificationIdentifier(
+                    identifier)];
         }
     }
     return seen;
@@ -510,7 +791,7 @@ NSArray<NSString *> *LCUpdaterOrdinarySeenIdentifiersAfterNotify(
     NSMutableSet<NSString *> *seen = LCUpdaterRetainedSeenIdentifiers(
         previousSeenIdentifiers, pendingIdentifiers);
     [seen unionSet:
-        LCUpdaterFollowIdentifierSet(visibleIdentifiers)];
+        LCUpdaterCanonicalIdentifierSet(visibleIdentifiers)];
     return [seen.allObjects sortedArrayUsingSelector:@selector(compare:)];
 }
 
@@ -524,7 +805,7 @@ LCUpdaterOrdinarySeenIdentifiersAfterAuthoritativeEvaluation(
         previousSeenIdentifiers, pendingIdentifiers);
     if (markVisibleSeen) {
         [seen unionSet:
-            LCUpdaterFollowIdentifierSet(visibleIdentifiers)];
+            LCUpdaterCanonicalIdentifierSet(visibleIdentifiers)];
     }
     return [seen.allObjects sortedArrayUsingSelector:@selector(compare:)];
 }
@@ -533,9 +814,9 @@ NSArray<NSString *> *LCUpdaterOrdinarySeenIdentifiersAfterPriorityNotify(
     NSArray<NSString *> *previousSeenIdentifiers,
     NSArray<NSString *> *priorityOrdinaryIdentifiers) {
     NSMutableSet<NSString *> *seen =
-        [LCUpdaterFollowIdentifierSet(previousSeenIdentifiers)
-            mutableCopy];
+        LCUpdaterCanonicalIdentifierSet(previousSeenIdentifiers);
     [seen unionSet:
-        LCUpdaterFollowIdentifierSet(priorityOrdinaryIdentifiers)];
+        LCUpdaterCanonicalIdentifierSet(
+            priorityOrdinaryIdentifiers)];
     return [seen.allObjects sortedArrayUsingSelector:@selector(compare:)];
 }

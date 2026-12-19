@@ -136,6 +136,30 @@ int main(void) {
                   @" ") == nil,
               @"blank udid has no unlock fetch URL");
 
+        // U1: a ysign refetch derived from an http-configured
+        // source (signature already stripped, other query kept)
+        // is rebuilt as an unlock fetch: https variant + udid,
+        // never http without the UDID (locked payload poisoning
+        // the unlocked cache).
+        Check([LCUpdaterUnlockFetchURL(
+                   [NSURL URLWithString:
+                       @"http://example.com/appstore?channel=paid"],
+                   @"UDID1").absoluteString
+                  isEqualToString:
+                      @"https://example.com/appstore?channel=paid&udid=UDID1"],
+              @"ysign refetch upgrades http and carries udid");
+        // A relative unlockURL resolves against the https
+        // variant of an http-configured source, not http.
+        NSURL *relativeUnlock = [NSURL
+            URLWithString:@"/unlock.php?udid="
+            relativeToURL:LCUpdaterUnlockHTTPSVariantURL(
+                [NSURL URLWithString:
+                    @"http://example.com/appstore"])].absoluteURL;
+        Check([relativeUnlock.absoluteString
+                  isEqualToString:
+                      @"https://example.com/unlock.php?udid="],
+              @"relative unlockURL resolves against https variant");
+
         // UDID-only recovery decision.
         Check(LCUpdaterUnlockRecoveryShouldMark(YES, NO),
               @"recovery marks when target app downloadable");

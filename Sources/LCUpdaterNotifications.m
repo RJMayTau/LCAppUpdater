@@ -413,15 +413,29 @@ static NSString *LCUpdaterTrimmedVersionComponent(NSString *value) {
     return trimmed.length ? trimmed : nil;
 }
 
+/// A library app's newest version can actually be downloaded:
+/// not locked, an allowed download URL present. A rejected
+/// download URL is present-but-unusable, never downloadable.
+static BOOL LCUpdaterLibraryAppIsDownloadable(LCSourceApp *app) {
+    return !app.locked && app.latestVersion.downloadURL &&
+        !app.latestVersion.downloadRejected;
+}
+
 /// Newest source version of a bundle ID across the snapshot
-/// library, or nil when no source carries it. Version order is
-/// the shared comparator; ties keep the first source's spelling.
-/// Nil when ANY library source for the bundle is LCAppUpdater's
-/// own repo: picking the next mirror instead would defeat the
-/// self-plugin exclusion (the plugin update is announced by the
-/// self-update check, never as a followed app).
+/// library, or nil when no source carries it. With
+/// `downloadableOnly`, only downloadable newest versions count
+/// (baseline seeding / alert selection: a locked newest version
+/// must neither seed the baseline — that would suppress its
+/// own alert once unlocked — nor hide an older downloadable
+/// version). Version order is the shared comparator; ties keep
+/// the first source's spelling. Nil when ANY library source
+/// for the bundle is LCAppUpdater's own repo: picking the next
+/// mirror instead would defeat the self-plugin exclusion (the
+/// plugin update is announced by the self-update check, never
+/// as a followed app).
 static LCSourceApp *LCUpdaterNewestLibraryAppForBundleKey(
-    LCUpdaterSnapshot *snapshot, NSString *bundleKey) {
+    LCUpdaterSnapshot *snapshot, NSString *bundleKey,
+    BOOL downloadableOnly) {
     LCSourceApp *best = nil;
     for (LCSourceApp *app in snapshot.library ?: @[]) {
         if (![LCUpdaterFollowBundleKey(app.bundleIdentifier)
@@ -431,6 +445,10 @@ static LCSourceApp *LCUpdaterNewestLibraryAppForBundleKey(
         if (LCUpdaterAppMatchIsSelfPlugin(app.gitHubFullName,
                 app.sourceURL.absoluteString)) {
             return nil;
+        }
+        if (downloadableOnly &&
+            !LCUpdaterLibraryAppIsDownloadable(app)) {
+            continue;
         }
         if (!LCUpdaterTrimmedVersionComponent(
                 app.latestVersion.version)) {
@@ -507,9 +525,15 @@ void LCUpdaterSeedFollowBaselineForBundleIdentifier(
     // Seed even when installed: the policy only applies the
     // baseline to source-only candidates, so a pending installed
     // update still alerts, and uninstalling later does not
-    // re-alert the version current at follow time.
+    // re-alert the version current at follow time. Seed from
+    // the newest *downloadable* version only: seeding from a
+    // locked/undownloadable newest version made that version
+    // the baseline, so unlocking it later never alerted (not
+    // strictly newer than itself). With nothing downloadable
+    // there is no seed (an existing baseline is left alone):
+    // the locked version alerts once it becomes downloadable.
     LCSourceApp *newest =
-        LCUpdaterNewestLibraryAppForBundleKey(snapshot, key);
+        LCUpdaterNewestLibraryAppForBundleKey(snapshot, key, YES);
     if (!newest) {
         return;
     }
@@ -727,33 +751,64 @@ static void LCUpdaterEvaluateUpdateNotificationNow(void) {
             continue;
         }
         LCSourceApp *newest =
-            LCUpdaterNewestLibraryAppForBundleKey(snapshot, key);
+            LCUpdaterNewestLibraryAppForBundleKey(snapshot, key, NO);
         if (!newest) {
             continue;
         }
-        // A newest source version that cannot be downloaded yet
-        // (locked/paid, rejected download, no download URL) is
-        // not announced and burns no dedupe: the same version
-        // alerts once unlocking/a fixed source makes it
-        // downloadable. No fallback to an older mirror version —
-        // the newest version is the news.
-        if (newest.locked ||
-            newest.latestVersion.downloadRejected ||
-            !newest.latestVersion.downloadURL) {
-            continue;
+        LCSourceApp *downloadable =
+            LCUpdaterNewestLibraryAppForBundleKey(snapshot, key, YES);
+        // The alert candidate is the newest downloadable
+        // version: a locked newest version must not hide an
+        // older downloadable update. When the newest overall
+        // cannot be downloaded yet (locked/paid, rejected
+        // download, no download URL) it is still emitted,
+        // flagged unavailable: the policy skips it for priority
+        // without burning dedupe or claiming the bundle (the
+        // same version alerts once unlocking/a fixed source
+        // makes it downloadable), and it stays pending so an
+        // ordinary seen mark survives while it is locked.
+        NSMutableArray<LCSourceApp *> *sourceApps =
+            [NSMutableArray array];
+        if (downloadable) {
+            [sourceApps addObject:downloadable];
         }
-        LCUpdaterFollowCandidate *candidate =
-            [[LCUpdaterFollowCandidate alloc] init];
-        candidate.bundleIdentifier = newest.bundleIdentifier;
-        candidate.appName = newest.name.length
-            ? newest.name
-            : (followedApps[key][@"appName"] ?: key);
-        candidate.version = LCUpdaterTrimmedVersionComponent(
-            newest.latestVersion.version) ?: @"";
-        candidate.buildVersion = LCUpdaterTrimmedVersionComponent(
-            newest.latestVersion.buildVersion);
-        candidate.installed = NO;
-        [candidates addObject:candidate];
+        if (newest != downloadable &&
+            !LCUpdaterLibraryAppIsDownloadable(newest)) {
+            NSString *newestIdentity = LCUpdaterOrdinaryAppIdentifier(
+                newest.bundleIdentifier,
+                newest.latestVersion.version,
+                newest.latestVersion.buildVersion);
+            NSString *downloadableIdentity = downloadable
+                ? LCUpdaterOrdinaryAppIdentifier(
+                      downloadable.bundleIdentifier,
+                      downloadable.latestVersion.version,
+                      downloadable.latestVersion.buildVersion)
+                : nil;
+            // A locked mirror of the downloadable version is
+            // the same update, not a second pending candidate.
+            if (!downloadableIdentity ||
+                ![newestIdentity isEqualToString:
+                      downloadableIdentity]) {
+                [sourceApps addObject:newest];
+            }
+        }
+        for (LCSourceApp *sourceApp in sourceApps) {
+            LCUpdaterFollowCandidate *candidate =
+                [[LCUpdaterFollowCandidate alloc] init];
+            candidate.bundleIdentifier = sourceApp.bundleIdentifier;
+            candidate.appName = sourceApp.name.length
+                ? sourceApp.name
+                : (followedApps[key][@"appName"] ?: key);
+            candidate.version = LCUpdaterTrimmedVersionComponent(
+                sourceApp.latestVersion.version) ?: @"";
+            candidate.buildVersion =
+                LCUpdaterTrimmedVersionComponent(
+                    sourceApp.latestVersion.buildVersion);
+            candidate.installed = NO;
+            candidate.sourceDownloadUnavailable =
+                !LCUpdaterLibraryAppIsDownloadable(sourceApp);
+            [candidates addObject:candidate];
+        }
     }
 
     NSArray<LCUpdaterFollowCandidate *> *priorityCandidates =
@@ -780,25 +835,11 @@ static void LCUpdaterEvaluateUpdateNotificationNow(void) {
         [visibleIdentifiers addObject:
             LCUpdaterPluginUpdateIdentifier(plugin.version)];
     }
+    // Pending includes source-only candidates, unavailable
+    // (locked) ones too, so pruning keeps their ordinary seen
+    // marks while they are current or merely locked.
     NSMutableArray<NSString *> *pendingIdentifiers =
         [LCUpdaterPendingAppIdentifiers(candidates) mutableCopy];
-    // Source-only followed candidates are pending too: their
-    // priority post marks the ordinary seen set, and pruning must
-    // keep that mark while the source version is current (else
-    // installing + unfollowing the same version renotifies
-    // ordinarily). They are never ordinary-visible.
-    for (LCUpdaterFollowCandidate *candidate in candidates) {
-        if (candidate.installed || candidate.selfPlugin) {
-            continue;
-        }
-        NSString *identifier = LCUpdaterOrdinaryAppIdentifier(
-            candidate.bundleIdentifier, candidate.version,
-            candidate.buildVersion);
-        if (identifier &&
-            ![pendingIdentifiers containsObject:identifier]) {
-            [pendingIdentifiers addObject:identifier];
-        }
-    }
     [pendingIdentifiers addObjectsFromArray:tweakIdentifiers];
     if (pluginUpdate) {
         [pendingIdentifiers addObject:
@@ -808,8 +849,14 @@ static void LCUpdaterEvaluateUpdateNotificationNow(void) {
     NSArray<NSString *> *seenIdentifiers =
         LCUpdaterOrdinarySeenIdentifiers();
     BOOL ordinaryEnabled = LCUpdaterNotifyUpdatesEnabled();
-    BOOL ordinaryShouldNotify = LCUpdaterShouldNotifyOrdinarySet(
-        ordinaryEnabled, visibleIdentifiers, seenIdentifiers);
+    // Consult the follow dedupe store too: a priority-announced
+    // version whose ordinary mark was pruned while it had
+    // disappeared/locked must not re-fire ordinarily when it
+    // returns after an unfollow.
+    BOOL ordinaryShouldNotify =
+        LCUpdaterShouldNotifyOrdinarySetWithFollowNotified(
+            ordinaryEnabled, visibleIdentifiers, seenIdentifiers,
+            LCUpdaterFollowNotifiedIdentifiers());
 
     if (LCUpdaterUpdateSetIsAuthoritative(snapshot)) {
         // Authoritative wave (every leg succeeded): prune the

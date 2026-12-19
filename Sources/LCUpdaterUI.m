@@ -5426,8 +5426,13 @@ static void LCUpdaterPresentUnlock(UIViewController *host,
     card.onUnlock = ^(NSString *udid, NSString *code) {
         UIViewController *controller = weakHost;
         if (!controller) { return; }
+        // Blank code is the UDID-only recovery check, not a
+        // code redemption; the waiting card says which.
         UIViewController *wait = LCUpdaterMakeWaitingCard(
-            LCLocalized(@"Unlocking"), LCLocalized(@"Checking unlock code…"));
+            LCLocalized(@"Unlocking"),
+            code.length
+                ? LCLocalized(@"Checking unlock code…")
+                : LCLocalized(@"Checking whether this UDID is already unlocked…"));
         LCUpdaterPresentWaitingAlert(controller, wait, ^{
             // Shared post-unlock continuation (redeem or UDID-only
             // recovery): refresh only this source; the fetch now
@@ -5556,7 +5561,7 @@ static void LCUpdaterPresentUnlock(UIViewController *host,
                     LCUpdaterDismissWaitingAlert(wait, ^{
                         UIAlertController *failed = [UIAlertController
                             alertControllerWithTitle:LCLocalized(@"Unlock Failed")
-                                             message:LCLocalized(@"This UDID is not unlocked for this source yet. Enter an unlock code to continue.")
+                                             message:LCLocalized(@"Could not confirm this UDID is unlocked for this source. Enter an unlock code to continue, or try again.")
                                       preferredStyle:UIAlertControllerStyleAlert];
                         [failed addAction:[UIAlertAction
                             actionWithTitle:LCLocalized(@"OK")
@@ -14312,7 +14317,11 @@ static NSString *LCUpdaterBrowseEntryStableKey(LCSourceApp *app) {
                                    forAxis:UILayoutConstraintAxisHorizontal];
     [_errorLabel setContentCompressionResistancePriority:UILayoutPriorityRequired
                                                  forAxis:UILayoutConstraintAxisVertical];
-    _errorRetryButton = [UIButton buttonWithType:UIButtonTypeSystem];
+    // Expanded hit button: the pill is 36pt tall visually, but
+    // touches land in the 44pt region like the other compact
+    // controls (the root view reroutes plain-area touches).
+    _errorRetryButton =
+        [LCUpdaterExpandedHitButton buttonWithType:UIButtonTypeSystem];
     _errorRetryButton.translatesAutoresizingMaskIntoConstraints = NO;
     UIButtonConfiguration *retryConfig = [UIButtonConfiguration grayButtonConfiguration];
     retryConfig.cornerStyle = UIButtonConfigurationCornerStyleCapsule;

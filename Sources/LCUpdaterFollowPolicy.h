@@ -74,13 +74,27 @@ BOOL LCUpdaterFollowEntryVisible(NSString * _Nullable bundleIdentifier,
 @property (nonatomic, assign) BOOL selfPlugin;
 /// Source-only candidate whose newest source version cannot be
 /// downloaded (locked/paid, download rejected, or no download
-/// URL). Skipped without burning dedupe, so the same version
-/// alerts once it becomes downloadable.
+/// URL). Skipped for priority without burning dedupe or claiming
+/// the bundle, so the same version alerts once it becomes
+/// downloadable and an older downloadable version in the same
+/// wave can still alert; it stays pending (below), so an
+/// ordinary seen mark for it survives while it is locked.
 @property (nonatomic, assign) BOOL sourceDownloadUnavailable;
 @end
 
 /// Stable priority-dedupe identity: "follow:<bundle>|<version>|<build>"
-/// with the bundle lowercased and version/build trimmed. Version/
+/// with the bundle lowercased and version/build normalized:
+/// trimmed, a leading "v" before a digit dropped, numeric
+/// components de-zeroed and trailing zero components dropped
+/// (version keeps at least two components, so "v2.0", "2" and
+/// "2.0.0" are all "2.0"; build "020.0" is "20"). A respelling
+/// of the same version therefore dedupes instead of
+/// re-notifying, and a stored legacy mark in any of those
+/// spellings canonicalizes to the same identity. Build is kept
+/// when known (a new build re-notifies), but dedupe matching
+/// treats an unknown build on either side as the same update,
+/// so build unknown -> known (or known -> unknown) does not
+/// re-notify. Version/
 /// build are the stable target identity (never display text, which
 /// carries asset names and localized tags). Nil without a bundle
 /// ID. A component containing '%', '|' or a newline is
@@ -143,13 +157,18 @@ NSArray<NSString *> *LCUpdaterOrdinaryVisibleAppIdentifiers(
     NSArray<LCUpdaterFollowCandidate *> * _Nullable candidates,
     NSDictionary<NSString *, NSDictionary *> * _Nullable followedApps);
 
-/// Every pending installed app identifier (followed and ignored
-/// included, self plugin excluded). Used to prune the ordinary
-/// seen set: identifiers still pending stay seen across
-/// follow/unfollow and ignore/restore, so moving an app in or out
-/// of the ordinary set never re-fires the ordinary notification;
-/// identifiers that disappeared are dropped, so the same update
-/// reappearing later notifies again.
+/// Every pending app identifier (installed and source-only,
+/// followed, ignored and download-unavailable included, self
+/// plugin excluded). Used to prune the ordinary seen set:
+/// identifiers still pending stay seen across follow/unfollow
+/// and ignore/restore, so moving an app in or out of the
+/// ordinary set never re-fires the ordinary notification — a
+/// priority-announced source version that locks keeps its mark
+/// while unavailable instead of re-firing ordinarily when it
+/// returns after an unfollow; identifiers that disappeared are
+/// dropped, so the same update reappearing later notifies again
+/// (unless the follow dedupe store already announced it: see
+/// LCUpdaterOrdinaryNewIdentifiersWithFollowNotified).
 NSArray<NSString *> *LCUpdaterPendingAppIdentifiers(
     NSArray<LCUpdaterFollowCandidate *> * _Nullable candidates);
 
@@ -167,6 +186,27 @@ BOOL LCUpdaterShouldNotifyOrdinarySet(
     BOOL enabled,
     NSArray<NSString *> * _Nullable visibleIdentifiers,
     NSArray<NSString *> * _Nullable seenIdentifiers);
+
+/// Ordinary-new identifiers also consulting the follow
+/// (priority) dedupe store: a version already announced by a
+/// priority notification is never new ordinarily, even when its
+/// ordinary seen mark was pruned while the version had
+/// disappeared or locked and the app was unfollowed meanwhile.
+/// Follow identifiers match their ordinary-shape equivalents
+/// (normalized spelling, unknown build either side).
+NSArray<NSString *> *
+LCUpdaterOrdinaryNewIdentifiersWithFollowNotified(
+    NSArray<NSString *> * _Nullable visibleIdentifiers,
+    NSArray<NSString *> * _Nullable seenIdentifiers,
+    NSArray<NSString *> * _Nullable followNotifiedIdentifiers);
+
+/// LCUpdaterShouldNotifyOrdinarySet with the follow dedupe
+/// store consulted as above.
+BOOL LCUpdaterShouldNotifyOrdinarySetWithFollowNotified(
+    BOOL enabled,
+    NSArray<NSString *> * _Nullable visibleIdentifiers,
+    NSArray<NSString *> * _Nullable seenIdentifiers,
+    NSArray<NSString *> * _Nullable followNotifiedIdentifiers);
 
 /// Seen set to store after the ordinary notification posts: the
 /// visible identifiers plus previously seen identifiers that are
