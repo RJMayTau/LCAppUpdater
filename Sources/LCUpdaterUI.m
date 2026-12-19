@@ -4908,10 +4908,14 @@ static void LCUpdaterPresentFullNotes(UIViewController *host, NSString *title, N
         [textView.bottomAnchor constraintEqualToAnchor:page.view.bottomAnchor]
     ]];
     __weak UIViewController *weakPage = page;
-    page.navigationItem.rightBarButtonItem = [[UIBarButtonItem alloc] initWithTitle:LCLocalized(@"Done")
-                                                                                     primaryAction:[UIAction actionWithHandler:^(__unused UIAction *action) {
+    UIBarButtonItem *doneItem = [[UIBarButtonItem alloc]
+        initWithTitle:LCLocalized(@"Done")
+                style:UIBarButtonItemStyleDone
+               target:nil action:nil];
+    doneItem.primaryAction = [UIAction actionWithHandler:^(__unused UIAction *action) {
         [weakPage dismissViewControllerAnimated:YES completion:nil];
-    }]];
+    }];
+    page.navigationItem.rightBarButtonItem = doneItem;
     if (markdown && notes.length) {
         __block BOOL showingTranslation = NO;
         __block NSString *translated = nil;
