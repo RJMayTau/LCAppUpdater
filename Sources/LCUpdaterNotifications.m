@@ -1022,6 +1022,194 @@ void LCUpdaterSeedPendingFollowBaselinesFromSnapshot(
     LCUpdaterSeedPendingFollowBaselines(snapshot);
 }
 
+/// Fetched unlock payload as a seed-pending observation (see
+/// header): the redeem preflight and the blank-code recovery
+/// fetch successfully fetch the still-locked payload but
+/// publish no snapshot, so snapshot seeding never saw that
+/// answer — pending survived into the post-unlock refresh,
+/// which seeded the unlocked version as the baseline and
+/// the unlock never alerted. Every seed-pending app the
+/// payload lists is observed, not only the unlock target:
+/// another followed app locked in the same source clears
+/// here too, instead of seeding at its own later unlock.
+/// Matching mirrors LCUpdaterSourceSelectionForBundleKeys
+/// (bundle equivalents, usable manual-binding identity for a
+/// blank-bundle app, recorded repo identity, per-version
+/// downloadable semantics, self-plugin exclusion), and a
+/// downloadable version anywhere in the current snapshot —
+/// cache/error payloads included — keeps pending, exactly
+/// as presentWithoutDownloadableInFetchedPayload requires.
+/// A pre-restore snapshot's equivalents are untrusted, so a
+/// stale snapshot contributes only the pending key itself
+/// for matching and is consulted solely conservatively (a
+/// downloadable version there keeps pending, never clears
+/// it); the payload itself is freshly fetched from the
+/// configured source either way.
+void LCUpdaterClearSeedPendingFollowsForFetchedUnlockStatus(
+    LCSourceStatus *status) {
+    if (!status || !status.payloadSuccessfullyFetched ||
+        status.usedCache || status.errorMessage.length) {
+        return;
+    }
+    if (![NSThread isMainThread]) {
+        // Synchronous, unlike snapshot seeding: the caller
+        // redeems/refreshes next, and the clear must be
+        // durable before that — a kill or a failed redeem
+        // must not resurrect the pending entry. Serializing
+        // on the main queue also keeps the read-modify-write
+        // atomic against the main-queue seed-pending writers
+        // (follow join, restore merge, snapshot seeding).
+        dispatch_sync(dispatch_get_main_queue(), ^{
+            LCUpdaterClearSeedPendingFollowsForFetchedUnlockStatus(
+                status);
+        });
+        return;
+    }
+    NSArray<NSString *> *pending =
+        LCUpdaterBaselineSeedPendingKeys();
+    if (!pending.count) {
+        return;
+    }
+    LCUpdaterService *service = [LCUpdaterService sharedService];
+    LCUpdaterSnapshot *snapshot = service.latestSnapshot;
+    BOOL snapshotStale =
+        LCUpdaterSnapshotPredatesDeferredRestore(snapshot);
+    NSDictionary *followedApps = [service followedApps];
+    NSDictionary *baselines = LCUpdaterFollowBaselines();
+    NSMutableSet<NSString *> *installedKeys =
+        [NSMutableSet set];
+    for (LCInstalledApp *app in snapshot.installedApps ?: @[]) {
+        NSString *key =
+            LCUpdaterFollowBundleKey(app.bundleIdentifier);
+        if (key) {
+            [installedKeys addObject:key];
+        }
+    }
+    NSMutableSet<NSString *> *libraryKeys = [NSMutableSet set];
+    for (LCSourceApp *app in snapshot.library ?: @[]) {
+        NSString *key =
+            LCUpdaterFollowBundleKey(app.bundleIdentifier);
+        if (key) {
+            [libraryKeys addObject:key];
+        }
+    }
+    NSMutableArray<NSString *> *clearable =
+        [NSMutableArray array];
+    for (NSString *key in pending) {
+        NSArray<NSString *> *equivalentKeys = snapshotStale
+            ? @[key]
+            : LCUpdaterEquivalentBundleKeys(snapshot, key);
+        if (!equivalentKeys.count) {
+            equivalentKeys = @[key];
+        }
+        BOOL followed = NO;
+        BOOL hasBaseline = NO;
+        for (NSString *equivalent in equivalentKeys) {
+            if (followedApps[equivalent]) {
+                followed = YES;
+            }
+            if (baselines[equivalent]) {
+                hasBaseline = YES;
+            }
+        }
+        if (!followed || hasBaseline) {
+            // Residue the snapshot seeding path reconciles;
+            // an unlock observation never drops it on
+            // possibly-stale equivalents.
+            continue;
+        }
+        NSArray<NSString *> *sourceRepos =
+            LCUpdaterFollowSourceReposForKeys(
+                followedApps, equivalentKeys);
+        // Bound payload apps by pointer, resolved against
+        // the payload itself (the snapshot's library objects
+        // are different instances): the binding identity is
+        // what a blank-bundle locked app has instead of a
+        // bundle key, gated by the same usability rule.
+        NSMutableSet<NSValue *> *boundApps = [NSMutableSet set];
+        for (NSString *equivalent in equivalentKeys) {
+            if (!LCUpdaterFollowBindingIdentityUsable(
+                    [installedKeys containsObject:equivalent],
+                    [libraryKeys containsObject:equivalent])) {
+                continue;
+            }
+            LCInstalledApp *probe = [[LCInstalledApp alloc] init];
+            probe.bundleIdentifier = equivalent;
+            LCSourceApp *bound = [service
+                boundSourceAppForInstalledApp:probe
+                                    inLibrary:status.apps ?: @[]];
+            if (bound) {
+                [boundApps addObject:
+                    [NSValue valueWithPointer:
+                        (__bridge void *)bound]];
+            }
+        }
+        BOOL presentInPayload = NO;
+        BOOL downloadableInPayload = NO;
+        BOOL selfPlugin = NO;
+        for (LCSourceApp *app in status.apps ?: @[]) {
+            BOOL bound = [boundApps containsObject:
+                [NSValue valueWithPointer:
+                    (__bridge void *)app]];
+            if (!LCUpdaterFollowSourceAppIncluded(
+                    app.bundleIdentifier, app.isGitHub,
+                    app.gitHubFullName, equivalentKeys,
+                    sourceRepos, bound)) {
+                continue;
+            }
+            if (LCUpdaterAppMatchIsSelfPlugin(
+                    app.gitHubFullName,
+                    app.sourceURL.absoluteString)) {
+                selfPlugin = YES;
+                continue;
+            }
+            presentInPayload = YES;
+            for (LCSourceVersion *version in
+                     app.versions ?: @[]) {
+                if (LCUpdaterFollowVersionIsDownloadable(
+                        app.locked, version.downloadRejected,
+                        LCUpdaterEvaluateArchiveDownloadURL(
+                            version.downloadURL,
+                            version.sourceURL ?: app.sourceURL,
+                            app.isGitHub).allowed)) {
+                    downloadableInPayload = YES;
+                    break;
+                }
+            }
+        }
+        if (selfPlugin) {
+            // Mirror the selection helper's nil: the plugin's
+            // own update is announced by the self-update
+            // check, never cleared into a follow alert here.
+            presentInPayload = NO;
+        }
+        BOOL downloadableElsewhere = NO;
+        if (presentInPayload && !downloadableInPayload &&
+            snapshot) {
+            downloadableElsewhere =
+                LCUpdaterSourceSelectionForBundleKeys(
+                    snapshot, equivalentKeys, sourceRepos)
+                    .newestDownloadable != nil;
+        }
+        if (LCUpdaterFollowSeedPendingClearsOnFetchedUnlockObservation(
+                presentInPayload, downloadableInPayload,
+                downloadableElsewhere)) {
+            [clearable addObject:key];
+        }
+    }
+    if (!clearable.count) {
+        return;
+    }
+    // No baseline is written: the locked observation is the
+    // answer, so the version alerts once it becomes
+    // downloadable instead of being seeded as the floor.
+    // Synchronized before returning (see above).
+    LCUpdaterStoreBaselineSeedPendingKeys(
+        LCUpdaterFollowSeedPendingKeysRemovingBundleKeys(
+            pending, clearable));
+    [[NSUserDefaults standardUserDefaults] synchronize];
+}
+
 void LCUpdaterApplyRestoredFollowState(
     NSDictionary<NSString *, NSDictionary *> * _Nullable restoredFollows,
     NSDictionary<NSString *, NSDictionary *> * _Nullable restoredBaselines) {

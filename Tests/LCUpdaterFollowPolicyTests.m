@@ -1339,6 +1339,64 @@ int main(void) {
                [lockedOverFetchedDL.newestSeedableDownloadable
                    .version isEqualToString:@"2.0"]),
               "downloadable fetched seeds, no locked clear");
+        // The unlock preflight / blank-code recovery fetch
+        // publishes no snapshot, so its still-locked payload
+        // must be fed to seed-pending as a fetched observation
+        // explicitly — otherwise pending survived into the
+        // post-unlock refresh, which seeded the unlocked
+        // version as the baseline and the unlock never
+        // alerted. Present locked with nothing downloadable
+        // anywhere clears without a baseline; every other
+        // combination keeps pending.
+        CHECK((LCUpdaterFollowSeedPendingClearsOnFetchedUnlockObservation(
+                   YES, NO, NO)),
+              "still-locked unlock payload clears pending");
+        CHECK((!LCUpdaterFollowSeedPendingClearsOnFetchedUnlockObservation(
+                   YES, YES, NO)),
+              "already-unlocked payload keeps pending to seed");
+        CHECK((!LCUpdaterFollowSeedPendingClearsOnFetchedUnlockObservation(
+                   YES, NO, YES)),
+              "downloadable elsewhere keeps pending to seed");
+        CHECK((!LCUpdaterFollowSeedPendingClearsOnFetchedUnlockObservation(
+                   YES, YES, YES)),
+              "downloadable payload and elsewhere keeps pending");
+        CHECK((!LCUpdaterFollowSeedPendingClearsOnFetchedUnlockObservation(
+                   NO, NO, NO)),
+              "absent from unlock payload keeps pending");
+        CHECK((!LCUpdaterFollowSeedPendingClearsOnFetchedUnlockObservation(
+                   NO, YES, YES)),
+              "absent app never clears on unlock payload");
+        // Every seed-pending app in the same source is
+        // observed, not only the unlock target: the target
+        // and another locked app clear, an app downloadable
+        // elsewhere and an absent app stay pending (and a
+        // clearable spelling canonicalizes).
+        NSArray *unlockPending = @[
+            @"com.example.target", @"com.example.other-locked",
+            @"com.example.elsewhere", @"com.example.absent",
+        ];
+        NSMutableArray *unlockClearable = [NSMutableArray array];
+        if (LCUpdaterFollowSeedPendingClearsOnFetchedUnlockObservation(
+                YES, NO, NO)) {
+            [unlockClearable addObject:@"COM.EXAMPLE.TARGET"];
+        }
+        if (LCUpdaterFollowSeedPendingClearsOnFetchedUnlockObservation(
+                YES, NO, NO)) {
+            [unlockClearable addObject:@"com.example.other-locked"];
+        }
+        if (LCUpdaterFollowSeedPendingClearsOnFetchedUnlockObservation(
+                YES, NO, YES)) {
+            [unlockClearable addObject:@"com.example.elsewhere"];
+        }
+        if (LCUpdaterFollowSeedPendingClearsOnFetchedUnlockObservation(
+                NO, NO, NO)) {
+            [unlockClearable addObject:@"com.example.absent"];
+        }
+        CHECK(([LCUpdaterFollowSeedPendingKeysRemovingBundleKeys(
+                    unlockPending, unlockClearable)
+                   isEqual:@[@"com.example.elsewhere",
+                             @"com.example.absent"]]),
+              "unlock payload clears other locked pending apps");
         // Suppression while unseeded, through equivalents:
         // priority skips it without claiming, pending keeps
         // its ordinary mark, ordinary never sees it.

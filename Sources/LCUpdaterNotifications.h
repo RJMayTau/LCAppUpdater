@@ -17,6 +17,7 @@
 
 #import <Foundation/Foundation.h>
 
+@class LCSourceStatus;
 @class LCUpdaterSnapshot;
 
 NS_ASSUME_NONNULL_BEGIN
@@ -88,6 +89,27 @@ void LCUpdaterSeedFollowBaselineForBundleIdentifier(
 /// there when called off it).
 void LCUpdaterSeedPendingFollowBaselinesFromSnapshot(
     LCUpdaterSnapshot * _Nullable snapshot);
+
+/// Feed a successfully fetched unlock payload (the redeem
+/// preflight / blank-code recovery fetch, which publishes no
+/// snapshot) to seed-pending as a fetched observation: every
+/// seed-pending followed app the payload lists present with
+/// no downloadable version in the payload and none anywhere
+/// in the current snapshot clears pending WITHOUT a baseline
+/// — not only the unlock target — exactly as a fetched
+/// snapshot listing it locked would. Without this, the
+/// preflight's still-locked answer was discarded and the
+/// post-unlock refresh seeded the unlocked version as the
+/// baseline, so the unlock never alerted. Synchronous and
+/// persisted (synchronized) before it returns, serialized
+/// on the main queue, so the caller can redeem/refresh only
+/// after the clear is durable: a kill or a failed redeem
+/// cannot resurrect the pending entry. A status that is not
+/// a successful network fetch (cache/error) is ignored; the
+/// caller additionally gates on the payload being this
+/// source and the source still being configured.
+void LCUpdaterClearSeedPendingFollowsForFetchedUnlockStatus(
+    LCSourceStatus * _Nullable status);
 
 /// A config restore replaced the sources/bindings, so the
 /// current snapshot predates the restored configuration:

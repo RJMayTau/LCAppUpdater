@@ -170,6 +170,35 @@ BOOL LCUpdaterFollowSeedPendingCoversBundleKeys(
     NSArray<NSString *> * _Nullable pendingKeys,
     NSArray<NSString *> * _Nullable bundleKeys);
 
+/// Whether a successfully fetched unlock payload — the redeem
+/// preflight or the blank-code recovery fetch, neither of
+/// which publishes a snapshot — clears one seed-pending
+/// follow WITHOUT a baseline. That fetch is a fetched
+/// seed-pending observation exactly like a fetched snapshot:
+/// the app present in it with no downloadable version in the
+/// payload and none anywhere else (the current snapshot's
+/// other sources, cache included) is present-but-locked, so
+/// pending clears and the version alerts once unlocking makes
+/// it downloadable. Feeding the observation only to the
+/// post-unlock refresh instead seeded the unlocked version
+/// as the baseline, and the unlock never alerted. Absent
+/// from the payload is not an observation (the fetched state
+/// of that app is still unknown), a downloadable version in
+/// the payload means the app was already unlocked (the
+/// post-unlock refresh seeds that current version as the
+/// floor, as a restore would), and a downloadable version
+/// elsewhere may be the version current at follow/restore
+/// time, so pending stays until a fetch seeds it. The caller
+/// applies this to EVERY seed-pending app the payload lists,
+/// not only the unlock target, and persists the clear before
+/// redeeming/refreshing, so a kill or a failed redeem cannot
+/// resurrect the pending entry the locked observation
+/// already answered.
+BOOL LCUpdaterFollowSeedPendingClearsOnFetchedUnlockObservation(
+    BOOL presentInFetchedPayload,
+    BOOL downloadableInFetchedPayload,
+    BOOL downloadableElsewhere);
+
 /// Whether a single-source refresh may publish its merge
 /// into the snapshot it started from (`base`). The merge is
 /// only valid while that base is still the published

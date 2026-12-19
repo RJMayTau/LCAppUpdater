@@ -988,6 +988,26 @@ static NSString * const kUnlockedSourcesKey = @"LCAppUpdaterUnlockedSources";
             LCUpdaterUnlockPreflightDecision decision =
                 LCUpdaterUnlockPreflightDecide(
                     fetchable, payloadIsSource, shouldMark);
+            if (decision !=
+                    LCUpdaterUnlockPreflightRefuseCodeUntouched &&
+                [self unlockAuthorizationStillConfigured:
+                    authorizationKey]) {
+                // The preflight is a successfully fetched
+                // seed-pending observation, not a throwaway
+                // probe: every seed-pending followed app it
+                // lists still locked (no downloadable version
+                // anywhere) clears pending without a baseline
+                // NOW — persisted synchronously, before the
+                // redeem below and before any post-unlock
+                // refresh — or that refresh seeds the unlocked
+                // version as the baseline and the unlock never
+                // alerts. A kill or a failed redeem after this
+                // point keeps the clear. A refused preflight
+                // (payload not proven to be this source) and a
+                // source removed mid-flight observe nothing.
+                LCUpdaterClearSeedPendingFollowsForFetchedUnlockStatus(
+                    preflightStatus);
+            }
             if (decision ==
                     LCUpdaterUnlockPreflightRefuseCodeUntouched) {
                 finish(NO, LCLocalized(
@@ -1077,12 +1097,35 @@ static NSString * const kUnlockedSourcesKey = @"LCAppUpdaterUnlockedSources";
             [self loadJSONSource:sourceURL
                           status:status
                       forcedUDID:trimmedUDID];
-        BOOL recovered =
+        BOOL fetchable = status.payloadSuccessfullyFetched &&
+            !status.usedCache && !status.errorMessage.length;
+        BOOL targetPresent = NO;
+        BOOL anyLockedPresent = NO;
+        BOOL recovered = fetchable &&
             [self unlockRecoveryShouldMarkForApps:apps
                                  bundleIdentifier:bundleIdentifier
                                           appName:appName
-                                    targetPresent:NULL
-                                 anyLockedPresent:NULL];
+                                    targetPresent:&targetPresent
+                                 anyLockedPresent:&anyLockedPresent];
+        if (fetchable &&
+            LCUpdaterUnlockPreflightPayloadIsSource(
+                apps.count, targetPresent, anyLockedPresent) &&
+            [self unlockAuthorizationStillConfigured:
+                authorizationKey]) {
+            // Same fetched seed-pending observation as the
+            // redeem preflight, generally: a still-locked
+            // recovery payload clears pending (no baseline,
+            // persisted synchronously) for every seed-pending
+            // followed app it lists locked, before the
+            // authorization persist / post-unlock refresh —
+            // so a later redeem, or this recovery succeeding
+            // for another app in the source, alerts instead
+            // of seeding the unlocked version as the floor.
+            // An empty/unrelated payload is not proven to be
+            // this source and observes nothing.
+            LCUpdaterClearSeedPendingFollowsForFetchedUnlockStatus(
+                status);
+        }
         if (recovered) {
             recovered =
                 [self persistUnlockAuthorizationForSourceURL:sourceURL

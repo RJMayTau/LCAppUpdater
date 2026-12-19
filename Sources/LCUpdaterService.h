@@ -103,7 +103,12 @@ NSTimeInterval LCUpdaterSourceCacheTTL(void);
 /// and a failed fetch or a payload that is not actually this
 /// source (empty/error/wrong-variant) refuses the redeem with
 /// the code untouched; only a fetchable, still-locked payload
-/// of this source proceeds. Completion on the main queue;
+/// of this source proceeds. A successful preflight is also a
+/// fetched follow seed-pending observation (still-locked
+/// followed apps clear pending without a baseline, persisted
+/// before redeeming), so the post-unlock refresh cannot seed
+/// the unlocked version as the floor and swallow the alert.
+/// Completion on the main queue;
 /// message is the server's msg when present.
 - (void)redeemUnlockCode:(NSString *)code
                     udid:(NSString *)udid
@@ -119,8 +124,12 @@ NSTimeInterval LCUpdaterSourceCacheTTL(void);
 /// would. For a UDID the server already authorized — e.g. a code
 /// was redeemed but the authorization was not applied, so a
 /// second redeem only reports the code as used. Never consumes
-/// a code; a still-locked payload marks nothing. Completion on
-/// the main queue.
+/// a code; a still-locked payload marks no authorization, but
+/// like the redeem preflight it is a fetched follow
+/// seed-pending observation (still-locked followed apps clear
+/// pending without a baseline, persisted synchronously), so a
+/// later unlock alerts instead of seeding the floor.
+/// Completion on the main queue.
 - (void)recoverUnlockForSourceURL:(nullable NSURL *)sourceURL
                              udid:(NSString *)udid
                  bundleIdentifier:(nullable NSString *)bundleIdentifier
