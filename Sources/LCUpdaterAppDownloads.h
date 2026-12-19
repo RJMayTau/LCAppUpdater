@@ -83,6 +83,11 @@ typedef NS_ENUM(NSInteger, LCUpdaterAppDownloadState) {
 /// Seconds remaining, -1 unknown.
 @property (nonatomic, assign, readonly) double etaSeconds;
 @property (nonatomic, copy, nullable) NSString *errorMessage;
+/// Structured form of errorMessage for re-rendering after a UI
+/// language switch: the underlying failure, or the English
+/// localization key of a literal message. See LCSourceStatus.
+@property (nonatomic, strong, nullable) NSError *error;
+@property (nonatomic, copy, nullable) NSString *errorMessageKey;
 @property (nonatomic, strong, nullable) NSURL *archivedFileURL; // set when finished
 @property (nonatomic, assign, readonly) BOOL canResume;
 @property (nonatomic, assign, readonly) double progress; // 0..1, -1 when unknown
@@ -139,6 +144,10 @@ typedef NS_ENUM(NSInteger, LCUpdaterAppDownloadState) {
 /// newest first. Finished downloads leave this list — they are archives
 /// by then.
 - (NSArray<LCUpdaterAppDownload *> *)allDownloads;
+/// Re-render failed downloads' errorMessage in the current UI
+/// language (call after the language picker writes the override;
+/// failed downloads outlive the rebuilt manager UI).
+- (void)relocalizeDownloadErrorMessages;
 
 /// Request-bound automatic cache preflight and verification. Missing or
 /// mismatched provenance is a cache miss, never a destructive verification

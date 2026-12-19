@@ -56,4 +56,49 @@ NSArray<NSString *> *LCUpdaterTweakAssetNamesInReleases(
 LCUpdaterRepoImportRoute LCUpdaterRepoImportRouteForAssets(
     LCUpdaterRepoAssetOptions assets);
 
+/// The one detection window every unified-import entry scans:
+/// the newest 100 Releases. Add Source, the Tweaks entry, the
+/// app-source load, and the search-binding check all use it, so
+/// "no .ipa" / "no tweak" means the same thing everywhere and
+/// ancient assets beyond the window cannot pollute routing.
+/// One API page (per_page=100) covers the whole window.
+extern const NSUInteger LCUpdaterRepoImportWindowReleases;
+
+/// Whether a paged detection scan may stop after a page:
+/// both kinds found (routing decided), the window is full, or
+/// the last page came back short (history exhausted). Pure.
+BOOL LCUpdaterRepoImportScanShouldStop(
+    LCUpdaterRepoAssetOptions assets,
+    NSUInteger scannedReleases,
+    NSUInteger lastPageCount,
+    NSUInteger pageSize);
+
+/// What re-importing an asset should offer when a copy is
+/// already in the target folder, instead of downloading and
+/// then failing with "already exists" (or, for a disabled
+/// copy, silently creating an enabled/disabled conflict pair).
+typedef NS_ENUM(NSInteger, LCUpdaterDuplicateImportAction) {
+    /// No copy present: import normally.
+    LCUpdaterDuplicateImportProceed = 0,
+    /// Enabled copy bound to an update source: offer
+    /// already-imported / check for updates / replace.
+    LCUpdaterDuplicateImportCheckUpdate,
+    /// Enabled copy with no source: offer binding one
+    /// (then check) / replace.
+    LCUpdaterDuplicateImportBindSource,
+    /// Only a disabled copy: offer enabling it / replace;
+    /// never import an enabled twin beside it.
+    LCUpdaterDuplicateImportEnableExisting,
+    /// Enabled + disabled conflict pair: offer check-update
+    /// (bound) or bind (unbound) on the enabled copy; the
+    /// pair itself is named, never silently grown.
+    LCUpdaterDuplicateImportConflictPair,
+};
+
+/// Duplicate verdict from folder state alone. Pure and total.
+LCUpdaterDuplicateImportAction LCUpdaterDuplicateImportActionForState(
+    BOOL enabledCopyExists,
+    BOOL disabledCopyExists,
+    BOOL boundToUpdateSource);
+
 NS_ASSUME_NONNULL_END

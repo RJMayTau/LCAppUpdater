@@ -930,7 +930,11 @@ static UIView *LCUpdaterPillRowWithControl(UIScrollView *pillScrollView,
 - (instancetype)initWithStack:(UIView *)stack hostView:(UIView *)hostView;
 /// Content scroll views (table + collection): both get the top
 /// content inset so content rests below the expanded header and
-/// scrolls under it when collapsed.
+/// scrolls under it when collapsed, and a bottom inset clearing
+/// the floating tab bar (and the search keyboard while it is up):
+/// the scroll views pin to the view bottom with automatic inset
+/// adjustment off, so nothing else reserves that space and the
+/// last row would rest underneath the bar / keyboard.
 - (void)registerScrollView:(UIScrollView *)scrollView;
 /// Re-measure the expanded height after layout (header rows appear
 /// and disappear) and refresh content insets if it changed.
@@ -954,6 +958,8 @@ static UIView *LCUpdaterPillRowWithControl(UIScrollView *pillScrollView,
     BOOL _snapping;
     BOOL _snapTargetExpanded;
     BOOL _restoreOnRelease;
+    CGRect _keyboardFrame; // window coordinates, valid when _keyboardUp
+    BOOL _keyboardUp;
 }
 - (instancetype)initWithStack:(UIView *)stack hostView:(UIView *)hostView {
     self = [super init];
@@ -965,8 +971,34 @@ static UIView *LCUpdaterPillRowWithControl(UIScrollView *pillScrollView,
         // opaque header would cover the pull-to-refresh spinner,
         // which renders inside the top content-inset region.
         stack.backgroundColor = [UIColor clearColor];
+        // Search keyboard: bottom inset must grow while it is up
+        // (last results reachable) and restore when it hides.
+        [[NSNotificationCenter defaultCenter] addObserver:self
+            selector:@selector(keyboardWillChangeFrame:)
+                name:UIKeyboardWillChangeFrameNotification object:nil];
     }
     return self;
+}
+- (void)dealloc {
+    [[NSNotificationCenter defaultCenter] removeObserver:self];
+}
+- (void)keyboardWillChangeFrame:(NSNotification *)note {
+    CGRect frame =
+        [note.userInfo[UIKeyboardFrameEndUserInfoKey] CGRectValue];
+    _keyboardFrame = frame;
+    // A frame starting at/below the screen bottom is the hidden
+    // keyboard (hide animates it off-screen).
+    _keyboardUp = CGRectGetMinY(frame) <
+        CGRectGetHeight(UIScreen.mainScreen.bounds) - 1;
+    NSTimeInterval duration =
+        [note.userInfo[UIKeyboardAnimationDurationUserInfoKey] doubleValue];
+    if (duration > 0) {
+        [UIView animateWithDuration:duration animations:^{
+            [self applyInsets];
+        }];
+    } else {
+        [self applyInsets];
+    }
 }
 - (CGFloat)progress {
     return LCUpdaterCollapseProgress(_amount, _expandedHeight);
@@ -991,28 +1023,87 @@ static UIView *LCUpdaterPillRowWithControl(UIScrollView *pillScrollView,
 - (CGFloat)topInset {
     return LCUpdaterCollapseTopInset(_expandedHeight);
 }
+/// How far the floating tab bar intrudes into the host view from
+/// the bottom. Measured from the bar itself (its height/position
+/// changes with iOS version and Dynamic Type), not a constant:
+/// the host's safe-area inset alone does not always cover a
+/// floating bar. 0 when there is no visible tab bar in the window.
+- (CGFloat)tabBarOverlap {
+    UIWindow *window = _hostView.window;
+    if (!window) {
+        return 0;
+    }
+    UITabBar *tabBar = nil;
+    NSMutableArray<UIView *> *queue =
+        [NSMutableArray arrayWithObject:window];
+    while (queue.count && !tabBar) {
+        UIView *view = queue.firstObject;
+        [queue removeObjectAtIndex:0];
+        if ([view isKindOfClass:[UITabBar class]] &&
+            !view.hidden && view.alpha > 0.01) {
+            tabBar = (UITabBar *)view;
+            break;
+        }
+        [queue addObjectsFromArray:view.subviews];
+    }
+    if (!tabBar) {
+        return 0;
+    }
+    CGRect barInHost = [tabBar convertRect:tabBar.bounds
+                                    toView:_hostView];
+    CGFloat overlap = CGRectGetHeight(_hostView.bounds) -
+        CGRectGetMinY(barInHost);
+    // A bar mostly off-screen (hidden by a push / sheet) intrudes
+    // by at most its own height; clamp nonsense from mid-animation
+    // frames.
+    return MIN(MAX(overlap, 0), CGRectGetHeight(barInHost) + 40);
+}
+- (CGFloat)bottomInset {
+    CGFloat keyboardOverlap = 0;
+    if (_keyboardUp && _hostView.window) {
+        CGRect keyboardInHost =
+            [_hostView convertRect:_keyboardFrame fromView:nil];
+        keyboardOverlap = CGRectGetHeight(_hostView.bounds) -
+            CGRectGetMinY(keyboardInHost);
+    }
+    return LCUpdaterCollapseBottomInset(_hostView.safeAreaInsets.bottom,
+                                        [self tabBarOverlap],
+                                        keyboardOverlap);
+}
 - (void)applyInsets {
     CGFloat inset = [self topInset];
-    if (inset <= 0) {
-        return;
-    }
+    CGFloat bottomInset = [self bottomInset];
     BOOL insetChanged = NO;
     for (UIScrollView *scrollView in _scrollViews) {
         // UIRefreshControl temporarily inflates contentInset.top
         // while refreshing; never clobber it mid-refresh. The next
-        // layout pass re-applies.
-        if (scrollView.refreshControl.isRefreshing) {
-            continue;
-        }
-        if (fabs(scrollView.contentInset.top - inset) > 0.5) {
+        // layout pass re-applies. The bottom inset is ours alone
+        // and still applies mid-refresh.
+        BOOL refreshing = scrollView.refreshControl.isRefreshing;
+        if (inset > 0 && !refreshing &&
+            fabs(scrollView.contentInset.top - inset) > 0.5) {
             UIEdgeInsets contentInset = scrollView.contentInset;
             contentInset.top = inset;
             scrollView.contentInset = contentInset;
             insetChanged = YES;
         }
-        if (fabs(scrollView.scrollIndicatorInsets.top - inset) > 0.5) {
-            UIEdgeInsets indicatorInsets = scrollView.scrollIndicatorInsets;
+        if (fabs(scrollView.contentInset.bottom - bottomInset) > 0.5) {
+            UIEdgeInsets contentInset = scrollView.contentInset;
+            contentInset.bottom = bottomInset;
+            scrollView.contentInset = contentInset;
+        }
+        UIEdgeInsets indicatorInsets = scrollView.scrollIndicatorInsets;
+        BOOL indicatorChanged = NO;
+        if (inset > 0 && !refreshing &&
+            fabs(indicatorInsets.top - inset) > 0.5) {
             indicatorInsets.top = inset;
+            indicatorChanged = YES;
+        }
+        if (fabs(indicatorInsets.bottom - bottomInset) > 0.5) {
+            indicatorInsets.bottom = bottomInset;
+            indicatorChanged = YES;
+        }
+        if (indicatorChanged) {
             scrollView.scrollIndicatorInsets = indicatorInsets;
         }
     }
@@ -1776,6 +1867,11 @@ static NSString * const LCUpdaterSourcesDidChangeNotification = @"LCUpdaterSourc
 /// import): prefilled so saving binds that exact .dylib/.deb
 /// instead of re-resolving by file name.
 @property (nonatomic, copy, nullable) NSString *presetAssetName;
+/// Sibling dylibs extracted from the same multi-dylib .deb:
+/// saving binds the same source to every one of them (one
+/// prompt for the whole package), instead of leaving all but
+/// the first unbound. Items that already have a source keep it.
+@property (nonatomic, copy, nullable) NSArray<LCUpdaterTweakItem *> *additionalItems;
 @property (nonatomic, copy, nullable) void (^onSaved)(void);
 /// Called when the editor is dismissed either way (1.5.15): the import
 /// flow chains its restart prompt behind this, so cancelling the editor
@@ -4810,8 +4906,9 @@ static NSString *LCUpdaterTranslationTargetLanguage(void) {
                 [alert addAction:[UIAlertAction
                     actionWithTitle:LCLocalized(@"OK")
                               style:UIAlertActionStyleDefault handler:nil]];
-                [host presentViewController:alert animated:YES
-                                 completion:nil];
+                // Async completion: a dialog may be open by now;
+                // queue instead of dropping the failure.
+                LCUpdaterPresentResult(host, alert);
             }
             return;
         }
@@ -4990,8 +5087,7 @@ static void LCUpdaterPresentFullNotes(UIViewController *host, NSString *title, N
                     [alert addAction:[UIAlertAction
                         actionWithTitle:LCLocalized(@"OK")
                                   style:UIAlertActionStyleDefault handler:nil]];
-                    [weakPage presentViewController:alert animated:YES
-                                         completion:nil];
+                    LCUpdaterPresentResult(weakPage, alert);
                 }
             });
         };
@@ -8433,7 +8529,7 @@ typedef NS_ENUM(NSInteger, LCUpdaterVersionsSectionKind) {
             [alert addAction:[UIAlertAction
                 actionWithTitle:LCLocalized(@"OK")
                           style:UIAlertActionStyleDefault handler:nil]];
-            [controller presentViewController:alert animated:YES completion:nil];
+            LCUpdaterPresentResult(controller, alert);
         }
         [controller reloadVersionRow:versionIndex];
     });
@@ -11245,7 +11341,7 @@ static BOOL LCManageHasDescription(LCAppUpdateMatch *match) {
         LCUpdaterInstalledManageViewController *controller = weakSelf;
         [controller.navigationController popViewControllerAnimated:YES];
     }]];
-    [self presentViewController:alert animated:YES completion:nil];
+    LCUpdaterPresentResult(self, alert);
 }
 
 - (void)refreshAfterSourceChange {
@@ -11528,8 +11624,8 @@ static BOOL LCManageHasDescription(LCAppUpdateMatch *match) {
                       LCUpdaterGitHubCandidateReasonHasTweak);
     if (candidate.reasons & LCUpdaterGitHubCandidateReasonNoIPA) {
         [lines addObject:tweakOnly
-            ? LCLocalized(@"This repository has no .ipa, so linking it won't provide updates yet. It has tweak files — import it as a tweak instead?")
-            : LCLocalized(@"This repository has no .ipa, so linking it won't provide updates yet.")];
+            ? LCLocalized(@"This repository has no .ipa in its recent releases, so linking it won't provide updates yet. It has tweak files — import it as a tweak instead?")
+            : LCLocalized(@"This repository has no .ipa in its recent releases, so linking it won't provide updates yet.")];
     }
     [lines addObject:LCLocalized(
         @"The repository will be added as a GitHub source, then linked to this app.")];
@@ -11626,7 +11722,7 @@ static BOOL LCManageHasDescription(LCAppUpdateMatch *match) {
                 [controller runUninstallApp:app deleteData:YES];
             }
         }]];
-        [controller presentViewController:data animated:YES completion:nil];
+        LCUpdaterPresentResult(controller, data);
     }]];
     [self presentViewController:confirm animated:YES completion:nil];
 }
@@ -13552,6 +13648,10 @@ LCUpdaterDetectSourcesInText(NSString *text) {
     UIBarButtonItem *_addItem;
     NSString *_manualText;
     NSArray<NSDictionary *> *_newEntries;
+    /// Single entered repo that is already configured: Add stays
+    /// enabled so re-entering a mis-added tweak repo offers
+    /// Import as Tweak instead of a disabled-button dead end.
+    NSString *_duplicateGitHubRepo;
     BOOL _checkingRepo; // unified-import detection in flight
 }
 - (void)viewDidLoad {
@@ -13757,7 +13857,17 @@ LCUpdaterDetectSourcesInText(NSString *text) {
     LCUpdaterSourceListClassification *classified =
         LCUpdaterClassifySourceEntries(parsed.entries, existingKeys);
     _newEntries = classified.addedEntries;
-    _addItem.enabled = _newEntries.count > 0;
+    _duplicateGitHubRepo = nil;
+    if (parsed.entries.count == 1 && _newEntries.count == 0 &&
+        classified.duplicateCount == 1) {
+        NSDictionary *only = parsed.entries.firstObject;
+        if ([only[LCUpdaterSourceEntryKindKey]
+                isEqualToString:LCUpdaterSourceEntryKindGitHub]) {
+            _duplicateGitHubRepo = only[LCUpdaterSourceEntryValueKey];
+        }
+    }
+    _addItem.enabled = _newEntries.count > 0 ||
+        _duplicateGitHubRepo.length > 0;
     NSMutableArray<NSString *> *lines = [NSMutableArray arrayWithObject:
         LCLocalizedFormat(@"%lu detected · %lu new · %lu duplicate · %lu invalid",
             (unsigned long)parsed.entries.count,
@@ -13791,7 +13901,13 @@ LCUpdaterDetectSourcesInText(NSString *text) {
 /// normally: the refresh guidance is the fallback, never a
 /// blocked import.
 - (void)confirm {
-    if (_newEntries.count == 0 || _checkingRepo) {
+    if (_checkingRepo) {
+        return;
+    }
+    if (_newEntries.count == 0) {
+        if (_duplicateGitHubRepo.length) {
+            [self checkDuplicateRepoForTweakImport:_duplicateGitHubRepo];
+        }
         return;
     }
     NSDictionary *only = _newEntries.count == 1 ? _newEntries.firstObject : nil;
@@ -13851,6 +13967,53 @@ LCUpdaterDetectSourcesInText(NSString *text) {
         }
     }];
 }
+/// Re-entering an already-configured repo: a mis-added tweak
+/// repo must not dead-end on "already added". Detect assets;
+/// tweak assets offer Import as Tweak, and a detection failure
+/// still offers it (the import flow re-detects and guides) —
+/// never a blocked path.
+- (void)checkDuplicateRepoForTweakImport:(NSString *)repo {
+    [self setCheckingRepo:YES];
+    __weak typeof(self) weakSelf = self;
+    [[LCUpdaterService sharedService] checkGitHubRepoAssets:repo
+        completion:^(LCUpdaterRepoAssetOptions assets, NSError *error) {
+        LCUpdaterAddSourceViewController *controller = weakSelf;
+        if (!controller || !controller.view.window ||
+            controller.isBeingDismissed ||
+            controller.navigationController.isBeingDismissed) {
+            return;
+        }
+        [controller setCheckingRepo:NO];
+        BOOL hasTweak = error != nil ||
+            (assets & LCUpdaterRepoAssetTweak) != 0;
+        NSString *message = hasTweak
+            ? LCLocalizedFormat(
+                @"%@ has already been added as an app source. Import it as a tweak instead?", repo)
+            : LCLocalizedFormat(
+                @"%@ has already been added as an app source.", repo);
+        UIAlertController *card = [UIAlertController
+            alertControllerWithTitle:LCLocalized(@"Already Added")
+                             message:message
+                      preferredStyle:UIAlertControllerStyleAlert];
+        if (hasTweak) {
+            [card addAction:[UIAlertAction
+                actionWithTitle:LCLocalized(@"Import as Tweak")
+                          style:UIAlertActionStyleDefault
+                        handler:^(__unused UIAlertAction *action) {
+                LCUpdaterAddSourceViewController *host = weakSelf;
+                UITabBarController *tabs = host.hostTabs;
+                [host dismissViewControllerAnimated:YES completion:^{
+                    LCUpdaterOpenTweakGitHubImport(tabs, repo);
+                }];
+            }]];
+        }
+        [card addAction:[UIAlertAction
+            actionWithTitle:LCLocalized(@"OK")
+                      style:UIAlertActionStyleCancel
+                    handler:nil]];
+        [controller presentViewController:card animated:YES completion:nil];
+    }];
+}
 /// Route card for a repo that is not (only) an app source.
 /// Import as Tweak is the primary action when tweak assets
 /// exist; adding as an app source anyway stays available so a
@@ -13866,10 +14029,10 @@ LCUpdaterDetectSourcesInText(NSString *text) {
             @"%@ has both .ipa and tweak (.dylib/.deb) files in its releases. Add it as an app source, or import the tweak?", repo);
     } else if (hasTweak) {
         message = LCLocalizedFormat(
-            @"%@ has tweak (.dylib/.deb) files but no .ipa in its releases. Import it as a tweak?", repo);
+            @"%@ has tweak (.dylib/.deb) files but no .ipa in its recent releases. Import it as a tweak?", repo);
     } else {
         message = LCLocalizedFormat(
-            @"%@ has no .ipa, .dylib, or .deb files in its releases, so there is nothing to import yet.", repo);
+            @"%@ has no .ipa, .dylib, or .deb files in its recent releases, so there is nothing to import yet.", repo);
     }
     UIAlertController *card = [UIAlertController
         alertControllerWithTitle:LCLocalized(@"Import from GitHub Repo")
@@ -13971,7 +14134,7 @@ static void LCUpdaterShowSourceListAlert(UIViewController *host,
                   preferredStyle:UIAlertControllerStyleAlert];
     [alert addAction:[UIAlertAction actionWithTitle:LCLocalized(@"OK")
         style:UIAlertActionStyleDefault handler:nil]];
-    [host presentViewController:alert animated:YES completion:nil];
+    LCUpdaterPresentResult(host, alert);
 }
 
 /// Export is clipboard-only: a JSON array of the JSON source URLs
@@ -14779,7 +14942,7 @@ static NSDictionary<NSString *, Class> *LCConfigBackupWhitelist(void) {
             [alert addAction:[UIAlertAction
                 actionWithTitle:LCLocalized(@"Cancel")
                           style:UIAlertActionStyleCancel handler:nil]];
-            [controller presentViewController:alert animated:YES completion:nil];
+            LCUpdaterPresentResult(controller, alert);
             return;
         }
         NSMutableArray<NSString *> *options = [models mutableCopy];
@@ -15746,6 +15909,11 @@ static NSDictionary<NSString *, Class> *LCConfigBackupWhitelist(void) {
             [defaults setObject:index == 1 ? @"en" : @"zh-CN"
                          forKey:LCUpdaterLanguageDefaultsKey];
         }
+        // In-memory state outlives the rebuilt UI: re-render its
+        // frozen error strings in the new language first.
+        [[LCUpdaterService sharedService] relocalizeSnapshotErrorMessages];
+        [[LCUpdaterAppDownloadManager sharedManager]
+            relocalizeDownloadErrorMessages];
         // Rebuild the manager so every tab/page re-renders in the
         // chosen language (translation target follows it too).
         UITabBarController *tabs = weakSelf.tabBarController;
@@ -15821,7 +15989,7 @@ static NSDictionary<NSString *, Class> *LCConfigBackupWhitelist(void) {
                 preferredStyle:UIAlertControllerStyleAlert];
             [alert addAction:[UIAlertAction actionWithTitle:LCLocalized(@"OK")
                 style:UIAlertActionStyleDefault handler:nil]];
-            [controller presentViewController:alert animated:YES completion:nil];
+            LCUpdaterPresentResult(controller, alert);
         }
     });
 }
@@ -15860,7 +16028,7 @@ static NSDictionary<NSString *, Class> *LCConfigBackupWhitelist(void) {
                                                                            message:LCUpdaterLocalizedErrorMessage(error)
                                                                     preferredStyle:UIAlertControllerStyleAlert];
             [alert addAction:[UIAlertAction actionWithTitle:LCLocalized(@"OK") style:UIAlertActionStyleDefault handler:nil]];
-            [controller presentViewController:alert animated:YES completion:nil];
+            LCUpdaterPresentResult(controller, alert);
             return;
         }
         controller->_lastCheckFailed = NO;
@@ -16100,7 +16268,7 @@ static NSDictionary<NSString *, Class> *LCConfigBackupWhitelist(void) {
                                                                      message:message
                                                               preferredStyle:UIAlertControllerStyleAlert];
     [alert addAction:[UIAlertAction actionWithTitle:LCLocalized(@"OK") style:UIAlertActionStyleDefault handler:nil]];
-    [self presentViewController:alert animated:YES completion:nil];
+    LCUpdaterPresentResult(self, alert);
 }
 
 #pragma mark - UIDocumentPickerDelegate (config backup / restore)
@@ -16128,12 +16296,13 @@ static NSDictionary<NSString *, Class> *LCConfigBackupWhitelist(void) {
 /// The token is never shown in the table any more; it lives only in the
 /// edit alert's secure field while the user types it.
 - (void)showGitHubMessage:(NSString *)message {
-    if (self.presentedViewController) { return; }
     UIAlertController *alert = [UIAlertController alertControllerWithTitle:LCLocalized(@"GitHub Access")
                                                                    message:message
                                                             preferredStyle:UIAlertControllerStyleAlert];
     [alert addAction:[UIAlertAction actionWithTitle:LCLocalized(@"OK") style:UIAlertActionStyleDefault handler:nil]];
-    [self presentViewController:alert animated:YES completion:nil];
+    // Token verification completes async; queue behind any dialog
+    // instead of silently dropping the result.
+    LCUpdaterPresentResult(self, alert);
 }
 - (void)editGitHubCredentials {
     if (self.presentedViewController) { return; }
@@ -16725,9 +16894,10 @@ static void LCUpdaterOpenSourceManagement(UITabBarController *tabs) {
 
 #pragma mark - Source detail
 
-/// Manage-section rows. Import-as-Tweak appears only for a
-/// GitHub source whose Releases carry tweak assets but no
-/// installable .ipa (Issue #30); mapping rows by kind keeps
+/// Manage-section rows. Import-as-Tweak appears for any
+/// GitHub source whose Releases carry tweak assets — dual-
+/// asset repos included, and disabled sources keep the
+/// persisted marker (Issue #30); mapping rows by kind keeps
 /// Retry/Delete handling correct whether it is present or not.
 typedef NS_ENUM(NSInteger, LCUpdaterSourceManageRow) {
     LCUpdaterSourceManageRowEnabled = 0,
@@ -16871,7 +17041,7 @@ typedef NS_ENUM(NSInteger, LCUpdaterSourceManageRow) {
     NSMutableArray<NSNumber *> *kinds =
         [NSMutableArray arrayWithObject:@(LCUpdaterSourceManageRowEnabled)];
     if (_status.isGitHub && _status.hasTweakReleaseAssets &&
-        _status.apps.count == 0 && _status.gitHubFullName.length) {
+        _status.gitHubFullName.length) {
         [kinds addObject:@(LCUpdaterSourceManageRowImportTweak)];
     }
     if (_status.isGitHub) {
@@ -17979,9 +18149,14 @@ static UIContextMenuConfiguration *LCUpdaterTweakSourceCopyMenu(LCUpdaterTweakSo
     UIButton *_batchEnableButton;
     UIButton *_batchDisableButton;
     UILabel *_batchCountLabel;
+    CGFloat _batchBarContentInset; // bottom inset we applied, for restore
+    UIAction *_selectAction;
     BOOL _backingUp;
     UIRefreshControl *_refresh;
-    NSMutableDictionary<NSString *, NSString *> *_sourceErrors;
+    // NSError, not a pre-localized string: a language switch must
+    // not leave stale-language text behind (only presence is read
+    // for the row warning; summaries map the error when shown).
+    NSMutableDictionary<NSString *, NSError *> *_sourceErrors;
     NSMutableArray<NSURL *> *_pendingLocalImports; // serialized multi-file picks
     BOOL _localImportInFlight;
 }
@@ -18036,10 +18211,10 @@ static UIContextMenuConfiguration *LCUpdaterTweakSourceCopyMenu(LCUpdaterTweakSo
                             image:[UIImage systemImageNamed:@"arrow.down.app"]
                        identifier:nil
                           handler:^(__kindof UIAction *action) { [weakSelf importFromGitHubTapped]; }],
-        [UIAction actionWithTitle:LCLocalized(@"Select to Enable/Disable…")
+        (_selectAction = [UIAction actionWithTitle:LCLocalized(@"Select to Enable/Disable…")
                             image:[UIImage systemImageNamed:@"checkmark.circle"]
                        identifier:nil
-                          handler:^(__kindof UIAction *action) { [weakSelf beginBatchSelect]; }],
+                          handler:^(__kindof UIAction *action) { [weakSelf beginBatchSelect]; }]),
         [UIAction actionWithTitle:LCLocalized(@"Back Up All Tweaks")
                             image:[UIImage systemImageNamed:@"archivebox"]
                        identifier:nil
@@ -18084,6 +18259,7 @@ static UIContextMenuConfiguration *LCUpdaterTweakSourceCopyMenu(LCUpdaterTweakSo
     // controller and must not linger over the next page.
     if (self.isEditing) {
         [self setEditing:NO animated:NO];
+        _refresh.enabled = YES;
         if (!_checkingAll) {
             _checkAllItem.enabled = YES;
         }
@@ -18126,6 +18302,28 @@ static UIContextMenuConfiguration *LCUpdaterTweakSourceCopyMenu(LCUpdaterTweakSo
     }
     [_refresh endRefreshing];
     [self.tableView reloadData];
+    [self refreshSelectActionAvailability];
+    // A reload while selecting (async check/import finishing,
+    // viewWillAppear) drops the table's selection; the batch bar
+    // must not keep showing the pre-reload count / enabled state.
+    if (self.isEditing) {
+        [self updateBatchControls];
+    }
+}
+/// Select is meaningless with nothing selectable (empty folder, or
+/// only the built-in TweakLoader): disable the menu entry instead
+/// of entering an empty selection mode.
+- (BOOL)hasSelectableTweaks {
+    for (LCUpdaterTweakItem *item in _tweaks) {
+        if (!item.isTweakLoader) {
+            return YES;
+        }
+    }
+    return NO;
+}
+- (void)refreshSelectActionAvailability {
+    _selectAction.attributes = [self hasSelectableTweaks]
+        ? 0 : UIMenuElementAttributesDisabled;
 }
 - (NSInteger)numberOfSectionsInTableView:(UITableView *)tableView {
     if (_folder.length) {
@@ -18164,7 +18362,7 @@ static UIContextMenuConfiguration *LCUpdaterTweakSourceCopyMenu(LCUpdaterTweakSo
     if (sameName > 1) [parts addObject:LCLocalized(@"⚠ Same-name conflict")];
     BOOL deadSource = source && (([source.kind isEqualToString:@"github"] && !source.repo.length) ||
                                  (![source.kind isEqualToString:@"github"] && !source.urlString.length));
-    if (deadSource || _sourceErrors[item.relativePath].length) {
+    if (deadSource || _sourceErrors[item.relativePath]) {
         [parts addObject:LCLocalized(@"⚠ Update source unavailable")];
     }
     if (!item.isEnabled) {
@@ -18277,7 +18475,12 @@ static UIContextMenuConfiguration *LCUpdaterTweakSourceCopyMenu(LCUpdaterTweakSo
     [self.navigationController pushViewController:page animated:YES];
 }
 - (BOOL)tableView:(UITableView *)tableView canEditRowAtIndexPath:(NSIndexPath *)indexPath {
-    return indexPath.section == 0 && _tweaks.count > 0;
+    // Non-editable rows show no selection circle in batch mode:
+    // folders, the empty-state row, and the built-in TweakLoader
+    // (which cannot be enabled/disabled) must not offer a dead one.
+    return indexPath.section == 0 &&
+        indexPath.row < (NSInteger)_tweaks.count &&
+        !_tweaks[(NSUInteger)indexPath.row].isTweakLoader;
 }
 - (UITableViewCellEditingStyle)tableView:(UITableView *)tableView editingStyleForRowAtIndexPath:(NSIndexPath *)indexPath {
     return UITableViewCellEditingStyleNone;
@@ -18313,7 +18516,10 @@ static UIContextMenuConfiguration *LCUpdaterTweakSourceCopyMenu(LCUpdaterTweakSo
         : LCLocalized(@"Select tweaks");
 }
 - (void)handleFolderLongPress:(UILongPressGestureRecognizer *)gesture {
-    if (gesture.state != UIGestureRecognizerStateBegan || _folder.length) {
+    if (gesture.state != UIGestureRecognizerStateBegan || _folder.length ||
+        self.isEditing) {
+        // Batch selection owns the rows; a long-press must not
+        // drill into folder management mid-selection.
         return;
     }
     NSIndexPath *indexPath = [self.tableView indexPathForRowAtPoint:[gesture locationInView:self.tableView]];
@@ -18434,11 +18640,41 @@ static UIContextMenuConfiguration *LCUpdaterTweakSourceCopyMenu(LCUpdaterTweakSo
         [stack.bottomAnchor constraintEqualToAnchor:bar.bottomAnchor constant:-6],
     ]];
     [host bringSubviewToFront:bar];
-    // Keep the last rows reachable above the floating bar.
+    [self updateBatchBarInset];
+}
+/// Keep the last rows reachable above the floating bar. The inset
+/// follows the bar's measured height (it grows at large Dynamic
+/// Type; a hardcoded 76pt left rows under the bar there) plus the
+/// 10pt gap below it and 10pt breathing room above it.
+- (void)updateBatchBarInset {
+    if (!_batchBar) {
+        return;
+    }
+    [_batchBar.superview layoutIfNeeded];
+    CGFloat height = CGRectGetHeight(_batchBar.bounds);
+    if (height < 1) {
+        height = [_batchBar systemLayoutSizeFittingSize:
+            CGSizeMake(CGRectGetWidth(_batchBar.bounds), 0)
+            withHorizontalFittingPriority:UILayoutPriorityRequired
+            verticalFittingPriority:UILayoutPriorityFittingSizeLevel].height;
+    }
+    if (height < 1) {
+        return;
+    }
+    _batchBarContentInset = height + 20;
     UIEdgeInsets inset = self.tableView.contentInset;
-    inset.bottom = 76;
-    self.tableView.contentInset = inset;
-    self.tableView.verticalScrollIndicatorInsets = inset;
+    if (fabs(inset.bottom - _batchBarContentInset) > 0.5) {
+        inset.bottom = _batchBarContentInset;
+        self.tableView.contentInset = inset;
+        self.tableView.verticalScrollIndicatorInsets = inset;
+    }
+}
+- (void)viewDidLayoutSubviews {
+    [super viewDidLayoutSubviews];
+    // Rotation / Dynamic Type while selecting: bar height changes.
+    if (_batchBar) {
+        [self updateBatchBarInset];
+    }
 }
 - (void)removeBatchBar {
     [_batchBar removeFromSuperview];
@@ -18447,18 +18683,25 @@ static UIContextMenuConfiguration *LCUpdaterTweakSourceCopyMenu(LCUpdaterTweakSo
     _batchDisableButton = nil;
     _batchCountLabel = nil;
     UIEdgeInsets inset = self.tableView.contentInset;
-    if (inset.bottom == 76) {
+    if (_batchBarContentInset > 0 &&
+        fabs(inset.bottom - _batchBarContentInset) < 0.5) {
         inset.bottom = 0;
         self.tableView.contentInset = inset;
         self.tableView.verticalScrollIndicatorInsets = inset;
     }
+    _batchBarContentInset = 0;
 }
 - (void)beginBatchSelect {
-    if (self.isEditing || _backingUp) {
+    if (self.isEditing || _backingUp || ![self hasSelectableTweaks]) {
         return;
     }
     self.tableView.allowsMultipleSelectionDuringEditing = YES;
     [self setEditing:YES animated:YES];
+    // Pull-to-refresh mid-selection reloads and drops the
+    // selection under the batch bar; disable it while selecting
+    // (reloads from async completions still refresh the bar via
+    // reload's updateBatchControls).
+    _refresh.enabled = NO;
     [self showBatchBar];
     // While selecting, the other entry points are disabled: check-all
     // / import / backup acting on rows mid-selection (or a switch
@@ -18470,6 +18713,7 @@ static UIContextMenuConfiguration *LCUpdaterTweakSourceCopyMenu(LCUpdaterTweakSo
 }
 - (void)endBatchSelect {
     [self setEditing:NO animated:YES];
+    _refresh.enabled = YES;
     [self removeBatchBar];
     if (!_checkingAll) {
         _checkAllItem.enabled = YES;
@@ -18676,7 +18920,7 @@ static UIContextMenuConfiguration *LCUpdaterTweakSourceCopyMenu(LCUpdaterTweakSo
                 [weakSelf showErrorMessage:LCLocalized(@"Another operation is in progress. Please try again later.")];
             });
         }]];
-        [c presentViewController:confirm animated:YES completion:nil];
+        LCUpdaterPresentResult(c, confirm);
     });
 }
 - (void)toggleItem:(LCUpdaterTweakItem *)item enabled:(BOOL)enabled {
@@ -18777,8 +19021,11 @@ static UIContextMenuConfiguration *LCUpdaterTweakSourceCopyMenu(LCUpdaterTweakSo
             // Record after the reload (reload clears stale errors), so
             // this failure's dead-source warning actually shows.
             if (error) {
-                controller->_sourceErrors[item.relativePath] = LCUpdaterLocalizedErrorMessage(error) ?: @"";
+                controller->_sourceErrors[item.relativePath] = error;
                 [controller.tableView reloadData];
+                if (controller.isEditing) {
+                    [controller updateBatchControls];
+                }
             }
             [controller showError:error];
             return;
@@ -18851,10 +19098,12 @@ static UIContextMenuConfiguration *LCUpdaterTweakSourceCopyMenu(LCUpdaterTweakSo
         }
         for (LCUpdaterTweaksViewController *page in pages) {
             for (NSString *key in errors) {
-                page->_sourceErrors[key] =
-                    LCUpdaterLocalizedErrorMessage(errors[key]) ?: @"";
+                page->_sourceErrors[key] = errors[key];
             }
             [page.tableView reloadData];
+            if (page.isEditing) {
+                [page updateBatchControls];
+            }
         }
         NSMutableArray<NSString *> *lines = [NSMutableArray arrayWithObject:
             LCLocalizedFormat(@"Update check failed for %lu tweak(s).",
@@ -18876,14 +19125,7 @@ static UIContextMenuConfiguration *LCUpdaterTweakSourceCopyMenu(LCUpdaterTweakSo
         [alert addAction:[UIAlertAction actionWithTitle:LCLocalized(@"OK")
                                                   style:UIAlertActionStyleDefault
                                                 handler:nil]];
-        UIViewController *presenter = LCUpdaterPresentableHost(controller);
-        if (presenter && ![presenter isKindOfClass:[UIAlertController class]] &&
-            !presenter.presentedViewController) {
-            [presenter presentViewController:alert animated:YES completion:nil];
-        } else {
-            LCUpdaterLog(@"Check-all error summary not shown (host busy): %@",
-                         [lines componentsJoinedByString:@"; "]);
-        }
+        LCUpdaterPresentResult(controller, alert);
     }];
 }
 - (void)confirmUpdateForItem:(LCUpdaterTweakItem *)item info:(LCUpdaterTweakUpdateInfo *)info {
@@ -19099,6 +19341,33 @@ static UIContextMenuConfiguration *LCUpdaterTweakSourceCopyMenu(LCUpdaterTweakSo
         [_pendingLocalImports addObject:url];
         return;
     }
+    // Duplicate .dylib: offer enable/check/replace instead of
+    // the exists-error (or an enabled twin beside a disabled
+    // copy). .deb/.framework keep their existing paths.
+    if ([url.path.lowercaseString hasSuffix:@".dylib"]) {
+        LCUpdaterTweakItem *enabled = nil;
+        LCUpdaterTweakItem *disabled = nil;
+        [self existingCopiesForAssetName:url.lastPathComponent repo:nil
+                                 enabled:&enabled disabled:&disabled];
+        if (enabled || disabled) {
+            __weak typeof(self) weakSelf2 = self;
+            [self showDuplicateImportCardForAssetName:url.lastPathComponent
+                                              enabled:enabled
+                                             disabled:disabled
+                                              replace:^{
+                [weakSelf2 replaceLocalFile:url];
+            } bind:nil];
+            // Queued picks still run after this card.
+            if (_pendingLocalImports.count) {
+                NSURL *next = _pendingLocalImports.firstObject;
+                [_pendingLocalImports removeObjectAtIndex:0];
+                dispatch_async(dispatch_get_main_queue(), ^{
+                    [weakSelf importLocalFile:next];
+                });
+            }
+            return;
+        }
+    }
     NSObject *guardHolder = [[NSObject alloc] init];
     if (!LCUpdaterBeginWaitingOperation(
             LCUpdaterFolderGuardKey(_folder), guardHolder)) {
@@ -19139,6 +19408,45 @@ static UIContextMenuConfiguration *LCUpdaterTweakSourceCopyMenu(LCUpdaterTweakSo
         }
     }];
 }
+- (void)replaceLocalFile:(NSURL *)url {
+    __weak typeof(self) weakSelf = self;
+    NSObject *guardHolder = [[NSObject alloc] init];
+    if (!LCUpdaterBeginWaitingOperation(
+            LCUpdaterFolderGuardKey(_folder), guardHolder)) {
+        [self showErrorMessage:LCLocalized(@"Another operation is in progress. Please try again later.")];
+        return;
+    }
+    _localImportInFlight = YES;
+    NSData *data = [NSData dataWithContentsOfURL:url];
+    [[LCUpdaterTweakManager sharedManager]
+        replaceDylibData:data
+                fileName:url.lastPathComponent
+              intoFolder:_folder
+              completion:^(LCUpdaterTweakItem *item, NSError *error) {
+        LCUpdaterEndWaitingOperation(guardHolder);
+        LCUpdaterTweaksViewController *controller = weakSelf;
+        if (controller) {
+            controller->_localImportInFlight = NO;
+            if (controller->_pendingLocalImports.count) {
+                NSURL *next = controller->_pendingLocalImports.firstObject;
+                [controller->_pendingLocalImports removeObjectAtIndex:0];
+                dispatch_async(dispatch_get_main_queue(), ^{
+                    [controller importLocalFile:next];
+                });
+            }
+        }
+        if (!controller) {
+            return;
+        }
+        [controller reload];
+        if (!item) {
+            [controller showError:error];
+            return;
+        }
+        LCUpdaterNotifyHaptic(YES);
+        [controller showImportFinishedForItems:@[item]];
+    }];
+}
 - (void)importFromURLTapped {
     UIAlertController *alert = [UIAlertController alertControllerWithTitle:LCLocalized(@"Import from URL")
                                                                    message:LCLocalized(@"Paste a download link for a .dylib or .deb.")
@@ -19160,7 +19468,7 @@ static UIContextMenuConfiguration *LCUpdaterTweakSourceCopyMenu(LCUpdaterTweakSo
         // parses as owner/repo goes to the repo import instead of
         // failing with "只支持 .dylib 和 .deb 链接。".
         if (url && ([url.path.lowercaseString hasSuffix:@".dylib"] || [url.path.lowercaseString hasSuffix:@".deb"])) {
-            [weakSelf importFromURL:url];
+            [weakSelf importFromURLGuarded:url];
             return;
         }
         NSString *owner = nil, *repo = nil;
@@ -19172,7 +19480,7 @@ static UIContextMenuConfiguration *LCUpdaterTweakSourceCopyMenu(LCUpdaterTweakSo
             [weakSelf showErrorMessage:LCLocalized(@"That is not a valid URL.")];
             return;
         }
-        [weakSelf importFromURL:url];
+        [weakSelf importFromURLGuarded:url];
     }]];
     [self presentViewController:alert animated:YES completion:nil];
 }
@@ -19236,7 +19544,7 @@ static UIContextMenuConfiguration *LCUpdaterTweakSourceCopyMenu(LCUpdaterTweakSo
                         break;
                     case LCUpdaterRepoImportRouteGuidance:
                         [controller showErrorMessage:LCLocalized(
-                            @"This repository has no .ipa, .dylib, or .deb file in its releases, so there is nothing to import yet.")];
+                            @"This repository has no .ipa, .dylib, or .deb file in its recent releases, so there is nothing to import yet.")];
                         break;
                 }
             });
@@ -19246,12 +19554,196 @@ static UIContextMenuConfiguration *LCUpdaterTweakSourceCopyMenu(LCUpdaterTweakSo
         [weakSelf showErrorMessage:LCLocalized(@"Another operation is in progress. Please try again later.")];
     });
 }
+/// Existing copies of an asset about to be imported into this
+/// folder, detected BEFORE any download: a .dylib asset matches
+/// by file name, and any asset (incl. .deb, whose inner names
+/// are unknown pre-download) matches an item already bound to
+/// this repo + asset. Returns enabled/disabled copies via the
+/// out params; either may be nil.
+- (void)existingCopiesForAssetName:(NSString *)assetName
+                              repo:(nullable NSString *)repo
+                           enabled:(LCUpdaterTweakItem **)enabledOut
+                          disabled:(LCUpdaterTweakItem **)disabledOut {
+    LCUpdaterTweakItem *enabled = nil;
+    LCUpdaterTweakItem *disabled = nil;
+    NSArray<LCUpdaterTweakItem *> *items = _folder.length
+        ? [[LCUpdaterTweakManager sharedManager] scanFolderItems:_folder]
+        : [[LCUpdaterTweakManager sharedManager] scanRootItems];
+    BOOL dylibAsset = [assetName.lowercaseString hasSuffix:@".dylib"];
+    for (LCUpdaterTweakItem *item in items) {
+        if (item.isFolder || item.isFramework || item.isTweakLoader) {
+            continue;
+        }
+        BOOL match = dylibAsset &&
+            [item.displayName caseInsensitiveCompare:assetName] == NSOrderedSame;
+        if (!match && repo.length) {
+            LCUpdaterTweakSource *source = [[LCUpdaterTweakManager sharedManager]
+                sourceForRelativePath:item.relativePath];
+            // Bound match needs the asset (or file name) to
+            // agree: a repo can hold several tweaks, and a
+            // sibling bound without an asset name must not
+            // block importing a different one.
+            match = [source.kind isEqualToString:@"github"] &&
+                [source.repo caseInsensitiveCompare:repo] == NSOrderedSame &&
+                ([source.assetName caseInsensitiveCompare:assetName] == NSOrderedSame ||
+                 [item.displayName caseInsensitiveCompare:assetName] == NSOrderedSame);
+        }
+        if (!match) {
+            continue;
+        }
+        if (item.isEnabled) {
+            enabled = enabled ?: item;
+        } else {
+            disabled = disabled ?: item;
+        }
+    }
+    if (enabledOut) { *enabledOut = enabled; }
+    if (disabledOut) { *disabledOut = disabled; }
+}
+/// Duplicate-import card, shown pre-download instead of the old
+/// download-then-"already exists" dead end. `replace` runs the
+/// import with replace-existing; `bind` (GitHub only, may be
+/// nil) opens the source editor for the existing copy.
+- (void)showDuplicateImportCardForAssetName:(NSString *)assetName
+                                    enabled:(nullable LCUpdaterTweakItem *)enabled
+                                   disabled:(nullable LCUpdaterTweakItem *)disabled
+                                    replace:(void (^)(void))replace
+                                       bind:(nullable void (^)(LCUpdaterTweakItem *))bind {
+    LCUpdaterTweakItem *primary = enabled ?: disabled;
+    LCUpdaterTweakSource *source = primary
+        ? [[LCUpdaterTweakManager sharedManager]
+              sourceForRelativePath:primary.relativePath] : nil;
+    LCUpdaterDuplicateImportAction action =
+        LCUpdaterDuplicateImportActionForState(enabled != nil,
+                                              disabled != nil,
+                                              source != nil);
+    NSString *message = nil;
+    switch (action) {
+        case LCUpdaterDuplicateImportCheckUpdate:
+            message = LCLocalizedFormat(
+                @"%@ is already imported. Check for updates instead of importing it again?",
+                primary.displayName);
+            break;
+        case LCUpdaterDuplicateImportBindSource:
+            message = LCLocalizedFormat(
+                @"%@ is already imported, but has no update source. Save one, or replace the file?",
+                primary.displayName);
+            break;
+        case LCUpdaterDuplicateImportEnableExisting:
+            message = LCLocalizedFormat(
+                @"%@ is already imported but disabled. Enable it, or replace it with the new file?",
+                primary.displayName);
+            break;
+        case LCUpdaterDuplicateImportConflictPair:
+            message = LCLocalizedFormat(
+                @"%@ is already imported, with both enabled and disabled copies.",
+                primary.displayName);
+            break;
+        case LCUpdaterDuplicateImportProceed:
+            replace();
+            return;
+    }
+    UIAlertController *card = [UIAlertController
+        alertControllerWithTitle:LCLocalized(@"Already Imported")
+                         message:message
+                  preferredStyle:UIAlertControllerStyleAlert];
+    __weak typeof(self) weakSelf = self;
+    if (action == LCUpdaterDuplicateImportEnableExisting) {
+        [card addAction:[UIAlertAction
+            actionWithTitle:LCLocalized(@"Enable")
+                      style:UIAlertActionStyleDefault
+                    handler:^(__unused UIAlertAction *action) {
+            LCUpdaterTweaksViewController *controller = weakSelf;
+            NSError *error = nil;
+            if ([[LCUpdaterTweakManager sharedManager]
+                    setItem:disabled enabled:YES error:&error]) {
+                LCUpdaterNotifyHaptic(YES);
+                [controller reload];
+                [controller showImportFinishedForItems:@[disabled]];
+            } else {
+                [controller showError:error];
+            }
+        }]];
+    }
+    if (source) {
+        [card addAction:[UIAlertAction
+            actionWithTitle:LCLocalized(@"Check for Updates")
+                      style:UIAlertActionStyleDefault
+                    handler:^(__unused UIAlertAction *action) {
+            [weakSelf checkUpdateForItem:primary];
+        }]];
+    }
+    if (!source && bind &&
+        action != LCUpdaterDuplicateImportEnableExisting) {
+        [card addAction:[UIAlertAction
+            actionWithTitle:LCLocalized(@"Save Update Source")
+                      style:UIAlertActionStyleDefault
+                    handler:^(__unused UIAlertAction *action) {
+            bind(primary);
+        }]];
+    }
+    if (action == LCUpdaterDuplicateImportConflictPair) {
+        [card addAction:[UIAlertAction
+            actionWithTitle:LCLocalized(@"Delete Disabled Copy")
+                      style:UIAlertActionStyleDestructive
+                    handler:^(__unused UIAlertAction *action) {
+            LCUpdaterTweaksViewController *controller = weakSelf;
+            NSError *error = nil;
+            if ([[LCUpdaterTweakManager sharedManager]
+                    deleteItem:disabled error:&error]) {
+                LCUpdaterNotifyHaptic(YES);
+                [controller reload];
+            } else {
+                [controller showError:error];
+            }
+        }]];
+    } else {
+        [card addAction:[UIAlertAction
+            actionWithTitle:LCLocalized(@"Replace")
+                      style:UIAlertActionStyleDefault
+                    handler:^(__unused UIAlertAction *action) {
+            replace();
+        }]];
+    }
+    [card addAction:[UIAlertAction actionWithTitle:LCLocalized(@"Cancel")
+                                             style:UIAlertActionStyleCancel
+                                           handler:nil]];
+    LCUpdaterPresentResult(self, card);
+}
 - (void)proceedTweakImportNames:(NSArray<NSString *> *)names repo:(NSString *)repo {
     if (names.count == 1) {
-        [self importGitHubAsset:names.firstObject repo:repo];
+        [self importGitHubAssetGuarded:names.firstObject repo:repo];
         return;
     }
     [self pickGitHubAsset:names repo:repo];
+}
+/// Pre-download duplicate check for a GitHub asset: an already-
+/// imported copy offers check-update / bind / enable / replace
+/// instead of downloading and then failing.
+- (void)importGitHubAssetGuarded:(NSString *)assetName repo:(NSString *)repo {
+    LCUpdaterTweakItem *enabled = nil;
+    LCUpdaterTweakItem *disabled = nil;
+    [self existingCopiesForAssetName:assetName repo:repo
+                             enabled:&enabled disabled:&disabled];
+    if (!enabled && !disabled) {
+        [self importGitHubAsset:assetName repo:repo replaceExisting:NO];
+        return;
+    }
+    __weak typeof(self) weakSelf = self;
+    [self showDuplicateImportCardForAssetName:assetName
+                                      enabled:enabled
+                                     disabled:disabled
+                                      replace:^{
+        [weakSelf importGitHubAsset:assetName repo:repo replaceExisting:YES];
+    } bind:^(LCUpdaterTweakItem *item) {
+        [weakSelf openSourceEditorForItems:@[item]
+                                presetKind:@"github"
+                                 presetURL:nil
+                                presetRepo:repo
+                           presetAssetName:assetName
+                             presetVersion:nil
+                      afterEditorDismissed:nil];
+    }];
 }
 /// Cross-route / both-assets card: the user came here to
 /// import a tweak, so Import as Tweak leads when tweak assets
@@ -19265,7 +19757,7 @@ static UIContextMenuConfiguration *LCUpdaterTweakSourceCopyMenu(LCUpdaterTweakSo
         ? LCLocalizedFormat(
               @"%@ has both .ipa and tweak (.dylib/.deb) files in its releases. Import the tweak, or add it as an app source?", repo)
         : LCLocalizedFormat(
-              @"%@ has .ipa files but no tweak (.dylib/.deb) files in its releases. Add it as an app source?", repo);
+              @"%@ has .ipa files but no tweak (.dylib/.deb) files in its recent releases. Add it as an app source?", repo);
     UIAlertController *card = [UIAlertController
         alertControllerWithTitle:LCLocalized(@"Import from GitHub Repo")
                          message:message
@@ -19304,12 +19796,26 @@ static UIContextMenuConfiguration *LCUpdaterTweakSourceCopyMenu(LCUpdaterTweakSo
     self.tabBarController.selectedIndex = 1; // Sources
 }
 - (void)pickGitHubAsset:(NSArray<NSString *> *)names repo:(NSString *)repo {
+    // Mark assets already in this folder, so the duplicate
+    // state is visible before choosing (the guard card then
+    // offers check-update / enable / replace).
+    NSMutableArray<NSString *> *titles = [NSMutableArray array];
+    for (NSString *name in names) {
+        LCUpdaterTweakItem *enabled = nil;
+        LCUpdaterTweakItem *disabled = nil;
+        [self existingCopiesForAssetName:name repo:repo
+                                 enabled:&enabled disabled:&disabled];
+        [titles addObject:(enabled || disabled)
+            ? [NSString stringWithFormat:@"%@ · %@", name,
+                  LCLocalized(@"Imported")]
+            : name];
+    }
     __weak typeof(self) weakSelf = self;
-    LCUpdaterPushChoiceWhenFree(self, LCLocalized(@"Choose Asset"), names, ^(NSInteger index) {
-        [weakSelf importGitHubAsset:names[(NSUInteger)index] repo:repo];
+    LCUpdaterPushChoiceWhenFree(self, LCLocalized(@"Choose Asset"), titles, ^(NSInteger index) {
+        [weakSelf importGitHubAssetGuarded:names[(NSUInteger)index] repo:repo];
     });
 }
-- (void)importGitHubAsset:(NSString *)assetName repo:(NSString *)repo {
+- (void)importGitHubAsset:(NSString *)assetName repo:(NSString *)repo replaceExisting:(BOOL)replaceExisting {
     UIViewController *wait = LCUpdaterMakeWaitingCard(LCLocalized(@"Importing"), LCLocalized(@"Downloading…"));
     // Capture the folder before the block; do not read _folder
     // through weakSelf inside it. The import writes into this
@@ -19372,8 +19878,8 @@ static UIContextMenuConfiguration *LCUpdaterTweakSourceCopyMenu(LCUpdaterTweakSo
                     }
                     // .dylib assets import as one file; .deb
                     // assets extract to one or more. Both then
-                    // share the save-source offer below (single
-                    // item only, like the URL .deb import).
+                    // share the save-source offer below, which
+                    // binds every extracted dylib with one prompt.
                     void (^finishImport)(NSArray<LCUpdaterTweakItem *> *,
                                          NSError *) =
                     ^(NSArray<LCUpdaterTweakItem *> *items,
@@ -19399,13 +19905,9 @@ static UIContextMenuConfiguration *LCUpdaterTweakSourceCopyMenu(LCUpdaterTweakSo
                             // time.
                             __weak LCUpdaterTweaksViewController *weakController = controller;
                             void (^offer)(BOOL) = ^(BOOL showFinished) {
-                                if (items.count == 1) {
-                                    [weakController offerSaveGitHubSourceForItem:items.firstObject repo:repo assetName:assetName version:info.version completion:showFinished ? ^{
-                                        [weakController showImportFinishedForItems:items];
-                                    } : nil];
-                                } else if (showFinished) {
+                                [weakController offerSaveGitHubSourceForItems:items repo:repo assetName:assetName version:info.version completion:showFinished ? ^{
                                     [weakController showImportFinishedForItems:items];
-                                }
+                                } : nil];
                             };
                             if (importError) {
                                 [controller showError:importError completion:^{
@@ -19418,7 +19920,13 @@ static UIContextMenuConfiguration *LCUpdaterTweakSourceCopyMenu(LCUpdaterTweakSo
                         });
                     };
                     if ([assetName.lowercaseString hasSuffix:@".deb"]) {
+                        // .deb installs already replace existing
+                        // copies, preserving enabled state.
                         [[LCUpdaterTweakManager sharedManager] importDebData:data intoFolder:folder completion:finishImport];
+                    } else if (replaceExisting) {
+                        [[LCUpdaterTweakManager sharedManager] replaceDylibData:data fileName:assetName intoFolder:folder completion:^(LCUpdaterTweakItem *item, NSError *importError) {
+                            finishImport(item ? @[item] : nil, importError);
+                        }];
                     } else {
                         [[LCUpdaterTweakManager sharedManager] importDylibData:data fileName:assetName intoFolder:folder completion:^(LCUpdaterTweakItem *item, NSError *importError) {
                             finishImport(item ? @[item] : nil, importError);
@@ -19432,15 +19940,28 @@ static UIContextMenuConfiguration *LCUpdaterTweakSourceCopyMenu(LCUpdaterTweakSo
         [weakSelf showErrorMessage:LCLocalized(@"Another operation is in progress. Please try again later.")];
     });
 }
-- (void)offerSaveGitHubSourceForItem:(LCUpdaterTweakItem *)item repo:(NSString *)repo assetName:(NSString *)assetName version:(NSString *)version completion:(nullable void (^)(void))completion {
-    if ([[LCUpdaterTweakManager sharedManager] sourceForRelativePath:item.relativePath]) {
+/// One save-source prompt for the whole import: a multi-dylib
+/// .deb binds every extracted dylib, not just the first.
+/// Items that already have a source are left as they are.
+- (void)offerSaveGitHubSourceForItems:(NSArray<LCUpdaterTweakItem *> *)items repo:(NSString *)repo assetName:(NSString *)assetName version:(NSString *)version completion:(nullable void (^)(void))completion {
+    NSMutableArray<LCUpdaterTweakItem *> *unbound = [NSMutableArray array];
+    for (LCUpdaterTweakItem *item in items ?: @[]) {
+        if (![[LCUpdaterTweakManager sharedManager]
+                sourceForRelativePath:item.relativePath]) {
+            [unbound addObject:item];
+        }
+    }
+    if (unbound.count == 0) {
         if (completion) {
             completion();
         }
         return;
     }
+    NSString *message = unbound.count == 1
+        ? LCLocalizedFormat(@"Save an update source for %@? You can then check for updates directly.", unbound.firstObject.displayName)
+        : LCLocalizedFormat(@"Save an update source for %lu tweaks? You can then check for updates directly.", (unsigned long)unbound.count);
     UIAlertController *alert = [UIAlertController alertControllerWithTitle:LCLocalized(@"Save Update Source?")
-                                                                   message:LCLocalizedFormat(@"Save an update source for %@? You can then check for updates directly.", item.displayName)
+                                                                   message:message
                                                             preferredStyle:UIAlertControllerStyleAlert];
     [alert addAction:[UIAlertAction actionWithTitle:LCLocalized(@"Not Now") style:UIAlertActionStyleCancel handler:^(__unused UIAlertAction *action) {
         if (completion) {
@@ -19449,11 +19970,44 @@ static UIContextMenuConfiguration *LCUpdaterTweakSourceCopyMenu(LCUpdaterTweakSo
     }]];
     __weak typeof(self) weakSelf = self;
     [alert addAction:[UIAlertAction actionWithTitle:LCLocalized(@"Save") style:UIAlertActionStyleDefault handler:^(__unused UIAlertAction *action) {
-        [weakSelf openSourceEditorForItem:item presetKind:@"github" presetURL:nil presetRepo:repo presetAssetName:assetName presetVersion:version afterEditorDismissed:completion];
+        [weakSelf openSourceEditorForItems:unbound presetKind:@"github" presetURL:nil presetRepo:repo presetAssetName:assetName presetVersion:version afterEditorDismissed:completion];
     }]];
     LCUpdaterPresentResult(self, alert);
 }
-- (void)importFromURL:(NSURL *)url {
+/// Pre-download duplicate check for a direct .dylib URL (the
+/// file name is known from the link). .deb links keep the
+/// existing replace-preserving-state install.
+- (void)importFromURLGuarded:(NSURL *)url {
+    if (![url.path.lowercaseString hasSuffix:@".dylib"]) {
+        [self importFromURL:url replaceExisting:NO];
+        return;
+    }
+    NSString *fileName = url.lastPathComponent;
+    LCUpdaterTweakItem *enabled = nil;
+    LCUpdaterTweakItem *disabled = nil;
+    [self existingCopiesForAssetName:fileName repo:nil
+                             enabled:&enabled disabled:&disabled];
+    if (!enabled && !disabled) {
+        [self importFromURL:url replaceExisting:NO];
+        return;
+    }
+    __weak typeof(self) weakSelf = self;
+    [self showDuplicateImportCardForAssetName:fileName
+                                      enabled:enabled
+                                     disabled:disabled
+                                      replace:^{
+        [weakSelf importFromURL:url replaceExisting:YES];
+    } bind:^(LCUpdaterTweakItem *item) {
+        [weakSelf openSourceEditorForItems:@[item]
+                                presetKind:@"direct"
+                                 presetURL:url.absoluteString
+                                presetRepo:nil
+                           presetAssetName:nil
+                             presetVersion:nil
+                      afterEditorDismissed:nil];
+    }];
+}
+- (void)importFromURL:(NSURL *)url replaceExisting:(BOOL)replaceExisting {
     UIViewController *wait = LCUpdaterMakeWaitingCard(LCLocalized(@"Importing"), LCLocalized(@"Downloading…"));
     // Capture the folder now: _folder must not be read through weakSelf
     // inside the completion block (the compiler forbids dereferencing a
@@ -19466,7 +20020,7 @@ static UIContextMenuConfiguration *LCUpdaterTweakSourceCopyMenu(LCUpdaterTweakSo
     }
     __weak typeof(self) weakSelf = self;
     LCUpdaterPresentWaitingAlert(self, wait, ^{
-        [[LCUpdaterTweakManager sharedManager] importFromURL:url intoFolder:folder completion:^(NSArray<LCUpdaterTweakItem *> *items, NSString *kind, NSError *error) {
+        [[LCUpdaterTweakManager sharedManager] importFromURL:url intoFolder:folder replaceExisting:replaceExisting completion:^(NSArray<LCUpdaterTweakItem *> *items, NSString *kind, NSError *error) {
             LCUpdaterDismissWaitingAlert(wait, ^{
                 LCUpdaterTweaksViewController *controller = weakSelf;
                 if (!controller) {
@@ -19485,8 +20039,8 @@ static UIContextMenuConfiguration *LCUpdaterTweakSourceCopyMenu(LCUpdaterTweakSo
                 __weak LCUpdaterTweaksViewController *weakController = controller;
                 if (error) {
                     [controller showError:error completion:^{
-                        if (items.count == 1 && kind.length) {
-                            [weakController offerSaveSourceForItem:items.firstObject kind:kind urlString:url.absoluteString completion:nil];
+                        if (kind.length) {
+                            [weakController offerSaveSourceForItems:items kind:kind urlString:url.absoluteString completion:nil];
                         }
                     }];
                     return;
@@ -19495,8 +20049,8 @@ static UIContextMenuConfiguration *LCUpdaterTweakSourceCopyMenu(LCUpdaterTweakSo
                 void (^afterOffer)(void) = ^{
                     [weakController showImportFinishedForItems:items];
                 };
-                if (items.count == 1 && kind.length) {
-                    [controller offerSaveSourceForItem:items.firstObject kind:kind urlString:url.absoluteString completion:afterOffer];
+                if (kind.length) {
+                    [controller offerSaveSourceForItems:items kind:kind urlString:url.absoluteString completion:afterOffer];
                 } else {
                     afterOffer();
                 }
@@ -19507,15 +20061,25 @@ static UIContextMenuConfiguration *LCUpdaterTweakSourceCopyMenu(LCUpdaterTweakSo
         [weakSelf showErrorMessage:LCLocalized(@"Another operation is in progress. Please try again later.")];
     });
 }
-- (void)offerSaveSourceForItem:(LCUpdaterTweakItem *)item kind:(NSString *)kind urlString:(NSString *)urlString completion:(nullable void (^)(void))completion {
-    if ([[LCUpdaterTweakManager sharedManager] sourceForRelativePath:item.relativePath]) {
+- (void)offerSaveSourceForItems:(NSArray<LCUpdaterTweakItem *> *)items kind:(NSString *)kind urlString:(NSString *)urlString completion:(nullable void (^)(void))completion {
+    NSMutableArray<LCUpdaterTweakItem *> *unbound = [NSMutableArray array];
+    for (LCUpdaterTweakItem *item in items ?: @[]) {
+        if (![[LCUpdaterTweakManager sharedManager]
+                sourceForRelativePath:item.relativePath]) {
+            [unbound addObject:item];
+        }
+    }
+    if (unbound.count == 0) {
         if (completion) {
             completion();
         }
         return;
     }
+    NSString *message = unbound.count == 1
+        ? LCLocalizedFormat(@"Save an update source for %@? You can then check for updates directly.", unbound.firstObject.displayName)
+        : LCLocalizedFormat(@"Save an update source for %lu tweaks? You can then check for updates directly.", (unsigned long)unbound.count);
     UIAlertController *alert = [UIAlertController alertControllerWithTitle:LCLocalized(@"Save Update Source?")
-                                                                   message:LCLocalizedFormat(@"Save an update source for %@? You can then check for updates directly.", item.displayName)
+                                                                   message:message
                                                             preferredStyle:UIAlertControllerStyleAlert];
     [alert addAction:[UIAlertAction actionWithTitle:LCLocalized(@"Not Now") style:UIAlertActionStyleCancel handler:^(__unused UIAlertAction *action) {
         if (completion) {
@@ -19524,14 +20088,23 @@ static UIContextMenuConfiguration *LCUpdaterTweakSourceCopyMenu(LCUpdaterTweakSo
     }]];
     __weak typeof(self) weakSelf = self;
     [alert addAction:[UIAlertAction actionWithTitle:LCLocalized(@"Save") style:UIAlertActionStyleDefault handler:^(__unused UIAlertAction *action) {
-        [weakSelf openSourceEditorForItem:item presetKind:kind presetURL:urlString presetRepo:nil presetAssetName:nil presetVersion:nil afterEditorDismissed:completion];
+        [weakSelf openSourceEditorForItems:unbound presetKind:kind presetURL:urlString presetRepo:nil presetAssetName:nil presetVersion:nil afterEditorDismissed:completion];
     }]];
     LCUpdaterPresentResult(self, alert);
 }
-- (void)openSourceEditorForItem:(LCUpdaterTweakItem *)item presetKind:(NSString *)kind presetURL:(NSString *)url presetRepo:(NSString *)repo presetAssetName:(NSString *)assetName presetVersion:(NSString *)version afterEditorDismissed:(nullable void (^)(void))afterDismissed {
+- (void)openSourceEditorForItems:(NSArray<LCUpdaterTweakItem *> *)items presetKind:(NSString *)kind presetURL:(NSString *)url presetRepo:(NSString *)repo presetAssetName:(NSString *)assetName presetVersion:(NSString *)version afterEditorDismissed:(nullable void (^)(void))afterDismissed {
+    LCUpdaterTweakItem *item = items.firstObject;
+    if (!item) {
+        if (afterDismissed) {
+            afterDismissed();
+        }
+        return;
+    }
     LCUpdaterTweakSourceViewController *page = [[LCUpdaterTweakSourceViewController alloc] initWithItem:item presetKind:kind presetURL:url presetRepo:repo];
     page.presetInstalledVersion = version;
     page.presetAssetName = assetName;
+    page.additionalItems = items.count > 1
+        ? [items subarrayWithRange:NSMakeRange(1, items.count - 1)] : nil;
     page.onDismissed = afterDismissed;
     __weak typeof(self) weakSelf = self;
     page.onSaved = ^{
@@ -19541,10 +20114,14 @@ static UIContextMenuConfiguration *LCUpdaterTweakSourceCopyMenu(LCUpdaterTweakSo
         }
         // The cached result belongs to the old source; drop it now (the
         // re-check below replaces it) so the action sheet can never
-        // offer the old source's bytes.
-        [controller discardUpdateResultForItem:item];
+        // offer the old source's bytes. Every bound sibling re-checks.
+        for (LCUpdaterTweakItem *bound in items) {
+            [controller discardUpdateResultForItem:bound];
+        }
         [controller reload];
-        [controller checkUpdateForItem:item];
+        for (LCUpdaterTweakItem *bound in items) {
+            [controller checkUpdateForItem:bound];
+        }
     };
     UINavigationController *nav = [[UINavigationController alloc] initWithRootViewController:page];
     LCUpdaterPresentResult(self, nav);
@@ -20800,7 +21377,7 @@ static UIView *LCMakeTweakSummaryHeader(CGFloat width,
                                                                    message:message
                                                             preferredStyle:UIAlertControllerStyleAlert];
     [alert addAction:[UIAlertAction actionWithTitle:LCLocalized(@"OK") style:UIAlertActionStyleDefault handler:nil]];
-    [self presentViewController:alert animated:YES completion:nil];
+    LCUpdaterPresentResult(self, alert);
 }
 - (void)saveTapped {
     LCUpdaterTweakSource *source = [[LCUpdaterTweakSource alloc] init];
@@ -20847,7 +21424,8 @@ static UIView *LCMakeTweakSummaryHeader(CGFloat width,
         // 1.5.19: only do this for a new or changed target. Re-saving the
         // same source keeps its existing baseline (and must not overwrite
         // the reset state left by a rollback).
-        BOOL needsSHAMatch = !_existing || ![_existing hasSameIdentityAsSource:source];
+        BOOL needsSHAMatch = !_existing || ![_existing hasSameIdentityAsSource:source] ||
+            self.additionalItems.count > 0;
         [self saveConfiguredSource:source presetVersion:nil];
         LCUpdaterNotifyHaptic(YES);
         if (needsSHAMatch) {
@@ -20871,6 +21449,29 @@ static UIView *LCMakeTweakSummaryHeader(CGFloat width,
     [[LCUpdaterTweakManager sharedManager] saveSource:source
                                       forRelativePath:_item.relativePath
                                        fillMissingSHA:allowBackfill];
+    // Multi-dylib .deb: bind every sibling extracted from the
+    // same package to the same source, each with its own copy
+    // (installed SHA/HEAD state is per-file). A sibling that
+    // already has a source keeps it — never silently rebind.
+    for (LCUpdaterTweakItem *sibling in self.additionalItems ?: @[]) {
+        if ([sibling.relativePath isEqualToString:_item.relativePath] ||
+            [[LCUpdaterTweakManager sharedManager]
+                sourceForRelativePath:sibling.relativePath]) {
+            continue;
+        }
+        LCUpdaterTweakSource *copy = [[LCUpdaterTweakSource alloc] init];
+        copy.kind = source.kind;
+        copy.repo = source.repo;
+        copy.urlString = source.urlString;
+        copy.assetName = source.assetName;
+        copy.installedVersion = source.installedVersion ?: @"";
+        copy.installedSHA256 = @"";
+        BOOL siblingBackfill =
+            LCUpdaterPrepareTweakSourceForSave(copy, nil);
+        [[LCUpdaterTweakManager sharedManager] saveSource:copy
+                                          forRelativePath:sibling.relativePath
+                                           fillMissingSHA:siblingBackfill];
+    }
 }
 - (void)finishSavingSource:(LCUpdaterTweakSource *)source {
     // 1.5.14: a GitHub import knows the Release version it came from.
@@ -20942,7 +21543,7 @@ static UIView *LCMakeTweakSummaryHeader(CGFloat width,
             return;
         }
         if (names.count == 0) {
-            [strongSelf showErrorMessage:LCLocalized(@"This repository has no .dylib or .deb file in its releases. For an .ipa repo, add it as an app source instead.")];
+            [strongSelf showErrorMessage:LCLocalized(@"This repository has no .dylib or .deb file in its recent releases. For an .ipa repo, add it as an app source instead.")];
             return;
         }
         LCUpdaterPushChoice(strongSelf, LCLocalized(@"Choose Asset"), names, ^(NSInteger index) {
@@ -20959,8 +21560,47 @@ static UIView *LCMakeTweakSummaryHeader(CGFloat width,
     _matchingSHA = YES;
     self.navigationItem.rightBarButtonItem.enabled = NO;
     [self.tableView reloadData];
+    // Multi-dylib .deb: every bound sibling needs its own SHA
+    // match (the .deb check hashes the dylib matching each
+    // file name), run one at a time so downloads never race.
+    NSMutableArray<LCUpdaterTweakItem *> *items =
+        [NSMutableArray arrayWithObject:_item];
+    for (LCUpdaterTweakItem *sibling in self.additionalItems ?: @[]) {
+        if (![sibling.relativePath isEqualToString:_item.relativePath]) {
+            [items addObject:sibling];
+        }
+    }
+    [self matchSHAForItems:items index:0 failure:nil];
+}
+- (void)matchSHAForItems:(NSArray<LCUpdaterTweakItem *> *)items
+                   index:(NSUInteger)index
+                 failure:(nullable NSString *)failure {
+    if (index >= items.count) {
+        if (_cancelled) {
+            return;
+        }
+        _matchingSHA = NO;
+        self.navigationItem.rightBarButtonItem.enabled = YES;
+        [self.tableView reloadData];
+        if (failure.length) {
+            // The source is saved; only the SHA match failed. Tell the
+            // user, then dismiss — the re-check may still report an
+            // update until the file is reinstalled once.
+            UIAlertController *alert = [UIAlertController alertControllerWithTitle:LCLocalized(@"SHA Match Failed")
+                                                                           message:failure
+                                                                    preferredStyle:UIAlertControllerStyleAlert];
+            __weak typeof(self) weakSelf = self;
+            [alert addAction:[UIAlertAction actionWithTitle:LCLocalized(@"OK") style:UIAlertActionStyleDefault handler:^(__unused UIAlertAction *action) {
+                [weakSelf dismissAndNotifySaved];
+            }]];
+            LCUpdaterPresentResult(self, alert);
+            return;
+        }
+        [self dismissAndNotifySaved];
+        return;
+    }
     __weak typeof(self) weakSelf = self;
-    [[LCUpdaterTweakManager sharedManager] autoMatchSHAForItem:_item completion:^(BOOL success, NSString *message) {
+    [[LCUpdaterTweakManager sharedManager] autoMatchSHAForItem:items[index] completion:^(BOOL success, NSString *message) {
         LCUpdaterTweakSourceViewController *strongSelf = weakSelf;
         if (!strongSelf) {
             return;
@@ -20972,23 +21612,10 @@ static UIView *LCMakeTweakSummaryHeader(CGFloat width,
         if (strongSelf->_cancelled) {
             return;
         }
-        strongSelf->_matchingSHA = NO;
-        strongSelf.navigationItem.rightBarButtonItem.enabled = YES;
-        [strongSelf.tableView reloadData];
-        if (!success) {
-            // The source is saved; only the SHA match failed. Tell the
-            // user, then dismiss — the re-check may still report an
-            // update until the file is reinstalled once.
-            UIAlertController *alert = [UIAlertController alertControllerWithTitle:LCLocalized(@"SHA Match Failed")
-                                                                           message:message
-                                                                    preferredStyle:UIAlertControllerStyleAlert];
-            [alert addAction:[UIAlertAction actionWithTitle:LCLocalized(@"OK") style:UIAlertActionStyleDefault handler:^(__unused UIAlertAction *action) {
-                [weakSelf dismissAndNotifySaved];
-            }]];
-            [strongSelf presentViewController:alert animated:YES completion:nil];
-            return;
-        }
-        [strongSelf dismissAndNotifySaved];
+        [strongSelf matchSHAForItems:items
+                               index:index + 1
+                             failure:failure.length ? failure
+                                 : (success ? nil : message)];
     }];
 }
 @end

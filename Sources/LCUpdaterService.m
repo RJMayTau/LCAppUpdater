@@ -412,6 +412,10 @@ static UIImage *LCLoadAppIcon(NSString *bundlePath, NSDictionary *info) {
 }
 
 static NSString * const kDisabledSourcesKey = @"LCAppUpdaterDisabledSources";
+/// GitHub repos whose fetched Releases carried tweak assets.
+/// Persisted so a disabled (never fetched) source keeps its
+/// Import-as-Tweak marker instead of losing the rescue row.
+static NSString * const kTweakAssetReposKey = @"LCAppUpdaterTweakAssetRepos";
 static NSString * const kDeviceUDIDKey = @"LCAppUpdaterDeviceUDID";
 static NSString * const kUnlockedSourcesKey = @"LCAppUpdaterUnlockedSources";
 
@@ -481,6 +485,40 @@ static NSString * const kUnlockedSourcesKey = @"LCAppUpdaterUnlockedSources";
         }
     }
 }
+/// Persisted tweak-asset marker for a GitHub repo (see
+/// kTweakAssetReposKey). Written on every successful Releases
+/// apply; read when a status is prepared without a fetch
+/// (disabled source, disk-cache snapshot).
+- (BOOL)storedHasTweakAssetsForGitHubFullName:(NSString *)fullName {
+    NSString *key = LCUpdaterGitHubSourceKey(fullName);
+    if (!key.length) { return NO; }
+    NSArray *stored = LCSafeArray([[self defaults] arrayForKey:kTweakAssetReposKey]);
+    for (id item in stored ?: @[]) {
+        if ([LCSafeString(item) isEqualToString:key]) { return YES; }
+    }
+    return NO;
+}
+- (void)storeHasTweakAssets:(BOOL)hasTweak
+      forGitHubFullName:(NSString *)fullName {
+    NSString *key = LCUpdaterGitHubSourceKey(fullName);
+    if (!key.length) { return; }
+    @synchronized (_persistLock) {
+        NSMutableSet<NSString *> *keys = [NSMutableSet set];
+        NSArray *stored = LCSafeArray([[self defaults] arrayForKey:kTweakAssetReposKey]);
+        for (id item in stored ?: @[]) {
+            NSString *value = LCSafeString(item);
+            if (value.length) { [keys addObject:value]; }
+        }
+        BOOL changed = hasTweak ? ![keys containsObject:key]
+                                : [keys containsObject:key];
+        if (!changed) { return; }
+        if (hasTweak) { [keys addObject:key]; }
+        else { [keys removeObject:key]; }
+        [[self defaults] setObject:keys.allObjects forKey:kTweakAssetReposKey];
+        [[self defaults] synchronize];
+    }
+}
+
 /// Placeholder status for a disabled source: listed (so detail can
 /// re-enable it) but never fetched and carrying no apps.
 - (LCSourceStatus *)disabledStatusForJSONURL:(NSURL *)url {
@@ -496,6 +534,8 @@ static NSString * const kUnlockedSourcesKey = @"LCAppUpdaterUnlockedSources";
     // must not pin a permanent warning banner / failed detail with
     // a Retry loop on a source the user turned off.
     status.errorMessage = nil;
+    status.error = nil;
+    status.errorMessageKey = nil;
     status.usedCache = NO;
     return status;
 }
@@ -506,6 +546,8 @@ static NSString * const kUnlockedSourcesKey = @"LCAppUpdaterUnlockedSources";
     status.apps = @[];
     [self applyStoredHealthToStatus:status];
     status.errorMessage = nil;
+    status.error = nil;
+    status.errorMessageKey = nil;
     status.usedCache = NO;
     return status;
 }
@@ -976,9 +1018,10 @@ static NSString * const kUnlockedSourcesKey = @"LCAppUpdaterUnlockedSources";
 
 /// Unified-import detection: exactly one Releases request, on a
 /// background queue, classifying .ipa vs .dylib/.deb assets.
-/// per_page=20 matches loadGitHubRepo and the search-binding
-/// check, so "no .ipa" here means the same thing it means after
-/// adding. Any failure (offline, rate limit, private repo,
+/// The shared newest-100 window (LCUpdaterRepoImportWindowReleases)
+/// matches the Tweaks entry, loadGitHubRepo, and the
+/// search-binding check, so "no .ipa" here means the same thing
+/// it means after adding — and only ever about recent Releases. Any failure (offline, rate limit, private repo,
 /// malformed payload) reports an error and no assets; the caller
 /// falls back to its previous behaviour instead of blocking the
 /// import on a detection it could not make.
@@ -1008,11 +1051,12 @@ static NSString * const kUnlockedSourcesKey = @"LCAppUpdaterUnlockedSources";
     }
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
         NSString *path = [NSString stringWithFormat:
-            @"https://api.github.com/repos/%@/%@/releases?per_page=20",
+            @"https://api.github.com/repos/%@/%@/releases?per_page=%lu",
             [owner stringByAddingPercentEncodingWithAllowedCharacters:
                 [NSCharacterSet URLPathAllowedCharacterSet]],
             [repoName stringByAddingPercentEncodingWithAllowedCharacters:
-                [NSCharacterSet URLPathAllowedCharacterSet]]];
+                [NSCharacterSet URLPathAllowedCharacterSet]],
+            (unsigned long)LCUpdaterRepoImportWindowReleases];
         NSHTTPURLResponse *response = nil;
         NSError *fetchError = nil;
         NSData *data = [self fetchURL:[NSURL URLWithString:path]
@@ -1071,6 +1115,7 @@ static NSString * const kUnlockedSourcesKey = @"LCAppUpdaterUnlockedSources";
     }
     [self persistGitHubRepos:next];
     [self clearDisabledKey:[self disabledKeyForGitHubFullName:repo.fullName]];
+    [self storeHasTweakAssets:NO forGitHubFullName:repo.fullName];
     // Delete clears the repo's release cache and health entry,
     // like JSON source delete, so re-adding cannot resurrect
     // stale releases/health.
@@ -1379,6 +1424,61 @@ static NSString * const kSourceHealthDefaultsKey =
     }
 }
 
+/// Set a status error in structured form (see LCSourceStatus.error)
+/// and render errorMessage in the current language.
+- (void)setErrorForStatus:(LCSourceStatus *)status
+                    error:(nullable NSError *)error
+               messageKey:(nullable NSString *)messageKey {
+    status.error = error;
+    status.errorMessageKey = messageKey;
+    status.errorMessage = [self renderedErrorMessageForStatus:status
+                                                 relocalizing:NO];
+}
+- (nullable NSString *)renderedErrorMessageForStatus:(LCSourceStatus *)status
+                                        relocalizing:(BOOL)relocalizing {
+    // Our own errors carry a description localized at creation;
+    // re-mapping one after a language switch would just return
+    // that stale text, so only foreign (system/network) errors
+    // re-map. Own-error detail is dropped on a switch, keeping
+    // the key's message; the initial render keeps it.
+    NSString *detail = nil;
+    if (status.error &&
+        !(relocalizing &&
+          [status.error.domain hasPrefix:@"LCAppUpdater"])) {
+        detail = LCUpdaterLocalizedErrorMessage(status.error);
+    }
+    NSString *key = status.errorMessageKey;
+    if (key.length && [key containsString:@"%@"]) {
+        return detail.length
+            ? LCLocalizedFormat(key, detail)
+            : LCLocalized(@"Using cache.");
+    }
+    if (detail.length) {
+        return detail;
+    }
+    if (key.length) {
+        return LCLocalized(key);
+    }
+    return status.errorMessage.length
+        ? LCLocalized(@"This source failed to load") : nil;
+}
+- (void)relocalizeSnapshotErrorMessages {
+    LCUpdaterSnapshot *snapshot = self.latestSnapshot;
+    for (LCSourceStatus *status in snapshot.jsonStatuses) {
+        if (status.errorMessage.length) {
+            status.errorMessage =
+                [self renderedErrorMessageForStatus:status
+                                       relocalizing:YES];
+        }
+    }
+    for (LCSourceStatus *status in snapshot.gitHubStatuses) {
+        if (status.errorMessage.length) {
+            status.errorMessage =
+                [self renderedErrorMessageForStatus:status
+                                       relocalizing:YES];
+        }
+    }
+}
 - (void)recordHealthForStatus:(LCSourceStatus *)status
                       success:(BOOL)success
                          date:(NSDate *)date {
@@ -2064,7 +2164,8 @@ static NSString * const kSourceHealthDefaultsKey =
             data = cached;
             fromCache = YES;
         } else {
-            status.errorMessage = LCUpdaterLocalizedErrorMessage(error) ?: LCLocalized(@"Unable to download the source.");
+            [self setErrorForStatus:status error:error
+                         messageKey:@"Unable to download the source."];
             LCUpdaterLog(@"JSON source failed: %@", LCUpdaterDiagnosticSourceOrigin(url));
             [self recordHealthForStatus:status success:NO date:[NSDate date]];
             return @[];
@@ -2151,6 +2252,8 @@ static NSString * const kSourceHealthDefaultsKey =
             rawDataForCache = nil;
             error = [self errorWithCode:3 message:decodeFailure];
         } else {
+            status.error = nil;
+            status.errorMessageKey = nil;
             status.errorMessage = decodeFailure;
             LCUpdaterLog(@"JSON source decode failed: %@", LCUpdaterDiagnosticSourceOrigin(url));
             [self recordHealthForStatus:status success:NO date:[NSDate date]];
@@ -2179,7 +2282,8 @@ static NSString * const kSourceHealthDefaultsKey =
             }
         }
         if (!dict) {
-            status.errorMessage = LCLocalized(@"The source is not valid AltStore JSON.");
+            [self setErrorForStatus:status error:nil
+                         messageKey:@"The source is not valid AltStore JSON."];
             LCUpdaterLog(@"JSON source parse failed: %@", LCUpdaterDiagnosticSourceOrigin(url));
             [self recordHealthForStatus:status success:NO date:[NSDate date]];
             return @[];
@@ -2200,9 +2304,8 @@ static NSString * const kSourceHealthDefaultsKey =
         if (error) {
             // error already says why (network, decode, or parse);
             // prefixing a guessed cause duplicated or mislabelled it.
-            status.errorMessage = LCUpdaterLocalizedErrorMessage(error).length
-                ? LCLocalizedFormat(@"Using cache. %@", LCUpdaterLocalizedErrorMessage(error))
-                : LCLocalized(@"Using cache.");
+            [self setErrorForStatus:status error:error
+                         messageKey:@"Using cache. %@"];
             [self recordHealthForStatus:status success:NO date:[NSDate date]];
         }
         status.lastSuccessAt =
@@ -2250,7 +2353,11 @@ static NSString * const kSourceHealthDefaultsKey =
     status.isGitHub = YES;
     status.gitHubFullName = repo.fullName;
     status.boundBundleIdentifier = repo.bundleIdentifier;
-    status.hasTweakReleaseAssets = NO;
+    // Seed from the persisted marker: a disabled source is never
+    // fetched, and a failed fetch must not erase a known marker.
+    // A successful apply overwrites (and re-persists) it below.
+    status.hasTweakReleaseAssets =
+        [self storedHasTweakAssetsForGitHubFullName:repo.fullName];
     status.apps = @[];
 }
 
@@ -2258,9 +2365,13 @@ static NSString * const kSourceHealthDefaultsKey =
                                   installed:(NSArray<LCInstalledApp *> *)installed
                                     status:(LCSourceStatus *)status {
     [self prepareStatus:status forGitHubRepo:repo];
-    NSURL *api = [NSURL URLWithString:[NSString stringWithFormat:@"https://api.github.com/repos/%@/%@/releases?per_page=20",
+    // Same newest-100 window as unified-import detection, so the
+    // tweak-asset marker (Import as Tweak row) and the no-.ipa
+    // verdict cover exactly the Releases detection scanned.
+    NSURL *api = [NSURL URLWithString:[NSString stringWithFormat:@"https://api.github.com/repos/%@/%@/releases?per_page=%lu",
                                        [repo.owner stringByAddingPercentEncodingWithAllowedCharacters:[NSCharacterSet URLPathAllowedCharacterSet]],
-                                       [repo.repo stringByAddingPercentEncodingWithAllowedCharacters:[NSCharacterSet URLPathAllowedCharacterSet]]]];
+                                       [repo.repo stringByAddingPercentEncodingWithAllowedCharacters:[NSCharacterSet URLPathAllowedCharacterSet]],
+                                       (unsigned long)LCUpdaterRepoImportWindowReleases]];
     NSMutableDictionary *headers = [@{
         @"Accept": @"application/vnd.github+json",
         @"X-GitHub-Api-Version": @"2022-11-28"
@@ -2312,7 +2423,8 @@ static NSString * const kSourceHealthDefaultsKey =
             data = cached;
             fromCache = YES;
         } else {
-            status.errorMessage = LCUpdaterLocalizedErrorMessage(error) ?: LCLocalized(@"Unable to fetch GitHub Releases.");
+            [self setErrorForStatus:status error:error
+                         messageKey:@"Unable to fetch GitHub Releases."];
             LCUpdaterLog(@"GitHub source failed: %@ (%@)", repo.fullName, status.errorMessage);
             [self recordHealthForStatus:status success:NO date:[NSDate date]];
             return @[];
@@ -2321,7 +2433,8 @@ static NSString * const kSourceHealthDefaultsKey =
     id json = [NSJSONSerialization JSONObjectWithData:data options:0 error:nil];
     NSArray *releases = LCSafeArray(json);
     if (!releases) {
-        status.errorMessage = LCLocalized(@"Unable to parse GitHub Releases.");
+        [self setErrorForStatus:status error:nil
+                     messageKey:@"Unable to parse GitHub Releases."];
         [self recordHealthForStatus:status success:NO date:[NSDate date]];
         return @[];
     }
@@ -2332,9 +2445,8 @@ static NSString * const kSourceHealthDefaultsKey =
     status.lastRefresh = [NSDate date];
     if (fromCache) {
         if (error) {
-            status.errorMessage = LCUpdaterLocalizedErrorMessage(error).length
-                ? LCLocalizedFormat(@"Using cache. %@", LCUpdaterLocalizedErrorMessage(error))
-                : LCLocalized(@"Using cache.");
+            [self setErrorForStatus:status error:error
+                         messageKey:@"Using cache. %@"];
             [self recordHealthForStatus:status success:NO date:[NSDate date]];
         }
         status.lastSuccessAt =
@@ -2442,11 +2554,14 @@ static NSString * const kSourceHealthDefaultsKey =
     status.hasTweakReleaseAssets =
         (LCUpdaterRepoAssetsInReleases(releases) &
          LCUpdaterRepoAssetTweak) != 0;
+    [self storeHasTweakAssets:status.hasTweakReleaseAssets
+         forGitHubFullName:repo.fullName];
     if (versions.count == 0) {
         if (!status.errorMessage.length) {
-            status.errorMessage = status.hasTweakReleaseAssets
-                ? LCLocalized(@"This repository has tweak files but no .ipa. Import it as a tweak instead.")
-                : LCLocalized(@"This repository's Releases contain no .ipa files.");
+            [self setErrorForStatus:status error:nil
+                         messageKey:status.hasTweakReleaseAssets
+                ? @"This repository has tweak files but no .ipa in its recent releases. Import it as a tweak instead."
+                : @"This repository's recent Releases contain no .ipa files."];
         }
         status.appCount = 0;
         return @[];
@@ -3028,6 +3143,9 @@ static NSString * const kSourceHealthDefaultsKey =
                 fresh.url = status.url;
                 fresh.gitHubFullName = status.gitHubFullName;
                 fresh.boundBundleIdentifier = status.boundBundleIdentifier;
+                fresh.hasTweakReleaseAssets =
+                    [self storedHasTweakAssetsForGitHubFullName:
+                        status.gitHubFullName];
             }
         } else if (status.isGitHub) {
             LCGitHubRepo *repo = nil;
@@ -3064,6 +3182,8 @@ static NSString * const kSourceHealthDefaultsKey =
             } else {
                 s.enabled = NO;
                 s.errorMessage = nil;
+                s.error = nil;
+                s.errorMessageKey = nil;
                 s.usedCache = NO;
             }
         }
@@ -3074,6 +3194,8 @@ static NSString * const kSourceHealthDefaultsKey =
             } else {
                 s.enabled = NO;
                 s.errorMessage = nil;
+                s.error = nil;
+                s.errorMessageKey = nil;
                 s.usedCache = NO;
             }
         }
@@ -3397,14 +3519,16 @@ static NSString * const kSourceHealthDefaultsKey =
                     dispatch_semaphore_signal(slots);
                     return;
                 }
-                // per_page=20 matches loadGitHubRepo, so the search
-                // verdict cannot contradict what binding would find.
+                // The shared detection window matches loadGitHubRepo,
+                // so the search verdict cannot contradict what
+                // binding (or unified import) would find.
                 NSString *path = [NSString stringWithFormat:
-                    @"https://api.github.com/repos/%@/%@/releases?per_page=20",
+                    @"https://api.github.com/repos/%@/%@/releases?per_page=%lu",
                     [candidate.owner stringByAddingPercentEncodingWithAllowedCharacters:
                         [NSCharacterSet URLPathAllowedCharacterSet]],
                     [candidate.repo stringByAddingPercentEncodingWithAllowedCharacters:
-                        [NSCharacterSet URLPathAllowedCharacterSet]]];
+                        [NSCharacterSet URLPathAllowedCharacterSet]],
+                    (unsigned long)LCUpdaterRepoImportWindowReleases];
                 NSHTTPURLResponse *response = nil;
                 NSError *fetchError = nil;
                 NSData *data = [self fetchURL:[NSURL URLWithString:path]

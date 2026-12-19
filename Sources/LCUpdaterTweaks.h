@@ -247,6 +247,23 @@ FOUNDATION_EXPORT NSString * const LCUpdaterTweakUpdatesDidChangeNotification;
            intoFolder:(nullable NSString *)relativeFolderPath
            completion:(void (^)(NSArray<LCUpdaterTweakItem *> * _Nullable items, NSString * _Nullable detectedKind, NSError * _Nullable error))completion;
 
+/// Replaces an already-imported .dylib (enabled or disabled copy,
+/// state preserved) with new bytes through the backup/sign/
+/// rollback pipeline, instead of failing with "already exists"
+/// or creating an enabled/disabled conflict pair. Falls back to
+/// a plain import when no copy exists.
+- (void)replaceDylibData:(NSData *)data
+                fileName:(NSString *)fileName
+              intoFolder:(nullable NSString *)relativeFolderPath
+              completion:(void (^)(LCUpdaterTweakItem * _Nullable item, NSError * _Nullable error))completion;
+
+/// importFromURL with an explicit replace-existing choice for a
+/// direct .dylib whose name is already imported.
+- (void)importFromURL:(NSURL *)url
+           intoFolder:(nullable NSString *)relativeFolderPath
+      replaceExisting:(BOOL)replaceExisting
+           completion:(void (^)(NSArray<LCUpdaterTweakItem *> * _Nullable items, NSString * _Nullable detectedKind, NSError * _Nullable error))completion;
+
 /// Imports a local .dylib or .deb file (e.g. from the document picker).
 /// detectedKind is @"direct" or @"deb".
 - (void)importLocalFileAtURL:(NSURL *)fileURL

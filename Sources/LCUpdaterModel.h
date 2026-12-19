@@ -164,6 +164,17 @@ BOOL LCVersionsAreComparable(NSString * _Nullable a, NSString * _Nullable b);
 @property (nonatomic, assign) NSUInteger appCount;
 @property (nonatomic, copy) NSArray<LCSourceApp *> *apps;
 @property (nonatomic, copy, nullable) NSString *errorMessage;
+/// Structured form of errorMessage for re-rendering after a UI
+/// language switch (errorMessage alone is frozen in the language
+/// it was created in). `error` is the underlying failure when one
+/// exists; `errorMessageKey` is the English localization key of a
+/// literal message, a fallback when the error maps to nothing, or
+/// a format key containing %@ for the mapped error text
+/// (@"Using cache. %@"). Both nil with a message present means
+/// unstructured text: relocalization replaces it with a generic
+/// current-language message rather than showing stale language.
+@property (nonatomic, strong, nullable) NSError *error;
+@property (nonatomic, copy, nullable) NSString *errorMessageKey;
 @property (nonatomic, assign) BOOL usedCache;
 @property (nonatomic, strong, nullable) NSDate *lastRefresh;
 /// Source health: last successful fetch (or cache write) and last
@@ -183,11 +194,13 @@ BOOL LCVersionsAreComparable(NSString * _Nullable a, NSString * _Nullable b);
 /// disk cache) with the device UDID after a redeem. A pre-unlock
 /// status must never be reused as a post-unlock refresh result.
 @property (nonatomic, assign) BOOL unlockedFetch;
-/// GitHub sources only: the fetched Releases carry a .dylib/.deb
-/// asset. With no installable .ipa (apps empty) the UI offers
-/// "Import as Tweak" instead of leaving the no-.ipa error as a
-/// dead end (Issue #30 unified import). Defaults NO; only a
-/// successful Releases fetch sets it.
+/// GitHub sources only: the fetched Releases (shared newest-100
+/// window) carry a .dylib/.deb asset. The UI offers "Import as
+/// Tweak" on the source detail whether or not the repo also has
+/// an .ipa, instead of leaving a mis-added tweak repo as a dead
+/// end (Issue #30 unified import). Persisted across launches so
+/// a disabled source keeps the marker; a successful Releases
+/// fetch refreshes it.
 @property (nonatomic, assign) BOOL hasTweakReleaseAssets;
 @end
 

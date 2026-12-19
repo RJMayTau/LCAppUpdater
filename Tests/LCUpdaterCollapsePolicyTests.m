@@ -305,6 +305,21 @@ int main(void) {
                 LCUpdaterCollapseSnapDecisionCollapse,
             @"velocity exactly 500 does not override");
 
+        // Bottom inset: largest obstruction wins, plus padding;
+        // off-screen (negative) obstructions count as zero.
+        failures += LCExpect(
+            LCUpdaterCollapseBottomInset(34, 83, 0) == 95,
+            @"tab bar overlap wins over safe area");
+        failures += LCExpect(
+            LCUpdaterCollapseBottomInset(34, 83, 300) == 312,
+            @"keyboard overlap wins while searching");
+        failures += LCExpect(
+            LCUpdaterCollapseBottomInset(34, -20, -300) == 46,
+            @"negative overlaps count as zero");
+        failures += LCExpect(
+            LCUpdaterCollapseBottomInset(0, 0, 0) == 12,
+            @"padding only with no obstruction");
+
         if (failures) {
             fprintf(stderr, "collapse policy tests failed: %d\n", failures);
             return 1;

@@ -136,6 +136,47 @@ int main(void) {
                 LCUpdaterRepoImportRouteGuidance,
             @"routing verdict for all asset combinations");
 
+        // Detection window: one bounded window for every entry.
+        failures += LCExpect(
+            LCUpdaterRepoImportWindowReleases == 100,
+            @"detection window is the newest 100 releases");
+        failures += LCExpect(
+            LCUpdaterRepoImportScanShouldStop(
+                LCUpdaterRepoAssetIPA | LCUpdaterRepoAssetTweak,
+                20, 20, 20) &&
+            LCUpdaterRepoImportScanShouldStop(
+                LCUpdaterRepoAssetTweak, 100, 100, 100) &&
+            LCUpdaterRepoImportScanShouldStop(
+                LCUpdaterRepoAssetNone, 37, 17, 20) &&
+            LCUpdaterRepoImportScanShouldStop(
+                LCUpdaterRepoAssetNone, 0, 0, 0),
+            @"scan stops on both kinds, full window, or short page");
+        failures += LCExpect(
+            !LCUpdaterRepoImportScanShouldStop(
+                LCUpdaterRepoAssetTweak, 20, 20, 20) &&
+            !LCUpdaterRepoImportScanShouldStop(
+                LCUpdaterRepoAssetIPA, 99, 20, 20),
+            @"scan continues inside the window on a full page");
+
+        // Duplicate verdicts: never download-then-exists, never
+        // an enabled twin beside a disabled copy.
+        failures += LCExpect(
+            LCUpdaterDuplicateImportActionForState(NO, NO, NO) ==
+                LCUpdaterDuplicateImportProceed &&
+            LCUpdaterDuplicateImportActionForState(YES, NO, YES) ==
+                LCUpdaterDuplicateImportCheckUpdate &&
+            LCUpdaterDuplicateImportActionForState(YES, NO, NO) ==
+                LCUpdaterDuplicateImportBindSource &&
+            LCUpdaterDuplicateImportActionForState(NO, YES, YES) ==
+                LCUpdaterDuplicateImportEnableExisting &&
+            LCUpdaterDuplicateImportActionForState(NO, YES, NO) ==
+                LCUpdaterDuplicateImportEnableExisting &&
+            LCUpdaterDuplicateImportActionForState(YES, YES, YES) ==
+                LCUpdaterDuplicateImportConflictPair &&
+            LCUpdaterDuplicateImportActionForState(YES, YES, NO) ==
+                LCUpdaterDuplicateImportConflictPair,
+            @"duplicate import verdict for every folder state");
+
         if (failures) {
             fprintf(stderr, "%d failure(s)\n", failures);
             return 1;

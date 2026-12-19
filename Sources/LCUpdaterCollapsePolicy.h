@@ -51,6 +51,18 @@ CGFloat LCUpdaterCollapseRescaledAmount(CGFloat amount,
 /// header is measured.
 CGFloat LCUpdaterCollapseTopInset(CGFloat expandedHeight);
 
+/// Bottom content inset reserving room below the last row: the
+/// largest of the host view's bottom safe-area inset (the floating
+/// tab bar region), the measured tab-bar overlap, and the keyboard
+/// overlap, plus 12pt breathing room. The content scroll views are
+/// pinned to the view bottom with automatic inset adjustment off
+/// (the collapser owns the top inset), so without this the last row
+/// rests under the tab bar / keyboard and cannot be scrolled clear.
+/// Negative inputs (bar/keyboard off-screen) count as zero.
+CGFloat LCUpdaterCollapseBottomInset(CGFloat safeAreaBottom,
+                                     CGFloat tabBarOverlap,
+                                     CGFloat keyboardOverlap);
+
 /// Largest relative offset the content can reach:
 /// contentHeight + adjusted top/bottom insets - bounds height. The
 /// top inset (the header height) must be included; omitting it made

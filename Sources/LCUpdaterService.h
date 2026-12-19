@@ -20,6 +20,10 @@ NSTimeInterval LCUpdaterSourceCacheTTL(void);
 + (instancetype)sharedService;
 
 @property (atomic, strong, nullable, readonly) LCUpdaterSnapshot *latestSnapshot;
+/// Re-render every in-memory snapshot status errorMessage in the
+/// current UI language (call after the language picker writes the
+/// override; the snapshot outlives the rebuilt manager UI).
+- (void)relocalizeSnapshotErrorMessages;
 /// YES while a snapshot build (any refresh mode) is running.
 /// Notification coalescing waits on this leg like the tweak and
 /// plugin legs instead of announcing a partial set.
@@ -45,8 +49,10 @@ NSTimeInterval LCUpdaterSourceCacheTTL(void);
 - (NSArray<LCGitHubRepo *> *)gitHubRepos;
 - (nullable NSError *)addGitHubRepoFromInput:(NSString *)input;
 /// Unified GitHub import detection (Issue #30): ONE bounded
-/// Releases request (per_page=20, the same page the app-source
-/// load and the search-binding check read, so the verdict cannot
+/// Releases request (the shared newest-100 detection window,
+/// LCUpdaterRepoImportWindowReleases — the same window the
+/// Tweaks entry, the app-source load, and the search-binding
+/// check read, so the verdict cannot
 /// contradict what adding the repo would find) classifying the
 /// repo's assets as .ipa and/or .dylib/.deb. Does not add
 /// anything. On failure assets is LCUpdaterRepoAssetNone and

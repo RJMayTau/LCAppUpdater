@@ -526,7 +526,7 @@ NSString *LCUpdaterTranslationParseResponse(NSData *data,
     if ([finishReason isKindOfClass:[NSString class]] &&
         [finishReason isEqualToString:@"length"]) {
         if (errorMessage) {
-            *errorMessage = @"Translation truncated (output limit reached)";
+            *errorMessage = LCLocalized(@"Translation truncated (output limit reached)");
         }
         return nil;
     }

@@ -97,3 +97,42 @@ LCUpdaterRepoImportRoute LCUpdaterRepoImportRouteForAssets(
     }
     return LCUpdaterRepoImportRouteGuidance;
 }
+
+const NSUInteger LCUpdaterRepoImportWindowReleases = 100;
+
+BOOL LCUpdaterRepoImportScanShouldStop(
+    LCUpdaterRepoAssetOptions assets,
+    NSUInteger scannedReleases,
+    NSUInteger lastPageCount,
+    NSUInteger pageSize) {
+    BOOL both = (assets & LCUpdaterRepoAssetIPA) != 0 &&
+                (assets & LCUpdaterRepoAssetTweak) != 0;
+    if (both) {
+        return YES;
+    }
+    if (scannedReleases >= LCUpdaterRepoImportWindowReleases) {
+        return YES;
+    }
+    // A short page means the Release history is exhausted;
+    // pageSize 0 is malformed input, treated as exhausted so a
+    // caller can never page forever on it.
+    return pageSize == 0 || lastPageCount < pageSize;
+}
+
+LCUpdaterDuplicateImportAction LCUpdaterDuplicateImportActionForState(
+    BOOL enabledCopyExists,
+    BOOL disabledCopyExists,
+    BOOL boundToUpdateSource) {
+    if (enabledCopyExists && disabledCopyExists) {
+        return LCUpdaterDuplicateImportConflictPair;
+    }
+    if (enabledCopyExists) {
+        return boundToUpdateSource
+            ? LCUpdaterDuplicateImportCheckUpdate
+            : LCUpdaterDuplicateImportBindSource;
+    }
+    if (disabledCopyExists) {
+        return LCUpdaterDuplicateImportEnableExisting;
+    }
+    return LCUpdaterDuplicateImportProceed;
+}

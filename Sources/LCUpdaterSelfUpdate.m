@@ -948,7 +948,10 @@ static NSArray<NSDictionary *> *LCUpdaterDylibAssetsInReleaseJSON(NSDictionary *
         }
         [accumulated addObjectsFromArray:items ?: @[]];
         NSArray<NSDictionary *> *snapshot = [accumulated copy];
-        BOOL finished = snapshot.count < LCUpdaterReleasePageSize ||
+        // A short PAGE means the history is exhausted. (The
+        // accumulated count is never short after a full first
+        // page, so testing it paged to the cap every time.)
+        BOOL finished = (items ?: @[]).count < LCUpdaterReleasePageSize ||
                         page >= LCUpdaterReleaseMaxPages ||
                         (decision && decision(snapshot));
         if (finished) {
@@ -1130,8 +1133,8 @@ static NSArray<NSDictionary *> *LCUpdaterDylibAssetsInReleaseJSON(NSDictionary *
             NSString *message = nil;
             if (names.count == 0) {
                 message = debAsset
-                    ? LCLocalized(@"No .dylib or .deb file was found in its releases.")
-                    : LCLocalized(@"No .dylib file was found in its releases.");
+                    ? LCLocalized(@"No .dylib or .deb file was found in its recent releases.")
+                    : LCLocalized(@"No .dylib file was found in its recent releases.");
             } else if (assetName.length) {
                 message = LCLocalizedFormat(
                     @"Recent Releases checked: %lu. Asset %@ not found. Check the asset name or repository.",
@@ -1179,7 +1182,20 @@ static NSArray<NSDictionary *> *LCUpdaterDylibAssetsInReleaseJSON(NSDictionary *
                      LCUpdateError([LCUpdaterSelfUpdate gitHubRateLimitMessage]));
         return;
     }
-    [self fetchReleasesForRepo:normalized decision:nil completion:^(NSArray<NSDictionary *> *releases, NSError *error) {
+    // Same bounded window as the Add Source entry: stop at the
+    // newest 100 Releases, or as soon as both kinds are seen.
+    // (Update checks for a bound tweak keep the deeper scan;
+    // only import detection/routing is windowed, so ancient
+    // assets cannot pollute the verdict or burn quota.)
+    BOOL (^stopAtWindow)(NSArray<NSDictionary *> *) =
+        ^BOOL(NSArray<NSDictionary *> *releases) {
+            return LCUpdaterRepoImportScanShouldStop(
+                LCUpdaterRepoAssetsInReleases(releases),
+                releases.count,
+                MIN(releases.count, LCUpdaterReleasePageSize),
+                LCUpdaterReleasePageSize);
+        };
+    [self fetchReleasesForRepo:normalized decision:stopAtWindow completion:^(NSArray<NSDictionary *> *releases, NSError *error) {
         if (error) {
             finishOnMain(nil, LCUpdaterRepoAssetNone, error);
             return;

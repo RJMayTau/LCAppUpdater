@@ -97,8 +97,10 @@ BOOL LCUpdaterBetaChannelEnabled(void);
                  installedVersion:(nullable NSString *)installedVersion
                        completion:(void (^)(LCUpdaterSelfUpdateInfo * _Nullable info, NSError * _Nullable error))completion;
 
-/// Unique tweak asset names (.dylib and .deb) across a repo's
-/// scanned Release history, plus the repo's asset classification
+/// Unique tweak asset names (.dylib and .deb) across the shared
+/// detection window (newest 100 Releases, early stop once both
+/// kinds are seen — the same window Add Source scans), plus the
+/// repo's asset classification
 /// (.ipa and/or tweak) from the same scan — the unified GitHub
 /// import entry (Issue #30) routes on the classification and
 /// picks from the names, with no second fetch. An empty array

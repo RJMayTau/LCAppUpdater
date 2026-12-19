@@ -2052,7 +2052,12 @@ static NSString *LCUpdaterVersionFromFileName(NSString *fileName) {
         return;
     }
     NSString *destination = [directory stringByAppendingPathComponent:fileName];
-    if ([[NSFileManager defaultManager] fileExistsAtPath:destination]) {
+    // A disabled copy counts as existing: importing an enabled
+    // twin beside it would silently create a conflict pair.
+    // Callers offer enable/replace before reaching here.
+    if ([[NSFileManager defaultManager] fileExistsAtPath:destination] ||
+        [[NSFileManager defaultManager]
+            fileExistsAtPath:[destination stringByAppendingString:@".disabled"]]) {
         done(nil, LCTweakError(LCLocalized(@"A file with the same name already exists.")));
         return;
     }
@@ -2079,6 +2084,68 @@ static NSString *LCUpdaterVersionFromFileName(NSString *fileName) {
             // import through LC's Tweaks page (LC signs before launch).
             done(item, LCTweakError(LCLocalizedFormat(@"Imported, but signing failed: %@", message ?: LCLocalized(@"Signing failed."))));
         }
+    }];
+}
+
+- (void)replaceDylibData:(NSData *)data
+                fileName:(NSString *)fileName
+              intoFolder:(NSString *)relativeFolderPath
+              completion:(void (^)(LCUpdaterTweakItem *, NSError *))completion {
+    void (^done)(LCUpdaterTweakItem *, NSError *) = ^(LCUpdaterTweakItem *item, NSError *error) {
+        dispatch_async(dispatch_get_main_queue(), ^{
+            if (completion) {
+                completion(item, error);
+            }
+        });
+    };
+    NSString *root = [self tweaksRootPath];
+    if (!root.length) {
+        done(nil, LCTweakError(LCLocalized(@"Tweaks folder not found.")));
+        return;
+    }
+    NSString *folder = relativeFolderPath ?: @"";
+    NSString *relativePath = folder.length
+        ? [folder stringByAppendingFormat:@"/%@", fileName] : fileName;
+    NSString *destination = [root stringByAppendingPathComponent:relativePath];
+    NSString *disabledDestination =
+        [destination stringByAppendingString:@".disabled"];
+    NSFileManager *fm = [NSFileManager defaultManager];
+    BOOL enabledExists = [fm fileExistsAtPath:destination];
+    BOOL disabledExists = [fm fileExistsAtPath:disabledDestination];
+    if (!enabledExists && !disabledExists) {
+        [self importDylibData:data
+                     fileName:fileName
+                   intoFolder:relativeFolderPath
+                   completion:completion];
+        return;
+    }
+    // Replace the enabled copy when both exist (the conflict
+    // pair is named in the UI; replacing must not grow it), and
+    // preserve the disabled state when only that copy exists.
+    NSString *target = enabledExists ? destination : disabledDestination;
+    NSString *targetRelative = enabledExists
+        ? relativePath : [relativePath stringByAppendingString:@".disabled"];
+    NSString *targetFileName = enabledExists
+        ? fileName : [fileName stringByAppendingString:@".disabled"];
+    [[LCUpdaterSelfUpdate sharedUpdater]
+        installDylibData:data
+           toDestination:target
+            versionLabel:nil
+            needsRestart:folder.length == 0
+              completion:^(BOOL ok, NSString *message, BOOL restart) {
+        (void)restart;
+        if (!ok) {
+            done(nil, LCTweakError(message));
+            return;
+        }
+        // Only after the replace lands: noting it before would
+        // leave the new payload's hash recorded against the old
+        // file when signing fails and the backup is restored.
+        [self noteOriginalPayloadHash:LCSHA256HexOfData(data)
+                      forRelativePath:targetRelative];
+        done([self itemForFileName:targetFileName
+                          fullPath:target
+                      relativePath:targetRelative], nil);
     }];
 }
 
@@ -2142,6 +2209,16 @@ static NSString *LCUpdaterVersionFromFileName(NSString *fileName) {
 - (void)importFromURL:(NSURL *)url
            intoFolder:(NSString *)relativeFolderPath
            completion:(void (^)(NSArray<LCUpdaterTweakItem *> *, NSString *, NSError *))completion {
+    [self importFromURL:url
+             intoFolder:relativeFolderPath
+        replaceExisting:NO
+             completion:completion];
+}
+
+- (void)importFromURL:(NSURL *)url
+           intoFolder:(NSString *)relativeFolderPath
+      replaceExisting:(BOOL)replaceExisting
+           completion:(void (^)(NSArray<LCUpdaterTweakItem *> *, NSString *, NSError *))completion {
     void (^done)(NSArray<LCUpdaterTweakItem *> *, NSString *, NSError *) = ^(NSArray<LCUpdaterTweakItem *> *items, NSString *kind, NSError *error) {
         dispatch_async(dispatch_get_main_queue(), ^{
             if (completion) {
@@ -2170,7 +2247,19 @@ static NSString *LCUpdaterVersionFromFileName(NSString *fileName) {
         }
         if ([kind isEqualToString:@"direct"]) {
             NSString *fileName = [url.lastPathComponent copy];
-            [self importDylibData:data fileName:fileName intoFolder:relativeFolderPath completion:^(LCUpdaterTweakItem *item, NSError *importError) {
+            void (^install)(NSData *, NSString *, NSString *,
+                            void (^)(LCUpdaterTweakItem *, NSError *)) =
+                ^(NSData *bytes, NSString *name, NSString *folder,
+                  void (^handler)(LCUpdaterTweakItem *, NSError *)) {
+                    if (replaceExisting) {
+                        [self replaceDylibData:bytes fileName:name
+                                    intoFolder:folder completion:handler];
+                    } else {
+                        [self importDylibData:bytes fileName:name
+                                   intoFolder:folder completion:handler];
+                    }
+                };
+            install(data, fileName, relativeFolderPath, ^(LCUpdaterTweakItem *item, NSError *importError) {
                 if (!item) {
                     done(nil, kind, importError);
                     return;
@@ -2178,7 +2267,7 @@ static NSString *LCUpdaterVersionFromFileName(NSString *fileName) {
                 // An import that also failed to sign still counts as
                 // imported; surface the signing problem alongside it.
                 done(@[item], kind, importError);
-            }];
+            });
             return;
         }
         [self importDebData:data intoFolder:relativeFolderPath completion:^(NSArray<LCUpdaterTweakItem *> *items, NSError *importError) {

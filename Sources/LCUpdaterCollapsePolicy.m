@@ -26,6 +26,14 @@ CGFloat LCUpdaterCollapseTopInset(CGFloat expandedHeight) {
     return expandedHeight > 0 ? expandedHeight + 4 : 0;
 }
 
+CGFloat LCUpdaterCollapseBottomInset(CGFloat safeAreaBottom,
+                                     CGFloat tabBarOverlap,
+                                     CGFloat keyboardOverlap) {
+    CGFloat reserved = MAX(MAX(safeAreaBottom, tabBarOverlap),
+                           keyboardOverlap);
+    return MAX(reserved, 0) + 12;
+}
+
 CGFloat LCUpdaterCollapseMaxOffset(CGFloat contentHeight,
                                    CGFloat adjustedTopInset,
                                    CGFloat adjustedBottomInset,

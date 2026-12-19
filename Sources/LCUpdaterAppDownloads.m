@@ -907,6 +907,28 @@ willPerformHTTPRedirection:(NSHTTPURLResponse *)response
     return result ?: @[];
 }
 
+- (void)relocalizeDownloadErrorMessages {
+    dispatch_sync(_queue, ^{
+        for (LCUpdaterAppDownload *download in self->_downloads) {
+            if (!download.errorMessage.length) {
+                continue;
+            }
+            // Foreign errors re-map; our own carry a description
+            // localized at creation, so they fall back to the
+            // stored key / a generic current-language message.
+            NSString *detail = nil;
+            if (download.error &&
+                ![download.error.domain hasPrefix:@"LCAppUpdater"]) {
+                detail = LCUpdaterLocalizedErrorMessage(download.error);
+            }
+            download.errorMessage = detail.length ? detail
+                : download.errorMessageKey.length
+                    ? LCLocalized(download.errorMessageKey)
+                    : LCLocalized(@"Unknown Error");
+        }
+    });
+}
+
 - (void)persistHandoffsOnQueue {
     NSArray<LCUpdaterInstallHandoff *> *sorted = [[_handoffs allValues] sortedArrayUsingComparator:^NSComparisonResult(LCUpdaterInstallHandoff *a, LCUpdaterInstallHandoff *b) {
         return [a.path compare:b.path];
@@ -1208,6 +1230,8 @@ willPerformHTTPRedirection:(NSHTTPURLResponse *)response
     if (error) {
         download.state = ([error.domain isEqualToString:@"LCAppUpdater.AppDownloads"] && error.code == -999)
             ? LCUpdaterAppDownloadStateCancelled : LCUpdaterAppDownloadStateFailed;
+        download.error = error;
+        download.errorMessageKey = nil;
         download.errorMessage = LCUpdaterLocalizedErrorMessage(error);
         if (download.state == LCUpdaterAppDownloadStateCancelled) {
             [_downloads removeObject:download];
@@ -1248,7 +1272,8 @@ willPerformHTTPRedirection:(NSHTTPURLResponse *)response
     LCUpdaterArchiveIdentity *identity = [self identityForRequest:request];
     NSString *key = [self provenanceKeyForIdentity:identity];
     if (!policy.allowed || !identity.isValid || key.length == 0) {
-        NSString *message = policy.allowed ? LCLocalized(@"Archive source information is missing.") : LCLocalized(@"Download unavailable");
+        NSString *messageKey = policy.allowed ? @"Archive source information is missing." : @"Download unavailable";
+        NSString *message = LCLocalized(messageKey);
         NSError *error = LCUpdaterDownloadError(message);
         LCUpdaterAppDownload *failed = [[LCUpdaterAppDownload alloc] init];
         failed.appName = request.appName;
@@ -1266,6 +1291,7 @@ willPerformHTTPRedirection:(NSHTTPURLResponse *)response
         failed.expectedSHA256 = LCUpdaterNormalizedDeclaredSHA256(request.expectedSHA256);
         failed.state = LCUpdaterAppDownloadStateFailed;
         failed.errorMessage = message;
+        failed.errorMessageKey = messageKey;
         if (completion) {
             dispatch_async(dispatch_get_main_queue(), ^{
                 completion(failed, nil, error);
@@ -1511,6 +1537,8 @@ willPerformHTTPRedirection:(NSHTTPURLResponse *)response
         download.state = LCUpdaterAppDownloadStateDownloading;
         download.speedBytesPerSecond = 0; download.lastSpeedSampleTime = 0; download.lastSpeedSampleBytes = 0;
         download.errorMessage = nil;
+        download.error = nil;
+        download.errorMessageKey = nil;
         // Re-register: failed downloads left _byURL in completeDownload:,
         // and a resumed download must be findable again (a second
         // downloadApp: for the same URL attaches instead of duplicating).
