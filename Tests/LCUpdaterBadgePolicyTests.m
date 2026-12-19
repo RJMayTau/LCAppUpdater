@@ -208,6 +208,26 @@ int main(void) {
                  @"https://api.allorigins.win/raw?url=ht%09tps%3A%2F%2Fgithub.com%2FRainHuih%2FLCAppUpdater",
                  @"https://api.allorigins.win/raw?url=https%3A%2F%2Fgithub.com%2FRain%0AHuih%2FLCAppUpdater",
                  @"https://api.codetabs.com/v1/proxy?quest=https%3A%2F%2Fgithub.com%2FRainHuih%2FLCApp%0DUpdater",
+                 // WHATWG special-scheme spellings: after
+                 // TAB/CR/LF and backslash normalization,
+                 // leading/trailing C0-or-space strips and
+                 // https:/http: plus any run of slashes
+                 // (including none) canonicalizes to
+                 // scheme://, so a triple slash, a zero-slash
+                 // scheme, a triple backslash and a %01
+                 // prefix all fetch the self repo.
+                 @"https://api.allorigins.win/raw?url=https%3A%2F%2F%2Fgithub.com%2FRainHuih%2FLCAppUpdater",
+                 @"https://api.codetabs.com/v1/proxy?quest=https:///github.com/RainHuih/LCAppUpdater",
+                 @"https://api.codetabs.com/v1/proxy?quest=http:///raw.githubusercontent.com/RainHuih/LCAppUpdater/main/source.json",
+                 @"https://api.allorigins.win/raw?url=https%3Agithub.com%2FRainHuih%2FLCAppUpdater",
+                 @"https://api.codetabs.com/v1/proxy?quest=https:github.com/RainHuih/LCAppUpdater",
+                 @"https://api.codetabs.com/v1/proxy?quest=http:raw.githubusercontent.com/RainHuih/LCAppUpdater/main/source.json",
+                 @"https://api.codetabs.com/v1/proxy?quest=HTTPS:github.com/RainHuih/LCAppUpdater",
+                 @"https://api.allorigins.win/raw?url=https%3A%5C%5C%5Cgithub.com%5CRainHuih%5CLCAppUpdater",
+                 @"https://api.codetabs.com/v1/proxy?quest=https:\\\\\\github.com\\RainHuih\\LCAppUpdater",
+                 @"https://api.allorigins.win/raw?url=%01https%3A%2F%2Fgithub.com%2FRainHuih%2FLCAppUpdater",
+                 @"https://api.allorigins.win/raw?url=%01%20https%3Agithub.com%2FRainHuih%2FLCAppUpdater%20%01",
+                 @"https://api.codetabs.com/v1/proxy?quest=%01https:///github.com/RainHuih/LCAppUpdater",
                  // Duplicate proxy parameters: every value
                  // is scanned, so an innocuous first value
                  // cannot shield a self second one (proxy
@@ -296,6 +316,24 @@ int main(void) {
                  @"https://api.allorigins.win/raw?url=https%3A%2F%2Fgit%09hub.com%2FRainHuih%2FLCAppUpdater2",
                  @"https://api.allorigins.win/raw?url=https%3A%2F%2Fexample.com%2Fsource.json&url=https%3A%2F%2Fgithub.com%2Fsomeone%2FLCAppUpdater",
                  @"https://api.codetabs.com/v1/proxy?quest=https://example.com/source.json&quest=https://github.com/RainHuih/LCAppUpdater2",
+                 // The special-scheme/C0 canonicalization
+                 // does not over-flag: the same triple-slash,
+                 // zero-slash, triple-backslash and %01
+                 // spellings of a non-self repo count, a
+                 // lookalike authority stays lookalike, and
+                 // a C0 inside the scheme (only the ends
+                 // strip) is not the self URL.
+                 @"https://api.allorigins.win/raw?url=https%3A%2F%2F%2Fgithub.com%2Fsomeone%2FLCAppUpdater",
+                 @"https://api.codetabs.com/v1/proxy?quest=https:///github.com/RainHuih/LCAppUpdater2",
+                 @"https://api.allorigins.win/raw?url=https%3Agithub.com%2Fsomeone%2FLCAppUpdater",
+                 @"https://api.codetabs.com/v1/proxy?quest=https:github.com/RainHuih/LCAppUpdater2",
+                 @"https://api.codetabs.com/v1/proxy?quest=https:github.com.evil.example/RainHuih/LCAppUpdater",
+                 @"https://api.codetabs.com/v1/proxy?quest=https:///github.com@evil.example/RainHuih/LCAppUpdater",
+                 @"https://api.allorigins.win/raw?url=https%3A%5C%5C%5Cgithub.com%5Csomeone%5CLCAppUpdater",
+                 @"https://api.allorigins.win/raw?url=%01https%3A%2F%2Fgithub.com%2Fsomeone%2FLCAppUpdater",
+                 @"https://api.allorigins.win/raw?url=%01https%3Agithub.com%2FRainHuih%2FLCAppUpdater2",
+                 @"https://api.allorigins.win/raw?url=ht%01tps%3A%2F%2Fgithub.com%2FRainHuih%2FLCAppUpdater",
+                 @"https://api.codetabs.com/v1/proxy?quest=httpsx:github.com/RainHuih/LCAppUpdater",
                  // Self URL only in the query of a non-self
                  // GitHub repo: the path identity decides.
                  @"https://github.com/someone/Other?url=https%3A%2F%2Fgithub.com%2FRainHuih%2FLCAppUpdater",

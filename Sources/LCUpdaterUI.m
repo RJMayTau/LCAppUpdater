@@ -18963,11 +18963,18 @@ static NSArray<NSString *> *LCUpdaterDiagnosticsExactSecrets(void) {
         // bump, NOT the deferred gate. Sources/bindings are
         // unchanged, so the current snapshot still describes
         // them and baseline seeding plus the evaluation
-        // below proceed exactly as before; the bump only
-        // invalidates an in-flight build / single-source
-        // merge classified from the pre-restore ignored or
-        // follow sets, forcing it to rebuild instead of
-        // publishing over the restored state.
+        // below proceed exactly as before — the snapshot's
+        // stamped match.ignored may predate a restored
+        // ignored/legacy store, but evaluation recomputes
+        // each candidate's ignored flag from the current
+        // store, so it cannot alert from the pre-restore
+        // set; deferring instead would also defer follow
+        // seeding that is still valid from this snapshot.
+        // The bump only invalidates an in-flight build /
+        // single-source merge classified from the
+        // pre-restore ignored or follow sets, forcing it to
+        // rebuild instead of publishing over the restored
+        // state.
         (void)[[LCUpdaterService sharedService]
             noteRestoredConfiguration];
     }

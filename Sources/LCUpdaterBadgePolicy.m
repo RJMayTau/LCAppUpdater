@@ -222,11 +222,68 @@ static BOOL LCUpdaterComponentsNameSelfRepo(
 /// the proxy fetches with would read it, before recursing:
 /// ASCII TAB/CR/LF are removed anywhere in the string and
 /// a backslash is a slash for special (http/https)
-/// schemes. Without this, spellings like
-/// ?url=https%3A%5C%5Cgithub.com%5CRainHuih%5CLCAppUpdater
-/// or an embedded host/owner split by %09/%0A fetch the
-/// plugin's own repo through the proxy while NSURL
-/// parsing of the embedded value does not recognize it.
+/// schemes; leading/trailing C0 controls or spaces are
+/// stripped; and a special-scheme prefix (https:/http:
+/// followed by any run of slashes, including none — so
+/// https:github.com/…, https:/github.com/… and
+/// https:///github.com/… alike, triple-backslash spellings
+/// included once backslashes read as slashes) is
+/// canonicalized to scheme://. Without this, spellings
+/// like ?url=https%3A%5C%5Cgithub.com%5CRainHuih%5C…,
+/// an embedded host/owner split by %09/%0A, a %01-prefixed
+/// embedded URL, or https:github.com/… fetch the plugin's
+/// own repo through the proxy while NSURL parsing of the
+/// embedded value does not recognize it.
+static NSString *LCUpdaterWHATWGNormalizedEmbeddedURL(
+    NSString *value) {
+    NSString *stripped = [[value
+        componentsSeparatedByCharactersInSet:
+            [NSCharacterSet
+                characterSetWithCharactersInString:
+                    @"\t\r\n"]]
+        componentsJoinedByString:@""];
+    NSString *normalized = [stripped
+        stringByReplacingOccurrencesOfString:@"\\"
+                                  withString:@"/"];
+    // Leading/trailing C0 control or space (U+0000–U+0020).
+    NSUInteger start = 0;
+    NSUInteger end = normalized.length;
+    while (start < end &&
+           [normalized characterAtIndex:start] <= 0x20) {
+        start++;
+    }
+    while (end > start &&
+           [normalized characterAtIndex:end - 1] <= 0x20) {
+        end--;
+    }
+    if (start > 0 || end < normalized.length) {
+        normalized = [normalized
+            substringWithRange:NSMakeRange(start, end - start)];
+    }
+    // Special-scheme prefix: https:/http: (any case) plus
+    // any run of slashes, including zero, is scheme:// —
+    // the authority follows the slashes, however many the
+    // spelling carried. Anchored at the start, so a scheme
+    // appearing later in the value is untouched here (the
+    // path-embedded recursion handles those spellings).
+    NSString *lower = normalized.lowercaseString;
+    for (NSString *scheme in @[@"https", @"http"]) {
+        NSString *prefix =
+            [scheme stringByAppendingString:@":"];
+        if (![lower hasPrefix:prefix]) {
+            continue;
+        }
+        NSUInteger rest = prefix.length;
+        while (rest < normalized.length &&
+               [normalized characterAtIndex:rest] == '/') {
+            rest++;
+        }
+        return [NSString stringWithFormat:@"%@://%@",
+            scheme, [normalized substringFromIndex:rest]];
+    }
+    return normalized;
+}
+
 static NSArray<NSString *> *LCUpdaterQueryEmbeddedProxyURLs(
     NSString *urlString, NSString *host) {
     NSString *parameter = nil;
@@ -262,21 +319,9 @@ static NSArray<NSString *> *LCUpdaterQueryEmbeddedProxyURLs(
             !item.value.length) {
             continue;
         }
-        NSString *trimmed = [item.value
-            stringByTrimmingCharactersInSet:
-                [NSCharacterSet
-                    whitespaceAndNewlineCharacterSet]];
-        // WHATWG normalization (see above): strip every
-        // TAB/CR/LF, then read backslashes as slashes.
-        NSString *stripped = [[trimmed
-            componentsSeparatedByCharactersInSet:
-                [NSCharacterSet
-                    characterSetWithCharactersInString:
-                        @"\t\r\n"]]
-            componentsJoinedByString:@""];
-        NSString *normalized = [stripped
-            stringByReplacingOccurrencesOfString:@"\\"
-                                      withString:@"/"];
+        // WHATWG normalization (see above) before recursing.
+        NSString *normalized =
+            LCUpdaterWHATWGNormalizedEmbeddedURL(item.value);
         if (normalized.length) {
             [embedded addObject:normalized];
         }

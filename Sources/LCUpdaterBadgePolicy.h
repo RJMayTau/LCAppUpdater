@@ -57,7 +57,11 @@ BOOL LCUpdaterBadgeKeyIsSelfPlugin(NSString *relativePath,
 /// encoded or not, proxies nested in proxies included;
 /// every duplicate parameter value is examined and each
 /// embedded value is WHATWG-normalized first — TAB/CR/LF
-/// stripped, backslash read as slash) —
+/// stripped, backslash read as slash, leading/trailing
+/// C0-or-space stripped, and an https:/http: prefix with
+/// any run of slashes (including none, so
+/// https:github.com/… and https:///github.com/… alike)
+/// canonicalized to scheme://) —
 /// only those documented host + parameter pairs, so a
 /// ?url= on any other host never flags a legitimate
 /// source — so those spellings cannot bypass the exclusion.

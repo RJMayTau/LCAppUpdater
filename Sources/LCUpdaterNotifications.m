@@ -1463,6 +1463,45 @@ static void LCUpdaterPostPriorityNotifications(
         }];
 }
 
+/// Recompute installed candidates' ignored flag from the
+/// ignored store as it stands now, returning whether any
+/// flag changed. `match.ignored` is classification stamped
+/// when the snapshot was built, so a classification-only
+/// config restore (ignored apps, or the legacy per-version
+/// store, restored without sources/bindings) left the
+/// current snapshot describing the pre-restore ignored
+/// set — and the restore's own evaluation, proceeding
+/// immediately because sources/bindings are unchanged and
+/// follow baseline seeding from that snapshot is still
+/// correct, alerted an app the backup had just ignored
+/// (or stayed silent for one it had un-ignored). Reading
+/// the store fresh here — ignoredApps also merges/migrates
+/// a restored legacy store — fixes that wave and any
+/// background wave landing before the post-restore refresh
+/// publishes, without deferring evaluation or seeding.
+/// Same identity as the snapshot build: the installed
+/// bundle ID only, never a binding alias. Source-only
+/// candidates are never ordinary-visible and keep NO.
+static BOOL LCUpdaterRefreshCandidateIgnoredState(
+    NSArray<LCUpdaterFollowCandidate *> *candidates) {
+    NSDictionary<NSString *, NSDictionary *> *ignoredApps =
+        [[LCUpdaterService sharedService] ignoredApps];
+    BOOL changed = NO;
+    for (LCUpdaterFollowCandidate *candidate in candidates) {
+        if (!candidate.installed) {
+            continue;
+        }
+        NSString *key = LCUpdaterFollowBundleKey(
+            candidate.bundleIdentifier);
+        BOOL ignored = key && ignoredApps[key] != nil;
+        if (candidate.ignored != ignored) {
+            candidate.ignored = ignored;
+            changed = YES;
+        }
+    }
+    return changed;
+}
+
 static void LCUpdaterEvaluateUpdateNotificationNow(void) {
     if (kNotificationEvaluationInFlight) {
         kNotificationEvaluationPending = YES;
@@ -1581,6 +1620,8 @@ static void LCUpdaterEvaluateUpdateNotificationNow(void) {
         [aliases removeObject:LCUpdaterFollowBundleKey(
             match.installed.bundleIdentifier) ?: @""];
         candidate.aliasBundleIdentifiers = aliases;
+        // Snapshot-stamped classification; refreshed from
+        // the current ignored store below before selection.
         candidate.ignored = match.ignored;
         candidate.selfPlugin =
             LCUpdaterMatchIsSelfPlugin(match, snapshot);
@@ -1686,6 +1727,11 @@ static void LCUpdaterEvaluateUpdateNotificationNow(void) {
             [candidates addObject:candidate];
         }
     }
+
+    // Ignored state as it stands now, not as the snapshot
+    // was classified: a classification-only restore may
+    // have replaced it since (see the helper above).
+    (void)LCUpdaterRefreshCandidateIgnoredState(candidates);
 
     // Reconcile baselines across equivalent identities before
     // selection: a dual follow whose floors diverged (recorded
@@ -1852,12 +1898,25 @@ static void LCUpdaterEvaluateUpdateNotificationNow(void) {
                     // follow state before posting, and replay
                     // the evaluation so a newly followed app
                     // gets its priority alert from a fresh wave.
+                    // An ignored-set change meanwhile (a
+                    // classification-only restore landing in
+                    // this window) recomputes the same way,
+                    // but needs no replay: ignore never gates
+                    // priority (follow wins), so the ordinary
+                    // set alone decides.
                     NSDictionary *currentFollowedApps =
                         [[LCUpdaterService sharedService]
                             followedApps];
-                    if (![currentFollowedApps
-                            isEqual:followedApps]) {
-                        kNotificationEvaluationPending = YES;
+                    BOOL followsChanged =
+                        ![currentFollowedApps
+                            isEqual:followedApps];
+                    BOOL ignoredChanged =
+                        LCUpdaterRefreshCandidateIgnoredState(
+                            candidates);
+                    if (followsChanged || ignoredChanged) {
+                        if (followsChanged) {
+                            kNotificationEvaluationPending = YES;
+                        }
                         visibleAppIdentifiers =
                             LCUpdaterOrdinaryVisibleAppIdentifiers(
                                 candidates, currentFollowedApps);
