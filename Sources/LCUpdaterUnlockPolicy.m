@@ -325,19 +325,37 @@ BOOL LCUpdaterUnlockRecoveryShouldMark(
     return !targetAppPresent && anyLockedAppDownloadable;
 }
 
+BOOL LCUpdaterUnlockPreflightPayloadIsSource(
+    NSUInteger appCount,
+    BOOL targetAppPresent,
+    BOOL anyLockedAppPresent) {
+    // Non-empty alone is not this source (a wrong variant can
+    // list unrelated free apps), and a target/locked flag
+    // with zero parsed apps is an empty/error payload in
+    // disguise. Both legs must hold.
+    return appCount > 0 &&
+        (targetAppPresent || anyLockedAppPresent);
+}
+
 LCUpdaterUnlockPreflightDecision LCUpdaterUnlockPreflightDecide(
-    BOOL sourceConfiguredOverHTTP,
-    BOOL httpsVariantFetchable,
+    BOOL payloadFetchable,
+    BOOL payloadIsSource,
     BOOL recoveryShouldMark) {
-    if (!sourceConfiguredOverHTTP) {
-        return LCUpdaterUnlockPreflightProceedToRedeem;
-    }
-    if (!httpsVariantFetchable) {
+    if (!payloadFetchable) {
         return LCUpdaterUnlockPreflightRefuseCodeUntouched;
     }
-    return recoveryShouldMark
-        ? LCUpdaterUnlockPreflightRecoveredWithoutCode
-        : LCUpdaterUnlockPreflightProceedToRedeem;
+    if (recoveryShouldMark) {
+        // Already authorized: never spend a second code.
+        // (A recovery verdict implies a parsed target/locked
+        // downloadable app, so the payload is this source by
+        // construction; the source gate below guards only
+        // the proceed-to-redeem path.)
+        return LCUpdaterUnlockPreflightRecoveredWithoutCode;
+    }
+    if (!payloadIsSource) {
+        return LCUpdaterUnlockPreflightRefuseCodeUntouched;
+    }
+    return LCUpdaterUnlockPreflightProceedToRedeem;
 }
 
 BOOL LCUpdaterUnlockTargetMatches(NSString *appBundleIdentifier,

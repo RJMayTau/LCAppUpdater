@@ -93,13 +93,18 @@ NSTimeInterval LCUpdaterSourceCacheTTL(void);
 /// redeem/recovery per source runs at a time (a second attempt
 /// while one is in flight is refused, never queued into a
 /// second code consumption), and the authorization is persisted
-/// only if the source is still configured at that moment. For
-/// an http-configured source the HTTPS variant is preflighted
-/// first (the blank-code recovery fetch, targeted by
-/// bundleIdentifier/appName): already-authorized recovers
-/// without spending the code, and an unusable HTTPS variant
-/// refuses the redeem with the code untouched. Completion
-/// on the main queue; message is the server's msg when present.
+/// only if the source is still configured at that moment. Every
+/// redeem is preflighted first (the blank-code recovery fetch
+/// over the https variant, targeted by bundleIdentifier/
+/// appName), http- and https-configured sources alike:
+/// already-authorized for the entered UDID recovers without
+/// spending the code (a re-entered code after a successful
+/// redeem whose refresh never landed is not consumed again),
+/// and a failed fetch or a payload that is not actually this
+/// source (empty/error/wrong-variant) refuses the redeem with
+/// the code untouched; only a fetchable, still-locked payload
+/// of this source proceeds. Completion on the main queue;
+/// message is the server's msg when present.
 - (void)redeemUnlockCode:(NSString *)code
                     udid:(NSString *)udid
                unlockURL:(NSURL *)unlockURL

@@ -74,26 +74,49 @@ BOOL LCUpdaterUnlockRecoveryShouldMark(
     BOOL targetAppDownloadable,
     BOOL anyLockedAppDownloadable);
 
-/// Redeem preflight decision for an http-configured source.
-/// Authorization and every post-unlock refresh use the source's
-/// HTTPS variant, so redeeming before proving that variant is
-/// fetchable can consume the code for a source that then stays
-/// broken forever (dead https host/path). The preflight is the
-/// blank-code recovery fetch (https variant + ?udid=): when it
-/// already proves this UDID authorized, the code is not spent
-/// at all; when it cannot be fetched/parsed, redeem is refused
-/// with the code untouched; only a fetchable, still-locked
-/// payload proceeds to redeem. An https-configured source needs
-/// no preflight — its configured fetch already proves the
-/// transport the authorization will use.
+/// Whether a preflight payload is actually this source: at
+/// least one parsed app, and either the unlock target itself
+/// or any locked-flagged app among them. An empty / error
+/// payload ({}, apps: [], an error object) parses as a
+/// "successful" fetch with zero apps, and a wrong-variant
+/// payload can list only unrelated free apps; neither proves
+/// the post-redeem refresh will ever show the unlocked app,
+/// so neither may spend a code. A renamed target is covered
+/// by the locked-app leg; a target whose lock flag was
+/// dropped is covered by the target leg.
+BOOL LCUpdaterUnlockPreflightPayloadIsSource(
+    NSUInteger appCount,
+    BOOL targetAppPresent,
+    BOOL anyLockedAppPresent);
+
+/// Redeem preflight decision, for every configured scheme.
+/// The preflight is the blank-code recovery fetch (https
+/// variant + ?udid=, the exact fetch authorization will use)
+/// run BEFORE any code is spent:
+/// - already authorized for this UDID (target downloadable):
+///   recover without the code. This is what stops a second
+///   code being consumed when the user re-enters one after a
+///   successful redeem whose refresh was cancelled / never
+///   landed, on https sources exactly as on http ones — and
+///   when the server authorized the UDID but the local
+///   authorization was lost (removed/re-added source).
+/// - fetch failed, or the payload is not actually this
+///   source (above): refuse with the code untouched.
+///   Redeeming first could consume the code for a source
+///   whose https variant / refresh payload is dead, empty
+///   or wrong, leaving it broken forever.
+/// - fetchable, this source, still locked: proceed to
+///   redeem. A locally-authorized source the server no
+///   longer honors lands here too, so a fresh code still
+///   works instead of a false "already unlocked".
 typedef NS_ENUM(NSInteger, LCUpdaterUnlockPreflightDecision) {
     LCUpdaterUnlockPreflightProceedToRedeem = 0,
     LCUpdaterUnlockPreflightRecoveredWithoutCode,
     LCUpdaterUnlockPreflightRefuseCodeUntouched,
 };
 LCUpdaterUnlockPreflightDecision LCUpdaterUnlockPreflightDecide(
-    BOOL sourceConfiguredOverHTTP,
-    BOOL httpsVariantFetchable,
+    BOOL payloadFetchable,
+    BOOL payloadIsSource,
     BOOL recoveryShouldMark);
 
 /// Whether a source app is the unlock target: bundle ID match

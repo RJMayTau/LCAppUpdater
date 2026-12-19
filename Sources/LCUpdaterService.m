@@ -828,15 +828,21 @@ static NSString * const kUnlockedSourcesKey = @"LCAppUpdaterUnlockedSources";
 }
 
 /// Recovery verdict for one fetched payload (shared by the
-/// blank-code recovery and the http redeem preflight, which
-/// is the same fetch): the target app downloadable is the
-/// proof, per LCUpdaterUnlockRecoveryShouldMark.
+/// blank-code recovery and the redeem preflight, which is
+/// the same fetch): the target app downloadable is the
+/// proof, per LCUpdaterUnlockRecoveryShouldMark. The out
+/// params report the payload facts the preflight's
+/// is-this-source gate needs (target present / any
+/// locked-flagged app present), from the same pass.
 - (BOOL)unlockRecoveryShouldMarkForApps:(NSArray<LCSourceApp *> *)apps
                        bundleIdentifier:(NSString *)bundleIdentifier
-                                appName:(NSString *)appName {
+                                appName:(NSString *)appName
+                          targetPresent:(BOOL *)outTargetPresent
+                       anyLockedPresent:(BOOL *)outAnyLockedPresent {
     BOOL targetPresent = NO;
     BOOL targetDownloadable = NO;
     BOOL anyLockedDownloadable = NO;
+    BOOL anyLockedPresent = NO;
     for (LCSourceApp *app in apps ?: @[]) {
         BOOL downloadable = NO;
         for (LCSourceVersion *version in app.versions ?: @[]) {
@@ -852,8 +858,11 @@ static NSString * const kUnlockedSourcesKey = @"LCAppUpdaterUnlockedSources";
                 break;
             }
         }
-        if (app.locked && downloadable) {
-            anyLockedDownloadable = YES;
+        if (app.locked) {
+            anyLockedPresent = YES;
+            if (downloadable) {
+                anyLockedDownloadable = YES;
+            }
         }
         // Bundle OR name: either identifier may be the one
         // the source kept stable for the target app.
@@ -866,6 +875,12 @@ static NSString * const kUnlockedSourcesKey = @"LCAppUpdaterUnlockedSources";
                 targetDownloadable = YES;
             }
         }
+    }
+    if (outTargetPresent) {
+        *outTargetPresent = targetPresent;
+    }
+    if (outAnyLockedPresent) {
+        *outAnyLockedPresent = anyLockedPresent;
     }
     return LCUpdaterUnlockRecoveryShouldMark(
         targetPresent, targetDownloadable,
@@ -922,17 +937,32 @@ static NSString * const kUnlockedSourcesKey = @"LCAppUpdaterUnlockedSources";
             [self endUnlockForAuthorizationKey:authorizationKey];
             done(success, message);
         };
-        // Http-configured source: authorization and refreshes
-        // use the HTTPS variant, so prove it fetchable BEFORE
-        // spending the code — a dead https variant would
-        // otherwise consume the code and break the source
-        // permanently. The preflight is the blank-code
-        // recovery fetch: already authorized recovers without
-        // the code, unusable refuses with the code untouched.
-        BOOL configuredOverHTTP =
-            [sourceURL.scheme.lowercaseString
-                isEqualToString:@"http"];
-        if (configuredOverHTTP) {
+        // Preflight EVERY scheme before spending the code.
+        // The preflight is the blank-code recovery fetch
+        // (https variant + ?udid=, the exact fetch
+        // authorization will use):
+        // - Already authorized for the entered UDID recovers
+        //   without the code. Gating this on http left https
+        //   sources redeeming a second code when the user
+        //   re-entered one after a successful redeem whose
+        //   refresh was cancelled / never landed (the app
+        //   still showed locked, so Unlock was offered
+        //   again), and when the local authorization was
+        //   lost but the server still honors the UDID.
+        // - A fetch that fails, or a payload that is not
+        //   actually this source, refuses with the code
+        //   untouched: redeeming first could consume it for
+        //   a dead https variant (http-configured source) or
+        //   a refresh payload that will never show the
+        //   unlocked app. "Fetchable" alone is not enough —
+        //   {}, apps: [] and error objects parse as a
+        //   successful fetch with zero apps, so the payload
+        //   must also pass the is-this-source gate
+        //   (non-empty, target or a locked app present).
+        // - Fetchable, this source, still locked proceeds:
+        //   including a locally-authorized source the server
+        //   no longer honors, where a fresh code must work.
+        {
             LCSourceStatus *preflightStatus =
                 [[LCSourceStatus alloc] init];
             NSArray<LCSourceApp *> *preflightApps =
@@ -943,17 +973,25 @@ static NSString * const kUnlockedSourcesKey = @"LCAppUpdaterUnlockedSources";
                 preflightStatus.payloadSuccessfullyFetched &&
                 !preflightStatus.usedCache &&
                 !preflightStatus.errorMessage.length;
+            BOOL targetPresent = NO;
+            BOOL anyLockedPresent = NO;
             BOOL shouldMark = fetchable &&
                 [self unlockRecoveryShouldMarkForApps:preflightApps
                                      bundleIdentifier:bundleIdentifier
-                                              appName:appName];
+                                              appName:appName
+                                        targetPresent:&targetPresent
+                                     anyLockedPresent:&anyLockedPresent];
+            BOOL payloadIsSource = fetchable &&
+                LCUpdaterUnlockPreflightPayloadIsSource(
+                    preflightApps.count, targetPresent,
+                    anyLockedPresent);
             LCUpdaterUnlockPreflightDecision decision =
                 LCUpdaterUnlockPreflightDecide(
-                    YES, fetchable, shouldMark);
+                    fetchable, payloadIsSource, shouldMark);
             if (decision ==
                     LCUpdaterUnlockPreflightRefuseCodeUntouched) {
                 finish(NO, LCLocalized(
-                    @"This source's HTTPS address could not be loaded, so your unlock code was not used. Try again later."));
+                    @"This source could not be verified, so your unlock code was not used. Try again later."));
                 return;
             }
             if (decision ==
@@ -1042,7 +1080,9 @@ static NSString * const kUnlockedSourcesKey = @"LCAppUpdaterUnlockedSources";
         BOOL recovered =
             [self unlockRecoveryShouldMarkForApps:apps
                                  bundleIdentifier:bundleIdentifier
-                                          appName:appName];
+                                          appName:appName
+                                    targetPresent:NULL
+                                 anyLockedPresent:NULL];
         if (recovered) {
             recovered =
                 [self persistUnlockAuthorizationForSourceURL:sourceURL

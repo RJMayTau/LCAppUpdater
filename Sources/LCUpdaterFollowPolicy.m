@@ -713,6 +713,7 @@ LCUpdaterFollowSourceSelection *LCUpdaterSelectFollowSourceVersions(
     NSArray<LCUpdaterFollowSourceVersion *> *versions) {
     LCUpdaterFollowSourceSelection *selection =
         [[LCUpdaterFollowSourceSelection alloc] init];
+    BOOL presentInFetchedPayload = NO;
     for (id entry in versions ?: @[]) {
         if (![entry isKindOfClass:
                 [LCUpdaterFollowSourceVersion class]]) {
@@ -722,6 +723,9 @@ LCUpdaterFollowSourceSelection *LCUpdaterSelectFollowSourceVersions(
             (LCUpdaterFollowSourceVersion *)entry;
         if (!LCUpdaterFollowTrimmedName(candidate.version)) {
             continue;
+        }
+        if (candidate.successfullyFetched) {
+            presentInFetchedPayload = YES;
         }
         // Strictly-descending replacement: ties keep the first
         // source's spelling, matching the previous selection —
@@ -772,6 +776,15 @@ LCUpdaterFollowSourceSelection *LCUpdaterSelectFollowSourceVersions(
     selection.newestSeedableDownloadable =
         selection.newestDownloadable.successfullyFetched
             ? selection.newestDownloadable : nil;
+    // Present in a fetched payload with nothing downloadable
+    // anywhere: the fetched answer is "locked right now", so
+    // seed-pending clears with no baseline (see the header).
+    // A downloadable version in any payload — cache included
+    // — turns this off: that version may be the current one
+    // the baseline must seed from once its fetch succeeds.
+    selection.presentWithoutDownloadableInFetchedPayload =
+        presentInFetchedPayload &&
+        selection.newestDownloadable == nil;
     return selection;
 }
 

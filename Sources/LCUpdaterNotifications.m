@@ -615,6 +615,13 @@ LCUpdaterSourceSelectionForBundleKeys(
         [(snapshot.jsonStatuses ?: @[])
             arrayByAddingObjectsFromArray:
                 snapshot.gitHubStatuses ?: @[]];
+    // A matching app listed by a successfully fetched status
+    // counts as present even when it carries no usable
+    // version entry (empty/blank versions produce none
+    // below): seed-pending must distinguish that fetched
+    // "present, nothing downloadable" answer from absent /
+    // cache-only, where the fetched state is still unknown.
+    BOOL presentInFetchedPayload = NO;
     for (LCSourceStatus *status in statuses) {
         if (![service isSourceEnabled:status]) {
             continue;
@@ -634,6 +641,9 @@ LCUpdaterSourceSelectionForBundleKeys(
             if (LCUpdaterAppMatchIsSelfPlugin(app.gitHubFullName,
                     app.sourceURL.absoluteString)) {
                 return nil;
+            }
+            if (successfullyFetched) {
+                presentInFetchedPayload = YES;
             }
             for (LCSourceVersion *version in app.versions ?: @[]) {
                 if (!LCUpdaterTrimmedVersionComponent(
@@ -661,7 +671,19 @@ LCUpdaterSourceSelectionForBundleKeys(
             }
         }
     }
-    return LCUpdaterSelectFollowSourceVersions(versions);
+    LCUpdaterFollowSourceSelection *selection =
+        LCUpdaterSelectFollowSourceVersions(versions);
+    // App-level presence (above) on top of the policy's
+    // version-level signal: a fetched listing with no usable
+    // version is still present-with-nothing-downloadable,
+    // unless a downloadable version exists in some other
+    // payload — then pending waits for that fetch to seed.
+    if (presentInFetchedPayload &&
+        !selection.newestDownloadable) {
+        selection.presentWithoutDownloadableInFetchedPayload =
+            YES;
+    }
+    return selection;
 }
 
 /// Every source identity behind an aggregate match: the display
@@ -878,8 +900,15 @@ static void LCUpdaterStoreBaselineSeedPendingKeys(
 /// included — usedCache is NO there, so provenance is
 /// per-version), stays pending, so the version current when
 /// a fetch first succeeds is the baseline, never an
-/// immediate alert. While pending, the app's source-only
-/// candidate is suppressed below.
+/// immediate alert. The one fetched answer that clears
+/// pending WITHOUT a baseline: the app is present in a
+/// successfully fetched payload with no downloadable
+/// version anywhere (locked) — mirroring a manual follow of
+/// a locked app, which never joins seed-pending, so the
+/// version alerts once it becomes downloadable instead of
+/// being seeded as the floor at unlock and swallowed.
+/// While pending, the app's source-only candidate is
+/// suppressed below.
 static void LCUpdaterSeedPendingFollowBaselines(
     LCUpdaterSnapshot *snapshot) {
     if (LCUpdaterSnapshotPredatesDeferredRestore(snapshot)) {
@@ -938,15 +967,29 @@ static void LCUpdaterSeedPendingFollowBaselines(
         // from a successfully fetched owning status. A
         // cache/error payload listing it (or a newer one)
         // keeps the app pending instead of clearing it.
-        LCUpdaterFollowSourceVersion *newest =
+        LCUpdaterFollowSourceSelection *selection =
             LCUpdaterSourceSelectionForBundleKeys(
                 snapshot, equivalentKeys,
                 LCUpdaterFollowSourceReposForKeys(
-                    followedApps, equivalentKeys))
-                .newestSeedableDownloadable;
+                    followedApps, equivalentKeys));
+        LCUpdaterFollowSourceVersion *newest =
+            selection.newestSeedableDownloadable;
         NSString *version = LCUpdaterTrimmedVersionComponent(
             newest.version);
         if (!version) {
+            if (selection
+                    .presentWithoutDownloadableInFetchedPayload) {
+                // Fetched payload lists the app, nothing
+                // downloadable anywhere (locked): clear
+                // pending with NO baseline, like a manual
+                // follow of a locked app. Keeping it pending
+                // suppressed the candidate until unlock,
+                // then seeded the unlocked version as the
+                // baseline — the unlock never alerted. Absent
+                // / cache-only / error keeps pending below:
+                // the fetched state is still unknown there.
+                continue;
+            }
             [remaining addObject:key];
             continue;
         }
@@ -1248,10 +1291,12 @@ static void LCUpdaterEvaluateUpdateNotificationNow(void) {
     // Restored follows waiting for a baseline seed first: the
     // version current when their source appears is the floor,
     // never an immediate alert in this wave. Any still
-    // pending after that (newest downloadable known only
-    // from a cache/error payload, relaunch disk cache
-    // included) suppress their source-only candidate below
-    // until a successful fetch seeds the baseline.
+    // pending after that (app absent, or newest downloadable
+    // known only from a cache/error payload, relaunch disk
+    // cache included) suppress their source-only candidate
+    // below until a successful fetch seeds the baseline. A
+    // fetched-but-locked listing clears pending with no
+    // baseline instead, so its unlock alerts.
     LCUpdaterSeedPendingFollowBaselines(snapshot);
     // Pending identities expanded through their equivalents:
     // a pending installed key X bound to source bundle Y

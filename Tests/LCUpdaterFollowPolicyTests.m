@@ -1276,6 +1276,69 @@ int main(void) {
         CHECK(([lockedCacheSelection.newestSeedableDownloadable
                    .version isEqualToString:@"2.0"]),
               "downloadable fetched floor seeds under locked cache");
+        // Present-but-locked in a fetched payload clears
+        // seed-pending WITHOUT a baseline (mirror manual
+        // follow): the signal distinguishes that fetched
+        // answer from absent / cache-only, where the fetched
+        // state is unknown and pending must stay — otherwise
+        // the unlock itself seeded the floor and the version
+        // never alerted.
+        LCUpdaterFollowSourceSelection *lockedFetchedOnly =
+            LCUpdaterSelectFollowSourceVersions(@[
+                provenanceVersion(@"3.0", NO, YES),
+            ]);
+        CHECK((lockedFetchedOnly
+                   .presentWithoutDownloadableInFetchedPayload &&
+               lockedFetchedOnly.newestDownloadable == nil &&
+               lockedFetchedOnly.newestSeedableDownloadable
+                   == nil),
+              "locked fetched payload clears pending, no baseline");
+        LCUpdaterFollowSourceSelection *lockedCacheOnly =
+            LCUpdaterSelectFollowSourceVersions(@[
+                provenanceVersion(@"3.0", NO, NO),
+            ]);
+        CHECK((!lockedCacheOnly
+                    .presentWithoutDownloadableInFetchedPayload),
+              "locked cache-only payload keeps pending");
+        CHECK((!LCUpdaterSelectFollowSourceVersions(@[])
+                    .presentWithoutDownloadableInFetchedPayload),
+              "absent app keeps pending");
+        CHECK((!LCUpdaterSelectFollowSourceVersions(nil)
+                    .presentWithoutDownloadableInFetchedPayload),
+              "no versions at all keeps pending");
+        // Locked fetched + downloadable cache: that cached
+        // version may be current at restore time, so pending
+        // stays until its fetch succeeds and seeds it.
+        LCUpdaterFollowSourceSelection *lockedFetchedCacheDL =
+            LCUpdaterSelectFollowSourceVersions(@[
+                provenanceVersion(@"3.0", NO, YES),
+                provenanceVersion(@"2.0", YES, NO),
+            ]);
+        CHECK((!lockedFetchedCacheDL
+                    .presentWithoutDownloadableInFetchedPayload &&
+               lockedFetchedCacheDL
+                       .newestSeedableDownloadable == nil),
+              "downloadable cache blocks locked-fetched clear");
+        // Locked in both fetched and cache, nothing
+        // downloadable anywhere: still the fetched answer.
+        CHECK((LCUpdaterSelectFollowSourceVersions(@[
+                    provenanceVersion(@"3.0", NO, NO),
+                    provenanceVersion(@"2.0", NO, YES),
+                ]).presentWithoutDownloadableInFetchedPayload),
+              "locked fetched+cache clears pending");
+        // Any downloadable fetched version seeds instead:
+        // the signal stays off (locked newest over it alerts
+        // on unlock past the seeded floor).
+        LCUpdaterFollowSourceSelection *lockedOverFetchedDL =
+            LCUpdaterSelectFollowSourceVersions(@[
+                provenanceVersion(@"3.0", NO, YES),
+                provenanceVersion(@"2.0", YES, YES),
+            ]);
+        CHECK((!lockedOverFetchedDL
+                    .presentWithoutDownloadableInFetchedPayload &&
+               [lockedOverFetchedDL.newestSeedableDownloadable
+                   .version isEqualToString:@"2.0"]),
+              "downloadable fetched seeds, no locked clear");
         // Suppression while unseeded, through equivalents:
         // priority skips it without claiming, pending keeps
         // its ordinary mark, ordinary never sees it.

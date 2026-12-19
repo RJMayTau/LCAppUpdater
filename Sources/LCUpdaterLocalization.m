@@ -115,7 +115,7 @@ static NSDictionary<NSString *, NSString *> *LCUpdaterChineseStrings(void) {
             @"If this UDID was already unlocked, leave the code blank and tap Unlock to check without using a code.": @"如果此 UDID 已经解锁，请将解锁码留空，点「解锁」即可检查，不会消耗解锁码。",
             @"Unlock could not start. Try again.": @"解锁未能开始，请重试。",
             @"An unlock for this source is already in progress.": @"该软件源的解锁正在进行中。",
-            @"This source's HTTPS address could not be loaded, so your unlock code was not used. Try again later.": @"无法加载该软件源的 HTTPS 地址，解锁码未被使用。请稍后重试。",
+            @"This source could not be verified, so your unlock code was not used. Try again later.": @"无法验证该软件源，解锁码未被使用。请稍后重试。",
             @"The source was removed, so the unlock was not applied. Re-add the source and leave the code blank to check without using a code.": @"该软件源已被移除，解锁未生效。请重新添加该软件源，并将解锁码留空检查，无需再用解锁码。",
             @"Already unlocked for this UDID? Leave the code blank and tap Unlock to check without using a code.": @"此 UDID 已解锁？解锁码留空，点「解锁」即可检查，不会消耗解锁码。",
             @"Could not confirm this UDID is unlocked for this source. Enter an unlock code to continue, or try again.": @"未能确认此 UDID 已解锁该软件源。请输入解锁码继续，或稍后重试。",

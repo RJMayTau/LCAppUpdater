@@ -376,9 +376,28 @@ BOOL LCUpdaterFollowSourceAppIncluded(
 /// already-current version in the same wave. Nil keeps the
 /// app seed-pending (and its source-only candidate
 /// suppressed) until a successful fetch lists the newest
-/// downloadable version.
+/// downloadable version — unless
+/// `presentWithoutDownloadableInFetchedPayload` below says
+/// the fetched payload already answered.
 @property (nonatomic, strong, nullable)
     LCUpdaterFollowSourceVersion *newestSeedableDownloadable;
+/// YES when a successfully fetched payload lists this app
+/// and NO version anywhere (fetched, cache or error) is
+/// downloadable: the app is present but locked /
+/// undownloadable right now. That is a fetched answer, not
+/// an unknown: a seed-pending follow clears WITHOUT a
+/// baseline, mirroring a manual follow of a locked app
+/// (which never joins seed-pending), so the version alerts
+/// once unlocking makes it downloadable instead of being
+/// seeded as the floor and swallowed. NO when the app is
+/// absent, when it is known only from a cache/error
+/// payload (the fetched state is still unknown, so pending
+/// stays), and whenever any downloadable version exists —
+/// a cache-only downloadable version keeps pending until
+/// its fetch succeeds and seeds, exactly as
+/// `newestSeedableDownloadable` being nil requires.
+@property (nonatomic, assign)
+    BOOL presentWithoutDownloadableInFetchedPayload;
 @end
 
 LCUpdaterFollowSourceSelection *LCUpdaterSelectFollowSourceVersions(

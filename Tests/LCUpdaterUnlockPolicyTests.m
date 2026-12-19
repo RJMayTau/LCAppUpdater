@@ -341,27 +341,54 @@ int main(void) {
                   YES, nil, YES, @"hash-a"),
               @"unlocked status without hash not reusable");
 
-        // Http redeem preflight: never spend the code before
-        // the HTTPS variant is proven fetchable; already
-        // authorized recovers without the code.
+        // Redeem preflight, every scheme: never spend the
+        // code before the https-variant fetch proves the
+        // payload, and never spend a second code when this
+        // UDID is already authorized (https sources included
+        // — re-entering a code after a successful redeem
+        // whose refresh was cancelled must recover, not
+        // redeem again).
         Check(LCUpdaterUnlockPreflightDecide(NO, NO, NO) ==
-                  LCUpdaterUnlockPreflightProceedToRedeem,
-              @"https source redeems without preflight");
-        Check(LCUpdaterUnlockPreflightDecide(NO, NO, YES) ==
-                  LCUpdaterUnlockPreflightProceedToRedeem,
-              @"https source ignores preflight inputs");
-        Check(LCUpdaterUnlockPreflightDecide(YES, NO, NO) ==
                   LCUpdaterUnlockPreflightRefuseCodeUntouched,
-              @"dead https variant refuses, code untouched");
-        Check(LCUpdaterUnlockPreflightDecide(YES, NO, YES) ==
+              @"unfetchable payload refuses, code untouched");
+        Check(LCUpdaterUnlockPreflightDecide(NO, YES, YES) ==
                   LCUpdaterUnlockPreflightRefuseCodeUntouched,
-              @"unfetchable variant never recovers");
+              @"unfetchable payload never recovers");
         Check(LCUpdaterUnlockPreflightDecide(YES, YES, YES) ==
                   LCUpdaterUnlockPreflightRecoveredWithoutCode,
               @"already authorized recovers without code");
         Check(LCUpdaterUnlockPreflightDecide(YES, YES, NO) ==
                   LCUpdaterUnlockPreflightProceedToRedeem,
               @"fetchable still-locked proceeds to redeem");
+        // Fetchable is not enough: {}, apps: [] and error
+        // objects parse as a successful fetch with zero
+        // apps, and a wrong variant can list only unrelated
+        // free apps. Neither is this source, so neither may
+        // proceed to redeem.
+        Check(LCUpdaterUnlockPreflightDecide(YES, NO, NO) ==
+                  LCUpdaterUnlockPreflightRefuseCodeUntouched,
+              @"empty/error payload refuses, code untouched");
+
+        // Is-this-source gate: non-empty apps AND (target
+        // present OR a locked app present).
+        Check(!LCUpdaterUnlockPreflightPayloadIsSource(
+                  0, NO, NO),
+              @"empty payload is not this source");
+        Check(!LCUpdaterUnlockPreflightPayloadIsSource(
+                  0, YES, YES),
+              @"zero apps is not this source despite flags");
+        Check(!LCUpdaterUnlockPreflightPayloadIsSource(
+                  5, NO, NO),
+              @"unrelated free apps are not this source");
+        Check(LCUpdaterUnlockPreflightPayloadIsSource(
+                  5, YES, NO),
+              @"target present is this source");
+        Check(LCUpdaterUnlockPreflightPayloadIsSource(
+                  5, NO, YES),
+              @"locked app present is this source");
+        Check(LCUpdaterUnlockPreflightPayloadIsSource(
+                  1, YES, YES),
+              @"locked target alone is this source");
 
         if (failures) {
             NSLog(@"%d unlock policy test(s) failed", failures);
