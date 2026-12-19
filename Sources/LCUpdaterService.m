@@ -2331,7 +2331,7 @@ static NSString * const kSourceHealthDefaultsKey =
     }
     if (versions.count == 0) {
         if (!status.errorMessage.length) {
-            status.errorMessage = LCLocalized(@"This repository's Releases contain no .ipa files.");
+            status.errorMessage = LCLocalized(@"This repository's Releases contain no .ipa files. For a tweak repo, use Tweaks → + → Import Tweak from GitHub Repo.");
         }
         status.appCount = 0;
         return @[];

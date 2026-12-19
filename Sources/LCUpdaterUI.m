@@ -11493,7 +11493,7 @@ static BOOL LCManageHasDescription(LCAppUpdateMatch *match) {
     }
     if (candidate.reasons & LCUpdaterGitHubCandidateReasonNoIPA) {
         [lines addObject:LCLocalized(
-            @"This repository's Releases contain no .ipa files, so binding it will not provide updates yet.")];
+            @"This repository's Releases contain no .ipa files, so binding it will not provide updates yet. For a tweak repo, use Tweaks → + → Import Tweak from GitHub Repo.")];
     }
     [lines addObject:LCLocalized(
         @"The repository will be added as a GitHub source, then linked to this app.")];
@@ -17796,7 +17796,7 @@ static UIContextMenuConfiguration *LCUpdaterTweakSourceCopyMenu(LCUpdaterTweakSo
                             image:[UIImage systemImageNamed:@"link"]
                        identifier:nil
                           handler:^(__kindof UIAction *action) { [weakSelf importFromURLTapped]; }],
-        [UIAction actionWithTitle:LCLocalized(@"Import from GitHub Repo")
+        [UIAction actionWithTitle:LCLocalized(@"Import Tweak from GitHub Repo")
                             image:[UIImage systemImageNamed:@"arrow.down.app"]
                        identifier:nil
                           handler:^(__kindof UIAction *action) { [weakSelf importFromGitHubTapped]; }],
@@ -18843,7 +18843,7 @@ static UIContextMenuConfiguration *LCUpdaterTweakSourceCopyMenu(LCUpdaterTweakSo
     [self presentViewController:alert animated:YES completion:nil];
 }
 - (void)importFromGitHubTapped {
-    UIAlertController *alert = [UIAlertController alertControllerWithTitle:LCLocalized(@"Import from GitHub Repo")
+    UIAlertController *alert = [UIAlertController alertControllerWithTitle:LCLocalized(@"Import Tweak from GitHub Repo")
                                                                    message:LCLocalized(@"Enter the repo (owner/repo) or a GitHub repo link.")
                                                             preferredStyle:UIAlertControllerStyleAlert];
     [alert addTextFieldWithConfigurationHandler:^(UITextField *textField) {
