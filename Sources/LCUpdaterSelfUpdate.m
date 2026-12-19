@@ -1091,12 +1091,18 @@ static NSArray<NSDictionary *> *LCUpdaterDylibAssetsInReleaseJSON(NSDictionary *
         });
     };
     __weak typeof(self) weakSelf = self;
+    // An explicit .deb asset (unified import, Issue #30) selects
+    // that .deb by exact name; every other caller keeps the
+    // .dylib resolution below, single-asset fallback included.
+    BOOL debAsset = [assetName.lowercaseString hasSuffix:@".deb"];
     BOOL (^stopWhenStableMatch)(NSArray<NSDictionary *> *) = ^BOOL(NSArray<NSDictionary *> *releases) {
         // Do not let the single-asset fallback stop pagination: a page may
         // contain only one distinct .dylib while the tweak's preferred name
         // appears in an older Release on a later page.
-        LCUpdaterReleaseSelection *selection = LCUpdaterSelectReleaseForDylib(
-            releases, assetName, preferredAssetName, NO);
+        LCUpdaterReleaseSelection *selection = debAsset
+            ? LCUpdaterSelectReleaseForTweakAsset(releases, assetName)
+            : LCUpdaterSelectReleaseForDylib(
+                  releases, assetName, preferredAssetName, NO);
         return selection != nil && !selection.isPrerelease;
     };
     if ([LCUpdaterSelfUpdate isGitHubRateLimited]) {
@@ -1113,13 +1119,19 @@ static NSArray<NSDictionary *> *LCUpdaterDylibAssetsInReleaseJSON(NSDictionary *
             finishOnMain(nil, error);
             return;
         }
-        LCUpdaterReleaseSelection *selection = LCUpdaterSelectReleaseForDylib(
-            releases ?: @[], assetName, preferredAssetName, YES);
+        LCUpdaterReleaseSelection *selection = debAsset
+            ? LCUpdaterSelectReleaseForTweakAsset(releases ?: @[], assetName)
+            : LCUpdaterSelectReleaseForDylib(
+                  releases ?: @[], assetName, preferredAssetName, YES);
         if (!selection) {
-            NSArray<NSString *> *names = LCUpdaterDylibAssetNamesInReleases(releases ?: @[]);
+            NSArray<NSString *> *names = debAsset
+                ? LCUpdaterTweakAssetNamesInReleases(releases ?: @[])
+                : LCUpdaterDylibAssetNamesInReleases(releases ?: @[]);
             NSString *message = nil;
             if (names.count == 0) {
-                message = LCLocalized(@"The Release history has no .dylib asset.");
+                message = debAsset
+                    ? LCLocalized(@"The Release history has no .dylib or .deb asset.")
+                    : LCLocalized(@"The Release history has no .dylib asset.");
             } else if (assetName.length) {
                 message = LCLocalizedFormat(
                     @"Recent Releases checked: %lu. Asset %@ not found. Check the asset name or repository.",
@@ -1138,33 +1150,43 @@ static NSArray<NSDictionary *> *LCUpdaterDylibAssetsInReleaseJSON(NSDictionary *
         LCUpdaterSelfUpdateInfo *info = [strongSelf infoFromSelection:selection
                                                     installedVersion:installedVersion];
         if (!info) {
-            finishOnMain(nil, LCUpdateError(LCLocalized(@"No usable .dylib Release was found.")));
+            finishOnMain(nil, LCUpdateError(debAsset
+                ? LCLocalized(@"No usable tweak Release was found.")
+                : LCLocalized(@"No usable .dylib Release was found.")));
             return;
         }
         finishOnMain(info, nil);
     }];
 }
 
-- (void)fetchDylibAssetNamesForRepo:(NSString *)repo
-                         completion:(void (^)(NSArray<NSString *> *, NSError *))completion {
+- (void)fetchTweakAssetNamesForRepo:(NSString *)repo
+                         completion:(void (^)(NSArray<NSString *> *,
+                                              LCUpdaterRepoAssetOptions,
+                                              NSError *))completion {
     NSString *normalized = LCNormalizeRepo(repo);
-    void (^finishOnMain)(NSArray<NSString *> *, NSError *) = ^(NSArray<NSString *> *names, NSError *err) {
-        dispatch_async(dispatch_get_main_queue(), ^{
-            if (completion) {
-                completion(names, err);
-            }
-        });
-    };
+    void (^finishOnMain)(NSArray<NSString *> *,
+                         LCUpdaterRepoAssetOptions, NSError *) =
+        ^(NSArray<NSString *> *names,
+          LCUpdaterRepoAssetOptions assets, NSError *err) {
+            dispatch_async(dispatch_get_main_queue(), ^{
+                if (completion) {
+                    completion(names, assets, err);
+                }
+            });
+        };
     if ([LCUpdaterSelfUpdate isGitHubRateLimited]) {
-        finishOnMain(nil, LCUpdateError([LCUpdaterSelfUpdate gitHubRateLimitMessage]));
+        finishOnMain(nil, LCUpdaterRepoAssetNone,
+                     LCUpdateError([LCUpdaterSelfUpdate gitHubRateLimitMessage]));
         return;
     }
     [self fetchReleasesForRepo:normalized decision:nil completion:^(NSArray<NSDictionary *> *releases, NSError *error) {
         if (error) {
-            finishOnMain(nil, error);
+            finishOnMain(nil, LCUpdaterRepoAssetNone, error);
             return;
         }
-        finishOnMain(LCUpdaterDylibAssetNamesInReleases(releases ?: @[]), nil);
+        finishOnMain(LCUpdaterTweakAssetNamesInReleases(releases ?: @[]),
+                     LCUpdaterRepoAssetsInReleases(releases ?: @[]),
+                     nil);
     }];
 }
 

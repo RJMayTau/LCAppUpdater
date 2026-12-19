@@ -3,6 +3,7 @@
 
 #import <Foundation/Foundation.h>
 #import "LCUpdaterMachO.h"
+#import "LCUpdaterRepoImportPolicy.h"
 
 NS_ASSUME_NONNULL_BEGIN
 
@@ -76,10 +77,14 @@ BOOL LCUpdaterBetaChannelEnabled(void);
 - (void)headRequestForURL:(NSURL *)url
                completion:(void (^)(NSHTTPURLResponse * _Nullable response, NSError * _Nullable error))completion;
 
-/// Find the newest applicable Release for one `.dylib` in an arbitrary
-/// GitHub repo. The asset is resolved by exact `assetName`, then by the
-/// tweak's own `preferredAssetName`, then by a single distinct .dylib in
-/// the scanned history. Stable Releases win over pre-releases; a
+/// Find the newest applicable Release for one tweak asset in an
+/// arbitrary GitHub repo. The asset is resolved by exact
+/// `assetName`, then by the tweak's own `preferredAssetName`,
+/// then by a single distinct .dylib in the scanned history. An
+/// explicit `.deb` assetName selects that .deb instead (exact
+/// name only, no fallback); a nil/.dylib assetName keeps the
+/// .dylib resolution exactly as before. Stable Releases win
+/// over pre-releases; a
 /// pre-release is used only when no stable Release contains the asset.
 /// The release history is scanned newest-first, up to 500 entries.
 /// Successful pages are reused for up to 60 seconds and concurrent page
@@ -92,11 +97,17 @@ BOOL LCUpdaterBetaChannelEnabled(void);
                  installedVersion:(nullable NSString *)installedVersion
                        completion:(void (^)(LCUpdaterSelfUpdateInfo * _Nullable info, NSError * _Nullable error))completion;
 
-/// Unique .dylib asset names across a repo's scanned Release history, for
-/// the asset picker in the update-source editor. An empty array means no
-/// .dylib asset was found. Completion runs on the main queue.
-- (void)fetchDylibAssetNamesForRepo:(NSString *)repo
-                         completion:(void (^)(NSArray<NSString *> * _Nullable names, NSError * _Nullable error))completion;
+/// Unique tweak asset names (.dylib and .deb) across a repo's
+/// scanned Release history, plus the repo's asset classification
+/// (.ipa and/or tweak) from the same scan — the unified GitHub
+/// import entry (Issue #30) routes on the classification and
+/// picks from the names, with no second fetch. An empty array
+/// means no tweak asset was found. Completion runs on the main
+/// queue.
+- (void)fetchTweakAssetNamesForRepo:(NSString *)repo
+                         completion:(void (^)(NSArray<NSString *> * _Nullable names,
+                                              LCUpdaterRepoAssetOptions assets,
+                                              NSError * _Nullable error))completion;
 
 /// Generalized single-file install: the caller downloads and validates the
 /// bytes; this backs up, atomically replaces, signs with LC's certificate

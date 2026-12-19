@@ -1688,7 +1688,11 @@ static NSString *LCUpdaterVersionFromFileName(NSString *fileName) {
         return;
     }
     LCUpdaterTweakSource *source = [self sourceForRelativePath:item.relativePath];
-    if (![source.kind isEqualToString:@"github"] || info.downloadedData.length) {
+    BOOL githubDebAsset = [source.kind isEqualToString:@"github"] &&
+        [source.assetName.lowercaseString hasSuffix:@".deb"];
+    if (![source.kind isEqualToString:@"github"] ||
+        (info.downloadedData.length &&
+         (!githubDebAsset || info.extractedDylibPaths.count))) {
         done(YES, nil);
         return;
     }
@@ -1698,12 +1702,18 @@ static NSString *LCUpdaterVersionFromFileName(NSString *fileName) {
         return;
     }
     NSString *accept = info.releaseInfo.apiAssetURL ? @"application/octet-stream" : @"*/*";
+    // A GitHub source naming a .deb asset (unified import,
+    // Issue #30) downloads the .deb, not a bare .dylib: verify
+    // it against the Release metadata, then extract and
+    // validate the tweak inside, exactly like a .deb-kind
+    // source check does.
+    BOOL debAsset = [source.assetName.lowercaseString hasSuffix:@".deb"];
     [[LCUpdaterSelfUpdate sharedUpdater] downloadDataFromURL:assetURL accept:accept completion:^(NSData *data, NSInteger status, NSError *error) {
         if (error || status >= 400 || !data.length) {
             done(NO, LCUpdaterLocalizedErrorMessage(error) ?: LCLocalizedFormat(@"Download failed (HTTP %ld).", (long)status));
             return;
         }
-        if (!LCUpdaterDataIsMachODylib(data)) {
+        if (!debAsset && !LCUpdaterDataIsMachODylib(data)) {
             done(NO, LCLocalized(@"The download is not a valid arm64 Mach-O tweak (it may be a login page or error JSON). Replacement was cancelled to avoid damaging LiveContainer."));
             return;
         }
@@ -1717,6 +1727,42 @@ static NSString *LCUpdaterVersionFromFileName(NSString *fileName) {
             [sha caseInsensitiveCompare:info.releaseInfo.assetSHA256] != NSOrderedSame) {
             done(NO, LCLocalized(@"The downloaded file does not match the SHA-256 declared by the GitHub Release. Replacement was cancelled."));
             return;
+        }
+        if (debAsset) {
+            NSError *debError = nil;
+            NSArray<NSString *> *extracted = LCUpdaterDebExtractDylibs(data, &debError);
+            if (!extracted) {
+                done(NO, LCUpdaterLocalizedErrorMessage(debError) ?: LCLocalized(@"Could not extract the .deb file."));
+                return;
+            }
+            NSString *tempDir = [[extracted.firstObject stringByDeletingLastPathComponent] copy];
+            NSString *wanted = item.displayName.lowercaseString;
+            NSString *match = nil;
+            for (NSString *path in extracted) {
+                if ([path.lastPathComponent.lowercaseString isEqualToString:wanted]) {
+                    match = path;
+                    break;
+                }
+            }
+            if (!match && extracted.count == 1) {
+                match = extracted.firstObject;
+            }
+            NSData *dylibData = match ? [NSData dataWithContentsOfFile:match] : nil;
+            if (!match) {
+                [[NSFileManager defaultManager] removeItemAtPath:tempDir error:nil];
+                done(NO, LCLocalized(@"This .deb contains no .dylib with the same name as the installed file."));
+                return;
+            }
+            if (!dylibData.length || !LCUpdaterDataIsMachODylib(dylibData)) {
+                [[NSFileManager defaultManager] removeItemAtPath:tempDir error:nil];
+                done(NO, LCLocalized(@"The .dylib in this .deb is not a valid arm64 Mach-O tweak."));
+                return;
+            }
+            // Kept until the install runs (which removes it) or
+            // the cached result is replaced/discarded by the UI,
+            // same as a .deb-kind check.
+            info.extractedDylibPaths = extracted;
+            info.extractionTempDir = tempDir;
         }
         // Keep the verified bytes on the (pinned) result: cancel at the
         // confirm sheet keeps them, the next attempt reuses them.
@@ -1744,7 +1790,11 @@ static NSString *LCUpdaterVersionFromFileName(NSString *fileName) {
     }
     BOOL needsRestart = item.isGlobal;
     LCUpdaterTweakSource *source = [self sourceForRelativePath:item.relativePath];
-    if ([source.kind isEqualToString:@"github"]) {
+    // A GitHub source naming a .deb asset installs through the
+    // extracted-dylib path below, like a .deb-kind source.
+    BOOL githubDebAsset = [source.kind isEqualToString:@"github"] &&
+        [source.assetName.lowercaseString hasSuffix:@".deb"];
+    if ([source.kind isEqualToString:@"github"] && !githubDebAsset) {
         if (!info.downloadedData.length) {
             // Back-compat path (no prepare step): download, then retry.
             [self prepareUpdateForItem:item updateInfo:info
@@ -1789,9 +1839,22 @@ static NSString *LCUpdaterVersionFromFileName(NSString *fileName) {
         }];
         return;
     }
-    if ([source.kind isEqualToString:@"deb"]) {
+    if ([source.kind isEqualToString:@"deb"] || githubDebAsset) {
         NSArray<NSString *> *extracted = info.extractedDylibPaths;
         if (extracted.count == 0) {
+            if (githubDebAsset) {
+                // Back-compat path (no prepare step): download,
+                // extract, then retry.
+                [self prepareUpdateForItem:item updateInfo:info
+                                completion:^(BOOL prepared, NSString *message) {
+                    if (!prepared) {
+                        done(NO, message, NO);
+                        return;
+                    }
+                    [self installUpdateForItem:item updateInfo:info completion:completion];
+                }];
+                return;
+            }
             done(NO, LCLocalized(@"No installable update is available. Check for an update first."), NO);
             return;
         }
@@ -1816,8 +1879,24 @@ static NSString *LCUpdaterVersionFromFileName(NSString *fileName) {
                 done(NO, LCUpdaterLocalizedErrorMessage(installError), NO);
                 return;
             }
+            if (githubDebAsset) {
+                // The extracted installer recorded each dylib's
+                // own hash; the GitHub check compares the .deb
+                // asset's digest and tag version, so record
+                // those for the bound tweak or the next check
+                // would offer this same Release again.
+                NSString *debSHA = info.releaseInfo.assetSHA256.length
+                    ? info.releaseInfo.assetSHA256
+                    : LCSHA256HexOfData(info.downloadedData);
+                [self recordInstalledSource:source
+                             relativePath:item.relativePath
+                                  version:info.version
+                                   sha256:debSHA];
+            }
             NSString *message = installedCount == 1
-                ? LCLocalizedFormat(@"Updated to %@ and signed.", LCLocalized(@"new version"))
+                ? LCLocalizedFormat(@"Updated to %@ and signed.",
+                      githubDebAsset && info.version.length
+                          ? info.version : LCLocalized(@"new version"))
                 : LCLocalizedFormat(@"Tweaks updated and signed: %lu.", (unsigned long)installedCount);
             // Sentence separator: English needs the space, Chinese not.
             NSString *separator = LCUpdaterUsesEnglish() ? @" " : @"";
@@ -2003,6 +2082,63 @@ static NSString *LCUpdaterVersionFromFileName(NSString *fileName) {
     }];
 }
 
+/// Extracts and installs every .dylib in .deb data. Shared by
+/// the URL import, the local-file import, and the unified
+/// GitHub import's .deb asset path, so all three install,
+/// sign, and report identically. Completion on the main queue;
+/// a signing failure still returns the installed items with
+/// the error alongside.
+- (void)importDebData:(NSData *)data
+           intoFolder:(NSString *)relativeFolderPath
+           completion:(void (^)(NSArray<LCUpdaterTweakItem *> *, NSError *))completion {
+    void (^done)(NSArray<LCUpdaterTweakItem *> *, NSError *) = ^(NSArray<LCUpdaterTweakItem *> *items, NSError *error) {
+        dispatch_async(dispatch_get_main_queue(), ^{
+            if (completion) {
+                completion(items, error);
+            }
+        });
+    };
+    NSError *debError = nil;
+    NSArray<NSString *> *extracted = LCUpdaterDebExtractDylibs(data, &debError);
+    if (!extracted) {
+        done(nil, debError ?: LCTweakError(LCLocalized(@"Could not extract the .deb file.")));
+        return;
+    }
+    NSString *tempDir = [[extracted.firstObject stringByDeletingLastPathComponent] copy];
+    NSString *root = [self tweaksRootPath];
+    NSString *folder = relativeFolderPath ?: @"";
+    [self installExtractedDylibs:extracted
+                          folder:folder
+                            root:root
+                          source:nil
+              targetRelativePath:nil
+                   needsRestart:NO
+                           index:0
+                         success:0
+                           error:nil
+                      completion:^(NSUInteger installedCount, NSError *installError) {
+        [[NSFileManager defaultManager] removeItemAtPath:tempDir error:nil];
+        if (installError && installedCount == 0) {
+            done(nil, installError);
+            return;
+        }
+        // Re-scan the folder for the items that were actually installed.
+        NSArray<LCUpdaterTweakItem *> *items = folder.length
+            ? [self scanFolderItems:folder]
+            : [self scanRootItems];
+        NSMutableArray<LCUpdaterTweakItem *> *installed = [NSMutableArray array];
+        for (NSString *path in extracted) {
+            NSString *name = [path lastPathComponent];
+            for (LCUpdaterTweakItem *item in items) {
+                if ([item.displayName isEqualToString:name]) {
+                    [installed addObject:item];
+                }
+            }
+        }
+        done(installed, installError);
+    }];
+}
+
 - (void)importFromURL:(NSURL *)url
            intoFolder:(NSString *)relativeFolderPath
            completion:(void (^)(NSArray<LCUpdaterTweakItem *> *, NSString *, NSError *))completion {
@@ -2045,44 +2181,8 @@ static NSString *LCUpdaterVersionFromFileName(NSString *fileName) {
             }];
             return;
         }
-        NSError *debError = nil;
-        NSArray<NSString *> *extracted = LCUpdaterDebExtractDylibs(data, &debError);
-        if (!extracted) {
-            done(nil, kind, debError ?: LCTweakError(LCLocalized(@"Could not extract the .deb file.")));
-            return;
-        }
-        NSString *tempDir = [[extracted.firstObject stringByDeletingLastPathComponent] copy];
-        NSString *root = [self tweaksRootPath];
-        NSString *folder = relativeFolderPath ?: @"";
-        [self installExtractedDylibs:extracted
-                              folder:folder
-                                root:root
-                              source:nil
-                  targetRelativePath:nil
-                       needsRestart:NO
-                               index:0
-                             success:0
-                               error:nil
-                          completion:^(NSUInteger installedCount, NSError *installError) {
-            [[NSFileManager defaultManager] removeItemAtPath:tempDir error:nil];
-            if (installError && installedCount == 0) {
-                done(nil, kind, installError);
-                return;
-            }
-            // Re-scan the folder for the items that were actually installed.
-            NSArray<LCUpdaterTweakItem *> *items = folder.length
-                ? [self scanFolderItems:folder]
-                : [self scanRootItems];
-            NSMutableArray<LCUpdaterTweakItem *> *installed = [NSMutableArray array];
-            for (NSString *path in extracted) {
-                NSString *name = [path lastPathComponent];
-                for (LCUpdaterTweakItem *item in items) {
-                    if ([item.displayName isEqualToString:name]) {
-                        [installed addObject:item];
-                    }
-                }
-            }
-            done(installed, kind, installError);
+        [self importDebData:data intoFolder:relativeFolderPath completion:^(NSArray<LCUpdaterTweakItem *> *items, NSError *importError) {
+            done(items, kind, importError);
         }];
     }];
 }
@@ -2248,43 +2348,8 @@ static NSString *LCUpdaterVersionFromFileName(NSString *fileName) {
         }];
         return;
     }
-    NSError *debError = nil;
-    NSArray<NSString *> *extracted = LCUpdaterDebExtractDylibs(data, &debError);
-    if (!extracted) {
-        done(nil, kind, debError ?: LCTweakError(LCLocalized(@"Could not extract the .deb file.")));
-        return;
-    }
-    NSString *tempDir = [[extracted.firstObject stringByDeletingLastPathComponent] copy];
-    NSString *root = [self tweaksRootPath];
-    NSString *folder = relativeFolderPath ?: @"";
-    [self installExtractedDylibs:extracted
-                          folder:folder
-                            root:root
-                          source:nil
-              targetRelativePath:nil
-                   needsRestart:NO
-                           index:0
-                         success:0
-                           error:nil
-                      completion:^(NSUInteger installedCount, NSError *installError) {
-        [[NSFileManager defaultManager] removeItemAtPath:tempDir error:nil];
-        if (installError && installedCount == 0) {
-            done(nil, kind, installError);
-            return;
-        }
-        NSArray<LCUpdaterTweakItem *> *items = folder.length
-            ? [self scanFolderItems:folder]
-            : [self scanRootItems];
-        NSMutableArray<LCUpdaterTweakItem *> *installed = [NSMutableArray array];
-        for (NSString *path in extracted) {
-            NSString *name = [path lastPathComponent];
-            for (LCUpdaterTweakItem *item in items) {
-                if ([item.displayName isEqualToString:name]) {
-                    [installed addObject:item];
-                }
-            }
-        }
-        done(installed, kind, installError);
+    [self importDebData:data intoFolder:relativeFolderPath completion:^(NSArray<LCUpdaterTweakItem *> *items, NSError *importError) {
+        done(items, kind, importError);
     }];
 }
 

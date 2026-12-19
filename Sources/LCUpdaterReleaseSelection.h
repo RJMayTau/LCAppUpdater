@@ -15,6 +15,17 @@ NS_ASSUME_NONNULL_BEGIN
 /// Unique .dylib asset names in Release order. Draft releases are skipped.
 NSArray<NSString *> *LCUpdaterDylibAssetNamesInReleases(NSArray<NSDictionary *> *releases);
 
+/// Newest applicable Release carrying one named tweak asset
+/// (.dylib or .deb, exact name match). Stable Releases win over
+/// pre-releases, mirroring LCUpdaterSelectReleaseForDylib; drafts
+/// are skipped. Used only when a tweak source / import names a
+/// .deb asset explicitly — the .dylib resolution above (preferred
+/// name, single-asset fallback) is unchanged, so a repo holding
+/// one .dylib plus a .deb still resolves its .dylib as before.
+LCUpdaterReleaseSelection * _Nullable LCUpdaterSelectReleaseForTweakAsset(
+    NSArray<NSDictionary *> *releases,
+    NSString *assetName);
+
 /// Find the newest applicable Release for one .dylib.
 ///
 /// `explicitAssetName` is an exact match and has no fallback. When it is nil,

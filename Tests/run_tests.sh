@@ -237,6 +237,12 @@ xcrun clang -fobjc-arc -framework Foundation -I "$ROOT/Sources" \
   "$ROOT/Tests/LCUpdaterSpeedIPAInfoTests.m" -lz -o "$SPEED_IPA_OUT"
 "$SPEED_IPA_OUT"
 
+REPO_IMPORT_OUT="${TMPDIR:-/tmp}/lcappupdater-repo-import-policy-tests"
+xcrun clang -fobjc-arc -framework Foundation -I "$ROOT/Sources" \
+  "$ROOT/Sources/LCUpdaterRepoImportPolicy.m" \
+  "$ROOT/Tests/LCUpdaterRepoImportPolicyTests.m" -o "$REPO_IMPORT_OUT"
+"$REPO_IMPORT_OUT"
+
 LOCALIZATION_OUT="${TMPDIR:-/tmp}/lcappupdater-localization-tests"
 xcrun clang -fobjc-arc -framework Foundation -I "$ROOT/Sources" \
   "$ROOT/Sources/LCUpdaterLocalization.m" \

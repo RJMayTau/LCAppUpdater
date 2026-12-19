@@ -974,6 +974,86 @@ static NSString * const kUnlockedSourcesKey = @"LCAppUpdaterUnlockedSources";
     return nil;
 }
 
+/// Unified-import detection: exactly one Releases request, on a
+/// background queue, classifying .ipa vs .dylib/.deb assets.
+/// per_page=20 matches loadGitHubRepo and the search-binding
+/// check, so "no .ipa" here means the same thing it means after
+/// adding. Any failure (offline, rate limit, private repo,
+/// malformed payload) reports an error and no assets; the caller
+/// falls back to its previous behaviour instead of blocking the
+/// import on a detection it could not make.
+- (void)checkGitHubRepoAssets:(NSString *)repoFullName
+                   completion:(void (^)(LCUpdaterRepoAssetOptions,
+                                        NSError *))completion {
+    void (^done)(LCUpdaterRepoAssetOptions, NSError *) =
+        ^(LCUpdaterRepoAssetOptions assets, NSError *error) {
+            dispatch_async(dispatch_get_main_queue(), ^{
+                if (completion) {
+                    completion(assets, error);
+                }
+            });
+        };
+    NSString *owner = nil;
+    NSString *repoName = nil;
+    if (![LCGitHubRepo parseInput:repoFullName owner:&owner repo:&repoName]) {
+        done(LCUpdaterRepoAssetNone,
+             [self errorWithCode:4 message:LCLocalized(@"Could not recognize a GitHub repository. Use https://github.com/owner/repo or owner/repo.")]);
+        return;
+    }
+    if ([LCUpdaterSelfUpdate isGitHubRateLimited]) {
+        // Paused after a rate limit: do not spend a request.
+        done(LCUpdaterRepoAssetNone,
+             [self errorWithCode:429 message:[LCUpdaterSelfUpdate gitHubRateLimitMessage]]);
+        return;
+    }
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+        NSString *path = [NSString stringWithFormat:
+            @"https://api.github.com/repos/%@/%@/releases?per_page=20",
+            [owner stringByAddingPercentEncodingWithAllowedCharacters:
+                [NSCharacterSet URLPathAllowedCharacterSet]],
+            [repoName stringByAddingPercentEncodingWithAllowedCharacters:
+                [NSCharacterSet URLPathAllowedCharacterSet]]];
+        NSHTTPURLResponse *response = nil;
+        NSError *fetchError = nil;
+        NSData *data = [self fetchURL:[NSURL URLWithString:path]
+                              headers:[self gitHubAPIHeaders]
+                             response:&response
+                                error:&fetchError];
+        if (response.statusCode >= 400 || !data.length) {
+            if (response.statusCode == 429 ||
+                (response.statusCode == 403 &&
+                 [LCUpdaterSelfUpdate responseIndicatesGitHubRateLimit:response
+                                                                  data:data])) {
+                [LCUpdaterSelfUpdate noteGitHubRateLimited];
+            }
+            NSString *message = nil;
+            if (response.statusCode == 404) {
+                message = LCLocalized(@"Repository not found, or its Releases are not public.");
+            } else if (response.statusCode == 401) {
+                message = LCLocalized(@"The GitHub token is invalid. Re-enter it in Settings.");
+            } else if (response.statusCode == 403 || response.statusCode == 429) {
+                message = [self gitHubToken].length
+                    ? LCLocalized(@"GitHub API request was denied. Check the token permissions.")
+                    : LCLocalized(@"GitHub API rate limit reached (60 requests/hour without a token). Add a token in Settings > GitHub Access.");
+            }
+            done(LCUpdaterRepoAssetNone,
+                 message.length
+                     ? [self errorWithCode:response.statusCode message:message]
+                     : (fetchError ?: [self errorWithCode:response.statusCode
+                                                  message:LCLocalized(@"Unable to fetch GitHub Releases.")]));
+            return;
+        }
+        NSArray *releases = LCSafeArray(
+            [NSJSONSerialization JSONObjectWithData:data options:0 error:nil]);
+        if (!releases) {
+            done(LCUpdaterRepoAssetNone,
+                 [self errorWithCode:4 message:LCLocalized(@"Unable to parse GitHub Releases.")]);
+            return;
+        }
+        done(LCUpdaterRepoAssetsInReleases(releases), nil);
+    });
+}
+
 - (void)removeGitHubRepo:(LCGitHubRepo *)repo {
     if (!repo) {
         return;
@@ -2170,6 +2250,7 @@ static NSString * const kSourceHealthDefaultsKey =
     status.isGitHub = YES;
     status.gitHubFullName = repo.fullName;
     status.boundBundleIdentifier = repo.bundleIdentifier;
+    status.hasTweakReleaseAssets = NO;
     status.apps = @[];
 }
 
@@ -2352,9 +2433,20 @@ static NSString * const kSourceHealthDefaultsKey =
             [versions addObject:entry];
         }
     }
+    // Unified import (Issue #30): remember tweak assets so the
+    // UI can offer Import as Tweak when there is no .ipa,
+    // instead of leaving the error below as a dead end. Set on
+    // every apply (network and disk-cache paths share this), so
+    // a repo that gains/loses tweak assets follows its latest
+    // fetched Releases.
+    status.hasTweakReleaseAssets =
+        (LCUpdaterRepoAssetsInReleases(releases) &
+         LCUpdaterRepoAssetTweak) != 0;
     if (versions.count == 0) {
         if (!status.errorMessage.length) {
-            status.errorMessage = LCLocalized(@"This repository's Releases contain no .ipa files. For a tweak repo, use Tweaks → + → Import Tweak from GitHub Repo.");
+            status.errorMessage = status.hasTweakReleaseAssets
+                ? LCLocalized(@"This repository's Releases contain no .ipa files, but they do contain tweak files. Use Import as Tweak to import it.")
+                : LCLocalized(@"This repository's Releases contain no .ipa files.");
         }
         status.appCount = 0;
         return @[];

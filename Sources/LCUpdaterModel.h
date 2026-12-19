@@ -183,6 +183,12 @@ BOOL LCVersionsAreComparable(NSString * _Nullable a, NSString * _Nullable b);
 /// disk cache) with the device UDID after a redeem. A pre-unlock
 /// status must never be reused as a post-unlock refresh result.
 @property (nonatomic, assign) BOOL unlockedFetch;
+/// GitHub sources only: the fetched Releases carry a .dylib/.deb
+/// asset. With no installable .ipa (apps empty) the UI offers
+/// "Import as Tweak" instead of leaving the no-.ipa error as a
+/// dead end (Issue #30 unified import). Defaults NO; only a
+/// successful Releases fetch sets it.
+@property (nonatomic, assign) BOOL hasTweakReleaseAssets;
 @end
 
 @interface LCGitHubRepo : NSObject

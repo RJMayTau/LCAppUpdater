@@ -51,10 +51,30 @@ static NSArray<NSDictionary *> *LCRSDylibAssetsInRelease(NSDictionary *release) 
     return dylibs;
 }
 
-static NSDictionary * _Nullable LCRSAssetNamed(NSDictionary *release,
-                                                NSString *name,
-                                                BOOL caseInsensitive) {
-    for (NSDictionary *asset in LCRSDylibAssetsInRelease(release)) {
+static NSArray<NSDictionary *> *LCRSTweakAssetsInRelease(NSDictionary *release) {
+    if (![release isKindOfClass:[NSDictionary class]]) {
+        return @[];
+    }
+    NSArray *assets = [release[@"assets"] isKindOfClass:[NSArray class]] ? release[@"assets"] : @[];
+    NSMutableArray<NSDictionary *> *tweaks = [NSMutableArray array];
+    for (id item in assets) {
+        if (![item isKindOfClass:[NSDictionary class]]) {
+            continue;
+        }
+        NSDictionary *asset = (NSDictionary *)item;
+        NSString *name = LCRSString(asset[@"name"]).lowercaseString;
+        if ([name hasSuffix:@".dylib"] || [name hasSuffix:@".deb"]) {
+            [tweaks addObject:asset];
+        }
+    }
+    return tweaks;
+}
+
+static NSDictionary * _Nullable LCRSAssetNamedInAssets(
+    NSArray<NSDictionary *> *assets,
+    NSString *name,
+    BOOL caseInsensitive) {
+    for (NSDictionary *asset in assets) {
         NSString *candidate = LCRSString(asset[@"name"]);
         if (candidate.length == 0) {
             continue;
@@ -67,6 +87,13 @@ static NSDictionary * _Nullable LCRSAssetNamed(NSDictionary *release,
         }
     }
     return nil;
+}
+
+static NSDictionary * _Nullable LCRSAssetNamed(NSDictionary *release,
+                                                NSString *name,
+                                                BOOL caseInsensitive) {
+    return LCRSAssetNamedInAssets(LCRSDylibAssetsInRelease(release),
+                                  name, caseInsensitive);
 }
 
 NSArray<NSString *> *LCUpdaterDylibAssetNamesInReleases(NSArray<NSDictionary *> *releases) {
@@ -136,6 +163,41 @@ LCUpdaterReleaseSelection * _Nullable LCUpdaterSelectReleaseForDylib(
         selection.releaseJSON = release;
         selection.asset = asset;
         selection.assetName = LCRSString(asset[@"name"]) ?: wanted;
+        selection.prerelease = LCRSBool(release[@"prerelease"]);
+        if (!selection.prerelease) {
+            return selection;
+        }
+        if (!newestPrerelease) {
+            newestPrerelease = selection;
+        }
+    }
+    return newestPrerelease;
+}
+
+LCUpdaterReleaseSelection * _Nullable LCUpdaterSelectReleaseForTweakAsset(
+    NSArray<NSDictionary *> *releases,
+    NSString *assetName) {
+    if (!assetName.length) {
+        return nil;
+    }
+    LCUpdaterReleaseSelection *newestPrerelease = nil;
+    for (id item in releases) {
+        if (![item isKindOfClass:[NSDictionary class]]) {
+            continue;
+        }
+        NSDictionary *release = (NSDictionary *)item;
+        if (!LCRSIsRelease(release)) {
+            continue;
+        }
+        NSDictionary *asset = LCRSAssetNamedInAssets(
+            LCRSTweakAssetsInRelease(release), assetName, NO);
+        if (!asset) {
+            continue;
+        }
+        LCUpdaterReleaseSelection *selection = [[LCUpdaterReleaseSelection alloc] init];
+        selection.releaseJSON = release;
+        selection.asset = asset;
+        selection.assetName = LCRSString(asset[@"name"]) ?: assetName;
         selection.prerelease = LCRSBool(release[@"prerelease"]);
         if (!selection.prerelease) {
             return selection;

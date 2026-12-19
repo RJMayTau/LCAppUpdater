@@ -233,6 +233,14 @@ FOUNDATION_EXPORT NSString * const LCUpdaterTweakUpdatesDidChangeNotification;
              intoFolder:(nullable NSString *)relativeFolderPath
              completion:(void (^)(LCUpdaterTweakItem * _Nullable item, NSError * _Nullable error))completion;
 
+/// Installs the .dylib(s) extracted from .deb data into a folder
+/// (nil = root). Used by the unified GitHub import for a .deb
+/// Release asset, whose bytes arrive through the token-aware
+/// GitHub download instead of a plain URL fetch.
+- (void)importDebData:(NSData *)data
+           intoFolder:(nullable NSString *)relativeFolderPath
+           completion:(void (^)(NSArray<LCUpdaterTweakItem *> * _Nullable items, NSError * _Nullable error))completion;
+
 /// Downloads a .dylib or .deb from a URL and installs it into a folder.
 /// detectedKind is @"direct" or @"deb".
 - (void)importFromURL:(NSURL *)url

@@ -4,6 +4,7 @@
 #import <Foundation/Foundation.h>
 #import "LCUpdaterGitHubSearchPolicy.h"
 #import "LCUpdaterModel.h"
+#import "LCUpdaterRepoImportPolicy.h"
 
 NS_ASSUME_NONNULL_BEGIN
 
@@ -43,6 +44,19 @@ NSTimeInterval LCUpdaterSourceCacheTTL(void);
 
 - (NSArray<LCGitHubRepo *> *)gitHubRepos;
 - (nullable NSError *)addGitHubRepoFromInput:(NSString *)input;
+/// Unified GitHub import detection (Issue #30): ONE bounded
+/// Releases request (per_page=20, the same page the app-source
+/// load and the search-binding check read, so the verdict cannot
+/// contradict what adding the repo would find) classifying the
+/// repo's assets as .ipa and/or .dylib/.deb. Does not add
+/// anything. On failure assets is LCUpdaterRepoAssetNone and
+/// error is set — callers fall back to their previous behaviour
+/// (Add Source adds normally; the refresh then shows the
+/// guidance error with an Import-as-Tweak action). Completion
+/// runs on the main queue.
+- (void)checkGitHubRepoAssets:(NSString *)repoFullName
+                   completion:(void (^)(LCUpdaterRepoAssetOptions assets,
+                                        NSError * _Nullable error))completion;
 - (void)removeGitHubRepo:(LCGitHubRepo *)repo;
 - (void)saveGitHubRepo:(LCGitHubRepo *)repo;
 

@@ -1772,6 +1772,10 @@ static NSString * const LCUpdaterSourcesDidChangeNotification = @"LCUpdaterSourc
 /// on save so the first update check compares against it instead of
 /// treating the unknown version as an update.
 @property (nonatomic, copy, nullable) NSString *presetInstalledVersion;
+/// Asset the tweak was just imported from (unified GitHub
+/// import): prefilled so saving binds that exact .dylib/.deb
+/// instead of re-resolving by file name.
+@property (nonatomic, copy, nullable) NSString *presetAssetName;
 @property (nonatomic, copy, nullable) void (^onSaved)(void);
 /// Called when the editor is dismissed either way (1.5.15): the import
 /// flow chains its restart prompt behind this, so cancelling the editor
@@ -1790,6 +1794,12 @@ static NSString *LCUpdaterTweakSourceDescription(LCUpdaterTweakSource *source);
 static UIImage *LCUpdaterTweakSymbol(LCUpdaterTweakItem *item);
 @interface LCUpdaterTweaksViewController : UITableViewController <UIDocumentPickerDelegate>
 - (instancetype)initWithFolder:(nullable NSString *)relativeFolderPath;
+/// Unified GitHub import entry (Issue #30): prompt for a repo,
+/// or run detection/routing for an already-entered one. The
+/// Tweaks + menu, the Add Source sheet, and the Import-as-Tweak
+/// actions all lead here, so there is one flow to learn.
+- (void)importFromGitHubTapped;
+- (void)importFromGitHubRepo:(NSString *)repo;
 @end
 
 @interface LCUpdaterIgnoredAppsViewController : UITableViewController
@@ -1803,6 +1813,12 @@ static UIImage *LCUpdaterTweakSymbol(LCUpdaterTweakItem *item);
 @class LCUpdaterSourceDetailViewController;
 
 static void LCUpdaterPresentAddSource(UIViewController *host);
+/// Switches to the Tweaks tab root and opens the unified
+/// GitHub import there (repo prefilled when given, prompt
+/// otherwise). The caller dismisses any sheet covering the
+/// tabs first.
+static void LCUpdaterOpenTweakGitHubImport(UITabBarController *tabs,
+                                           NSString * _Nullable repo);
 static void LCUpdaterCopySourceListToClipboard(UIViewController *host);
 static void LCUpdaterImportSourcesFromClipboard(UIViewController *host);
 static void LCUpdaterOpenSourceManagement(UITabBarController *tabs);
@@ -6998,6 +7014,11 @@ static NSString *LCUpdaterInstallAccessibilityLabel(LCUpdaterTargetResolution *r
 @end
 
 @interface LCUpdaterAddSourceViewController : UIViewController <UITextViewDelegate>
+/// Tabs the sheet was presented from, captured at presentation
+/// time: routing a tweak repo dismisses the sheet and opens
+/// the unified import on the Tweaks tab, and a dismissed sheet
+/// can no longer reach the tabs through its presenter chain.
+@property (nonatomic, weak, nullable) UITabBarController *hostTabs;
 @end
 
 @interface LCUpdaterTokenViewController : UITableViewController <UIDocumentPickerDelegate>
@@ -11412,6 +11433,9 @@ static BOOL LCManageHasDescription(LCAppUpdateMatch *match) {
     } else if (reasons & LCUpdaterGitHubCandidateReasonNoIPA) {
         [parts addObject:LCLocalized(@"No IPA in Releases")];
     }
+    if (reasons & LCUpdaterGitHubCandidateReasonHasTweak) {
+        [parts addObject:LCLocalized(@"Tweak in Releases")];
+    }
     if (reasons & LCUpdaterGitHubCandidateReasonRecentlyUpdated) {
         [parts addObject:LCLocalized(@"Recently updated")];
     }
@@ -11498,9 +11522,14 @@ static BOOL LCManageHasDescription(LCAppUpdateMatch *match) {
     if (candidate.repoDescription.length) {
         [lines addObject:candidate.repoDescription];
     }
+    BOOL tweakOnly = (candidate.reasons &
+                      LCUpdaterGitHubCandidateReasonNoIPA) &&
+                     (candidate.reasons &
+                      LCUpdaterGitHubCandidateReasonHasTweak);
     if (candidate.reasons & LCUpdaterGitHubCandidateReasonNoIPA) {
-        [lines addObject:LCLocalized(
-            @"This repository's Releases contain no .ipa files, so binding it will not provide updates yet. For a tweak repo, use Tweaks → + → Import Tweak from GitHub Repo.")];
+        [lines addObject:tweakOnly
+            ? LCLocalized(@"This repository's Releases contain no .ipa files, so binding it will not provide updates yet. It does contain tweak files — import it as a tweak instead?")
+            : LCLocalized(@"This repository's Releases contain no .ipa files, so binding it will not provide updates yet.")];
     }
     [lines addObject:LCLocalized(
         @"The repository will be added as a GitHub source, then linked to this app.")];
@@ -11512,6 +11541,18 @@ static BOOL LCManageHasDescription(LCAppUpdateMatch *match) {
     [confirm addAction:[UIAlertAction actionWithTitle:LCLocalized(@"Cancel")
                                                  style:UIAlertActionStyleCancel
                                                handler:nil]];
+    if (tweakOnly) {
+        [confirm addAction:[UIAlertAction
+            actionWithTitle:LCLocalized(@"Import as Tweak")
+                      style:UIAlertActionStyleDefault
+                    handler:^(__unused UIAlertAction *action) {
+            LCUpdaterInstalledManageViewController *controller = weakSelf;
+            if (controller) {
+                LCUpdaterOpenTweakGitHubImport(
+                    controller.tabBarController, candidate.fullName);
+            }
+        }]];
+    }
     [confirm addAction:[UIAlertAction actionWithTitle:LCLocalized(@"Link")
                                                  style:UIAlertActionStyleDefault
                                                handler:^(__unused UIAlertAction *action) {
@@ -13246,6 +13287,23 @@ measuredSourceHeadsForCurrentSurfacesWithViewport:(CGFloat)viewport {
                     [controller retrySelectedSource];
                 }
             };
+            // A tweak repo added as an app source (batch add,
+            // clipboard, older version) lands here with the
+            // no-.ipa error: offer the unified import route
+            // instead of leaving Retry as the only action.
+            if (selected.isGitHub && selected.hasTweakReleaseAssets &&
+                selected.gitHubFullName.length) {
+                NSString *repo = selected.gitHubFullName;
+                [empty setSecondaryActionTitle:LCLocalized(@"Import as Tweak")
+                    handler:^{
+                        LCUpdaterBrowseViewController *controller = weakSelf;
+                        if (controller) {
+                            LCUpdaterLightHaptic();
+                            LCUpdaterOpenTweakGitHubImport(
+                                controller.tabBarController, repo);
+                        }
+                    }];
+            }
             break;
             }
             case LCUpdaterBrowsePresentationStateEmptySelectedSource: {
@@ -13479,6 +13537,10 @@ LCUpdaterDetectSourcesInText(NSString *text) {
 /// in the sheet and refreshes the preview dedupe). The sheet
 /// scrolls so the recommended list fits the medium detent and the
 /// keyboard. Encrypted JSON sources decode with the built-in keystream.
+/// This sheet is also the unified GitHub import entry (Issue
+/// #30): a single GitHub repo is asset-detected on Add and
+/// routed to app source / tweak import / choice, so tweak repos
+/// no longer need the Tweaks menu to be found.
 @implementation LCUpdaterAddSourceViewController {
     UIScrollView *_scrollView;
     UISegmentedControl *_segmented;
@@ -13490,6 +13552,7 @@ LCUpdaterDetectSourcesInText(NSString *text) {
     UIBarButtonItem *_addItem;
     NSString *_manualText;
     NSArray<NSDictionary *> *_newEntries;
+    BOOL _checkingRepo; // unified-import detection in flight
 }
 - (void)viewDidLoad {
     [super viewDidLoad];
@@ -13717,13 +13780,131 @@ LCUpdaterDetectSourcesInText(NSString *text) {
     _previewView.text = [lines componentsJoinedByString:@"\n"];
     _previewView.accessibilityLabel = _previewView.text;
 }
+/// Unified GitHub import (Issue #30): a single new GitHub repo
+/// is detected before adding — .ipa adds as an app source as
+/// before, tweak-only / both / neither offer the route card
+/// instead of landing as a no-.ipa error the user has to decode.
+/// Batch adds (several entries, or JSON mixed in) keep the
+/// previous behaviour with no detection requests; a tweak repo
+/// added that way offers Import as Tweak on its source detail
+/// page after the refresh. Detection failure also adds
+/// normally: the refresh guidance is the fallback, never a
+/// blocked import.
 - (void)confirm {
-    if (_newEntries.count == 0) {
+    if (_newEntries.count == 0 || _checkingRepo) {
         return;
     }
+    NSDictionary *only = _newEntries.count == 1 ? _newEntries.firstObject : nil;
+    if (only && [only[LCUpdaterSourceEntryKindKey]
+                     isEqualToString:LCUpdaterSourceEntryKindGitHub]) {
+        [self checkRepoForUnifiedImport:only];
+        return;
+    }
+    [self addEntries:_newEntries];
+}
+- (void)setCheckingRepo:(BOOL)checking {
+    _checkingRepo = checking;
+    _segmented.enabled = !checking;
+    _textView.editable = !checking;
+    _recommendedView.userInteractionEnabled = !checking;
+    if (checking) {
+        UIActivityIndicatorView *spinner = [[UIActivityIndicatorView alloc]
+            initWithActivityIndicatorStyle:UIActivityIndicatorViewStyleMedium];
+        spinner.accessibilityLabel = LCLocalized(@"Checking repository…");
+        [spinner startAnimating];
+        self.navigationItem.rightBarButtonItem =
+            [[UIBarButtonItem alloc] initWithCustomView:spinner];
+    } else {
+        self.navigationItem.rightBarButtonItem = _addItem;
+        [self updatePreview];
+    }
+}
+- (void)checkRepoForUnifiedImport:(NSDictionary *)entry {
+    NSString *repo = entry[LCUpdaterSourceEntryValueKey];
+    [self setCheckingRepo:YES];
+    __weak typeof(self) weakSelf = self;
+    [[LCUpdaterService sharedService] checkGitHubRepoAssets:repo
+        completion:^(LCUpdaterRepoAssetOptions assets, NSError *error) {
+        LCUpdaterAddSourceViewController *controller = weakSelf;
+        if (!controller || !controller.view.window ||
+            controller.isBeingDismissed ||
+            controller.navigationController.isBeingDismissed) {
+            // Sheet cancelled while checking: nothing was added,
+            // and presenting a route card on a dismissed sheet
+            // would lose it (or resurrect the sheet).
+            return;
+        }
+        [controller setCheckingRepo:NO];
+        if (error) {
+            [controller addEntries:@[entry]];
+            return;
+        }
+        switch (LCUpdaterRepoImportRouteForAssets(assets)) {
+            case LCUpdaterRepoImportRouteAppSource:
+                [controller addEntries:@[entry]];
+                break;
+            case LCUpdaterRepoImportRouteTweak:
+            case LCUpdaterRepoImportRouteChoice:
+            case LCUpdaterRepoImportRouteGuidance:
+                [controller showRepoRouteCardForEntry:entry assets:assets];
+                break;
+        }
+    }];
+}
+/// Route card for a repo that is not (only) an app source.
+/// Import as Tweak is the primary action when tweak assets
+/// exist; adding as an app source anyway stays available so a
+/// repo expected to publish .ipa later can still be pre-added.
+- (void)showRepoRouteCardForEntry:(NSDictionary *)entry
+                           assets:(LCUpdaterRepoAssetOptions)assets {
+    NSString *repo = entry[LCUpdaterSourceEntryValueKey];
+    BOOL hasIPA = (assets & LCUpdaterRepoAssetIPA) != 0;
+    BOOL hasTweak = (assets & LCUpdaterRepoAssetTweak) != 0;
+    NSString *message = nil;
+    if (hasIPA && hasTweak) {
+        message = LCLocalizedFormat(
+            @"%@ has both .ipa and tweak (.dylib/.deb) releases. Add it as an app source, or import the tweak?", repo);
+    } else if (hasTweak) {
+        message = LCLocalizedFormat(
+            @"%@ has no .ipa releases, but it has tweak (.dylib/.deb) releases. Import it as a tweak?", repo);
+    } else {
+        message = LCLocalizedFormat(
+            @"%@ has no .ipa, .dylib or .deb releases, so there is nothing to import yet.", repo);
+    }
+    UIAlertController *card = [UIAlertController
+        alertControllerWithTitle:LCLocalized(@"Import from GitHub Repo")
+                         message:message
+                  preferredStyle:UIAlertControllerStyleAlert];
+    __weak typeof(self) weakSelf = self;
+    if (hasTweak) {
+        [card addAction:[UIAlertAction
+            actionWithTitle:LCLocalized(@"Import as Tweak")
+                      style:UIAlertActionStyleDefault
+                    handler:^(__unused UIAlertAction *action) {
+            LCUpdaterAddSourceViewController *controller = weakSelf;
+            UITabBarController *tabs = controller.hostTabs;
+            [controller dismissViewControllerAnimated:YES completion:^{
+                LCUpdaterOpenTweakGitHubImport(tabs, repo);
+            }];
+        }]];
+    }
+    [card addAction:[UIAlertAction
+        actionWithTitle:hasTweak || hasIPA
+            ? LCLocalized(@"Add as App Source")
+            : LCLocalized(@"Add as App Source Anyway")
+                  style:UIAlertActionStyleDefault
+                handler:^(__unused UIAlertAction *action) {
+        [weakSelf addEntries:@[entry]];
+    }]];
+    [card addAction:[UIAlertAction actionWithTitle:LCLocalized(@"Cancel")
+                                             style:UIAlertActionStyleCancel
+                                           handler:nil]];
+    [self presentViewController:card animated:YES completion:nil];
+}
+- (void)addEntries:(NSArray<NSDictionary *> *)entries {
     NSUInteger added = 0;
     NSMutableArray<NSString *> *errors = [NSMutableArray array];
-    for (NSDictionary *entry in _newEntries) {
+    for (NSDictionary *entry in entries) {
         NSError *error = nil;
         if ([entry[LCUpdaterSourceEntryKindKey]
                 isEqualToString:LCUpdaterSourceEntryKindGitHub]) {
@@ -13760,6 +13941,9 @@ static void LCUpdaterPresentAddSource(UIViewController *host) {
     }
     LCUpdaterAddSourceViewController *page =
         [[LCUpdaterAddSourceViewController alloc] init];
+    page.hostTabs = host.tabBarController ?:
+        ([host isKindOfClass:[UITabBarController class]]
+             ? (UITabBarController *)host : nil);
     UINavigationController *nav =
         [[UINavigationController alloc] initWithRootViewController:page];
     nav.modalPresentationStyle = UIModalPresentationPageSheet;
@@ -16541,6 +16725,18 @@ static void LCUpdaterOpenSourceManagement(UITabBarController *tabs) {
 
 #pragma mark - Source detail
 
+/// Manage-section rows. Import-as-Tweak appears only for a
+/// GitHub source whose Releases carry tweak assets but no
+/// installable .ipa (Issue #30); mapping rows by kind keeps
+/// Retry/Delete handling correct whether it is present or not.
+typedef NS_ENUM(NSInteger, LCUpdaterSourceManageRow) {
+    LCUpdaterSourceManageRowEnabled = 0,
+    LCUpdaterSourceManageRowImportTweak,
+    LCUpdaterSourceManageRowBind,
+    LCUpdaterSourceManageRowRetry,
+    LCUpdaterSourceManageRowDelete,
+};
+
 @implementation LCUpdaterSourceDetailViewController {
     LCSourceStatus *_status;
     LCGitHubRepo *_repo;
@@ -16671,6 +16867,20 @@ static void LCUpdaterOpenSourceManagement(UITabBarController *tabs) {
     // browse, matching and badge all follow from that.
     LCUpdaterRefreshAfterSourceChange();
 }
+- (NSArray<NSNumber *> *)manageRowKinds {
+    NSMutableArray<NSNumber *> *kinds =
+        [NSMutableArray arrayWithObject:@(LCUpdaterSourceManageRowEnabled)];
+    if (_status.isGitHub && _status.hasTweakReleaseAssets &&
+        _status.apps.count == 0 && _status.gitHubFullName.length) {
+        [kinds addObject:@(LCUpdaterSourceManageRowImportTweak)];
+    }
+    if (_status.isGitHub) {
+        [kinds addObject:@(LCUpdaterSourceManageRowBind)];
+    }
+    [kinds addObject:@(LCUpdaterSourceManageRowRetry)];
+    [kinds addObject:@(LCUpdaterSourceManageRowDelete)];
+    return kinds;
+}
 - (NSInteger)numberOfSectionsInTableView:(UITableView *)tableView {
     return 3;
 }
@@ -16679,7 +16889,7 @@ static void LCUpdaterOpenSourceManagement(UITabBarController *tabs) {
         return 5; // Address, Status, Last Success, Last Failure, Error
     }
     if (section == 1) {
-        return _status.isGitHub ? 4 : 3; // Enabled + Link (GitHub only) + Retry + Delete
+        return (NSInteger)[self manageRowKinds].count;
     }
     return _status.apps.count > 0 ? (NSInteger)_status.apps.count : 1;
 }
@@ -16762,10 +16972,9 @@ static void LCUpdaterOpenSourceManagement(UITabBarController *tabs) {
         cell.accessoryType = UITableViewCellAccessoryNone;
         cell.accessoryView = nil;
         cell.selectionStyle = UITableViewCellSelectionStyleDefault;
-        BOOL isEnabledRow = indexPath.row == 0;
-        BOOL isBindRow = _status.isGitHub && indexPath.row == 1;
-        BOOL isRetryRow = _status.isGitHub ? (indexPath.row == 2) : (indexPath.row == 1);
-        if (isEnabledRow) {
+        LCUpdaterSourceManageRow rowKind =
+            (LCUpdaterSourceManageRow)[self manageRowKinds][(NSUInteger)indexPath.row].integerValue;
+        if (rowKind == LCUpdaterSourceManageRowEnabled) {
             cell.textLabel.text = LCLocalized(@"Enabled");
             cell.selectionStyle = UITableViewCellSelectionStyleNone;
             UISwitch *toggle = [[UISwitch alloc] init];
@@ -16774,12 +16983,16 @@ static void LCUpdaterOpenSourceManagement(UITabBarController *tabs) {
              forControlEvents:UIControlEventValueChanged];
             toggle.accessibilityLabel = LCLocalized(@"Enabled");
             cell.accessoryView = toggle;
-        } else if (isBindRow) {
+        } else if (rowKind == LCUpdaterSourceManageRowImportTweak) {
+            cell.textLabel.text = LCLocalized(@"Import as Tweak");
+            cell.textLabel.textColor = [UIColor systemBlueColor];
+            cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
+        } else if (rowKind == LCUpdaterSourceManageRowBind) {
             cell.textLabel.text = LCLocalized(@"Link Installed App");
             cell.textLabel.textColor = [UIColor systemBlueColor];
             cell.detailTextLabel.text = _repo.bundleIdentifier.length ? _repo.bundleIdentifier : LCLocalized(@"Not Linked");
             cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
-        } else if (isRetryRow) {
+        } else if (rowKind == LCUpdaterSourceManageRowRetry) {
             cell.textLabel.text = LCLocalized(@"Retry This Source");
             cell.textLabel.textColor = [UIColor systemBlueColor];
             cell.detailTextLabel.text = LCLocalized(@"Reloads only this source, not the others");
@@ -16813,17 +17026,24 @@ static void LCUpdaterOpenSourceManagement(UITabBarController *tabs) {
 - (void)tableView:(UITableView *)tableView didSelectRowAtIndexPath:(NSIndexPath *)indexPath {
     [tableView deselectRowAtIndexPath:indexPath animated:YES];
     if (indexPath.section == 1) {
-        if (indexPath.row == 0) {
+        LCUpdaterSourceManageRow rowKind =
+            (LCUpdaterSourceManageRow)[self manageRowKinds][(NSUInteger)indexPath.row].integerValue;
+        if (rowKind == LCUpdaterSourceManageRowEnabled) {
             return; // Enabled switch row
         }
-        BOOL isRetryRow = _status.isGitHub ? (indexPath.row == 2) : (indexPath.row == 1);
-        if (isRetryRow) {
+        if (rowKind == LCUpdaterSourceManageRowImportTweak) {
+            LCUpdaterLightHaptic();
+            LCUpdaterOpenTweakGitHubImport(self.tabBarController,
+                                           _status.gitHubFullName);
+            return;
+        }
+        if (rowKind == LCUpdaterSourceManageRowRetry) {
             if (!_status.enabled) { return; }
             LCUpdaterLightHaptic();
             [self retrySingleSource];
             return;
         }
-        if (_status.isGitHub && indexPath.row == 1) {
+        if (rowKind == LCUpdaterSourceManageRowBind) {
             if (_repo) {
                 LCUpdaterBindViewController *page = [[LCUpdaterBindViewController alloc] initWithRepo:_repo installed:[self installedApps]];
                 [self.navigationController pushViewController:page animated:YES];
@@ -17810,7 +18030,7 @@ static UIContextMenuConfiguration *LCUpdaterTweakSourceCopyMenu(LCUpdaterTweakSo
                             image:[UIImage systemImageNamed:@"link"]
                        identifier:nil
                           handler:^(__kindof UIAction *action) { [weakSelf importFromURLTapped]; }],
-        [UIAction actionWithTitle:LCLocalized(@"Import Tweak from GitHub Repo")
+        [UIAction actionWithTitle:LCLocalized(@"Import from GitHub Repo")
                             image:[UIImage systemImageNamed:@"arrow.down.app"]
                        identifier:nil
                           handler:^(__kindof UIAction *action) { [weakSelf importFromGitHubTapped]; }],
@@ -17995,7 +18215,7 @@ static UIContextMenuConfiguration *LCUpdaterTweakSourceCopyMenu(LCUpdaterTweakSo
         LCUpdaterEmptyCell *cell = [tableView dequeueReusableCellWithIdentifier:@"empty" forIndexPath:indexPath];
         cell.iconView.image = [UIImage systemImageNamed:@"puzzlepiece"];
         cell.titleLabel.text = LCLocalized(@"No Tweaks Yet");
-        cell.detailLabel.text = LCLocalized(@"Tap + at the top right to import a .dylib, .deb or .framework from files or a URL.");
+        cell.detailLabel.text = LCLocalized(@"Tap + at the top right to import a .dylib, .deb or .framework from files, a URL, or a GitHub repo.");
         cell.actionButton.hidden = YES;
         return cell;
     }
@@ -18857,8 +19077,8 @@ static UIContextMenuConfiguration *LCUpdaterTweakSourceCopyMenu(LCUpdaterTweakSo
     [self presentViewController:alert animated:YES completion:nil];
 }
 - (void)importFromGitHubTapped {
-    UIAlertController *alert = [UIAlertController alertControllerWithTitle:LCLocalized(@"Import Tweak from GitHub Repo")
-                                                                   message:LCLocalized(@"Enter the repo (owner/repo) or a GitHub repo link.")
+    UIAlertController *alert = [UIAlertController alertControllerWithTitle:LCLocalized(@"Import from GitHub Repo")
+                                                                   message:LCLocalized(@"Enter the repo (owner/repo) or a GitHub repo link. App (.ipa) and tweak (.dylib/.deb) releases are detected automatically.")
                                                             preferredStyle:UIAlertControllerStyleAlert];
     [alert addTextFieldWithConfigurationHandler:^(UITextField *textField) {
         textField.placeholder = @"owner/repo";
@@ -18889,7 +19109,9 @@ static UIContextMenuConfiguration *LCUpdaterTweakSourceCopyMenu(LCUpdaterTweakSo
     }
     __weak typeof(self) weakSelf = self;
     LCUpdaterPresentWaitingAlert(self, wait, ^{
-        [[LCUpdaterSelfUpdate sharedUpdater] fetchDylibAssetNamesForRepo:repo completion:^(NSArray<NSString *> *names, NSError *error) {
+        [[LCUpdaterSelfUpdate sharedUpdater] fetchTweakAssetNamesForRepo:repo
+            completion:^(NSArray<NSString *> *names,
+                         LCUpdaterRepoAssetOptions assets, NSError *error) {
             LCUpdaterTweaksViewController *controller = weakSelf;
             if (!controller) {
                 LCUpdaterDismissWaitingAlert(wait, nil);
@@ -18900,21 +19122,86 @@ static UIContextMenuConfiguration *LCUpdaterTweakSourceCopyMenu(LCUpdaterTweakSo
                     [controller showError:error];
                     return;
                 }
-                if (names.count == 0) {
-                    [controller showErrorMessage:LCLocalized(@"This repository's Release history has no .dylib asset.")];
-                    return;
+                // Unified import (Issue #30): the same entry
+                // serves app and tweak repos; assets decide.
+                switch (LCUpdaterRepoImportRouteForAssets(assets)) {
+                    case LCUpdaterRepoImportRouteTweak:
+                        [controller proceedTweakImportNames:names repo:repo];
+                        break;
+                    case LCUpdaterRepoImportRouteAppSource:
+                    case LCUpdaterRepoImportRouteChoice:
+                        [controller showRepoRouteCardForRepo:repo
+                                                       names:names
+                                                      assets:assets];
+                        break;
+                    case LCUpdaterRepoImportRouteGuidance:
+                        [controller showErrorMessage:LCLocalized(
+                            @"This repository's Release history has no .ipa, .dylib or .deb asset, so there is nothing to import yet.")];
+                        break;
                 }
-                if (names.count == 1) {
-                    [controller importGitHubAsset:names.firstObject repo:repo];
-                    return;
-                }
-                [controller pickGitHubAsset:names repo:repo];
             });
         }];
     }, ^{
         // Waiting card never presented: work did not start.
         [weakSelf showErrorMessage:LCLocalized(@"Another operation is in progress. Please try again later.")];
     });
+}
+- (void)proceedTweakImportNames:(NSArray<NSString *> *)names repo:(NSString *)repo {
+    if (names.count == 1) {
+        [self importGitHubAsset:names.firstObject repo:repo];
+        return;
+    }
+    [self pickGitHubAsset:names repo:repo];
+}
+/// Cross-route / both-assets card: the user came here to
+/// import a tweak, so Import as Tweak leads when tweak assets
+/// exist; an .ipa-only repo offers Add as App Source instead
+/// of the old no-.dylib dead end.
+- (void)showRepoRouteCardForRepo:(NSString *)repo
+                           names:(NSArray<NSString *> *)names
+                          assets:(LCUpdaterRepoAssetOptions)assets {
+    BOOL hasTweak = (assets & LCUpdaterRepoAssetTweak) != 0;
+    NSString *message = hasTweak
+        ? LCLocalizedFormat(
+              @"%@ has both .ipa and tweak (.dylib/.deb) releases. Import the tweak, or add it as an app source?", repo)
+        : LCLocalizedFormat(
+              @"%@ has no tweak (.dylib/.deb) releases, but it has .ipa releases. Add it as an app source?", repo);
+    UIAlertController *card = [UIAlertController
+        alertControllerWithTitle:LCLocalized(@"Import from GitHub Repo")
+                         message:message
+                  preferredStyle:UIAlertControllerStyleAlert];
+    __weak typeof(self) weakSelf = self;
+    if (hasTweak) {
+        [card addAction:[UIAlertAction
+            actionWithTitle:LCLocalized(@"Import as Tweak")
+                      style:UIAlertActionStyleDefault
+                    handler:^(__unused UIAlertAction *action) {
+            [weakSelf proceedTweakImportNames:names repo:repo];
+        }]];
+    }
+    [card addAction:[UIAlertAction
+        actionWithTitle:LCLocalized(@"Add as App Source")
+                  style:UIAlertActionStyleDefault
+                handler:^(__unused UIAlertAction *action) {
+        [weakSelf addRepoAsAppSource:repo];
+    }]];
+    [card addAction:[UIAlertAction actionWithTitle:LCLocalized(@"Cancel")
+                                             style:UIAlertActionStyleCancel
+                                           handler:nil]];
+    LCUpdaterPresentResult(self, card);
+}
+- (void)addRepoAsAppSource:(NSString *)repo {
+    NSError *error = [[LCUpdaterService sharedService]
+        addGitHubRepoFromInput:repo];
+    // Already added (code 5) is the desired end state, not a
+    // failure: refresh and land on Sources either way.
+    if (error && error.code != 5) {
+        [self showError:error];
+        return;
+    }
+    LCUpdaterNotifyHaptic(YES);
+    LCUpdaterRefreshAfterSourceChange();
+    self.tabBarController.selectedIndex = 1; // Sources
 }
 - (void)pickGitHubAsset:(NSArray<NSString *> *)names repo:(NSString *)repo {
     __weak typeof(self) weakSelf = self;
@@ -18955,7 +19242,7 @@ static UIContextMenuConfiguration *LCUpdaterTweakSourceCopyMenu(LCUpdaterTweakSo
             NSURL *assetURL = info.apiAssetURL ?: info.browserDownloadURL;
             if (!assetURL) {
                 LCUpdaterDismissWaitingAlert(wait, ^{
-                    [controller showErrorMessage:LCLocalized(@"No usable .dylib Release was found.")];
+                    [controller showErrorMessage:LCLocalized(@"No usable tweak Release was found.")];
                 });
                 return;
             }
@@ -18983,14 +19270,21 @@ static UIContextMenuConfiguration *LCUpdaterTweakSourceCopyMenu(LCUpdaterTweakSo
                         });
                         return;
                     }
-                    [[LCUpdaterTweakManager sharedManager] importDylibData:data fileName:assetName intoFolder:folder completion:^(LCUpdaterTweakItem *item, NSError *importError) {
+                    // .dylib assets import as one file; .deb
+                    // assets extract to one or more. Both then
+                    // share the save-source offer below (single
+                    // item only, like the URL .deb import).
+                    void (^finishImport)(NSArray<LCUpdaterTweakItem *> *,
+                                         NSError *) =
+                    ^(NSArray<LCUpdaterTweakItem *> *items,
+                      NSError *importError) {
                         LCUpdaterDismissWaitingAlert(wait, ^{
                             LCUpdaterTweaksViewController *controller = weakSelf;
                             if (!controller) {
                                 return;
                             }
                             [controller reload];
-                            if (!item) {
+                            if (items.count == 0) {
                                 [controller showError:importError];
                                 return;
                             }
@@ -19003,20 +19297,33 @@ static UIContextMenuConfiguration *LCUpdaterTweakSourceCopyMenu(LCUpdaterTweakSo
                             // runloop used to drop the offer silently,
                             // since UIKit allows one presented VC at a
                             // time.
+                            __weak LCUpdaterTweaksViewController *weakController = controller;
+                            void (^offer)(BOOL) = ^(BOOL showFinished) {
+                                if (items.count == 1) {
+                                    [weakController offerSaveGitHubSourceForItem:items.firstObject repo:repo assetName:assetName version:info.version completion:showFinished ? ^{
+                                        [weakController showImportFinishedForItems:items];
+                                    } : nil];
+                                } else if (showFinished) {
+                                    [weakController showImportFinishedForItems:items];
+                                }
+                            };
                             if (importError) {
-                                __weak LCUpdaterTweaksViewController *weakController = controller;
                                 [controller showError:importError completion:^{
-                                    [weakController offerSaveGitHubSourceForItem:item repo:repo version:info.version completion:nil];
+                                    offer(NO);
                                 }];
                                 return;
                             }
                             LCUpdaterNotifyHaptic(YES);
-                            __weak LCUpdaterTweaksViewController *weakController = controller;
-                            [controller offerSaveGitHubSourceForItem:item repo:repo version:info.version completion:^{
-                                [weakController showImportFinishedForItems:@[item]];
-                            }];
+                            offer(YES);
                         });
-                    }];
+                    };
+                    if ([assetName.lowercaseString hasSuffix:@".deb"]) {
+                        [[LCUpdaterTweakManager sharedManager] importDebData:data intoFolder:folder completion:finishImport];
+                    } else {
+                        [[LCUpdaterTweakManager sharedManager] importDylibData:data fileName:assetName intoFolder:folder completion:^(LCUpdaterTweakItem *item, NSError *importError) {
+                            finishImport(item ? @[item] : nil, importError);
+                        }];
+                    }
                 });
             }];
         }];
@@ -19025,7 +19332,7 @@ static UIContextMenuConfiguration *LCUpdaterTweakSourceCopyMenu(LCUpdaterTweakSo
         [weakSelf showErrorMessage:LCLocalized(@"Another operation is in progress. Please try again later.")];
     });
 }
-- (void)offerSaveGitHubSourceForItem:(LCUpdaterTweakItem *)item repo:(NSString *)repo version:(NSString *)version completion:(nullable void (^)(void))completion {
+- (void)offerSaveGitHubSourceForItem:(LCUpdaterTweakItem *)item repo:(NSString *)repo assetName:(NSString *)assetName version:(NSString *)version completion:(nullable void (^)(void))completion {
     if ([[LCUpdaterTweakManager sharedManager] sourceForRelativePath:item.relativePath]) {
         if (completion) {
             completion();
@@ -19042,7 +19349,7 @@ static UIContextMenuConfiguration *LCUpdaterTweakSourceCopyMenu(LCUpdaterTweakSo
     }]];
     __weak typeof(self) weakSelf = self;
     [alert addAction:[UIAlertAction actionWithTitle:LCLocalized(@"Save") style:UIAlertActionStyleDefault handler:^(__unused UIAlertAction *action) {
-        [weakSelf openSourceEditorForItem:item presetKind:@"github" presetURL:nil presetRepo:repo presetVersion:version afterEditorDismissed:completion];
+        [weakSelf openSourceEditorForItem:item presetKind:@"github" presetURL:nil presetRepo:repo presetAssetName:assetName presetVersion:version afterEditorDismissed:completion];
     }]];
     LCUpdaterPresentResult(self, alert);
 }
@@ -19117,13 +19424,14 @@ static UIContextMenuConfiguration *LCUpdaterTweakSourceCopyMenu(LCUpdaterTweakSo
     }]];
     __weak typeof(self) weakSelf = self;
     [alert addAction:[UIAlertAction actionWithTitle:LCLocalized(@"Save") style:UIAlertActionStyleDefault handler:^(__unused UIAlertAction *action) {
-        [weakSelf openSourceEditorForItem:item presetKind:kind presetURL:urlString presetRepo:nil presetVersion:nil afterEditorDismissed:completion];
+        [weakSelf openSourceEditorForItem:item presetKind:kind presetURL:urlString presetRepo:nil presetAssetName:nil presetVersion:nil afterEditorDismissed:completion];
     }]];
     LCUpdaterPresentResult(self, alert);
 }
-- (void)openSourceEditorForItem:(LCUpdaterTweakItem *)item presetKind:(NSString *)kind presetURL:(NSString *)url presetRepo:(NSString *)repo presetVersion:(NSString *)version afterEditorDismissed:(nullable void (^)(void))afterDismissed {
+- (void)openSourceEditorForItem:(LCUpdaterTweakItem *)item presetKind:(NSString *)kind presetURL:(NSString *)url presetRepo:(NSString *)repo presetAssetName:(NSString *)assetName presetVersion:(NSString *)version afterEditorDismissed:(nullable void (^)(void))afterDismissed {
     LCUpdaterTweakSourceViewController *page = [[LCUpdaterTweakSourceViewController alloc] initWithItem:item presetKind:kind presetURL:url presetRepo:repo];
     page.presetInstalledVersion = version;
+    page.presetAssetName = assetName;
     page.onDismissed = afterDismissed;
     __weak typeof(self) weakSelf = self;
     page.onSaved = ^{
@@ -19170,6 +19478,43 @@ static UIContextMenuConfiguration *LCUpdaterTweakSourceCopyMenu(LCUpdaterTweakSo
     });
 }
 @end
+
+/// Unified GitHub import hand-off (Issue #30): land on the
+/// Tweaks tab root — imports from other pages go to the global
+/// folder, never into whichever per-app folder was last open —
+/// then open the same flow the Tweaks + menu opens, prefilled
+/// with the repo the user already entered when there is one.
+/// Programmatic tab selection does not fire the tab delegate's
+/// pop-to-root, so pop here; the import itself starts on the
+/// next runloop turn, after the switch settles.
+static void LCUpdaterOpenTweakGitHubImport(UITabBarController *tabs,
+                                           NSString *repo) {
+    if (!tabs || tabs.viewControllers.count <= 2) {
+        LCUpdaterLog(@"Unified GitHub import: no Tweaks tab to open");
+        return;
+    }
+    tabs.selectedIndex = 2; // Tweaks
+    UINavigationController *nav =
+        [tabs.selectedViewController isKindOfClass:[UINavigationController class]]
+            ? (UINavigationController *)tabs.selectedViewController : nil;
+    if (!nav) {
+        return;
+    }
+    [nav popToRootViewControllerAnimated:NO];
+    UIViewController *root = nav.viewControllers.firstObject;
+    if (![root isKindOfClass:[LCUpdaterTweaksViewController class]]) {
+        return;
+    }
+    LCUpdaterTweaksViewController *tweaks =
+        (LCUpdaterTweaksViewController *)root;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        if (repo.length) {
+            [tweaks importFromGitHubRepo:repo];
+        } else {
+            [tweaks importFromGitHubTapped];
+        }
+    });
+}
 
 typedef NS_ENUM(NSInteger, LCUpdaterTweakManageSectionKind) {
     LCUpdaterTweakManageSectionUpdates = 0,
@@ -20305,8 +20650,10 @@ static UIView *LCMakeTweakSummaryHeader(CGFloat width,
                 field.text = _repoField ? _repoField.text : (_existing.repo.length ? _existing.repo : _presetRepo);
                 _repoField = field;
             } else {
-                field.placeholder = LCLocalized(@"Asset name (optional, defaults to .dylib)");
-                field.text = _assetField ? _assetField.text : _existing.assetName;
+                field.placeholder = LCLocalized(@"Asset name (optional)");
+                field.text = _assetField ? _assetField.text
+                    : (_existing.assetName.length ? _existing.assetName
+                                                  : self.presetAssetName);
                 _assetField = field;
             }
         } else {
@@ -20387,9 +20734,10 @@ static UIView *LCMakeTweakSummaryHeader(CGFloat width,
         source.urlString = url.absoluteString;
     }
     if (_kindIndex == 0 && !source.assetName.length) {
-        // 1.5.11: no asset name — fetch the Release's .dylib list so the
-        // user picks the right one instead of silently taking the first
-        // (one repo can hold several tweaks).
+        // 1.5.11: no asset name — fetch the Release's tweak asset
+        // list (.dylib/.deb) so the user picks the right one
+        // instead of silently taking the first (one repo can
+        // hold several tweaks).
         [self resolveGitHubAssetAndSave:source];
         return;
     }
@@ -20449,7 +20797,10 @@ static UIView *LCMakeTweakSummaryHeader(CGFloat width,
     [self.tableView reloadData];
     NSString *preferredName = _item.displayName;
     __weak typeof(self) weakSelf = self;
-    [[LCUpdaterSelfUpdate sharedUpdater] fetchDylibAssetNamesForRepo:source.repo completion:^(NSArray<NSString *> *names, NSError *error) {
+    [[LCUpdaterSelfUpdate sharedUpdater] fetchTweakAssetNamesForRepo:source.repo
+        completion:^(NSArray<NSString *> *names,
+                     LCUpdaterRepoAssetOptions assets, NSError *error) {
+        (void)assets;
         LCUpdaterTweakSourceViewController *strongSelf = weakSelf;
         if (!strongSelf) {
             return;
@@ -20491,7 +20842,7 @@ static UIView *LCMakeTweakSummaryHeader(CGFloat width,
             return;
         }
         if (names.count == 0) {
-            [strongSelf showErrorMessage:LCLocalized(@"This repository's Release history has no .dylib asset.")];
+            [strongSelf showErrorMessage:LCLocalized(@"This repository's Release history has no .dylib or .deb asset. For an .ipa repo, add it as an app source instead.")];
             return;
         }
         LCUpdaterPushChoice(strongSelf, LCLocalized(@"Choose Asset"), names, ^(NSInteger index) {

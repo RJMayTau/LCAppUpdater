@@ -195,6 +195,13 @@ and list (duplicates and invalid lines counted separately), and **Add** is
 enabled when at least one new valid source is detected. Recommended
 sources can be added individually or all at once from the same sheet.
 
+GitHub repositories use one unified import entry: add a single
+`owner/repo` here (or use **Tweaks → + → Import from GitHub Repo**) and
+the Release assets decide where it goes — `.ipa` releases become an app
+source, `.dylib` / `.deb` releases are imported as a tweak, a repo with
+both asks which you want, and a repo with neither explains that there is
+nothing to import yet.
+
 ### 4. Link an update source
 
 If an installed app has no matching source, link it to a source app or a
@@ -259,10 +266,14 @@ Two kinds of app sources are supported:
 - **GitHub repository sources** — add `owner/repo`,
   `https://github.com/owner/repo`, or its `/releases` URL. Releases with
   `.ipa` / `.tipa` assets become installable versions; a release with several
-  IPAs lists each one separately. Managed by this plugin only.
+  IPAs lists each one separately. Managed by this plugin only. The same
+  entry auto-detects tweak repositories: a repo whose Releases carry only
+  `.dylib` / `.deb` assets is offered as a tweak import instead of failing
+  as an app source, and one carrying both asks which you want.
 
 Tweak update sources (per tweak, in the Tweaks tab) accept a GitHub
-repository (optional asset name), a direct `.dylib` link, or a `.deb` link.
+repository (optional `.dylib` / `.deb` asset name), a direct `.dylib`
+link, or a `.deb` link.
 
 ## Beta channel
 

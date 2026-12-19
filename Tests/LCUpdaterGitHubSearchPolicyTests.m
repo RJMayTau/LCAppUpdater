@@ -133,8 +133,29 @@ int main(void) {
             @{@"tag_name": @"v1", @"assets": @[@{@"name": @"src.zip"}]},
         ]);
         failures += LCExpect(
-            noIPA.releasesChecked && !noIPA.hasIPAAsset,
+            noIPA.releasesChecked && !noIPA.hasIPAAsset &&
+            !noIPA.hasTweakAsset,
             @"release scan reports no IPA");
+        // Tweak assets are recorded even past the first IPA
+        // release, and drafts do not count (Issue #30).
+        LCUpdaterGitHubCandidate *tweakRepo =
+            LCUpdaterGitHubCandidateFromSearchItem(
+                LCItem(@"erin", @"MyTweak", @"a tweak", 5,
+                       @"2024-01-01T00:00:00Z", NO, NO),
+                LCUpdaterGitHubMatchViaAppName);
+        LCUpdaterApplyGitHubReleasesToCandidate(tweakRepo, @[
+            @{@"tag_name": @"v2", @"draft": @YES,
+              @"assets": @[@{@"name": @"Draft.dylib"}]},
+            @{@"tag_name": @"v1", @"draft": @NO,
+              @"assets": @[@{@"name": @"MyTweak.deb"}]},
+        ]);
+        LCUpdaterScoreGitHubCandidate(tweakRepo, @"My App",
+                                      @"com.example.MyApp", now);
+        failures += LCExpect(
+            tweakRepo.hasTweakAsset && !tweakRepo.hasIPAAsset &&
+            (tweakRepo.reasons & LCUpdaterGitHubCandidateReasonHasTweak) &&
+            (tweakRepo.reasons & LCUpdaterGitHubCandidateReasonNoIPA),
+            @"release scan records tweak asset for import route");
 
         // Scoring: identity + IPA beats name-only without IPA; fork
         // and archived are penalized; reasons explain the score.
