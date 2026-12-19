@@ -133,6 +133,27 @@ int main(void) {
                  @"https://cdn.jsdelivr.net./gh/RainHuih/LCAppUpdater@main/source.json",
                  @"https://api.github.com./repos/RainHuih/LCAppUpdater/releases",
                  @"https://fastly.jsdelivr.net./gh/RainHuih/LCAppUpdater/source.json",
+                 // Dot segments, plain and %2e spellings.
+                 @"https://github.com/./RainHuih/LCAppUpdater/releases",
+                 @"https://github.com/foo/../RainHuih/LCAppUpdater/releases",
+                 @"https://github.com/%2e/RainHuih/LCAppUpdater/releases",
+                 @"https://github.com/foo/%2e%2e/RainHuih/LCAppUpdater/releases",
+                 @"https://github.com/foo/.%2e/RainHuih/LCAppUpdater/releases",
+                 @"https://github.com/foo/%2E./RainHuih/LCAppUpdater/releases",
+                 @"https://github.com/../RainHuih/LCAppUpdater/releases",
+                 @"https://raw.githubusercontent.com/./RainHuih/LCAppUpdater/main/source.json",
+                 @"https://api.github.com/repos/foo/../RainHuih/LCAppUpdater/releases",
+                 @"https://cdn.jsdelivr.net/gh/./RainHuih/LCAppUpdater@main/source.json",
+                 @"https://cdn.jsdelivr.net/gh/foo/../RainHuih/LCAppUpdater@main/source.json",
+                 // Proxy-prefixed: embedded http(s) URL in path.
+                 @"https://gh-proxy.example/https://github.com/RainHuih/LCAppUpdater/releases",
+                 @"https://gh-proxy.example/http://raw.githubusercontent.com/RainHuih/LCAppUpdater/main/source.json",
+                 @"https://gh-proxy.example/https%3A%2F%2Fgithub.com%2FRainHuih%2FLCAppUpdater%2Freleases",
+                 @"https://gh-proxy.example/https:/github.com/RainHuih/LCAppUpdater/releases",
+                 @"https://gh-proxy.example/https://github.com/./RainHuih/LCAppUpdater/releases",
+                 @"https://a.example/https://b.example/https://github.com/RainHuih/LCAppUpdater/releases",
+                 @"https://gh-proxy.example/https://cdn.jsdelivr.net/gh/RainHuih/LCAppUpdater@main/source.json",
+                 @"https://gh-proxy.example/HTTPS://GITHUB.COM./RainHuih/LCAppUpdater/releases",
              ]) {
             failures += LCExpect(
                 LCUpdaterAppMatchIsSelfPlugin(nil, url),
@@ -148,6 +169,14 @@ int main(void) {
                  @"https://api.github.com/users/RainHuih/LCAppUpdater",
                  @"https://raw.githubusercontent.com.evil.example/RainHuih/LCAppUpdater/main/source.json",
                  @"https://github.com../RainHuih/LCAppUpdater2/releases",
+                 // Dot segments resolving away from the repo.
+                 @"https://github.com/foo/../someone/LCAppUpdater/releases",
+                 @"https://github.com/./RainHuih/LCAppUpdater2/releases",
+                 @"https://github.com/RainHuih/../someone/LCAppUpdater/releases",
+                 // Proxy-embedded non-self repos still count.
+                 @"https://gh-proxy.example/https://github.com/someone/LCAppUpdater/releases",
+                 @"https://gh-proxy.example/https://github.com/RainHuih/LCAppUpdater2/releases",
+                 @"https://gh-proxy.example/https%3A%2F%2Fgithub.com%2Fsomeone%2FLCAppUpdater",
              ]) {
             failures += LCExpect(
                 !LCUpdaterAppMatchIsSelfPlugin(nil, url),

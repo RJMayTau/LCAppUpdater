@@ -549,6 +549,7 @@ static NSString * const kUnlockedSourcesKey = @"LCAppUpdaterUnlockedSources";
     status.errorMessageKey = nil;
     status.errorMessageArguments = nil;
     status.usedCache = NO;
+    status.payloadSuccessfullyFetched = NO;
     return status;
 }
 - (LCSourceStatus *)disabledStatusForGitHubRepo:(LCGitHubRepo *)repo {
@@ -562,6 +563,7 @@ static NSString * const kUnlockedSourcesKey = @"LCAppUpdaterUnlockedSources";
     status.errorMessageKey = nil;
     status.errorMessageArguments = nil;
     status.usedCache = NO;
+    status.payloadSuccessfullyFetched = NO;
     return status;
 }
 
@@ -1754,6 +1756,7 @@ static NSString * const kSourceHealthDefaultsKey =
                 : LCLocalized(@"This source failed to load");
             if (status.apps.count > 0) {
                 status.usedCache = YES;
+                status.payloadSuccessfullyFetched = NO;
             }
         }
     }
@@ -2111,6 +2114,10 @@ static NSString * const kSourceHealthDefaultsKey =
         return nil;
     }
     status.usedCache = NO;
+    // Disk-cache payload, however fresh: usedCache stays NO
+    // for a plain cache read, so provenance needs its own
+    // flag — seed-pending baselines must not seed from this.
+    status.payloadSuccessfullyFetched = NO;
     // The cache file read above is the unlocked variant exactly
     // when a fetch would carry the UDID (authorized + UDID
     // known), so only then is the payload post-unlock, keyed
@@ -2149,6 +2156,7 @@ static NSString * const kSourceHealthDefaultsKey =
         return nil;
     }
     status.usedCache = NO;
+    status.payloadSuccessfullyFetched = NO;
     // No mtime means the success time is unknown, not "now": leave
     // both nil (stored health below may still supply a real time)
     // so the row shows "never" instead of a fabricated fresh success.
@@ -2544,6 +2552,7 @@ static NSString * const kSourceHealthDefaultsKey =
     status.name = url.host.length ? url.host : LCLocalized(@"JSON Source");
     status.isGitHub = NO;
     status.apps = @[];
+    status.payloadSuccessfullyFetched = NO;
     NSHTTPURLResponse *response = nil;
     NSError *error = nil;
     // Capture the fetch UDID once, before fetching: the fetch
@@ -2747,6 +2756,7 @@ static NSString * const kSourceHealthDefaultsKey =
         [rawDataForCache writeToURL:cacheURL atomically:YES];
     }
     status.usedCache = fromCache;
+    status.payloadSuccessfullyFetched = !fromCache;
     // `unlocked` requires the captured fetch UDID (or the
     // forced recovery UDID), and the cache file above was
     // chosen by that same UDID, so both paths are genuinely
@@ -2815,6 +2825,7 @@ static NSString * const kSourceHealthDefaultsKey =
     status.hasTweakReleaseAssets =
         [self storedHasTweakAssetsForGitHubFullName:repo.fullName];
     status.apps = @[];
+    status.payloadSuccessfullyFetched = NO;
 }
 
 - (NSArray<LCSourceApp *> *)loadGitHubRepo:(LCGitHubRepo *)repo
@@ -2904,6 +2915,7 @@ static NSString * const kSourceHealthDefaultsKey =
         [data writeToURL:cacheURL atomically:YES];
     }
     status.usedCache = fromCache;
+    status.payloadSuccessfullyFetched = !fromCache;
     status.lastRefresh = [NSDate date];
     if (fromCache) {
         if (error) {
@@ -3631,11 +3643,27 @@ static NSString * const kSourceHealthDefaultsKey =
     }
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
         LCUpdaterSnapshot *base = self.latestSnapshot;
+        NSUInteger generationAtCapture = [self stateGeneration];
         if (!base) {
             // Nothing to merge into yet: a full refresh is the honest fallback.
             [self refreshAllWithCompletion:completion];
             return;
         }
+        // The merge below is only valid while `base` is still
+        // the published snapshot and no state change bumped
+        // the generation during the load. A restore (or any
+        // toggle/ignore/unlock) landing meanwhile publishes a
+        // newer snapshot; merging into the captured base and
+        // publishing it would resurrect the pre-change
+        // snapshot over it. Checked before merging (the merge
+        // mutates shared status objects) and again before
+        // publishing; either failure falls back to a full
+        // refresh, which rebuilds from the current state.
+        BOOL (^mergeCanPublish)(void) = ^BOOL {
+            return LCUpdaterSingleSourceMergeCanPublish(
+                self.latestSnapshot == base,
+                generationAtCapture, [self stateGeneration]);
+        };
         NSArray<LCInstalledApp *> *installed = base.installedApps.count ? base.installedApps : [self scanInstalledApps];
         LCSourceStatus *fresh = [[LCSourceStatus alloc] init];
         NSArray<LCSourceApp *> *apps = @[];
@@ -3676,6 +3704,10 @@ static NSString * const kSourceHealthDefaultsKey =
             [self refreshAllWithCompletion:completion];
             return;
         }
+        if (!mergeCanPublish()) {
+            [self refreshAllWithCompletion:completion];
+            return;
+        }
         // Merge the freshly loaded status into a copy of the latest snapshot.
         NSMutableArray<LCSourceStatus *> *json = [base.jsonStatuses mutableCopy] ?: [NSMutableArray array];
         NSMutableArray<LCSourceStatus *> *github = [base.gitHubStatuses mutableCopy] ?: [NSMutableArray array];
@@ -3701,6 +3733,7 @@ static NSString * const kSourceHealthDefaultsKey =
                 s.errorMessageKey = nil;
                 s.errorMessageArguments = nil;
                 s.usedCache = NO;
+                s.payloadSuccessfullyFetched = NO;
             }
         }
         for (LCSourceStatus *s in github) {
@@ -3714,6 +3747,7 @@ static NSString * const kSourceHealthDefaultsKey =
                 s.errorMessageKey = nil;
                 s.errorMessageArguments = nil;
                 s.usedCache = NO;
+                s.payloadSuccessfullyFetched = NO;
             }
         }
         [library sortUsingComparator:^NSComparisonResult(LCSourceApp *a, LCSourceApp *b) {
@@ -3732,6 +3766,12 @@ static NSString * const kSourceHealthDefaultsKey =
         // a pre-restore base cannot pose as post-restore.
         snapshot.stateGeneration = base.stateGeneration;
         [self fillMatchesForSnapshot:snapshot installed:installed library:library];
+        if (!mergeCanPublish()) {
+            // A newer snapshot (or a state change) landed
+            // while merging: do not publish over it.
+            [self refreshAllWithCompletion:completion];
+            return;
+        }
         self.latestSnapshot = snapshot;
         if (completion) {
             dispatch_async(dispatch_get_main_queue(), ^{ completion(snapshot); });

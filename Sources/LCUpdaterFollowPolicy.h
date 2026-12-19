@@ -107,6 +107,56 @@ LCUpdaterFollowSeedPendingKeysStillAwaitingSeed(
     NSDictionary<NSString *, NSDictionary *> * _Nullable baselines,
     NSArray<NSArray<NSString *> *> * _Nullable bindingPairs);
 
+/// Binding pairs a config-restore reconciliation may use.
+/// When the current snapshot predates the restored
+/// sources/bindings (`snapshotStale`), its pairs describe the
+/// pre-restore configuration: transferring a baseline or
+/// keeping a seed-pending entry through one of those
+/// equivalences would floor a restored follow from a binding
+/// the restored configuration may not even have. A stale
+/// snapshot therefore contributes NO pairs; the post-refresh
+/// snapshot resolves equivalences again.
+NSArray<NSArray<NSString *> *> *LCUpdaterRestoreBindingPairs(
+    BOOL snapshotStale,
+    NSArray<NSArray<NSString *> *> * _Nullable bindingPairs);
+
+/// Seed-pending keys after a manual follow. A follow tapped
+/// while a sources/bindings restore is still waiting for its
+/// refresh (`snapshotPredatesDeferredRestore`) must not seed
+/// its baseline from the pre-restore snapshot — the restored
+/// sources may list a different version, and seeding the
+/// stale one would alert for the version current at follow
+/// time once the refresh lands. The app joins seed-pending
+/// instead (canonicalized, deduped) and seeds from the
+/// post-restore snapshot like a restored follow. Otherwise
+/// the pending set is unchanged (the caller seeds now).
+NSArray<NSString *> *
+LCUpdaterFollowSeedPendingKeysAfterManualFollow(
+    NSArray<NSString *> * _Nullable pendingKeys,
+    NSString * _Nullable bundleIdentifier,
+    BOOL snapshotPredatesDeferredRestore);
+
+/// YES when any seed-pending key names one of `bundleKeys`
+/// (the followed key plus its binding equivalents): that
+/// app's baseline has not seeded yet, so its source-only
+/// candidate is suppressed until it does.
+BOOL LCUpdaterFollowSeedPendingCoversBundleKeys(
+    NSArray<NSString *> * _Nullable pendingKeys,
+    NSArray<NSString *> * _Nullable bundleKeys);
+
+/// Whether a single-source refresh may publish its merge
+/// into the snapshot it started from (`base`). The merge is
+/// only valid while that base is still the published
+/// snapshot and no state change (restore, toggle, ignore,
+/// unlock) bumped the generation during the load: otherwise
+/// publishing would resurrect the pre-change snapshot over
+/// the newer one the change already produced, and the caller
+/// must fall back to a full refresh instead.
+BOOL LCUpdaterSingleSourceMergeCanPublish(
+    BOOL latestSnapshotIsBase,
+    NSUInteger generationAtCapture,
+    NSUInteger currentGeneration);
+
 /// Baselines after applying a seed/advance to a whole
 /// equivalent group: the newest baseline wins — among the
 /// group's existing baselines and the proposed version/build —
@@ -194,6 +244,16 @@ BOOL LCUpdaterNotificationSettingsPresentable(
 @property (nonatomic, copy) NSString *version;
 @property (nonatomic, copy, nullable) NSString *buildVersion;
 @property (nonatomic, assign) BOOL downloadable;
+/// Per-version provenance: the owning source status's payload
+/// came from a successful network fetch — not the disk cache
+/// (relaunch / TTL cache read, where `usedCache` is NO), not
+/// an error fallback serving cached bytes, and not a disabled
+/// source. Baseline seeding from seed-pending trusts only
+/// this: a cache/error payload may list a version older than
+/// the one current at restore/follow time, and seeding from
+/// it would clear the pending entry and then alert for that
+/// already-current version once a fetch succeeds.
+@property (nonatomic, assign) BOOL successfullyFetched;
 @end
 
 /// Newest source versions by the shared version comparator
@@ -208,6 +268,18 @@ BOOL LCUpdaterNotificationSettingsPresentable(
 /// Newest version overall, downloadable or not.
 @property (nonatomic, strong, nullable)
     LCUpdaterFollowSourceVersion *newestOverall;
+/// The version a seed-pending baseline may seed from:
+/// `newestDownloadable` when its owning status was
+/// successfully fetched, else nil. Deliberately NOT the
+/// newest fetched version when a newer downloadable version
+/// sits in a cache/error payload — seeding the older fetched
+/// floor and clearing pending would alert for that newer
+/// already-current version in the same wave. Nil keeps the
+/// app seed-pending (and its source-only candidate
+/// suppressed) until a successful fetch lists the newest
+/// downloadable version.
+@property (nonatomic, strong, nullable)
+    LCUpdaterFollowSourceVersion *newestSeedableDownloadable;
 @end
 
 LCUpdaterFollowSourceSelection *LCUpdaterSelectFollowSourceVersions(
@@ -248,6 +320,15 @@ LCUpdaterFollowSourceSelection *LCUpdaterSelectFollowSourceVersions(
 /// wave can still alert; it stays pending (below), so an
 /// ordinary seen mark for it survives while it is locked.
 @property (nonatomic, assign) BOOL sourceDownloadUnavailable;
+/// Source-only candidate for a followed app whose baseline
+/// is still seed-pending (restored/manual follow whose
+/// current version is not yet known from a successful
+/// fetch). Suppressed for priority without burning dedupe —
+/// the version current at restore/follow time is the floor,
+/// not news — but still pending, so its ordinary seen mark
+/// survives pruning while it waits. Installed candidates
+/// are never suppressed by this flag.
+@property (nonatomic, assign) BOOL baselineSeedPending;
 @end
 
 /// Stable priority-dedupe identity: "follow:<bundle>|<version>|<build>"

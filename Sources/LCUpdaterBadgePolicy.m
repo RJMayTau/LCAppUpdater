@@ -28,20 +28,32 @@ BOOL LCUpdaterBadgeKeyIsSelfPlugin(NSString *relativePath,
         [base isEqualToString:@"lcappupdater.dylib.disabled"];
 }
 
-/// Percent-decoded, lowercased path components of a source URL.
-/// Parsing host + path (instead of substring-matching the raw
-/// string) is what closes the spellings that used to bypass
-/// the self-plugin exclusion: an explicit port
-/// (github.com:443/…), percent-encoded owner/repo
-/// (%52ainHuih/…), a trailing-dot host (github.com./… is the
-/// same DNS name), and the raw/jsDelivr mirrors of the repo.
-/// A schemeless "github.com/owner/repo" still parses.
+/// Percent-decoded, lowercased path components of a source URL,
+/// with dot segments normalized away. Parsing host + path
+/// (instead of substring-matching the raw string) is what
+/// closes the spellings that used to bypass the self-plugin
+/// exclusion: an explicit port (github.com:443/…),
+/// percent-encoded owner/repo (%52ainHuih/…), a trailing-dot
+/// host (github.com./… is the same DNS name), dot segments
+/// (github.com/./RainHuih/…, github.com/foo/../RainHuih/…,
+/// and their %2e spellings, which percent-decoding turns
+/// into "." / ".." components), and the raw/jsDelivr mirrors
+/// of the repo. A schemeless "github.com/owner/repo" still
+/// parses. `outDecodedPath` returns the decoded path itself
+/// for the embedded-URL (proxy prefix) check below.
 static NSArray<NSString *> *LCUpdaterDecodedPathComponents(
-    NSString *urlString, NSString **outHost) {
+    NSString *urlString, NSString **outHost,
+    NSString **outDecodedPath) {
     NSString *text = [urlString
         stringByTrimmingCharactersInSet:
             [NSCharacterSet whitespaceAndNewlineCharacterSet]];
     if (!text.length) {
+        if (outHost) {
+            *outHost = @"";
+        }
+        if (outDecodedPath) {
+            *outDecodedPath = @"";
+        }
         return @[];
     }
     NSURL *url = [NSURL URLWithString:text];
@@ -62,14 +74,79 @@ static NSArray<NSString *> *LCUpdaterDecodedPathComponents(
     NSString *path = url.path ?: @"";
     NSString *decoded =
         [path stringByRemovingPercentEncoding] ?: path;
+    if (outDecodedPath) {
+        *outDecodedPath = decoded;
+    }
     NSMutableArray<NSString *> *components = [NSMutableArray array];
     for (NSString *component in
          [decoded componentsSeparatedByString:@"/"]) {
-        if (component.length) {
-            [components addObject:component.lowercaseString];
+        NSString *lower = component.lowercaseString;
+        if (!lower.length || [lower isEqualToString:@"."]) {
+            continue;
         }
+        if ([lower isEqualToString:@".."]) {
+            // Dot-segment resolution: ".." pops the previous
+            // component (and is dropped at the root), exactly
+            // as the server resolving this URL would.
+            if (components.count) {
+                [components removeLastObject];
+            }
+            continue;
+        }
+        [components addObject:lower];
     }
     return components;
+}
+
+/// The http(s) URL embedded in a proxy-prefixed path
+/// (https://gh-proxy.example/https://github.com/owner/repo,
+/// its percent-encoded spelling, or the single-slash
+/// https:/github.com/… a proxy collapsed), or nil. The
+/// decoded path is searched, so %3A%2F%2F spellings are
+/// found too. The embedded URL is strictly shorter than the
+/// outer string, so recursing on it terminates; nested
+/// proxies recurse level by level.
+static NSString *LCUpdaterEmbeddedURLInPath(NSString *decodedPath) {
+    NSString *lower = decodedPath.lowercaseString ?: @"";
+    NSRange best = NSMakeRange(NSNotFound, 0);
+    BOOL singleSlash = NO;
+    for (NSString *scheme in @[@"https://", @"http://",
+                               @"https:/", @"http:/"]) {
+        NSRange found = [lower rangeOfString:scheme];
+        if (found.location == NSNotFound) {
+            continue;
+        }
+        // The single-slash forms also match the head of the
+        // double-slash forms; only count them when the next
+        // character is not another slash.
+        if ([scheme hasSuffix:@":/"] &&
+            ![scheme hasSuffix:@"://"]) {
+            NSUInteger next = found.location + found.length;
+            if (next < lower.length &&
+                [lower characterAtIndex:next] == '/') {
+                continue;
+            }
+        }
+        if (best.location == NSNotFound ||
+            found.location < best.location) {
+            best = found;
+            singleSlash = ![scheme hasSuffix:@"://"];
+        }
+    }
+    if (best.location == NSNotFound) {
+        return nil;
+    }
+    NSString *embedded =
+        [decodedPath substringFromIndex:best.location];
+    if (singleSlash) {
+        // https:/github.com/… -> https://github.com/…
+        NSUInteger slash = best.length;
+        embedded = [[embedded substringToIndex:slash]
+            stringByAppendingString:
+                [@"/" stringByAppendingString:
+                    [embedded substringFromIndex:slash]]];
+    }
+    return embedded;
 }
 
 /// Repo path component, normalized: a jsDelivr "@version"
@@ -110,31 +187,41 @@ BOOL LCUpdaterAppMatchIsSelfPlugin(NSString *gitHubFullName,
         return YES;
     }
     NSString *host = nil;
+    NSString *decodedPath = nil;
     NSArray<NSString *> *components =
-        LCUpdaterDecodedPathComponents(sourceURLString, &host);
-    if (!host.length || components.count < 2) {
-        return NO;
+        LCUpdaterDecodedPathComponents(sourceURLString, &host,
+                                       &decodedPath);
+    BOOL direct = NO;
+    if (host.length && components.count >= 2) {
+        if ([host isEqualToString:@"github.com"] ||
+            [host isEqualToString:@"www.github.com"] ||
+            [host isEqualToString:@"raw.githubusercontent.com"] ||
+            [host isEqualToString:@"raw.github.com"] ||
+            [host isEqualToString:@"codeload.github.com"]) {
+            // /<owner>/<repo>/…
+            direct = LCUpdaterComponentsNameSelfRepo(components, 0);
+        } else if ([host isEqualToString:@"api.github.com"]) {
+            // /repos/<owner>/<repo>/…
+            direct = [components[0] isEqualToString:@"repos"] &&
+                LCUpdaterComponentsNameSelfRepo(components, 1);
+        } else if ([host isEqualToString:@"cdn.jsdelivr.net"] ||
+                   [host hasSuffix:@".jsdelivr.net"]) {
+            // /gh/<owner>/<repo>@<version>/…
+            direct = [components[0] isEqualToString:@"gh"] &&
+                LCUpdaterComponentsNameSelfRepo(components, 1);
+        }
     }
-    if ([host isEqualToString:@"github.com"] ||
-        [host isEqualToString:@"www.github.com"] ||
-        [host isEqualToString:@"raw.githubusercontent.com"] ||
-        [host isEqualToString:@"raw.github.com"] ||
-        [host isEqualToString:@"codeload.github.com"]) {
-        // /<owner>/<repo>/…
-        return LCUpdaterComponentsNameSelfRepo(components, 0);
+    if (direct) {
+        return YES;
     }
-    if ([host isEqualToString:@"api.github.com"]) {
-        // /repos/<owner>/<repo>/…
-        return [components[0] isEqualToString:@"repos"] &&
-            LCUpdaterComponentsNameSelfRepo(components, 1);
-    }
-    if ([host isEqualToString:@"cdn.jsdelivr.net"] ||
-        [host hasSuffix:@".jsdelivr.net"]) {
-        // /gh/<owner>/<repo>@<version>/…
-        return [components[0] isEqualToString:@"gh"] &&
-            LCUpdaterComponentsNameSelfRepo(components, 1);
-    }
-    return NO;
+    // Proxy-prefixed spelling: the real source URL is
+    // embedded in this URL's path
+    // (https://gh-proxy.example/https://github.com/…).
+    // Recurse on it so the proxy host cannot launder the
+    // plugin's own repo past the exclusion.
+    NSString *embedded = LCUpdaterEmbeddedURLInPath(decodedPath);
+    return embedded.length &&
+        LCUpdaterAppMatchIsSelfPlugin(nil, embedded);
 }
 
 @implementation LCUpdaterSourceIdentity

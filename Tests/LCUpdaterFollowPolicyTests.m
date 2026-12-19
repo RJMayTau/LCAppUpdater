@@ -993,6 +993,225 @@ int main(void) {
               seedPendingOut.count == 0,
               "restore without follow keys leaves stores untouched");
 
+
+        // Sixth review round, finding 1: a stale (pre-restore)
+        // snapshot contributes NO binding pairs to the restore
+        // reconcile, so a baseline recorded under a pre-restore
+        // binding equivalent does not transfer through it.
+        NSArray *preRestorePairs =
+            @[@[@"com.example.x", @"com.example.y"]];
+        NSArray *stalePairs =
+            LCUpdaterRestoreBindingPairs(YES, preRestorePairs);
+        NSArray *freshPairs =
+            LCUpdaterRestoreBindingPairs(NO, preRestorePairs);
+        CHECK((stalePairs.count == 0),
+              "stale snapshot restore uses no binding pairs");
+        CHECK(([freshPairs isEqual:preRestorePairs]),
+              "fresh snapshot restore keeps binding pairs");
+        CHECK((LCUpdaterRestoreBindingPairs(NO, nil).count == 0),
+              "nil binding pairs stay empty");
+        LCUpdaterReconcileRestoredFollowState(
+            @{@"com.example.x": @{}}, @{}, @{}, dualBaselines,
+            @{}, stalePairs,
+            &restoredFollowsOut, &restoredBaselinesOut,
+            &seedPendingOut);
+        CHECK((restoredBaselinesOut.count == 0 &&
+               [seedPendingOut isEqual:@[@"com.example.x"]]),
+              "stale pairs: equivalent baseline does not transfer");
+        LCUpdaterReconcileRestoredFollowState(
+            @{@"com.example.x": @{}}, @{}, @{}, dualBaselines,
+            @{}, freshPairs,
+            &restoredFollowsOut, &restoredBaselinesOut,
+            &seedPendingOut);
+        CHECK(([restoredBaselinesOut[@"com.example.x"][@"version"]
+                   isEqualToString:@"2.1"] &&
+               seedPendingOut.count == 0),
+              "fresh pairs: equivalent baseline transfers");
+        // Still-awaiting with stale pairs: residue followed
+        // only under the pre-restore equivalent drops, while
+        // the reconcile's own pending entry (the followed
+        // key) is what survives.
+        NSArray *staleAwaiting =
+            LCUpdaterFollowSeedPendingKeysStillAwaitingSeed(
+                @[@"com.example.x"],
+                @{@"com.example.y": @{}}, @{}, stalePairs);
+        CHECK((staleAwaiting.count == 0),
+              "stale pairs: pending residue does not ride equivalent");
+
+        // Finding 2: a manual follow during the deferred
+        // restore joins seed-pending instead of seeding from
+        // the stale snapshot; otherwise pending is unchanged.
+        NSArray *manualPending =
+            LCUpdaterFollowSeedPendingKeysAfterManualFollow(
+                @[@"com.other"], @"Com.Example.App", YES);
+        NSArray *expectedManualPending =
+            @[@"com.other", @"com.example.app"];
+        CHECK(([manualPending isEqual:expectedManualPending]),
+              "manual follow during deferral joins seed-pending");
+        NSArray *manualPendingDeduped =
+            LCUpdaterFollowSeedPendingKeysAfterManualFollow(
+                manualPending, @"com.example.app", YES);
+        CHECK(([manualPendingDeduped
+                   isEqual:expectedManualPending]),
+              "manual follow seed-pending dedupes");
+        NSArray *manualNotDeferred =
+            LCUpdaterFollowSeedPendingKeysAfterManualFollow(
+                @[@"com.other"], @"com.example.app", NO);
+        CHECK(([manualNotDeferred isEqual:@[@"com.other"]]),
+              "manual follow without deferral seeds now");
+        NSArray *manualBlank =
+            LCUpdaterFollowSeedPendingKeysAfterManualFollow(
+                @[], @"  ", YES);
+        CHECK((manualBlank.count == 0),
+              "manual follow blank bundle adds no pending");
+
+        // Finding 3: a single-source merge publishes only
+        // while its base is still the latest snapshot and the
+        // generation is unchanged; either change means a full
+        // refresh instead of resurrecting the base.
+        CHECK((LCUpdaterSingleSourceMergeCanPublish(YES, 7, 7)),
+              "single-source merge publishes when base current");
+        CHECK((!LCUpdaterSingleSourceMergeCanPublish(NO, 7, 7)),
+              "single-source merge blocked when base superseded");
+        CHECK((!LCUpdaterSingleSourceMergeCanPublish(YES, 7, 8)),
+              "single-source merge blocked when generation moved");
+        CHECK((!LCUpdaterSingleSourceMergeCanPublish(NO, 7, 8)),
+              "single-source merge blocked when both moved");
+
+        // Finding 4: seed-pending seeds only from a
+        // successfully fetched owning status. Cache/error
+        // payloads (successfullyFetched NO — the disk-cache
+        // relaunch case included, where usedCache is NO) keep
+        // the app pending, and its source-only candidate is
+        // suppressed while unseeded.
+        LCUpdaterFollowSourceVersion *(^provenanceVersion)(
+            NSString *, BOOL, BOOL) =
+            ^LCUpdaterFollowSourceVersion *(NSString *version,
+                                            BOOL downloadable,
+                                            BOOL fetched) {
+            LCUpdaterFollowSourceVersion *entry =
+                [[LCUpdaterFollowSourceVersion alloc] init];
+            entry.bundleIdentifier = @"com.example.app";
+            entry.appName = @"Example";
+            entry.version = version;
+            entry.downloadable = downloadable;
+            entry.successfullyFetched = fetched;
+            return entry;
+        };
+        // Relaunch disk cache only: newest downloadable is
+        // known, but nothing is seedable.
+        LCUpdaterFollowSourceSelection *diskCacheSelection =
+            LCUpdaterSelectFollowSourceVersions(@[
+                provenanceVersion(@"2.0", YES, NO),
+            ]);
+        CHECK(([diskCacheSelection.newestDownloadable.version
+                   isEqualToString:@"2.0"] &&
+               diskCacheSelection.newestSeedableDownloadable == nil),
+              "disk-cache payload does not seed pending baseline");
+        // Newer downloadable in a cache/error payload, older
+        // fetched: seeding the older floor would alert for
+        // the cached current version, so nothing seeds.
+        LCUpdaterFollowSourceSelection *cacheNewerSelection =
+            LCUpdaterSelectFollowSourceVersions(@[
+                provenanceVersion(@"1.0", YES, YES),
+                provenanceVersion(@"2.0", YES, NO),
+            ]);
+        CHECK((cacheNewerSelection.newestSeedableDownloadable
+                   == nil),
+              "cache newer than fetched blocks seeding");
+        // Newest downloadable fetched, older cache: seeds.
+        LCUpdaterFollowSourceSelection *fetchedNewerSelection =
+            LCUpdaterSelectFollowSourceVersions(@[
+                provenanceVersion(@"1.0", YES, NO),
+                provenanceVersion(@"2.0", YES, YES),
+            ]);
+        CHECK(([fetchedNewerSelection.newestSeedableDownloadable
+                   .version isEqualToString:@"2.0"]),
+              "fetched newest downloadable seeds pending baseline");
+        // Same version in both: the fetched entry wins the
+        // tie regardless of order, so pending can clear.
+        LCUpdaterFollowSourceSelection *tieSelection =
+            LCUpdaterSelectFollowSourceVersions(@[
+                provenanceVersion(@"2.0", YES, NO),
+                provenanceVersion(@"2.0", YES, YES),
+            ]);
+        CHECK((tieSelection.newestSeedableDownloadable != nil &&
+               tieSelection.newestSeedableDownloadable
+                   .successfullyFetched),
+              "fetched entry wins provenance tie");
+        // Locked fetched newest over downloadable cache: the
+        // downloadable floor is still unproven, no seed.
+        LCUpdaterFollowSourceSelection *lockedFetchedSelection =
+            LCUpdaterSelectFollowSourceVersions(@[
+                provenanceVersion(@"3.0", NO, YES),
+                provenanceVersion(@"2.0", YES, NO),
+            ]);
+        CHECK((lockedFetchedSelection.newestSeedableDownloadable
+                   == nil),
+              "locked fetched newest does not seed cache floor");
+        // Locked cache newest over downloadable fetched: the
+        // downloadable floor seeds; the locked version alerts
+        // when it becomes downloadable.
+        LCUpdaterFollowSourceSelection *lockedCacheSelection =
+            LCUpdaterSelectFollowSourceVersions(@[
+                provenanceVersion(@"3.0", NO, NO),
+                provenanceVersion(@"2.0", YES, YES),
+            ]);
+        CHECK(([lockedCacheSelection.newestSeedableDownloadable
+                   .version isEqualToString:@"2.0"]),
+              "downloadable fetched floor seeds under locked cache");
+        // Suppression while unseeded, through equivalents:
+        // priority skips it without claiming, pending keeps
+        // its ordinary mark, ordinary never sees it.
+        CHECK((LCUpdaterFollowSeedPendingCoversBundleKeys(
+                   @[@"com.example.y"],
+                   @[@"com.example.x", @"com.example.y"])),
+              "seed-pending covers binding equivalent");
+        CHECK((!LCUpdaterFollowSeedPendingCoversBundleKeys(
+                   @[@"com.example.y"], @[@"com.example.x"])),
+              "seed-pending does not cover other apps");
+        LCUpdaterFollowCandidate *pendingCandidate =
+            Candidate(@"com.example.app", @"2.0", nil, NO, NO);
+        pendingCandidate.baselineSeedPending = YES;
+        CHECK((LCUpdaterPriorityFollowCandidates(
+                   @[pendingCandidate], followed, @{}, @[])
+                   .count == 0),
+              "seed-pending source-only candidate suppressed");
+        NSArray *pendingIdentifiers =
+            LCUpdaterPendingAppIdentifiers(@[pendingCandidate]);
+        CHECK(([pendingIdentifiers
+                   isEqual:@[@"app:com.example.app|2.0|"]]),
+              "seed-pending candidate stays pending for seen marks");
+        CHECK((LCUpdaterOrdinaryVisibleAppIdentifiers(
+                   @[pendingCandidate], followed).count == 0),
+              "seed-pending candidate never ordinary-visible");
+        // Once seeded at the current version it does not
+        // alert; a genuinely newer version does.
+        NSDictionary *seededBaseline = @{
+            @"com.example.app": @{@"version": @"2.0"},
+        };
+        LCUpdaterFollowCandidate *seededCandidate =
+            Candidate(@"com.example.app", @"2.0", nil, NO, NO);
+        CHECK((LCUpdaterPriorityFollowCandidates(
+                   @[seededCandidate], followed, seededBaseline,
+                   @[]).count == 0),
+              "seeded current version does not alert");
+        LCUpdaterFollowCandidate *newerCandidate =
+            Candidate(@"com.example.app", @"2.1", nil, NO, NO);
+        CHECK((LCUpdaterPriorityFollowCandidates(
+                   @[newerCandidate], followed, seededBaseline,
+                   @[]).count == 1),
+              "version past seeded baseline alerts");
+        // An installed update is news even while the
+        // source-only floor is still seed-pending.
+        LCUpdaterFollowCandidate *installedPending =
+            Candidate(@"com.example.app", @"2.0", nil, YES, NO);
+        installedPending.baselineSeedPending = YES;
+        CHECK((LCUpdaterPriorityFollowCandidates(
+                   @[installedPending], followed, @{}, @[])
+                   .count == 1),
+              "installed update alerts despite seed-pending");
+
         if (failures) {
             NSLog(@"%d follow policy test(s) failed", failures);
             return 1;

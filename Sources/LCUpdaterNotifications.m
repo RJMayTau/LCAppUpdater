@@ -557,40 +557,66 @@ static NSArray<NSString *> *LCUpdaterEquivalentBundleKeys(
 /// repo: picking the next mirror instead would defeat the
 /// self-plugin exclusion (the plugin update is announced by
 /// the self-update check, never as a followed app).
+///
+/// Iterates the snapshot's source statuses, not the flat
+/// library, so every version carries its owning status's
+/// provenance: `successfullyFetched` only when that status's
+/// payload came from a successful network fetch — not a
+/// disk-cache read (relaunch/TTL, where usedCache is NO),
+/// not an error fallback serving cached bytes, and not a
+/// disabled source (whose apps the library excludes too).
+/// Seed-pending baselines seed only from such a version.
 static LCUpdaterFollowSourceSelection *
 LCUpdaterSourceSelectionForBundleKeys(
     LCUpdaterSnapshot *snapshot, NSArray<NSString *> *bundleKeys) {
     NSSet<NSString *> *wanted = [NSSet setWithArray:bundleKeys];
     NSMutableArray<LCUpdaterFollowSourceVersion *> *versions =
         [NSMutableArray array];
-    for (LCSourceApp *app in snapshot.library ?: @[]) {
-        NSString *key = LCUpdaterFollowBundleKey(app.bundleIdentifier);
-        if (!key || ![wanted containsObject:key]) {
+    LCUpdaterService *service = [LCUpdaterService sharedService];
+    NSArray<LCSourceStatus *> *statuses =
+        [(snapshot.jsonStatuses ?: @[])
+            arrayByAddingObjectsFromArray:
+                snapshot.gitHubStatuses ?: @[]];
+    for (LCSourceStatus *status in statuses) {
+        if (![service isSourceEnabled:status]) {
             continue;
         }
-        if (LCUpdaterAppMatchIsSelfPlugin(app.gitHubFullName,
-                app.sourceURL.absoluteString)) {
-            return nil;
-        }
-        for (LCSourceVersion *version in app.versions ?: @[]) {
-            if (!LCUpdaterTrimmedVersionComponent(version.version)) {
+        BOOL successfullyFetched =
+            status.payloadSuccessfullyFetched &&
+            !status.usedCache && !status.errorMessage.length;
+        for (LCSourceApp *app in status.apps ?: @[]) {
+            NSString *key =
+                LCUpdaterFollowBundleKey(app.bundleIdentifier);
+            if (!key || ![wanted containsObject:key]) {
                 continue;
             }
-            LCUpdaterFollowSourceVersion *entry =
-                [[LCUpdaterFollowSourceVersion alloc] init];
-            entry.bundleIdentifier = app.bundleIdentifier;
-            entry.appName = app.name;
-            entry.version = LCUpdaterTrimmedVersionComponent(
-                version.version);
-            entry.buildVersion = LCUpdaterTrimmedVersionComponent(
-                version.buildVersion);
-            entry.downloadable = !app.locked &&
-                !version.downloadRejected &&
-                LCUpdaterEvaluateArchiveDownloadURL(
-                    version.downloadURL,
-                    version.sourceURL ?: app.sourceURL,
-                    app.isGitHub).allowed;
-            [versions addObject:entry];
+            if (LCUpdaterAppMatchIsSelfPlugin(app.gitHubFullName,
+                    app.sourceURL.absoluteString)) {
+                return nil;
+            }
+            for (LCSourceVersion *version in app.versions ?: @[]) {
+                if (!LCUpdaterTrimmedVersionComponent(
+                        version.version)) {
+                    continue;
+                }
+                LCUpdaterFollowSourceVersion *entry =
+                    [[LCUpdaterFollowSourceVersion alloc] init];
+                entry.bundleIdentifier = app.bundleIdentifier;
+                entry.appName = app.name;
+                entry.version = LCUpdaterTrimmedVersionComponent(
+                    version.version);
+                entry.buildVersion =
+                    LCUpdaterTrimmedVersionComponent(
+                        version.buildVersion);
+                entry.downloadable = !app.locked &&
+                    !version.downloadRejected &&
+                    LCUpdaterEvaluateArchiveDownloadURL(
+                        version.downloadURL,
+                        version.sourceURL ?: app.sourceURL,
+                        app.isGitHub).allowed;
+                entry.successfullyFetched = successfullyFetched;
+                [versions addObject:entry];
+            }
         }
     }
     return LCUpdaterSelectFollowSourceVersions(versions);
@@ -647,12 +673,38 @@ static BOOL LCUpdaterMatchIsSelfPlugin(
     return LCUpdaterAnySourceIdentityIsSelfPlugin(identities);
 }
 
+static NSArray<NSString *> *LCUpdaterBaselineSeedPendingKeys(void);
+static void LCUpdaterStoreBaselineSeedPendingKeys(
+    NSArray<NSString *> *keys);
+
 void LCUpdaterSeedFollowBaselineForBundleIdentifier(
     NSString *bundleIdentifier) {
     NSString *key = LCUpdaterFollowBundleKey(bundleIdentifier);
     LCUpdaterSnapshot *snapshot =
         [LCUpdaterService sharedService].latestSnapshot;
-    if (!key || !snapshot) {
+    if (!key) {
+        return;
+    }
+    if (LCUpdaterSnapshotPredatesDeferredRestore(snapshot)) {
+        // Follow tapped while a sources/bindings restore is
+        // still waiting for its refresh: this snapshot (or
+        // its absence) predates the restored configuration,
+        // so seeding from it would floor the follow at a
+        // version the restored sources may not list, and the
+        // version current at follow time would alert once
+        // the refresh lands. Join seed-pending instead —
+        // under the followed key only, since the stale
+        // snapshot's binding equivalents are equally
+        // untrusted — and seed from the post-restore
+        // snapshot like a restored follow. Synchronized so
+        // a relaunch before that refresh keeps the entry.
+        LCUpdaterStoreBaselineSeedPendingKeys(
+            LCUpdaterFollowSeedPendingKeysAfterManualFollow(
+                LCUpdaterBaselineSeedPendingKeys(), key, YES));
+        [[NSUserDefaults standardUserDefaults] synchronize];
+        return;
+    }
+    if (!snapshot) {
         return;
     }
     // Seed even when installed: the policy only applies the
@@ -671,12 +723,29 @@ void LCUpdaterSeedFollowBaselineForBundleIdentifier(
     // the seed lands under every equivalent identity with the
     // newest baseline winning, so a dual follow's two floors
     // can never diverge.
+    //
+    // Seedable only, like seed-pending: a newest downloadable
+    // version known only from a disk-cache/error payload
+    // (relaunch cache snapshot included) may be older than
+    // the version current at follow time, so seeding it
+    // would alert for that already-current version once a
+    // fetch succeeds. Join seed-pending instead and seed
+    // from the first successful fetch; the source-only
+    // candidate is suppressed meanwhile.
     NSArray<NSString *> *equivalentKeys =
         LCUpdaterEquivalentBundleKeys(snapshot, key);
-    LCUpdaterFollowSourceVersion *newest =
+    LCUpdaterFollowSourceSelection *selection =
         LCUpdaterSourceSelectionForBundleKeys(
-            snapshot, equivalentKeys).newestDownloadable;
+            snapshot, equivalentKeys);
+    LCUpdaterFollowSourceVersion *newest =
+        selection.newestSeedableDownloadable;
     if (!newest) {
+        if (selection.newestDownloadable) {
+            LCUpdaterStoreBaselineSeedPendingKeys(
+                LCUpdaterFollowSeedPendingKeysAfterManualFollow(
+                    LCUpdaterBaselineSeedPendingKeys(), key, YES));
+            [[NSUserDefaults standardUserDefaults] synchronize];
+        }
         return;
     }
     NSString *version = LCUpdaterTrimmedVersionComponent(
@@ -748,13 +817,18 @@ static void LCUpdaterStoreBaselineSeedPendingKeys(
 }
 
 /// Seed baselines for restored follows that had none at
-/// restore time, as soon as their source version is known.
-/// Runs before priority selection in every evaluation (and
-/// once at restore): a pending key that is no longer followed,
-/// or already has a baseline under any equivalent, clears; a
-/// key whose source is still unknown stays pending, so the
-/// version current when the source first appears is the
-/// baseline, never an immediate alert.
+/// restore time, as soon as their source version is known
+/// from a successfully fetched owning status. Runs before
+/// priority selection in every evaluation (and once at
+/// restore): a pending key that is no longer followed, or
+/// already has a baseline under any equivalent, clears; a
+/// key whose newest downloadable version is still unknown,
+/// or known only from a disk-cache/error payload (relaunch
+/// cache snapshot included — usedCache is NO there, so
+/// provenance is per-version), stays pending, so the
+/// version current when a fetch first succeeds is the
+/// baseline, never an immediate alert. While pending, the
+/// app's source-only candidate is suppressed below.
 static void LCUpdaterSeedPendingFollowBaselines(
     LCUpdaterSnapshot *snapshot) {
     if (LCUpdaterSnapshotPredatesDeferredRestore(snapshot)) {
@@ -801,9 +875,14 @@ static void LCUpdaterSeedPendingFollowBaselines(
                     baselines, equivalentKeys, nil, nil));
             continue;
         }
+        // Seedable only: the newest downloadable version
+        // from a successfully fetched owning status. A
+        // cache/error payload listing it (or a newer one)
+        // keeps the app pending instead of clearing it.
         LCUpdaterFollowSourceVersion *newest =
             LCUpdaterSourceSelectionForBundleKeys(
-                snapshot, equivalentKeys).newestDownloadable;
+                snapshot, equivalentKeys)
+                .newestSeedableDownloadable;
         NSString *version = LCUpdaterTrimmedVersionComponent(
             newest.version);
         if (!version) {
@@ -834,7 +913,11 @@ void LCUpdaterApplyRestoredFollowState(
     BOOL snapshotStale =
         LCUpdaterSnapshotPredatesDeferredRestore(snapshot);
     // Current seed versions from the snapshot as it stands:
-    // newest downloadable across each follow's equivalents.
+    // newest seedable downloadable across each follow's
+    // equivalents. A version known only from a cache/error
+    // payload is withheld, so the reconcile leaves that
+    // follow seed-pending instead of flooring it at a
+    // possibly stale version.
     NSMutableDictionary<NSString *, NSDictionary *> *currentVersions =
         [NSMutableDictionary dictionary];
     NSDictionary *seedSource = restoredFollows
@@ -849,7 +932,7 @@ void LCUpdaterApplyRestoredFollowState(
                 LCUpdaterSourceSelectionForBundleKeys(
                     snapshot,
                     LCUpdaterEquivalentBundleKeys(snapshot, canonical))
-                    .newestDownloadable;
+                    .newestSeedableDownloadable;
             NSString *version = LCUpdaterTrimmedVersionComponent(
                 newest.version);
             if (!version) {
@@ -862,14 +945,23 @@ void LCUpdaterApplyRestoredFollowState(
                 : @{@"version": version};
         }
     }
+    // A stale snapshot's binding pairs are pre-restore
+    // equivalences: neither the reconcile nor the
+    // still-awaiting filter below may transfer a baseline
+    // or keep pending residue through them. Pass no pairs;
+    // equivalences resolve again on the post-refresh
+    // snapshot when the pending seeds run.
+    NSArray<NSArray<NSString *> *> *bindingPairs =
+        LCUpdaterRestoreBindingPairs(
+            snapshotStale,
+            snapshot ? LCUpdaterBindingPairs(snapshot) : @[]);
     NSDictionary *follows = nil;
     NSDictionary *baselines = nil;
     NSArray<NSString *> *seedPending = nil;
     LCUpdaterReconcileRestoredFollowState(
         restoredFollows, restoredBaselines,
         [service followedApps], LCUpdaterFollowBaselines(),
-        currentVersions,
-        snapshot ? LCUpdaterBindingPairs(snapshot) : @[],
+        currentVersions, bindingPairs,
         &follows, &baselines, &seedPending);
     NSUserDefaults *defaults = [NSUserDefaults standardUserDefaults];
     if (follows.count) {
@@ -887,7 +979,7 @@ void LCUpdaterApplyRestoredFollowState(
     NSMutableArray<NSString *> *pending =
         [LCUpdaterFollowSeedPendingKeysStillAwaitingSeed(
             LCUpdaterBaselineSeedPendingKeys(), follows, baselines,
-            snapshot ? LCUpdaterBindingPairs(snapshot) : @[])
+            bindingPairs)
             mutableCopy];
     for (NSString *key in seedPending ?: @[]) {
         if (![pending containsObject:key]) {
@@ -1070,8 +1162,25 @@ static void LCUpdaterEvaluateUpdateNotificationNow(void) {
     LCUpdaterService *service = [LCUpdaterService sharedService];
     // Restored follows waiting for a baseline seed first: the
     // version current when their source appears is the floor,
-    // never an immediate alert in this wave.
+    // never an immediate alert in this wave. Any still
+    // pending after that (newest downloadable known only
+    // from a cache/error payload, relaunch disk cache
+    // included) suppress their source-only candidate below
+    // until a successful fetch seeds the baseline.
     LCUpdaterSeedPendingFollowBaselines(snapshot);
+    // Pending identities expanded through their equivalents:
+    // a pending installed key X bound to source bundle Y
+    // must suppress Y's source-only candidate too, even when
+    // X is uninstalled and no binding pair names the
+    // equivalence from Y's side (forward resolution only
+    // runs X -> Y).
+    NSMutableSet<NSString *> *seedPendingEquivalentKeys =
+        [NSMutableSet set];
+    for (NSString *pendingKey in
+         LCUpdaterBaselineSeedPendingKeys()) {
+        [seedPendingEquivalentKeys addObjectsFromArray:
+            LCUpdaterEquivalentBundleKeys(snapshot, pendingKey)];
+    }
     NSDictionary<NSString *, NSDictionary *> *followedApps =
         [service followedApps];
 
@@ -1222,6 +1331,10 @@ static void LCUpdaterEvaluateUpdateNotificationNow(void) {
             candidate.installed = NO;
             candidate.sourceDownloadUnavailable =
                 !entry.downloadable;
+            candidate.baselineSeedPending =
+                LCUpdaterFollowSeedPendingCoversBundleKeys(
+                    seedPendingEquivalentKeys.allObjects,
+                    equivalentKeys);
             [candidates addObject:candidate];
         }
     }

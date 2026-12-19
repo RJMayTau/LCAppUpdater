@@ -280,6 +280,58 @@ LCUpdaterFollowSeedPendingKeysStillAwaitingSeed(
     return [result copy];
 }
 
+NSArray<NSArray<NSString *> *> *LCUpdaterRestoreBindingPairs(
+    BOOL snapshotStale,
+    NSArray<NSArray<NSString *> *> * _Nullable bindingPairs) {
+    // A stale (pre-restore) snapshot's binding pairs must not
+    // transfer baselines or keep seed-pending residue alive
+    // through equivalences the restored configuration may
+    // not have.
+    return snapshotStale ? @[] : (bindingPairs ?: @[]);
+}
+
+NSArray<NSString *> *
+LCUpdaterFollowSeedPendingKeysAfterManualFollow(
+    NSArray<NSString *> * _Nullable pendingKeys,
+    NSString * _Nullable bundleIdentifier,
+    BOOL snapshotPredatesDeferredRestore) {
+    NSMutableArray<NSString *> *result =
+        [LCUpdaterCanonicalBundleKeys(pendingKeys) mutableCopy];
+    if (!snapshotPredatesDeferredRestore) {
+        return [result copy];
+    }
+    // The snapshot predates the restored configuration, so
+    // its version must not seed the baseline: wait for the
+    // post-restore snapshot like a restored follow.
+    NSString *key = LCUpdaterFollowBundleKey(bundleIdentifier);
+    if (key && ![result containsObject:key]) {
+        [result addObject:key];
+    }
+    return [result copy];
+}
+
+BOOL LCUpdaterFollowSeedPendingCoversBundleKeys(
+    NSArray<NSString *> * _Nullable pendingKeys,
+    NSArray<NSString *> * _Nullable bundleKeys) {
+    NSSet<NSString *> *pending = [NSSet setWithArray:
+        LCUpdaterCanonicalBundleKeys(pendingKeys)];
+    for (NSString *key in
+         LCUpdaterCanonicalBundleKeys(bundleKeys)) {
+        if ([pending containsObject:key]) {
+            return YES;
+        }
+    }
+    return NO;
+}
+
+BOOL LCUpdaterSingleSourceMergeCanPublish(
+    BOOL latestSnapshotIsBase,
+    NSUInteger generationAtCapture,
+    NSUInteger currentGeneration) {
+    return latestSnapshotIsBase &&
+        generationAtCapture == currentGeneration;
+}
+
 /// Newest baseline entry among `entries` ({version, build?})
 /// under the shared comparator; ties keep the first, so a
 /// respelling never churns the stored spelling. Nil when no
@@ -500,25 +552,54 @@ LCUpdaterFollowSourceSelection *LCUpdaterSelectFollowSourceVersions(
             continue;
         }
         // Strictly-descending replacement: ties keep the first
-        // source's spelling, matching the previous selection.
-        if (!selection.newestOverall ||
-            LCUpdaterVersionCompare(
-                candidate.version, candidate.buildVersion,
-                selection.newestOverall.version,
-                selection.newestOverall.buildVersion)
-                == NSOrderedDescending) {
+        // source's spelling, matching the previous selection —
+        // except provenance: the same version/build listed by
+        // both a cache/error payload and a successfully
+        // fetched status is seedable, so the fetched entry
+        // wins the tie instead of pinning the app in
+        // seed-pending forever on enumeration order.
+        if (!selection.newestOverall) {
             selection.newestOverall = candidate;
+        } else {
+            NSComparisonResult overallOrder =
+                LCUpdaterVersionCompare(
+                    candidate.version, candidate.buildVersion,
+                    selection.newestOverall.version,
+                    selection.newestOverall.buildVersion);
+            if (overallOrder == NSOrderedDescending ||
+                (overallOrder == NSOrderedSame &&
+                 candidate.successfullyFetched &&
+                 !selection.newestOverall.successfullyFetched)) {
+                selection.newestOverall = candidate;
+            }
         }
-        if (candidate.downloadable &&
-            (!selection.newestDownloadable ||
-             LCUpdaterVersionCompare(
-                 candidate.version, candidate.buildVersion,
-                 selection.newestDownloadable.version,
-                 selection.newestDownloadable.buildVersion)
-                 == NSOrderedDescending)) {
-            selection.newestDownloadable = candidate;
+        if (candidate.downloadable) {
+            if (!selection.newestDownloadable) {
+                selection.newestDownloadable = candidate;
+            } else {
+                NSComparisonResult downloadableOrder =
+                    LCUpdaterVersionCompare(
+                        candidate.version, candidate.buildVersion,
+                        selection.newestDownloadable.version,
+                        selection.newestDownloadable.buildVersion);
+                if (downloadableOrder == NSOrderedDescending ||
+                    (downloadableOrder == NSOrderedSame &&
+                     candidate.successfullyFetched &&
+                     !selection.newestDownloadable
+                          .successfullyFetched)) {
+                    selection.newestDownloadable = candidate;
+                }
+            }
         }
     }
+    // Seed-pending may seed only when the newest downloadable
+    // version itself came from a successful fetch. A newer
+    // downloadable version in a cache/error payload blocks
+    // seeding (nil), rather than seeding an older fetched
+    // floor and alerting for the cached current version.
+    selection.newestSeedableDownloadable =
+        selection.newestDownloadable.successfullyFetched
+            ? selection.newestDownloadable : nil;
     return selection;
 }
 
@@ -933,10 +1014,19 @@ NSArray<LCUpdaterFollowCandidate *> *LCUpdaterPriorityFollowCandidates(
     for (LCUpdaterFollowCandidate *candidate in candidates ?: @[]) {
         if (![candidate isKindOfClass:[LCUpdaterFollowCandidate class]] ||
             candidate.selfPlugin ||
-            candidate.sourceDownloadUnavailable) {
+            candidate.sourceDownloadUnavailable ||
+            (!candidate.installed &&
+             candidate.baselineSeedPending)) {
             // Unavailable source-only versions are skipped before
             // claiming/dedupe: nothing is burned, so the same
             // version alerts once it becomes downloadable.
+            // Seed-pending source-only candidates are skipped
+            // the same way: their baseline has not seeded from
+            // a successful fetch yet, so the version current at
+            // restore/follow time must not alert (and no dedupe
+            // is burned for when it does seed). An installed
+            // update still alerts — it is news regardless of
+            // the source-only floor.
             continue;
         }
         NSString *key = LCUpdaterFollowBundleKey(

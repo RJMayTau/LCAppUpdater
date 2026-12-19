@@ -183,6 +183,14 @@ BOOL LCVersionsAreComparable(NSString * _Nullable a, NSString * _Nullable b);
 /// NSError, re-rendered with the key after a language switch.
 @property (nonatomic, copy, nullable) NSArray *errorMessageArguments;
 @property (nonatomic, assign) BOOL usedCache;
+/// YES only when this status's payload came from a successful
+/// network fetch in this launch. Disk-cache reads (relaunch
+/// snapshot, TTL cache) and error fallbacks serving cached
+/// bytes are NO — `usedCache` alone cannot tell them apart,
+/// because a plain disk-cache read sets it NO. Follow
+/// baseline seeding from seed-pending trusts only a
+/// successfully fetched payload (see LCUpdaterFollowPolicy).
+@property (nonatomic, assign) BOOL payloadSuccessfullyFetched;
 @property (nonatomic, strong, nullable) NSDate *lastRefresh;
 /// Source health: last successful fetch (or cache write) and last
 /// failed fetch, persisted across launches by the service.
