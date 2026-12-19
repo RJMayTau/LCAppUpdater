@@ -174,6 +174,25 @@ int main(void) {
                  @"https://rawcdn.githack.com/RainHuih/LCAppUpdater/main/source.json",
                  @"https://www.raw.githack.com/RainHuih/LCAppUpdater/main/source.json",
                  @"https://www.rawcdn.githack.com/RainHuih/LCAppUpdater/main/source.json",
+                 // Query-embedded CORS proxies: allorigins
+                 // ?url= / codetabs ?quest= fetch the embedded
+                 // (encoded or plain) raw URL server-side.
+                 @"https://api.allorigins.win/raw?url=https%3A%2F%2Fraw.githubusercontent.com%2FRainHuih%2FLCAppUpdater%2Fmain%2Fsource.json",
+                 @"https://api.allorigins.win/get?url=https%3A%2F%2Fgithub.com%2FRainHuih%2FLCAppUpdater%2Freleases",
+                 @"https://allorigins.win/raw?url=https%3A%2F%2Fcdn.jsdelivr.net%2Fgh%2FRainHuih%2FLCAppUpdater%40main%2Fsource.json",
+                 @"https://api.codetabs.com/v1/proxy?quest=https://raw.githubusercontent.com/RainHuih/LCAppUpdater/main/source.json",
+                 @"https://api.codetabs.com/v1/proxy?quest=https%3A%2F%2Fraw.githubusercontent.com%2FRainHuih%2FLCAppUpdater%2Fmain%2Fsource.json",
+                 @"https://api.codetabs.com/v1/proxy?quest=https://github.com/RainHuih/LCAppUpdater/releases",
+                 // Host normalization applies to the proxy
+                 // host too (www. / trailing dot).
+                 @"https://www.api.allorigins.win/raw?url=https%3A%2F%2Fgithub.com%2FRainHuih%2FLCAppUpdater",
+                 @"https://api.codetabs.com./v1/proxy?quest=https://github.com/RainHuih/LCAppUpdater",
+                 // Proxy nested in a proxy: the embedded
+                 // value is itself a query-embedded spelling.
+                 @"https://api.allorigins.win/raw?url=https%3A%2F%2Fapi.codetabs.com%2Fv1%2Fproxy%3Fquest%3Dhttps%253A%252F%252Fraw.githubusercontent.com%252FRainHuih%252FLCAppUpdater%252Fmain%252Fsource.json",
+                 @"https://api.codetabs.com/v1/proxy?quest=https://api.allorigins.win/raw?url=https%3A%2F%2Fgithub.com%2FRainHuih%2FLCAppUpdater",
+                 // Extra query items beside the embedded URL.
+                 @"https://api.allorigins.win/raw?charset=utf-8&url=https%3A%2F%2Fgithub.com%2FRainHuih%2FLCAppUpdater",
              ]) {
             failures += LCExpect(
                 LCUpdaterAppMatchIsSelfPlugin(nil, url),
@@ -219,6 +238,34 @@ int main(void) {
                  @"https://www.www.github.com/RainHuih/LCAppUpdater/releases",
                  @"https://www.www.raw.githubusercontent.com/RainHuih/LCAppUpdater/main/source.json",
                  @"https://www.www.rainhuih.github.io/LCAppUpdater/source.json",
+                 // Query-embedded proxies of a NON-self repo
+                 // still count.
+                 @"https://api.allorigins.win/raw?url=https%3A%2F%2Fraw.githubusercontent.com%2Fsomeone%2FLCAppUpdater%2Fmain%2Fsource.json",
+                 @"https://api.allorigins.win/raw?url=https%3A%2F%2Fgithub.com%2FRainHuih%2FLCAppUpdater2",
+                 @"https://api.codetabs.com/v1/proxy?quest=https://github.com/someone/LCAppUpdater",
+                 // ?url=/?quest= on a non-proxy host proves
+                 // nothing (tracker / source parameter), and
+                 // lookalike proxy hosts are not the proxy.
+                 @"https://example.com/source.json?url=https%3A%2F%2Fgithub.com%2FRainHuih%2FLCAppUpdater",
+                 @"https://example.com/source.json?quest=https://github.com/RainHuih/LCAppUpdater",
+                 @"https://api.allorigins.win.evil.example/raw?url=https%3A%2F%2Fgithub.com%2FRainHuih%2FLCAppUpdater",
+                 @"https://evilapi.allorigins.win/raw?url=https%3A%2F%2Fgithub.com%2FRainHuih%2FLCAppUpdater",
+                 @"https://api.codetabs.com.evil.example/v1/proxy?quest=https://github.com/RainHuih/LCAppUpdater",
+                 // Wrong parameter name on the proxy host,
+                 // and a fragment (never sent to the server).
+                 @"https://api.allorigins.win/raw?quest=https%3A%2F%2Fgithub.com%2FRainHuih%2FLCAppUpdater",
+                 @"https://api.codetabs.com/v1/proxy?url=https://github.com/RainHuih/LCAppUpdater",
+                 @"https://api.allorigins.win/raw#https://github.com/RainHuih/LCAppUpdater",
+                 // Embedded value that is not a self URL:
+                 // bare repo name, empty, double-encoded
+                 // (the proxy decodes once and cannot fetch
+                 // the still-encoded string as the repo).
+                 @"https://api.allorigins.win/raw?url=RainHuih%2FLCAppUpdater",
+                 @"https://api.allorigins.win/raw?url=",
+                 @"https://api.allorigins.win/raw?url=https%253A%252F%252Fgithub.com%252FRainHuih%252FLCAppUpdater",
+                 // Self URL only in the query of a non-self
+                 // GitHub repo: the path identity decides.
+                 @"https://github.com/someone/Other?url=https%3A%2F%2Fgithub.com%2FRainHuih%2FLCAppUpdater",
              ]) {
             failures += LCExpect(
                 !LCUpdaterAppMatchIsSelfPlugin(nil, url),

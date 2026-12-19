@@ -406,14 +406,24 @@ BOOL LCUpdaterUnlockRecoveryShouldMarkForAppFacts(
         // even a blank-bundle name match is only consulted
         // below when no exact-bundle app is present — the
         // exact listing, still locked, outranks a same-named
-        // downloadable neighbour.
+        // downloadable neighbour. Among blank-bundle name
+        // twins the same ambiguity applies one level down:
+        // a locked, still-undownloadable listing beside a
+        // free downloadable same-name listing is exactly
+        // the still-locked target beside its free twin, so
+        // only a LOCKED downloadable name-only listing
+        // proves recovery (the unlocked state of a locked
+        // app: lock flag kept, downloadURL filled). A free
+        // downloadable name-only listing proves nothing —
+        // it was downloadable before any unlock — and must
+        // not mark the source recovered or gate the redeem.
         NSString *name = LCUpdaterTrimmed(fact[@"name"]);
         if (!appBundle.length && name.length &&
             target.length &&
             [name caseInsensitiveCompare:target] ==
                 NSOrderedSame) {
             nameOnlyPresent = YES;
-            if (downloadable) {
+            if (locked && downloadable) {
                 nameOnlyDownloadable = YES;
             }
         }
@@ -430,6 +440,86 @@ BOOL LCUpdaterUnlockRecoveryShouldMarkForAppFacts(
     return LCUpdaterUnlockRecoveryShouldMark(
         targetPresent, targetDownloadable,
         anyLockedDownloadable);
+}
+
+NSInteger LCUpdaterUnlockRebindCandidateIndex(
+    NSArray<NSDictionary *> *candidateFacts,
+    BOOL nameOnlyMatch) {
+    NSMutableArray<NSNumber *> *usable = [NSMutableArray array];
+    NSMutableArray<NSNumber *> *lockedUsable =
+        [NSMutableArray array];
+    BOOL anyLocked = NO;
+    for (NSUInteger i = 0; i < candidateFacts.count; i++) {
+        NSDictionary *fact = candidateFacts[i];
+        if (![fact isKindOfClass:[NSDictionary class]]) {
+            continue;
+        }
+        BOOL locked = [fact[@"locked"]
+            isKindOfClass:[NSNumber class]] &&
+            [fact[@"locked"] boolValue];
+        if (locked) {
+            anyLocked = YES;
+        }
+        BOOL isUsable = [fact[@"usable"]
+            isKindOfClass:[NSNumber class]] &&
+            [fact[@"usable"] boolValue];
+        if (!isUsable) {
+            continue;
+        }
+        [usable addObject:@(i)];
+        if (locked) {
+            [lockedUsable addObject:@(i)];
+        }
+    }
+    if (!usable.count) {
+        return -1;
+    }
+    // Exact-source subset of a pool, for preference /
+    // disambiguation.
+    NSArray<NSNumber *> * (^exactSubset)(
+        NSArray<NSNumber *> *) =
+        ^NSArray<NSNumber *> *(NSArray<NSNumber *> *pool) {
+        NSMutableArray<NSNumber *> *exact =
+            [NSMutableArray array];
+        for (NSNumber *index in pool) {
+            NSDictionary *fact =
+                candidateFacts[index.unsignedIntegerValue];
+            BOOL exactSource = [fact[@"exactSource"]
+                isKindOfClass:[NSNumber class]] &&
+                [fact[@"exactSource"] boolValue];
+            if (exactSource) {
+                [exact addObject:index];
+            }
+        }
+        return exact;
+    };
+    if (!nameOnlyMatch) {
+        NSArray<NSNumber *> *exact = exactSubset(usable);
+        return (exact.firstObject ?: usable.firstObject)
+            .integerValue;
+    }
+    // Name-only: the locked-flagged pool outranks free
+    // twins entirely. A locked candidate that is not
+    // usable (still undownloadable, or the tapped version
+    // absent) with only free usable twins beside it is
+    // the still-locked target beside its twin: install
+    // nothing rather than the twin. Only when no locked
+    // candidate exists at all (lock flag dropped on
+    // unlock) may free usable candidates be the target.
+    // A pool of one is the target; a larger pool is
+    // ambiguous unless exactly one member came from the
+    // exact configured source spelling.
+    if (!lockedUsable.count && anyLocked) {
+        return -1;
+    }
+    NSArray<NSNumber *> *pool =
+        lockedUsable.count ? lockedUsable : usable;
+    if (pool.count == 1) {
+        return pool.firstObject.integerValue;
+    }
+    NSArray<NSNumber *> *exact = exactSubset(pool);
+    return exact.count == 1
+        ? exact.firstObject.integerValue : -1;
 }
 
 NSURL *LCUpdaterUnlockRedeemURL(NSURL *unlockURL, NSString *udid, NSString *code) {

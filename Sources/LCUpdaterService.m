@@ -134,7 +134,9 @@ willPerformHTTPRedirection:(__unused NSHTTPURLResponse *)response
     BOOL _refreshing;
     LCUpdaterRefreshMode _refreshingMode;
     // Bumped whenever user state a snapshot is classified from
-    // changes (source enable/disable, ignore/restore, unlock).
+    // changes (source add/remove/enable/disable, GitHub repo
+    // save, app binding save/remove, ignore/restore, unlock,
+    // follow/unfollow).
     // A build that started before the bump must not be published
     // or joined as if it reflected the new state.
     NSUInteger _stateGeneration;
@@ -1405,6 +1407,14 @@ static NSString * const kUnlockedSourcesKey = @"LCAppUpdaterUnlockedSources";
     NSMutableArray<NSURL *> *next = [existing mutableCopy];
     [next addObject:url];
     [self persistJSONSourceURLs:next];
+    // Bump like toggle/ignore/follow: a forced refresh already
+    // in flight was built without this source and must not
+    // publish over (lose) the addition. Duplicate/error
+    // returns above mutate nothing and do not bump. Callers
+    // that add in a batch then refresh once simply bump
+    // several times first — generation is equality-compared
+    // only, so that is harmless.
+    [self bumpStateGeneration];
     return nil;
 }
 
@@ -1467,6 +1477,11 @@ static NSString * const kUnlockedSourcesKey = @"LCAppUpdaterUnlockedSources";
         }
         [self removeHealthEntryForKey:[self healthKeyForJSONURL:item]];
     }
+    // Bump even if the URL was already absent: disabled /
+    // unlock / cache state for it was still cleared above,
+    // and an in-flight forced refresh built with this source
+    // must not resurrect it by publishing.
+    [self bumpStateGeneration];
 }
 
 - (NSError *)addGitHubRepoFromInput:(NSString *)input {
@@ -1487,6 +1502,9 @@ static NSString * const kUnlockedSourcesKey = @"LCAppUpdaterUnlockedSources";
     NSMutableArray<LCGitHubRepo *> *next = [[self gitHubRepos] mutableCopy];
     [next addObject:repo];
     [self persistGitHubRepos:next];
+    // See addJSONSourceURLString: an in-flight build without
+    // this repo must not publish over the addition.
+    [self bumpStateGeneration];
     return nil;
 }
 
@@ -1607,6 +1625,9 @@ static NSString * const kUnlockedSourcesKey = @"LCAppUpdaterUnlockedSources";
         [self removeHealthEntryForKey:
             LCUpdaterGitHubSourceKey(item.fullName)];
     }
+    // See removeJSONSourceURL: an in-flight build with this
+    // repo must not resurrect it by publishing.
+    [self bumpStateGeneration];
 }
 
 - (void)saveGitHubRepo:(LCGitHubRepo *)repo {
@@ -1626,6 +1647,13 @@ static NSString * const kUnlockedSourcesKey = @"LCAppUpdaterUnlockedSources";
         [next addObject:repo];
     }
     [self persistGitHubRepos:next];
+    // A save can change the repo's linked bundle ID /
+    // display name (or add the repo outright): classification
+    // state, so bump like the other source mutations. The
+    // link-picker caller does not refresh afterwards; the
+    // bump at least forces any in-flight build to rebuild
+    // instead of publishing the pre-save binding.
+    [self bumpStateGeneration];
 }
 
 #pragma mark - Ignored apps
@@ -2307,6 +2335,11 @@ static NSString * const kSourceHealthDefaultsKey =
     NSMutableDictionary *all = [[self sanitizedStoredAppBindings] mutableCopy];
     all[key] = sanitized;
     [[self defaults] setObject:all forKey:LCUpdaterAppBindingsDefaultsKey];
+    // Bindings drive match classification: an in-flight
+    // build classified without this binding must not publish
+    // over it. Batch auto-link bumps per link, then refreshes
+    // once — harmless, generation is equality-only.
+    [self bumpStateGeneration];
 }
 
 - (void)removeAppBindingForBundleIdentifier:(NSString *)bundleIdentifier {
@@ -2321,6 +2354,10 @@ static NSString * const kSourceHealthDefaultsKey =
     NSMutableDictionary *all = [stored mutableCopy];
     [all removeObjectForKey:key];
     [[self defaults] setObject:all forKey:LCUpdaterAppBindingsDefaultsKey];
+    // See saveAppBinding: an in-flight build still matching
+    // through this binding must not publish over its removal.
+    // (Absent binding returns above without bumping.)
+    [self bumpStateGeneration];
 }
 
 - (nullable LCSourceApp *)boundSourceAppForInstalledApp:(LCInstalledApp *)app
@@ -4261,14 +4298,42 @@ static NSString * const kSourceHealthDefaultsKey =
         // a pre-restore base cannot pose as post-restore.
         snapshot.stateGeneration = base.stateGeneration;
         [self fillMatchesForSnapshot:snapshot installed:installed library:library];
-        if (!mergeCanPublish()) {
-            // A newer snapshot (or a state change) landed
-            // while merging: do not publish over it.
-            [self refreshAllWithCompletion:completion];
-            return;
-        }
-        self.latestSnapshot = snapshot;
+        // Final check + assign must be atomic against a
+        // config restore (and every other generation bump).
+        // Checking here on this background queue and assigning
+        // afterwards left a window: restore bumps the
+        // generation on the main queue, its refresh publishes
+        // the post-restore snapshot and clears the deferred-
+        // evaluation gate, and only then did this stale merge
+        // assign over it — resurrecting the pre-restore
+        // snapshot, delivering it to the completion, and
+        // seeding/evaluating from it with the gate already
+        // cleared. So publish on the main queue (restore runs
+        // there: this block either runs wholly before it, and
+        // the restore's refresh supersedes the merge, or
+        // wholly after it, and the generation recheck below
+        // fails), holding _persistLock across check + assign
+        // so a generation bump from any thread is likewise
+        // serialized against the pair (bumpStateGeneration
+        // takes the same lock; @synchronized is recursive for
+        // the stateGeneration read inside mergeCanPublish).
         dispatch_async(dispatch_get_main_queue(), ^{
+            BOOL canPublish = NO;
+            @synchronized (self->_persistLock) {
+                canPublish = mergeCanPublish();
+                if (canPublish) {
+                    self.latestSnapshot = snapshot;
+                }
+            }
+            if (!canPublish) {
+                // A newer snapshot (or a state change) landed
+                // while merging: do not publish over it, do
+                // not seed from it, and do not deliver it —
+                // the completion gets the full refresh's
+                // current-state snapshot instead.
+                [self refreshAllWithCompletion:completion];
+                return;
+            }
             // Same publication seeding as a full refresh: the
             // post-unlock refresh lands here, and it must seed
             // pending baselines from the fetched payload even

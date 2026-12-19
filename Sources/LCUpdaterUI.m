@@ -5497,6 +5497,8 @@ static void LCUpdaterPresentUnlock(UIViewController *host,
                     // bundle identity (canonical source as fallback).
                     NSMutableArray<LCSourceApp *> *candidates =
                         [NSMutableArray array];
+                    NSMutableArray<NSNumber *> *exactSources =
+                        [NSMutableArray array];
                     for (LCSourceApp *candidate in snapshot.library) {
                         BOOL exactSource =
                             [candidate.sourceURL.absoluteString
@@ -5509,11 +5511,8 @@ static void LCUpdaterPresentUnlock(UIViewController *host,
                                   caseInsensitiveCompare:bundleIdentifier] == NSOrderedSame
                             : [candidate.name isEqualToString:capturedApp.name];
                         if (sameSource && sameApp) {
-                            if (exactSource) {
-                                [candidates insertObject:candidate atIndex:0];
-                            } else {
-                                [candidates addObject:candidate];
-                            }
+                            [candidates addObject:candidate];
+                            [exactSources addObject:@(exactSource)];
                         }
                     }
                     // Continue with the version the user tapped (or
@@ -5521,11 +5520,22 @@ static void LCUpdaterPresentUnlock(UIViewController *host,
                     // merely the first URL-bearing row: match its
                     // identity in the refreshed app and require the
                     // download policy to allow it. Only with no
-                    // preferred version does the first policy-allowed
-                    // candidate win.
-                    LCSourceApp *unlocked = nil;
-                    LCSourceVersion *version = nil;
-                    for (LCSourceApp *candidate in candidates) {
+                    // preferred version does a policy-allowed
+                    // version make a candidate usable. Which
+                    // usable candidate is installed is the
+                    // rebind policy's call: with a blank bundle
+                    // ID the match is name-only, and a free
+                    // downloadable same-name twin must never be
+                    // installed in place of the locked-flagged
+                    // target — the locked candidate wins, and
+                    // an ambiguous name match installs nothing.
+                    NSMutableArray *usableVersions =
+                        [NSMutableArray array];
+                    NSMutableArray<NSDictionary *> *candidateFacts =
+                        [NSMutableArray array];
+                    for (NSUInteger i = 0; i < candidates.count; i++) {
+                        LCSourceApp *candidate = candidates[i];
+                        LCSourceVersion *usable = nil;
                         for (LCSourceVersion *item in candidate.versions) {
                             BOOL allowed = item.downloadURL &&
                                 LCUpdaterEvaluateArchiveDownloadURL(
@@ -5546,13 +5556,26 @@ static void LCUpdaterPresentUnlock(UIViewController *host,
                                     continue;
                                 }
                             }
-                            unlocked = candidate;
-                            version = item;
+                            usable = item;
                             break;
                         }
-                        if (version) {
-                            break;
-                        }
+                        [usableVersions addObject:
+                            usable ?: (id)[NSNull null]];
+                        [candidateFacts addObject:@{
+                            @"locked": @(candidate.locked),
+                            @"exactSource": exactSources[i],
+                            @"usable": @(usable != nil),
+                        }];
+                    }
+                    NSInteger rebindIndex =
+                        LCUpdaterUnlockRebindCandidateIndex(
+                            candidateFacts,
+                            bundleIdentifier.length == 0);
+                    LCSourceApp *unlocked = nil;
+                    LCSourceVersion *version = nil;
+                    if (rebindIndex >= 0) {
+                        unlocked = candidates[(NSUInteger)rebindIndex];
+                        version = usableVersions[(NSUInteger)rebindIndex];
                     }
                     if (!unlocked) {
                         unlocked = candidates.firstObject;

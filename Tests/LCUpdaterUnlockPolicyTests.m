@@ -229,6 +229,53 @@ int main(void) {
                   &factsTargetPresent, &factsAnyLockedPresent) &&
                   factsTargetPresent && factsAnyLockedPresent,
               @"blank-bundle name match still locked");
+        // Blank-bundle name twins: the locked, still-
+        // undownloadable listing beside a free downloadable
+        // same-name twin is the still-locked target beside
+        // its free twin — the free twin must not mark
+        // recovery (either order, and with a blank target
+        // bundle ID too).
+        Check(!LCUpdaterUnlockRecoveryShouldMarkForAppFacts(
+                  @[@{@"name": @"Example",
+                      @"locked": @YES, @"downloadable": @NO},
+                    @{@"name": @"Example",
+                      @"locked": @NO, @"downloadable": @YES}],
+                  @"com.example.app", @"Example",
+                  &factsTargetPresent, &factsAnyLockedPresent) &&
+                  factsTargetPresent && factsAnyLockedPresent,
+              @"blank twins: free twin does not mark recovery");
+        Check(!LCUpdaterUnlockRecoveryShouldMarkForAppFacts(
+                  @[@{@"name": @"Example",
+                      @"locked": @NO, @"downloadable": @YES},
+                    @{@"name": @"Example",
+                      @"locked": @YES, @"downloadable": @NO}],
+                  nil, @"Example",
+                  &factsTargetPresent, &factsAnyLockedPresent) &&
+                  factsTargetPresent && factsAnyLockedPresent,
+              @"blank twins, blank target bundle: no recovery");
+        // A free downloadable blank-bundle name listing
+        // alone proves nothing either: it was downloadable
+        // before any unlock. Only locked + downloadable
+        // (above) is the unlocked state of a locked app.
+        Check(!LCUpdaterUnlockRecoveryShouldMarkForAppFacts(
+                  @[@{@"name": @"Example",
+                      @"locked": @NO, @"downloadable": @YES}],
+                  @"com.example.app", @"Example",
+                  &factsTargetPresent, &factsAnyLockedPresent) &&
+                  factsTargetPresent && !factsAnyLockedPresent,
+              @"free blank-bundle name match alone marks nothing");
+        // Locked downloadable twin beside the locked
+        // undownloadable one: the locked downloadable
+        // listing is the proof.
+        Check(LCUpdaterUnlockRecoveryShouldMarkForAppFacts(
+                  @[@{@"name": @"Example",
+                      @"locked": @YES, @"downloadable": @NO},
+                    @{@"name": @"Example",
+                      @"locked": @YES, @"downloadable": @YES}],
+                  @"com.example.app", @"Example",
+                  &factsTargetPresent, &factsAnyLockedPresent) &&
+                  factsTargetPresent && factsAnyLockedPresent,
+              @"blank twins: locked downloadable marks recovery");
         // A different-bundle same-name app alone is not the
         // target: absent, so only a locked downloadable app
         // could mark — this free one cannot.
@@ -255,6 +302,86 @@ int main(void) {
                   &factsTargetPresent, &factsAnyLockedPresent) &&
                   !factsTargetPresent && !factsAnyLockedPresent,
               @"blank target and empty payload mark nothing");
+
+        // Post-unlock rebind: name-only (blank bundle ID)
+        // must prefer the locked-flagged candidate over a
+        // free downloadable twin, and refuse ambiguity
+        // instead of installing a twin.
+        Check(LCUpdaterUnlockRebindCandidateIndex(@[
+                  @{@"locked": @NO, @"exactSource": @YES,
+                    @"usable": @YES},
+                  @{@"locked": @YES, @"exactSource": @YES,
+                    @"usable": @YES},
+              ], YES) == 1,
+              @"rebind name-only prefers locked over free twin");
+        Check(LCUpdaterUnlockRebindCandidateIndex(@[
+                  @{@"locked": @YES, @"exactSource": @YES,
+                    @"usable": @YES},
+                  @{@"locked": @NO, @"exactSource": @YES,
+                    @"usable": @YES},
+              ], YES) == 0,
+              @"rebind name-only locked first stays chosen");
+        // Locked target still undownloadable + free twin
+        // usable: the twin is not installed in its place.
+        Check(LCUpdaterUnlockRebindCandidateIndex(@[
+                  @{@"locked": @YES, @"exactSource": @YES,
+                    @"usable": @NO},
+                  @{@"locked": @NO, @"exactSource": @YES,
+                    @"usable": @YES},
+              ], YES) == -1,
+              @"rebind name-only free twin of locked refused");
+        Check(LCUpdaterUnlockRebindCandidateIndex(@[
+                  @{@"locked": @NO, @"exactSource": @YES,
+                    @"usable": @YES},
+                  @{@"locked": @NO, @"exactSource": @YES,
+                    @"usable": @YES},
+              ], YES) == -1,
+              @"rebind name-only ambiguous free twins refused");
+        Check(LCUpdaterUnlockRebindCandidateIndex(@[
+                  @{@"locked": @YES, @"exactSource": @YES,
+                    @"usable": @YES},
+                  @{@"locked": @YES, @"exactSource": @YES,
+                    @"usable": @YES},
+              ], YES) == -1,
+              @"rebind name-only two locked twins refused");
+        Check(LCUpdaterUnlockRebindCandidateIndex(@[
+                  @{@"locked": @YES, @"exactSource": @NO,
+                    @"usable": @YES},
+                  @{@"locked": @YES, @"exactSource": @YES,
+                    @"usable": @YES},
+              ], YES) == 1,
+              @"rebind name-only exact source disambiguates");
+        // Lock flag dropped on unlock: a single usable
+        // name candidate is the target.
+        Check(LCUpdaterUnlockRebindCandidateIndex(@[
+                  @{@"locked": @NO, @"exactSource": @YES,
+                    @"usable": @YES},
+              ], YES) == 0,
+              @"rebind name-only single usable chosen");
+        Check(LCUpdaterUnlockRebindCandidateIndex(@[
+                  @{@"locked": @YES, @"exactSource": @YES,
+                    @"usable": @NO},
+              ], YES) == -1,
+              @"rebind nothing usable installs nothing");
+        Check(LCUpdaterUnlockRebindCandidateIndex(nil, YES) == -1,
+              @"rebind no candidates installs nothing");
+        // Bundle-ID match: identity exact, first usable
+        // wins with exact-source preference; a free
+        // candidate is fine (same app, lock flag dropped).
+        Check(LCUpdaterUnlockRebindCandidateIndex(@[
+                  @{@"locked": @NO, @"exactSource": @NO,
+                    @"usable": @YES},
+                  @{@"locked": @YES, @"exactSource": @YES,
+                    @"usable": @YES},
+              ], NO) == 1,
+              @"rebind bundle match prefers exact source");
+        Check(LCUpdaterUnlockRebindCandidateIndex(@[
+                  @{@"locked": @NO, @"exactSource": @YES,
+                    @"usable": @YES},
+                  @{@"locked": @NO, @"exactSource": @YES,
+                    @"usable": @YES},
+              ], NO) == 0,
+              @"rebind bundle match first usable wins");
 
         Check(LCUpdaterPayURLIsAllowed(
             [NSURL URLWithString:@"https://pay.example.com/buy"]), @"https pay allowed");

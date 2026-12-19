@@ -135,6 +135,12 @@ LCUpdaterUnlockPreflightDecision LCUpdaterUnlockPreflightDecide(
 ///   with a blank bundle ID (the listing that has no bundle
 ///   identity of its own to contradict the name). A
 ///   different-bundle same-name app is a different app.
+///   And only a locked downloadable blank-bundle name
+///   listing proves recovery: a locked undownloadable
+///   listing beside a free downloadable same-name twin is
+///   the still-locked target beside its free twin, and a
+///   free listing was downloadable before any unlock, so
+///   it proves nothing either way.
 /// The out params report the resolved target presence and
 /// whether any locked-flagged app is present, for the
 /// preflight's is-this-source gate.
@@ -144,6 +150,34 @@ BOOL LCUpdaterUnlockRecoveryShouldMarkForAppFacts(
     NSString * _Nullable targetName,
     BOOL * _Nullable outTargetPresent,
     BOOL * _Nullable outAnyLockedPresent);
+
+/// Post-unlock rebind choice: after redeem/recovery the
+/// source is refreshed and the app the user tapped must be
+/// re-found in the refreshed library before anything is
+/// installed. Each candidate fact is a dictionary with
+/// `locked` / `exactSource` / `usable` NSNumber bools
+/// (usable = has a policy-allowed download version, the
+/// tapped version when one was preferred). Returns the
+/// chosen candidate index, or -1 to install nothing.
+/// - Bundle-ID match (nameOnlyMatch NO): identity is
+///   exact, so the first usable candidate wins, exact-
+///   source spellings preferred.
+/// - Name-only match (blank bundle ID): same-name twins
+///   are different apps until proven otherwise. The
+///   locked-flagged usable candidate is the unlocked
+///   target (lock flag kept, downloadURL filled) and is
+///   preferred over a free downloadable twin, which must
+///   never be installed in its place; a locked candidate
+///   that is not usable beside only free usable twins
+///   likewise installs nothing. With no locked
+///   candidate at all (lock flag dropped on unlock) a single
+///   usable candidate wins; several usable candidates —
+///   or several locked ones — are ambiguous and refused
+///   (-1) unless exactly one of them is from the exact
+///   configured source spelling, which disambiguates.
+NSInteger LCUpdaterUnlockRebindCandidateIndex(
+    NSArray<NSDictionary *> * _Nullable candidateFacts,
+    BOOL nameOnlyMatch);
 
 /// Build the redeem URL: unlockURL may already end in "udid=" (the
 /// common shape), carry other query items, or have no query at all.

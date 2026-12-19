@@ -52,7 +52,12 @@ BOOL LCUpdaterBadgeKeyIsSelfPlugin(NSString *relativePath,
 /// site rainhuih.github.io/LCAppUpdater…, and recursing
 /// into an http(s) URL embedded in the path (proxy-prefixed
 /// spellings, including percent-encoded and single-slash
-/// forms), so those spellings cannot bypass the exclusion.
+/// forms) and into the query-embedded URL of the known
+/// CORS proxies (allorigins ?url=, codetabs ?quest=,
+/// encoded or not, proxies nested in proxies included) —
+/// only those documented host + parameter pairs, so a
+/// ?url= on any other host never flags a legitimate
+/// source — so those spellings cannot bypass the exclusion.
 BOOL LCUpdaterAppMatchIsSelfPlugin(NSString *_Nullable gitHubFullName,
                                    NSString *_Nullable sourceURLString);
 
