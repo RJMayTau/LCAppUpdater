@@ -49,6 +49,9 @@ typedef NS_ENUM(NSInteger, LCUpdaterRefreshMode) {
 - (void)runBuildMode:(LCUpdaterRefreshMode)mode;
 - (NSURL *)cacheFileURLForJSONSource:(NSURL *)url;
 - (NSURL *)cacheFileURLForJSONSource:(NSURL *)url unlocked:(BOOL)unlocked;
+- (NSURL *)cacheFileURLForJSONSource:(NSURL *)url
+                       unlockedUDID:(NSString *)udid;
+- (BOOL)jsonSourceFetchIsUnlocked:(NSURL *)url;
 - (NSURL *)cacheFileURLForGitHubRepo:(LCGitHubRepo *)repo;
 - (NSString *)healthKeyForJSONURL:(NSURL *)url;
 - (void)migrateJSONSourceArtifactsFromURL:(NSURL *)droppedURL
@@ -591,6 +594,16 @@ static NSString * const kUnlockedSourcesKey = @"LCAppUpdaterUnlockedSources";
     return key.length &&
         [[self unlockedSourceKeys] containsObject:key];
 }
+/// YES only when a fetch of this source will actually carry
+/// the UDID: authorized AND a UDID is known. Authorization
+/// alone (UDID cleared/never stored) fetches the locked
+/// payload, so cache choice and unlockedFetch must key on
+/// this, never on authorization alone — otherwise the locked
+/// payload lands in the unlocked cache labeled post-unlock.
+- (BOOL)jsonSourceFetchIsUnlocked:(NSURL *)url {
+    return [self deviceUDID].length > 0 &&
+        [self isUnlockedJSONSource:url];
+}
 /// Drop the unlock authorization for these exact URLs (source
 /// removal / duplicate-merge drop), so re-adding the same URL
 /// later does not silently inherit UDID sending. Legacy canonical
@@ -640,6 +653,39 @@ static NSString * const kUnlockedSourcesKey = @"LCAppUpdaterUnlockedSources";
                                           udid:(NSString *)udid {
     NSString *trimmedUDID = [udid stringByTrimmingCharactersInSet:
         [NSCharacterSet whitespaceAndNewlineCharacterSet]];
+    NSString *previousUDID = [self deviceUDID];
+    BOOL udidChanged = trimmedUDID.length &&
+        previousUDID.length &&
+        ![previousUDID isEqualToString:trimmedUDID];
+    if (udidChanged) {
+        // Unlocked payloads are per-UDID: drop every configured
+        // source's unlocked cache under the old UDID and stop
+        // labeling current statuses as unlocked fetches, or the
+        // previous UDID's downloadURLs keep being served.
+        NSMutableSet<NSString *> *seen = [NSMutableSet set];
+        NSMutableArray<NSURL *> *urls =
+            [[self jsonSourceURLs] mutableCopy];
+        if (sourceURL) {
+            [urls addObject:sourceURL];
+        }
+        for (NSURL *url in urls) {
+            if (!url.absoluteString.length ||
+                [seen containsObject:url.absoluteString]) {
+                continue;
+            }
+            [seen addObject:url.absoluteString];
+            NSURL *cache = [self cacheFileURLForJSONSource:url
+                                              unlockedUDID:previousUDID];
+            if (cache) {
+                [[NSFileManager defaultManager]
+                    removeItemAtURL:cache error:nil];
+            }
+        }
+        for (LCSourceStatus *status in
+             self.latestSnapshot.jsonStatuses ?: @[]) {
+            status.unlockedFetch = NO;
+        }
+    }
     @synchronized (_persistLock) {
         if (trimmedUDID.length) {
             [[self defaults] setObject:trimmedUDID forKey:kDeviceUDIDKey];
@@ -753,7 +799,8 @@ static NSString * const kUnlockedSourcesKey = @"LCAppUpdaterUnlockedSources";
             [self loadJSONSource:sourceURL
                           status:status
                       forcedUDID:trimmedUDID];
-        BOOL matchingDownloadable = NO;
+        BOOL targetPresent = NO;
+        BOOL targetDownloadable = NO;
         BOOL anyLockedDownloadable = NO;
         for (LCSourceApp *app in apps ?: @[]) {
             BOOL downloadable = NO;
@@ -761,30 +808,33 @@ static NSString * const kUnlockedSourcesKey = @"LCAppUpdaterUnlockedSources";
                 // A rejected download URL is present but
                 // unusable; counting it would mark the source
                 // unlocked on a payload that cannot download.
-                if (version.downloadURL &&
-                    !version.downloadRejected) {
+                if (!version.downloadRejected &&
+                    LCUpdaterEvaluateArchiveDownloadURL(
+                        version.downloadURL,
+                        version.sourceURL ?: app.sourceURL,
+                        app.isGitHub).allowed) {
                     downloadable = YES;
                     break;
                 }
             }
-            if (!downloadable) {
-                continue;
-            }
-            if (app.locked) {
+            if (app.locked && downloadable) {
                 anyLockedDownloadable = YES;
             }
-            BOOL matches = bundleIdentifier.length
-                ? [app.bundleIdentifier
-                      caseInsensitiveCompare:bundleIdentifier] ==
-                      NSOrderedSame
-                : (appName.length &&
-                   [app.name isEqualToString:appName]);
-            if (matches) {
-                matchingDownloadable = YES;
+            // Bundle OR name: either identifier may be the one
+            // the source kept stable for the target app.
+            if (LCUpdaterUnlockTargetMatches(app.bundleIdentifier,
+                                             app.name,
+                                             bundleIdentifier,
+                                             appName)) {
+                targetPresent = YES;
+                if (downloadable) {
+                    targetDownloadable = YES;
+                }
             }
         }
         BOOL recovered = LCUpdaterUnlockRecoveryShouldMark(
-            matchingDownloadable, anyLockedDownloadable);
+            targetPresent, targetDownloadable,
+            anyLockedDownloadable);
         if (recovered) {
             [self persistUnlockAuthorizationForSourceURL:sourceURL
                                                     udid:trimmedUDID];
@@ -1888,7 +1938,8 @@ static NSString * const kSourceHealthDefaultsKey =
     return dir;
 }
 
-- (NSURL *)cacheFileURLForJSONSource:(NSURL *)url unlocked:(BOOL)unlocked {
+- (NSURL *)cacheFileURLForJSONSource:(NSURL *)url
+                       unlockedUDID:(NSString *)udid {
     if (!url.absoluteString.length) {
         return nil;
     }
@@ -1900,17 +1951,35 @@ static NSString * const kSourceHealthDefaultsKey =
     // same configured URL (downloadURLs appear only with ?udid=),
     // so they cache under different keys: a pre-unlock cache can
     // never be read back as a post-unlock result, and vice versa.
-    // The locked name is the long-standing shared one
-    // (LiveContainer's Sources page uses the same file).
-    NSString *identity = unlocked
-        ? [url.absoluteString stringByAppendingString:@"|lc-unlocked"]
+    // The unlocked key also carries a hash of the UDID the
+    // payload was fetched for, so a UDID change can never serve
+    // the previous UDID's unlocked payload. The locked name is
+    // the long-standing shared one (LiveContainer's Sources
+    // page uses the same file).
+    NSString *identity = udid.length
+        ? [NSString stringWithFormat:@"%@|lc-unlocked|%@",
+              url.absoluteString, LCSHA256Hex(udid)]
         : url.absoluteString;
     NSString *name = [NSString stringWithFormat:@"%@.json", LCSHA256Hex(identity)];
     return [dir URLByAppendingPathComponent:name];
 }
-- (NSURL *)cacheFileURLForJSONSource:(NSURL *)url {
+- (NSURL *)cacheFileURLForJSONSource:(NSURL *)url unlocked:(BOOL)unlocked {
+    // Unlocked variant only with a known UDID: without one
+    // there is no unlocked payload to read or write, and
+    // returning the locked file here would mislabel it.
+    if (unlocked && ![self deviceUDID].length) {
+        return nil;
+    }
     return [self cacheFileURLForJSONSource:url
-                                   unlocked:[self isUnlockedJSONSource:url]];
+                              unlockedUDID:unlocked
+                                  ? [self deviceUDID] : nil];
+}
+- (NSURL *)cacheFileURLForJSONSource:(NSURL *)url {
+    // Cache choice follows the actual fetch: authorized but
+    // no UDID fetches (and caches) the locked payload.
+    return [self cacheFileURLForJSONSource:url
+                                   unlocked:[self
+                                       jsonSourceFetchIsUnlocked:url]];
 }
 
 - (NSURL *)gitHubCacheDirectory {
@@ -1961,8 +2030,9 @@ static NSString * const kSourceHealthDefaultsKey =
     }
     status.usedCache = NO;
     // The cache file read above is the unlocked variant exactly
-    // when this URL is authorized, so the payload is post-unlock.
-    status.unlockedFetch = [self isUnlockedJSONSource:url];
+    // when a fetch would carry the UDID (authorized + UDID
+    // known), so only then is the payload post-unlock.
+    status.unlockedFetch = [self jsonSourceFetchIsUnlocked:url];
     // No mtime means the success time is unknown, not "now": leave
     // both nil (stored health below may still supply a real time)
     // so the row shows "never" instead of a fabricated fresh success.
@@ -2404,8 +2474,11 @@ static NSString * const kSourceHealthDefaultsKey =
                                 cachePolicy:cachePolicy
                                    response:&response error:&error];
     BOOL fromCache = NO;
+    // Cache variant from the actual unlocked-fetch bool above,
+    // never from authorization alone.
     NSURL *cacheURL = forcedUDID.length
-        ? nil : [self cacheFileURLForJSONSource:url];
+        ? nil : [self cacheFileURLForJSONSource:url
+                                       unlocked:unlocked];
     if (response && response.statusCode >= 400) {
         error = [self errorWithCode:response.statusCode
                          messageKey:@"HTTP %ld"
@@ -2576,9 +2649,9 @@ static NSString * const kSourceHealthDefaultsKey =
         [rawDataForCache writeToURL:cacheURL atomically:YES];
     }
     status.usedCache = fromCache;
-    // fromCache here reads the unlocked cache file when unlocked
-    // (cacheFileURLForJSONSource: is unlock-state keyed), so both
-    // paths are genuinely post-unlock payloads.
+    // `unlocked` requires a known UDID (or the forced recovery
+    // UDID), and the cache file above was chosen by that same
+    // bool, so both paths are genuinely post-unlock payloads.
     status.unlockedFetch = unlocked;
     status.lastRefresh = [NSDate date];
     if (fromCache) {
@@ -3311,7 +3384,7 @@ static NSString * const kSourceHealthDefaultsKey =
         }
         if (!forced) {
             LCSourceStatus *cached = previous[LCUpdaterCanonicalArchiveURLString(url) ?: @""];
-            if ([self isUnlockedJSONSource:url] && cached &&
+            if ([self jsonSourceFetchIsUnlocked:url] && cached &&
                 !cached.unlockedFetch) {
                 // Redeemed since that status was fetched: it is the
                 // locked payload, however fresh, and must not be

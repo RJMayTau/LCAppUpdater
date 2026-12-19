@@ -32,8 +32,11 @@ void LCUpdaterSetNotifyUpdatesEnabled(BOOL enabled);
 /// ours, and responses/settings open forward to it.
 void LCUpdaterInstallUpdateNotificationDelegate(void);
 
-/// Current authorization: authorized (alerts allowed) and whether
-/// the user has determined it at all. Completion on the main queue.
+/// Current authorization: authorized means presentable
+/// (authorized/provisional/ephemeral AND a banner, Notification
+/// Center or lock-screen surface enabled, provisional counting
+/// alone) and whether the user has determined it at all.
+/// Completion on the main queue.
 /// The Settings toggle reflects this instead of diverging from it.
 void LCUpdaterUpdateNotificationAuthorization(
     void (^completion)(BOOL authorized, BOOL determined));

@@ -41,7 +41,11 @@ BOOL LCUpdaterBadgeKeyIsSelfPlugin(NSString *relativePath,
 /// repo added/bound as an app source). The self-update check already
 /// announces it separately, so it must not also count as an app update
 /// in notifications. Name alone is not enough (another app could share
-/// it); the repo identity must match.
+/// it); the repo identity must match. URL identity is parsed from
+/// host + percent-decoded path (case-insensitive), recognizing
+/// github.com (any port), api.github.com/repos/…,
+/// raw.githubusercontent.com/… and jsDelivr /gh/… mirrors, so
+/// those spellings cannot bypass the exclusion.
 BOOL LCUpdaterAppMatchIsSelfPlugin(NSString *_Nullable gitHubFullName,
                                    NSString *_Nullable sourceURLString);
 

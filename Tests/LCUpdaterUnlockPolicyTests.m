@@ -160,13 +160,34 @@ int main(void) {
                       @"https://example.com/unlock.php?udid="],
               @"relative unlockURL resolves against https variant");
 
-        // UDID-only recovery decision.
-        Check(LCUpdaterUnlockRecoveryShouldMark(YES, NO),
+        // UDID-only recovery decision: target downloadable is
+        // the proof; another locked app downloadable only
+        // proves it when the target is absent.
+        Check(LCUpdaterUnlockRecoveryShouldMark(YES, YES, NO),
               @"recovery marks when target app downloadable");
-        Check(LCUpdaterUnlockRecoveryShouldMark(NO, YES),
-              @"recovery marks when a locked app downloadable");
-        Check(!LCUpdaterUnlockRecoveryShouldMark(NO, NO),
+        Check(LCUpdaterUnlockRecoveryShouldMark(NO, NO, YES),
+              @"recovery marks on locked app when target absent");
+        Check(!LCUpdaterUnlockRecoveryShouldMark(YES, NO, YES),
+              @"present locked target not marked on other app");
+        Check(!LCUpdaterUnlockRecoveryShouldMark(YES, NO, NO),
               @"recovery marks nothing while still locked");
+        Check(!LCUpdaterUnlockRecoveryShouldMark(NO, NO, NO),
+              @"recovery marks nothing on empty payload");
+        // Target match is bundle OR name.
+        Check(LCUpdaterUnlockTargetMatches(
+                  @"Com.Example.App", @"Other",
+                  @"com.example.app", @"Example"),
+              @"target matches by bundle alone");
+        Check(LCUpdaterUnlockTargetMatches(
+                  @"com.renamed", @" example ",
+                  @"com.example.app", @"Example"),
+              @"target matches by name alone");
+        Check(!LCUpdaterUnlockTargetMatches(
+                  @"com.renamed", @"Other",
+                  @"com.example.app", @"Example"),
+              @"target matches neither identifier");
+        Check(!LCUpdaterUnlockTargetMatches(nil, nil, nil, nil),
+              @"blank target matches nothing");
 
         Check(LCUpdaterPayURLIsAllowed(
             [NSURL URLWithString:@"https://pay.example.com/buy"]), @"https pay allowed");

@@ -116,6 +116,36 @@ int main(void) {
             !LCUpdaterAppMatchIsSelfPlugin(nil,
                 @"https://github.com/RainHuih/LCAppUpdater2/releases"),
             @"similar repo name counts");
+        // Mirror/port/encoding spellings of the plugin's own
+        // repo cannot bypass the exclusion.
+        for (NSString *url in @[
+                 @"https://raw.githubusercontent.com/RainHuih/LCAppUpdater/main/source.json",
+                 @"https://cdn.jsdelivr.net/gh/RainHuih/LCAppUpdater@main/source.json",
+                 @"https://fastly.jsdelivr.net/gh/rainhuih/lcappupdater/source.json",
+                 @"https://github.com:443/RainHuih/LCAppUpdater/releases",
+                 @"https://api.github.com/repos/RainHuih/LCAppUpdater/releases",
+                 @"https://github.com/%52ainHuih/LCApp%55pdater/releases",
+                 @"github.com/RainHuih/LCAppUpdater",
+                 @"https://www.github.com/RainHuih/LCAppUpdater.git",
+             ]) {
+            failures += LCExpect(
+                LCUpdaterAppMatchIsSelfPlugin(nil, url),
+                [NSString stringWithFormat:
+                    @"self repo spelling excluded: %@", url]);
+        }
+        for (NSString *url in @[
+                 @"https://raw.githubusercontent.com/RainHuih/LCAppUpdater2/main/source.json",
+                 @"https://cdn.jsdelivr.net/gh/someone/LCAppUpdater@main/source.json",
+                 @"https://cdn.jsdelivr.net/npm/lcappupdater/source.json",
+                 @"https://github.com.evil.example/RainHuih/LCAppUpdater",
+                 @"https://example.com/RainHuih/LCAppUpdater",
+                 @"https://api.github.com/users/RainHuih/LCAppUpdater",
+             ]) {
+            failures += LCExpect(
+                !LCUpdaterAppMatchIsSelfPlugin(nil, url),
+                [NSString stringWithFormat:
+                    @"non-self spelling counts: %@", url]);
+        }
 
         // Aggregation across a mixed cache.
         failures += LCExpect(

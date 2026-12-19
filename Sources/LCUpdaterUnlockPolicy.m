@@ -217,9 +217,30 @@ NSURL *LCUpdaterUnlockFetchURL(NSURL *url, NSString *udid) {
 }
 
 BOOL LCUpdaterUnlockRecoveryShouldMark(
-    BOOL matchingAppDownloadable,
+    BOOL targetAppPresent,
+    BOOL targetAppDownloadable,
     BOOL anyLockedAppDownloadable) {
-    return matchingAppDownloadable || anyLockedAppDownloadable;
+    if (targetAppDownloadable) {
+        return YES;
+    }
+    return !targetAppPresent && anyLockedAppDownloadable;
+}
+
+BOOL LCUpdaterUnlockTargetMatches(NSString *appBundleIdentifier,
+                                  NSString *appName,
+                                  NSString *bundleIdentifier,
+                                  NSString *targetName) {
+    NSString *appBundle = LCUpdaterTrimmed(appBundleIdentifier);
+    NSString *bundle = LCUpdaterTrimmed(bundleIdentifier);
+    if (appBundle.length && bundle.length &&
+        [appBundle caseInsensitiveCompare:bundle] ==
+            NSOrderedSame) {
+        return YES;
+    }
+    NSString *name = LCUpdaterTrimmed(appName);
+    NSString *target = LCUpdaterTrimmed(targetName);
+    return name.length && target.length &&
+        [name caseInsensitiveCompare:target] == NSOrderedSame;
 }
 
 NSURL *LCUpdaterUnlockRedeemURL(NSURL *unlockURL, NSString *udid, NSString *code) {

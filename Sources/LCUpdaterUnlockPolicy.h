@@ -62,14 +62,26 @@ NSString * _Nullable LCUpdaterUnlockAuthorizationKeyForSourceURL(
 NSURL * _Nullable LCUpdaterUnlockFetchURL(NSURL * _Nullable url,
                                           NSString * _Nullable udid);
 
-/// Recovery decision for a UDID-only check (no code): mark the
-/// source unlocked when the ?udid= fetch shows the target app
-/// downloadable, or any still-locked-flagged app downloadable
-/// (the server authorized this UDID; a free app being
-/// downloadable proves nothing).
+/// Recovery decision for a UDID-only check (no code): the
+/// target app downloadable is the proof. Another
+/// still-locked-flagged app downloadable only proves it when
+/// the target app is absent from the payload (renamed/removed
+/// listing); a present-but-still-locked target is not marked
+/// unlocked on another app's evidence. A free app being
+/// downloadable proves nothing either way.
 BOOL LCUpdaterUnlockRecoveryShouldMark(
-    BOOL matchingAppDownloadable,
+    BOOL targetAppPresent,
+    BOOL targetAppDownloadable,
     BOOL anyLockedAppDownloadable);
+
+/// Whether a source app is the unlock target: bundle ID match
+/// OR name match (either identifier may be the one the source
+/// kept stable; both blank matches nothing). Trimmed,
+/// case-insensitive.
+BOOL LCUpdaterUnlockTargetMatches(NSString * _Nullable appBundleIdentifier,
+                                  NSString * _Nullable appName,
+                                  NSString * _Nullable bundleIdentifier,
+                                  NSString * _Nullable targetName);
 
 /// Build the redeem URL: unlockURL may already end in "udid=" (the
 /// common shape), carry other query items, or have no query at all.

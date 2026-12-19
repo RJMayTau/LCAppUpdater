@@ -566,6 +566,136 @@ int main(void) {
                   @[@"follow:com.example.app|v2.0|20"]),
               "new version fires past follow store");
 
+        // Suffix respellings the comparator equates dedupe to
+        // one identity: case, ':' separator, de-zeroed suffix
+        // numeric runs, non-numeric case.
+        CHECK([LCUpdaterFollowNotificationIdentifier(
+                  @"com.example.app", @"2.0-Beta", nil)
+                  isEqualToString:
+                      LCUpdaterFollowNotificationIdentifier(
+                          @"com.example.app", @"v2.0:beta", nil)],
+              "Beta / v2.0:beta respelling is one identity");
+        CHECK([LCUpdaterFollowNotificationIdentifier(
+                  @"com.example.app", @"2.0-beta01", nil)
+                  isEqualToString:
+                      LCUpdaterFollowNotificationIdentifier(
+                          @"com.example.app", @"2.0-Beta1", nil)],
+              "beta01 / Beta1 respelling is one identity");
+        CHECK([LCUpdaterFollowNotificationIdentifier(
+                  @"com.example.app", @"Beta", nil)
+                  isEqualToString:
+                      LCUpdaterFollowNotificationIdentifier(
+                          @"com.example.app", @"beta", nil)],
+              "non-numeric version case is one identity");
+        CHECK(LCUpdaterPriorityFollowCandidates(
+                  @[Candidate(@"com.example.app", @"2.0-beta1",
+                              nil, YES, NO)],
+                  followed, @{},
+                  @[@"follow:com.example.app|v2.0:beta01|"])
+                  .count == 0,
+              "stored respelled suffix mark dedupes");
+
+        // Source-only selection across ALL versions: a hotfix
+        // dated after a major does not hide the major, and a
+        // locked newest does not hide an older downloadable
+        // version in the same app.
+        LCUpdaterFollowSourceVersion *(^sourceVersion)(
+            NSString *, NSString *, BOOL) =
+            ^LCUpdaterFollowSourceVersion *(NSString *version,
+                                            NSString *build,
+                                            BOOL downloadable) {
+            LCUpdaterFollowSourceVersion *entry =
+                [[LCUpdaterFollowSourceVersion alloc] init];
+            entry.bundleIdentifier = @"com.example.app";
+            entry.appName = @"Example";
+            entry.version = version;
+            entry.buildVersion = build;
+            entry.downloadable = downloadable;
+            return entry;
+        };
+        LCUpdaterFollowSourceSelection *hotfixSelection =
+            LCUpdaterSelectFollowSourceVersions(@[
+                sourceVersion(@"2.0.1", nil, YES),
+                sourceVersion(@"3.0", nil, YES),
+                sourceVersion(@"2.0", nil, YES),
+            ]);
+        CHECK([hotfixSelection.newestDownloadable.version
+                  isEqualToString:@"3.0"] &&
+              [hotfixSelection.newestOverall.version
+                  isEqualToString:@"3.0"],
+              "major selected over later-dated hotfix");
+        LCUpdaterFollowSourceSelection *lockedSelection =
+            LCUpdaterSelectFollowSourceVersions(@[
+                sourceVersion(@"3.0", nil, NO),
+                sourceVersion(@"2.1", nil, YES),
+                sourceVersion(@"2.0", nil, YES),
+            ]);
+        CHECK([lockedSelection.newestDownloadable.version
+                  isEqualToString:@"2.1"] &&
+              [lockedSelection.newestOverall.version
+                  isEqualToString:@"3.0"],
+              "locked newest keeps older downloadable selectable");
+        CHECK(LCUpdaterSelectFollowSourceVersions(@[
+                  sourceVersion(@"", nil, YES)])
+                  .newestOverall == nil,
+              "blank versions never select");
+
+        // Binding equivalence: installed X bound to source
+        // bundle Y is one app. Following Y priority-alerts the
+        // installed X candidate once and excludes it from the
+        // ordinary set; a mark under either identity dedupes.
+        NSArray *equivalents = LCUpdaterFollowEquivalentBundleKeys(
+            @"Com.Example.X",
+            @[@[@"com.example.x", @"com.example.y"],
+              @[@"com.example.y", @"com.example.z"],
+              @[@"com.other", @"com.else"]]);
+        CHECK(([equivalents isEqual:@[@"com.example.x",
+                                       @"com.example.y",
+                                       @"com.example.z"]]),
+              "binding equivalents close transitively");
+        NSDictionary *followedY = @{
+            @"com.example.y": @{@"appName": @"Example"},
+        };
+        LCUpdaterFollowCandidate *boundInstalled =
+            Candidate(@"com.example.x", @"2.0", nil, YES, NO);
+        boundInstalled.aliasBundleIdentifiers =
+            @[@"com.example.y"];
+        CHECK(LCUpdaterPriorityFollowCandidates(
+                  @[boundInstalled], followedY, @{}, @[]).count == 1,
+              "following source bundle alerts bound installed app");
+        CHECK(LCUpdaterOrdinaryVisibleAppIdentifiers(
+                  @[boundInstalled], followedY).count == 0,
+              "bound followed app excluded from ordinary set");
+        CHECK(LCUpdaterPriorityFollowCandidates(
+                  @[boundInstalled], followedY, @{},
+                  @[@"follow:com.example.y|2.0|"]).count == 0,
+              "alias dedupe mark suppresses bound candidate");
+        CHECK(([LCUpdaterPendingAppIdentifiers(@[boundInstalled])
+                  isEqual:@[@"app:com.example.x|2.0|",
+                             @"app:com.example.y|2.0|"]]),
+              "pending keeps marks under both identities");
+
+        // Presentable: authorized with every surface off does
+        // not post; any surface, or provisional, does.
+        CHECK(!LCUpdaterNotificationSettingsPresentable(
+                  YES, NO, NO, NO, NO),
+              "authorized with all surfaces off not presentable");
+        CHECK(LCUpdaterNotificationSettingsPresentable(
+                  YES, NO, YES, NO, NO),
+              "banner surface presentable");
+        CHECK(LCUpdaterNotificationSettingsPresentable(
+                  YES, NO, NO, YES, NO),
+              "notification center surface presentable");
+        CHECK(LCUpdaterNotificationSettingsPresentable(
+                  YES, NO, NO, NO, YES),
+              "lock screen surface presentable");
+        CHECK(LCUpdaterNotificationSettingsPresentable(
+                  YES, YES, NO, NO, NO),
+              "provisional delivery presentable alone");
+        CHECK(!LCUpdaterNotificationSettingsPresentable(
+                  NO, YES, YES, YES, YES),
+              "unauthorized never presentable");
+
         if (failures) {
             NSLog(@"%d follow policy test(s) failed", failures);
             return 1;

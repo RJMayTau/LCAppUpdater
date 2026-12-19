@@ -54,6 +54,70 @@ BOOL LCUpdaterFollowedAppsContain(
 BOOL LCUpdaterFollowEntryVisible(NSString * _Nullable bundleIdentifier,
                                  BOOL selfPlugin);
 
+/// Equivalent bundle keys for one app under manual source
+/// bindings: installed X bound to a source listing bundle Y is
+/// the same app under both IDs, so following either must behave
+/// as following the app (never double-notify, never show Follow
+/// on the other identity's page). `bindingPairs` holds
+/// two-element arrays of bundle IDs (any spelling); the result
+/// is the transitive closure containing `bundleIdentifier`'s
+/// key, sorted, or empty when it has no key.
+NSArray<NSString *> *LCUpdaterFollowEquivalentBundleKeys(
+    NSString * _Nullable bundleIdentifier,
+    NSArray<NSArray<NSString *> *> * _Nullable bindingPairs);
+
+/// Whether a notification can actually be seen under the
+/// current system settings: authorized (authorized /
+/// provisional / ephemeral) AND at least one presentation
+/// surface enabled — provisional delivery counts on its own
+/// (quiet Notification Center delivery), otherwise a banner
+/// (alert), Notification Center, or lock-screen entry must be
+/// on. Authorized with every surface off must not post (and
+/// must not burn dedupe): the alert would be recorded unseen.
+BOOL LCUpdaterNotificationSettingsPresentable(
+    BOOL authorized, BOOL provisional, BOOL alertEnabled,
+    BOOL notificationCenterEnabled, BOOL lockScreenEnabled);
+
+/// One source version reduced to what source-only follow
+/// selection needs. `downloadable` is per-version: the owning
+/// source app is not locked and this version's download passes
+/// the download-URL policy (a locked app's older version, or a
+/// rejected download on the newest version, must not hide a
+/// downloadable version elsewhere in the list).
+@interface LCUpdaterFollowSourceVersion : NSObject
+@property (nonatomic, copy) NSString *bundleIdentifier;
+/// Other bundle IDs naming this same app through a manual
+/// source binding (installed X bound to source bundle Y).
+/// Following, dedupe, baseline and ordinary exclusion all
+/// resolve through the aliases, so following Y alerts the
+/// installed X update once (never also ordinarily / as a
+/// source-only app), and a version announced under one
+/// identity dedupes under the other.
+@property (nonatomic, copy, nullable)
+    NSArray<NSString *> *aliasBundleIdentifiers;
+@property (nonatomic, copy) NSString *appName;
+@property (nonatomic, copy) NSString *version;
+@property (nonatomic, copy, nullable) NSString *buildVersion;
+@property (nonatomic, assign) BOOL downloadable;
+@end
+
+/// Newest source versions by the shared version comparator
+/// across ALL versions of every matching source app — never
+/// just each app's date-ordered latestVersion, where a hotfix
+/// published after a major (or a locked newest) hides the
+/// major / an older downloadable version.
+@interface LCUpdaterFollowSourceSelection : NSObject
+/// Newest downloadable version, or nil when none downloads.
+@property (nonatomic, strong, nullable)
+    LCUpdaterFollowSourceVersion *newestDownloadable;
+/// Newest version overall, downloadable or not.
+@property (nonatomic, strong, nullable)
+    LCUpdaterFollowSourceVersion *newestOverall;
+@end
+
+LCUpdaterFollowSourceSelection *LCUpdaterSelectFollowSourceVersions(
+    NSArray<LCUpdaterFollowSourceVersion *> * _Nullable versions);
+
 /// One app update reduced to what notification partitioning needs.
 /// Installed candidates come from snapshot update matches;
 /// not-installed candidates are the newest source version of a
@@ -61,6 +125,15 @@ BOOL LCUpdaterFollowEntryVisible(NSString * _Nullable bundleIdentifier,
 /// alerts on new source versions even before it is installed).
 @interface LCUpdaterFollowCandidate : NSObject
 @property (nonatomic, copy) NSString *bundleIdentifier;
+/// Other bundle IDs naming this same app through a manual
+/// source binding (installed X bound to source bundle Y).
+/// Following, dedupe, baseline and ordinary exclusion all
+/// resolve through the aliases, so following Y alerts the
+/// installed X update once (never also ordinarily / as a
+/// source-only app), and a version announced under one
+/// identity dedupes under the other.
+@property (nonatomic, copy, nullable)
+    NSArray<NSString *> *aliasBundleIdentifiers;
 @property (nonatomic, copy) NSString *appName;
 @property (nonatomic, copy) NSString *version;
 @property (nonatomic, copy, nullable) NSString *buildVersion;
@@ -87,7 +160,10 @@ BOOL LCUpdaterFollowEntryVisible(NSString * _Nullable bundleIdentifier,
 /// trimmed, a leading "v" before a digit dropped, numeric
 /// components de-zeroed and trailing zero components dropped
 /// (version keeps at least two components, so "v2.0", "2" and
-/// "2.0.0" are all "2.0"; build "020.0" is "20"). A respelling
+/// "2.0.0" are all "2.0"; build "020.0" is "20"), and the
+/// suffix lowercased with its numeric runs de-zeroed behind a
+/// "-" separator ("2.0-Beta", "v2.0:beta" and "2.0-beta01" are
+/// "2.0-beta" / "2.0-beta1"). A respelling
 /// of the same version therefore dedupes instead of
 /// re-notifying, and a stored legacy mark in any of those
 /// spellings canonicalizes to the same identity. Build is kept

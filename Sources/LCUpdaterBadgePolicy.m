@@ -28,26 +28,103 @@ BOOL LCUpdaterBadgeKeyIsSelfPlugin(NSString *relativePath,
         [base isEqualToString:@"lcappupdater.dylib.disabled"];
 }
 
+/// Percent-decoded, lowercased path components of a source URL.
+/// Parsing host + path (instead of substring-matching the raw
+/// string) is what closes the spellings that used to bypass
+/// the self-plugin exclusion: an explicit port
+/// (github.com:443/…), percent-encoded owner/repo
+/// (%52ainHuih/…), and the raw/jsDelivr mirrors of the repo.
+/// A schemeless "github.com/owner/repo" still parses.
+static NSArray<NSString *> *LCUpdaterDecodedPathComponents(
+    NSString *urlString, NSString **outHost) {
+    NSString *text = [urlString
+        stringByTrimmingCharactersInSet:
+            [NSCharacterSet whitespaceAndNewlineCharacterSet]];
+    if (!text.length) {
+        return @[];
+    }
+    NSURL *url = [NSURL URLWithString:text];
+    if (!url.host.length && ![text containsString:@"://"]) {
+        url = [NSURL URLWithString:
+            [@"https://" stringByAppendingString:text]];
+    }
+    if (outHost) {
+        *outHost = url.host.lowercaseString ?: @"";
+    }
+    NSString *path = url.path ?: @"";
+    NSString *decoded =
+        [path stringByRemovingPercentEncoding] ?: path;
+    NSMutableArray<NSString *> *components = [NSMutableArray array];
+    for (NSString *component in
+         [decoded componentsSeparatedByString:@"/"]) {
+        if (component.length) {
+            [components addObject:component.lowercaseString];
+        }
+    }
+    return components;
+}
+
+/// Repo path component, normalized: a jsDelivr "@version"
+/// suffix and a ".git" suffix are not part of the repo name;
+/// anything else (LCAppUpdater2, LCAppUpdater.json) is a
+/// different repo and must not match.
+static NSString *LCUpdaterNormalizedRepoComponent(
+    NSString *component) {
+    NSString *repo = component ?: @"";
+    NSRange at = [repo rangeOfString:@"@"];
+    if (at.location != NSNotFound) {
+        repo = [repo substringToIndex:at.location];
+    }
+    if ([repo hasSuffix:@".git"]) {
+        repo = [repo substringToIndex:repo.length - 4];
+    }
+    return repo;
+}
+
+static BOOL LCUpdaterComponentsNameSelfRepo(
+    NSArray<NSString *> *components, NSUInteger ownerIndex) {
+    if (components.count <= ownerIndex + 1) {
+        return NO;
+    }
+    return [components[ownerIndex]
+               isEqualToString:@"rainhuih"] &&
+        [LCUpdaterNormalizedRepoComponent(
+             components[ownerIndex + 1])
+            isEqualToString:@"lcappupdater"];
+}
+
 BOOL LCUpdaterAppMatchIsSelfPlugin(NSString *gitHubFullName,
                                    NSString *sourceURLString) {
     NSString *repo = [gitHubFullName stringByTrimmingCharactersInSet:
         [NSCharacterSet whitespaceAndNewlineCharacterSet]].lowercaseString;
-    if ([repo isEqualToString:@"rainhuih/lcappupdater"]) {
+    if ([repo isEqualToString:@"rainhuih/lcappupdater"] ||
+        [repo isEqualToString:@"rainhuih/lcappupdater.git"]) {
         return YES;
     }
-    NSString *url = sourceURLString.lowercaseString ?: @"";
-    // Boundary after the repo name so RainHuih/LCAppUpdater2 (a
-    // different repo) is not mistaken for the plugin itself.
-    for (NSString *needle in @[@"github.com/rainhuih/lcappupdater",
-                               @"api.github.com/repos/rainhuih/lcappupdater"]) {
-        NSRange range = [url rangeOfString:needle];
-        if (range.location == NSNotFound) { continue; }
-        NSUInteger end = NSMaxRange(range);
-        if (end >= url.length) { return YES; }
-        unichar next = [url characterAtIndex:end];
-        if (next == '/' || next == '.' || next == '?' || next == '#') {
-            return YES;
-        }
+    NSString *host = nil;
+    NSArray<NSString *> *components =
+        LCUpdaterDecodedPathComponents(sourceURLString, &host);
+    if (!host.length || components.count < 2) {
+        return NO;
+    }
+    if ([host isEqualToString:@"github.com"] ||
+        [host isEqualToString:@"www.github.com"] ||
+        [host isEqualToString:@"raw.githubusercontent.com"] ||
+        [host isEqualToString:@"raw.github.com"] ||
+        [host isEqualToString:@"codeload.github.com"]) {
+        // /<owner>/<repo>/…
+        return LCUpdaterComponentsNameSelfRepo(components, 0);
+    }
+    if ([host isEqualToString:@"api.github.com"]) {
+        // /repos/<owner>/<repo>/…
+        return [components[0] isEqualToString:@"repos"] &&
+            LCUpdaterComponentsNameSelfRepo(components, 1);
+    }
+    if ([host isEqualToString:@"cdn.jsdelivr.net"] ||
+        [host hasSuffix:@".jsdelivr.net"]) {
+        // /gh/<owner>/<repo>@<version>/…
+        return [components[0] isEqualToString:@"gh"] &&
+            LCUpdaterComponentsNameSelfRepo(components, 1);
     }
     return NO;
 }

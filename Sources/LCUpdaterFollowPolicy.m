@@ -121,6 +121,97 @@ BOOL LCUpdaterFollowEntryVisible(NSString *bundleIdentifier,
         LCUpdaterFollowBundleKey(bundleIdentifier).length > 0;
 }
 
+NSArray<NSString *> *LCUpdaterFollowEquivalentBundleKeys(
+    NSString *bundleIdentifier,
+    NSArray<NSArray<NSString *> *> *bindingPairs) {
+    NSString *key = LCUpdaterFollowBundleKey(bundleIdentifier);
+    if (!key) {
+        return @[];
+    }
+    NSMutableSet<NSString *> *equivalents =
+        [NSMutableSet setWithObject:key];
+    // Transitive closure: X bound to Y and Y bound to Z makes
+    // all three one app. Pairs are few (manual bindings), so
+    // rescanning until stable is fine.
+    BOOL grew = YES;
+    while (grew) {
+        grew = NO;
+        for (id pair in bindingPairs ?: @[]) {
+            if (![pair isKindOfClass:[NSArray class]] ||
+                [(NSArray *)pair count] != 2) {
+                continue;
+            }
+            NSString *a = LCUpdaterFollowBundleKey(pair[0]);
+            NSString *b = LCUpdaterFollowBundleKey(pair[1]);
+            if (!a || !b || [a isEqualToString:b]) {
+                continue;
+            }
+            if ([equivalents containsObject:a] &&
+                ![equivalents containsObject:b]) {
+                [equivalents addObject:b];
+                grew = YES;
+            } else if ([equivalents containsObject:b] &&
+                       ![equivalents containsObject:a]) {
+                [equivalents addObject:a];
+                grew = YES;
+            }
+        }
+    }
+    return [equivalents.allObjects
+        sortedArrayUsingSelector:@selector(compare:)];
+}
+
+BOOL LCUpdaterNotificationSettingsPresentable(
+    BOOL authorized, BOOL provisional, BOOL alertEnabled,
+    BOOL notificationCenterEnabled, BOOL lockScreenEnabled) {
+    return authorized && (provisional || alertEnabled ||
+                          notificationCenterEnabled ||
+                          lockScreenEnabled);
+}
+
+@implementation LCUpdaterFollowSourceVersion
+@end
+
+@implementation LCUpdaterFollowSourceSelection
+@end
+
+LCUpdaterFollowSourceSelection *LCUpdaterSelectFollowSourceVersions(
+    NSArray<LCUpdaterFollowSourceVersion *> *versions) {
+    LCUpdaterFollowSourceSelection *selection =
+        [[LCUpdaterFollowSourceSelection alloc] init];
+    for (id entry in versions ?: @[]) {
+        if (![entry isKindOfClass:
+                [LCUpdaterFollowSourceVersion class]]) {
+            continue;
+        }
+        LCUpdaterFollowSourceVersion *candidate =
+            (LCUpdaterFollowSourceVersion *)entry;
+        if (!LCUpdaterFollowTrimmedName(candidate.version)) {
+            continue;
+        }
+        // Strictly-descending replacement: ties keep the first
+        // source's spelling, matching the previous selection.
+        if (!selection.newestOverall ||
+            LCUpdaterVersionCompare(
+                candidate.version, candidate.buildVersion,
+                selection.newestOverall.version,
+                selection.newestOverall.buildVersion)
+                == NSOrderedDescending) {
+            selection.newestOverall = candidate;
+        }
+        if (candidate.downloadable &&
+            (!selection.newestDownloadable ||
+             LCUpdaterVersionCompare(
+                 candidate.version, candidate.buildVersion,
+                 selection.newestDownloadable.version,
+                 selection.newestDownloadable.buildVersion)
+                 == NSOrderedDescending)) {
+            selection.newestDownloadable = candidate;
+        }
+    }
+    return selection;
+}
+
 @implementation LCUpdaterFollowCandidate
 @end
 
@@ -212,11 +303,15 @@ static NSString *LCUpdaterIdentityFromComponents(
 /// zero components drop (a version keeps at least two
 /// components, a build at least one, so "v2.0" / "2" / "2.0.0"
 /// are all "2.0" and build "020.0" is "20"), and a clean
-/// suffix is lowercased behind "-" ("2.0-Beta" is "2.0-beta").
-/// Anything else (non-numeric text, a suffix carrying identity
-/// separators or other punctuation) keeps its exact trimmed
-/// spelling, so crafted components neither collide with a
-/// different update nor change shape under normalization.
+/// suffix is lowercased behind "-" with its numeric runs
+/// de-zeroed ("2.0-Beta" and "v2.0:beta" are "2.0-beta",
+/// "2.0-beta01" is "2.0-beta1") — the comparator equates
+/// those respellings, so dedupe must too. Non-numeric text
+/// lowercases ("Beta" is "beta"). Anything else (a suffix
+/// carrying identity separators or other punctuation) keeps
+/// its exact trimmed spelling, so crafted components neither
+/// collide with a different update nor change shape under
+/// normalization.
 static NSString *LCUpdaterNormalizedVersionComponent(
     NSString *value, BOOL isBuild) {
     NSString *text = LCUpdaterFollowTrimmedName(value) ?: @"";
@@ -234,7 +329,10 @@ static NSString *LCUpdaterNormalizedVersionComponent(
     }
     unichar first = [text characterAtIndex:0];
     if (first < '0' || first > '9') {
-        return text;
+        // Non-numeric version/build ("Beta"): case is not
+        // identity, matching the comparator's lowercased
+        // suffix comparison.
+        return text.lowercaseString;
     }
     NSMutableArray<NSString *> *components =
         [NSMutableArray array];
@@ -283,14 +381,43 @@ static NSString *LCUpdaterNormalizedVersionComponent(
             characterSetWithCharactersInString:
                 @"abcdefghijklmnopqrstuvwxyz"
                 @"ABCDEFGHIJKLMNOPQRSTUVWXYZ"
-                @"0123456789.-+_ "];
+                @"0123456789.-+_: "];
         if ([rest rangeOfCharacterFromSet:
                 [clean invertedSet]].location != NSNotFound) {
             return LCUpdaterFollowTrimmedName(value) ?: @"";
         }
-        suffix = [[rest stringByTrimmingCharactersInSet:
+        NSString *lowered = [[rest stringByTrimmingCharactersInSet:
             [NSCharacterSet characterSetWithCharactersInString:
-                @".-+_ "]] lowercaseString];
+                @".-+_: "]] lowercaseString];
+        // De-zero numeric runs in the suffix: the comparator's
+        // numeric suffix search equates "beta01" and "beta1",
+        // so the identity must too.
+        NSMutableString *dezeroed = [NSMutableString string];
+        NSUInteger j = 0;
+        while (j < lowered.length) {
+            unichar ch = [lowered characterAtIndex:j];
+            if (ch < '0' || ch > '9') {
+                [dezeroed appendFormat:@"%C", ch];
+                j++;
+                continue;
+            }
+            NSUInteger start = j;
+            while (j < lowered.length) {
+                unichar digit = [lowered characterAtIndex:j];
+                if (digit < '0' || digit > '9') {
+                    break;
+                }
+                j++;
+            }
+            NSString *run = [lowered substringWithRange:
+                NSMakeRange(start, j - start)];
+            while (run.length > 1 &&
+                   [run characterAtIndex:0] == '0') {
+                run = [run substringFromIndex:1];
+            }
+            [dezeroed appendString:run];
+        }
+        suffix = dezeroed;
     }
     NSUInteger minimum = isBuild ? 1 : 2;
     while (components.count > minimum &&
@@ -578,6 +705,36 @@ static BOOL LCUpdaterIdentifierSetContainsUpdate(
     return NO;
 }
 
+/// Every bundle key naming a candidate's app: its own plus
+/// binding aliases, canonicalized and deduped.
+static NSArray<NSString *> *LCUpdaterCandidateBundleKeys(
+    LCUpdaterFollowCandidate *candidate) {
+    NSMutableArray<NSString *> *keys = [NSMutableArray array];
+    NSString *key = LCUpdaterFollowBundleKey(
+        candidate.bundleIdentifier);
+    if (key) {
+        [keys addObject:key];
+    }
+    for (id alias in candidate.aliasBundleIdentifiers ?: @[]) {
+        NSString *aliasKey = LCUpdaterFollowBundleKey(alias);
+        if (aliasKey && ![keys containsObject:aliasKey]) {
+            [keys addObject:aliasKey];
+        }
+    }
+    return keys;
+}
+
+static BOOL LCUpdaterCandidateIsFollowed(
+    LCUpdaterFollowCandidate *candidate,
+    NSDictionary<NSString *, NSDictionary *> *followedApps) {
+    for (NSString *key in LCUpdaterCandidateBundleKeys(candidate)) {
+        if (LCUpdaterFollowedAppsContain(followedApps, key)) {
+            return YES;
+        }
+    }
+    return NO;
+}
+
 NSArray<LCUpdaterFollowCandidate *> *LCUpdaterPriorityFollowCandidates(
     NSArray<LCUpdaterFollowCandidate *> *candidates,
     NSDictionary<NSString *, NSDictionary *> *followedApps,
@@ -599,28 +756,51 @@ NSArray<LCUpdaterFollowCandidate *> *LCUpdaterPriorityFollowCandidates(
         }
         NSString *key = LCUpdaterFollowBundleKey(
             candidate.bundleIdentifier);
-        if (!key || [claimed containsObject:key] ||
-            !LCUpdaterFollowedAppsContain(followedApps, key)) {
+        NSArray<NSString *> *bundleKeys =
+            LCUpdaterCandidateBundleKeys(candidate);
+        BOOL alreadyClaimed = NO;
+        for (NSString *bundleKey in bundleKeys) {
+            if ([claimed containsObject:bundleKey]) {
+                alreadyClaimed = YES;
+                break;
+            }
+        }
+        if (!key || alreadyClaimed ||
+            !LCUpdaterCandidateIsFollowed(candidate, followedApps)) {
             continue;
         }
-        // One candidate per followed bundle per wave, claimed even
-        // when deduped/baselined so a second spelling of the same
+        // One candidate per followed app per wave, claimed under
+        // every identity (own + binding aliases) even when
+        // deduped/baselined so a second identity of the same
         // app cannot slip a duplicate past the checks below.
-        [claimed addObject:key];
+        [claimed addObjectsFromArray:bundleKeys];
         NSString *identifier = LCUpdaterFollowNotificationIdentifier(
             candidate.bundleIdentifier, candidate.version,
             candidate.buildVersion);
-        NSString *legacyIdentifier = LCUpdaterLegacyFollowIdentity(
-            @"follow", candidate.bundleIdentifier, candidate.version,
-            candidate.buildVersion);
         // Dedupe by equivalence, not exact string: a stored mark
-        // spelled "v2.0" / "2.0.0", or with the build unknown
-        // when first announced, is this same update.
-        if (!identifier ||
-            LCUpdaterIdentifierSetContainsUpdate(notified,
-                                                 identifier) ||
-            (legacyIdentifier &&
-             [notified containsObject:legacyIdentifier])) {
+        // spelled "v2.0" / "2.0.0", with the build unknown when
+        // first announced, or recorded under a binding alias of
+        // this app, is this same update.
+        BOOL alreadyNotified = !identifier;
+        for (NSString *bundleKey in bundleKeys) {
+            NSString *aliasIdentifier =
+                LCUpdaterFollowNotificationIdentifier(
+                    bundleKey, candidate.version,
+                    candidate.buildVersion);
+            NSString *legacyIdentifier =
+                LCUpdaterLegacyFollowIdentity(
+                    @"follow", bundleKey, candidate.version,
+                    candidate.buildVersion);
+            if ((aliasIdentifier &&
+                 LCUpdaterIdentifierSetContainsUpdate(
+                     notified, aliasIdentifier)) ||
+                (legacyIdentifier &&
+                 [notified containsObject:legacyIdentifier])) {
+                alreadyNotified = YES;
+                break;
+            }
+        }
+        if (alreadyNotified) {
             continue;
         }
         if (!candidate.installed) {
@@ -632,6 +812,14 @@ NSArray<LCUpdaterFollowCandidate *> *LCUpdaterPriorityFollowCandidates(
             // installed update is news even when it equals the
             // baseline: the user now has the app.)
             NSDictionary *baseline = baselines[key];
+            if (!baseline) {
+                for (NSString *bundleKey in bundleKeys) {
+                    baseline = baselines[bundleKey];
+                    if (baseline) {
+                        break;
+                    }
+                }
+            }
             NSString *baselineVersion =
                 LCUpdaterFollowTrimmedName(baseline[@"version"]);
             if (baselineVersion.length &&
@@ -659,8 +847,7 @@ NSArray<NSString *> *LCUpdaterOrdinaryVisibleAppIdentifiers(
         if (![candidate isKindOfClass:[LCUpdaterFollowCandidate class]] ||
             !candidate.installed || candidate.ignored ||
             candidate.selfPlugin ||
-            LCUpdaterFollowedAppsContain(followedApps,
-                                         candidate.bundleIdentifier)) {
+            LCUpdaterCandidateIsFollowed(candidate, followedApps)) {
             continue;
         }
         NSString *identifier = LCUpdaterOrdinaryAppIdentifier(
@@ -690,13 +877,18 @@ NSArray<NSString *> *LCUpdaterPendingAppIdentifiers(
             candidate.selfPlugin) {
             continue;
         }
-        NSString *identifier = LCUpdaterOrdinaryAppIdentifier(
-            candidate.bundleIdentifier, candidate.version,
-            candidate.buildVersion);
-        if (identifier &&
-            !LCUpdaterIdentifierSetContainsUpdate(
-                [NSSet setWithArray:identifiers], identifier)) {
-            [identifiers addObject:identifier];
+        // Pending under every identity (own + binding aliases),
+        // so a seen mark recorded under either survives pruning.
+        for (NSString *bundleKey in
+             LCUpdaterCandidateBundleKeys(candidate)) {
+            NSString *identifier = LCUpdaterOrdinaryAppIdentifier(
+                bundleKey, candidate.version,
+                candidate.buildVersion);
+            if (identifier &&
+                !LCUpdaterIdentifierSetContainsUpdate(
+                    [NSSet setWithArray:identifiers], identifier)) {
+                [identifiers addObject:identifier];
+            }
         }
     }
     return [identifiers copy];

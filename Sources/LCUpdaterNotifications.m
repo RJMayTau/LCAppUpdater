@@ -5,6 +5,7 @@
 #import "LCUpdaterBadgePolicy.h"
 #import "LCUpdaterFollowPolicy.h"
 #import "LCUpdaterBatchPolicy.h"
+#import "LCUpdaterDownloadURLPolicy.h"
 #import "LCUpdaterLocalization.h"
 #import "LCUpdaterLog.h"
 #import "LCUpdaterSelfUpdate.h"
@@ -134,17 +135,39 @@ void LCUpdaterInstallUpdateNotificationDelegate(void) {
     center.delegate = delegate;
 }
 
+/// Shared presentable check: authorized AND a presentation
+/// surface actually enabled. Authorized with banners,
+/// Notification Center and lock screen all off would post
+/// alerts nobody sees while recording dedupe, burning the
+/// announcement. Provisional (quiet) delivery counts alone.
+static BOOL LCUpdaterNotificationSettingsArePresentable(
+    UNNotificationSettings *settings) {
+    UNAuthorizationStatus status = settings.authorizationStatus;
+    BOOL authorized =
+        status == UNAuthorizationStatusAuthorized ||
+        status == UNAuthorizationStatusProvisional ||
+        status == UNAuthorizationStatusEphemeral;
+    return LCUpdaterNotificationSettingsPresentable(
+        authorized,
+        status == UNAuthorizationStatusProvisional,
+        settings.alertSetting == UNNotificationSettingEnabled,
+        settings.notificationCenterSetting ==
+            UNNotificationSettingEnabled,
+        settings.lockScreenSetting == UNNotificationSettingEnabled);
+}
+
 void LCUpdaterUpdateNotificationAuthorization(
     void (^completion)(BOOL authorized, BOOL determined)) {
     [[UNUserNotificationCenter currentNotificationCenter]
         getNotificationSettingsWithCompletionHandler:
             ^(UNNotificationSettings *settings) {
-        UNAuthorizationStatus status = settings.authorizationStatus;
+        // "Authorized" here means presentable (see above): the
+        // Settings toggle and the follow denied-card must not
+        // claim alerts work when every surface is off.
         BOOL authorized =
-            status == UNAuthorizationStatusAuthorized ||
-            status == UNAuthorizationStatusProvisional ||
-            status == UNAuthorizationStatusEphemeral;
-        BOOL determined = status != UNAuthorizationStatusNotDetermined;
+            LCUpdaterNotificationSettingsArePresentable(settings);
+        BOOL determined = settings.authorizationStatus !=
+            UNAuthorizationStatusNotDetermined;
         dispatch_async(dispatch_get_main_queue(), ^{
             if (completion) {
                 completion(authorized, determined);
@@ -413,57 +436,111 @@ static NSString *LCUpdaterTrimmedVersionComponent(NSString *value) {
     return trimmed.length ? trimmed : nil;
 }
 
-/// A library app's newest version can actually be downloaded:
-/// not locked, an allowed download URL present. A rejected
-/// download URL is present-but-unusable, never downloadable.
-static BOOL LCUpdaterLibraryAppIsDownloadable(LCSourceApp *app) {
-    return !app.locked && app.latestVersion.downloadURL &&
-        !app.latestVersion.downloadRejected;
+/// Manual-binding identity pairs in this snapshot: installed X
+/// bound to a source listing bundle Y is one app under both
+/// IDs. Only bound-derived matches count (a binding ignored
+/// because a bundle match exists does not merge identities).
+static NSArray<NSArray<NSString *> *> *
+LCUpdaterBindingPairs(LCUpdaterSnapshot *snapshot) {
+    NSMutableArray<NSArray<NSString *> *> *pairs =
+        [NSMutableArray array];
+    NSArray<LCAppUpdateMatch *> *matches =
+        [(snapshot.updates ?: @[])
+            arrayByAddingObjectsFromArray:snapshot.upToDate ?: @[]];
+    for (LCAppUpdateMatch *match in matches) {
+        if (!match.bound) {
+            continue;
+        }
+        LCSourceApp *bound = [[LCUpdaterService sharedService]
+            boundSourceAppForInstalledApp:match.installed
+                                inLibrary:snapshot.library ?: @[]];
+        NSString *installedKey = LCUpdaterFollowBundleKey(
+            match.installed.bundleIdentifier);
+        NSString *sourceKey =
+            LCUpdaterFollowBundleKey(bound.bundleIdentifier);
+        if (installedKey && sourceKey &&
+            ![installedKey isEqualToString:sourceKey]) {
+            [pairs addObject:@[installedKey, sourceKey]];
+        }
+    }
+    return pairs;
 }
 
-/// Newest source version of a bundle ID across the snapshot
-/// library, or nil when no source carries it. With
-/// `downloadableOnly`, only downloadable newest versions count
-/// (baseline seeding / alert selection: a locked newest version
-/// must neither seed the baseline — that would suppress its
-/// own alert once unlocked — nor hide an older downloadable
-/// version). Version order is the shared comparator; ties keep
-/// the first source's spelling. Nil when ANY library source
-/// for the bundle is LCAppUpdater's own repo: picking the next
-/// mirror instead would defeat the self-plugin exclusion (the
-/// plugin update is announced by the self-update check, never
-/// as a followed app).
-static LCSourceApp *LCUpdaterNewestLibraryAppForBundleKey(
-    LCUpdaterSnapshot *snapshot, NSString *bundleKey,
-    BOOL downloadableOnly) {
-    LCSourceApp *best = nil;
+/// Bundle keys naming the same app as `bundleKey`: binding
+/// equivalents in the snapshot, plus the forward binding
+/// resolution (following installed X whose bound source lists
+/// Y, even after X is uninstalled and no match remains).
+static NSArray<NSString *> *LCUpdaterEquivalentBundleKeys(
+    LCUpdaterSnapshot *snapshot, NSString *bundleKey) {
+    NSMutableSet<NSString *> *keys = [NSMutableSet setWithArray:
+        LCUpdaterFollowEquivalentBundleKeys(
+            bundleKey, LCUpdaterBindingPairs(snapshot))];
+    if (bundleKey.length) {
+        LCInstalledApp *probe = [[LCInstalledApp alloc] init];
+        probe.bundleIdentifier = bundleKey;
+        LCSourceApp *bound = [[LCUpdaterService sharedService]
+            boundSourceAppForInstalledApp:probe
+                                inLibrary:snapshot.library ?: @[]];
+        NSString *sourceKey =
+            LCUpdaterFollowBundleKey(bound.bundleIdentifier);
+        if (sourceKey) {
+            [keys addObjectsFromArray:
+                LCUpdaterFollowEquivalentBundleKeys(
+                    sourceKey, LCUpdaterBindingPairs(snapshot))];
+        }
+    }
+    return [keys.allObjects
+        sortedArrayUsingSelector:@selector(compare:)];
+}
+
+/// Newest source versions of an app across ALL versions of
+/// every matching source app, by version comparator — never
+/// just each app's date-ordered latestVersion, where a hotfix
+/// published after a major hides the major and a locked
+/// newest hides an older downloadable version in the same
+/// app. Downloadable is per-version: owning app not locked
+/// and this version's download passes the download-URL
+/// policy. Nil when ANY matching source is LCAppUpdater's own
+/// repo: picking the next mirror instead would defeat the
+/// self-plugin exclusion (the plugin update is announced by
+/// the self-update check, never as a followed app).
+static LCUpdaterFollowSourceSelection *
+LCUpdaterSourceSelectionForBundleKeys(
+    LCUpdaterSnapshot *snapshot, NSArray<NSString *> *bundleKeys) {
+    NSSet<NSString *> *wanted = [NSSet setWithArray:bundleKeys];
+    NSMutableArray<LCUpdaterFollowSourceVersion *> *versions =
+        [NSMutableArray array];
     for (LCSourceApp *app in snapshot.library ?: @[]) {
-        if (![LCUpdaterFollowBundleKey(app.bundleIdentifier)
-                isEqualToString:bundleKey]) {
+        NSString *key = LCUpdaterFollowBundleKey(app.bundleIdentifier);
+        if (!key || ![wanted containsObject:key]) {
             continue;
         }
         if (LCUpdaterAppMatchIsSelfPlugin(app.gitHubFullName,
                 app.sourceURL.absoluteString)) {
             return nil;
         }
-        if (downloadableOnly &&
-            !LCUpdaterLibraryAppIsDownloadable(app)) {
-            continue;
-        }
-        if (!LCUpdaterTrimmedVersionComponent(
-                app.latestVersion.version)) {
-            continue;
-        }
-        if (!best ||
-            LCUpdaterVersionCompare(app.latestVersion.version,
-                                    app.latestVersion.buildVersion,
-                                    best.latestVersion.version,
-                                    best.latestVersion.buildVersion)
-                == NSOrderedDescending) {
-            best = app;
+        for (LCSourceVersion *version in app.versions ?: @[]) {
+            if (!LCUpdaterTrimmedVersionComponent(version.version)) {
+                continue;
+            }
+            LCUpdaterFollowSourceVersion *entry =
+                [[LCUpdaterFollowSourceVersion alloc] init];
+            entry.bundleIdentifier = app.bundleIdentifier;
+            entry.appName = app.name;
+            entry.version = LCUpdaterTrimmedVersionComponent(
+                version.version);
+            entry.buildVersion = LCUpdaterTrimmedVersionComponent(
+                version.buildVersion);
+            entry.downloadable = !app.locked &&
+                !version.downloadRejected &&
+                LCUpdaterEvaluateArchiveDownloadURL(
+                    version.downloadURL,
+                    version.sourceURL ?: app.sourceURL,
+                    app.isGitHub).allowed;
+            [versions addObject:entry];
         }
     }
-    return best;
+    return LCUpdaterSelectFollowSourceVersions(versions);
 }
 
 /// Every source identity behind an aggregate match: the display
@@ -502,7 +579,10 @@ static BOOL LCUpdaterMatchIsSelfPlugin(
                                match.sourceApp.bundleIdentifier ?: @""]) {
         NSString *key = LCUpdaterFollowBundleKey(bundle);
         if (key) {
-            [bundleKeys addObject:key];
+            // Binding equivalents too: installed X bound to
+            // source bundle Y must see Y's library sources.
+            [bundleKeys addObjectsFromArray:
+                LCUpdaterEquivalentBundleKeys(snapshot, key)];
         }
     }
     for (LCSourceApp *app in snapshot.library ?: @[]) {
@@ -532,17 +612,23 @@ void LCUpdaterSeedFollowBaselineForBundleIdentifier(
     // strictly newer than itself). With nothing downloadable
     // there is no seed (an existing baseline is left alone):
     // the locked version alerts once it becomes downloadable.
-    LCSourceApp *newest =
-        LCUpdaterNewestLibraryAppForBundleKey(snapshot, key, YES);
+    // Same all-versions selector as alert selection, across
+    // binding-equivalent bundle IDs (following installed X
+    // bound to source bundle Y seeds from Y's versions).
+    LCUpdaterFollowSourceVersion *newest =
+        LCUpdaterSourceSelectionForBundleKeys(
+            snapshot,
+            LCUpdaterEquivalentBundleKeys(snapshot, key))
+            .newestDownloadable;
     if (!newest) {
         return;
     }
     NSMutableDictionary *baselines =
         [LCUpdaterFollowBaselines() mutableCopy];
     NSString *version = LCUpdaterTrimmedVersionComponent(
-        newest.latestVersion.version);
+        newest.version);
     NSString *build = LCUpdaterTrimmedVersionComponent(
-        newest.latestVersion.buildVersion);
+        newest.buildVersion);
     if (!version) {
         return;
     }
@@ -577,6 +663,23 @@ static void LCUpdaterAdvanceFollowBaseline(
         forKey:LCUpdaterFollowBaselinesDefaultsKey];
 }
 
+/// Followed under its own bundle ID or a binding alias.
+static BOOL LCUpdaterCandidateStillFollowed(
+    LCUpdaterFollowCandidate *candidate) {
+    LCUpdaterService *service = [LCUpdaterService sharedService];
+    if ([service followedEntryForBundleIdentifier:
+            candidate.bundleIdentifier]) {
+        return YES;
+    }
+    for (NSString *alias in
+         candidate.aliasBundleIdentifiers ?: @[]) {
+        if ([service followedEntryForBundleIdentifier:alias]) {
+            return YES;
+        }
+    }
+    return NO;
+}
+
 /// Post the priority notifications one at a time (each followed
 /// app gets exactly one, under its own request identifier so they
 /// never replace each other), recording dedupe + ordinary-seen
@@ -595,9 +698,7 @@ static void LCUpdaterPostPriorityNotifications(
     // computed seconds ago (debounce + permission round-trip),
     // and an unfollow meanwhile must not still get the alert —
     // nor burn dedupe/baseline for a later refollow.
-    if (![[LCUpdaterService sharedService]
-            followedEntryForBundleIdentifier:
-                candidate.bundleIdentifier]) {
+    if (!LCUpdaterCandidateStillFollowed(candidate)) {
         LCUpdaterPostPriorityNotifications(candidates, index + 1,
                                            completion);
         return;
@@ -633,29 +734,51 @@ static void LCUpdaterPostPriorityNotifications(
                         @"Follow notification failed: %@",
                         LCUpdaterLocalizedErrorMessage(error));
                 } else {
-                    LCUpdaterRecordFollowNotifiedIdentifier(
-                        LCUpdaterFollowNotificationIdentifier(
-                            candidate.bundleIdentifier,
-                            candidate.version,
-                            candidate.buildVersion));
-                    // Mark the ordinary seen set too: unfollowing
-                    // this same version later must not make it a
-                    // "new" ordinary update.
-                    NSString *ordinaryIdentifier =
-                        LCUpdaterOrdinaryAppIdentifier(
-                            candidate.bundleIdentifier,
-                            candidate.version,
-                            candidate.buildVersion);
-                    if (ordinaryIdentifier) {
+                    // Record dedupe + ordinary-seen marks under
+                    // every identity (own + binding aliases), so
+                    // the same version cannot re-alert under the
+                    // other ID after an unfollow/refollow or an
+                    // install/uninstall identity switch.
+                    NSMutableArray<NSString *> *bundleKeys =
+                        [NSMutableArray array];
+                    NSString *ownKey = LCUpdaterFollowBundleKey(
+                        candidate.bundleIdentifier);
+                    if (ownKey) {
+                        [bundleKeys addObject:ownKey];
+                    }
+                    for (NSString *alias in
+                         candidate.aliasBundleIdentifiers ?: @[]) {
+                        NSString *aliasKey =
+                            LCUpdaterFollowBundleKey(alias);
+                        if (aliasKey &&
+                            ![bundleKeys containsObject:aliasKey]) {
+                            [bundleKeys addObject:aliasKey];
+                        }
+                    }
+                    NSMutableArray<NSString *> *ordinaryIdentifiers =
+                        [NSMutableArray array];
+                    for (NSString *bundleKey in bundleKeys) {
+                        LCUpdaterRecordFollowNotifiedIdentifier(
+                            LCUpdaterFollowNotificationIdentifier(
+                                bundleKey, candidate.version,
+                                candidate.buildVersion));
+                        NSString *ordinaryIdentifier =
+                            LCUpdaterOrdinaryAppIdentifier(
+                                bundleKey, candidate.version,
+                                candidate.buildVersion);
+                        if (ordinaryIdentifier) {
+                            [ordinaryIdentifiers
+                                addObject:ordinaryIdentifier];
+                        }
+                    }
+                    if (ordinaryIdentifiers.count) {
                         LCUpdaterStoreOrdinarySeenIdentifiers(
                             LCUpdaterOrdinarySeenIdentifiersAfterPriorityNotify(
                                 LCUpdaterOrdinarySeenIdentifiers(),
-                                @[ordinaryIdentifier]));
+                                ordinaryIdentifiers));
                     }
                     if (!candidate.installed &&
-                        [[LCUpdaterService sharedService]
-                            followedEntryForBundleIdentifier:
-                                candidate.bundleIdentifier]) {
+                        LCUpdaterCandidateStillFollowed(candidate)) {
                         LCUpdaterAdvanceFollowBaseline(candidate);
                     }
                 }
@@ -708,12 +831,20 @@ static void LCUpdaterEvaluateUpdateNotificationNow(void) {
     // (double count seen on device).
     NSMutableArray<LCUpdaterFollowCandidate *> *candidates =
         [NSMutableArray array];
+    // Installed identities include binding equivalents:
+    // installed X bound to source bundle Y means Y is
+    // installed too, so following Y takes the installed path
+    // (one priority alert), never also the source-only path.
+    NSArray<NSArray<NSString *> *> *bindingPairs =
+        LCUpdaterBindingPairs(snapshot);
     NSMutableSet<NSString *> *installedBundleKeys =
         [NSMutableSet set];
     for (LCInstalledApp *app in snapshot.installedApps ?: @[]) {
         NSString *key = LCUpdaterFollowBundleKey(app.bundleIdentifier);
         if (key) {
-            [installedBundleKeys addObject:key];
+            [installedBundleKeys addObjectsFromArray:
+                LCUpdaterFollowEquivalentBundleKeys(key,
+                                                   bindingPairs)];
         }
     }
     for (LCAppUpdateMatch *match in snapshot.updates ?: @[]) {
@@ -735,6 +866,13 @@ static void LCUpdaterEvaluateUpdateNotificationNow(void) {
                 ? target.buildVersion
                 : match.sourceApp.latestVersion.buildVersion);
         candidate.installed = YES;
+        NSMutableArray<NSString *> *aliases =
+            [LCUpdaterFollowEquivalentBundleKeys(
+                match.installed.bundleIdentifier, bindingPairs)
+                mutableCopy];
+        [aliases removeObject:LCUpdaterFollowBundleKey(
+            match.installed.bundleIdentifier) ?: @""];
+        candidate.aliasBundleIdentifiers = aliases;
         candidate.ignored = match.ignored;
         candidate.selfPlugin =
             LCUpdaterMatchIsSelfPlugin(match, snapshot);
@@ -743,70 +881,94 @@ static void LCUpdaterEvaluateUpdateNotificationNow(void) {
     // Followed apps that are not installed: the newest source
     // version is the candidate, so following from Sources alerts
     // on new source versions even before install. An installed
-    // bundle never takes this path — its match (or lack of an
-    // update) is authoritative, so a source version the target
-    // resolution rejected cannot alert around it.
+    // bundle (or its binding equivalent) never takes this path
+    // — its match (or lack of an update) is authoritative, so a
+    // source version the target resolution rejected cannot
+    // alert around it.
+    NSMutableSet<NSString *> *processedFollowKeys =
+        [NSMutableSet set];
     for (NSString *key in followedApps) {
-        if ([installedBundleKeys containsObject:key]) {
+        if ([processedFollowKeys containsObject:key]) {
+            // Same app followed under a binding-equivalent ID
+            // too: one candidate set, not one per spelling.
             continue;
         }
-        LCSourceApp *newest =
-            LCUpdaterNewestLibraryAppForBundleKey(snapshot, key, NO);
-        if (!newest) {
+        NSArray<NSString *> *equivalentKeys =
+            LCUpdaterEquivalentBundleKeys(snapshot, key);
+        [processedFollowKeys addObjectsFromArray:equivalentKeys];
+        BOOL installedEquivalent = NO;
+        for (NSString *equivalent in equivalentKeys) {
+            if ([installedBundleKeys containsObject:equivalent]) {
+                installedEquivalent = YES;
+                break;
+            }
+        }
+        if (installedEquivalent) {
             continue;
         }
-        LCSourceApp *downloadable =
-            LCUpdaterNewestLibraryAppForBundleKey(snapshot, key, YES);
+        // All versions of all matching source apps, selected by
+        // version comparator: a hotfix dated after a major, or
+        // a locked newest, must not hide the major / an older
+        // downloadable version in the same app.
+        LCUpdaterFollowSourceSelection *selection =
+            LCUpdaterSourceSelectionForBundleKeys(snapshot,
+                                                 equivalentKeys);
+        if (!selection.newestOverall) {
+            continue;
+        }
+        LCUpdaterFollowSourceVersion *downloadable =
+            selection.newestDownloadable;
+        LCUpdaterFollowSourceVersion *newest =
+            selection.newestOverall;
         // The alert candidate is the newest downloadable
-        // version: a locked newest version must not hide an
-        // older downloadable update. When the newest overall
-        // cannot be downloaded yet (locked/paid, rejected
-        // download, no download URL) it is still emitted,
-        // flagged unavailable: the policy skips it for priority
-        // without burning dedupe or claiming the bundle (the
-        // same version alerts once unlocking/a fixed source
-        // makes it downloadable), and it stays pending so an
-        // ordinary seen mark survives while it is locked.
-        NSMutableArray<LCSourceApp *> *sourceApps =
+        // version. When the newest overall cannot be downloaded
+        // yet (locked/paid, rejected download, no download URL)
+        // it is still emitted, flagged unavailable: the policy
+        // skips it for priority without burning dedupe or
+        // claiming the bundle (the same version alerts once
+        // unlocking/a fixed source makes it downloadable), and
+        // it stays pending so an ordinary seen mark survives
+        // while it is locked.
+        NSMutableArray<LCUpdaterFollowSourceVersion *> *selected =
             [NSMutableArray array];
         if (downloadable) {
-            [sourceApps addObject:downloadable];
+            [selected addObject:downloadable];
         }
-        if (newest != downloadable &&
-            !LCUpdaterLibraryAppIsDownloadable(newest)) {
+        if (newest != downloadable && !newest.downloadable) {
             NSString *newestIdentity = LCUpdaterOrdinaryAppIdentifier(
-                newest.bundleIdentifier,
-                newest.latestVersion.version,
-                newest.latestVersion.buildVersion);
+                key, newest.version, newest.buildVersion);
             NSString *downloadableIdentity = downloadable
                 ? LCUpdaterOrdinaryAppIdentifier(
-                      downloadable.bundleIdentifier,
-                      downloadable.latestVersion.version,
-                      downloadable.latestVersion.buildVersion)
+                      key, downloadable.version,
+                      downloadable.buildVersion)
                 : nil;
             // A locked mirror of the downloadable version is
             // the same update, not a second pending candidate.
             if (!downloadableIdentity ||
                 ![newestIdentity isEqualToString:
                       downloadableIdentity]) {
-                [sourceApps addObject:newest];
+                [selected addObject:newest];
             }
         }
-        for (LCSourceApp *sourceApp in sourceApps) {
+        NSMutableArray<NSString *> *aliases =
+            [equivalentKeys mutableCopy];
+        [aliases removeObject:key];
+        for (LCUpdaterFollowSourceVersion *entry in selected) {
             LCUpdaterFollowCandidate *candidate =
                 [[LCUpdaterFollowCandidate alloc] init];
-            candidate.bundleIdentifier = sourceApp.bundleIdentifier;
-            candidate.appName = sourceApp.name.length
-                ? sourceApp.name
+            // Candidate identity is the followed key (baseline
+            // and dedupe stay under the identity the user
+            // followed); aliases carry the equivalents.
+            candidate.bundleIdentifier = key;
+            candidate.aliasBundleIdentifiers = aliases;
+            candidate.appName = entry.appName.length
+                ? entry.appName
                 : (followedApps[key][@"appName"] ?: key);
-            candidate.version = LCUpdaterTrimmedVersionComponent(
-                sourceApp.latestVersion.version) ?: @"";
-            candidate.buildVersion =
-                LCUpdaterTrimmedVersionComponent(
-                    sourceApp.latestVersion.buildVersion);
+            candidate.version = entry.version ?: @"";
+            candidate.buildVersion = entry.buildVersion;
             candidate.installed = NO;
             candidate.sourceDownloadUnavailable =
-                !LCUpdaterLibraryAppIsDownloadable(sourceApp);
+                !entry.downloadable;
             [candidates addObject:candidate];
         }
     }
@@ -902,10 +1064,8 @@ static void LCUpdaterEvaluateUpdateNotificationNow(void) {
         [UNUserNotificationCenter currentNotificationCenter];
     [center getNotificationSettingsWithCompletionHandler:
         ^(UNNotificationSettings *settings) {
-            UNAuthorizationStatus status = settings.authorizationStatus;
-            BOOL allowed = status == UNAuthorizationStatusAuthorized ||
-                status == UNAuthorizationStatusProvisional ||
-                status == UNAuthorizationStatusEphemeral;
+            BOOL allowed =
+                LCUpdaterNotificationSettingsArePresentable(settings);
             if (!allowed) {
                 // Never prompt from a background check; the toggle
                 // and follow flows own the permission request. No

@@ -5001,6 +5001,11 @@ static void LCUpdaterDownloadThenInstallAttempt(
 @property (nonatomic, copy, nullable) NSString *storedUDID;
 @property (nonatomic, strong, nullable) NSURL *payURL;
 @property (nonatomic, assign) BOOL showsFields;
+/// NO when the source has no usable HTTPS unlock address:
+/// fields still show for the blank-code UDID recovery check,
+/// but a non-blank code cannot be redeemed (Unlock stays
+/// disabled until the code is cleared).
+@property (nonatomic, assign) BOOL redeemAvailable;
 @property (nonatomic, copy) void (^onUnlock)(NSString *udid, NSString *code);
 @end
 
@@ -5242,9 +5247,15 @@ static void LCUpdaterDownloadThenInstallAttempt(
     NSCharacterSet *space =
         [NSCharacterSet whitespaceAndNewlineCharacterSet];
     // Code may stay blank: Unlock then runs the UDID-only
-    // recovery check instead of redeeming.
-    _unlockButton.enabled =
+    // recovery check instead of redeeming. Without an HTTPS
+    // unlock address only that blank-code check is available,
+    // so a typed code disables Unlock until cleared.
+    BOOL hasUDID =
         [_udidField.text stringByTrimmingCharactersInSet:space].length > 0;
+    BOOL hasCode =
+        [_codeField.text stringByTrimmingCharactersInSet:space].length > 0;
+    _unlockButton.enabled = hasUDID &&
+        (self.redeemAvailable || !hasCode);
 }
 - (BOOL)textFieldShouldReturn:(UITextField *)textField {
     if (textField == _udidField) {
@@ -5366,20 +5377,6 @@ static void LCUpdaterPresentUnlock(UIViewController *host,
     __weak UIViewController *weakHost = host;
     // payURL is opened as-is: https only, any other scheme refused.
     NSURL *payURL = LCUpdaterPayURLIsAllowed(app.payURL) ? app.payURL : nil;
-    if (!LCUpdaterURLIsHTTPS(app.unlockURL)) {
-        LCUpdaterUnlockViewController *card =
-            [[LCUpdaterUnlockViewController alloc] init];
-        card.appName = app.name;
-        card.cardMessage = app.unlockURL
-            ? LCLocalized(@"Unlock requires an HTTPS address.")
-            : LCLocalized(@"This source did not provide an unlock address.");
-        card.payURL = payURL;
-        card.showsFields = NO;
-        LCUpdaterPresentUnlockCardAttempt(host, card, 0);
-        return;
-    }
-    // Disclose exactly which host receives the UDID and code; the
-    // unlock host need not be the source host.
     LCSourceApp *capturedApp = app;
     LCSourceVersion *capturedPreferred = preferredVersion;
     // Resolve the exact configured source status up front: the
@@ -5412,17 +5409,60 @@ static void LCUpdaterPresentUnlock(UIViewController *host,
         }
     }
     NSURL *configuredURL = configuredStatus.url ?: app.sourceURL;
+    // Blank-code recovery only needs the source's https
+    // variant + UDID, so the fields show whenever the
+    // configured source can be authorized — even with a
+    // missing/http unlockURL. Only redeeming a non-blank code
+    // requires the https unlockURL. With no authorization key
+    // at all (userinfo / non-http(s) source) neither path can
+    // persist an unlock, so no fields.
+    BOOL redeemAvailable = LCUpdaterURLIsHTTPS(app.unlockURL);
+    if (!LCUpdaterUnlockAuthorizationKeyForSourceURL(configuredURL)) {
+        LCUpdaterUnlockViewController *card =
+            [[LCUpdaterUnlockViewController alloc] init];
+        card.appName = app.name;
+        card.cardMessage =
+            LCLocalized(@"Unlock requires an HTTPS address.");
+        card.payURL = payURL;
+        card.showsFields = NO;
+        LCUpdaterPresentUnlockCardAttempt(host, card, 0);
+        return;
+    }
+    // Disclose exactly which hosts receive the UDID: redeem
+    // sends UDID + code to the unlock host, and the refresh
+    // after redeem (or the blank-code recovery check) sends
+    // the UDID to the source host. Name both, deduped when
+    // they are the same host.
+    NSString *sourceHost =
+        LCUpdaterUnlockHTTPSVariantURL(configuredURL).host
+            ?: configuredURL.host ?: @"";
+    NSString *disclosure = nil;
+    if (redeemAvailable) {
+        NSString *unlockHost = app.unlockURL.host ?: @"";
+        NSString *hosts = [unlockHost
+                caseInsensitiveCompare:sourceHost] == NSOrderedSame
+            ? LCLocalizedFormat(
+                  @"Your UDID and unlock code will be sent to %@, and your UDID will be sent there again to refresh the source.",
+                  unlockHost)
+            : LCLocalizedFormat(
+                  @"Your UDID and unlock code will be sent to %@. Your UDID will also be sent to %@ to refresh the source.",
+                  unlockHost, sourceHost);
+        disclosure = [NSString stringWithFormat:@"%@ %@",
+            hosts,
+            LCLocalized(@"Already unlocked for this UDID? Leave the code blank and tap Unlock to check without using a code.")];
+    } else {
+        disclosure = LCLocalizedFormat(
+            @"Your UDID will be sent to %@ to check whether it is already unlocked and to refresh the source. This source did not provide an HTTPS unlock address, so leave the code blank: a code cannot be redeemed here.",
+            sourceHost);
+    }
     LCUpdaterUnlockViewController *card =
         [[LCUpdaterUnlockViewController alloc] init];
     card.appName = app.name;
-    card.cardMessage = [NSString stringWithFormat:@"%@ %@",
-        LCLocalizedFormat(
-            @"Your UDID and unlock code will be sent to %@.",
-            app.unlockURL.host ?: @""),
-        LCLocalized(@"Already unlocked for this UDID? Leave the code blank and tap Unlock to check without using a code.")];
+    card.cardMessage = disclosure;
     card.storedUDID = [[LCUpdaterService sharedService] deviceUDID];
     card.payURL = payURL;
     card.showsFields = YES;
+    card.redeemAvailable = redeemAvailable;
     card.onUnlock = ^(NSString *udid, NSString *code) {
         UIViewController *controller = weakHost;
         if (!controller) { return; }
@@ -5561,7 +5601,9 @@ static void LCUpdaterPresentUnlock(UIViewController *host,
                     LCUpdaterDismissWaitingAlert(wait, ^{
                         UIAlertController *failed = [UIAlertController
                             alertControllerWithTitle:LCLocalized(@"Unlock Failed")
-                                             message:LCLocalized(@"Could not confirm this UDID is unlocked for this source. Enter an unlock code to continue, or try again.")
+                                             message:redeemAvailable
+                                                 ? LCLocalized(@"Could not confirm this UDID is unlocked for this source. Enter an unlock code to continue, or try again.")
+                                                 : LCLocalized(@"Could not confirm this UDID is unlocked for this source. Try again later.")
                                       preferredStyle:UIAlertControllerStyleAlert];
                         [failed addAction:[UIAlertAction
                             actionWithTitle:LCLocalized(@"OK")
@@ -5579,10 +5621,17 @@ static void LCUpdaterPresentUnlock(UIViewController *host,
                 if (!success) {
                     UIViewController *host2 = weakHost;
                     LCUpdaterDismissWaitingAlert(wait, ^{
+                        // A code already redeemed for this UDID
+                        // fails here; point at the blank-code
+                        // recovery check instead of a dead end.
+                        NSString *failure = [NSString
+                            stringWithFormat:@"%@ %@",
+                                message.length ? message
+                                    : LCLocalized(@"Unlock failed. Check the code and try again."),
+                                LCLocalized(@"If this UDID was already unlocked, leave the code blank and tap Unlock to check without using a code.")];
                         UIAlertController *failed = [UIAlertController
                             alertControllerWithTitle:LCLocalized(@"Unlock Failed")
-                                             message:message.length ? message
-                                                 : LCLocalized(@"Unlock failed. Check the code and try again.")
+                                             message:failure
                                       preferredStyle:UIAlertControllerStyleAlert];
                         [failed addAction:[UIAlertAction
                             actionWithTitle:LCLocalized(@"OK")
@@ -6170,6 +6219,79 @@ static BOOL LCUpdaterMatchOrSourcesAreSelfPlugin(
     return LCUpdaterAnySourceIdentityIsSelfPlugin(identities);
 }
 
+/// Bundle keys naming the same app as `bundleIdentifier`
+/// through manual source bindings: installed X bound to a
+/// source listing bundle Y is one app under both IDs, so the
+/// Follow state on Y's page (and X's Manage page) must reflect
+/// a follow recorded under either identity instead of offering
+/// a second Follow.
+static NSArray<NSString *> *LCUpdaterFollowEquivalentKeysForBundle(
+    NSString *bundleIdentifier, LCUpdaterSnapshot *snapshot) {
+    NSString *key = LCUpdaterFollowBundleKey(bundleIdentifier);
+    if (!key) {
+        return @[];
+    }
+    NSMutableArray<NSArray<NSString *> *> *pairs =
+        [NSMutableArray array];
+    NSArray<LCAppUpdateMatch *> *matches =
+        [(snapshot.updates ?: @[])
+            arrayByAddingObjectsFromArray:snapshot.upToDate ?: @[]];
+    for (LCAppUpdateMatch *match in matches) {
+        if (!match.bound) {
+            continue;
+        }
+        LCSourceApp *bound = [[LCUpdaterService sharedService]
+            boundSourceAppForInstalledApp:match.installed
+                                inLibrary:snapshot.library ?: @[]];
+        NSString *installedKey = LCUpdaterFollowBundleKey(
+            match.installed.bundleIdentifier);
+        NSString *sourceKey =
+            LCUpdaterFollowBundleKey(bound.bundleIdentifier);
+        if (installedKey && sourceKey &&
+            ![installedKey isEqualToString:sourceKey]) {
+            [pairs addObject:@[installedKey, sourceKey]];
+        }
+    }
+    NSMutableSet<NSString *> *keys = [NSMutableSet setWithArray:
+        LCUpdaterFollowEquivalentBundleKeys(key, pairs)];
+    // Forward binding resolution too (X followed, bound source
+    // lists Y, X currently unmatched/uninstalled).
+    LCInstalledApp *probe = [[LCInstalledApp alloc] init];
+    probe.bundleIdentifier = key;
+    LCSourceApp *bound = [[LCUpdaterService sharedService]
+        boundSourceAppForInstalledApp:probe
+                            inLibrary:snapshot.library ?: @[]];
+    NSString *sourceKey =
+        LCUpdaterFollowBundleKey(bound.bundleIdentifier);
+    if (sourceKey) {
+        [keys addObjectsFromArray:
+            LCUpdaterFollowEquivalentBundleKeys(sourceKey, pairs)];
+    }
+    return [keys.allObjects
+        sortedArrayUsingSelector:@selector(compare:)];
+}
+
+/// The followed identity for this app, if any: its own key
+/// first, then binding equivalents. Toggling must unfollow
+/// this identity, not record a second follow under the page's
+/// spelling.
+static NSString *LCUpdaterFollowedKeyForBundle(
+    NSString *bundleIdentifier, LCUpdaterSnapshot *snapshot) {
+    LCUpdaterService *service = [LCUpdaterService sharedService];
+    NSString *key = LCUpdaterFollowBundleKey(bundleIdentifier);
+    if (key && [service followedEntryForBundleIdentifier:key]) {
+        return key;
+    }
+    for (NSString *equivalent in
+         LCUpdaterFollowEquivalentKeysForBundle(bundleIdentifier,
+                                                snapshot)) {
+        if ([service followedEntryForBundleIdentifier:equivalent]) {
+            return equivalent;
+        }
+    }
+    return nil;
+}
+
 /// Follow/unfollow one app by bundle ID (1.5.24-beta.4). Following
 /// is the priority-alert opt-in, independent of the ordinary
 /// Update Alerts toggle: the follow is saved first, then — only
@@ -6257,11 +6379,25 @@ static void LCUpdaterToggleFollowApp(UIViewController *host,
                 if (!stillFollowed()) {
                     return;
                 }
-                if (granted) {
-                    LCUpdaterEvaluateUpdateNotification();
-                } else {
+                if (!granted) {
                     denied();
+                    return;
                 }
+                // Granted authorization with every presentation
+                // surface off still cannot show the alert:
+                // recheck presentability before evaluating.
+                LCUpdaterUpdateNotificationAuthorization(
+                    ^(BOOL presentable, BOOL determined) {
+                    (void)determined;
+                    if (!stillFollowed()) {
+                        return;
+                    }
+                    if (presentable) {
+                        LCUpdaterEvaluateUpdateNotification();
+                    } else {
+                        denied();
+                    }
+                });
             });
         } else {
             denied();
@@ -8829,8 +8965,11 @@ typedef NS_ENUM(NSInteger, LCUpdaterVersionsSectionKind) {
     NSMutableArray<UIMenuElement *> *actions = [NSMutableArray array];
     NSString *followBundle = [self followBundleIdentifier];
     if (followBundle.length) {
-        BOOL followed = [[LCUpdaterService sharedService]
-            followedEntryForBundleIdentifier:followBundle] != nil;
+        // Binding equivalents: following installed X shows
+        // Unfollow on source bundle Y's page, and vice versa.
+        BOOL followed = LCUpdaterFollowedKeyForBundle(
+            followBundle,
+            [LCUpdaterService sharedService].latestSnapshot) != nil;
         [actions addObject:[UIAction
             actionWithTitle:followed ? LCLocalized(@"Unfollow")
                                      : LCLocalized(@"Follow")
@@ -8843,9 +8982,19 @@ typedef NS_ENUM(NSInteger, LCUpdaterVersionsSectionKind) {
                         if (!controller) {
                             return;
                         }
+                        NSString *bundle =
+                            [controller followBundleIdentifier];
+                        // Unfollow the identity actually followed
+                        // (may be a binding equivalent), never
+                        // record a second follow beside it.
+                        NSString *effective =
+                            LCUpdaterFollowedKeyForBundle(
+                                bundle,
+                                [LCUpdaterService sharedService]
+                                    .latestSnapshot) ?: bundle;
                         LCUpdaterToggleFollowApp(controller,
                             [controller followAppName],
-                            [controller followBundleIdentifier], ^{
+                            effective, ^{
                             [controller
                                 refreshDetailNavigationButtons];
                         });
@@ -12807,9 +12956,8 @@ static BOOL LCManageHasDescription(LCAppUpdateMatch *match) {
             LCSafeString(_binding[@"url"]));
     if (LCUpdaterFollowEntryVisible(_app.bundleIdentifier,
                                     followSelfPlugin)) {
-        BOOL followed = [[LCUpdaterService sharedService]
-            followedEntryForBundleIdentifier:_app.bundleIdentifier]
-            != nil;
+        BOOL followed = LCUpdaterFollowedKeyForBundle(
+            _app.bundleIdentifier, _snapshot) != nil;
         [rows addObject:@(followed ? LCUpdaterManageActionUnfollow
                                    : LCUpdaterManageActionFollow)];
     }
@@ -13264,8 +13412,11 @@ static BOOL LCManageHasDescription(LCAppUpdateMatch *match) {
             if (row == LCUpdaterManageActionFollow ||
                 row == LCUpdaterManageActionUnfollow) {
                 __weak typeof(self) weakSelf = self;
+                NSString *effective = LCUpdaterFollowedKeyForBundle(
+                    _app.bundleIdentifier, _snapshot)
+                    ?: _app.bundleIdentifier;
                 LCUpdaterToggleFollowApp(self, _app.displayName,
-                                         _app.bundleIdentifier, ^{
+                                         effective, ^{
                     LCUpdaterInstalledManageViewController *controller =
                         weakSelf;
                     [controller rebuildSections];
