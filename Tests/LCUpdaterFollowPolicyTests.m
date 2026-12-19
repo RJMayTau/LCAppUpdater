@@ -257,6 +257,199 @@ int main(void) {
                   afterPriority),
               "priority-notified version quiet after unfollow");
 
+        // Follow entry gate (detail + Manage share it): blank
+        // bundle or self plugin gets no entry.
+        CHECK(LCUpdaterFollowEntryVisible(@"com.example.app", NO),
+              "follow entry visible for normal app");
+        CHECK(!LCUpdaterFollowEntryVisible(@"   ", NO),
+              "follow entry hidden for blank bundle");
+        CHECK(!LCUpdaterFollowEntryVisible(nil, NO),
+              "follow entry hidden for nil bundle");
+        CHECK(!LCUpdaterFollowEntryVisible(@"com.example.app", YES),
+              "follow entry hidden for self plugin");
+
+        // Source-only baseline is newer-only: respellings and
+        // downgrades past the baseline do not alert, a newer
+        // build of the same version does.
+        NSDictionary *baselineV2 = @{
+            @"com.example.app": @{@"version": @"2.0",
+                                  @"build": @"20"},
+        };
+        CHECK(LCUpdaterPriorityFollowCandidates(
+                  @[Candidate(@"com.example.app", @"v2.0", @"20",
+                              NO, NO)],
+                  followed, baselineV2, @[]).count == 0,
+              "v-prefixed respelling of baseline does not alert");
+        CHECK(LCUpdaterPriorityFollowCandidates(
+                  @[Candidate(@"com.example.app", @" 2.0 ", @" 20 ",
+                              NO, NO)],
+                  followed, baselineV2, @[]).count == 0,
+              "padded version/build of baseline does not alert");
+        CHECK(LCUpdaterPriorityFollowCandidates(
+                  @[Candidate(@"com.example.app", @"1.9", @"99",
+                              NO, NO)],
+                  followed, baselineV2, @[]).count == 0,
+              "downgrade past baseline does not alert");
+        CHECK(LCUpdaterPriorityFollowCandidates(
+                  @[Candidate(@"com.example.app", @"2.0", @"19",
+                              NO, NO)],
+                  followed, baselineV2, @[]).count == 0,
+              "older build of baseline version does not alert");
+        CHECK(LCUpdaterPriorityFollowCandidates(
+                  @[Candidate(@"com.example.app", @"2.0", @"21",
+                              NO, NO)],
+                  followed, baselineV2, @[]).count == 1,
+              "newer build of baseline version alerts");
+        // Padded baseline seed spelling compares trimmed too.
+        NSDictionary *paddedBaseline = @{
+            @"com.example.app": @{@"version": @" 2.0 ",
+                                  @"build": @" 20 "},
+        };
+        CHECK(LCUpdaterPriorityFollowCandidates(
+                  @[Candidate(@"com.example.app", @"2.0", @"20",
+                              NO, NO)],
+                  followed, paddedBaseline, @[]).count == 0,
+              "padded baseline seed does not alert on same version");
+
+        // Source-only unavailable (locked/rejected/no download
+        // URL): skipped, dedupe not burned — the same version
+        // alerts once downloadable, and a downloadable duplicate
+        // in the same wave is not blocked by the unavailable one.
+        LCUpdaterFollowCandidate *lockedCandidate =
+            Candidate(@"com.example.app", @"2.1", @"21", NO, NO);
+        lockedCandidate.sourceDownloadUnavailable = YES;
+        CHECK(LCUpdaterPriorityFollowCandidates(
+                  @[lockedCandidate], followed, baselineV2, @[])
+                  .count == 0,
+              "locked source-only version does not alert");
+        CHECK(LCUpdaterPriorityFollowCandidates(
+                  @[Candidate(@"com.example.app", @"2.1", @"21",
+                              NO, NO)],
+                  followed, baselineV2, @[]).count == 1,
+              "same version alerts once downloadable (no dedupe burn)");
+        CHECK(LCUpdaterPriorityFollowCandidates(
+                  @[lockedCandidate,
+                    Candidate(@"com.example.app", @"2.1", @"21",
+                              NO, NO)],
+                  followed, baselineV2, @[]).count == 1,
+              "unavailable candidate does not claim the bundle");
+
+        // Authoritative pruning: disappeared marks drop even when
+        // nothing posts / only priority posts; still-pending
+        // followed/ignored marks survive; unseen visible marks
+        // are not added unless markVisibleSeen (enabled + no new).
+        NSArray *pruned = LCUpdaterOrdinarySeenIdentifiersAfterAuthoritativeEvaluation(
+            @[@"app:com.plain|1.0|"],
+            @[@"app:com.example.app|2.0|20",
+              @"app:com.gone|1.0|",
+              @"app:com.plain|1.0|",
+              @"tweak:A.dylib|1.0|abc"],
+            @[@"app:com.example.app|2.0|20",
+              @"app:com.plain|1.0|",
+              @"tweak:A.dylib|1.0|abc"],
+            NO);
+        CHECK(([pruned isEqual:@[@"app:com.example.app|2.0|20",
+                                 @"app:com.plain|1.0|",
+                                 @"tweak:A.dylib|1.0|abc"]]),
+              "authoritative prune drops disappeared, keeps pending");
+        NSArray *prunedUnseenVisible =
+            LCUpdaterOrdinarySeenIdentifiersAfterAuthoritativeEvaluation(
+                @[@"app:com.new|1.0|"],
+                @[@"app:com.gone|1.0|"],
+                @[@"app:com.new|1.0|"],
+                NO);
+        CHECK(prunedUnseenVisible.count == 0,
+              "prune does not mark unseen visible without posting");
+        NSArray *prunedMarkVisible =
+            LCUpdaterOrdinarySeenIdentifiersAfterAuthoritativeEvaluation(
+                @[@"app:com.plain|1.0|"],
+                @[@"app:com.gone|1.0|"],
+                @[@"app:com.plain|1.0|"],
+                YES);
+        CHECK(([prunedMarkVisible isEqual:@[@"app:com.plain|1.0|"]]),
+              "prune with markVisibleSeen keeps visible, drops gone");
+        // A disappeared update reappearing after pruning is new.
+        CHECK(LCUpdaterShouldNotifyOrdinarySet(
+                  YES, @[@"app:com.gone|1.0|"], pruned),
+              "pruned disappeared update notifies on return");
+
+        // Identifier injection: '|' / newline / '%' in bundle,
+        // version or build cannot collide with another update,
+        // split newline-joined storage, or suppress others.
+        NSString *craftedA = LCUpdaterOrdinaryAppIdentifier(
+            @"com.example|1.0", @"2", nil);
+        NSString *craftedB = LCUpdaterOrdinaryAppIdentifier(
+            @"com.example", @"1.0|2", nil);
+        CHECK(![craftedA isEqualToString:craftedB],
+              "crafted bundle/version identities do not collide");
+        NSString *craftedNewline = LCUpdaterFollowNotificationIdentifier(
+            @"com.example.app", @"2.0\napp:com.plain|1.0|", nil);
+        CHECK([craftedNewline rangeOfString:@"\n"].location ==
+                  NSNotFound,
+              "crafted version identity carries no newline");
+        CHECK(![LCUpdaterOrdinaryAppIdentifier(
+                    @"com.example.app", @"1|2", nil)
+                isEqualToString:LCUpdaterOrdinaryAppIdentifier(
+                    @"com.example.app", @"1%7C2", nil)],
+              "escaped pipe distinct from literal percent spelling");
+        CHECK(![LCUpdaterPluginUpdateIdentifier(@"1\n2")
+                isEqualToString:LCUpdaterPluginUpdateIdentifier(@"1")],
+              "crafted plugin version is its own identity");
+        // The crafted update dedupes against itself (no re-fire
+        // every wave) and does not mark the plain update seen.
+        CHECK(LCUpdaterPriorityFollowCandidates(
+                  @[Candidate(@"com.example.app",
+                              @"2.0\napp:com.plain|1.0|", nil,
+                              YES, NO)],
+                  followed, @{}, @[craftedNewline]).count == 0,
+              "crafted identity dedupes against itself");
+        CHECK(LCUpdaterShouldNotifyOrdinarySet(
+                  YES, @[@"app:com.plain|1.0|"],
+                  @[LCUpdaterOrdinaryAppIdentifier(
+                      @"com.example.app",
+                      @"2.0\napp:com.plain|1.0|", nil)]),
+              "crafted identity does not suppress another update");
+
+        // Legacy stored identities still parse/dedupe: padded
+        // version, unescaped '%', and unescaped crafted '|' all
+        // match the current candidate.
+        CHECK([LCUpdaterCanonicalizedNotificationIdentifier(
+                   @"app:com.example.app| 2.0 | 20 ")
+                  isEqualToString:@"app:com.example.app|2.0|20"],
+              "legacy padded identity canonicalizes trimmed");
+        CHECK([LCUpdaterCanonicalizedNotificationIdentifier(
+                   @"app:com.example.app|100%|")
+                  isEqualToString:
+                      LCUpdaterOrdinaryAppIdentifier(
+                          @"com.example.app", @"100%", nil)],
+              "legacy unescaped percent identity canonicalizes");
+        CHECK(!LCUpdaterShouldNotifyOrdinarySet(
+                  YES,
+                  @[LCUpdaterOrdinaryAppIdentifier(
+                      @"com.example.app", @"1|2", nil)],
+                  @[@"app:com.example.app|1|2|"]),
+              "legacy crafted-pipe mark still dedupes");
+        CHECK(LCUpdaterPriorityFollowCandidates(
+                  @[Candidate(@"com.example.app", @"1|2", nil,
+                              YES, NO)],
+                  followed, @{},
+                  @[@"follow:com.example.app|1|2|"]).count == 0,
+              "legacy crafted-pipe priority mark still dedupes");
+        // Pruning keeps a still-pending mark stored in legacy
+        // spelling, rewritten canonically.
+        NSArray *prunedLegacy =
+            LCUpdaterOrdinarySeenIdentifiersAfterAuthoritativeEvaluation(
+                @[],
+                @[@"app:com.example.app|1|2|",
+                  @"app:com.gone|1.0|"],
+                @[LCUpdaterOrdinaryAppIdentifier(
+                    @"com.example.app", @"1|2", nil)],
+                NO);
+        CHECK(([prunedLegacy isEqual:@[
+                   LCUpdaterOrdinaryAppIdentifier(
+                       @"com.example.app", @"1|2", nil)]]),
+              "prune retains pending legacy mark canonically");
+
         if (failures) {
             NSLog(@"%d follow policy test(s) failed", failures);
             return 1;

@@ -45,6 +45,25 @@ BOOL LCUpdaterBadgeKeyIsSelfPlugin(NSString *relativePath,
 BOOL LCUpdaterAppMatchIsSelfPlugin(NSString *_Nullable gitHubFullName,
                                    NSString *_Nullable sourceURLString);
 
+/// One matched/target source reduced to its repo identity.
+@interface LCUpdaterSourceIdentity : NSObject
+@property (nonatomic, copy, nullable) NSString *gitHubFullName;
+@property (nonatomic, copy, nullable) NSString *sourceURLString;
++ (instancetype)identityWithGitHubFullName:
+                    (NSString *_Nullable)gitHubFullName
+                         sourceURLString:
+                    (NSString *_Nullable)sourceURLString;
+@end
+
+/// YES when ANY of an aggregate match's sources is LCAppUpdater's
+/// own repo. The aggregate display/metadata source is only one of
+/// the matched sources: checking it alone let a mirror source's
+/// metadata defeat the self-plugin exclusion while the plugin's
+/// own repo was also matched/targeted, double-announcing it as
+/// an app update.
+BOOL LCUpdaterAnySourceIdentityIsSelfPlugin(
+    NSArray<LCUpdaterSourceIdentity *> *_Nullable identities);
+
 NSUInteger LCUpdaterBadgeTweakUpdateCount(
     NSArray<LCUpdaterBadgePolicyEntry *> *entries,
     NSString *_Nullable ownRelativePath);
@@ -71,6 +90,11 @@ NSString *LCUpdaterTweakPathByStrippingDisabled(NSString *relativePath);
 /// "tweak:<path>|<version>|<sha256>". The SHA is part of it because
 /// version-empty sources (direct/deb) can ship distinct payloads
 /// under the same empty version; without it they dedupe into one.
+/// A component containing '%', '|' or a newline is percent-escaped
+/// (every component), like the follow/ordinary identities, so a
+/// crafted path/version cannot collide with another update or
+/// break newline-joined storage; ordinary components keep the
+/// historical shape.
 NSString *LCUpdaterTweakUpdateIdentifier(NSString *relativePath,
                                          NSString *_Nullable version,
                                          NSString *_Nullable sha256);

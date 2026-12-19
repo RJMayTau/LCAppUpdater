@@ -20,8 +20,10 @@ NSString * const LCUpdaterNotifyUpdatesDefaultsKey =
 /// whitelist: restoring a backup must not suppress a notification
 /// for updates this device has never announced. The ordinary key
 /// predates follows: it stored the newline-joined identifier set
-/// of the last notified update set, which is exactly the seen set
-/// the follow-aware evaluator reads (one identifier per line).
+/// of the last notified update set. It now stores an array of
+/// identifiers (a crafted version/bundle containing a newline
+/// split the joined form into phantom marks); the legacy
+/// newline-joined string is still read and migrated on write.
 static NSString * const kLastNotifiedFingerprintKey =
     @"LCAppUpdaterLastNotifiedUpdateSet";
 /// Priority dedupe store: every followed-app update identity
@@ -315,19 +317,36 @@ static BOOL LCUpdaterUpdateSetIsAuthoritative(
     return YES;
 }
 
-/// Stored ordinary seen set: one identifier per line (the format
-/// the pre-follow fingerprint already used).
+/// Stored ordinary seen set: an array of identifiers. The legacy
+/// newline-joined string (the pre-follow fingerprint format) is
+/// read once and migrated to the array on the next write; every
+/// stored identifier is canonicalized on read so a mark stored
+/// with a padded version or an unescaped '%' still matches the
+/// current candidate instead of re-notifying.
 static NSArray<NSString *> *LCUpdaterOrdinarySeenIdentifiers(void) {
-    NSString *stored = [[NSUserDefaults standardUserDefaults]
-        stringForKey:kLastNotifiedFingerprintKey];
-    if (!stored.length) {
+    id stored = [[NSUserDefaults standardUserDefaults]
+        objectForKey:kLastNotifiedFingerprintKey];
+    NSArray *raw = nil;
+    if ([stored isKindOfClass:[NSArray class]]) {
+        raw = (NSArray *)stored;
+    } else if ([stored isKindOfClass:[NSString class]] &&
+               [(NSString *)stored length]) {
+        raw = [(NSString *)stored
+            componentsSeparatedByString:@"\n"];
+    } else {
         return @[];
     }
     NSMutableArray<NSString *> *identifiers = [NSMutableArray array];
-    for (NSString *line in
-         [stored componentsSeparatedByString:@"\n"]) {
-        if (line.length) {
-            [identifiers addObject:line];
+    for (id entry in raw) {
+        if (![entry isKindOfClass:[NSString class]] ||
+            ![(NSString *)entry length]) {
+            continue;
+        }
+        NSString *canonical =
+            LCUpdaterCanonicalizedNotificationIdentifier(entry);
+        if (canonical.length &&
+            ![identifiers containsObject:canonical]) {
+            [identifiers addObject:canonical];
         }
     }
     return identifiers;
@@ -337,8 +356,7 @@ static void LCUpdaterStoreOrdinarySeenIdentifiers(
     NSArray<NSString *> *identifiers) {
     NSUserDefaults *defaults = [NSUserDefaults standardUserDefaults];
     if (identifiers.count) {
-        [defaults setObject:
-            [identifiers componentsJoinedByString:@"\n"]
+        [defaults setObject:identifiers
                      forKey:kLastNotifiedFingerprintKey];
     } else {
         [defaults removeObjectForKey:kLastNotifiedFingerprintKey];
@@ -353,10 +371,15 @@ static NSArray<NSString *> *LCUpdaterFollowNotifiedIdentifiers(void) {
     }
     NSMutableArray<NSString *> *identifiers = [NSMutableArray array];
     for (id entry in (NSArray *)stored) {
-        if ([entry isKindOfClass:[NSString class]] &&
-            [(NSString *)entry length] &&
-            ![identifiers containsObject:entry]) {
-            [identifiers addObject:entry];
+        if (![entry isKindOfClass:[NSString class]] ||
+            ![(NSString *)entry length]) {
+            continue;
+        }
+        NSString *canonical =
+            LCUpdaterCanonicalizedNotificationIdentifier(entry);
+        if (canonical.length &&
+            ![identifiers containsObject:canonical]) {
+            [identifiers addObject:canonical];
         }
     }
     return identifiers;
@@ -383,18 +406,34 @@ LCUpdaterFollowBaselines(void) {
             objectForKey:LCUpdaterFollowBaselinesDefaultsKey]);
 }
 
+static NSString *LCUpdaterTrimmedVersionComponent(NSString *value) {
+    NSString *trimmed = [value
+        stringByTrimmingCharactersInSet:
+            [NSCharacterSet whitespaceAndNewlineCharacterSet]];
+    return trimmed.length ? trimmed : nil;
+}
+
 /// Newest source version of a bundle ID across the snapshot
 /// library, or nil when no source carries it. Version order is
 /// the shared comparator; ties keep the first source's spelling.
+/// Nil when ANY library source for the bundle is LCAppUpdater's
+/// own repo: picking the next mirror instead would defeat the
+/// self-plugin exclusion (the plugin update is announced by the
+/// self-update check, never as a followed app).
 static LCSourceApp *LCUpdaterNewestLibraryAppForBundleKey(
     LCUpdaterSnapshot *snapshot, NSString *bundleKey) {
     LCSourceApp *best = nil;
     for (LCSourceApp *app in snapshot.library ?: @[]) {
         if (![LCUpdaterFollowBundleKey(app.bundleIdentifier)
-                isEqualToString:bundleKey] ||
-            !app.latestVersion.version.length ||
-            LCUpdaterAppMatchIsSelfPlugin(app.gitHubFullName,
+                isEqualToString:bundleKey]) {
+            continue;
+        }
+        if (LCUpdaterAppMatchIsSelfPlugin(app.gitHubFullName,
                 app.sourceURL.absoluteString)) {
+            return nil;
+        }
+        if (!LCUpdaterTrimmedVersionComponent(
+                app.latestVersion.version)) {
             continue;
         }
         if (!best ||
@@ -407,6 +446,54 @@ static LCSourceApp *LCUpdaterNewestLibraryAppForBundleKey(
         }
     }
     return best;
+}
+
+/// Every source identity behind an aggregate match: the display
+/// (metadata) source, the locked source, the resolution's target
+/// and metadata sources, every version's source, and every
+/// library source carrying the bundle. The self-plugin flag is
+/// set when ANY of them is the plugin's own repo — checking the
+/// metadata source alone let an aggregate mirror defeat it.
+static BOOL LCUpdaterMatchIsSelfPlugin(
+    LCAppUpdateMatch *match, LCUpdaterSnapshot *snapshot) {
+    NSMutableArray<LCUpdaterSourceIdentity *> *identities =
+        [NSMutableArray array];
+    void (^add)(NSString *, NSString *) =
+        ^(NSString *gitHubFullName, NSString *sourceURLString) {
+        [identities addObject:
+            [LCUpdaterSourceIdentity
+                identityWithGitHubFullName:gitHubFullName
+                         sourceURLString:sourceURLString]];
+    };
+    add(match.sourceApp.gitHubFullName,
+        match.sourceApp.sourceURL.absoluteString);
+    add(match.lockedSourceApp.gitHubFullName,
+        match.lockedSourceApp.sourceURL.absoluteString);
+    LCUpdaterTargetResolution *resolution = match.targetResolution;
+    add(resolution.targetSource.gitHubFullName,
+        resolution.targetSource.sourceURL.absoluteString);
+    add(resolution.metadataSource.gitHubFullName,
+        resolution.metadataSource.sourceURL.absoluteString);
+    add(resolution.metadataGitHubFullName,
+        resolution.metadataSourceURL.absoluteString);
+    for (LCSourceVersion *version in match.allVersions ?: @[]) {
+        add(nil, version.sourceURL.absoluteString);
+    }
+    NSMutableSet<NSString *> *bundleKeys = [NSMutableSet set];
+    for (NSString *bundle in @[match.installed.bundleIdentifier ?: @"",
+                               match.sourceApp.bundleIdentifier ?: @""]) {
+        NSString *key = LCUpdaterFollowBundleKey(bundle);
+        if (key) {
+            [bundleKeys addObject:key];
+        }
+    }
+    for (LCSourceApp *app in snapshot.library ?: @[]) {
+        NSString *key = LCUpdaterFollowBundleKey(app.bundleIdentifier);
+        if (key && [bundleKeys containsObject:key]) {
+            add(app.gitHubFullName, app.sourceURL.absoluteString);
+        }
+    }
+    return LCUpdaterAnySourceIdentityIsSelfPlugin(identities);
 }
 
 void LCUpdaterSeedFollowBaselineForBundleIdentifier(
@@ -428,11 +515,40 @@ void LCUpdaterSeedFollowBaselineForBundleIdentifier(
     }
     NSMutableDictionary *baselines =
         [LCUpdaterFollowBaselines() mutableCopy];
-    NSString *build = newest.latestVersion.buildVersion;
+    NSString *version = LCUpdaterTrimmedVersionComponent(
+        newest.latestVersion.version);
+    NSString *build = LCUpdaterTrimmedVersionComponent(
+        newest.latestVersion.buildVersion);
+    if (!version) {
+        return;
+    }
     baselines[key] = build.length
-        ? @{@"version": newest.latestVersion.version,
-            @"build": build}
-        : @{@"version": newest.latestVersion.version};
+        ? @{@"version": version, @"build": build}
+        : @{@"version": version};
+    [[NSUserDefaults standardUserDefaults] setObject:baselines
+        forKey:LCUpdaterFollowBaselinesDefaultsKey];
+}
+
+/// Advance a source-only follow baseline after its priority
+/// notification posts, so the announced version becomes the new
+/// floor: a later downgrade/respelling past it cannot alert, and
+/// only a strictly newer source version does.
+static void LCUpdaterAdvanceFollowBaseline(
+    LCUpdaterFollowCandidate *candidate) {
+    NSString *key =
+        LCUpdaterFollowBundleKey(candidate.bundleIdentifier);
+    NSString *version =
+        LCUpdaterTrimmedVersionComponent(candidate.version);
+    if (!key || !version) {
+        return;
+    }
+    NSMutableDictionary *baselines =
+        [LCUpdaterFollowBaselines() mutableCopy];
+    NSString *build =
+        LCUpdaterTrimmedVersionComponent(candidate.buildVersion);
+    baselines[key] = build.length
+        ? @{@"version": version, @"build": build}
+        : @{@"version": version};
     [[NSUserDefaults standardUserDefaults] setObject:baselines
         forKey:LCUpdaterFollowBaselinesDefaultsKey];
 }
@@ -451,6 +567,17 @@ static void LCUpdaterPostPriorityNotifications(
         return;
     }
     LCUpdaterFollowCandidate *candidate = candidates[index];
+    // Recheck the follow right before posting: the wave was
+    // computed seconds ago (debounce + permission round-trip),
+    // and an unfollow meanwhile must not still get the alert —
+    // nor burn dedupe/baseline for a later refollow.
+    if (![[LCUpdaterService sharedService]
+            followedEntryForBundleIdentifier:
+                candidate.bundleIdentifier]) {
+        LCUpdaterPostPriorityNotifications(candidates, index + 1,
+                                           completion);
+        return;
+    }
     NSString *name = candidate.appName.length
         ? candidate.appName : candidate.bundleIdentifier;
     NSString *version = candidate.version.length
@@ -500,6 +627,12 @@ static void LCUpdaterPostPriorityNotifications(
                             LCUpdaterOrdinarySeenIdentifiersAfterPriorityNotify(
                                 LCUpdaterOrdinarySeenIdentifiers(),
                                 @[ordinaryIdentifier]));
+                    }
+                    if (!candidate.installed &&
+                        [[LCUpdaterService sharedService]
+                            followedEntryForBundleIdentifier:
+                                candidate.bundleIdentifier]) {
+                        LCUpdaterAdvanceFollowBaseline(candidate);
                     }
                 }
                 LCUpdaterPostPriorityNotifications(candidates,
@@ -570,16 +703,17 @@ static void LCUpdaterEvaluateUpdateNotificationNow(void) {
         // either of which would renotify an unchanged update.
         LCUpdaterTargetCandidate *target =
             match.targetResolution.targetCandidate;
-        candidate.version = target.version.length ? target.version
-            : match.sourceApp.latestVersion.version ?: @"";
-        candidate.buildVersion = target.version.length
-            ? target.buildVersion
-            : match.sourceApp.latestVersion.buildVersion;
+        candidate.version = LCUpdaterTrimmedVersionComponent(
+            target.version.length ? target.version
+                : match.sourceApp.latestVersion.version) ?: @"";
+        candidate.buildVersion = LCUpdaterTrimmedVersionComponent(
+            target.version.length
+                ? target.buildVersion
+                : match.sourceApp.latestVersion.buildVersion);
         candidate.installed = YES;
         candidate.ignored = match.ignored;
-        candidate.selfPlugin = LCUpdaterAppMatchIsSelfPlugin(
-            match.sourceApp.gitHubFullName,
-            match.sourceApp.sourceURL.absoluteString);
+        candidate.selfPlugin =
+            LCUpdaterMatchIsSelfPlugin(match, snapshot);
         [candidates addObject:candidate];
     }
     // Followed apps that are not installed: the newest source
@@ -597,14 +731,27 @@ static void LCUpdaterEvaluateUpdateNotificationNow(void) {
         if (!newest) {
             continue;
         }
+        // A newest source version that cannot be downloaded yet
+        // (locked/paid, rejected download, no download URL) is
+        // not announced and burns no dedupe: the same version
+        // alerts once unlocking/a fixed source makes it
+        // downloadable. No fallback to an older mirror version —
+        // the newest version is the news.
+        if (newest.locked ||
+            newest.latestVersion.downloadRejected ||
+            !newest.latestVersion.downloadURL) {
+            continue;
+        }
         LCUpdaterFollowCandidate *candidate =
             [[LCUpdaterFollowCandidate alloc] init];
         candidate.bundleIdentifier = newest.bundleIdentifier;
         candidate.appName = newest.name.length
             ? newest.name
             : (followedApps[key][@"appName"] ?: key);
-        candidate.version = newest.latestVersion.version ?: @"";
-        candidate.buildVersion = newest.latestVersion.buildVersion;
+        candidate.version = LCUpdaterTrimmedVersionComponent(
+            newest.latestVersion.version) ?: @"";
+        candidate.buildVersion = LCUpdaterTrimmedVersionComponent(
+            newest.latestVersion.buildVersion);
         candidate.installed = NO;
         [candidates addObject:candidate];
     }
@@ -631,35 +778,60 @@ static void LCUpdaterEvaluateUpdateNotificationNow(void) {
     [visibleIdentifiers addObjectsFromArray:tweakIdentifiers];
     if (pluginUpdate) {
         [visibleIdentifiers addObject:
-            [@"plugin:" stringByAppendingString:plugin.version]];
+            LCUpdaterPluginUpdateIdentifier(plugin.version)];
     }
     NSMutableArray<NSString *> *pendingIdentifiers =
         [LCUpdaterPendingAppIdentifiers(candidates) mutableCopy];
+    // Source-only followed candidates are pending too: their
+    // priority post marks the ordinary seen set, and pruning must
+    // keep that mark while the source version is current (else
+    // installing + unfollowing the same version renotifies
+    // ordinarily). They are never ordinary-visible.
+    for (LCUpdaterFollowCandidate *candidate in candidates) {
+        if (candidate.installed || candidate.selfPlugin) {
+            continue;
+        }
+        NSString *identifier = LCUpdaterOrdinaryAppIdentifier(
+            candidate.bundleIdentifier, candidate.version,
+            candidate.buildVersion);
+        if (identifier &&
+            ![pendingIdentifiers containsObject:identifier]) {
+            [pendingIdentifiers addObject:identifier];
+        }
+    }
     [pendingIdentifiers addObjectsFromArray:tweakIdentifiers];
     if (pluginUpdate) {
         [pendingIdentifiers addObject:
-            [@"plugin:" stringByAppendingString:plugin.version]];
+            LCUpdaterPluginUpdateIdentifier(plugin.version)];
     }
 
     NSArray<NSString *> *seenIdentifiers =
         LCUpdaterOrdinarySeenIdentifiers();
+    BOOL ordinaryEnabled = LCUpdaterNotifyUpdatesEnabled();
     BOOL ordinaryShouldNotify = LCUpdaterShouldNotifyOrdinarySet(
-        LCUpdaterNotifyUpdatesEnabled(), visibleIdentifiers,
-        seenIdentifiers);
+        ordinaryEnabled, visibleIdentifiers, seenIdentifiers);
+
+    if (LCUpdaterUpdateSetIsAuthoritative(snapshot)) {
+        // Authoritative wave (every leg succeeded): prune the
+        // ordinary seen set to still-pending marks on every
+        // evaluation — even when nothing posts or only priority
+        // notifications post — so a disappeared update's mark
+        // does not linger and suppress its return. A partial/
+        // failed wave never prunes (a missing leg would look
+        // like a disappearance). Visible identifiers are marked
+        // only when alerts are enabled and none is new (already
+        // seen); marking unseen visible updates without posting
+        // would suppress the alert when the user later enables
+        // alerts or grants permission. The priority dedupe store
+        // is never pruned.
+        LCUpdaterStoreOrdinarySeenIdentifiers(
+            LCUpdaterOrdinarySeenIdentifiersAfterAuthoritativeEvaluation(
+                visibleIdentifiers, seenIdentifiers,
+                pendingIdentifiers,
+                ordinaryEnabled && !ordinaryShouldNotify));
+    }
 
     if (priorityCandidates.count == 0 && !ordinaryShouldNotify) {
-        if (pendingIdentifiers.count == 0 &&
-            LCUpdaterUpdateSetIsAuthoritative(snapshot)) {
-            // Nothing pending at all: forget the ordinary seen set
-            // so the same updates reappearing later (after an
-            // install/uninstall cycle) notify again instead of
-            // being deduped forever — but only when this empty is
-            // authoritative. A partial/failed empty, or one where
-            // only followed/ignored updates remain, keeps the set
-            // (clearing would renotify on unfollow/restore). The
-            // priority dedupe store is never cleared.
-            LCUpdaterStoreOrdinarySeenIdentifiers(@[]);
-        }
         LCUpdaterEndNotificationBackgroundTask();
         return;
     }
@@ -690,8 +862,9 @@ static void LCUpdaterEvaluateUpdateNotificationNow(void) {
             if (!allowed) {
                 // Never prompt from a background check; the toggle
                 // and follow flows own the permission request. No
-                // dedupe state is stored, so granting permission
-                // later lets the next check announce these updates.
+                // announcement is marked seen, so granting
+                // permission later lets the next check announce
+                // these updates.
                 dispatch_async(dispatch_get_main_queue(), ^{
                     LCUpdaterFinishNotificationEvaluation();
                 });

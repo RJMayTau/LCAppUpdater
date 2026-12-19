@@ -182,6 +182,64 @@ int main(void) {
                 isEqualToString:@"Dir/Foo.dylib"],
             @"strip .disabled case-insensitively");
 
+        // Aggregate self-plugin: ANY matched/target source being
+        // the plugin's repo flags it, even when the metadata
+        // (first) source is a mirror.
+        failures += LCExpect(
+            LCUpdaterAnySourceIdentityIsSelfPlugin(@[
+                [LCUpdaterSourceIdentity
+                    identityWithGitHubFullName:@"mirror/apps"
+                             sourceURLString:@"https://example.com/s.json"],
+                [LCUpdaterSourceIdentity
+                    identityWithGitHubFullName:@"RainHuih/LCAppUpdater"
+                             sourceURLString:nil],
+            ]),
+            @"aggregate target self repo flags self plugin");
+        failures += LCExpect(
+            LCUpdaterAnySourceIdentityIsSelfPlugin(@[
+                [LCUpdaterSourceIdentity
+                    identityWithGitHubFullName:nil
+                             sourceURLString:@"https://example.com/s.json"],
+                [LCUpdaterSourceIdentity
+                    identityWithGitHubFullName:nil
+                             sourceURLString:@"https://github.com/RainHuih/LCAppUpdater/releases"],
+            ]),
+            @"aggregate version source self repo flags self plugin");
+        failures += LCExpect(
+            !LCUpdaterAnySourceIdentityIsSelfPlugin(@[
+                [LCUpdaterSourceIdentity
+                    identityWithGitHubFullName:@"mirror/apps"
+                             sourceURLString:@"https://example.com/s.json"],
+                [LCUpdaterSourceIdentity
+                    identityWithGitHubFullName:@"someone/LCAppUpdater"
+                             sourceURLString:nil],
+            ]),
+            @"aggregate mirrors only do not flag self plugin");
+        failures += LCExpect(
+            !LCUpdaterAnySourceIdentityIsSelfPlugin(@[]),
+            @"no sources do not flag self plugin");
+        failures += LCExpect(
+            !LCUpdaterAnySourceIdentityIsSelfPlugin(nil),
+            @"nil sources do not flag self plugin");
+
+        // Crafted tweak identity components cannot collide or
+        // split storage: '|' and newline are escaped, and a
+        // literal "%7C" stays distinct from an escaped '|'.
+        failures += LCExpect(
+            ![LCUpdaterTweakUpdateIdentifier(@"A|1.0", @"2", @"aa")
+                isEqualToString:
+                    LCUpdaterTweakUpdateIdentifier(@"A", @"1.0|2", @"aa")],
+            @"crafted tweak path/version do not collide");
+        failures += LCExpect(
+            [LCUpdaterTweakUpdateIdentifier(@"A.dylib", @"1\n2", @"aa")
+                rangeOfString:@"\n"].location == NSNotFound,
+            @"crafted tweak version carries no newline");
+        failures += LCExpect(
+            ![LCUpdaterTweakUpdateIdentifier(@"A.dylib", @"1|2", @"aa")
+                isEqualToString:
+                    LCUpdaterTweakUpdateIdentifier(@"A.dylib", @"1%7C2", @"aa")],
+            @"escaped pipe distinct from literal percent spelling");
+
         if (failures) {
             fprintf(stderr, "badge policy tests failed: %d\n", failures);
             return 1;

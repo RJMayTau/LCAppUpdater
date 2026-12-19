@@ -6064,6 +6064,62 @@ static void LCUpdaterRestoreIgnoredBundle(NSString *bundleIdentifier) {
     LCUpdaterRefreshAfterIgnoreChange();
 }
 
+/// Every source identity behind an aggregate match (display/
+/// metadata source, locked source, resolution target/metadata,
+/// each version's source, and every library source carrying the
+/// bundle), plus any extra source apps the page holds. Follow
+/// entries gate on ANY of them being LCAppUpdater's own repo:
+/// the aggregate metadata source alone let a mirror defeat the
+/// self-plugin exclusion.
+static BOOL LCUpdaterMatchOrSourcesAreSelfPlugin(
+    LCAppUpdateMatch *match,
+    NSArray<LCSourceApp *> *extraSourceApps,
+    LCUpdaterSnapshot *snapshot,
+    NSString *bundleIdentifier) {
+    NSMutableArray<LCUpdaterSourceIdentity *> *identities =
+        [NSMutableArray array];
+    void (^add)(NSString *, NSString *) =
+        ^(NSString *gitHubFullName, NSString *sourceURLString) {
+        [identities addObject:
+            [LCUpdaterSourceIdentity
+                identityWithGitHubFullName:gitHubFullName
+                         sourceURLString:sourceURLString]];
+    };
+    for (LCSourceApp *app in extraSourceApps ?: @[]) {
+        add(app.gitHubFullName, app.sourceURL.absoluteString);
+    }
+    add(match.sourceApp.gitHubFullName,
+        match.sourceApp.sourceURL.absoluteString);
+    add(match.lockedSourceApp.gitHubFullName,
+        match.lockedSourceApp.sourceURL.absoluteString);
+    LCUpdaterTargetResolution *resolution = match.targetResolution;
+    add(resolution.targetSource.gitHubFullName,
+        resolution.targetSource.sourceURL.absoluteString);
+    add(resolution.metadataSource.gitHubFullName,
+        resolution.metadataSource.sourceURL.absoluteString);
+    add(resolution.metadataGitHubFullName,
+        resolution.metadataSourceURL.absoluteString);
+    for (LCSourceVersion *version in match.allVersions ?: @[]) {
+        add(nil, version.sourceURL.absoluteString);
+    }
+    NSMutableSet<NSString *> *bundleKeys = [NSMutableSet set];
+    for (NSString *bundle in @[bundleIdentifier ?: @"",
+                               match.installed.bundleIdentifier ?: @"",
+                               match.sourceApp.bundleIdentifier ?: @""]) {
+        NSString *key = LCUpdaterFollowBundleKey(bundle);
+        if (key) {
+            [bundleKeys addObject:key];
+        }
+    }
+    for (LCSourceApp *app in snapshot.library ?: @[]) {
+        NSString *key = LCUpdaterFollowBundleKey(app.bundleIdentifier);
+        if (key && [bundleKeys containsObject:key]) {
+            add(app.gitHubFullName, app.sourceURL.absoluteString);
+        }
+    }
+    return LCUpdaterAnySourceIdentityIsSelfPlugin(identities);
+}
+
 /// Follow/unfollow one app by bundle ID (1.5.24-beta.4). Following
 /// is the priority-alert opt-in, independent of the ordinary
 /// Update Alerts toggle: the follow is saved first, then — only
@@ -6100,7 +6156,16 @@ static void LCUpdaterToggleFollowApp(UIViewController *host,
         refresh();
     }
     __weak UIViewController *weakHost = host;
+    // The authorization round-trips are async: if the user
+    // unfollows meanwhile, no permission prompt, denied card or
+    // evaluation may follow for a follow that no longer exists.
+    BOOL (^stillFollowed)(void) = ^BOOL {
+        return [service followedEntryForBundleIdentifier:key] != nil;
+    };
     void (^denied)(void) = ^{
+        if (!stillFollowed()) {
+            return;
+        }
         LCUpdaterNotifyHaptic(NO);
         UIAlertController *alert = [UIAlertController
             alertControllerWithTitle:LCLocalized(@"Notifications Are Off")
@@ -6131,11 +6196,17 @@ static void LCUpdaterToggleFollowApp(UIViewController *host,
     };
     LCUpdaterUpdateNotificationAuthorization(
         ^(BOOL authorized, BOOL determined) {
+        if (!stillFollowed()) {
+            return;
+        }
         if (authorized) {
             LCUpdaterEvaluateUpdateNotification();
         } else if (!determined) {
             LCUpdaterRequestUpdateNotificationPermission(
                 ^(BOOL granted) {
+                if (!stillFollowed()) {
+                    return;
+                }
                 if (granted) {
                     LCUpdaterEvaluateUpdateNotification();
                 } else {
@@ -8675,15 +8746,20 @@ typedef NS_ENUM(NSInteger, LCUpdaterVersionsSectionKind) {
 - (NSString *)followBundleIdentifier {
     LCSourceApp *sourceApp = self.selectedSourceApp
         ?: _sourceApps.firstObject ?: _match.sourceApp;
-    if (LCUpdaterAppMatchIsSelfPlugin(sourceApp.gitHubFullName,
-            sourceApp.sourceURL.absoluteString)) {
-        return nil;
-    }
     NSString *bundle = _installed.bundleIdentifier.length
         ? _installed.bundleIdentifier
         : (sourceApp.bundleIdentifier.length
             ? sourceApp.bundleIdentifier : _bundleIdentifier);
-    return LCUpdaterFollowBundleKey(bundle) ? bundle : nil;
+    NSMutableArray<LCSourceApp *> *pageSources = [NSMutableArray array];
+    if (self.selectedSourceApp) {
+        [pageSources addObject:self.selectedSourceApp];
+    }
+    [pageSources addObjectsFromArray:_sourceApps ?: @[]];
+    BOOL selfPlugin = LCUpdaterMatchOrSourcesAreSelfPlugin(
+        _match, pageSources,
+        [LCUpdaterService sharedService].latestSnapshot, bundle);
+    return LCUpdaterFollowEntryVisible(bundle, selfPlugin)
+        ? bundle : nil;
 }
 - (NSString *)followAppName {
     if (_installed.displayName.length) {
@@ -8815,6 +8891,10 @@ typedef NS_ENUM(NSInteger, LCUpdaterVersionsSectionKind) {
     _showAllVersions = NO;
     _collapsedVersionIndexes = nil;
     LCUpdaterLightHaptic();
+    // The Follow menu gates on the picked source (self-plugin /
+    // blank bundle): refresh it, or it stays stale across the
+    // source switch.
+    [self refreshDetailNavigationButtons];
     [self reloadAppHeader];
     [self.tableView reloadData];
 }
@@ -12667,7 +12747,16 @@ static BOOL LCManageHasDescription(LCAppUpdateMatch *match) {
     // Follow is independent of update/ignore state (an unmatched
     // app can be followed by bundle ID and alerts when a source
     // later matches it; an ignored app still priority-alerts).
-    if (_app.bundleIdentifier.length) {
+    // Same gate as the detail page: no entry for a blank bundle
+    // ID, and none when any matched/target/bound source is
+    // LCAppUpdater itself (announced by the self-update check).
+    BOOL followSelfPlugin = LCUpdaterMatchOrSourcesAreSelfPlugin(
+            _match, nil, _snapshot, _app.bundleIdentifier) ||
+        LCUpdaterAppMatchIsSelfPlugin(
+            LCSafeString(_binding[@"repo"]),
+            LCSafeString(_binding[@"url"]));
+    if (LCUpdaterFollowEntryVisible(_app.bundleIdentifier,
+                                    followSelfPlugin)) {
         BOOL followed = [[LCUpdaterService sharedService]
             followedEntryForBundleIdentifier:_app.bundleIdentifier]
             != nil;

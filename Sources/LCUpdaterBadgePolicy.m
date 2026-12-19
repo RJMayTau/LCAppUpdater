@@ -52,6 +52,33 @@ BOOL LCUpdaterAppMatchIsSelfPlugin(NSString *gitHubFullName,
     return NO;
 }
 
+@implementation LCUpdaterSourceIdentity
++ (instancetype)identityWithGitHubFullName:(NSString *)gitHubFullName
+                         sourceURLString:(NSString *)sourceURLString {
+    LCUpdaterSourceIdentity *identity =
+        [[LCUpdaterSourceIdentity alloc] init];
+    identity.gitHubFullName = gitHubFullName;
+    identity.sourceURLString = sourceURLString;
+    return identity;
+}
+@end
+
+BOOL LCUpdaterAnySourceIdentityIsSelfPlugin(
+    NSArray<LCUpdaterSourceIdentity *> *identities) {
+    for (id entry in identities ?: @[]) {
+        if (![entry isKindOfClass:[LCUpdaterSourceIdentity class]]) {
+            continue;
+        }
+        LCUpdaterSourceIdentity *identity =
+            (LCUpdaterSourceIdentity *)entry;
+        if (LCUpdaterAppMatchIsSelfPlugin(identity.gitHubFullName,
+                                          identity.sourceURLString)) {
+            return YES;
+        }
+    }
+    return NO;
+}
+
 NSUInteger LCUpdaterBadgeTweakUpdateCount(
     NSArray<LCUpdaterBadgePolicyEntry *> *entries,
     NSString *ownRelativePath) {
@@ -104,7 +131,42 @@ NSString *LCUpdaterTweakPathByStrippingDisabled(NSString *relativePath) {
 NSString *LCUpdaterTweakUpdateIdentifier(NSString *relativePath,
                                          NSString *version,
                                          NSString *sha256) {
-    return [NSString stringWithFormat:@"tweak:%@|%@|%@",
-        LCUpdaterTweakPathByStrippingDisabled(relativePath),
-        version ?: @"", (sha256 ?: @"").lowercaseString];
+    NSString *path =
+        LCUpdaterTweakPathByStrippingDisabled(relativePath);
+    NSString *trimmedVersion = [(version ?: @"")
+        stringByTrimmingCharactersInSet:
+            [NSCharacterSet whitespaceAndNewlineCharacterSet]];
+    NSString *trimmedSHA = [[(sha256 ?: @"")
+        stringByTrimmingCharactersInSet:
+            [NSCharacterSet whitespaceAndNewlineCharacterSet]]
+        lowercaseString];
+    NSArray<NSString *> *components =
+        @[path, trimmedVersion, trimmedSHA];
+    NSCharacterSet *special = [NSCharacterSet
+        characterSetWithCharactersInString:@"%|\n\r"];
+    BOOL escape = NO;
+    for (NSString *component in components) {
+        if ([component rangeOfCharacterFromSet:special].location !=
+            NSNotFound) {
+            escape = YES;
+            break;
+        }
+    }
+    NSMutableArray<NSString *> *parts = [NSMutableArray array];
+    for (NSString *component in components) {
+        NSString *part = component;
+        if (escape) {
+            part = [part stringByReplacingOccurrencesOfString:@"%"
+                                                   withString:@"%25"];
+            part = [part stringByReplacingOccurrencesOfString:@"|"
+                                                   withString:@"%7C"];
+            part = [part stringByReplacingOccurrencesOfString:@"\n"
+                                                   withString:@"%0A"];
+            part = [part stringByReplacingOccurrencesOfString:@"\r"
+                                                   withString:@"%0D"];
+        }
+        [parts addObject:part];
+    }
+    return [NSString stringWithFormat:@"tweak:%@",
+        [parts componentsJoinedByString:@"|"]];
 }

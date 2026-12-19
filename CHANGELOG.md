@@ -16,15 +16,22 @@ Chinese, kept in the language they were originally written in.
   never double-counted in the ordinary notification. Follow wins
   over Ignore for notifications (badge unchanged); unmatched
   installed apps follow by bundle ID; source apps followed before
-  install alert on new source versions. Settings → Followed Apps
+  install alert only on versions strictly newer than the follow
+  baseline (respellings/downgrades do not alert), and a locked or
+  otherwise undownloadable newest source version alerts once it
+  becomes downloadable. Settings → Followed Apps
   manages the list; follows are in the config backup.
   - 关注提醒：在已安装 / 软件源详情页（或管理页）关注应用，更新时发
     一条注明应用与版本的优先通知，独立于普通「更新提醒」开关，也不会
     在普通通知里重复计数。通知上关注优先于忽略（角标行为不变）；
     未匹配的已安装应用可按 Bundle ID 关注，之后有软件源匹配时提醒；
-    未安装的软件源应用关注后以关注时版本为基线，新版本发布才提醒。
-    无 Bundle ID 的软件源应用不提供关注入口（无稳定标识可匹配），
-    LCAppUpdater 本身由插件更新检查提醒，同样不提供。关注时才请求
+    未安装的软件源应用关注后以关注时版本为基线，只有严格新于基线的
+    版本/构建号才提醒（改写拼法如 v2.0、降级不提醒），提醒后基线随之
+    前进；最新源版本被锁定或暂不可下载时不提醒、也不占用去重，解锁
+    可下载后同一版本再提醒。
+    无 Bundle ID 的应用不提供关注入口（无稳定标识可匹配），
+    LCAppUpdater 本身由插件更新检查提醒，同样不提供（聚合匹配中任一
+    来源为其自身仓库即排除，镜像源不能绕过）。关注时才请求
     通知权限（后台检查永不弹窗）；权限被拒时关注仍保存，并弹卡片说明
     需在系统设置允许通知（可直接打开设置）。同一版本取消关注再关注
     不重复提醒，新版本/新构建号再次提醒；关注/取消关注不会让普通
