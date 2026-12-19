@@ -7,6 +7,7 @@
 #import "LCUpdaterBatchPolicy.h"
 #import "LCUpdaterCore.h"
 #import "LCUpdaterDownloadURLPolicy.h"
+#import "LCUpdaterFollowPolicy.h"
 #import "LCUpdaterLocalization.h"
 #import "LCUpdaterLog.h"
 #import "LCUpdaterSelfUpdate.h"
@@ -1244,6 +1245,101 @@ static NSString * const kUnlockedSourcesKey = @"LCAppUpdaterUnlockedSources";
         [[self defaults] removeObjectForKey:LCUpdaterIgnoredAppsDefaultsKey];
         [[self defaults] removeObjectForKey:
             LCUpdaterLegacyIgnoredVersionsDefaultsKey];
+        [[self defaults] synchronize];
+    }
+    [self bumpStateGeneration];
+}
+
+#pragma mark - Followed apps
+
+- (NSDictionary<NSString *, NSDictionary *> *)followedApps {
+    @synchronized (_persistLock) {
+        return LCUpdaterSanitizedFollowedApps(
+            [[self defaults] objectForKey:
+                LCUpdaterFollowedAppsDefaultsKey]);
+    }
+}
+
+- (nullable NSDictionary *)followedEntryForBundleIdentifier:(NSString *)bundleIdentifier {
+    NSString *key = LCUpdaterFollowBundleKey(bundleIdentifier);
+    return key.length ? [self followedApps][key] : nil;
+}
+
+- (void)followAppName:(NSString *)appName
+    forBundleIdentifier:(NSString *)bundleIdentifier {
+    NSString *key = LCUpdaterFollowBundleKey(bundleIdentifier);
+    if (!key.length) {
+        return;
+    }
+    @synchronized (_persistLock) {
+        NSMutableDictionary *all = [[self followedApps] mutableCopy];
+        NSString *name = [LCSafeString(appName)
+            stringByTrimmingCharactersInSet:
+                [NSCharacterSet whitespaceAndNewlineCharacterSet]];
+        // Re-following keeps a stored name when the new one is
+        // empty; the priority dedupe store is deliberately not
+        // touched, so unfollow/refollow of the same version does
+        // not re-notify.
+        if (!name.length) {
+            name = all[key][@"appName"];
+        }
+        all[key] = name.length ? @{@"appName": name} : @{};
+        [[self defaults] setObject:all
+                            forKey:LCUpdaterFollowedAppsDefaultsKey];
+        [[self defaults] synchronize];
+    }
+    [self bumpStateGeneration];
+}
+
+- (void)removeFollowedAppForBundleIdentifier:(NSString *)bundleIdentifier {
+    NSString *key = LCUpdaterFollowBundleKey(bundleIdentifier);
+    if (!key.length) {
+        return;
+    }
+    @synchronized (_persistLock) {
+        NSMutableDictionary *all = [[self followedApps] mutableCopy];
+        if (!all[key]) {
+            return;
+        }
+        [all removeObjectForKey:key];
+        if (all.count) {
+            [[self defaults] setObject:all
+                                forKey:LCUpdaterFollowedAppsDefaultsKey];
+        } else {
+            [[self defaults] removeObjectForKey:
+                LCUpdaterFollowedAppsDefaultsKey];
+        }
+        // The follow baseline goes with the follow: re-following a
+        // not-installed app later baselines at the then-current
+        // version instead of alerting for versions published
+        // while it was unfollowed. The priority dedupe store
+        // stays, so the same version never re-notifies.
+        NSMutableDictionary *baselines =
+            [LCUpdaterSanitizedFollowBaselines(
+                [[self defaults] objectForKey:
+                    LCUpdaterFollowBaselinesDefaultsKey]) mutableCopy];
+        if (baselines[key]) {
+            [baselines removeObjectForKey:key];
+            if (baselines.count) {
+                [[self defaults] setObject:baselines
+                                    forKey:
+                    LCUpdaterFollowBaselinesDefaultsKey];
+            } else {
+                [[self defaults] removeObjectForKey:
+                    LCUpdaterFollowBaselinesDefaultsKey];
+            }
+        }
+        [[self defaults] synchronize];
+    }
+    [self bumpStateGeneration];
+}
+
+- (void)removeAllFollowedApps {
+    @synchronized (_persistLock) {
+        [[self defaults] removeObjectForKey:
+            LCUpdaterFollowedAppsDefaultsKey];
+        [[self defaults] removeObjectForKey:
+            LCUpdaterFollowBaselinesDefaultsKey];
         [[self defaults] synchronize];
     }
     [self bumpStateGeneration];

@@ -17,6 +17,8 @@
 #import "LCUpdaterDiagnosticsPolicy.h"
 #import "LCUpdaterDownloadSpeedPolicy.h"
 #import "LCUpdaterFallbackPolicy.h"
+#import "LCUpdaterBadgePolicy.h"
+#import "LCUpdaterFollowPolicy.h"
 #import "LCUpdaterIPAInfo.h"
 #import "LCUpdaterLocalization.h"
 #import "LCUpdaterLog.h"
@@ -1910,6 +1912,9 @@ static UIImage *LCUpdaterTweakSymbol(LCUpdaterTweakItem *item);
 @end
 
 @interface LCUpdaterIgnoredAppsViewController : UITableViewController
+@end
+
+@interface LCUpdaterFollowedAppsViewController : UITableViewController
 @end
 
 @interface LCUpdaterInstalledManageViewController : UITableViewController
@@ -6059,6 +6064,90 @@ static void LCUpdaterRestoreIgnoredBundle(NSString *bundleIdentifier) {
     LCUpdaterRefreshAfterIgnoreChange();
 }
 
+/// Follow/unfollow one app by bundle ID (1.5.24-beta.4). Following
+/// is the priority-alert opt-in, independent of the ordinary
+/// Update Alerts toggle: the follow is saved first, then — only
+/// here, from the user's tap — notification permission is
+/// requested when it is still undetermined. Denied permission
+/// keeps the follow (alerts start once the user allows
+/// notifications in system Settings) and says so on a card;
+/// background checks never prompt. `refresh` re-renders the
+/// calling page and runs on the main queue.
+static void LCUpdaterToggleFollowApp(UIViewController *host,
+                                     NSString *appName,
+                                     NSString *bundleIdentifier,
+                                     void (^refresh)(void)) {
+    NSString *key = LCUpdaterFollowBundleKey(bundleIdentifier);
+    if (!key.length) {
+        return;
+    }
+    LCUpdaterService *service = [LCUpdaterService sharedService];
+    if ([service followedEntryForBundleIdentifier:key]) {
+        [service removeFollowedAppForBundleIdentifier:key];
+        LCUpdaterNotifyHaptic(YES);
+        if (refresh) {
+            refresh();
+        }
+        return;
+    }
+    NSString *name = appName.length ? appName : bundleIdentifier;
+    [service followAppName:name forBundleIdentifier:key];
+    // Baseline at the current source version (source-only alerts
+    // only; an installed pending update still announces below).
+    LCUpdaterSeedFollowBaselineForBundleIdentifier(key);
+    LCUpdaterNotifyHaptic(YES);
+    if (refresh) {
+        refresh();
+    }
+    __weak UIViewController *weakHost = host;
+    void (^denied)(void) = ^{
+        LCUpdaterNotifyHaptic(NO);
+        UIAlertController *alert = [UIAlertController
+            alertControllerWithTitle:LCLocalized(@"Notifications Are Off")
+            message:LCLocalizedFormat(
+                @"Following %@. Allow notifications for LiveContainer in system Settings to receive its update alerts.",
+                name)
+            preferredStyle:UIAlertControllerStyleAlert];
+        [alert addAction:[UIAlertAction
+            actionWithTitle:LCLocalized(@"OK")
+                      style:UIAlertActionStyleCancel handler:nil]];
+        UIAlertAction *openSettings = [UIAlertAction
+            actionWithTitle:LCLocalized(@"Open Settings")
+                      style:UIAlertActionStyleDefault
+                    handler:^(__unused UIAlertAction *action) {
+            NSURL *url = [NSURL URLWithString:
+                UIApplicationOpenSettingsURLString];
+            if (url) {
+                [[UIApplication sharedApplication] openURL:url
+                    options:@{} completionHandler:nil];
+            }
+        }];
+        [alert addAction:openSettings];
+        alert.preferredAction = openSettings;
+        UIViewController *presenter = weakHost;
+        if (presenter) {
+            LCUpdaterPresentResult(presenter, alert);
+        }
+    };
+    LCUpdaterUpdateNotificationAuthorization(
+        ^(BOOL authorized, BOOL determined) {
+        if (authorized) {
+            LCUpdaterEvaluateUpdateNotification();
+        } else if (!determined) {
+            LCUpdaterRequestUpdateNotificationPermission(
+                ^(BOOL granted) {
+                if (granted) {
+                    LCUpdaterEvaluateUpdateNotification();
+                } else {
+                    denied();
+                }
+            });
+        } else {
+            denied();
+        }
+    });
+}
+
 static LCAppUpdateMatch *LCUpdaterMatchForBundleIdentifier(LCUpdaterSnapshot *snapshot, NSString *bundleIdentifier) {
     NSString *bundle = LCTrimmedBundleIdentifier(bundleIdentifier);
     if (bundle.length == 0) {
@@ -8366,11 +8455,11 @@ typedef NS_ENUM(NSInteger, LCUpdaterVersionsSectionKind) {
     [super viewDidLoad];
     self.title = _pageTitle.length ? _pageTitle : LCLocalized(@"Version History");
     self.navigationItem.largeTitleDisplayMode = UINavigationItemLargeTitleDisplayModeNever;
-    if (_installed) {
-        // Discoverable Manage entry (grid only had long-press);
-        // shown for unmatched apps too so they can link a source.
-        [self refreshDetailNavigationButtons];
-    }
+    // Discoverable Manage entry (grid only had long-press);
+    // shown for unmatched apps too so they can link a source.
+    // Sources detail (no installed app) still gets the Follow
+    // menu when the source app carries a bundle ID.
+    [self refreshDetailNavigationButtons];
     self.view.backgroundColor = [UIColor systemGroupedBackgroundColor];
     self.tableView.rowHeight = UITableViewAutomaticDimension;
     self.tableView.estimatedRowHeight = 128;
@@ -8572,20 +8661,73 @@ typedef NS_ENUM(NSInteger, LCUpdaterVersionsSectionKind) {
     [_translationHidden removeAllObjects];
     [_translatingRows removeAllObjects];
     _collapsedVersionIndexes = nil;
-    if (_installed) {
-        [self refreshDetailNavigationButtons];
-    }
+    [self refreshDetailNavigationButtons];
     [self reloadAppHeader];
     [self.tableView reloadData];
 }
+/// Bundle ID this detail page can follow by, or nil when there is
+/// no stable identity: a source app without a bundle ID can be
+/// browsed/installed but never matched to an installed app or a
+/// later source version, so it gets no Follow entry instead of a
+/// dead one. LCAppUpdater itself (bound/added as an app source)
+/// is announced by the plugin update check, so it gets none
+/// either.
+- (NSString *)followBundleIdentifier {
+    LCSourceApp *sourceApp = self.selectedSourceApp
+        ?: _sourceApps.firstObject ?: _match.sourceApp;
+    if (LCUpdaterAppMatchIsSelfPlugin(sourceApp.gitHubFullName,
+            sourceApp.sourceURL.absoluteString)) {
+        return nil;
+    }
+    NSString *bundle = _installed.bundleIdentifier.length
+        ? _installed.bundleIdentifier
+        : (sourceApp.bundleIdentifier.length
+            ? sourceApp.bundleIdentifier : _bundleIdentifier);
+    return LCUpdaterFollowBundleKey(bundle) ? bundle : nil;
+}
+- (NSString *)followAppName {
+    if (_installed.displayName.length) {
+        return _installed.displayName;
+    }
+    LCSourceApp *sourceApp = self.selectedSourceApp
+        ?: _sourceApps.firstObject ?: _match.sourceApp;
+    return sourceApp.name.length ? sourceApp.name : _pageTitle;
+}
 - (void)refreshDetailNavigationButtons {
-    NSMutableArray<UIBarButtonItem *> *items = [NSMutableArray arrayWithObject:
-        LCSymbolBarItem(@"gearshape", LCLocalized(@"Manage"), self, @selector(openManage))];
-    NSDictionary *ignoredEntry = [[LCUpdaterService sharedService]
-        ignoredEntryForBundleIdentifier:_bundleIdentifier];
+    NSMutableArray<UIBarButtonItem *> *items = [NSMutableArray array];
+    if (_installed) {
+        [items addObject:LCSymbolBarItem(@"gearshape",
+            LCLocalized(@"Manage"), self, @selector(openManage))];
+    }
+    __weak typeof(self) weakSelf = self;
+    NSMutableArray<UIMenuElement *> *actions = [NSMutableArray array];
+    NSString *followBundle = [self followBundleIdentifier];
+    if (followBundle.length) {
+        BOOL followed = [[LCUpdaterService sharedService]
+            followedEntryForBundleIdentifier:followBundle] != nil;
+        [actions addObject:[UIAction
+            actionWithTitle:followed ? LCLocalized(@"Unfollow")
+                                     : LCLocalized(@"Follow")
+                      image:[UIImage systemImageNamed:
+                          followed ? @"star.fill" : @"star"]
+                 identifier:nil
+                    handler:^(__unused UIAction *action) {
+                        LCUpdaterVersionsViewController *controller =
+                            weakSelf;
+                        if (!controller) {
+                            return;
+                        }
+                        LCUpdaterToggleFollowApp(controller,
+                            [controller followAppName],
+                            [controller followBundleIdentifier], ^{
+                            [controller
+                                refreshDetailNavigationButtons];
+                        });
+                    }]];
+    }
     if (_installed.bundleIdentifier.length) {
-        __weak typeof(self) weakSelf = self;
-        NSMutableArray<UIMenuElement *> *actions = [NSMutableArray array];
+        NSDictionary *ignoredEntry = [[LCUpdaterService sharedService]
+            ignoredEntryForBundleIdentifier:_bundleIdentifier];
         if (!ignoredEntry) {
             [actions addObject:[UIAction
                 actionWithTitle:LCLocalized(@"Ignore This App")
@@ -8616,6 +8758,8 @@ typedef NS_ENUM(NSInteger, LCUpdaterVersionsSectionKind) {
                             [controller.tableView reloadData];
                         }]];
         }
+    }
+    if (actions.count) {
         UIBarButtonItem *menu = [[UIBarButtonItem alloc]
             initWithImage:[UIImage systemImageNamed:@"ellipsis.circle"]
                     style:UIBarButtonItemStylePlain
@@ -8628,9 +8772,7 @@ typedef NS_ENUM(NSInteger, LCUpdaterVersionsSectionKind) {
 }
 - (void)viewWillAppear:(BOOL)animated {
     [super viewWillAppear:animated];
-    if (_installed) {
-        [self refreshDetailNavigationButtons];
-    }
+    [self refreshDetailNavigationButtons];
     // Returning from translation settings may have added a key or
     // changed the UI language: re-sync and auto-translate now.
     [self syncDescriptionTranslation];
@@ -12161,6 +12303,8 @@ typedef NS_ENUM(NSInteger, LCUpdaterManageActionRow) {
     LCUpdaterManageActionUpdate = 0,
     LCUpdaterManageActionReinstall,
     LCUpdaterManageActionRollback,
+    LCUpdaterManageActionFollow,
+    LCUpdaterManageActionUnfollow,
     LCUpdaterManageActionIgnore,
     LCUpdaterManageActionRestoreIgnored,
 };
@@ -12520,6 +12664,16 @@ static BOOL LCManageHasDescription(LCAppUpdateMatch *match) {
     if (_rollbackArchive) {
         [rows addObject:@(LCUpdaterManageActionRollback)];
     }
+    // Follow is independent of update/ignore state (an unmatched
+    // app can be followed by bundle ID and alerts when a source
+    // later matches it; an ignored app still priority-alerts).
+    if (_app.bundleIdentifier.length) {
+        BOOL followed = [[LCUpdaterService sharedService]
+            followedEntryForBundleIdentifier:_app.bundleIdentifier]
+            != nil;
+        [rows addObject:@(followed ? LCUpdaterManageActionUnfollow
+                                   : LCUpdaterManageActionFollow)];
+    }
     NSDictionary *ignoredEntry = [[LCUpdaterService sharedService]
         ignoredEntryForBundleIdentifier:_app.bundleIdentifier];
     if (!ignoredEntry && _app.bundleIdentifier.length) {
@@ -12711,6 +12865,27 @@ static BOOL LCManageHasDescription(LCAppUpdateMatch *match) {
     if (!cell) {
         cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleSubtitle
                                       reuseIdentifier:@"manage-action"];
+    }
+    if (row == LCUpdaterManageActionFollow ||
+        row == LCUpdaterManageActionUnfollow) {
+        UITableViewCell *cell = [tableView dequeueReusableCellWithIdentifier:@"manage-follow"];
+        if (!cell) {
+            cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleSubtitle
+                                          reuseIdentifier:@"manage-follow"];
+        }
+        BOOL unfollow = row == LCUpdaterManageActionUnfollow;
+        LCUpdaterStyleManageCell(cell,
+                                 unfollow ? @"star.fill" : @"star",
+                                 [UIColor systemYellowColor],
+                                 [UIColor systemYellowColor]);
+        cell.textLabel.text = unfollow
+            ? LCLocalized(@"Unfollow")
+            : LCLocalized(@"Follow");
+        cell.detailTextLabel.text = unfollow
+            ? LCLocalized(@"Priority update alerts are on for this app.")
+            : LCLocalized(@"Get a priority alert when this app updates.");
+        cell.accessibilityLabel = nil;
+        return cell;
     }
     if (row == LCUpdaterManageActionIgnore ||
         row == LCUpdaterManageActionRestoreIgnored) {
@@ -12947,6 +13122,18 @@ static BOOL LCManageHasDescription(LCAppUpdateMatch *match) {
             NSArray<NSNumber *> *rows = [self actionRows];
             LCUpdaterManageActionRow row =
                 (LCUpdaterManageActionRow)rows[indexPath.row].integerValue;
+            if (row == LCUpdaterManageActionFollow ||
+                row == LCUpdaterManageActionUnfollow) {
+                __weak typeof(self) weakSelf = self;
+                LCUpdaterToggleFollowApp(self, _app.displayName,
+                                         _app.bundleIdentifier, ^{
+                    LCUpdaterInstalledManageViewController *controller =
+                        weakSelf;
+                    [controller rebuildSections];
+                    [controller.tableView reloadData];
+                });
+                return;
+            }
             if (row == LCUpdaterManageActionIgnore) {
                 if (LCUpdaterIgnoreApp(_app.displayName, _app.bundleIdentifier)) {
                     _match.ignored = YES;
@@ -13581,6 +13768,127 @@ static BOOL LCManageHasDescription(LCAppUpdateMatch *match) {
     restore.backgroundColor = [UIColor systemGreenColor];
     restore.image = [UIImage systemImageNamed:@"bell"];
     return [UISwipeActionsConfiguration configurationWithActions:@[restore]];
+}
+@end
+
+#pragma mark - Followed apps list
+
+@implementation LCUpdaterFollowedAppsViewController {
+    NSArray<NSString *> *_bundleIdentifiers;
+    NSDictionary<NSString *, NSDictionary *> *_entries;
+}
+- (void)viewDidLoad {
+    [super viewDidLoad];
+    self.title = LCLocalized(@"Followed Apps");
+    self.navigationItem.largeTitleDisplayMode = UINavigationItemLargeTitleDisplayModeNever;
+    self.view.backgroundColor = [UIColor systemGroupedBackgroundColor];
+    [self.tableView registerClass:[LCUpdaterEmptyCell class]
+           forCellReuseIdentifier:@"empty"];
+    self.tableView.rowHeight = UITableViewAutomaticDimension;
+    self.tableView.estimatedRowHeight = 60;
+    [[NSNotificationCenter defaultCenter] addObserver:self
+        selector:@selector(reloadEntries)
+            name:LCUpdaterSnapshotDidRefreshNotification object:nil];
+    [self reloadEntries];
+}
+- (void)dealloc {
+    [[NSNotificationCenter defaultCenter] removeObserver:self];
+}
+- (void)viewWillAppear:(BOOL)animated {
+    [super viewWillAppear:animated];
+    [self reloadEntries];
+}
+- (void)reloadEntries {
+    _entries = [[LCUpdaterService sharedService] followedApps];
+    _bundleIdentifiers = [_entries.allKeys sortedArrayUsingComparator:
+        ^NSComparisonResult(NSString *a, NSString *b) {
+            NSString *nameA = _entries[a][@"appName"] ?: a;
+            NSString *nameB = _entries[b][@"appName"] ?: b;
+            return [nameA localizedStandardCompare:nameB];
+        }];
+    self.navigationItem.rightBarButtonItem = _bundleIdentifiers.count
+        ? [[UIBarButtonItem alloc] initWithTitle:LCLocalized(@"Unfollow All")
+                                          style:UIBarButtonItemStylePlain
+                                         target:self
+                                         action:@selector(confirmUnfollowAll)]
+        : nil;
+    [self.tableView reloadData];
+}
+- (void)confirmUnfollowAll {
+    UIAlertController *alert = [UIAlertController
+        alertControllerWithTitle:LCLocalized(@"Unfollow All Apps?")
+        message:LCLocalizedFormat(@"Followed apps: %lu",
+            (unsigned long)_bundleIdentifiers.count)
+        preferredStyle:UIAlertControllerStyleAlert];
+    [alert addAction:[UIAlertAction actionWithTitle:LCLocalized(@"Cancel")
+        style:UIAlertActionStyleCancel handler:nil]];
+    __weak typeof(self) weakSelf = self;
+    [alert addAction:[UIAlertAction actionWithTitle:LCLocalized(@"Unfollow All")
+        style:UIAlertActionStyleDestructive
+        handler:^(__unused UIAlertAction *action) {
+            [[LCUpdaterService sharedService] removeAllFollowedApps];
+            LCUpdaterNotifyHaptic(YES);
+            [weakSelf reloadEntries];
+        }]];
+    [self presentViewController:alert animated:YES completion:nil];
+}
+- (NSInteger)tableView:(UITableView *)tableView
+ numberOfRowsInSection:(NSInteger)section {
+    return _bundleIdentifiers.count > 0
+        ? (NSInteger)_bundleIdentifiers.count : 1;
+}
+- (UITableViewCell *)tableView:(UITableView *)tableView
+         cellForRowAtIndexPath:(NSIndexPath *)indexPath {
+    if (_bundleIdentifiers.count == 0) {
+        LCUpdaterEmptyCell *empty =
+            [tableView dequeueReusableCellWithIdentifier:@"empty"
+                                            forIndexPath:indexPath];
+        [empty configureSymbol:@"star"
+                         title:LCLocalized(@"No Followed Apps")
+                        detail:nil
+                   actionTitle:nil];
+        return empty;
+    }
+    UITableViewCell *cell = [tableView dequeueReusableCellWithIdentifier:@"followed"];
+    if (!cell) {
+        cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleSubtitle
+                                      reuseIdentifier:@"followed"];
+    }
+    NSString *bundleID = _bundleIdentifiers[indexPath.row];
+    NSDictionary *entry = _entries[bundleID];
+    cell.textLabel.font = LCScaledFont(16, UIFontWeightRegular);
+    cell.textLabel.adjustsFontForContentSizeCategory = YES;
+    cell.textLabel.text = entry[@"appName"] ?: bundleID;
+    cell.detailTextLabel.font = LCScaledFont(13, UIFontWeightRegular);
+    cell.detailTextLabel.adjustsFontForContentSizeCategory = YES;
+    cell.detailTextLabel.textColor = [UIColor secondaryLabelColor];
+    cell.detailTextLabel.numberOfLines = 2;
+    cell.detailTextLabel.text = bundleID;
+    cell.selectionStyle = UITableViewCellSelectionStyleNone;
+    return cell;
+}
+- (UISwipeActionsConfiguration *)tableView:(UITableView *)tableView
+    trailingSwipeActionsConfigurationForRowAtIndexPath:(NSIndexPath *)indexPath {
+    if (indexPath.row >= (NSInteger)_bundleIdentifiers.count) {
+        return nil;
+    }
+    NSString *bundleID = _bundleIdentifiers[indexPath.row];
+    __weak typeof(self) weakSelf = self;
+    UIContextualAction *unfollow = [UIContextualAction
+        contextualActionWithStyle:UIContextualActionStyleNormal
+                            title:LCLocalized(@"Unfollow")
+                          handler:^(__unused UIContextualAction *action,
+                                    __unused UIView *sourceView,
+                                    void (^completionHandler)(BOOL)) {
+            [[LCUpdaterService sharedService]
+                removeFollowedAppForBundleIdentifier:bundleID];
+            LCUpdaterNotifyHaptic(YES);
+            [weakSelf reloadEntries];
+            completionHandler(YES);
+        }];
+    unfollow.backgroundColor = [UIColor systemOrangeColor];
+    unfollow.image = [UIImage systemImageNamed:@"star.slash"];
+    return [UISwipeActionsConfiguration configurationWithActions:@[unfollow]];
 }
 @end
 
@@ -16253,6 +16561,12 @@ static NSDictionary<NSString *, Class> *LCConfigBackupWhitelist(void) {
             LCUpdaterTweakSourcesDefaultsKey: [NSDictionary class],
             LCUpdaterAppBindingsDefaultsKey: [NSDictionary class],
             LCUpdaterIgnoredAppsDefaultsKey: [NSDictionary class],
+            // Followed apps and their follow baselines are user
+            // configuration; the priority dedupe store is transient
+            // state and stays out (a restored backup must not
+            // suppress alerts this device never announced).
+            LCUpdaterFollowedAppsDefaultsKey: [NSDictionary class],
+            LCUpdaterFollowBaselinesDefaultsKey: [NSDictionary class],
             // Legacy per-version ignores: accepted on restore so
             // old backups migrate to per-app ignores on read.
             LCUpdaterLegacyIgnoredVersionsDefaultsKey: [NSDictionary class],
@@ -17020,14 +17334,15 @@ static NSArray<NSString *> *LCUpdaterDiagnosticsExactSecrets(void) {
     [self.tabBarController dismissViewControllerAnimated:YES completion:nil];
 }
 /// Display sections (logical grouping, clean inset grouped):
-/// 0 Update Checks (interval / alerts / ignored), 1 Sources,
+/// 0 Update Checks (interval / alerts / followed / ignored),
+/// 1 Sources,
 /// 2 Downloads, 3 Interface, 4 LCAppUpdater, 5 GitHub, 6 Data.
 /// Row rendering/selection key off original logical section numbers
 /// via settingsLogicalIndexPath:.
 - (NSIndexPath *)settingsLogicalIndexPath:(NSIndexPath *)display {
     NSInteger section = display.section, row = display.row;
     switch (section) {
-        case 0: { NSInteger logical[] = {9, 7, 8}; section = logical[MIN(row, 2)]; row = 0; break; }
+        case 0: { NSInteger logical[] = {9, 7, 12, 8}; section = logical[MIN(row, 3)]; row = 0; break; }
         case 1: section = 0; break;
         case 2: section = 3; break;
         case 3: { NSInteger logical[] = {4, 10, 11}; section = logical[MIN(row, 2)]; row = 0; break; }
@@ -17040,7 +17355,7 @@ static NSArray<NSString *> *LCUpdaterDiagnosticsExactSecrets(void) {
 - (NSInteger)numberOfSectionsInTableView:(UITableView *)tableView { return 7; }
 - (NSInteger)tableView:(UITableView *)tableView numberOfRowsInSection:(NSInteger)section {
     switch (section) {
-        case 0: return 3;
+        case 0: return 4;
         case 1: return 5;
         case 2: return 2;
         case 3: return 3;
@@ -17423,6 +17738,18 @@ static NSArray<NSString *> *LCUpdaterDiagnosticsExactSecrets(void) {
         cell.selectionStyle = UITableViewCellSelectionStyleNone;
         return cell;
     }
+    if (indexPath.section == 12) {
+        UITableViewCell *cell = [tableView dequeueReusableCellWithIdentifier:@"followed"];
+        if (!cell) {
+            cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleValue1 reuseIdentifier:@"followed"];
+        }
+        [self styleSettingsCell:cell];
+        [self setSettingsRowIcon:cell symbol:@"star.fill" tint:[UIColor systemYellowColor]];
+        cell.textLabel.text = LCLocalized(@"Followed Apps");
+        cell.detailTextLabel.text = [NSString stringWithFormat:@"%lu", (unsigned long)[[LCUpdaterService sharedService] followedApps].count];
+        cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
+        return cell;
+    }
     if (indexPath.section == 8) {
         UITableViewCell *cell = [tableView dequeueReusableCellWithIdentifier:@"ignored"];
         if (!cell) {
@@ -17543,6 +17870,13 @@ static NSArray<NSString *> *LCUpdaterDiagnosticsExactSecrets(void) {
     if (indexPath.section == 6 && indexPath.row == 2) {
         LCUpdaterStorageViewController *page =
             [[LCUpdaterStorageViewController alloc]
+                initWithStyle:UITableViewStyleInsetGrouped];
+        [self.navigationController pushViewController:page animated:YES];
+        return;
+    }
+    if (indexPath.section == 12) {
+        LCUpdaterFollowedAppsViewController *page =
+            [[LCUpdaterFollowedAppsViewController alloc]
                 initWithStyle:UITableViewStyleInsetGrouped];
         [self.navigationController pushViewController:page animated:YES];
         return;
@@ -18006,7 +18340,7 @@ static NSArray<NSString *> *LCUpdaterDiagnosticsExactSecrets(void) {
 /// the Export tap.
 - (void)confirmExportConfigBackup {
     UIAlertController *alert = [UIAlertController alertControllerWithTitle:LCLocalized(@"Back Up")
-                                                                   message:LCLocalized(@"Exports sources, tweak update sources, links and ignored apps to a JSON file. The token is never included in backups.")
+                                                                   message:LCLocalized(@"Exports sources, tweak update sources, links, ignored apps and followed apps to a JSON file. The token is never included in backups.")
                                                             preferredStyle:UIAlertControllerStyleAlert];
     [alert addAction:[UIAlertAction actionWithTitle:LCLocalized(@"Cancel") style:UIAlertActionStyleCancel handler:nil]];
     __weak typeof(self) weakSelf = self;
@@ -18019,7 +18353,7 @@ static NSArray<NSString *> *LCUpdaterDiagnosticsExactSecrets(void) {
 }
 - (void)confirmImportConfigBackup {
     UIAlertController *alert = [UIAlertController alertControllerWithTitle:LCLocalized(@"Restore")
-                                                                   message:LCLocalized(@"Restores sources, tweak update sources, links and ignored apps from a backup JSON file. Backups never include the token, so your token stays unchanged.")
+                                                                   message:LCLocalized(@"Restores sources, tweak update sources, links, ignored apps and followed apps from a backup JSON file. Backups never include the token, so your token stays unchanged.")
                                                             preferredStyle:UIAlertControllerStyleAlert];
     [alert addAction:[UIAlertAction actionWithTitle:LCLocalized(@"Cancel") style:UIAlertActionStyleCancel handler:nil]];
     __weak typeof(self) weakSelf = self;
@@ -18065,6 +18399,12 @@ static NSArray<NSString *> *LCUpdaterDiagnosticsExactSecrets(void) {
         }
         if ([key isEqualToString:LCUpdaterGitHubReposDefaultsKey]) {
             value = LCUpdaterMergedGitHubRepoEntries(value, NULL);
+        }
+        if ([key isEqualToString:LCUpdaterFollowedAppsDefaultsKey]) {
+            value = LCUpdaterSanitizedFollowedApps(value);
+        }
+        if ([key isEqualToString:LCUpdaterFollowBaselinesDefaultsKey]) {
+            value = LCUpdaterSanitizedFollowBaselines(value);
         }
         prefs[key] = value;
     }
@@ -18168,6 +18508,14 @@ static NSArray<NSString *> *LCUpdaterDiagnosticsExactSecrets(void) {
         if ([key isEqualToString:LCUpdaterGitHubReposDefaultsKey]) {
             value = LCUpdaterMergedGitHubRepoEntries(value, NULL);
         }
+        // Followed apps/baselines restore sanitized: malformed
+        // entries dropped, case-variant bundle IDs deduped.
+        if ([key isEqualToString:LCUpdaterFollowedAppsDefaultsKey]) {
+            value = LCUpdaterSanitizedFollowedApps(value);
+        }
+        if ([key isEqualToString:LCUpdaterFollowBaselinesDefaultsKey]) {
+            value = LCUpdaterSanitizedFollowBaselines(value);
+        }
         [defaults setObject:value forKey:key];
         restored++;
         if ([key isEqualToString:LCUpdaterAppArchiveKeepCountDefaultsKey]) {
@@ -18196,12 +18544,12 @@ static NSArray<NSString *> *LCUpdaterDiagnosticsExactSecrets(void) {
     }
     [[NSNotificationCenter defaultCenter] postNotificationName:LCUpdaterSourcesDidChangeNotification object:nil];
     // A restored notify=ON reflects system authorization in the
-    // toggle (re-request on tap when unauthorized) and evaluates
-    // now when already authorized; it never prompts from restore.
+    // toggle (re-request on tap when unauthorized); restored
+    // follows are their own opt-in. Evaluating now announces
+    // pending alerts when already authorized and never prompts
+    // from restore.
     [self refreshNotifyAuthorization];
-    if (LCUpdaterNotifyUpdatesEnabled()) {
-        LCUpdaterEvaluateUpdateNotification();
-    }
+    LCUpdaterEvaluateUpdateNotification();
     __weak typeof(self) weakSelf = self;
     [[LCUpdaterService sharedService] refreshAllWithCompletion:^(LCUpdaterSnapshot *snapshot) {
         LCUpdaterTokenViewController *controller = weakSelf;

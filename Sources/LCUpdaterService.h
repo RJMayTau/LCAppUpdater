@@ -108,6 +108,23 @@ NSTimeInterval LCUpdaterSourceCacheTTL(void);
 - (void)removeIgnoredAppForBundleIdentifier:(NSString *)bundleIdentifier;
 - (void)removeAllIgnoredApps;
 
+/// Followed apps (1.5.24-beta.4), keyed by lowercase bundle ID;
+/// value {appName}. Following is a per-app opt-in to priority
+/// update notifications, independent of the ordinary Update
+/// Alerts toggle and of ignore (follow wins for notifications;
+/// the badge is unchanged). An unmatched installed app can be
+/// followed by bundle ID and alerts when a source later matches
+/// it; a source app followed before install alerts on new source
+/// versions. Stored records are sanitized on read
+/// (LCUpdaterFollowPolicy), so a malformed backup import can
+/// never resurrect junk entries.
+- (NSDictionary<NSString *, NSDictionary *> *)followedApps;
+- (nullable NSDictionary *)followedEntryForBundleIdentifier:(NSString *)bundleIdentifier;
+- (void)followAppName:(nullable NSString *)appName
+    forBundleIdentifier:(NSString *)bundleIdentifier;
+- (void)removeFollowedAppForBundleIdentifier:(NSString *)bundleIdentifier;
+- (void)removeAllFollowedApps;
+
 - (nullable NSDictionary *)appBindingForBundleIdentifier:(NSString *)bundleIdentifier;
 - (void)saveAppBinding:(NSDictionary *)binding forBundleIdentifier:(NSString *)bundleIdentifier;
 - (void)removeAppBindingForBundleIdentifier:(NSString *)bundleIdentifier;

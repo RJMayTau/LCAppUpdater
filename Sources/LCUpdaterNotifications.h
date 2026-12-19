@@ -1,11 +1,19 @@
-// LCAppUpdater — optional local notification for background update
+// LCAppUpdater — optional local notifications for background update
 // checks. Copyright (c) 2026 LCAppUpdater contributors. MIT License.
 //
-// Default OFF. Permission is requested only when the user turns the
-// Settings toggle on; evaluating a check never prompts. The same
-// update set (app bundle+version, tweak path+version, plugin
-// version) is notified once — the fingerprint of the last notified
-// set is persisted and compared before scheduling.
+// Two independent opt-ins share one coalesced evaluation:
+// - Ordinary Update Alerts: default OFF, permission requested only
+//   when the user turns the Settings toggle on. The ordinary
+//   notification fires when the visible update set (app
+//   bundle+version+build, tweak path+version, plugin version)
+//   gains an identifier it has not announced before.
+// - Follow priority alerts (1.5.24-beta.4): following an app is
+//   the opt-in, regardless of the ordinary toggle. A followed
+//   app's update posts exactly one priority notification naming
+//   the app and version — never also counted in the ordinary
+//   notification — deduped per bundle+version+build in its own
+//   persisted store. Permission is requested when the user
+//   follows an app, never from a background check.
 
 #import <Foundation/Foundation.h>
 
@@ -31,18 +39,32 @@ void LCUpdaterUpdateNotificationAuthorization(
     void (^completion)(BOOL authorized, BOOL determined));
 
 /// Request UNUserNotificationCenter authorization. Call ONLY from
-/// the user enabling the toggle. Completion runs on the main queue
-/// with whether alerts are allowed.
+/// a user action that opts in (enabling the toggle, following an
+/// app). Completion runs on the main queue with whether alerts
+/// are allowed.
 void LCUpdaterRequestUpdateNotificationPermission(
     void (^completion)(BOOL granted));
 
 /// Note that a background check leg (app refresh, tweak check, or
 /// plugin check) completed. Calls are coalesced with a ~3s
 /// debounce (waiting, bounded, for legs still running) so one wave
-/// posts at most one notification for the whole update set, when
-/// it is new. No-op when disabled, empty, already notified, or
-/// when notification permission is not granted; a partial/failed
-/// empty set never clears the dedupe fingerprint. Main queue only.
+/// posts at most one ordinary notification for the whole visible
+/// update set, plus one priority notification per followed app
+/// with a new update. No-op when nothing is new or notification
+/// permission is not granted; a partial/failed empty set never
+/// clears the ordinary seen set, and the priority dedupe store is
+/// never cleared (unfollow/refollow of the same version does not
+/// re-notify). Main queue only.
 void LCUpdaterEvaluateUpdateNotification(void);
+
+/// Record the follow baseline for a just-followed app: the newest
+/// source version currently known. The baseline only suppresses
+/// source-only alerts (app not installed), so an installed app's
+/// pending update still alerts, while uninstalling it later does
+/// not re-alert the version that was current at follow time.
+/// No-op when no snapshot/source version is known yet. Call right
+/// after saving the follow, before evaluating. Main queue.
+void LCUpdaterSeedFollowBaselineForBundleIdentifier(
+    NSString *bundleIdentifier);
 
 NS_ASSUME_NONNULL_END

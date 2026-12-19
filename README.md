@@ -48,6 +48,14 @@ install flow.
 - Ignoring is per-app, not per-version: all updates for the app leave the
   badge and the Updates filter (still shown in All with an Ignored badge)
   until you stop ignoring it.
+- **Follow** an app (detail page ⋯ menu, or its Manage page) for a
+  priority update alert naming the app and version — independent of the
+  Update Alerts toggle, and it wins over Ignore for notifications (the
+  badge is unchanged). Unmatched installed apps can be followed by
+  bundle ID and alert when a source later matches them; a source app
+  followed before install alerts on new source versions. Manage the
+  list in Settings → Followed Apps. Source apps without a bundle ID
+  cannot be followed (no stable identity to match).
 - Unmatched apps can be linked to a source app or GitHub repository,
   batch-linked by exact bundle ID (**Auto-Link**), or matched via
   **Search GitHub** by bundle ID / name (candidates confirmed first).
@@ -116,11 +124,13 @@ install flow.
 
 - Settings are grouped as Update Checks (auto-check interval
   1/3/6/12/24 h or manual; Update Alerts notifications, off by default,
-  permission requested only when enabled, the same update set is not
-  renotified), Sources, Downloads, Interface (language, translation,
+  permission requested only when enabled or when following an app, the
+  same update set is not renotified; Followed Apps and Ignored Apps
+  lists), Sources, Downloads, Interface (language, translation,
   floating-button pages), LCAppUpdater (Check Updates, Beta toggle),
-  GitHub Access, and Data (ignored apps, config backup/restore — sources,
-  tweak update sources, links, ignored apps, and settings; the GitHub
+  GitHub Access, and Data (config backup/restore — sources,
+  tweak update sources, links, ignored apps, followed apps, and
+  settings; the GitHub
   token and translation keys are never exported — diagnostic logs,
   **Export Diagnostics**, and **Storage**).
 - **Export Diagnostics** (Settings → Data) shows a preview of what is
@@ -306,7 +316,7 @@ link, or a `.deb` link.
 ## Beta channel
 
 Settings → LCAppUpdater → **Beta** (off by default). When enabled,
-self-update also offers GitHub prerelease builds (e.g. `1.5.24-beta.3`);
+self-update also offers GitHub prerelease builds (e.g. `1.5.24-beta.4`);
 when disabled, only stable releases are offered. Beta builds are for
 testing and may be less stable.
 

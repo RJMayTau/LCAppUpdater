@@ -12,6 +12,8 @@ FOUNDATION_EXPORT NSString * const LCUpdaterJSONSourceDefaultsKey;   // LCAltSto
 FOUNDATION_EXPORT NSString * const LCUpdaterGitHubReposDefaultsKey;  // LCAppUpdaterGitHubRepos
 FOUNDATION_EXPORT NSString * const LCUpdaterAppBindingsDefaultsKey;  // LCAppUpdaterAppBindings
 FOUNDATION_EXPORT NSString * const LCUpdaterIgnoredAppsDefaultsKey; // LCAppUpdaterIgnoredApps
+FOUNDATION_EXPORT NSString * const LCUpdaterFollowedAppsDefaultsKey; // LCAppUpdaterFollowedApps
+FOUNDATION_EXPORT NSString * const LCUpdaterFollowBaselinesDefaultsKey; // LCAppUpdaterFollowedAppBaselines
 FOUNDATION_EXPORT NSString * const LCUpdaterLegacyIgnoredVersionsDefaultsKey; // LCAppUpdaterIgnoredVersions (pre per-app ignore, migrated on read)
 FOUNDATION_EXPORT NSString * const LCUpdaterGitHubTokenDefaultsKey;  // LCAppUpdaterGitHubToken
 FOUNDATION_EXPORT NSString * const LCUpdaterGitHubAccountDefaultsKey;  // LCAppUpdaterGitHubAccount (1.5.9: optional display name for the token owner)

@@ -283,3 +283,10 @@ xcrun clang -fobjc-arc -framework Foundation -I "$ROOT/Sources" \
   "$ROOT/Tests/LCUpdaterStoragePolicyTests.m" \
   -o "$STORAGE_POLICY_OUT"
 "$STORAGE_POLICY_OUT"
+
+FOLLOW_POLICY_OUT="${TMPDIR:-/tmp}/lcappupdater-follow-policy-tests"
+xcrun clang -fobjc-arc -framework Foundation -I "$ROOT/Sources" \
+  "$ROOT/Sources/LCUpdaterFollowPolicy.m" \
+  "$ROOT/Tests/LCUpdaterFollowPolicyTests.m" \
+  -o "$FOLLOW_POLICY_OUT"
+"$FOLLOW_POLICY_OUT"
