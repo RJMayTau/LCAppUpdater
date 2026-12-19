@@ -55,7 +55,7 @@ int main(void) {
         CHECK([sanitized[@"com.other"][@"appName"]
                   isEqualToString:@"Other"],
               "string value read as app name");
-        CHECK(sanitized[@"com.noname"].count == 0,
+        CHECK(((NSDictionary *)sanitized[@"com.noname"]).count == 0,
               "non-string name dropped, follow kept");
         CHECK(LCUpdaterSanitizedFollowedApps(@"junk").count == 0,
               "non-dictionary store sanitizes empty");
@@ -239,9 +239,9 @@ int main(void) {
             @[@"app:com.example.app|2.0|20",
               @"app:com.plain|1.0|",
               @"tweak:A.dylib|1.0|abc"]);
-        CHECK([stored isEqual:@[@"app:com.example.app|2.0|20",
+        CHECK(([stored isEqual:@[@"app:com.example.app|2.0|20",
                                 @"app:com.plain|1.0|",
-                                @"tweak:A.dylib|1.0|abc"]],
+                                @"tweak:A.dylib|1.0|abc"]]),
               "seen keeps pending, drops disappeared");
 
         // Priority post marks the ordinary seen set, so a later
