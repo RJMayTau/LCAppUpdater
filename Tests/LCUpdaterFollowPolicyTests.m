@@ -1010,8 +1010,14 @@ int main(void) {
               "fresh snapshot restore keeps binding pairs");
         CHECK((LCUpdaterRestoreBindingPairs(NO, nil).count == 0),
               "nil binding pairs stay empty");
+        // Baseline recorded only under the equivalent Y:
+        // stale pairs cannot transfer it to the followed X,
+        // fresh pairs can.
+        NSDictionary *baselineUnderY = @{
+            @"com.example.y": @{@"version": @"2.1"},
+        };
         LCUpdaterReconcileRestoredFollowState(
-            @{@"com.example.x": @{}}, @{}, @{}, dualBaselines,
+            @{@"com.example.x": @{}}, baselineUnderY, @{}, @{},
             @{}, stalePairs,
             &restoredFollowsOut, &restoredBaselinesOut,
             &seedPendingOut);
@@ -1019,7 +1025,7 @@ int main(void) {
                [seedPendingOut isEqual:@[@"com.example.x"]]),
               "stale pairs: equivalent baseline does not transfer");
         LCUpdaterReconcileRestoredFollowState(
-            @{@"com.example.x": @{}}, @{}, @{}, dualBaselines,
+            @{@"com.example.x": @{}}, baselineUnderY, @{}, @{},
             @{}, freshPairs,
             &restoredFollowsOut, &restoredBaselinesOut,
             &seedPendingOut);
