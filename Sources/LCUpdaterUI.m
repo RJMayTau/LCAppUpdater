@@ -1719,6 +1719,69 @@ static NSString *LCFormatETA(double seconds) {
     if (s < 3600) return LCLocalizedFormat(@"%lld min left", (s + 59) / 60);
     return LCLocalizedFormat(@"%lld hr %lld min left", s / 3600, (s % 3600 + 59) / 60);
 }
+/// Actual size of an archived IPA for exactly this bundle +
+/// version (and build, when the source version carries one), or
+/// nil. The fallback for versions whose source declares no size:
+/// the file already on disk is a fact, never an estimate, so a
+/// bundle-less archive, a different build, or two same-version
+/// archives with different sizes (source variants) all yield nil
+/// rather than a guessed label.
+static NSNumber *LCUpdaterArchivedDisplaySize(
+    NSArray<LCUpdaterArchivedIPA *> *archives,
+    NSString *bundleIdentifier,
+    LCSourceVersion *version) {
+    NSString *bundle = LCTrimmedBundleIdentifier(bundleIdentifier)
+        .lowercaseString;
+    NSString *wantedVersion = [version.version
+        stringByTrimmingCharactersInSet:
+            [NSCharacterSet whitespaceAndNewlineCharacterSet]];
+    if (!bundle.length || !wantedVersion.length) {
+        return nil;
+    }
+    NSNumber *found = nil;
+    for (LCUpdaterArchivedIPA *archived in archives ?: @[]) {
+        if (archived.size <= 0 ||
+            ![LCTrimmedBundleIdentifier(archived.bundleIdentifier)
+                  .lowercaseString isEqualToString:bundle]) {
+            continue;
+        }
+        NSString *cleanVersion = nil;
+        NSString *suffixBuild = nil;
+        LCUpdaterSplitArchiveVersion(archived.version, &cleanVersion,
+                                     &suffixBuild);
+        if (![cleanVersion isEqualToString:wantedVersion]) {
+            continue;
+        }
+        if (version.buildVersion.length) {
+            NSString *archivedBuild = archived.buildVersion.length
+                ? archived.buildVersion : suffixBuild;
+            if (![archivedBuild isEqualToString:version.buildVersion]) {
+                continue;
+            }
+        }
+        if (found && found.longLongValue != archived.size) {
+            return nil;
+        }
+        found = @(archived.size);
+    }
+    return found;
+}
+/// Size to label a version with: the source-declared size when it
+/// is a valid positive value, else the archived IPA's actual
+/// size, else nil (the label is hidden, never fabricated).
+static NSNumber *LCUpdaterDisplaySizeForVersion(
+    LCSourceVersion *version,
+    NSString *bundleIdentifier,
+    NSArray<LCUpdaterArchivedIPA *> *archives) {
+    return LCUpdaterNormalizedDeclaredSize(version.size) ?:
+        LCUpdaterArchivedDisplaySize(archives, bundleIdentifier, version);
+}
+static NSString *LCUpdaterFileSizeLine(NSNumber *size) {
+    NSString *formatted = LCFormatSize(
+        LCUpdaterNormalizedDeclaredSize(size));
+    return formatted.length
+        ? LCLocalizedFormat(@"File Size: %@", formatted) : nil;
+}
 static NSString *LCUpdaterSpeedETAText(double bps, double eta) {
     NSString *speed = LCFormatSpeed(bps);
     if (!speed) return nil;
@@ -3551,7 +3614,8 @@ static void LCUpdaterConfirmInstall(UIViewController *host,
                                     void (^onConfirm)(void),
                                     void (^ _Nullable onCancel)(void)) {
     NSMutableArray<NSString *> *meta = [NSMutableArray array];
-    NSString *size = LCFormatSize(version.size);
+    NSString *size = LCFormatSize(
+        LCUpdaterNormalizedDeclaredSize(version.size));
     if (size.length) { [meta addObject:size]; }
     NSString *date = LCFormatDate(version.releaseDate);
     if (date.length) { [meta addObject:date]; }
@@ -3823,6 +3887,11 @@ static UIViewController *LCUpdaterMakeWaitingCard(NSString *title, NSString *mes
     BOOL _userDismissed;
     BOOL _finished;
     BOOL _indeterminate;
+    /// NO until the first determinate value is on the ring: that
+    /// first set must land exactly (arc from 12 o'clock to the
+    /// value), never sweep in from the layer's default
+    /// strokeEnd of 1 or from 0.
+    BOOL _ringHasDeterminateValue;
     int64_t _manualReceived;
     double _manualSpeed; NSTimeInterval _manualSampleTime; int64_t _manualSampleBytes;
     int64_t _manualExpected;
@@ -3857,7 +3926,16 @@ static UIViewController *LCUpdaterMakeWaitingCard(NSString *title, NSString *mes
     _ringLayer.strokeColor = [UIColor systemBlueColor].CGColor;
     _ringLayer.lineWidth = 6;
     _ringLayer.lineCap = kCALineCapRound;
+    // CAShapeLayer defaults strokeEnd to 1: setting 0 bare would
+    // implicitly animate a full ring shrinking to nothing on
+    // presentation. Land empty with actions disabled, and stay
+    // hidden at 0 — a round cap at strokeEnd 0 still paints a
+    // dot at the start point, so 0% would not read as empty.
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
     _ringLayer.strokeEnd = 0;
+    _ringLayer.hidden = YES;
+    [CATransaction commit];
     [ring.layer addSublayer:_ringLayer];
     _percentLabel = [[UILabel alloc] init];
     _percentLabel.translatesAutoresizingMaskIntoConstraints = NO;
@@ -3988,10 +4066,17 @@ static UIViewController *LCUpdaterMakeWaitingCard(NSString *title, NSString *mes
                      startAngle:-M_PI_2
                        endAngle:3 * M_PI_2
                       clockwise:YES];
+    // Path/frame changes are implicitly animated by default;
+    // a layout pass must never morph the arc away from its
+    // 12-o'clock start. The path itself starts at -pi/2 (top)
+    // and sweeps clockwise to 3pi/2.
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
     _ringTrackLayer.frame = ring.bounds;
     _ringTrackLayer.path = path.CGPath;
     _ringLayer.frame = ring.bounds;
     _ringLayer.path = path.CGPath;
+    [CATransaction commit];
     CGFloat width = CGRectGetWidth(self.view.bounds);
     if (width > 0) {
         CGSize fitting = [self.view systemLayoutSizeFittingSize:
@@ -4068,10 +4153,20 @@ static UIViewController *LCUpdaterMakeWaitingCard(NSString *title, NSString *mes
             [_ringLayer removeAnimationForKey:@"spin"];
         }
         CGFloat value = (CGFloat)MIN(MAX(progress, 0), 1);
+        BOOL firstValue = !_ringHasDeterminateValue;
+        _ringHasDeterminateValue = YES;
         [CATransaction begin];
-        [CATransaction setAnimationDuration:0.3];
-        [CATransaction setAnimationTimingFunction:
-            [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionEaseOut]];
+        if (firstValue || value <= 0) {
+            // First value lands exactly (no sweep from full/0);
+            // 0% is an empty ring immediately, round-cap dot
+            // included in the hiding.
+            [CATransaction setDisableActions:YES];
+        } else {
+            [CATransaction setAnimationDuration:0.3];
+            [CATransaction setAnimationTimingFunction:
+                [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionEaseOut]];
+        }
+        _ringLayer.hidden = value <= 0;
         _ringLayer.strokeEnd = value;
         [CATransaction commit];
         _percentLabel.text = [NSString stringWithFormat:@"%ld%%",
@@ -4082,7 +4177,16 @@ static UIViewController *LCUpdaterMakeWaitingCard(NSString *title, NSString *mes
         _percentLabel.superview.accessibilityValue = received;
         if (!_indeterminate) {
             _indeterminate = YES;
+            // The next determinate value is a fresh start again:
+            // it must snap from the spinning arc, not sweep.
+            _ringHasDeterminateValue = NO;
+            // Quarter arc starting exactly at 12 o'clock, set
+            // without implicit animation, then spun from 0.
+            [CATransaction begin];
+            [CATransaction setDisableActions:YES];
+            _ringLayer.hidden = NO;
             _ringLayer.strokeEnd = 0.25;
+            [CATransaction commit];
             CABasicAnimation *spin =
                 [CABasicAnimation animationWithKeyPath:@"transform.rotation.z"];
             spin.fromValue = @0;
@@ -8431,7 +8535,8 @@ static UIView *LCMakeAppSummaryHeader(CGFloat width,
                                       void (^manageHandler)(void),
                                       NSString *primaryTitle,
                                       void (^primaryHandler)(void),
-                                      NSString *latestLine) {
+                                      NSString *latestLine,
+                                      NSString *fileSizeLine) {
     UIView *wrap = [[UIView alloc] initWithFrame:CGRectMake(0, 0, MAX(width, 1), 1)];
     UIView *card = [[UIView alloc] init];
     card.translatesAutoresizingMaskIntoConstraints = NO;
@@ -8516,6 +8621,15 @@ static UIView *LCMakeAppSummaryHeader(CGFloat width,
     [latest setContentCompressionResistancePriority:UILayoutPriorityRequired forAxis:UILayoutConstraintAxisVertical];
     latest.text = latestLine;
     latest.hidden = latestLine.length == 0;
+    UILabel *fileSize = [[UILabel alloc] init];
+    fileSize.translatesAutoresizingMaskIntoConstraints = NO;
+    fileSize.font = LCScaledFont(13, UIFontWeightRegular);
+    fileSize.textColor = [UIColor secondaryLabelColor];
+    fileSize.numberOfLines = 0;
+    fileSize.adjustsFontForContentSizeCategory = YES;
+    [fileSize setContentCompressionResistancePriority:UILayoutPriorityRequired forAxis:UILayoutConstraintAxisVertical];
+    fileSize.text = fileSizeLine;
+    fileSize.hidden = fileSizeLine.length == 0;
     LCUpdaterSourceDisplayIdentity *metadataIdentity =
         LCUpdaterDisplayIdentityForResolutionSource(resolution.metadataSource, displayMap);
     LCUpdaterSourceDisplayIdentity *targetIdentity =
@@ -8607,7 +8721,7 @@ static UIView *LCMakeAppSummaryHeader(CGFloat width,
             manageHandler();
         }] forControlEvents:UIControlEventTouchUpInside];
     }
-    UIStackView *text = [[UIStackView alloc] initWithArrangedSubviews:@[title, tagline, bundle, version, status, latest, sources]];
+    UIStackView *text = [[UIStackView alloc] initWithArrangedSubviews:@[title, tagline, bundle, version, status, latest, fileSize, sources]];
     text.axis = UILayoutConstraintAxisVertical;
     text.spacing = 4;
     text.translatesAutoresizingMaskIntoConstraints = NO;
@@ -8694,6 +8808,12 @@ typedef NS_ENUM(NSInteger, LCUpdaterVersionsSectionKind) {
     BOOL _showAllVersions;
     NSArray<NSNumber *> *_collapsedVersionIndexes;
     NSInteger _selectedSourceIndex;
+    /// Archived IPAs scanned once per page load/reload, only when
+    /// a version actually needs the actual-size fallback (every
+    /// declared size present = no scan at all). Invalidated on
+    /// snapshot refresh and on return to the page.
+    NSArray<LCUpdaterArchivedIPA *> *_archivedIPAsCache;
+    BOOL _archivedIPAsLoaded;
 }
 - (instancetype)initWithTitle:(NSString *)title
                     installed:(LCInstalledApp *)installed
@@ -8928,6 +9048,8 @@ typedef NS_ENUM(NSInteger, LCUpdaterVersionsSectionKind) {
     [_translationHidden removeAllObjects];
     [_translatingRows removeAllObjects];
     _collapsedVersionIndexes = nil;
+    _archivedIPAsCache = nil;
+    _archivedIPAsLoaded = NO;
     [self refreshDetailNavigationButtons];
     [self reloadAppHeader];
     [self.tableView reloadData];
@@ -9061,8 +9183,36 @@ typedef NS_ENUM(NSInteger, LCUpdaterVersionsSectionKind) {
     [self refreshDetailNavigationButtons];
     // Returning from translation settings may have added a key or
     // changed the UI language: re-sync and auto-translate now.
-    [self syncDescriptionTranslation];
+    // A download may also have archived an IPA meanwhile, which
+    // can newly provide an actual-size fallback: rescan lazily.
+    _archivedIPAsCache = nil;
+    _archivedIPAsLoaded = NO;
+    [self reloadAppHeader];
     [self.tableView reloadData];
+}
+/// Declared size if valid, else the archived IPA's actual size
+/// for this page's bundle (scanned once, then cached for the
+/// header and every version row).
+- (NSNumber *)displaySizeForVersion:(LCSourceVersion *)version {
+    if (!version) {
+        return nil;
+    }
+    NSNumber *declared = LCUpdaterNormalizedDeclaredSize(version.size);
+    if (declared) {
+        return declared;
+    }
+    if (!_archivedIPAsLoaded) {
+        _archivedIPAsLoaded = YES;
+        _archivedIPAsCache = [[LCUpdaterAppDownloadManager sharedManager]
+            archivedIPAs];
+    }
+    NSString *bundle = _bundleIdentifier.length
+        ? _bundleIdentifier
+        : (_installed.bundleIdentifier.length
+            ? _installed.bundleIdentifier
+            : self.selectedSourceApp.bundleIdentifier);
+    return LCUpdaterDisplaySizeForVersion(version, bundle,
+                                          _archivedIPAsCache);
 }
 - (void)openManage {
     if (!_installed) return;
@@ -9168,7 +9318,8 @@ typedef NS_ENUM(NSInteger, LCUpdaterVersionsSectionKind) {
     } : nil;
     // Header primary action: Update (installed detail) or Install/
     // Update (Sources detail) without hunting the version rows.
-    // Sources detail also pins a Latest line (version/date/size).
+    // Sources detail also pins a Latest line (version/date);
+    // every detail header pins the labeled file-size line below.
     NSString *primaryTitle = nil;
     void (^primaryHandler)(void) = nil;
     NSString *latestLine = nil;
@@ -9220,10 +9371,15 @@ typedef NS_ENUM(NSInteger, LCUpdaterVersionsSectionKind) {
             LCLocalizedFormat(@"Latest %@", latestVersion.displayVersion)];
         NSString *date = LCFormatDate(latestVersion.releaseDate);
         if (date.length) [parts addObject:date];
-        NSString *size = LCFormatSize(latestVersion.size);
-        if (size.length) [parts addObject:size];
         latestLine = [parts componentsJoinedByString:@" · "];
     }
+    // Labeled file size on every detail header (Installed
+    // aggregate and Sources direct alike): the target/latest
+    // downloadable version's size, falling back to the latest
+    // version when nothing is downloadable (e.g. locked).
+    LCSourceVersion *sizeVersion = target ?: _versions.firstObject;
+    NSString *fileSizeLine = LCUpdaterFileSizeLine(
+        [self displaySizeForVersion:sizeVersion]);
     LCSizeTableHeader(self.tableView,
                       LCMakeAppSummaryHeader(self.tableView.bounds.size.width,
                                              _pageTitle,
@@ -9239,7 +9395,8 @@ typedef NS_ENUM(NSInteger, LCUpdaterVersionsSectionKind) {
                                              manageHandler,
                                              primaryTitle,
                                              primaryHandler,
-                                             latestLine));
+                                             latestLine,
+                                             fileSizeLine));
 }
 // 1.5.20 section layout: versions first, then the optional introduction,
 // then copy actions (bundle ID / latest IPA link). Kinds are computed from
@@ -9566,7 +9723,7 @@ typedef NS_ENUM(NSInteger, LCUpdaterVersionsSectionKind) {
     if (date.length) {
         [meta addObject:date];
     }
-    NSString *size = LCFormatSize(version.size);
+    NSString *size = LCFormatSize([self displaySizeForVersion:version]);
     if (size.length) {
         [meta addObject:size];
     }
@@ -10028,6 +10185,14 @@ static NSString *LCUpdaterDownloadsCompactSummary(void) {
     NSString *oldStatus = self.statusLabel.text;
     BOOL oldProgressHidden = self.progressView.hidden;
     CGFloat oldProgressHeight = self.progressHeight.constant;
+    if (!sameDownload) {
+        // A different download in this cell (reuse without
+        // prepareForReuse, or an in-place swap) must never
+        // inherit the previous bar value or its animation.
+        [self.progressView.layer removeAllAnimations];
+        [self.progressView setProgress:0 animated:NO];
+        _shownProgress = 0;
+    }
     _representedDownload = download;
     self.titleLabel.text = download.version.length
         ? [NSString stringWithFormat:@"%@ %@", download.appName, download.version]
@@ -10096,6 +10261,8 @@ static NSString *LCUpdaterDownloadsCompactSummary(void) {
                 : LCLocalized(@"Download Failed");
             self.progressView.hidden = YES;
             self.progressHeight.constant = 0;
+            [self.progressView.layer removeAllAnimations];
+            [self.progressView setProgress:0 animated:NO];
             [self.primaryButton setTitle:LCLocalized(@"Retry") forState:UIControlStateNormal];
             self.primaryButton.accessibilityLabel =
                 LCLocalizedFormat(@"Retry %@", context);
@@ -10106,6 +10273,8 @@ static NSString *LCUpdaterDownloadsCompactSummary(void) {
             self.statusLabel.text = nil;
             self.progressView.hidden = YES;
             self.progressHeight.constant = 0;
+            [self.progressView.layer removeAllAnimations];
+            [self.progressView setProgress:0 animated:NO];
             [self.primaryButton setTitle:@"" forState:UIControlStateNormal];
             [self.secondaryButton setTitle:@"" forState:UIControlStateNormal];
             self.primaryButton.accessibilityLabel = nil;
@@ -12753,6 +12922,10 @@ static BOOL LCManageHasDescription(LCAppUpdateMatch *match) {
     /// (same presentation as tweak Manage's backup row).
     LCUpdaterArchivedIPA *_rollbackArchive;
     NSDate *_lastDownloadsReload;
+    /// Same lazy actual-size fallback cache as the detail page:
+    /// scanned once, only when a declared size is missing.
+    NSArray<LCUpdaterArchivedIPA *> *_archivedIPAsCache;
+    BOOL _archivedIPAsLoaded;
 }
 
 - (instancetype)initWithApp:(LCInstalledApp *)app match:(LCAppUpdateMatch *)match {
@@ -12854,12 +13027,17 @@ static BOOL LCManageHasDescription(LCAppUpdateMatch *match) {
     _lastDownloadsReload = [NSDate date];
     NSString *previousPath = _rollbackArchive.filePath;
     NSString *previousVersion = _rollbackArchive.version;
+    BOOL sizeFallbackInUse = _archivedIPAsLoaded;
+    _archivedIPAsCache = nil;
+    _archivedIPAsLoaded = NO;
     [self refreshRollbackArchive];
-    if ([previousPath isEqualToString:_rollbackArchive.filePath] &&
+    if (!sizeFallbackInUse &&
+        [previousPath isEqualToString:_rollbackArchive.filePath] &&
         [previousVersion isEqualToString:_rollbackArchive.version]) {
         return;
     }
     [self rebuildSections];
+    [self refreshHeader];
     [self.tableView reloadData];
 }
 
@@ -12893,6 +13071,8 @@ static BOOL LCManageHasDescription(LCAppUpdateMatch *match) {
         }
     }
     _binding = [[LCUpdaterService sharedService] appBindingForBundleIdentifier:_app.bundleIdentifier];
+    _archivedIPAsCache = nil;
+    _archivedIPAsLoaded = NO;
     [self refreshRollbackArchive];
     [self rebuildSections];
     [self refreshHeader];
@@ -13014,12 +13194,37 @@ static BOOL LCManageHasDescription(LCAppUpdateMatch *match) {
         [controller.tableView reloadData];
     }];
 }
+- (NSNumber *)displaySizeForVersion:(LCSourceVersion *)version {
+    if (!version) {
+        return nil;
+    }
+    NSNumber *declared = LCUpdaterNormalizedDeclaredSize(version.size);
+    if (declared) {
+        return declared;
+    }
+    if (!_archivedIPAsLoaded) {
+        _archivedIPAsLoaded = YES;
+        _archivedIPAsCache = [[LCUpdaterAppDownloadManager sharedManager]
+            archivedIPAs];
+    }
+    return LCUpdaterDisplaySizeForVersion(version, _app.bundleIdentifier,
+                                          _archivedIPAsCache);
+}
 - (void)refreshHeader {
     [self syncDescriptionTranslation];
     CGFloat width = self.tableView.bounds.size.width ?: self.view.bounds.size.width;
     LCUpdaterTargetResolution *resolution = _match
         ? LCUpdaterResolutionForMatch(_match)
         : LCUpdaterResolveAggregateTarget(@[], _app.version, _app.buildVersion);
+    // Labeled file size for the target/latest downloadable
+    // version, falling back to the latest version (same rule as
+    // the detail header); hidden when no size is known.
+    LCSourceVersion *sizeVersion =
+        (resolution.hasAllowedDownload
+            ? LCUpdaterTargetVersionForResolution(resolution) : nil)
+        ?: _match.allVersions.firstObject;
+    NSString *fileSizeLine = LCUpdaterFileSizeLine(
+        [self displaySizeForVersion:sizeVersion]);
     UIView *header = LCMakeAppSummaryHeader(width,
                                             _app.displayName,
                                             _app,
@@ -13031,7 +13236,8 @@ static BOOL LCManageHasDescription(LCAppUpdateMatch *match) {
                                             _match.allVersions ?: @[],
                                             _descriptionTranslator.displaySubtitle,
                                             _displayMap ?: @{},
-                                            nil, nil, nil, nil);
+                                            nil, nil, nil, nil,
+                                            fileSizeLine);
     LCSizeTableHeader(self.tableView, header);
 }
 
@@ -13254,7 +13460,7 @@ static BOOL LCManageHasDescription(LCAppUpdateMatch *match) {
     if (identity.wideDisplayName.length) {
         [meta addObject:identity.wideDisplayName];
     }
-    NSString *size = LCFormatSize(version.size);
+    NSString *size = LCFormatSize([self displaySizeForVersion:version]);
     if (size.length) {
         [meta addObject:size];
     }
@@ -23813,7 +24019,8 @@ static UIView *LCMakeTweakSummaryHeader(CGFloat width,
     NSString *version = _updateInfo.version.length ? _updateInfo.version : LCLocalized(@"new version");
     cell.textLabel.text = LCLocalizedFormat(@"Update to %@", version);
     NSMutableArray<NSString *> *meta = [NSMutableArray array];
-    NSString *size = LCFormatSize(_updateInfo.size);
+    NSString *size = LCFormatSize(
+        LCUpdaterNormalizedDeclaredSize(_updateInfo.size));
     if (size.length) {
         [meta addObject:size];
     }

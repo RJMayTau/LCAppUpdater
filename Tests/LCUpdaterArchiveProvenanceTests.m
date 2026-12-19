@@ -254,6 +254,22 @@ int main(void) {
                         LCUpdaterNormalizedDeclaredSHA256(
                             @"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA").length == 64,
                         @"declared size/SHA normalization drops invalid advisory facts");
+    failures += LCCheck(
+        [LCUpdaterDeclaredSizeFromDictionary(@{@"size": @100, @"fileSize": @200})
+            isEqualToNumber:@100] &&
+        [LCUpdaterDeclaredSizeFromDictionary(@{@"fileSize": @200})
+            isEqualToNumber:@200] &&
+        [LCUpdaterDeclaredSizeFromDictionary(@{@"downloadSize": @"300"})
+            isEqualToNumber:@300] &&
+        [LCUpdaterDeclaredSizeFromDictionary(
+            @{@"size": @0, @"fileSize": @200, @"downloadSize": @300})
+            isEqualToNumber:@200] &&
+        LCUpdaterDeclaredSizeFromDictionary(
+            @{@"size": @2.5, @"downloadSize": @YES}) == nil &&
+        LCUpdaterDeclaredSizeFromDictionary(@{@"size": @-1}) == nil &&
+        LCUpdaterDeclaredSizeFromDictionary(@{}) == nil &&
+        LCUpdaterDeclaredSizeFromDictionary(nil) == nil,
+        @"declared size reads size/fileSize/downloadSize, invalid values fall through");
     failures += LCCheck([LCUpdaterCanonicalArchiveURLString(
                             [NSURL URLWithString:@"http://Example.com:8080/a//b/%2E%2E/c"]) isEqualToString:
                             @"http://example.com:8080/a//b/%2E%2E/c"],

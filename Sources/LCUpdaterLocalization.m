@@ -451,6 +451,7 @@ static NSDictionary<NSString *, NSString *> *LCUpdaterChineseStrings(void) {
             @"File Name": @"文件名称",
             @"File Path": @"文件路径",
             @"File Size": @"文件大小",
+            @"File Size: %@": @"文件大小：%@",
             @"Folder": @"文件夹",
             @"Folder Info": @"文件夹信息",
             @"Folder Name": @"文件夹名称",

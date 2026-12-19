@@ -2889,7 +2889,7 @@ static NSString * const kSourceHealthDefaultsKey =
         entry.downloadURL = download;
         entry.downloadRejected = downloadPolicy.decision != LCUpdaterDownloadURLDecisionMissing &&
                                  !downloadPolicy.allowed;
-        entry.size = LCSafeNumber(dict[@"size"]);
+        entry.size = LCUpdaterDeclaredSizeFromDictionary(dict);
         entry.sourceName = sourceName;
         entry.sourceKey = LCUpdaterCanonicalArchiveURLString(sourceURL) ?: @"";
         entry.sourceURL = sourceURL;
@@ -2920,7 +2920,7 @@ static NSString * const kSourceHealthDefaultsKey =
                 desc = LCSafeString(response[@"localizedDescription"]);
             }
             entry.localizedDescription = desc;
-            entry.size = LCSafeNumber(response[@"size"]);
+            entry.size = LCUpdaterDeclaredSizeFromDictionary(response);
             entry.downloadURL = download;
             entry.downloadRejected = downloadPolicy.decision != LCUpdaterDownloadURLDecisionMissing &&
                                      !downloadPolicy.allowed;
@@ -2947,6 +2947,16 @@ static NSString * const kSourceHealthDefaultsKey =
         // only in absoluteVersion, so it breaks the tie.
         return LCCompareVersions(b.absoluteVersion, nil, a.absoluteVersion, nil);
     }];
+    // Some sources declare the size only at app level (size /
+    // fileSize / downloadSize beside `versions`); that describes
+    // the current downloadable file, so it fills in the latest
+    // version only — never older rows, whose files it does not
+    // describe. Normalized like every declared size, since it
+    // becomes the download's expected size.
+    LCSourceVersion *latest = versions.firstObject;
+    if (latest && !latest.size) {
+        latest.size = LCUpdaterDeclaredSizeFromDictionary(response);
+    }
     return versions;
 }
 
@@ -3518,7 +3528,7 @@ static NSString * const kSourceHealthDefaultsKey =
             entry.localizedDescription = body;
             entry.downloadURL = ipa[@"url"];
             entry.downloadRejected = [ipa[@"rejected"] boolValue];
-            entry.size = LCSafeNumber(ipa[@"size"]);
+            entry.size = LCUpdaterNormalizedDeclaredSize(ipa[@"size"]);
             entry.assetSHA256 = LCSafeString(ipa[@"sha256"]);
             entry.sourceName = status.name;
             entry.sourceKey = LCUpdaterGitHubSourceKey(repo.fullName) ?: @"";

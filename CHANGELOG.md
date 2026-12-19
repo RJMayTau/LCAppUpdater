@@ -9,6 +9,30 @@ Chinese, kept in the language they were originally written in.
 ## Unreleased (development) / 未发布（开发版）
 
 - Latest stable release: 1.5.23.
+- **1.5.24-beta.5** — EN: App detail pages (Installed and
+  Sources) and the Manage page now show a labeled **File Size**
+  for the target/latest downloadable version (falling back to
+  the latest version when nothing is downloadable), and version
+  rows show a size whenever one is known: the source-declared
+  size (`size`, or the alternate `fileSize` / `downloadSize`
+  spellings at version or app level; only positive integral
+  values are accepted, as the value also verifies the download),
+  else the actual size of an archived IPA matching the same
+  bundle ID and version/build. Unknown sizes stay hidden. The
+  download progress ring now starts exactly at 12 o'clock and
+  sweeps clockwise: 0% is an empty ring (no round-cap dot), the
+  first progress value lands without sweeping in from a full
+  ring, and the indeterminate arc also starts at the top.
+  - 文件大小：已安装 / 软件源详情页和管理页显示带标签的
+    「文件大小」（目标 / 最新可下载版本，无可下载版本时为
+    最新版本），版本行在已知大小时也显示。大小来源：软件源
+    声明的 `size`（或版本级 / 应用级的 `fileSize` /
+    `downloadSize` 写法，仅接受正整数，因该值同时用于下载
+    校验），无声明时用同 Bundle ID、同版本 / 构建号的已归档
+    IPA 实际大小；未知时不显示，不估算。下载进度环从
+    12 点方向开始顺时针扫过：0% 为空环（无圆头端点圆点），
+    首个进度值直接落位、不再从满环扫入，不确定进度弧同样
+    从顶部开始。
 - **1.5.24-beta.4** — EN: Follow / priority alerts. Follow an app
   from its Installed or Sources detail page (or Manage page) to get
   exactly one priority notification naming the app and version when
