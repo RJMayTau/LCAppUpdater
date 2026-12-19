@@ -4592,7 +4592,7 @@ static void LCUpdaterDownloadThenInstallAttempt(
             [flows removeObjectForKey:state.flowKey];
         }
     };
-    BOOL (^tryFallback)(void) = ^{
+    BOOL (^tryFallback)(void) = ^BOOL {
         UIViewController *controller =
             weakHost ?: LCUpdaterHostTopViewController();
         if (!controller || state.flowEnded) {
@@ -4660,7 +4660,7 @@ static void LCUpdaterDownloadThenInstallAttempt(
     // download itself is a rollback: a version/build mismatch
     // blocks instead of warning, on both the confirm sheet and
     // the no-confirmation check, fresh and archived alike.
-    BOOL (^strictIdentity)(void) = ^{
+    BOOL (^strictIdentity)(void) = ^BOOL {
         return state.backupPath.length > 0 ||
             state.isRollbackDownload;
     };
