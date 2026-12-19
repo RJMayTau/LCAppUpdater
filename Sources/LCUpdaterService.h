@@ -119,7 +119,10 @@ NSTimeInterval LCUpdaterSourceCacheTTL(void);
               completion:(void (^)(BOOL success, NSString * _Nullable message))completion;
 /// UDID-only unlock recovery (no code): fetch the configured
 /// source with ?udid= (https variant) and, when the target app
-/// (bundle ID, else name) or any locked-flagged app now carries
+/// (exact bundle ID; a same-name blank-bundle listing only
+/// when no exact-bundle app is present, so a name collision
+/// beside the still-locked target proves nothing) or, with
+/// the target absent, any locked-flagged app now carries
 /// a downloadURL, persist the authorization exactly as a redeem
 /// would. For a UDID the server already authorized — e.g. a code
 /// was redeemed but the authorization was not applied, so a

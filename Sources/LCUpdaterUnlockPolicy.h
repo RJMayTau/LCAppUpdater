@@ -119,14 +119,31 @@ LCUpdaterUnlockPreflightDecision LCUpdaterUnlockPreflightDecide(
     BOOL payloadIsSource,
     BOOL recoveryShouldMark);
 
-/// Whether a source app is the unlock target: bundle ID match
-/// OR name match (either identifier may be the one the source
-/// kept stable; both blank matches nothing). Trimmed,
-/// case-insensitive.
-BOOL LCUpdaterUnlockTargetMatches(NSString * _Nullable appBundleIdentifier,
-                                  NSString * _Nullable appName,
-                                  NSString * _Nullable bundleIdentifier,
-                                  NSString * _Nullable targetName);
+/// Recovery verdict over one fetched payload's app facts.
+/// Each fact is a dictionary with optional `bundleIdentifier`
+/// and `name` strings and `locked` / `downloadable` NSNumber
+/// bools (downloadable already judged by the caller: a usable,
+/// non-rejected download URL). Target identity is resolved
+/// over the whole payload, never per app in isolation:
+/// - An exact bundle-ID match (trimmed, case-insensitive) is
+///   the target. When one is present, name-only matches on
+///   OTHER apps contribute nothing: a same-named free app
+///   listed beside the still-locked target must not prove
+///   recovery and gate the redeem that would unlock it.
+/// - Only when no exact-bundle app is present may a name
+///   match stand in for the target, and only on a listing
+///   with a blank bundle ID (the listing that has no bundle
+///   identity of its own to contradict the name). A
+///   different-bundle same-name app is a different app.
+/// The out params report the resolved target presence and
+/// whether any locked-flagged app is present, for the
+/// preflight's is-this-source gate.
+BOOL LCUpdaterUnlockRecoveryShouldMarkForAppFacts(
+    NSArray<NSDictionary *> * _Nullable appFacts,
+    NSString * _Nullable bundleIdentifier,
+    NSString * _Nullable targetName,
+    BOOL * _Nullable outTargetPresent,
+    BOOL * _Nullable outAnyLockedPresent);
 
 /// Build the redeem URL: unlockURL may already end in "udid=" (the
 /// common shape), carry other query items, or have no query at all.

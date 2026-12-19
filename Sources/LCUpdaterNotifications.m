@@ -1039,14 +1039,21 @@ void LCUpdaterSeedPendingFollowBaselinesFromSnapshot(
 /// downloadable version anywhere in the current snapshot —
 /// cache/error payloads included — keeps pending, exactly
 /// as presentWithoutDownloadableInFetchedPayload requires.
-/// A pre-restore snapshot's equivalents are untrusted, so a
-/// stale snapshot contributes only the pending key itself
-/// for matching and is consulted solely conservatively (a
-/// downloadable version there keeps pending, never clears
-/// it); the payload itself is freshly fetched from the
-/// configured source either way.
+/// With no snapshot, or a pre-restore (stale) one,
+/// downloadable-elsewhere is unknown rather than NO: the
+/// stale snapshot's equivalents are untrusted and its
+/// negative answer describes the pre-restore configuration,
+/// so nothing clears until a fresh snapshot answers.
+/// `stillConfiguredAndEnabled` is the caller's source gate,
+/// evaluated HERE on the main queue immediately before the
+/// pending store is mutated — evaluating it on the caller's
+/// background queue before the dispatch_sync left a window
+/// where a removal/disable landing on the main queue in
+/// between was ignored and the clear applied anyway. A nil
+/// gate clears nothing.
 void LCUpdaterClearSeedPendingFollowsForFetchedUnlockStatus(
-    LCSourceStatus *status) {
+    LCSourceStatus *status,
+    BOOL (^stillConfiguredAndEnabled)(void)) {
     if (!status || !status.payloadSuccessfullyFetched ||
         status.usedCache || status.errorMessage.length) {
         return;
@@ -1061,7 +1068,7 @@ void LCUpdaterClearSeedPendingFollowsForFetchedUnlockStatus(
         // (follow join, restore merge, snapshot seeding).
         dispatch_sync(dispatch_get_main_queue(), ^{
             LCUpdaterClearSeedPendingFollowsForFetchedUnlockStatus(
-                status);
+                status, stillConfiguredAndEnabled);
         });
         return;
     }
@@ -1183,9 +1190,17 @@ void LCUpdaterClearSeedPendingFollowsForFetchedUnlockStatus(
             // check, never cleared into a follow alert here.
             presentInPayload = NO;
         }
+        // Elsewhere is only known from a current snapshot:
+        // nil (none published yet) or stale (pre-restore)
+        // leaves it unknown, and unknown keeps pending —
+        // a downloadable version in another source of the
+        // current configuration may be the version current
+        // at follow/restore time.
+        BOOL downloadableElsewhereKnown =
+            snapshot && !snapshotStale;
         BOOL downloadableElsewhere = NO;
         if (presentInPayload && !downloadableInPayload &&
-            snapshot) {
+            downloadableElsewhereKnown) {
             downloadableElsewhere =
                 LCUpdaterSourceSelectionForBundleKeys(
                     snapshot, equivalentKeys, sourceRepos)
@@ -1193,11 +1208,24 @@ void LCUpdaterClearSeedPendingFollowsForFetchedUnlockStatus(
         }
         if (LCUpdaterFollowSeedPendingClearsOnFetchedUnlockObservation(
                 presentInPayload, downloadableInPayload,
-                downloadableElsewhere)) {
+                downloadableElsewhere,
+                downloadableElsewhereKnown)) {
             [clearable addObject:key];
         }
     }
     if (!clearable.count) {
+        return;
+    }
+    // The still-configured/enabled gate, evaluated on the
+    // main queue immediately before the mutation: a source
+    // removed or disabled while the preflight fetch ran (or
+    // while this clear waited for the main queue) observes
+    // nothing. No lock is held across the dispatch_sync
+    // above; main-queue serialization is what makes this
+    // check-and-clear atomic against the main-queue
+    // removal/disable and seed-pending writers.
+    if (!stillConfiguredAndEnabled ||
+        !stillConfiguredAndEnabled()) {
         return;
     }
     // No baseline is written: the locked observation is the

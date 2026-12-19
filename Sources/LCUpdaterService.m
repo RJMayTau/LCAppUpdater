@@ -742,6 +742,23 @@ static NSString * const kUnlockedSourcesKey = @"LCAppUpdaterUnlockedSources";
     return NO;
 }
 
+/// Still-configured AND still-enabled gate for the fetched
+/// unlock payload's seed-pending observation. Passed to
+/// LCUpdaterClearSeedPendingFollowsForFetchedUnlockStatus as
+/// a block it evaluates on the main queue immediately
+/// before mutating the pending store, so a removal/disable
+/// landing while the preflight fetch ran — or while the
+/// clear waited for the main queue — is honored. The
+/// _persistLock is taken only for this read, never held
+/// across the clear's dispatch_sync to the main queue.
+- (BOOL)unlockGateStillPassesForAuthorizationKey:(NSString *)key
+                                       sourceURL:(NSURL *)sourceURL {
+    @synchronized (_persistLock) {
+        return [self unlockAuthorizationStillConfigured:key] &&
+            [self isJSONSourceEnabled:sourceURL];
+    }
+}
+
 /// Persist UDID + exact authorization for a configured source
 /// URL (https variant when configured over http) and drop the
 /// locked disk cache. Shared by redeem and UDID-only recovery.
@@ -830,19 +847,21 @@ static NSString * const kUnlockedSourcesKey = @"LCAppUpdaterUnlockedSources";
 /// Recovery verdict for one fetched payload (shared by the
 /// blank-code recovery and the redeem preflight, which is
 /// the same fetch): the target app downloadable is the
-/// proof, per LCUpdaterUnlockRecoveryShouldMark. The out
-/// params report the payload facts the preflight's
-/// is-this-source gate needs (target present / any
-/// locked-flagged app present), from the same pass.
+/// proof. Identity is resolved over the whole payload by
+/// LCUpdaterUnlockRecoveryShouldMarkForAppFacts — an exact
+/// bundle-ID listing outranks same-named neighbours, so a
+/// downloadable name collision beside the still-locked
+/// target never proves recovery (and never gates the
+/// redeem). The out params report the payload facts the
+/// preflight's is-this-source gate needs (target present /
+/// any locked-flagged app present), from the same pass.
 - (BOOL)unlockRecoveryShouldMarkForApps:(NSArray<LCSourceApp *> *)apps
                        bundleIdentifier:(NSString *)bundleIdentifier
                                 appName:(NSString *)appName
                           targetPresent:(BOOL *)outTargetPresent
                        anyLockedPresent:(BOOL *)outAnyLockedPresent {
-    BOOL targetPresent = NO;
-    BOOL targetDownloadable = NO;
-    BOOL anyLockedDownloadable = NO;
-    BOOL anyLockedPresent = NO;
+    NSMutableArray<NSDictionary *> *facts =
+        [NSMutableArray arrayWithCapacity:apps.count];
     for (LCSourceApp *app in apps ?: @[]) {
         BOOL downloadable = NO;
         for (LCSourceVersion *version in app.versions ?: @[]) {
@@ -858,33 +877,22 @@ static NSString * const kUnlockedSourcesKey = @"LCAppUpdaterUnlockedSources";
                 break;
             }
         }
-        if (app.locked) {
-            anyLockedPresent = YES;
-            if (downloadable) {
-                anyLockedDownloadable = YES;
-            }
+        NSMutableDictionary *fact = [NSMutableDictionary
+            dictionaryWithDictionary:@{
+                @"locked": @(app.locked),
+                @"downloadable": @(downloadable),
+            }];
+        if (app.bundleIdentifier) {
+            fact[@"bundleIdentifier"] = app.bundleIdentifier;
         }
-        // Bundle OR name: either identifier may be the one
-        // the source kept stable for the target app.
-        if (LCUpdaterUnlockTargetMatches(app.bundleIdentifier,
-                                         app.name,
-                                         bundleIdentifier,
-                                         appName)) {
-            targetPresent = YES;
-            if (downloadable) {
-                targetDownloadable = YES;
-            }
+        if (app.name) {
+            fact[@"name"] = app.name;
         }
+        [facts addObject:fact];
     }
-    if (outTargetPresent) {
-        *outTargetPresent = targetPresent;
-    }
-    if (outAnyLockedPresent) {
-        *outAnyLockedPresent = anyLockedPresent;
-    }
-    return LCUpdaterUnlockRecoveryShouldMark(
-        targetPresent, targetDownloadable,
-        anyLockedDownloadable);
+    return LCUpdaterUnlockRecoveryShouldMarkForAppFacts(
+        facts, bundleIdentifier, appName,
+        outTargetPresent, outAnyLockedPresent);
 }
 
 - (void)redeemUnlockCode:(NSString *)code
@@ -989,9 +997,7 @@ static NSString * const kUnlockedSourcesKey = @"LCAppUpdaterUnlockedSources";
                 LCUpdaterUnlockPreflightDecide(
                     fetchable, payloadIsSource, shouldMark);
             if (decision !=
-                    LCUpdaterUnlockPreflightRefuseCodeUntouched &&
-                [self unlockAuthorizationStillConfigured:
-                    authorizationKey]) {
+                    LCUpdaterUnlockPreflightRefuseCodeUntouched) {
                 // The preflight is a successfully fetched
                 // seed-pending observation, not a throwaway
                 // probe: every seed-pending followed app it
@@ -1003,10 +1009,21 @@ static NSString * const kUnlockedSourcesKey = @"LCAppUpdaterUnlockedSources";
                 // version as the baseline and the unlock never
                 // alerts. A kill or a failed redeem after this
                 // point keeps the clear. A refused preflight
-                // (payload not proven to be this source) and a
-                // source removed mid-flight observe nothing.
+                // (payload not proven to be this source)
+                // observes nothing, and the still-configured/
+                // enabled gate is evaluated inside the clear
+                // on the main queue, immediately before it
+                // mutates — checking it here, on this
+                // background queue, would miss a removal/
+                // disable landing before the clear runs.
                 LCUpdaterClearSeedPendingFollowsForFetchedUnlockStatus(
-                    preflightStatus);
+                    preflightStatus, ^BOOL {
+                        return [self
+                            unlockGateStillPassesForAuthorizationKey:
+                                authorizationKey
+                                                           sourceURL:
+                                                               sourceURL];
+                    });
             }
             if (decision ==
                     LCUpdaterUnlockPreflightRefuseCodeUntouched) {
@@ -1109,9 +1126,7 @@ static NSString * const kUnlockedSourcesKey = @"LCAppUpdaterUnlockedSources";
                                  anyLockedPresent:&anyLockedPresent];
         if (fetchable &&
             LCUpdaterUnlockPreflightPayloadIsSource(
-                apps.count, targetPresent, anyLockedPresent) &&
-            [self unlockAuthorizationStillConfigured:
-                authorizationKey]) {
+                apps.count, targetPresent, anyLockedPresent)) {
             // Same fetched seed-pending observation as the
             // redeem preflight, generally: a still-locked
             // recovery payload clears pending (no baseline,
@@ -1122,9 +1137,18 @@ static NSString * const kUnlockedSourcesKey = @"LCAppUpdaterUnlockedSources";
             // for another app in the source, alerts instead
             // of seeding the unlocked version as the floor.
             // An empty/unrelated payload is not proven to be
-            // this source and observes nothing.
+            // this source and observes nothing; the
+            // still-configured/enabled gate is evaluated
+            // inside the clear on the main queue (see the
+            // preflight), not here.
             LCUpdaterClearSeedPendingFollowsForFetchedUnlockStatus(
-                status);
+                status, ^BOOL {
+                    return [self
+                        unlockGateStillPassesForAuthorizationKey:
+                            authorizationKey
+                                                       sourceURL:
+                                                           sourceURL];
+                });
         }
         if (recovered) {
             recovered =

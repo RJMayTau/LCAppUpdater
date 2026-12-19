@@ -173,21 +173,88 @@ int main(void) {
               @"recovery marks nothing while still locked");
         Check(!LCUpdaterUnlockRecoveryShouldMark(NO, NO, NO),
               @"recovery marks nothing on empty payload");
-        // Target match is bundle OR name.
-        Check(LCUpdaterUnlockTargetMatches(
-                  @"Com.Example.App", @"Other",
-                  @"com.example.app", @"Example"),
-              @"target matches by bundle alone");
-        Check(LCUpdaterUnlockTargetMatches(
-                  @"com.renamed", @" example ",
-                  @"com.example.app", @"Example"),
-              @"target matches by name alone");
-        Check(!LCUpdaterUnlockTargetMatches(
-                  @"com.renamed", @"Other",
-                  @"com.example.app", @"Example"),
-              @"target matches neither identifier");
-        Check(!LCUpdaterUnlockTargetMatches(nil, nil, nil, nil),
-              @"blank target matches nothing");
+        // Payload-level target identity: an exact bundle-ID
+        // listing is the target; a name match only stands in
+        // when no exact-bundle app is present, and only on a
+        // blank-bundle listing.
+        BOOL factsTargetPresent = NO;
+        BOOL factsAnyLockedPresent = NO;
+        Check(LCUpdaterUnlockRecoveryShouldMarkForAppFacts(
+                  @[@{@"bundleIdentifier": @"Com.Example.App",
+                      @"name": @"Other",
+                      @"locked": @YES, @"downloadable": @YES}],
+                  @"com.example.app", @"Example",
+                  &factsTargetPresent, &factsAnyLockedPresent) &&
+                  factsTargetPresent && factsAnyLockedPresent,
+              @"exact bundle downloadable marks recovery");
+        // Two same-name apps: the exact-bundle target still
+        // locked beside a downloadable same-named neighbour
+        // (different bundle, and blank-bundle variant) must
+        // not prove recovery — that false recovery gated
+        // the redeem that would unlock the target.
+        Check(!LCUpdaterUnlockRecoveryShouldMarkForAppFacts(
+                  @[@{@"bundleIdentifier": @"com.example.app",
+                      @"name": @"Example",
+                      @"locked": @YES, @"downloadable": @NO},
+                    @{@"bundleIdentifier": @"com.other.app",
+                      @"name": @"Example",
+                      @"locked": @NO, @"downloadable": @YES}],
+                  @"com.example.app", @"Example",
+                  &factsTargetPresent, &factsAnyLockedPresent) &&
+                  factsTargetPresent && factsAnyLockedPresent,
+              @"same-name downloadable neighbour does not mark");
+        Check(!LCUpdaterUnlockRecoveryShouldMarkForAppFacts(
+                  @[@{@"name": @"Example",
+                      @"locked": @NO, @"downloadable": @YES},
+                    @{@"bundleIdentifier": @"com.example.app",
+                      @"name": @"Example",
+                      @"locked": @YES, @"downloadable": @NO}],
+                  @"com.example.app", @"Example",
+                  &factsTargetPresent, &factsAnyLockedPresent) &&
+                  factsTargetPresent,
+              @"blank-bundle same-name does not outrank exact");
+        // No exact-bundle app: a blank-bundle same-name
+        // listing is the target stand-in.
+        Check(LCUpdaterUnlockRecoveryShouldMarkForAppFacts(
+                  @[@{@"name": @" example ",
+                      @"locked": @YES, @"downloadable": @YES}],
+                  @"com.example.app", @"Example",
+                  &factsTargetPresent, &factsAnyLockedPresent) &&
+                  factsTargetPresent && factsAnyLockedPresent,
+              @"blank-bundle name match marks without exact");
+        Check(!LCUpdaterUnlockRecoveryShouldMarkForAppFacts(
+                  @[@{@"name": @"Example",
+                      @"locked": @YES, @"downloadable": @NO}],
+                  @"com.example.app", @"Example",
+                  &factsTargetPresent, &factsAnyLockedPresent) &&
+                  factsTargetPresent && factsAnyLockedPresent,
+              @"blank-bundle name match still locked");
+        // A different-bundle same-name app alone is not the
+        // target: absent, so only a locked downloadable app
+        // could mark — this free one cannot.
+        Check(!LCUpdaterUnlockRecoveryShouldMarkForAppFacts(
+                  @[@{@"bundleIdentifier": @"com.other.app",
+                      @"name": @"Example",
+                      @"locked": @NO, @"downloadable": @YES}],
+                  @"com.example.app", @"Example",
+                  &factsTargetPresent, &factsAnyLockedPresent) &&
+                  !factsTargetPresent && !factsAnyLockedPresent,
+              @"different-bundle same-name is not target");
+        // Target absent entirely: another locked app
+        // downloadable still proves the source unlocked.
+        Check(LCUpdaterUnlockRecoveryShouldMarkForAppFacts(
+                  @[@{@"bundleIdentifier": @"com.other.app",
+                      @"name": @"Other",
+                      @"locked": @YES, @"downloadable": @YES}],
+                  @"com.example.app", @"Example",
+                  &factsTargetPresent, &factsAnyLockedPresent) &&
+                  !factsTargetPresent && factsAnyLockedPresent,
+              @"locked downloadable marks when target absent");
+        Check(!LCUpdaterUnlockRecoveryShouldMarkForAppFacts(
+                  nil, nil, nil,
+                  &factsTargetPresent, &factsAnyLockedPresent) &&
+                  !factsTargetPresent && !factsAnyLockedPresent,
+              @"blank target and empty payload mark nothing");
 
         Check(LCUpdaterPayURLIsAllowed(
             [NSURL URLWithString:@"https://pay.example.com/buy"]), @"https pay allowed");

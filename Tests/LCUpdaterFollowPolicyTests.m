@@ -1347,25 +1347,34 @@ int main(void) {
         // version as the baseline and the unlock never
         // alerted. Present locked with nothing downloadable
         // anywhere clears without a baseline; every other
-        // combination keeps pending.
+        // combination keeps pending — including elsewhere
+        // UNKNOWN (no snapshot yet, or a pre-restore stale
+        // snapshot): its negative answer cannot rule out a
+        // downloadable version in the current configuration.
         CHECK((LCUpdaterFollowSeedPendingClearsOnFetchedUnlockObservation(
-                   YES, NO, NO)),
+                   YES, NO, NO, YES)),
               "still-locked unlock payload clears pending");
         CHECK((!LCUpdaterFollowSeedPendingClearsOnFetchedUnlockObservation(
-                   YES, YES, NO)),
+                   YES, YES, NO, YES)),
               "already-unlocked payload keeps pending to seed");
         CHECK((!LCUpdaterFollowSeedPendingClearsOnFetchedUnlockObservation(
-                   YES, NO, YES)),
+                   YES, NO, YES, YES)),
               "downloadable elsewhere keeps pending to seed");
         CHECK((!LCUpdaterFollowSeedPendingClearsOnFetchedUnlockObservation(
-                   YES, YES, YES)),
+                   YES, YES, YES, YES)),
               "downloadable payload and elsewhere keeps pending");
         CHECK((!LCUpdaterFollowSeedPendingClearsOnFetchedUnlockObservation(
-                   NO, NO, NO)),
+                   NO, NO, NO, YES)),
               "absent from unlock payload keeps pending");
         CHECK((!LCUpdaterFollowSeedPendingClearsOnFetchedUnlockObservation(
-                   NO, YES, YES)),
+                   NO, YES, YES, YES)),
               "absent app never clears on unlock payload");
+        CHECK((!LCUpdaterFollowSeedPendingClearsOnFetchedUnlockObservation(
+                   YES, NO, NO, NO)),
+              "stale/nil snapshot elsewhere unknown keeps pending");
+        CHECK((!LCUpdaterFollowSeedPendingClearsOnFetchedUnlockObservation(
+                   YES, NO, YES, NO)),
+              "unknown elsewhere never clears either way");
         // Every seed-pending app in the same source is
         // observed, not only the unlock target: the target
         // and another locked app clear, an app downloadable
@@ -1377,19 +1386,19 @@ int main(void) {
         ];
         NSMutableArray *unlockClearable = [NSMutableArray array];
         if (LCUpdaterFollowSeedPendingClearsOnFetchedUnlockObservation(
-                YES, NO, NO)) {
+                YES, NO, NO, YES)) {
             [unlockClearable addObject:@"COM.EXAMPLE.TARGET"];
         }
         if (LCUpdaterFollowSeedPendingClearsOnFetchedUnlockObservation(
-                YES, NO, NO)) {
+                YES, NO, NO, YES)) {
             [unlockClearable addObject:@"com.example.other-locked"];
         }
         if (LCUpdaterFollowSeedPendingClearsOnFetchedUnlockObservation(
-                YES, NO, YES)) {
+                YES, NO, YES, YES)) {
             [unlockClearable addObject:@"com.example.elsewhere"];
         }
         if (LCUpdaterFollowSeedPendingClearsOnFetchedUnlockObservation(
-                NO, NO, NO)) {
+                NO, NO, NO, YES)) {
             [unlockClearable addObject:@"com.example.absent"];
         }
         CHECK(([LCUpdaterFollowSeedPendingKeysRemovingBundleKeys(

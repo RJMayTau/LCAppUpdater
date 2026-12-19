@@ -484,16 +484,21 @@ BOOL LCUpdaterFollowSeedPendingCoversBundleKeys(
 BOOL LCUpdaterFollowSeedPendingClearsOnFetchedUnlockObservation(
     BOOL presentInFetchedPayload,
     BOOL downloadableInFetchedPayload,
-    BOOL downloadableElsewhere) {
+    BOOL downloadableElsewhere,
+    BOOL downloadableElsewhereKnown) {
     // Present-but-locked in a fetched payload, with nothing
     // downloadable anywhere, is the fetched answer that
     // clears seed-pending without a baseline (see the
     // header). Every other combination keeps pending: absent
     // (unknown), downloadable here (already unlocked — the
-    // refresh seeds the floor), or downloadable elsewhere
-    // (that version may be current at follow/restore time).
+    // refresh seeds the floor), downloadable elsewhere
+    // (that version may be current at follow/restore time),
+    // or elsewhere UNKNOWN (no snapshot, or a pre-restore
+    // snapshot whose negative answer describes the old
+    // configuration, not the restored one).
     return presentInFetchedPayload &&
         !downloadableInFetchedPayload &&
+        downloadableElsewhereKnown &&
         !downloadableElsewhere;
 }
 

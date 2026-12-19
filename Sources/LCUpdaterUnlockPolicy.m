@@ -358,21 +358,78 @@ LCUpdaterUnlockPreflightDecision LCUpdaterUnlockPreflightDecide(
     return LCUpdaterUnlockPreflightProceedToRedeem;
 }
 
-BOOL LCUpdaterUnlockTargetMatches(NSString *appBundleIdentifier,
-                                  NSString *appName,
-                                  NSString *bundleIdentifier,
-                                  NSString *targetName) {
-    NSString *appBundle = LCUpdaterTrimmed(appBundleIdentifier);
+BOOL LCUpdaterUnlockRecoveryShouldMarkForAppFacts(
+    NSArray<NSDictionary *> *appFacts,
+    NSString *bundleIdentifier,
+    NSString *targetName,
+    BOOL *outTargetPresent,
+    BOOL *outAnyLockedPresent) {
     NSString *bundle = LCUpdaterTrimmed(bundleIdentifier);
-    if (appBundle.length && bundle.length &&
-        [appBundle caseInsensitiveCompare:bundle] ==
-            NSOrderedSame) {
-        return YES;
-    }
-    NSString *name = LCUpdaterTrimmed(appName);
     NSString *target = LCUpdaterTrimmed(targetName);
-    return name.length && target.length &&
-        [name caseInsensitiveCompare:target] == NSOrderedSame;
+    BOOL exactPresent = NO;
+    BOOL exactDownloadable = NO;
+    BOOL nameOnlyPresent = NO;
+    BOOL nameOnlyDownloadable = NO;
+    BOOL anyLockedPresent = NO;
+    BOOL anyLockedDownloadable = NO;
+    for (id rawFact in appFacts ?: @[]) {
+        if (![rawFact isKindOfClass:[NSDictionary class]]) {
+            continue;
+        }
+        NSDictionary *fact = rawFact;
+        BOOL locked = [fact[@"locked"]
+            isKindOfClass:[NSNumber class]] &&
+            [fact[@"locked"] boolValue];
+        BOOL downloadable = [fact[@"downloadable"]
+            isKindOfClass:[NSNumber class]] &&
+            [fact[@"downloadable"] boolValue];
+        if (locked) {
+            anyLockedPresent = YES;
+            if (downloadable) {
+                anyLockedDownloadable = YES;
+            }
+        }
+        NSString *appBundle =
+            LCUpdaterTrimmed(fact[@"bundleIdentifier"]);
+        if (appBundle.length && bundle.length &&
+            [appBundle caseInsensitiveCompare:bundle] ==
+                NSOrderedSame) {
+            exactPresent = YES;
+            if (downloadable) {
+                exactDownloadable = YES;
+            }
+            continue;
+        }
+        // Name-only candidate: same name, but no bundle ID of
+        // its own. A different non-blank bundle is a
+        // different app that merely shares the name, and
+        // even a blank-bundle name match is only consulted
+        // below when no exact-bundle app is present — the
+        // exact listing, still locked, outranks a same-named
+        // downloadable neighbour.
+        NSString *name = LCUpdaterTrimmed(fact[@"name"]);
+        if (!appBundle.length && name.length &&
+            target.length &&
+            [name caseInsensitiveCompare:target] ==
+                NSOrderedSame) {
+            nameOnlyPresent = YES;
+            if (downloadable) {
+                nameOnlyDownloadable = YES;
+            }
+        }
+    }
+    BOOL targetPresent = exactPresent || nameOnlyPresent;
+    BOOL targetDownloadable = exactPresent
+        ? exactDownloadable : nameOnlyDownloadable;
+    if (outTargetPresent) {
+        *outTargetPresent = targetPresent;
+    }
+    if (outAnyLockedPresent) {
+        *outAnyLockedPresent = anyLockedPresent;
+    }
+    return LCUpdaterUnlockRecoveryShouldMark(
+        targetPresent, targetDownloadable,
+        anyLockedDownloadable);
 }
 
 NSURL *LCUpdaterUnlockRedeemURL(NSURL *unlockURL, NSString *udid, NSString *code) {

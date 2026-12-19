@@ -105,11 +105,18 @@ void LCUpdaterSeedPendingFollowBaselinesFromSnapshot(
 /// on the main queue, so the caller can redeem/refresh only
 /// after the clear is durable: a kill or a failed redeem
 /// cannot resurrect the pending entry. A status that is not
-/// a successful network fetch (cache/error) is ignored; the
-/// caller additionally gates on the payload being this
-/// source and the source still being configured.
+/// a successful network fetch (cache/error) is ignored, and
+/// with no current snapshot (none published, or one
+/// predating a deferred restore) downloadable-elsewhere is
+/// unknown, so nothing clears. The caller gates on the
+/// payload being this source; its still-configured/enabled
+/// source gate is passed as a block and evaluated on the
+/// main queue immediately before the pending store is
+/// mutated (a nil gate clears nothing), so a source removed
+/// or disabled while the fetch ran observes nothing.
 void LCUpdaterClearSeedPendingFollowsForFetchedUnlockStatus(
-    LCSourceStatus * _Nullable status);
+    LCSourceStatus * _Nullable status,
+    BOOL (^ _Nullable stillConfiguredAndEnabled)(void));
 
 /// A config restore replaced the sources/bindings, so the
 /// current snapshot predates the restored configuration:

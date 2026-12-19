@@ -188,7 +188,15 @@ BOOL LCUpdaterFollowSeedPendingCoversBundleKeys(
 /// post-unlock refresh seeds that current version as the
 /// floor, as a restore would), and a downloadable version
 /// elsewhere may be the version current at follow/restore
-/// time, so pending stays until a fetch seeds it. The caller
+/// time, so pending stays until a fetch seeds it.
+/// `downloadableElsewhereKnown` is NO when there is no
+/// current snapshot to consult, or the snapshot predates a
+/// deferred restore (its sources/bindings are the
+/// pre-restore configuration): downloadable-elsewhere is
+/// then UNKNOWN, not NO — the restored configuration may
+/// list a downloadable version current at follow/restore
+/// time that the stale/absent snapshot cannot show — so
+/// pending stays until a fresh snapshot answers. The caller
 /// applies this to EVERY seed-pending app the payload lists,
 /// not only the unlock target, and persists the clear before
 /// redeeming/refreshing, so a kill or a failed redeem cannot
@@ -197,7 +205,8 @@ BOOL LCUpdaterFollowSeedPendingCoversBundleKeys(
 BOOL LCUpdaterFollowSeedPendingClearsOnFetchedUnlockObservation(
     BOOL presentInFetchedPayload,
     BOOL downloadableInFetchedPayload,
-    BOOL downloadableElsewhere);
+    BOOL downloadableElsewhere,
+    BOOL downloadableElsewhereKnown);
 
 /// Whether a single-source refresh may publish its merge
 /// into the snapshot it started from (`base`). The merge is
