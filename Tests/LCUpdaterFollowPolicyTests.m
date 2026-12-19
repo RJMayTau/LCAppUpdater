@@ -102,11 +102,12 @@ int main(void) {
 
         // Seed-pending residue: unfollow removal and restore
         // filtering, case-insensitively.
-        CHECK([LCUpdaterFollowSeedPendingKeysRemovingBundleKeys(
-                  @[@"Com.Example.App", @"com.other",
-                    @"com.example.app", @""],
-                  @[@"COM.EXAMPLE.APP"])
-                  isEqual:@[@"com.other"]],
+        NSArray *pendingAfterUnfollow =
+            LCUpdaterFollowSeedPendingKeysRemovingBundleKeys(
+                @[@"Com.Example.App", @"com.other",
+                  @"com.example.app", @""],
+                @[@"COM.EXAMPLE.APP"]);
+        CHECK([pendingAfterUnfollow isEqual:@[@"com.other"]],
               "unfollow clears its seed-pending entry");
         CHECK(LCUpdaterFollowSeedPendingKeysRemovingBundleKeys(
                   @[@"com.example.app"], @[]).count == 1,
