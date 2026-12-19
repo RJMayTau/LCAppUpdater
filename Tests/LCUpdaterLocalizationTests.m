@@ -23,13 +23,14 @@ int main(void) {
         CHECK([LCUpdaterLocalizedErrorMessage(timeout) isEqualToString:
                @"The request timed out."], "timeout English");
         CHECK(LCUpdaterLocalizedErrorMessage(nil) == nil, "nil preserved");
-        CHECK([[LCUpdaterUILocale() localeIdentifier] isEqualToString:@"en_US"],
+        // Prefix checks: macOS canonicalizes zh_CN to zh_Hans_CN.
+        CHECK([[LCUpdaterUILocale() localeIdentifier] hasPrefix:@"en"],
               "English locale");
 
         [defaults setObject:@"zh-CN" forKey:LCUpdaterLanguageDefaultsKey];
         CHECK([LCUpdaterLocalizedErrorMessage(offline) isEqualToString:
                @"似乎已断开与互联网的连接。"], "offline Chinese");
-        CHECK([[LCUpdaterUILocale() localeIdentifier] isEqualToString:@"zh_CN"],
+        CHECK([[LCUpdaterUILocale() localeIdentifier] hasPrefix:@"zh"],
               "Chinese locale");
         // Foreign English system text must not leak into Chinese UI.
         NSError *foreign = [NSError errorWithDomain:@"SomeHostDomain" code:1
