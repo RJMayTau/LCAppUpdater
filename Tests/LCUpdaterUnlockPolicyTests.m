@@ -275,6 +275,72 @@ int main(void) {
             JSON(@"{\"msg\":\"successful-ish\"}"), &message),
             @"near-success fails");
 
+
+        // Configured http URL embedding ?udid=/?code=: never
+        // fetched verbatim in cleartext. Https upgrade keeps
+        // the query; no https variant strips the items.
+        Check([LCUpdaterSafeFetchURLForConfiguredSourceURL(
+                   [NSURL URLWithString:
+                       @"http://example.com/appstore?udid=ABC"])
+                  .absoluteString
+                  isEqualToString:
+                      @"https://example.com/appstore?udid=ABC"],
+              @"http embedded udid upgrades to https");
+        Check([LCUpdaterSafeFetchURLForConfiguredSourceURL(
+                   [NSURL URLWithString:
+                       @"http://example.com:80/appstore?x=1&code=XYZ"])
+                  .absoluteString
+                  isEqualToString:
+                      @"https://example.com/appstore?x=1&code=XYZ"],
+              @"http embedded code upgrades, port 80 dropped");
+        Check([LCUpdaterSafeFetchURLForConfiguredSourceURL(
+                   [NSURL URLWithString:
+                       @"http://user@example.com/appstore?udid=ABC&x=1"])
+                  .absoluteString
+                  isEqualToString:
+                      @"http://user@example.com/appstore?x=1"],
+              @"no https variant: udid stripped, rest kept");
+        Check([LCUpdaterSafeFetchURLForConfiguredSourceURL(
+                   [NSURL URLWithString:
+                       @"http://example.com/appstore?UDID=ABC"])
+                  .scheme isEqualToString:@"https"],
+              @"embedded item name matches case-insensitively");
+        Check([LCUpdaterSafeFetchURLForConfiguredSourceURL(
+                   [NSURL URLWithString:
+                       @"http://example.com/appstore?x=1"])
+                  .absoluteString
+                  isEqualToString:
+                      @"http://example.com/appstore?x=1"],
+              @"plain http source passes through verbatim");
+        Check([LCUpdaterSafeFetchURLForConfiguredSourceURL(
+                   [NSURL URLWithString:
+                       @"https://example.com/appstore?udid=ABC"])
+                  .absoluteString
+                  isEqualToString:
+                      @"https://example.com/appstore?udid=ABC"],
+              @"https embedded udid passes through verbatim");
+
+        // Cached-status reuse guard: unlock state and UDID
+        // hash must both match the fetch as it would run now.
+        Check(LCUpdaterCachedStatusUsableForFetch(
+                  NO, nil, NO, nil),
+              @"locked status reusable for locked fetch");
+        Check(!LCUpdaterCachedStatusUsableForFetch(
+                  NO, nil, YES, @"hash-a"),
+              @"locked status not reusable after redeem");
+        Check(!LCUpdaterCachedStatusUsableForFetch(
+                  YES, @"hash-a", NO, nil),
+              @"unlocked status not reusable after auth removal");
+        Check(LCUpdaterCachedStatusUsableForFetch(
+                  YES, @"hash-a", YES, @"hash-a"),
+              @"unlocked status reusable for same UDID");
+        Check(!LCUpdaterCachedStatusUsableForFetch(
+                  YES, @"hash-a", YES, @"hash-b"),
+              @"old UDID payload not reusable after UDID change");
+        Check(!LCUpdaterCachedStatusUsableForFetch(
+                  YES, nil, YES, @"hash-a"),
+              @"unlocked status without hash not reusable");
+
         if (failures) {
             NSLog(@"%d unlock policy test(s) failed", failures);
             return 1;

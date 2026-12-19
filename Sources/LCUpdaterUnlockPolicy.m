@@ -216,6 +216,105 @@ NSURL *LCUpdaterUnlockFetchURL(NSURL *url, NSString *udid) {
     return LCUpdaterURLByAppendingUDID(variant, udid);
 }
 
+
+/// Names (lowercased, percent-decoded) of the query items a
+/// URL carries.
+static NSSet<NSString *> *LCUpdaterQueryItemNames(NSURL *url) {
+    NSURLComponents *components =
+        [NSURLComponents componentsWithURL:url
+                 resolvingAgainstBaseURL:NO];
+    NSMutableSet<NSString *> *names = [NSMutableSet set];
+    for (NSURLQueryItem *item in components.queryItems ?: @[]) {
+        if (item.name.length) {
+            [names addObject:item.name.lowercaseString];
+        }
+    }
+    return names;
+}
+
+/// URL with the named query items removed, other items keeping
+/// their order and encoding.
+static NSURL *LCUpdaterURLByRemovingQueryItems(
+    NSURL *url, NSSet<NSString *> *names) {
+    NSURLComponents *components =
+        [NSURLComponents componentsWithURL:url
+                 resolvingAgainstBaseURL:NO];
+    if (!components) {
+        return url;
+    }
+    NSMutableArray<NSString *> *kept = [NSMutableArray array];
+    for (NSString *item in
+         [components.percentEncodedQuery ?: @""
+             componentsSeparatedByString:@"&"]) {
+        if (!item.length) {
+            continue;
+        }
+        NSString *rawName =
+            [item componentsSeparatedByString:@"="].firstObject ?: @"";
+        NSString *name =
+            [rawName stringByRemovingPercentEncoding] ?: rawName;
+        if (![names containsObject:name.lowercaseString]) {
+            [kept addObject:item];
+        }
+    }
+    NSString *absolute = url.absoluteString ?: @"";
+    NSString *fragment = @"";
+    NSRange hash = [absolute rangeOfString:@"#"];
+    if (hash.location != NSNotFound) {
+        fragment = [absolute substringFromIndex:hash.location];
+        absolute = [absolute substringToIndex:hash.location];
+    }
+    NSRange question = [absolute rangeOfString:@"?"];
+    NSString *base = question.location == NSNotFound
+        ? absolute : [absolute substringToIndex:question.location];
+    NSString *query = [kept componentsJoinedByString:@"&"];
+    return [NSURL URLWithString:query.length
+        ? [NSString stringWithFormat:@"%@?%@%@", base, query, fragment]
+        : [NSString stringWithFormat:@"%@%@", base, fragment]] ?: url;
+}
+
+NSURL * _Nullable LCUpdaterSafeFetchURLForConfiguredSourceURL(
+    NSURL * _Nullable url) {
+    if (!url) {
+        return nil;
+    }
+    NSSet<NSString *> *names = LCUpdaterQueryItemNames(url);
+    if (![names containsObject:@"udid"] &&
+        ![names containsObject:@"code"]) {
+        return url;
+    }
+    if (LCUpdaterURLIsHTTPS(url)) {
+        return url;
+    }
+    // A configured URL embedding ?udid=/?code= fetched verbatim
+    // over http sends the device UDID (or an unlock code) in
+    // cleartext, authorization or not. Upgrade to https with
+    // the query intact; when that is impossible, strip the
+    // sensitive items rather than sending them in clear.
+    NSURL *variant = LCUpdaterUnlockHTTPSVariantURL(url);
+    if (variant) {
+        return variant;
+    }
+    return LCUpdaterURLByRemovingQueryItems(
+        url, [NSSet setWithObjects:@"udid", @"code", nil]);
+}
+
+BOOL LCUpdaterCachedStatusUsableForFetch(
+    BOOL statusUnlockedFetch,
+    NSString * _Nullable statusUnlockedUDIDHash,
+    BOOL fetchUnlocked,
+    NSString * _Nullable fetchUDIDHash) {
+    if (statusUnlockedFetch != fetchUnlocked) {
+        return NO;
+    }
+    if (!fetchUnlocked) {
+        return YES;
+    }
+    return statusUnlockedUDIDHash.length > 0 &&
+        fetchUDIDHash.length > 0 &&
+        [statusUnlockedUDIDHash isEqualToString:fetchUDIDHash];
+}
+
 BOOL LCUpdaterUnlockRecoveryShouldMark(
     BOOL targetAppPresent,
     BOOL targetAppDownloadable,

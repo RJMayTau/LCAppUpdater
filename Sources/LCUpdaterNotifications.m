@@ -38,6 +38,14 @@ static NSString * const kNotificationIdentifier =
     @"LCAppUpdater.updates";
 static NSString * const kFollowNotificationIdentifierPrefix =
     @"LCAppUpdater.follow.";
+/// Restored follows still waiting for a baseline seed (their
+/// source version was unknown at restore). Persisted so a
+/// relaunch before the source appears cannot alert for the
+/// version current at restore; seeded (and cleared) at the
+/// first evaluation where the source is known. Transient
+/// state, deliberately not in the config-backup whitelist.
+static NSString * const kFollowBaselineSeedPendingKey =
+    @"LCAppUpdaterFollowBaselineSeedPending";
 
 BOOL LCUpdaterNotifyUpdatesEnabled(void) {
     return [[NSUserDefaults standardUserDefaults]
@@ -429,6 +437,18 @@ LCUpdaterFollowBaselines(void) {
             objectForKey:LCUpdaterFollowBaselinesDefaultsKey]);
 }
 
+static void LCUpdaterStoreFollowBaselines(
+    NSDictionary<NSString *, NSDictionary *> *baselines) {
+    NSUserDefaults *defaults = [NSUserDefaults standardUserDefaults];
+    if (baselines.count) {
+        [defaults setObject:baselines
+                     forKey:LCUpdaterFollowBaselinesDefaultsKey];
+    } else {
+        [defaults removeObjectForKey:
+            LCUpdaterFollowBaselinesDefaultsKey];
+    }
+}
+
 static NSString *LCUpdaterTrimmedVersionComponent(NSString *value) {
     NSString *trimmed = [value
         stringByTrimmingCharactersInSet:
@@ -614,53 +634,219 @@ void LCUpdaterSeedFollowBaselineForBundleIdentifier(
     // the locked version alerts once it becomes downloadable.
     // Same all-versions selector as alert selection, across
     // binding-equivalent bundle IDs (following installed X
-    // bound to source bundle Y seeds from Y's versions).
+    // bound to source bundle Y seeds from Y's versions), and
+    // the seed lands under every equivalent identity with the
+    // newest baseline winning, so a dual follow's two floors
+    // can never diverge.
+    NSArray<NSString *> *equivalentKeys =
+        LCUpdaterEquivalentBundleKeys(snapshot, key);
     LCUpdaterFollowSourceVersion *newest =
         LCUpdaterSourceSelectionForBundleKeys(
-            snapshot,
-            LCUpdaterEquivalentBundleKeys(snapshot, key))
-            .newestDownloadable;
+            snapshot, equivalentKeys).newestDownloadable;
     if (!newest) {
         return;
     }
-    NSMutableDictionary *baselines =
-        [LCUpdaterFollowBaselines() mutableCopy];
     NSString *version = LCUpdaterTrimmedVersionComponent(
         newest.version);
-    NSString *build = LCUpdaterTrimmedVersionComponent(
-        newest.buildVersion);
     if (!version) {
         return;
     }
-    baselines[key] = build.length
-        ? @{@"version": version, @"build": build}
-        : @{@"version": version};
-    [[NSUserDefaults standardUserDefaults] setObject:baselines
-        forKey:LCUpdaterFollowBaselinesDefaultsKey];
+    LCUpdaterStoreFollowBaselines(
+        LCUpdaterFollowBaselinesByApplyingBaseline(
+            LCUpdaterFollowBaselines(), equivalentKeys, version,
+            LCUpdaterTrimmedVersionComponent(newest.buildVersion)));
 }
 
 /// Advance a source-only follow baseline after its priority
 /// notification posts, so the announced version becomes the new
 /// floor: a later downgrade/respelling past it cannot alert, and
-/// only a strictly newer source version does.
+/// only a strictly newer source version does. Applied under
+/// every equivalent identity, newest winning.
 static void LCUpdaterAdvanceFollowBaseline(
     LCUpdaterFollowCandidate *candidate) {
-    NSString *key =
-        LCUpdaterFollowBundleKey(candidate.bundleIdentifier);
     NSString *version =
         LCUpdaterTrimmedVersionComponent(candidate.version);
-    if (!key || !version) {
+    NSMutableArray<NSString *> *bundleKeys = [NSMutableArray array];
+    NSString *ownKey =
+        LCUpdaterFollowBundleKey(candidate.bundleIdentifier);
+    if (ownKey) {
+        [bundleKeys addObject:ownKey];
+    }
+    for (NSString *alias in candidate.aliasBundleIdentifiers ?: @[]) {
+        NSString *aliasKey = LCUpdaterFollowBundleKey(alias);
+        if (aliasKey && ![bundleKeys containsObject:aliasKey]) {
+            [bundleKeys addObject:aliasKey];
+        }
+    }
+    if (!bundleKeys.count || !version) {
         return;
     }
-    NSMutableDictionary *baselines =
-        [LCUpdaterFollowBaselines() mutableCopy];
-    NSString *build =
-        LCUpdaterTrimmedVersionComponent(candidate.buildVersion);
-    baselines[key] = build.length
-        ? @{@"version": version, @"build": build}
-        : @{@"version": version};
-    [[NSUserDefaults standardUserDefaults] setObject:baselines
-        forKey:LCUpdaterFollowBaselinesDefaultsKey];
+    LCUpdaterStoreFollowBaselines(
+        LCUpdaterFollowBaselinesByApplyingBaseline(
+            LCUpdaterFollowBaselines(), bundleKeys, version,
+            LCUpdaterTrimmedVersionComponent(
+                candidate.buildVersion)));
+}
+
+static NSArray<NSString *> *LCUpdaterBaselineSeedPendingKeys(void) {
+    id stored = [[NSUserDefaults standardUserDefaults]
+        objectForKey:kFollowBaselineSeedPendingKey];
+    if (![stored isKindOfClass:[NSArray class]]) {
+        return @[];
+    }
+    NSMutableArray<NSString *> *keys = [NSMutableArray array];
+    for (id entry in (NSArray *)stored) {
+        NSString *key = LCUpdaterFollowBundleKey(entry);
+        if (key && ![keys containsObject:key]) {
+            [keys addObject:key];
+        }
+    }
+    return keys;
+}
+
+static void LCUpdaterStoreBaselineSeedPendingKeys(
+    NSArray<NSString *> *keys) {
+    NSUserDefaults *defaults = [NSUserDefaults standardUserDefaults];
+    if (keys.count) {
+        [defaults setObject:keys forKey:kFollowBaselineSeedPendingKey];
+    } else {
+        [defaults removeObjectForKey:kFollowBaselineSeedPendingKey];
+    }
+}
+
+/// Seed baselines for restored follows that had none at
+/// restore time, as soon as their source version is known.
+/// Runs before priority selection in every evaluation (and
+/// once at restore): a pending key that is no longer followed,
+/// or already has a baseline under any equivalent, clears; a
+/// key whose source is still unknown stays pending, so the
+/// version current when the source first appears is the
+/// baseline, never an immediate alert.
+static void LCUpdaterSeedPendingFollowBaselines(
+    LCUpdaterSnapshot *snapshot) {
+    NSArray<NSString *> *pending =
+        LCUpdaterBaselineSeedPendingKeys();
+    if (!pending.count || !snapshot) {
+        return;
+    }
+    LCUpdaterService *service = [LCUpdaterService sharedService];
+    NSDictionary *followedApps = [service followedApps];
+    NSMutableArray<NSString *> *remaining = [NSMutableArray array];
+    for (NSString *key in pending) {
+        NSArray<NSString *> *equivalentKeys =
+            LCUpdaterEquivalentBundleKeys(snapshot, key);
+        BOOL followed = NO;
+        for (NSString *equivalent in equivalentKeys) {
+            if (followedApps[equivalent]) {
+                followed = YES;
+                break;
+            }
+        }
+        if (!followed) {
+            continue; // unfollowed meanwhile: nothing to seed
+        }
+        NSDictionary *baselines = LCUpdaterFollowBaselines();
+        BOOL hasBaseline = NO;
+        for (NSString *equivalent in equivalentKeys) {
+            if (baselines[equivalent]) {
+                hasBaseline = YES;
+                break;
+            }
+        }
+        if (hasBaseline) {
+            // Reconcile the existing floor across equivalents.
+            LCUpdaterStoreFollowBaselines(
+                LCUpdaterFollowBaselinesByApplyingBaseline(
+                    baselines, equivalentKeys, nil, nil));
+            continue;
+        }
+        LCUpdaterFollowSourceVersion *newest =
+            LCUpdaterSourceSelectionForBundleKeys(
+                snapshot, equivalentKeys).newestDownloadable;
+        NSString *version = LCUpdaterTrimmedVersionComponent(
+            newest.version);
+        if (!version) {
+            [remaining addObject:key];
+            continue;
+        }
+        LCUpdaterStoreFollowBaselines(
+            LCUpdaterFollowBaselinesByApplyingBaseline(
+                baselines, equivalentKeys, version,
+                LCUpdaterTrimmedVersionComponent(
+                    newest.buildVersion)));
+    }
+    LCUpdaterStoreBaselineSeedPendingKeys(remaining);
+}
+
+void LCUpdaterApplyRestoredFollowState(
+    NSDictionary<NSString *, NSDictionary *> * _Nullable restoredFollows,
+    NSDictionary<NSString *, NSDictionary *> * _Nullable restoredBaselines) {
+    if (!restoredFollows && !restoredBaselines) {
+        return;
+    }
+    LCUpdaterService *service = [LCUpdaterService sharedService];
+    LCUpdaterSnapshot *snapshot = service.latestSnapshot;
+    // Current seed versions from the snapshot as it stands:
+    // newest downloadable across each follow's equivalents.
+    NSMutableDictionary<NSString *, NSDictionary *> *currentVersions =
+        [NSMutableDictionary dictionary];
+    NSDictionary *seedSource = restoredFollows
+        ?: [service followedApps];
+    if (snapshot) {
+        for (NSString *key in seedSource) {
+            NSString *canonical = LCUpdaterFollowBundleKey(key);
+            if (!canonical || currentVersions[canonical]) {
+                continue;
+            }
+            LCUpdaterFollowSourceVersion *newest =
+                LCUpdaterSourceSelectionForBundleKeys(
+                    snapshot,
+                    LCUpdaterEquivalentBundleKeys(snapshot, canonical))
+                    .newestDownloadable;
+            NSString *version = LCUpdaterTrimmedVersionComponent(
+                newest.version);
+            if (!version) {
+                continue;
+            }
+            NSString *build = LCUpdaterTrimmedVersionComponent(
+                newest.buildVersion);
+            currentVersions[canonical] = build
+                ? @{@"version": version, @"build": build}
+                : @{@"version": version};
+        }
+    }
+    NSDictionary *follows = nil;
+    NSDictionary *baselines = nil;
+    NSArray<NSString *> *seedPending = nil;
+    LCUpdaterReconcileRestoredFollowState(
+        restoredFollows, restoredBaselines,
+        [service followedApps], LCUpdaterFollowBaselines(),
+        currentVersions,
+        snapshot ? LCUpdaterBindingPairs(snapshot) : @[],
+        &follows, &baselines, &seedPending);
+    NSUserDefaults *defaults = [NSUserDefaults standardUserDefaults];
+    if (follows.count) {
+        [defaults setObject:follows
+                     forKey:LCUpdaterFollowedAppsDefaultsKey];
+    } else {
+        [defaults removeObjectForKey:LCUpdaterFollowedAppsDefaultsKey];
+    }
+    LCUpdaterStoreFollowBaselines(baselines);
+    // Pending seeds merge with any already waiting (an earlier
+    // restore's source may still be unknown); keys the
+    // reconcile seeded or dropped no longer wait.
+    NSMutableArray<NSString *> *pending =
+        [LCUpdaterBaselineSeedPendingKeys() mutableCopy];
+    for (NSString *key in seedPending ?: @[]) {
+        if (![pending containsObject:key]) {
+            [pending addObject:key];
+        }
+    }
+    LCUpdaterStoreBaselineSeedPendingKeys(pending);
+    [defaults synchronize];
+    if (snapshot) {
+        LCUpdaterSeedPendingFollowBaselines(snapshot);
+    }
 }
 
 /// Followed under its own bundle ID or a binding alias.
@@ -819,6 +1005,10 @@ static void LCUpdaterEvaluateUpdateNotificationNow(void) {
     }
 
     LCUpdaterService *service = [LCUpdaterService sharedService];
+    // Restored follows waiting for a baseline seed first: the
+    // version current when their source appears is the floor,
+    // never an immediate alert in this wave.
+    LCUpdaterSeedPendingFollowBaselines(snapshot);
     NSDictionary<NSString *, NSDictionary *> *followedApps =
         [service followedApps];
 
@@ -973,15 +1163,57 @@ static void LCUpdaterEvaluateUpdateNotificationNow(void) {
         }
     }
 
+    // Reconcile baselines across equivalent identities before
+    // selection: a dual follow whose floors diverged (recorded
+    // before reconciliation, or restored that way) shares the
+    // newest floor under both identities from this wave on.
+    NSMutableArray<NSArray<NSString *> *> *baselineGroups =
+        [NSMutableArray array];
+    for (LCUpdaterFollowCandidate *candidate in candidates) {
+        NSMutableArray<NSString *> *group = [NSMutableArray array];
+        NSString *ownKey =
+            LCUpdaterFollowBundleKey(candidate.bundleIdentifier);
+        if (ownKey) {
+            [group addObject:ownKey];
+        }
+        for (NSString *alias in
+             candidate.aliasBundleIdentifiers ?: @[]) {
+            NSString *aliasKey = LCUpdaterFollowBundleKey(alias);
+            if (aliasKey && ![group containsObject:aliasKey]) {
+                [group addObject:aliasKey];
+            }
+        }
+        // Followed apps only: reconciling a non-followed
+        // bound app would propagate an orphan baseline to its
+        // equivalent identity.
+        BOOL groupFollowed = NO;
+        for (NSString *groupKey in group) {
+            if (followedApps[groupKey]) {
+                groupFollowed = YES;
+                break;
+            }
+        }
+        if (group.count > 1 && groupFollowed) {
+            [baselineGroups addObject:group];
+        }
+    }
+    NSDictionary *storedBaselines = LCUpdaterFollowBaselines();
+    NSDictionary *reconciledBaselines =
+        LCUpdaterFollowBaselinesReconciledAcrossGroups(
+            storedBaselines, baselineGroups);
+    if (![reconciledBaselines isEqual:storedBaselines]) {
+        LCUpdaterStoreFollowBaselines(reconciledBaselines);
+    }
+
     NSArray<LCUpdaterFollowCandidate *> *priorityCandidates =
         LCUpdaterPriorityFollowCandidates(
-            candidates, followedApps, LCUpdaterFollowBaselines(),
+            candidates, followedApps, reconciledBaselines,
             LCUpdaterFollowNotifiedIdentifiers());
 
     // Ordinary visible set: non-followed, non-ignored app updates
     // plus tweak and plugin updates. Followed apps are announced
     // by their priority notification only.
-    NSArray<NSString *> *visibleAppIdentifiers =
+    __block NSArray<NSString *> *visibleAppIdentifiers =
         LCUpdaterOrdinaryVisibleAppIdentifiers(candidates,
                                                followedApps);
     NSArray<NSString *> *tweakIdentifiers =
@@ -990,7 +1222,7 @@ static void LCUpdaterEvaluateUpdateNotificationNow(void) {
     LCUpdaterSelfUpdateInfo *plugin =
         [LCUpdaterSelfUpdate sharedUpdater].latestInfo;
     BOOL pluginUpdate = plugin.isNewer && plugin.version.length;
-    NSMutableArray<NSString *> *visibleIdentifiers =
+    __block NSMutableArray<NSString *> *visibleIdentifiers =
         [visibleAppIdentifiers mutableCopy];
     [visibleIdentifiers addObjectsFromArray:tweakIdentifiers];
     if (pluginUpdate) {
@@ -1015,7 +1247,7 @@ static void LCUpdaterEvaluateUpdateNotificationNow(void) {
     // version whose ordinary mark was pruned while it had
     // disappeared/locked must not re-fire ordinarily when it
     // returns after an unfollow.
-    BOOL ordinaryShouldNotify =
+    __block BOOL ordinaryShouldNotify =
         LCUpdaterShouldNotifyOrdinarySetWithFollowNotified(
             ordinaryEnabled, visibleIdentifiers, seenIdentifiers,
             LCUpdaterFollowNotifiedIdentifiers());
@@ -1045,20 +1277,25 @@ static void LCUpdaterEvaluateUpdateNotificationNow(void) {
         return;
     }
 
-    NSMutableArray<NSString *> *parts = [NSMutableArray array];
-    if (visibleAppIdentifiers.count > 0) {
-        [parts addObject:LCLocalizedFormat(@"App updates: %lu",
-            (unsigned long)visibleAppIdentifiers.count)];
-    }
-    if (tweakIdentifiers.count > 0) {
-        [parts addObject:LCLocalizedFormat(@"Tweak updates: %lu",
-            (unsigned long)tweakIdentifiers.count)];
-    }
-    if (pluginUpdate) {
-        [parts addObject:LCLocalizedFormat(@"LCAppUpdater update: %@",
-                                           plugin.version)];
-    }
-    NSString *ordinaryBody = [parts componentsJoinedByString:@" · "];
+    NSString *(^ordinaryBodyForVisibleApps)(NSArray<NSString *> *) =
+        ^NSString *(NSArray<NSString *> *visibleApps) {
+        NSMutableArray<NSString *> *parts = [NSMutableArray array];
+        if (visibleApps.count > 0) {
+            [parts addObject:LCLocalizedFormat(@"App updates: %lu",
+                (unsigned long)visibleApps.count)];
+        }
+        if (tweakIdentifiers.count > 0) {
+            [parts addObject:LCLocalizedFormat(@"Tweak updates: %lu",
+                (unsigned long)tweakIdentifiers.count)];
+        }
+        if (pluginUpdate) {
+            [parts addObject:LCLocalizedFormat(
+                @"LCAppUpdater update: %@", plugin.version)];
+        }
+        return [parts componentsJoinedByString:@" · "];
+    };
+    __block NSString *ordinaryBody =
+        ordinaryBodyForVisibleApps(visibleAppIdentifiers);
     kNotificationEvaluationInFlight = YES;
     UNUserNotificationCenter *center =
         [UNUserNotificationCenter currentNotificationCenter];
@@ -1080,6 +1317,44 @@ static void LCUpdaterEvaluateUpdateNotificationNow(void) {
             dispatch_async(dispatch_get_main_queue(), ^{
                 LCUpdaterPostPriorityNotifications(
                     priorityCandidates, 0, ^{
+                    // Follow/unfollow during this in-flight wave
+                    // (settings round-trip + priority posts):
+                    // the ordinary set was computed from the old
+                    // follow state, so posting it as-is would
+                    // double-announce an app followed meanwhile
+                    // (ordinary now, priority on the replay), or
+                    // stay silent for one unfollowed meanwhile.
+                    // Recompute the ordinary set from the current
+                    // follow state before posting, and replay
+                    // the evaluation so a newly followed app
+                    // gets its priority alert from a fresh wave.
+                    NSDictionary *currentFollowedApps =
+                        [[LCUpdaterService sharedService]
+                            followedApps];
+                    if (![currentFollowedApps
+                            isEqual:followedApps]) {
+                        kNotificationEvaluationPending = YES;
+                        visibleAppIdentifiers =
+                            LCUpdaterOrdinaryVisibleAppIdentifiers(
+                                candidates, currentFollowedApps);
+                        visibleIdentifiers =
+                            [visibleAppIdentifiers mutableCopy];
+                        [visibleIdentifiers
+                            addObjectsFromArray:tweakIdentifiers];
+                        if (pluginUpdate) {
+                            [visibleIdentifiers addObject:
+                                LCUpdaterPluginUpdateIdentifier(
+                                    plugin.version)];
+                        }
+                        ordinaryShouldNotify =
+                            LCUpdaterShouldNotifyOrdinarySetWithFollowNotified(
+                                LCUpdaterNotifyUpdatesEnabled(),
+                                visibleIdentifiers,
+                                LCUpdaterOrdinarySeenIdentifiers(),
+                                LCUpdaterFollowNotifiedIdentifiers());
+                        ordinaryBody = ordinaryBodyForVisibleApps(
+                            visibleAppIdentifiers);
+                    }
                     if (!ordinaryShouldNotify) {
                         LCUpdaterFinishNotificationEvaluation();
                         return;

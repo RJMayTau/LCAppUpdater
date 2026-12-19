@@ -6304,14 +6304,36 @@ static NSString *LCUpdaterFollowedKeyForBundle(
 static void LCUpdaterToggleFollowApp(UIViewController *host,
                                      NSString *appName,
                                      NSString *bundleIdentifier,
+                                     NSArray<NSString *> *equivalentKeys,
                                      void (^refresh)(void)) {
     NSString *key = LCUpdaterFollowBundleKey(bundleIdentifier);
     if (!key.length) {
         return;
     }
     LCUpdaterService *service = [LCUpdaterService sharedService];
-    if ([service followedEntryForBundleIdentifier:key]) {
-        [service removeFollowedAppForBundleIdentifier:key];
+    // Binding equivalents are one app: if any identity is
+    // followed, unfollow removes EVERY equivalent identity
+    // (a dual follow recorded under both X and Y must not
+    // leave the other still following), baselines included.
+    NSMutableArray<NSString *> *allKeys =
+        [NSMutableArray arrayWithObject:key];
+    for (NSString *equivalent in equivalentKeys ?: @[]) {
+        NSString *equivalentKey =
+            LCUpdaterFollowBundleKey(equivalent);
+        if (equivalentKey &&
+            ![allKeys containsObject:equivalentKey]) {
+            [allKeys addObject:equivalentKey];
+        }
+    }
+    BOOL followed = NO;
+    for (NSString *candidateKey in allKeys) {
+        if ([service followedEntryForBundleIdentifier:candidateKey]) {
+            followed = YES;
+            break;
+        }
+    }
+    if (followed) {
+        [service removeFollowedAppsForBundleIdentifiers:allKeys];
         LCUpdaterNotifyHaptic(YES);
         if (refresh) {
             refresh();
@@ -8984,17 +9006,18 @@ typedef NS_ENUM(NSInteger, LCUpdaterVersionsSectionKind) {
                         }
                         NSString *bundle =
                             [controller followBundleIdentifier];
-                        // Unfollow the identity actually followed
-                        // (may be a binding equivalent), never
-                        // record a second follow beside it.
-                        NSString *effective =
-                            LCUpdaterFollowedKeyForBundle(
-                                bundle,
-                                [LCUpdaterService sharedService]
-                                    .latestSnapshot) ?: bundle;
+                        // Equivalents travel with the toggle:
+                        // unfollow removes every identity of
+                        // the app, never just the followed one,
+                        // and follow never records a second
+                        // identity beside an existing one.
                         LCUpdaterToggleFollowApp(controller,
                             [controller followAppName],
-                            effective, ^{
+                            bundle,
+                            LCUpdaterFollowEquivalentKeysForBundle(
+                                bundle,
+                                [LCUpdaterService sharedService]
+                                    .latestSnapshot), ^{
                             [controller
                                 refreshDetailNavigationButtons];
                         });
@@ -13412,11 +13435,10 @@ static BOOL LCManageHasDescription(LCAppUpdateMatch *match) {
             if (row == LCUpdaterManageActionFollow ||
                 row == LCUpdaterManageActionUnfollow) {
                 __weak typeof(self) weakSelf = self;
-                NSString *effective = LCUpdaterFollowedKeyForBundle(
-                    _app.bundleIdentifier, _snapshot)
-                    ?: _app.bundleIdentifier;
                 LCUpdaterToggleFollowApp(self, _app.displayName,
-                                         effective, ^{
+                    _app.bundleIdentifier,
+                    LCUpdaterFollowEquivalentKeysForBundle(
+                        _app.bundleIdentifier, _snapshot), ^{
                     LCUpdaterInstalledManageViewController *controller =
                         weakSelf;
                     [controller rebuildSections];
@@ -14170,8 +14192,15 @@ static BOOL LCManageHasDescription(LCAppUpdateMatch *match) {
                           handler:^(__unused UIContextualAction *action,
                                     __unused UIView *sourceView,
                                     void (^completionHandler)(BOOL)) {
+            // Swipe unfollows the app, not just this row's
+            // identity: binding equivalents recorded as a dual
+            // follow go together, baselines included.
             [[LCUpdaterService sharedService]
-                removeFollowedAppForBundleIdentifier:bundleID];
+                removeFollowedAppsForBundleIdentifiers:
+                    LCUpdaterFollowEquivalentKeysForBundle(
+                        bundleID,
+                        [LCUpdaterService sharedService]
+                            .latestSnapshot)];
             LCUpdaterNotifyHaptic(YES);
             [weakSelf reloadEntries];
             completionHandler(YES);
@@ -14504,8 +14533,11 @@ static NSString *LCUpdaterBrowseEntryStableKey(LCSourceApp *app) {
                                          forAxis:UILayoutConstraintAxisVertical];
     [NSLayoutConstraint activateConstraints:@[
         [_errorRetryButton.widthAnchor constraintGreaterThanOrEqualToConstant:64],
-        [_errorRetryButton.heightAnchor constraintGreaterThanOrEqualToConstant:36],
-        [_errorRetryButton.heightAnchor constraintLessThanOrEqualToConstant:44]
+        // Pinned, not a range: the 44pt hit expansion math
+        // (LCUpdaterHitPolicy) assumes exactly this height.
+        [_errorRetryButton.heightAnchor
+            constraintEqualToConstant:
+                LCUpdaterSourcesErrorRetryHeight]
     ]];
     _errorContainer = [[UIView alloc] init];
     _errorContainer.translatesAutoresizingMaskIntoConstraints = NO;
@@ -14520,8 +14552,14 @@ static NSString *LCUpdaterBrowseEntryStableKey(LCSourceApp *app) {
     [NSLayoutConstraint activateConstraints:@[
         [errorRow.leadingAnchor constraintEqualToAnchor:_errorContainer.leadingAnchor constant:16],
         [errorRow.trailingAnchor constraintEqualToAnchor:_errorContainer.trailingAnchor constant:-16],
-        [errorRow.topAnchor constraintEqualToAnchor:_errorContainer.topAnchor constant:2],
-        [errorRow.bottomAnchor constraintEqualToAnchor:_errorContainer.bottomAnchor constant:-2]
+        // Padding sized so Retry's expanded 44pt hit region
+        // lands in plain area clear of the sort segment's
+        // expansion above and the scrollable list below
+        // (geometry in LCUpdaterHitPolicy).
+        [errorRow.topAnchor constraintEqualToAnchor:_errorContainer.topAnchor
+                                           constant:LCUpdaterSourcesErrorTopPadding],
+        [errorRow.bottomAnchor constraintEqualToAnchor:_errorContainer.bottomAnchor
+                                              constant:-LCUpdaterSourcesErrorBottomPadding]
     ]];
     _errorContainer.hidden = YES;
 
@@ -17518,10 +17556,20 @@ static NSArray<NSString *> *LCUpdaterDiagnosticsExactSecrets(void) {
         }
         controller->_notifyAuthorizationKnown = YES;
         controller->_notifyAuthorized = authorized;
+        // Update Alerts is logical section 7, displayed as
+        // section 0 row 1 (see settingsLogicalIndexPath:) —
+        // reloading logical coordinates never matched a real
+        // display row, so the toggle never refreshed.
+        NSIndexPath *alertsPath =
+            [NSIndexPath indexPathForRow:1 inSection:0];
         if (controller.isViewLoaded &&
-            [controller.tableView numberOfSections] > 7) {
+            alertsPath.section <
+                [controller.tableView numberOfSections] &&
+            alertsPath.row <
+                [controller.tableView
+                    numberOfRowsInSection:alertsPath.section]) {
             [controller.tableView reloadRowsAtIndexPaths:
-                @[[NSIndexPath indexPathForRow:0 inSection:7]]
+                @[alertsPath]
                 withRowAnimation:UITableViewRowAnimationNone];
         }
     });
@@ -18447,20 +18495,15 @@ static NSArray<NSString *> *LCUpdaterDiagnosticsExactSecrets(void) {
     toggle.enabled = NO;
     __weak typeof(self) weakSelf = self;
     LCUpdaterRequestUpdateNotificationPermission(^(BOOL granted) {
-        LCUpdaterTokenViewController *controller = weakSelf;
-        LCUpdaterSetNotifyUpdatesEnabled(granted);
-        if (granted) {
-            // Enabling evaluates the current update set now instead
-            // of waiting for the next background wave.
-            LCUpdaterEvaluateUpdateNotification();
-        }
-        if (!controller) {
-            return;
-        }
-        controller->_notifyAuthorizationKnown = YES;
-        controller->_notifyAuthorized = granted;
-        [controller.tableView reloadData];
         if (!granted) {
+            LCUpdaterSetNotifyUpdatesEnabled(NO);
+            LCUpdaterTokenViewController *controller = weakSelf;
+            if (!controller) {
+                return;
+            }
+            controller->_notifyAuthorizationKnown = YES;
+            controller->_notifyAuthorized = NO;
+            [controller.tableView reloadData];
             LCUpdaterNotifyHaptic(NO);
             UIAlertController *alert = [UIAlertController
                 alertControllerWithTitle:LCLocalized(@"Notifications Are Off")
@@ -18469,7 +18512,41 @@ static NSArray<NSString *> *LCUpdaterDiagnosticsExactSecrets(void) {
             [alert addAction:[UIAlertAction actionWithTitle:LCLocalized(@"OK")
                 style:UIAlertActionStyleDefault handler:nil]];
             LCUpdaterPresentResult(controller, alert);
+            return;
         }
+        // Granted authorization with every presentation surface
+        // off (banner, Notification Center and lock screen all
+        // disabled) still cannot show an alert: recheck
+        // presentability before leaving the toggle ON, or it
+        // sits dead-ON while nothing can ever appear. The
+        // denied card is the honest result, like a refusal.
+        LCUpdaterUpdateNotificationAuthorization(
+            ^(BOOL presentable, BOOL determined) {
+            (void)determined;
+            LCUpdaterSetNotifyUpdatesEnabled(presentable);
+            if (presentable) {
+                // Enabling evaluates the current update set now
+                // instead of waiting for the next background wave.
+                LCUpdaterEvaluateUpdateNotification();
+            }
+            LCUpdaterTokenViewController *controller = weakSelf;
+            if (!controller) {
+                return;
+            }
+            controller->_notifyAuthorizationKnown = YES;
+            controller->_notifyAuthorized = presentable;
+            [controller.tableView reloadData];
+            if (!presentable) {
+                LCUpdaterNotifyHaptic(NO);
+                UIAlertController *alert = [UIAlertController
+                    alertControllerWithTitle:LCLocalized(@"Notifications Are Off")
+                    message:LCLocalized(@"Allow notifications for LiveContainer in system Settings to receive update alerts.")
+                    preferredStyle:UIAlertControllerStyleAlert];
+                [alert addAction:[UIAlertAction actionWithTitle:LCLocalized(@"OK")
+                    style:UIAlertActionStyleDefault handler:nil]];
+                LCUpdaterPresentResult(controller, alert);
+            }
+        });
     });
 }
 - (void)fallbackSourceToggled:(UISwitch *)toggle {
@@ -18783,6 +18860,10 @@ static NSArray<NSString *> *LCUpdaterDiagnosticsExactSecrets(void) {
     NSUInteger restored = 0;
     BOOL needsRelaunchNote = NO;
     BOOL archiveKeepChanged = NO;
+    // Follows + baselines restore as one reconciled pair, not
+    // two independent keys (see LCUpdaterApplyRestoredFollowState).
+    NSDictionary *restoredFollows = nil;
+    NSDictionary *restoredBaselines = nil;
     for (NSString *key in prefs) {
         Class expected = allowed[key];
         if (!expected) { continue; } // never write arbitrary keys; the token is not whitelisted
@@ -18825,13 +18906,20 @@ static NSArray<NSString *> *LCUpdaterDiagnosticsExactSecrets(void) {
         if ([key isEqualToString:LCUpdaterGitHubReposDefaultsKey]) {
             value = LCUpdaterMergedGitHubRepoEntries(value, NULL);
         }
-        // Followed apps/baselines restore sanitized: malformed
-        // entries dropped, case-variant bundle IDs deduped.
+        // Followed apps/baselines are collected and applied
+        // as a reconciled pair below: writing each key as it
+        // comes would leave orphan baselines suppressing
+        // restored follows, or restored follows with no
+        // baseline alerting for the version already current.
         if ([key isEqualToString:LCUpdaterFollowedAppsDefaultsKey]) {
-            value = LCUpdaterSanitizedFollowedApps(value);
+            restoredFollows = value;
+            restored++;
+            continue;
         }
         if ([key isEqualToString:LCUpdaterFollowBaselinesDefaultsKey]) {
-            value = LCUpdaterSanitizedFollowBaselines(value);
+            restoredBaselines = value;
+            restored++;
+            continue;
         }
         [defaults setObject:value forKey:key];
         restored++;
@@ -18849,6 +18937,16 @@ static NSArray<NSString *> *LCUpdaterDiagnosticsExactSecrets(void) {
     // A restored legacy per-version ignore store migrates to
     // per-app ignores now (merged with any restored per-app store).
     (void)[[LCUpdaterService sharedService] ignoredApps];
+    // Apply the follows+baselines pair reconciled (orphan
+    // baselines dropped, missing baselines seeded from the
+    // current source version or remembered for seeding when
+    // the source appears) before evaluating or refreshing, so
+    // no wave can alert a restored follow for the version
+    // that was already current.
+    if (restoredFollows || restoredBaselines) {
+        LCUpdaterApplyRestoredFollowState(restoredFollows,
+                                          restoredBaselines);
+    }
     // Sources, tweak sources and bindings are read from defaults on
     // demand, so they take effect as soon as the snapshot refreshes.
     // Floating-button page mode applies now; language and the saved pill

@@ -66,6 +66,76 @@ NSArray<NSString *> *LCUpdaterFollowEquivalentBundleKeys(
     NSString * _Nullable bundleIdentifier,
     NSArray<NSArray<NSString *> *> * _Nullable bindingPairs);
 
+/// Followed store with every given bundle key removed (any
+/// spelling): unfollowing one identity of a binding-equivalent
+/// app unfollows the app, so a dual follow recorded under both
+/// X and Y never leaves the other identity still following.
+NSDictionary<NSString *, NSDictionary *> *
+LCUpdaterFollowedAppsRemovingBundleKeys(
+    NSDictionary<NSString *, NSDictionary *> * _Nullable followedApps,
+    NSArray<NSString *> * _Nullable bundleKeys);
+
+/// Baselines with every given bundle key removed: the baseline
+/// goes with the follow, for every equivalent identity at once.
+NSDictionary<NSString *, NSDictionary *> *
+LCUpdaterFollowBaselinesRemovingBundleKeys(
+    NSDictionary<NSString *, NSDictionary *> * _Nullable baselines,
+    NSArray<NSString *> * _Nullable bundleKeys);
+
+/// Baselines after applying a seed/advance to a whole
+/// equivalent group: the newest baseline wins — among the
+/// group's existing baselines and the proposed version/build —
+/// and is written under every key in the group, so dual
+/// follows can never diverge (a seed from an older respelling
+/// never lowers the floor, an advance under one identity
+/// raises both). A nil/blank proposed version reconciles the
+/// existing baselines across the group without adding one.
+NSDictionary<NSString *, NSDictionary *> *
+LCUpdaterFollowBaselinesByApplyingBaseline(
+    NSDictionary<NSString *, NSDictionary *> * _Nullable baselines,
+    NSArray<NSString *> * _Nullable bundleKeys,
+    NSString * _Nullable version,
+    NSString * _Nullable buildVersion);
+
+/// Baselines reconciled across equivalent groups (each group
+/// is the bundle keys naming one app): per group the newest
+/// existing baseline is written under every key in the group.
+/// Groups with no baseline are left alone.
+NSDictionary<NSString *, NSDictionary *> *
+LCUpdaterFollowBaselinesReconciledAcrossGroups(
+    NSDictionary<NSString *, NSDictionary *> * _Nullable baselines,
+    NSArray<NSArray<NSString *> *> * _Nullable groups);
+
+/// Config-restore reconciliation of the follows+baselines
+/// pair, which must never restore as two independent keys:
+/// `restoredFollows` / `restoredBaselines` are nil when the
+/// backup does not carry that key. The effective follows are
+/// the restored ones when present, else the existing ones.
+/// Baselines for non-followed apps drop (an orphan baseline
+/// would suppress a later follow's alerts); a baseline under
+/// a binding equivalent of a followed app transfers to it
+/// (newest wins across equivalents). A followed app with no
+/// baseline keeps its existing baseline only when it was
+/// already followed before the restore and the backup carried
+/// no baselines key; otherwise it seeds from `currentVersions`
+/// ({bundleKey: {version, build?}}, the newest downloadable
+/// source version) so the version current at restore does not
+/// alert immediately, or — when no current version is known
+/// yet — is reported in `outSeedPendingKeys` for seeding when
+/// the source first appears, instead of inheriting a stale
+/// orphan baseline. Neither key in the backup leaves both
+/// stores untouched (sanitized).
+void LCUpdaterReconcileRestoredFollowState(
+    NSDictionary<NSString *, NSDictionary *> * _Nullable restoredFollows,
+    NSDictionary<NSString *, NSDictionary *> * _Nullable restoredBaselines,
+    NSDictionary<NSString *, NSDictionary *> * _Nullable existingFollows,
+    NSDictionary<NSString *, NSDictionary *> * _Nullable existingBaselines,
+    NSDictionary<NSString *, NSDictionary *> * _Nullable currentVersions,
+    NSArray<NSArray<NSString *> *> * _Nullable bindingPairs,
+    NSDictionary<NSString *, NSDictionary *> * _Nullable * _Nullable outFollows,
+    NSDictionary<NSString *, NSDictionary *> * _Nullable * _Nullable outBaselines,
+    NSArray<NSString *> * _Nullable * _Nullable outSeedPendingKeys);
+
 /// Whether a notification can actually be seen under the
 /// current system settings: authorized (authorized /
 /// provisional / ephemeral) AND at least one presentation
@@ -156,14 +226,15 @@ LCUpdaterFollowSourceSelection *LCUpdaterSelectFollowSourceVersions(
 @end
 
 /// Stable priority-dedupe identity: "follow:<bundle>|<version>|<build>"
-/// with the bundle lowercased and version/build normalized:
-/// trimmed, a leading "v" before a digit dropped, numeric
-/// components de-zeroed and trailing zero components dropped
-/// (version keeps at least two components, so "v2.0", "2" and
-/// "2.0.0" are all "2.0"; build "020.0" is "20"), and the
-/// suffix lowercased with its numeric runs de-zeroed behind a
-/// "-" separator ("2.0-Beta", "v2.0:beta" and "2.0-beta01" are
-/// "2.0-beta" / "2.0-beta1"). A respelling
+/// with the bundle lowercased and version/build in the shared
+/// canonical form (LCUpdaterVersionCanonicalComponent — the
+/// comparator's own parse, so ordering and dedupe agree):
+/// "v2.0", "2" and "2.0.0" are all "2.0", build "020.0" is
+/// "20", "2.0:beta" / "2.0-Beta" are "2.0-beta",
+/// "2.0-beta.1" / "2.0-beta1" / "2.0-Beta01" are
+/// "2.0-beta.1", a numeric build's suffix drops ("20a" and
+/// "20b" are both "20"), and a non-numeric "Beta01" matches
+/// "beta1". A respelling
 /// of the same version therefore dedupes instead of
 /// re-notifying, and a stored legacy mark in any of those
 /// spellings canonicalizes to the same identity. Build is kept

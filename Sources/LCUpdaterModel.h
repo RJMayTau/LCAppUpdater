@@ -200,6 +200,11 @@ BOOL LCVersionsAreComparable(NSString * _Nullable a, NSString * _Nullable b);
 /// disk cache) with the device UDID after a redeem. A pre-unlock
 /// status must never be reused as a post-unlock refresh result.
 @property (nonatomic, assign) BOOL unlockedFetch;
+/// Hash of the UDID an unlockedFetch status was fetched for
+/// (never the UDID itself). Reuse of a previous/cached status
+/// requires it to match the current fetch UDID, so a UDID
+/// change can never resurrect the old UDID's payload.
+@property (nonatomic, copy, nullable) NSString *unlockedUDIDHash;
 /// GitHub sources only: the fetched Releases (shared newest-100
 /// window) carry a .dylib/.deb asset. The UI offers "Import as
 /// Tweak" on the source detail whether or not the repo also has

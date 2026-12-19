@@ -137,6 +137,12 @@ NSTimeInterval LCUpdaterSourceCacheTTL(void);
 - (void)followAppName:(nullable NSString *)appName
     forBundleIdentifier:(NSString *)bundleIdentifier;
 - (void)removeFollowedAppForBundleIdentifier:(NSString *)bundleIdentifier;
+/// Unfollow every given identity at once (binding equivalents
+/// of one app), baselines included: a dual follow recorded
+/// under both X and Y is one app, and unfollowing it from any
+/// page must not leave the other identity still following.
+- (void)removeFollowedAppsForBundleIdentifiers:
+    (NSArray<NSString *> *)bundleIdentifiers;
 - (void)removeAllFollowedApps;
 
 - (nullable NSDictionary *)appBindingForBundleIdentifier:(NSString *)bundleIdentifier;

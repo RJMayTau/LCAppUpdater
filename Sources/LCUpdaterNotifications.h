@@ -70,4 +70,18 @@ void LCUpdaterEvaluateUpdateNotification(void);
 void LCUpdaterSeedFollowBaselineForBundleIdentifier(
     NSString *bundleIdentifier);
 
+/// Apply a config restore's follows+baselines pair as one
+/// reconciled unit (either argument nil when the backup does
+/// not carry that key): baselines for non-followed apps drop,
+/// missing baselines seed from the newest downloadable source
+/// version currently known, and follows whose current version
+/// is not known yet are remembered (persisted) and seeded at
+/// the first evaluation where their source appears — before
+/// priority selection — so a restored follow never alerts for
+/// the version that was current at restore, and never inherits
+/// a stale orphan baseline. Main queue.
+void LCUpdaterApplyRestoredFollowState(
+    NSDictionary<NSString *, NSDictionary *> * _Nullable restoredFollows,
+    NSDictionary<NSString *, NSDictionary *> * _Nullable restoredBaselines);
+
 NS_ASSUME_NONNULL_END

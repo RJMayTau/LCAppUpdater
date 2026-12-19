@@ -2,6 +2,7 @@
 
 #import <Foundation/Foundation.h>
 #import "LCUpdaterFollowPolicy.h"
+#import "LCUpdaterVersionOrder.h"
 
 static int failures = 0;
 #define CHECK(cond, name) do { \
@@ -695,6 +696,244 @@ int main(void) {
         CHECK(!LCUpdaterNotificationSettingsPresentable(
                   NO, YES, YES, YES, YES),
               "unauthorized never presentable");
+
+
+        // Comparator respellings must not re-alert: identity,
+        // dedupe and baseline all read the shared canonical
+        // parse, so each pair below is one update.
+        CHECK([LCUpdaterFollowNotificationIdentifier(
+                  @"com.example.app", @"2.0:beta", nil)
+                  isEqualToString:
+                      LCUpdaterFollowNotificationIdentifier(
+                          @"com.example.app", @"2.0-beta", nil)],
+              "2.0:beta / 2.0-beta is one identity");
+        CHECK([LCUpdaterFollowNotificationIdentifier(
+                  @"com.example.app", @"2.0-beta.1", nil)
+                  isEqualToString:
+                      LCUpdaterFollowNotificationIdentifier(
+                          @"com.example.app", @"2.0-beta1", nil)],
+              "2.0-beta.1 / 2.0-beta1 is one identity");
+        CHECK([LCUpdaterFollowNotificationIdentifier(
+                  @"com.example.app", @"2.0", @"20a")
+                  isEqualToString:
+                      LCUpdaterFollowNotificationIdentifier(
+                          @"com.example.app", @"2.0", @"20b")],
+              "build 20a / 20b is one identity");
+        CHECK([LCUpdaterFollowNotificationIdentifier(
+                  @"com.example.app", @"Beta01", nil)
+                  isEqualToString:
+                      LCUpdaterFollowNotificationIdentifier(
+                          @"com.example.app", @"beta1", nil)],
+              "Beta01 / beta1 is one identity");
+        CHECK(LCUpdaterVersionCompare(@"2.0:beta", nil,
+                                      @"2.0-beta", nil) ==
+                  NSOrderedSame &&
+              LCUpdaterVersionCompare(@"2.0-beta.1", nil,
+                                      @"2.0-beta1", nil) ==
+                  NSOrderedSame &&
+              LCUpdaterVersionCompare(@"2.0", @"20a",
+                                      @"2.0", @"20b") ==
+                  NSOrderedSame &&
+              LCUpdaterVersionCompare(@"Beta01", nil,
+                                      @"beta1", nil) ==
+                  NSOrderedSame &&
+              LCUpdaterVersionCompare(@"2.0", @"Beta01",
+                                      @"2.0", @"beta1") ==
+                  NSOrderedSame,
+              "comparator equates the same respellings");
+        // Baseline seeded in one spelling, source respells:
+        // no source-only alert. Dedupe mark in one spelling,
+        // candidate in the other: no re-alert.
+        NSDictionary *respellBaseline = @{
+            @"com.example.app": @{@"version": @"2.0:beta",
+                                  @"build": @"20a"},
+        };
+        CHECK(LCUpdaterPriorityFollowCandidates(
+                  @[Candidate(@"com.example.app", @"2.0-beta",
+                              @"20b", NO, NO)],
+                  followed, respellBaseline, @[]).count == 0,
+              "respelled baseline version/build does not alert");
+        NSDictionary *betaBaseline = @{
+            @"com.example.app": @{@"version": @"2.0-beta.1"},
+        };
+        CHECK(LCUpdaterPriorityFollowCandidates(
+                  @[Candidate(@"com.example.app", @"2.0-beta1",
+                              nil, NO, NO)],
+                  followed, betaBaseline, @[]).count == 0,
+              "beta.1 baseline does not alert on beta1 respelling");
+        CHECK(LCUpdaterPriorityFollowCandidates(
+                  @[Candidate(@"com.example.app", @"beta1",
+                              nil, YES, NO)],
+                  followed, @{},
+                  @[@"follow:com.example.app|Beta01|"]).count == 0,
+              "Beta01 dedupe mark suppresses beta1 candidate");
+        CHECK(LCUpdaterPriorityFollowCandidates(
+                  @[Candidate(@"com.example.app", @"2.0-beta2",
+                              nil, NO, NO)],
+                  followed, betaBaseline, @[]).count == 1,
+              "genuinely newer beta still alerts");
+
+        // Dual equivalent follows: unfollow removes every
+        // identity and every baseline; baselines reconcile
+        // across equivalents with the newest winning.
+        NSDictionary *dualFollowed = @{
+            @"com.example.x": @{@"appName": @"Example"},
+            @"com.example.y": @{@"appName": @"Example"},
+            @"com.other": @{@"appName": @"Other"},
+        };
+        NSDictionary *dualBaselines = @{
+            @"com.example.x": @{@"version": @"2.0"},
+            @"com.example.y": @{@"version": @"2.1"},
+            @"com.other": @{@"version": @"1.0"},
+        };
+        NSDictionary *afterUnfollow =
+            LCUpdaterFollowedAppsRemovingBundleKeys(
+                dualFollowed,
+                @[@"Com.Example.X", @"com.example.y"]);
+        CHECK(afterUnfollow.count == 1 &&
+              afterUnfollow[@"com.other"] != nil,
+              "unfollow removes all equivalent follows");
+        NSDictionary *baselinesAfterUnfollow =
+            LCUpdaterFollowBaselinesRemovingBundleKeys(
+                dualBaselines,
+                @[@"com.example.x", @"com.example.y"]);
+        CHECK(baselinesAfterUnfollow.count == 1 &&
+              baselinesAfterUnfollow[@"com.other"] != nil,
+              "unfollow removes all equivalent baselines");
+        NSDictionary *reconciledDual =
+            LCUpdaterFollowBaselinesReconciledAcrossGroups(
+                dualBaselines,
+                @[@[@"com.example.x", @"com.example.y"]]);
+        CHECK([reconciledDual[@"com.example.x"][@"version"]
+                  isEqualToString:@"2.1"] &&
+              [reconciledDual[@"com.example.y"][@"version"]
+                  isEqualToString:@"2.1"],
+              "baseline reconcile: newest wins under both keys");
+        NSDictionary *seededLower =
+            LCUpdaterFollowBaselinesByApplyingBaseline(
+                dualBaselines,
+                @[@"com.example.x", @"com.example.y"],
+                @"1.9", nil);
+        CHECK([seededLower[@"com.example.x"][@"version"]
+                  isEqualToString:@"2.1"],
+              "seeding an older version never lowers the floor");
+        NSDictionary *advancedDual =
+            LCUpdaterFollowBaselinesByApplyingBaseline(
+                dualBaselines,
+                @[@"com.example.x", @"com.example.y"],
+                @"2.2", @"5");
+        CHECK([advancedDual[@"com.example.x"][@"version"]
+                  isEqualToString:@"2.2"] &&
+              [advancedDual[@"com.example.y"][@"build"]
+                  isEqualToString:@"5"],
+              "advance applies under every equivalent");
+        // Priority selection reads the newest floor even when
+        // the stored baselines still diverge.
+        LCUpdaterFollowCandidate *dualCandidate =
+            Candidate(@"com.example.x", @"2.1", nil, NO, NO);
+        dualCandidate.aliasBundleIdentifiers =
+            @[@"com.example.y"];
+        CHECK(LCUpdaterPriorityFollowCandidates(
+                  @[dualCandidate], dualFollowed, dualBaselines,
+                  @[]).count == 0,
+              "divergent dual baselines: newest floor suppresses");
+        CHECK(LCUpdaterPriorityFollowCandidates(
+                  @[Candidate(@"com.example.x", @"2.2", nil,
+                              NO, NO)],
+                  dualFollowed, dualBaselines, @[]).count == 1,
+              "version past newest dual floor alerts");
+
+        // Config restore pair reconciliation.
+        NSDictionary *restoredFollowsOut = nil;
+        NSDictionary *restoredBaselinesOut = nil;
+        NSArray *seedPendingOut = nil;
+        // Backup carries follows only: orphan existing baseline
+        // for a newly introduced follow drops, missing
+        // baseline seeds from the current version.
+        LCUpdaterReconcileRestoredFollowState(
+            @{@"com.example.app": @{@"appName": @"Example"}},
+            nil,
+            @{},
+            @{@"com.example.app": @{@"version": @"9.9"},
+              @"com.orphan": @{@"version": @"9.9"}},
+            @{@"com.example.app": @{@"version": @"2.0",
+                                    @"build": @"20"}},
+            @[],
+            &restoredFollowsOut, &restoredBaselinesOut,
+            &seedPendingOut);
+        CHECK([restoredBaselinesOut[@"com.example.app"][@"version"]
+                  isEqualToString:@"2.0"] &&
+              restoredBaselinesOut[@"com.orphan"] == nil &&
+              seedPendingOut.count == 0,
+              "restore follows-only: orphan dropped, current seeded");
+        // No current version known: seed pending, no orphan
+        // floor inherited.
+        LCUpdaterReconcileRestoredFollowState(
+            @{@"com.example.app": @{@"appName": @"Example"}},
+            nil, @{},
+            @{@"com.example.app": @{@"version": @"9.9"}},
+            @{}, @[],
+            &restoredFollowsOut, &restoredBaselinesOut,
+            &seedPendingOut);
+        CHECK(restoredBaselinesOut.count == 0 &&
+              [seedPendingOut isEqual:@[@"com.example.app"]],
+              "restore unknown current: seed pending, orphan cleared");
+        // Backup carries baselines only: non-followed baselines
+        // drop, followed keep theirs, missing seeds current.
+        LCUpdaterReconcileRestoredFollowState(
+            nil,
+            @{@"com.example.app": @{@"version": @"1.5"},
+              @"com.orphan": @{@"version": @"9.9"}},
+            @{@"com.example.app": @{@"appName": @"Example"},
+              @"com.other": @{@"appName": @"Other"}},
+            @{@"com.other": @{@"version": @"3.0"}},
+            @{@"com.other": @{@"version": @"3.1"}},
+            @[],
+            &restoredFollowsOut, &restoredBaselinesOut,
+            &seedPendingOut);
+        CHECK(restoredFollowsOut.count == 2 &&
+              [restoredBaselinesOut[@"com.example.app"][@"version"]
+                  isEqualToString:@"1.5"] &&
+              [restoredBaselinesOut[@"com.other"][@"version"]
+                  isEqualToString:@"3.1"] &&
+              restoredBaselinesOut[@"com.orphan"] == nil,
+              "restore baselines-only: orphan dropped, missing seeded");
+        // Both keys, dual equivalents divergent: newest floor
+        // under both followed identities.
+        LCUpdaterReconcileRestoredFollowState(
+            dualFollowed, dualBaselines, @{}, @{}, @{},
+            @[@[@"com.example.x", @"com.example.y"]],
+            &restoredFollowsOut, &restoredBaselinesOut,
+            &seedPendingOut);
+        CHECK([restoredBaselinesOut[@"com.example.x"][@"version"]
+                  isEqualToString:@"2.1"] &&
+              [restoredBaselinesOut[@"com.example.y"][@"version"]
+                  isEqualToString:@"2.1"] &&
+              restoredBaselinesOut[@"com.other"] == nil,
+              "restore dual equivalents share newest baseline");
+        // Already followed before restore, backup follows only:
+        // the existing floor is trusted, not reseeded.
+        LCUpdaterReconcileRestoredFollowState(
+            @{@"com.example.app": @{@"appName": @"Example"}},
+            nil,
+            @{@"com.example.app": @{@"appName": @"Example"}},
+            @{@"com.example.app": @{@"version": @"1.5"}},
+            @{@"com.example.app": @{@"version": @"2.0"}},
+            @[],
+            &restoredFollowsOut, &restoredBaselinesOut,
+            &seedPendingOut);
+        CHECK([restoredBaselinesOut[@"com.example.app"][@"version"]
+                  isEqualToString:@"1.5"],
+              "restore keeps existing floor for already-followed app");
+        // Neither key: stores untouched.
+        LCUpdaterReconcileRestoredFollowState(
+            nil, nil, dualFollowed, dualBaselines, @{}, @[],
+            &restoredFollowsOut, &restoredBaselinesOut,
+            &seedPendingOut);
+        CHECK([restoredFollowsOut isEqual:dualFollowed] &&
+              [restoredBaselinesOut isEqual:dualBaselines] &&
+              seedPendingOut.count == 0,
+              "restore without follow keys leaves stores untouched");
 
         if (failures) {
             NSLog(@"%d follow policy test(s) failed", failures);

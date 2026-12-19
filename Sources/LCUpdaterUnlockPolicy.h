@@ -121,4 +121,31 @@ BOOL LCUpdaterParseUnlockResponseWithStatus(NSData * _Nullable data,
 BOOL LCUpdaterParseUnlockResponse(NSData * _Nullable data,
                                   NSString * _Nullable * _Nullable message);
 
+/// Fetch URL for a configured source that is NOT being fetched
+/// as an authorized unlock: the configured URL itself, except
+/// that a udid/code query item embedded in it must never
+/// travel in cleartext. An http URL embedding ?udid= (or
+/// ?code=) upgrades to its https variant with the query
+/// intact; when no https variant exists (userinfo, other
+/// schemes) the udid/code items are stripped instead. URLs
+/// without those items, and https URLs, pass through verbatim.
+/// Applies to the initial fetch and to ysign refetches alike.
+NSURL * _Nullable LCUpdaterSafeFetchURLForConfiguredSourceURL(
+    NSURL * _Nullable url);
+
+/// Whether a cached/previous source status may be reused for a
+/// fetch that would (or would not) carry the UDID: the unlock
+/// state must match exactly, and an unlocked status must carry
+/// the hash of the UDID it was fetched for, equal to the
+/// current fetch UDID's hash. A locked status reused after
+/// redeem hides the unlock; an unlocked status reused after a
+/// UDID change (or authorization removal) resurrects the old
+/// UDID's payload. An unlocked status with no recorded hash
+/// cannot prove which UDID it belongs to and is not reused.
+BOOL LCUpdaterCachedStatusUsableForFetch(
+    BOOL statusUnlockedFetch,
+    NSString * _Nullable statusUnlockedUDIDHash,
+    BOOL fetchUnlocked,
+    NSString * _Nullable fetchUDIDHash);
+
 NS_ASSUME_NONNULL_END

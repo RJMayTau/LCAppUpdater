@@ -3,6 +3,9 @@
 #import "LCUpdaterHitPolicy.h"
 
 const CGFloat LCUpdaterMinimumHitHeight = 44.0;
+const CGFloat LCUpdaterSourcesErrorRetryHeight = 36.0;
+const CGFloat LCUpdaterSourcesErrorTopPadding = 5.0;
+const CGFloat LCUpdaterSourcesErrorBottomPadding = 4.0;
 
 NSValue *LCUpdaterHitValueWithFrame(CGRect frame) {
     return [NSValue valueWithBytes:&frame objCType:@encode(CGRect)];

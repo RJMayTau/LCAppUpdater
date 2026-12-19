@@ -169,6 +169,244 @@ BOOL LCUpdaterNotificationSettingsPresentable(
                           lockScreenEnabled);
 }
 
+
+/// Canonical keys from a caller list (any spelling), deduped,
+/// order preserved.
+static NSArray<NSString *> *LCUpdaterCanonicalBundleKeys(
+    NSArray<NSString *> *bundleKeys) {
+    NSMutableArray<NSString *> *keys = [NSMutableArray array];
+    for (id entry in bundleKeys ?: @[]) {
+        NSString *key = LCUpdaterFollowBundleKey(entry);
+        if (key && ![keys containsObject:key]) {
+            [keys addObject:key];
+        }
+    }
+    return keys;
+}
+
+NSDictionary<NSString *, NSDictionary *> *
+LCUpdaterFollowedAppsRemovingBundleKeys(
+    NSDictionary<NSString *, NSDictionary *> * _Nullable followedApps,
+    NSArray<NSString *> * _Nullable bundleKeys) {
+    NSMutableDictionary *result =
+        [LCUpdaterSanitizedFollowedApps(followedApps) mutableCopy];
+    for (NSString *key in LCUpdaterCanonicalBundleKeys(bundleKeys)) {
+        [result removeObjectForKey:key];
+    }
+    return [result copy];
+}
+
+NSDictionary<NSString *, NSDictionary *> *
+LCUpdaterFollowBaselinesRemovingBundleKeys(
+    NSDictionary<NSString *, NSDictionary *> * _Nullable baselines,
+    NSArray<NSString *> * _Nullable bundleKeys) {
+    NSMutableDictionary *result =
+        [LCUpdaterSanitizedFollowBaselines(baselines) mutableCopy];
+    for (NSString *key in LCUpdaterCanonicalBundleKeys(bundleKeys)) {
+        [result removeObjectForKey:key];
+    }
+    return [result copy];
+}
+
+/// Newest baseline entry among `entries` ({version, build?})
+/// under the shared comparator; ties keep the first, so a
+/// respelling never churns the stored spelling. Nil when no
+/// entry carries a version.
+static NSDictionary *LCUpdaterNewestBaselineEntry(
+    NSArray<NSDictionary *> *entries) {
+    NSDictionary *newest = nil;
+    for (NSDictionary *entry in entries ?: @[]) {
+        NSString *version =
+            LCUpdaterFollowTrimmedName(entry[@"version"]);
+        if (!version) {
+            continue;
+        }
+        if (!newest ||
+            LCUpdaterVersionCompare(
+                version,
+                LCUpdaterFollowTrimmedName(entry[@"build"]),
+                LCUpdaterFollowTrimmedName(newest[@"version"]),
+                LCUpdaterFollowTrimmedName(newest[@"build"]))
+                == NSOrderedDescending) {
+            newest = entry;
+        }
+    }
+    if (!newest) {
+        return nil;
+    }
+    NSString *version =
+        LCUpdaterFollowTrimmedName(newest[@"version"]);
+    NSString *build = LCUpdaterFollowTrimmedName(newest[@"build"]);
+    return build ? @{@"version": version, @"build": build}
+                 : @{@"version": version};
+}
+
+NSDictionary<NSString *, NSDictionary *> *
+LCUpdaterFollowBaselinesByApplyingBaseline(
+    NSDictionary<NSString *, NSDictionary *> * _Nullable baselines,
+    NSArray<NSString *> * _Nullable bundleKeys,
+    NSString * _Nullable version,
+    NSString * _Nullable buildVersion) {
+    NSMutableDictionary *result =
+        [LCUpdaterSanitizedFollowBaselines(baselines) mutableCopy];
+    NSArray<NSString *> *keys =
+        LCUpdaterCanonicalBundleKeys(bundleKeys);
+    if (!keys.count) {
+        return [result copy];
+    }
+    NSMutableArray<NSDictionary *> *entries = [NSMutableArray array];
+    for (NSString *key in keys) {
+        if (result[key]) {
+            [entries addObject:result[key]];
+        }
+    }
+    NSString *proposedVersion =
+        LCUpdaterFollowTrimmedName(version);
+    if (proposedVersion) {
+        NSString *proposedBuild =
+            LCUpdaterFollowTrimmedName(buildVersion);
+        [entries addObject:proposedBuild
+            ? @{@"version": proposedVersion,
+                @"build": proposedBuild}
+            : @{@"version": proposedVersion}];
+    }
+    NSDictionary *newest = LCUpdaterNewestBaselineEntry(entries);
+    if (newest) {
+        // Newest wins, written under every equivalent identity:
+        // dual follows share one floor and can never diverge.
+        for (NSString *key in keys) {
+            result[key] = newest;
+        }
+    }
+    return [result copy];
+}
+
+NSDictionary<NSString *, NSDictionary *> *
+LCUpdaterFollowBaselinesReconciledAcrossGroups(
+    NSDictionary<NSString *, NSDictionary *> * _Nullable baselines,
+    NSArray<NSArray<NSString *> *> * _Nullable groups) {
+    NSDictionary *result =
+        LCUpdaterSanitizedFollowBaselines(baselines);
+    for (NSArray<NSString *> *group in groups ?: @[]) {
+        result = LCUpdaterFollowBaselinesByApplyingBaseline(
+            result, group, nil, nil);
+    }
+    return result;
+}
+
+void LCUpdaterReconcileRestoredFollowState(
+    NSDictionary<NSString *, NSDictionary *> * _Nullable restoredFollows,
+    NSDictionary<NSString *, NSDictionary *> * _Nullable restoredBaselines,
+    NSDictionary<NSString *, NSDictionary *> * _Nullable existingFollows,
+    NSDictionary<NSString *, NSDictionary *> * _Nullable existingBaselines,
+    NSDictionary<NSString *, NSDictionary *> * _Nullable currentVersions,
+    NSArray<NSArray<NSString *> *> * _Nullable bindingPairs,
+    NSDictionary<NSString *, NSDictionary *> * _Nullable * _Nullable outFollows,
+    NSDictionary<NSString *, NSDictionary *> * _Nullable * _Nullable outBaselines,
+    NSArray<NSString *> * _Nullable * _Nullable outSeedPendingKeys) {
+    NSDictionary *existingFollowStore =
+        LCUpdaterSanitizedFollowedApps(existingFollows);
+    NSDictionary *existingBaselineStore =
+        LCUpdaterSanitizedFollowBaselines(existingBaselines);
+    NSDictionary *follows = restoredFollows
+        ? LCUpdaterSanitizedFollowedApps(restoredFollows)
+        : existingFollowStore;
+    if (!restoredFollows && !restoredBaselines) {
+        if (outFollows) {
+            *outFollows = follows;
+        }
+        if (outBaselines) {
+            *outBaselines = existingBaselineStore;
+        }
+        if (outSeedPendingKeys) {
+            *outSeedPendingKeys = @[];
+        }
+        return;
+    }
+    // Candidate baselines: the backup's when it carries the
+    // key, else the existing ones — but an existing baseline
+    // is only trusted for an app that was already followed
+    // before the restore. For a follow the backup introduces,
+    // a pre-existing baseline is an orphan from an earlier
+    // follow/unfollow cycle and must not suppress its alerts.
+    NSDictionary *candidateBaselines = restoredBaselines
+        ? LCUpdaterSanitizedFollowBaselines(restoredBaselines)
+        : existingBaselineStore;
+    NSMutableDictionary *baselines = [NSMutableDictionary dictionary];
+    NSMutableArray<NSString *> *seedPending = [NSMutableArray array];
+    // Deterministic order for seeding/pending reporting.
+    NSArray<NSString *> *followKeys =
+        [follows.allKeys sortedArrayUsingSelector:@selector(compare:)];
+    for (NSString *key in followKeys) {
+        NSArray<NSString *> *equivalents =
+            LCUpdaterFollowEquivalentBundleKeys(key, bindingPairs);
+        // Newest baseline recorded under any equivalent
+        // identity transfers to the followed identity.
+        NSMutableArray<NSDictionary *> *entries =
+            [NSMutableArray array];
+        for (NSString *equivalent in equivalents) {
+            if (candidateBaselines[equivalent]) {
+                [entries addObject:candidateBaselines[equivalent]];
+            }
+        }
+        BOOL wasFollowed = NO;
+        for (NSString *equivalent in equivalents) {
+            if (existingFollowStore[equivalent]) {
+                wasFollowed = YES;
+                break;
+            }
+        }
+        if (!restoredBaselines && !wasFollowed) {
+            // The backup introduces this follow and carries no
+            // baselines key: any existing entry is an orphan
+            // from an earlier follow/unfollow cycle.
+            [entries removeAllObjects];
+        }
+        NSDictionary *baseline =
+            LCUpdaterNewestBaselineEntry(entries);
+        if (!baseline) {
+            // Seed from the newest known current version across
+            // equivalents, so restoring does not alert for the
+            // version already current; unknown yet means seed
+            // pending, never an inherited orphan floor.
+            NSMutableArray<NSDictionary *> *current =
+                [NSMutableArray array];
+            for (NSString *equivalent in equivalents) {
+                NSDictionary *entry = currentVersions[equivalent];
+                if ([entry isKindOfClass:[NSDictionary class]]) {
+                    [current addObject:entry];
+                }
+            }
+            baseline = LCUpdaterNewestBaselineEntry(current);
+            if (!baseline) {
+                [seedPending addObject:key];
+            }
+        }
+        if (baseline) {
+            // Written under every followed equivalent, so dual
+            // follows share the floor from the restore on.
+            for (NSString *equivalent in equivalents) {
+                if (follows[equivalent]) {
+                    baselines[equivalent] = baseline;
+                }
+            }
+            baselines[key] = baseline;
+        }
+    }
+    // Baselines for non-followed apps are dropped by
+    // construction: only followed keys (and their followed
+    // equivalents) were written above.
+    if (outFollows) {
+        *outFollows = follows;
+    }
+    if (outBaselines) {
+        *outBaselines = [baselines copy];
+    }
+    if (outSeedPendingKeys) {
+        *outSeedPendingKeys = [seedPending copy];
+    }
+}
+
 @implementation LCUpdaterFollowSourceVersion
 @end
 
@@ -296,142 +534,17 @@ static NSString *LCUpdaterIdentityFromComponents(
         [parts componentsJoinedByString:@"|"]];
 }
 
-/// Normalized version/build component for dedupe identity.
-/// Clean numeric spellings collapse the way the shared version
-/// comparator equates them: a leading "v" before a digit is
-/// dropped, numeric components lose leading zeros, trailing
-/// zero components drop (a version keeps at least two
-/// components, a build at least one, so "v2.0" / "2" / "2.0.0"
-/// are all "2.0" and build "020.0" is "20"), and a clean
-/// suffix is lowercased behind "-" with its numeric runs
-/// de-zeroed ("2.0-Beta" and "v2.0:beta" are "2.0-beta",
-/// "2.0-beta01" is "2.0-beta1") — the comparator equates
-/// those respellings, so dedupe must too. Non-numeric text
-/// lowercases ("Beta" is "beta"). Anything else (a suffix
-/// carrying identity separators or other punctuation) keeps
-/// its exact trimmed spelling, so crafted components neither
-/// collide with a different update nor change shape under
-/// normalization.
+/// Normalized version/build component for dedupe identity:
+/// the shared canonical form, parsed exactly as the version
+/// comparator parses it. Identity and ordering therefore
+/// agree on every respelling — "2.0:beta" / "2.0-Beta",
+/// "2.0-beta.1" / "2.0-beta1" / "2.0-Beta01", build "20a" /
+/// "20b" (the comparator ignores a numeric build's suffix),
+/// and non-numeric "Beta01" / "beta1" are each one update,
+/// never a re-alert.
 static NSString *LCUpdaterNormalizedVersionComponent(
     NSString *value, BOOL isBuild) {
-    NSString *text = LCUpdaterFollowTrimmedName(value) ?: @"";
-    if (text.length > 1 &&
-        ([text characterAtIndex:0] == 'v' ||
-         [text characterAtIndex:0] == 'V')) {
-        unichar next = [text characterAtIndex:1];
-        if (next >= '0' && next <= '9') {
-            text = [text substringFromIndex:1];
-        }
-    }
-    NSUInteger length = text.length;
-    if (!length) {
-        return @"";
-    }
-    unichar first = [text characterAtIndex:0];
-    if (first < '0' || first > '9') {
-        // Non-numeric version/build ("Beta"): case is not
-        // identity, matching the comparator's lowercased
-        // suffix comparison.
-        return text.lowercaseString;
-    }
-    NSMutableArray<NSString *> *components =
-        [NSMutableArray array];
-    NSUInteger i = 0;
-    while (i < length) {
-        unichar ch = [text characterAtIndex:i];
-        if (ch < '0' || ch > '9') {
-            break;
-        }
-        NSUInteger start = i;
-        while (i < length) {
-            unichar digit = [text characterAtIndex:i];
-            if (digit < '0' || digit > '9') {
-                break;
-            }
-            i++;
-        }
-        NSString *component =
-            [text substringWithRange:NSMakeRange(start, i - start)];
-        while (component.length > 1 &&
-               [component characterAtIndex:0] == '0') {
-            component = [component substringFromIndex:1];
-        }
-        [components addObject:component];
-        if (i < length && [text characterAtIndex:i] == '.') {
-            // A dot only separates when a digit follows; "2..1"
-            // and "2." leave the rest to the suffix check below.
-            if (i + 1 < length) {
-                unichar after = [text characterAtIndex:i + 1];
-                if (after >= '0' && after <= '9') {
-                    i++;
-                    continue;
-                }
-            }
-            break;
-        }
-        break;
-    }
-    NSString *suffix = @"";
-    if (i < length) {
-        NSString *rest = [text substringFromIndex:i];
-        // Only a clean suffix normalizes; anything carrying
-        // separators/punctuation outside the comparator's own
-        // suffix shape keeps the exact spelling.
-        NSCharacterSet *clean = [NSCharacterSet
-            characterSetWithCharactersInString:
-                @"abcdefghijklmnopqrstuvwxyz"
-                @"ABCDEFGHIJKLMNOPQRSTUVWXYZ"
-                @"0123456789.-+_: "];
-        if ([rest rangeOfCharacterFromSet:
-                [clean invertedSet]].location != NSNotFound) {
-            return LCUpdaterFollowTrimmedName(value) ?: @"";
-        }
-        NSString *lowered = [[rest stringByTrimmingCharactersInSet:
-            [NSCharacterSet characterSetWithCharactersInString:
-                @".-+_: "]] lowercaseString];
-        // De-zero numeric runs in the suffix: the comparator's
-        // numeric suffix search equates "beta01" and "beta1",
-        // so the identity must too.
-        NSMutableString *dezeroed = [NSMutableString string];
-        NSUInteger j = 0;
-        while (j < lowered.length) {
-            unichar ch = [lowered characterAtIndex:j];
-            if (ch < '0' || ch > '9') {
-                [dezeroed appendFormat:@"%C", ch];
-                j++;
-                continue;
-            }
-            NSUInteger start = j;
-            while (j < lowered.length) {
-                unichar digit = [lowered characterAtIndex:j];
-                if (digit < '0' || digit > '9') {
-                    break;
-                }
-                j++;
-            }
-            NSString *run = [lowered substringWithRange:
-                NSMakeRange(start, j - start)];
-            while (run.length > 1 &&
-                   [run characterAtIndex:0] == '0') {
-                run = [run substringFromIndex:1];
-            }
-            [dezeroed appendString:run];
-        }
-        suffix = dezeroed;
-    }
-    NSUInteger minimum = isBuild ? 1 : 2;
-    while (components.count > minimum &&
-           [components.lastObject isEqualToString:@"0"]) {
-        [components removeLastObject];
-    }
-    while (components.count < minimum) {
-        [components addObject:@"0"];
-    }
-    NSString *normalized =
-        [components componentsJoinedByString:@"."];
-    return suffix.length
-        ? [NSString stringWithFormat:@"%@-%@", normalized, suffix]
-        : normalized;
+    return LCUpdaterVersionCanonicalComponent(value, isBuild);
 }
 
 /// The pre-escaping identity spelling (raw version/build, padded
@@ -811,15 +924,20 @@ NSArray<LCUpdaterFollowCandidate *> *LCUpdaterPriorityFollowCandidates(
             // build) and on downgrades past the baseline. (An
             // installed update is news even when it equals the
             // baseline: the user now has the app.)
-            NSDictionary *baseline = baselines[key];
-            if (!baseline) {
-                for (NSString *bundleKey in bundleKeys) {
-                    baseline = baselines[bundleKey];
-                    if (baseline) {
-                        break;
-                    }
+            // Newest baseline across every equivalent
+            // identity: dual follows may carry divergent
+            // floors (recorded before reconciliation), and the
+            // lower one must not re-alert what the higher
+            // already covers.
+            NSMutableArray<NSDictionary *> *baselineEntries =
+                [NSMutableArray array];
+            for (NSString *bundleKey in bundleKeys) {
+                if (baselines[bundleKey]) {
+                    [baselineEntries addObject:baselines[bundleKey]];
                 }
             }
+            NSDictionary *baseline =
+                LCUpdaterNewestBaselineEntry(baselineEntries);
             NSString *baselineVersion =
                 LCUpdaterFollowTrimmedName(baseline[@"version"]);
             if (baselineVersion.length &&
