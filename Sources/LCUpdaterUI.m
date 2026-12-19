@@ -10959,20 +10959,6 @@ static void LCUpdaterApplySearchSuggestions(UISearchController *search) {
     }
 }
 
-- (void)downloadsChanged:(__unused NSNotification *)note {
-    if (!self.isViewLoaded) {
-        return;
-    }
-    [self refreshRollbackArchive];
-    [self rebuildSections];
-    [self.tableView reloadData];
-}
-
-- (void)refreshRollbackArchive {
-    _rollbackArchive = [[LCUpdaterAppDownloadManager sharedManager]
-        rollbackArchiveForBundleIdentifier:_app.bundleIdentifier
-                          installedVersion:_app.version];
-}
 - (void)applySnapshot:(LCUpdaterSnapshot *)snapshot {
     NSString *signature = LCUpdaterSnapshotDisplaySignature(snapshot);
     [_tableRefresh endRefreshing];
@@ -12080,6 +12066,21 @@ static BOOL LCManageHasDescription(LCAppUpdateMatch *match) {
     }
 }
 
+- (void)downloadsChanged:(__unused NSNotification *)note {
+    if (!self.isViewLoaded) {
+        return;
+    }
+    [self refreshRollbackArchive];
+    [self rebuildSections];
+    [self.tableView reloadData];
+}
+
+- (void)refreshRollbackArchive {
+    _rollbackArchive = [[LCUpdaterAppDownloadManager sharedManager]
+        rollbackArchiveForBundleIdentifier:_app.bundleIdentifier
+                          installedVersion:_app.version];
+}
+
 - (void)applySnapshot:(LCUpdaterSnapshot *)snapshot {
     if (snapshot) {
         _snapshot = snapshot;
@@ -12749,10 +12750,10 @@ static BOOL LCManageHasDescription(LCAppUpdateMatch *match) {
     for (LCSourceApp *candidate in candidates) {
         LCUpdaterSourceDisplayIdentity *identity = LCUpdaterDisplayIdentityForSourceApp(candidate, displayMap);
         NSString *sourceLabel = identity.wideDisplayName.length
-            ? [NSString stringWithFormat:@"%@ \· %@", identity.wideDisplayName, identity.spokenOrigin]
+            ? [NSString stringWithFormat:@"%@ · %@", identity.wideDisplayName, identity.spokenOrigin]
             : identity.accessibleLabel;
         [titles addObject:sourceLabel.length
-            ? [NSString stringWithFormat:@"%@ \· %@", candidate.name ?: @"", sourceLabel]
+            ? [NSString stringWithFormat:@"%@ · %@", candidate.name ?: @"", sourceLabel]
             : (candidate.name ?: @"")];
     }
     [titles addObject:LCLocalized(@"Enter manually…")];
