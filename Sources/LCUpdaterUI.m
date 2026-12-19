@@ -14542,6 +14542,10 @@ static NSDictionary<NSString *, Class> *LCConfigBackupWhitelist(void) {
             // Disabled-source list is a preference; the device UDID
             // and unlocked-source marks are device state, excluded.
             @"LCAppUpdaterDisabledSources": [NSArray class],
+            // Tweak-asset repo markers: without them a restored
+            // disabled tweak repo loses its Import-as-Tweak row
+            // until its next successful fetch.
+            @"LCAppUpdaterTweakAssetRepos": [NSArray class],
             LCUpdaterSourceRefreshIntervalDefaultsKey: [NSNumber class],
             LCUpdaterAutoCheckIntervalDefaultsKey: [NSNumber class],
             // 1.5.17: per-app archive keep count (NSNumber, 0-3).
@@ -18153,10 +18157,10 @@ static UIContextMenuConfiguration *LCUpdaterTweakSourceCopyMenu(LCUpdaterTweakSo
     UIAction *_selectAction;
     BOOL _backingUp;
     UIRefreshControl *_refresh;
-    // NSError, not a pre-localized string: a language switch must
-    // not leave stale-language text behind (only presence is read
-    // for the row warning; summaries map the error when shown).
-    NSMutableDictionary<NSString *, NSError *> *_sourceErrors;
+    // Update-source failures live in the manager's shared store
+    // (NSError + source fingerprint), not per controller: a UI
+    // rebuild for a language switch must not drop the row
+    // warnings, and the error re-renders in the new language.
     NSMutableArray<NSURL *> *_pendingLocalImports; // serialized multi-file picks
     BOOL _localImportInFlight;
 }
@@ -18168,7 +18172,6 @@ static UIContextMenuConfiguration *LCUpdaterTweakSourceCopyMenu(LCUpdaterTweakSo
         // results cache, so a bulk check from the root is visible inside
         // a folder and vice versa.
         _updateResults = [LCUpdaterTweakManager sharedManager].sharedUpdateResults;
-        _sourceErrors = [NSMutableDictionary dictionary];
     }
     return self;
 }
@@ -18271,11 +18274,11 @@ static UIContextMenuConfiguration *LCUpdaterTweakSourceCopyMenu(LCUpdaterTweakSo
     [self.tabBarController dismissViewControllerAnimated:YES completion:nil];
 }
 - (void)reload {
-    // A reload re-reads sources from disk; a stale dead-source warning
-    // from an earlier failed check must not survive it (e.g. after the
-    // source was fixed on the Manage page). A check that fails after
-    // this reload records its error again.
-    [_sourceErrors removeAllObjects];
+    // A reload re-reads sources from disk; prune warnings whose
+    // source was fixed (re-identified) or removed on the Manage
+    // page. A warning for the still-current source survives —
+    // including the reload after a language-switch rebuild.
+    [[LCUpdaterTweakManager sharedManager] pruneStaleSourceErrors];
     LCUpdaterTweakManager *manager = [LCUpdaterTweakManager sharedManager];
     if (_folder.length) {
         _tweaks = [manager scanFolderItems:_folder];
@@ -18362,7 +18365,9 @@ static UIContextMenuConfiguration *LCUpdaterTweakSourceCopyMenu(LCUpdaterTweakSo
     if (sameName > 1) [parts addObject:LCLocalized(@"⚠ Same-name conflict")];
     BOOL deadSource = source && (([source.kind isEqualToString:@"github"] && !source.repo.length) ||
                                  (![source.kind isEqualToString:@"github"] && !source.urlString.length));
-    if (deadSource || _sourceErrors[item.relativePath]) {
+    if (deadSource ||
+        [[LCUpdaterTweakManager sharedManager]
+            sourceErrorForRelativePath:item.relativePath]) {
         [parts addObject:LCLocalized(@"⚠ Update source unavailable")];
     }
     if (!item.isEnabled) {
@@ -19018,10 +19023,12 @@ static UIContextMenuConfiguration *LCUpdaterTweakSourceCopyMenu(LCUpdaterTweakSo
         }
         if (error || !info) {
             [controller reloadVisibleTweaksController];
-            // Record after the reload (reload clears stale errors), so
-            // this failure's dead-source warning actually shows.
+            // Record after the reload (reload prunes stale errors),
+            // so this failure's dead-source warning actually shows.
             if (error) {
-                controller->_sourceErrors[item.relativePath] = error;
+                [[LCUpdaterTweakManager sharedManager]
+                    recordSourceError:error
+                    forRelativePath:item.relativePath];
                 [controller.tableView reloadData];
                 if (controller.isEditing) {
                     [controller updateBatchControls];
@@ -19030,7 +19037,8 @@ static UIContextMenuConfiguration *LCUpdaterTweakSourceCopyMenu(LCUpdaterTweakSo
             [controller showError:error];
             return;
         }
-        [controller->_sourceErrors removeObjectForKey:item.relativePath];
+        [[LCUpdaterTweakManager sharedManager]
+            clearSourceErrorForRelativePath:item.relativePath];
         LCUpdaterNotifyHaptic(info.available);
         [controller reloadVisibleTweaksController];
     }];
@@ -19060,6 +19068,8 @@ static UIContextMenuConfiguration *LCUpdaterTweakSourceCopyMenu(LCUpdaterTweakSo
             LCUpdaterTweakUpdateInfo *info = results[key];
             if (info) {
                 [[LCUpdaterTweakManager sharedManager] storeUpdateResult:info forRelativePath:key];
+                [[LCUpdaterTweakManager sharedManager]
+                    clearSourceErrorForRelativePath:key];
             }
         }
         LCUpdaterTweaksViewController *controller = weakSelf;
@@ -19096,10 +19106,11 @@ static UIContextMenuConfiguration *LCUpdaterTweakSourceCopyMenu(LCUpdaterTweakSo
             visible != controller) {
             [pages addObject:(LCUpdaterTweaksViewController *)visible];
         }
+        for (NSString *key in errors) {
+            [[LCUpdaterTweakManager sharedManager]
+                recordSourceError:errors[key] forRelativePath:key];
+        }
         for (LCUpdaterTweaksViewController *page in pages) {
-            for (NSString *key in errors) {
-                page->_sourceErrors[key] = errors[key];
-            }
             [page.tableView reloadData];
             if (page.isEditing) {
                 [page updateBatchControls];
@@ -19326,14 +19337,35 @@ static UIContextMenuConfiguration *LCUpdaterTweakSourceCopyMenu(LCUpdaterTweakSo
     LCUpdaterPresentResult(self, result);
     _didShowNextLaunchNote = YES;
 }
+/// Ends the current local import (releases its folder guard) and
+/// drains the next queued pick on the next runloop turn, so this
+/// file's result presentation is not raced by the next file.
+/// Every local-import path — duplicate card included — finishes
+/// through here exactly once: the queue is held until the card
+/// is resolved and any replace it started has completed, so two
+/// duplicates can never stack racing cards and a queued file can
+/// never import underneath an open card (which used to make
+/// Replace fail its guard and drop the file).
+- (void)finishLocalImportWithGuardHolder:(nullable NSObject *)guardHolder {
+    if (guardHolder) {
+        LCUpdaterEndWaitingOperation(guardHolder);
+    }
+    _localImportInFlight = NO;
+    if (_pendingLocalImports.count) {
+        NSURL *next = _pendingLocalImports.firstObject;
+        [_pendingLocalImports removeObjectAtIndex:0];
+        __weak typeof(self) weakSelf = self;
+        dispatch_async(dispatch_get_main_queue(), ^{
+            [weakSelf importLocalFile:next];
+        });
+    }
+}
 - (void)importLocalFile:(NSURL *)url {
     __weak typeof(self) weakSelf = self;
-    // No waiting card on this path, but the import still writes
-    // into the folder: hold the folder guard on a token holder so
-    // a concurrent install/rollback/sign cannot race it (and vice
-    // versa). Multi-file picks queue behind our own in-flight
-    // import and run one at a time; only a foreign operation
-    // holding the destination reports busy.
+    // Multi-file picks run strictly one at a time, duplicate
+    // cards included: _localImportInFlight is held from the
+    // moment a file starts until its card (if any) is resolved
+    // and its import/replace completes.
     if (_localImportInFlight) {
         if (!_pendingLocalImports) {
             _pendingLocalImports = [NSMutableArray array];
@@ -19341,56 +19373,118 @@ static UIContextMenuConfiguration *LCUpdaterTweakSourceCopyMenu(LCUpdaterTweakSo
         [_pendingLocalImports addObject:url];
         return;
     }
+    _localImportInFlight = YES;
+    // No waiting card on this path, but the import writes into
+    // the folder: hold the folder guard on a token holder from
+    // the start (card included) so a concurrent
+    // install/rollback/sign cannot race it, and Replace cannot
+    // lose the guard to a queued pick. Only a foreign operation
+    // holding the destination reports busy.
+    NSObject *guardHolder = [[NSObject alloc] init];
+    if (!LCUpdaterBeginWaitingOperation(
+            LCUpdaterFolderGuardKey(_folder), guardHolder)) {
+        [self showErrorMessage:LCLocalized(@"Another operation is in progress. Please try again later.")];
+        [self finishLocalImportWithGuardHolder:nil];
+        return;
+    }
+    void (^finish)(void) = ^{
+        [weakSelf finishLocalImportWithGuardHolder:guardHolder];
+    };
     // Duplicate .dylib: offer enable/check/replace instead of
     // the exists-error (or an enabled twin beside a disabled
-    // copy). .deb/.framework keep their existing paths.
+    // copy), replacing the actual matched copy.
     if ([url.path.lowercaseString hasSuffix:@".dylib"]) {
         LCUpdaterTweakItem *enabled = nil;
         LCUpdaterTweakItem *disabled = nil;
         [self existingCopiesForAssetName:url.lastPathComponent repo:nil
                                  enabled:&enabled disabled:&disabled];
         if (enabled || disabled) {
-            __weak typeof(self) weakSelf2 = self;
+            LCUpdaterTweakItem *target = enabled ?: disabled;
+            LCUpdaterTweakItem *conflict = enabled ? disabled : nil;
             [self showDuplicateImportCardForAssetName:url.lastPathComponent
                                               enabled:enabled
                                              disabled:disabled
                                               replace:^{
-                [weakSelf2 replaceLocalFile:url];
-            } bind:nil];
-            // Queued picks still run after this card.
-            if (_pendingLocalImports.count) {
-                NSURL *next = _pendingLocalImports.firstObject;
-                [_pendingLocalImports removeObjectAtIndex:0];
-                dispatch_async(dispatch_get_main_queue(), ^{
-                    [weakSelf importLocalFile:next];
-                });
-            }
+                [weakSelf replaceLocalFile:url
+                                targetItem:target
+                      conflictDisabledItem:conflict
+                               guardHolder:guardHolder];
+            } bind:nil resolved:finish];
             return;
         }
     }
-    NSObject *guardHolder = [[NSObject alloc] init];
-    if (!LCUpdaterBeginWaitingOperation(
-            LCUpdaterFolderGuardKey(_folder), guardHolder)) {
-        [self showErrorMessage:LCLocalized(@"Another operation is in progress. Please try again later.")];
+    // .deb: inner names are unknown until extraction, so prepare
+    // a plan first; a matched existing copy (inner name, or a
+    // renamed copy bound to a same-named .deb asset) gets the
+    // duplicate/conflict card before anything is installed.
+    if ([url.path.lowercaseString hasSuffix:@".deb"]) {
+        NSData *data = [NSData dataWithContentsOfURL:url];
+        if (!data.length) {
+            [self showErrorMessage:LCLocalized(@"Could not read this file.")];
+            finish();
+            return;
+        }
+        [[LCUpdaterTweakManager sharedManager]
+            prepareDebData:data
+                intoFolder:_folder
+                targetItem:nil
+                    source:nil
+                   version:nil
+               assetSHA256:nil
+                 assetName:url.lastPathComponent
+                completion:^(LCUpdaterDebImportPlan *plan,
+                             NSError *planError) {
+            LCUpdaterTweaksViewController *controller = weakSelf;
+            if (!controller) {
+                [plan discard];
+                LCUpdaterEndWaitingOperation(guardHolder);
+                return;
+            }
+            if (!plan) {
+                [controller showError:planError];
+                finish();
+                return;
+            }
+            void (^install)(BOOL) = ^(BOOL deleteDisabled) {
+                [[LCUpdaterTweakManager sharedManager]
+                    installDebPlan:plan
+              deleteDisabledCopies:deleteDisabled
+                        completion:^(NSArray<LCUpdaterTweakItem *> *items,
+                                     NSError *error) {
+                    LCUpdaterTweaksViewController *page = weakSelf;
+                    finish();
+                    if (!page) {
+                        return;
+                    }
+                    [page reload];
+                    if (items.count == 0) {
+                        [page showError:error];
+                        return;
+                    }
+                    if (error) {
+                        [page showError:error];
+                    } else {
+                        LCUpdaterNotifyHaptic(YES);
+                        [page showImportFinishedForItems:items];
+                    }
+                }];
+            };
+            if (!plan.hasExistingCopies) {
+                install(NO);
+                return;
+            }
+            [controller showDebDuplicateCardForPlan:plan
+                                            replace:install
+                                           resolved:^{
+                [plan discard];
+                finish();
+            }];
+        }];
         return;
     }
-    _localImportInFlight = YES;
     [[LCUpdaterTweakManager sharedManager] importLocalFileAtURL:url intoFolder:_folder completion:^(NSArray<LCUpdaterTweakItem *> *items, NSString *kind, NSError *error) {
-        LCUpdaterEndWaitingOperation(guardHolder);
-        LCUpdaterTweaksViewController *drainController = weakSelf;
-        if (drainController) {
-            drainController->_localImportInFlight = NO;
-            if (drainController->_pendingLocalImports.count) {
-                NSURL *next = drainController->_pendingLocalImports.firstObject;
-                [drainController->_pendingLocalImports removeObjectAtIndex:0];
-                // Next runloop turn: this completion still has a
-                // result to present for the file that just landed.
-                dispatch_async(dispatch_get_main_queue(), ^{
-                    [drainController importLocalFile:next];
-                });
-            }
-        }
         LCUpdaterTweaksViewController *controller = weakSelf;
+        finish();
         if (!controller) {
             return;
         }
@@ -19408,34 +19502,31 @@ static UIContextMenuConfiguration *LCUpdaterTweakSourceCopyMenu(LCUpdaterTweakSo
         }
     }];
 }
-- (void)replaceLocalFile:(NSURL *)url {
+- (void)replaceLocalFile:(NSURL *)url
+              targetItem:(LCUpdaterTweakItem *)targetItem
+    conflictDisabledItem:(nullable LCUpdaterTweakItem *)conflictDisabledItem
+             guardHolder:(NSObject *)guardHolder {
     __weak typeof(self) weakSelf = self;
-    NSObject *guardHolder = [[NSObject alloc] init];
-    if (!LCUpdaterBeginWaitingOperation(
-            LCUpdaterFolderGuardKey(_folder), guardHolder)) {
-        [self showErrorMessage:LCLocalized(@"Another operation is in progress. Please try again later.")];
+    NSData *data = [NSData dataWithContentsOfURL:url];
+    if (!data.length) {
+        [self showErrorMessage:LCLocalized(@"Could not read this file.")];
+        [self finishLocalImportWithGuardHolder:guardHolder];
         return;
     }
-    _localImportInFlight = YES;
-    NSData *data = [NSData dataWithContentsOfURL:url];
+    // Local replace: no known source, so the bound registry
+    // entry (if any) gets the new payload SHA, never a version.
     [[LCUpdaterTweakManager sharedManager]
         replaceDylibData:data
-                fileName:url.lastPathComponent
-              intoFolder:_folder
+              targetItem:targetItem
+    conflictDisabledItem:conflictDisabledItem
+                  source:nil
+                 version:nil
+                  sha256:nil
               completion:^(LCUpdaterTweakItem *item, NSError *error) {
-        LCUpdaterEndWaitingOperation(guardHolder);
         LCUpdaterTweaksViewController *controller = weakSelf;
-        if (controller) {
-            controller->_localImportInFlight = NO;
-            if (controller->_pendingLocalImports.count) {
-                NSURL *next = controller->_pendingLocalImports.firstObject;
-                [controller->_pendingLocalImports removeObjectAtIndex:0];
-                dispatch_async(dispatch_get_main_queue(), ^{
-                    [controller importLocalFile:next];
-                });
-            }
-        }
+        [controller finishLocalImportWithGuardHolder:guardHolder];
         if (!controller) {
+            LCUpdaterEndWaitingOperation(guardHolder);
             return;
         }
         [controller reload];
@@ -19446,6 +19537,77 @@ static UIContextMenuConfiguration *LCUpdaterTweakSourceCopyMenu(LCUpdaterTweakSo
         LCUpdaterNotifyHaptic(YES);
         [controller showImportFinishedForItems:@[item]];
     }];
+}
+/// Duplicate/conflict card for a prepared .deb plan, shown after
+/// extraction (inner names unknown before download) and before
+/// anything installs — the same explicit handling for GitHub,
+/// URL and local .deb imports. `replace` receives whether the
+/// disabled conflict copies should be deleted first; `resolved`
+/// runs for Cancel / Check for Updates (the caller discards the
+/// plan and releases its guard/queue there).
+- (void)showDebDuplicateCardForPlan:(LCUpdaterDebImportPlan *)plan
+                            replace:(void (^)(BOOL deleteDisabledCopies))replace
+                           resolved:(nullable void (^)(void))resolved {
+    NSArray<NSString *> *names = plan.existingDisplayNames;
+    NSString *message = nil;
+    if (names.count == 1) {
+        message = plan.hasConflictPair
+            ? LCLocalizedFormat(
+                  @"%@ is already imported, with both enabled and disabled copies. Replace the enabled copy?",
+                  names.firstObject)
+            : LCLocalizedFormat(
+                  @"%@ is already imported. Replace it with the new file?",
+                  names.firstObject);
+    } else {
+        message = plan.hasConflictPair
+            ? LCLocalizedFormat(
+                  @"%lu tweaks are already imported, including enabled and disabled copies. Replace the enabled copies?",
+                  (unsigned long)names.count)
+            : LCLocalizedFormat(
+                  @"%lu tweaks are already imported. Replace them with the new file?",
+                  (unsigned long)names.count);
+    }
+    UIAlertController *card = [UIAlertController
+        alertControllerWithTitle:LCLocalized(@"Already Imported")
+                         message:message
+                  preferredStyle:UIAlertControllerStyleAlert];
+    __weak typeof(self) weakSelf = self;
+    LCUpdaterTweakItem *single = plan.existingItems.count == 1
+        ? plan.existingItems.firstObject : nil;
+    if (single && single.isEnabled &&
+        [[LCUpdaterTweakManager sharedManager]
+            sourceForRelativePath:single.relativePath]) {
+        [card addAction:[UIAlertAction
+            actionWithTitle:LCLocalized(@"Check for Updates")
+                      style:UIAlertActionStyleDefault
+                    handler:^(__unused UIAlertAction *action) {
+            if (resolved) { resolved(); }
+            [weakSelf checkUpdateForItem:single];
+        }]];
+    }
+    [card addAction:[UIAlertAction
+        actionWithTitle:plan.hasConflictPair
+            ? LCLocalized(@"Replace Enabled Copy")
+            : LCLocalized(@"Replace")
+                  style:UIAlertActionStyleDefault
+                handler:^(__unused UIAlertAction *action) {
+        replace(NO);
+    }]];
+    if (plan.hasConflictPair) {
+        [card addAction:[UIAlertAction
+            actionWithTitle:LCLocalized(@"Delete Disabled Copy and Replace")
+                      style:UIAlertActionStyleDestructive
+                    handler:^(__unused UIAlertAction *action) {
+            replace(YES);
+        }]];
+    }
+    [card addAction:[UIAlertAction
+        actionWithTitle:LCLocalized(@"Cancel")
+                  style:UIAlertActionStyleCancel
+                handler:^(__unused UIAlertAction *action) {
+        if (resolved) { resolved(); }
+    }]];
+    LCUpdaterPresentResult(self, card);
 }
 - (void)importFromURLTapped {
     UIAlertController *alert = [UIAlertController alertControllerWithTitle:LCLocalized(@"Import from URL")
@@ -19597,32 +19759,70 @@ static UIContextMenuConfiguration *LCUpdaterTweakSourceCopyMenu(LCUpdaterTweakSo
             disabled = disabled ?: item;
         }
     }
+    // A renamed bound copy may be one half of a conflict pair
+    // whose other half matches neither the asset name nor the
+    // binding: include the same-display twin so the card names
+    // the pair and Replace targets the enabled copy.
+    LCUpdaterTweakItem *matched = enabled ?: disabled;
+    if (matched && (!enabled || !disabled)) {
+        for (LCUpdaterTweakItem *item in items) {
+            if (item.isFolder || item.isFramework ||
+                item.isTweakLoader ||
+                [item.displayName caseInsensitiveCompare:
+                    matched.displayName] != NSOrderedSame) {
+                continue;
+            }
+            if (item.isEnabled) {
+                enabled = enabled ?: item;
+            } else {
+                disabled = disabled ?: item;
+            }
+        }
+    }
     if (enabledOut) { *enabledOut = enabled; }
     if (disabledOut) { *disabledOut = disabled; }
 }
 /// Duplicate-import card, shown pre-download instead of the old
 /// download-then-"already exists" dead end. `replace` runs the
-/// import with replace-existing; `bind` (GitHub only, may be
-/// nil) opens the source editor for the existing copy.
+/// import replacing the actual matched copy (enabled copy in a
+/// conflict pair — Replace is offered there too, not only
+/// Delete Disabled Copy); `bind` (may be nil) opens the source
+/// editor for the existing copy. `resolved` runs for every
+/// terminal action except Replace (whose completion owns it),
+/// so a caller holding a queue/guard — local multi-file picks —
+/// releases it exactly once, after the card is answered.
 - (void)showDuplicateImportCardForAssetName:(NSString *)assetName
                                     enabled:(nullable LCUpdaterTweakItem *)enabled
                                    disabled:(nullable LCUpdaterTweakItem *)disabled
                                     replace:(void (^)(void))replace
-                                       bind:(nullable void (^)(LCUpdaterTweakItem *))bind {
+                                       bind:(nullable void (^)(LCUpdaterTweakItem *))bind
+                                   resolved:(nullable void (^)(void))resolved {
     LCUpdaterTweakItem *primary = enabled ?: disabled;
-    LCUpdaterTweakSource *source = primary
+    LCUpdaterTweakSource *enabledSource = enabled
         ? [[LCUpdaterTweakManager sharedManager]
-              sourceForRelativePath:primary.relativePath] : nil;
+              sourceForRelativePath:enabled.relativePath] : nil;
+    LCUpdaterTweakSource *disabledSource = disabled
+        ? [[LCUpdaterTweakManager sharedManager]
+              sourceForRelativePath:disabled.relativePath] : nil;
+    // Check-for-updates only makes sense on the enabled copy: an
+    // update installed onto the disabled half of a pair would
+    // leave the live copy stale. A binding on the disabled copy
+    // still counts as bound (Replace transfers it to the enabled
+    // copy), so no duplicate Save-source offer either.
     LCUpdaterDuplicateImportAction action =
-        LCUpdaterDuplicateImportActionForState(enabled != nil,
-                                              disabled != nil,
-                                              source != nil);
+        LCUpdaterDuplicateImportActionForState(
+            enabled != nil, disabled != nil,
+            enabledSource != nil || disabledSource != nil);
     NSString *message = nil;
     switch (action) {
         case LCUpdaterDuplicateImportCheckUpdate:
-            message = LCLocalizedFormat(
-                @"%@ is already imported. Check for updates instead of importing it again?",
-                primary.displayName);
+            message = enabledSource
+                ? LCLocalizedFormat(
+                      @"%@ is already imported. Check for updates instead of importing it again?",
+                      primary.displayName)
+                : LCLocalizedFormat(
+                      @"%@ is already imported. Replace it with the new file?",
+                      primary.displayName);
             break;
         case LCUpdaterDuplicateImportBindSource:
             message = LCLocalizedFormat(
@@ -19636,7 +19836,7 @@ static UIContextMenuConfiguration *LCUpdaterTweakSourceCopyMenu(LCUpdaterTweakSo
             break;
         case LCUpdaterDuplicateImportConflictPair:
             message = LCLocalizedFormat(
-                @"%@ is already imported, with both enabled and disabled copies.",
+                @"%@ is already imported, with both enabled and disabled copies. Replace the enabled copy?",
                 primary.displayName);
             break;
         case LCUpdaterDuplicateImportProceed:
@@ -19655,8 +19855,10 @@ static UIContextMenuConfiguration *LCUpdaterTweakSourceCopyMenu(LCUpdaterTweakSo
                     handler:^(__unused UIAlertAction *action) {
             LCUpdaterTweaksViewController *controller = weakSelf;
             NSError *error = nil;
-            if ([[LCUpdaterTweakManager sharedManager]
-                    setItem:disabled enabled:YES error:&error]) {
+            BOOL enabledOK = [[LCUpdaterTweakManager sharedManager]
+                setItem:disabled enabled:YES error:&error];
+            if (resolved) { resolved(); }
+            if (enabledOK) {
                 LCUpdaterNotifyHaptic(YES);
                 [controller reload];
                 [controller showImportFinishedForItems:@[disabled]];
@@ -19665,23 +19867,33 @@ static UIContextMenuConfiguration *LCUpdaterTweakSourceCopyMenu(LCUpdaterTweakSo
             }
         }]];
     }
-    if (source) {
+    if (enabledSource) {
         [card addAction:[UIAlertAction
             actionWithTitle:LCLocalized(@"Check for Updates")
                       style:UIAlertActionStyleDefault
                     handler:^(__unused UIAlertAction *action) {
-            [weakSelf checkUpdateForItem:primary];
+            if (resolved) { resolved(); }
+            [weakSelf checkUpdateForItem:enabled];
         }]];
     }
-    if (!source && bind &&
+    if (!enabledSource && !disabledSource && bind &&
         action != LCUpdaterDuplicateImportEnableExisting) {
         [card addAction:[UIAlertAction
             actionWithTitle:LCLocalized(@"Save Update Source")
                       style:UIAlertActionStyleDefault
                     handler:^(__unused UIAlertAction *action) {
+            if (resolved) { resolved(); }
             bind(primary);
         }]];
     }
+    [card addAction:[UIAlertAction
+        actionWithTitle:action == LCUpdaterDuplicateImportConflictPair
+            ? LCLocalized(@"Replace Enabled Copy")
+            : LCLocalized(@"Replace")
+                  style:UIAlertActionStyleDefault
+                handler:^(__unused UIAlertAction *action) {
+        replace();
+    }]];
     if (action == LCUpdaterDuplicateImportConflictPair) {
         [card addAction:[UIAlertAction
             actionWithTitle:LCLocalized(@"Delete Disabled Copy")
@@ -19689,25 +19901,23 @@ static UIContextMenuConfiguration *LCUpdaterTweakSourceCopyMenu(LCUpdaterTweakSo
                     handler:^(__unused UIAlertAction *action) {
             LCUpdaterTweaksViewController *controller = weakSelf;
             NSError *error = nil;
-            if ([[LCUpdaterTweakManager sharedManager]
-                    deleteItem:disabled error:&error]) {
+            BOOL deleted = [[LCUpdaterTweakManager sharedManager]
+                deleteItem:disabled error:&error];
+            if (resolved) { resolved(); }
+            if (deleted) {
                 LCUpdaterNotifyHaptic(YES);
                 [controller reload];
             } else {
                 [controller showError:error];
             }
         }]];
-    } else {
-        [card addAction:[UIAlertAction
-            actionWithTitle:LCLocalized(@"Replace")
-                      style:UIAlertActionStyleDefault
-                    handler:^(__unused UIAlertAction *action) {
-            replace();
-        }]];
     }
-    [card addAction:[UIAlertAction actionWithTitle:LCLocalized(@"Cancel")
-                                             style:UIAlertActionStyleCancel
-                                           handler:nil]];
+    [card addAction:[UIAlertAction
+        actionWithTitle:LCLocalized(@"Cancel")
+                  style:UIAlertActionStyleCancel
+                handler:^(__unused UIAlertAction *action) {
+        if (resolved) { resolved(); }
+    }]];
     LCUpdaterPresentResult(self, card);
 }
 - (void)proceedTweakImportNames:(NSArray<NSString *> *)names repo:(NSString *)repo {
@@ -19726,15 +19936,19 @@ static UIContextMenuConfiguration *LCUpdaterTweakSourceCopyMenu(LCUpdaterTweakSo
     [self existingCopiesForAssetName:assetName repo:repo
                              enabled:&enabled disabled:&disabled];
     if (!enabled && !disabled) {
-        [self importGitHubAsset:assetName repo:repo replaceExisting:NO];
+        [self importGitHubAsset:assetName repo:repo replaceExisting:NO
+                     targetItem:nil conflictDisabledItem:nil];
         return;
     }
     __weak typeof(self) weakSelf = self;
+    LCUpdaterTweakItem *target = enabled ?: disabled;
+    LCUpdaterTweakItem *conflict = enabled ? disabled : nil;
     [self showDuplicateImportCardForAssetName:assetName
                                       enabled:enabled
                                      disabled:disabled
                                       replace:^{
-        [weakSelf importGitHubAsset:assetName repo:repo replaceExisting:YES];
+        [weakSelf importGitHubAsset:assetName repo:repo replaceExisting:YES
+                         targetItem:target conflictDisabledItem:conflict];
     } bind:^(LCUpdaterTweakItem *item) {
         [weakSelf openSourceEditorForItems:@[item]
                                 presetKind:@"github"
@@ -19743,7 +19957,7 @@ static UIContextMenuConfiguration *LCUpdaterTweakSourceCopyMenu(LCUpdaterTweakSo
                            presetAssetName:assetName
                              presetVersion:nil
                       afterEditorDismissed:nil];
-    }];
+    } resolved:nil];
 }
 /// Cross-route / both-assets card: the user came here to
 /// import a tweak, so Import as Tweak leads when tweak assets
@@ -19815,7 +20029,11 @@ static UIContextMenuConfiguration *LCUpdaterTweakSourceCopyMenu(LCUpdaterTweakSo
         [weakSelf importGitHubAssetGuarded:names[(NSUInteger)index] repo:repo];
     });
 }
-- (void)importGitHubAsset:(NSString *)assetName repo:(NSString *)repo replaceExisting:(BOOL)replaceExisting {
+- (void)importGitHubAsset:(NSString *)assetName
+                     repo:(NSString *)repo
+          replaceExisting:(BOOL)replaceExisting
+               targetItem:(nullable LCUpdaterTweakItem *)targetItem
+     conflictDisabledItem:(nullable LCUpdaterTweakItem *)conflictDisabledItem {
     UIViewController *wait = LCUpdaterMakeWaitingCard(LCLocalized(@"Importing"), LCLocalized(@"Downloading…"));
     // Capture the folder before the block; do not read _folder
     // through weakSelf inside it. The import writes into this
@@ -19919,14 +20137,112 @@ static UIContextMenuConfiguration *LCUpdaterTweakSourceCopyMenu(LCUpdaterTweakSo
                             offer(YES);
                         });
                     };
+                    LCUpdaterTweakSource *knownSource =
+                        [LCUpdaterTweakSource sourceWithKind:@"github"];
+                    knownSource.repo = repo;
+                    knownSource.assetName = assetName;
                     if ([assetName.lowercaseString hasSuffix:@".deb"]) {
-                        // .deb installs already replace existing
-                        // copies, preserving enabled state.
-                        [[LCUpdaterTweakManager sharedManager] importDebData:data intoFolder:folder completion:finishImport];
-                    } else if (replaceExisting) {
-                        [[LCUpdaterTweakManager sharedManager] replaceDylibData:data fileName:assetName intoFolder:folder completion:^(LCUpdaterTweakItem *item, NSError *importError) {
-                            finishImport(item ? @[item] : nil, importError);
+                        // Prepare first: a bound copy (renamed
+                        // included) is the replace target, and an
+                        // unbound same-named copy — undetectable
+                        // before download — gets the duplicate /
+                        // conflict card instead of a silent
+                        // replace. A pre-download card already
+                        // authorized this replace, so it installs
+                        // straight away.
+                        [[LCUpdaterTweakManager sharedManager]
+                            prepareDebData:data
+                                intoFolder:folder
+                                targetItem:targetItem
+                                    source:knownSource
+                                   version:info.version
+                               assetSHA256:info.assetSHA256
+                                 assetName:assetName
+                                completion:^(LCUpdaterDebImportPlan *plan,
+                                             NSError *planError) {
+                            LCUpdaterTweaksViewController *page = weakSelf;
+                            if (!plan) {
+                                finishImport(nil, planError);
+                                return;
+                            }
+                            void (^install)(BOOL) =
+                                ^(BOOL deleteDisabled) {
+                                [[LCUpdaterTweakManager sharedManager]
+                                    installDebPlan:plan
+                              deleteDisabledCopies:deleteDisabled
+                                        completion:finishImport];
+                            };
+                            if (replaceExisting ||
+                                !plan.hasExistingCopies || !page) {
+                                install(NO);
+                                return;
+                            }
+                            // Hand the folder guard from the waiting
+                            // card to a holder while the duplicate
+                            // card is up, so nothing races the
+                            // pending replace.
+                            NSObject *guardHolder = [[NSObject alloc] init];
+                            LCUpdaterEndWaitingOperation(wait);
+                            if (!LCUpdaterBeginWaitingOperation(
+                                    LCUpdaterFolderGuardKey(folder),
+                                    guardHolder)) {
+                                [plan discard];
+                                LCUpdaterDismissWaitingAlert(wait, ^{
+                                    [page showErrorMessage:LCLocalized(@"Another operation is in progress. Please try again later.")];
+                                });
+                                return;
+                            }
+                            LCUpdaterDismissWaitingAlert(wait, ^{
+                                [page showDebDuplicateCardForPlan:plan
+                                    replace:^(BOOL deleteDisabled) {
+                                    [[LCUpdaterTweakManager sharedManager]
+                                        installDebPlan:plan
+                                  deleteDisabledCopies:deleteDisabled
+                                            completion:^(NSArray<LCUpdaterTweakItem *> *items,
+                                                         NSError *importError) {
+                                        LCUpdaterEndWaitingOperation(guardHolder);
+                                        finishImport(items, importError);
+                                    }];
+                                } resolved:^{
+                                    [plan discard];
+                                    LCUpdaterEndWaitingOperation(guardHolder);
+                                    [page reload];
+                                }];
+                            });
                         }];
+                    } else if (replaceExisting) {
+                        // Replace the actual matched copy (renamed
+                        // bound tweak included), preserving its
+                        // filename/state, and record this Release
+                        // in its registry entry.
+                        LCUpdaterTweakItem *target = targetItem;
+                        LCUpdaterTweakItem *conflict = conflictDisabledItem;
+                        if (!target) {
+                            LCUpdaterTweakItem *enabled = nil;
+                            LCUpdaterTweakItem *disabled = nil;
+                            [controller existingCopiesForAssetName:assetName
+                                                              repo:repo
+                                                           enabled:&enabled
+                                                          disabled:&disabled];
+                            target = enabled ?: disabled;
+                            conflict = enabled ? disabled : nil;
+                        }
+                        if (target) {
+                            [[LCUpdaterTweakManager sharedManager]
+                                replaceDylibData:data
+                                      targetItem:target
+                            conflictDisabledItem:conflict
+                                          source:knownSource
+                                         version:info.version
+                                          sha256:info.assetSHA256
+                                      completion:^(LCUpdaterTweakItem *item, NSError *importError) {
+                                finishImport(item ? @[item] : nil, importError);
+                            }];
+                        } else {
+                            [[LCUpdaterTweakManager sharedManager] importDylibData:data fileName:assetName intoFolder:folder completion:^(LCUpdaterTweakItem *item, NSError *importError) {
+                                finishImport(item ? @[item] : nil, importError);
+                            }];
+                        }
                     } else {
                         [[LCUpdaterTweakManager sharedManager] importDylibData:data fileName:assetName intoFolder:folder completion:^(LCUpdaterTweakItem *item, NSError *importError) {
                             finishImport(item ? @[item] : nil, importError);
@@ -19975,11 +20291,13 @@ static UIContextMenuConfiguration *LCUpdaterTweakSourceCopyMenu(LCUpdaterTweakSo
     LCUpdaterPresentResult(self, alert);
 }
 /// Pre-download duplicate check for a direct .dylib URL (the
-/// file name is known from the link). .deb links keep the
-/// existing replace-preserving-state install.
+/// file name is known from the link). A .deb link's inner names
+/// are unknown until extraction, so its duplicate/conflict card
+/// runs on the prepared plan after download (importFromURL:).
 - (void)importFromURLGuarded:(NSURL *)url {
     if (![url.path.lowercaseString hasSuffix:@".dylib"]) {
-        [self importFromURL:url replaceExisting:NO];
+        [self importFromURL:url replaceExisting:NO
+                 targetItem:nil conflictDisabledItem:nil];
         return;
     }
     NSString *fileName = url.lastPathComponent;
@@ -19988,15 +20306,19 @@ static UIContextMenuConfiguration *LCUpdaterTweakSourceCopyMenu(LCUpdaterTweakSo
     [self existingCopiesForAssetName:fileName repo:nil
                              enabled:&enabled disabled:&disabled];
     if (!enabled && !disabled) {
-        [self importFromURL:url replaceExisting:NO];
+        [self importFromURL:url replaceExisting:NO
+                 targetItem:nil conflictDisabledItem:nil];
         return;
     }
     __weak typeof(self) weakSelf = self;
+    LCUpdaterTweakItem *target = enabled ?: disabled;
+    LCUpdaterTweakItem *conflict = enabled ? disabled : nil;
     [self showDuplicateImportCardForAssetName:fileName
                                       enabled:enabled
                                      disabled:disabled
                                       replace:^{
-        [weakSelf importFromURL:url replaceExisting:YES];
+        [weakSelf importFromURL:url replaceExisting:YES
+                     targetItem:target conflictDisabledItem:conflict];
     } bind:^(LCUpdaterTweakItem *item) {
         [weakSelf openSourceEditorForItems:@[item]
                                 presetKind:@"direct"
@@ -20005,9 +20327,12 @@ static UIContextMenuConfiguration *LCUpdaterTweakSourceCopyMenu(LCUpdaterTweakSo
                            presetAssetName:nil
                              presetVersion:nil
                       afterEditorDismissed:nil];
-    }];
+    } resolved:nil];
 }
-- (void)importFromURL:(NSURL *)url replaceExisting:(BOOL)replaceExisting {
+- (void)importFromURL:(NSURL *)url
+      replaceExisting:(BOOL)replaceExisting
+           targetItem:(nullable LCUpdaterTweakItem *)targetItem
+ conflictDisabledItem:(nullable LCUpdaterTweakItem *)conflictDisabledItem {
     UIViewController *wait = LCUpdaterMakeWaitingCard(LCLocalized(@"Importing"), LCLocalized(@"Downloading…"));
     // Capture the folder now: _folder must not be read through weakSelf
     // inside the completion block (the compiler forbids dereferencing a
@@ -20020,7 +20345,10 @@ static UIContextMenuConfiguration *LCUpdaterTweakSourceCopyMenu(LCUpdaterTweakSo
     }
     __weak typeof(self) weakSelf = self;
     LCUpdaterPresentWaitingAlert(self, wait, ^{
-        [[LCUpdaterTweakManager sharedManager] importFromURL:url intoFolder:folder replaceExisting:replaceExisting completion:^(NSArray<LCUpdaterTweakItem *> *items, NSString *kind, NSError *error) {
+        void (^finishImport)(NSArray<LCUpdaterTweakItem *> *,
+                             NSString *, NSError *) =
+        ^(NSArray<LCUpdaterTweakItem *> *items,
+          NSString *kind, NSError *error) {
             LCUpdaterDismissWaitingAlert(wait, ^{
                 LCUpdaterTweaksViewController *controller = weakSelf;
                 if (!controller) {
@@ -20055,6 +20383,94 @@ static UIContextMenuConfiguration *LCUpdaterTweakSourceCopyMenu(LCUpdaterTweakSo
                     afterOffer();
                 }
             });
+        };
+        if ([url.path.lowercaseString hasSuffix:@".deb"]) {
+            // Download here so the prepared plan can show the
+            // duplicate/conflict card before installing — inner
+            // names (and a renamed copy bound to this .deb) are
+            // only known after extraction.
+            [[LCUpdaterSelfUpdate sharedUpdater]
+                downloadDataFromURL:url accept:@"*/*"
+                         completion:^(NSData *data, NSInteger status,
+                                      NSError *downloadError) {
+                dispatch_async(dispatch_get_main_queue(), ^{
+                    LCUpdaterTweaksViewController *controller = weakSelf;
+                    if (!controller) {
+                        LCUpdaterDismissWaitingAlert(wait, nil);
+                        return;
+                    }
+                    if (downloadError || status >= 400 || !data.length) {
+                        finishImport(nil, @"deb",
+                            downloadError ?: [NSError
+                                errorWithDomain:@"LCAppUpdater.Tweaks"
+                                           code:1
+                                       userInfo:@{NSLocalizedDescriptionKey:
+                                           LCLocalizedFormat(@"Download failed (HTTP %ld).", (long)status)}]);
+                        return;
+                    }
+                    LCUpdaterTweakSource *knownSource =
+                        [LCUpdaterTweakSource sourceWithKind:@"deb"];
+                    knownSource.urlString = url.absoluteString;
+                    [[LCUpdaterTweakManager sharedManager]
+                        prepareDebData:data
+                            intoFolder:folder
+                            targetItem:targetItem
+                                source:knownSource
+                               version:nil
+                           assetSHA256:nil
+                             assetName:url.lastPathComponent
+                            completion:^(LCUpdaterDebImportPlan *plan,
+                                         NSError *planError) {
+                        LCUpdaterTweaksViewController *page = weakSelf;
+                        if (!plan) {
+                            finishImport(nil, @"deb", planError);
+                            return;
+                        }
+                        if (!plan.hasExistingCopies || !page) {
+                            [[LCUpdaterTweakManager sharedManager]
+                                installDebPlan:plan
+                          deleteDisabledCopies:NO
+                                    completion:^(NSArray<LCUpdaterTweakItem *> *items,
+                                                 NSError *error) {
+                                finishImport(items, @"deb", error);
+                            }];
+                            return;
+                        }
+                        NSObject *guardHolder = [[NSObject alloc] init];
+                        LCUpdaterEndWaitingOperation(wait);
+                        if (!LCUpdaterBeginWaitingOperation(
+                                LCUpdaterFolderGuardKey(folder),
+                                guardHolder)) {
+                            [plan discard];
+                            LCUpdaterDismissWaitingAlert(wait, ^{
+                                [page showErrorMessage:LCLocalized(@"Another operation is in progress. Please try again later.")];
+                            });
+                            return;
+                        }
+                        LCUpdaterDismissWaitingAlert(wait, ^{
+                            [page showDebDuplicateCardForPlan:plan
+                                replace:^(BOOL deleteDisabled) {
+                                [[LCUpdaterTweakManager sharedManager]
+                                    installDebPlan:plan
+                              deleteDisabledCopies:deleteDisabled
+                                        completion:^(NSArray<LCUpdaterTweakItem *> *items,
+                                                     NSError *error) {
+                                    LCUpdaterEndWaitingOperation(guardHolder);
+                                    finishImport(items, @"deb", error);
+                                }];
+                            } resolved:^{
+                                [plan discard];
+                                LCUpdaterEndWaitingOperation(guardHolder);
+                                [page reload];
+                            }];
+                        });
+                    }];
+                });
+            }];
+            return;
+        }
+        [[LCUpdaterTweakManager sharedManager] importFromURL:url intoFolder:folder targetItem:targetItem replaceExisting:replaceExisting completion:^(NSArray<LCUpdaterTweakItem *> *items, NSString *kind, NSError *error) {
+            finishImport(items, kind, error);
         }];
     }, ^{
         // Waiting card never presented: work did not start.

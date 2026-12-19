@@ -177,6 +177,42 @@ int main(void) {
                 LCUpdaterDuplicateImportConflictPair,
             @"duplicate import verdict for every folder state");
 
+        // Replace target: conflict pair replaces the enabled (live)
+        // copy, never only the disabled one; disabled-only keeps
+        // its disabled state.
+        failures += LCExpect(
+            LCUpdaterExistingCopyTargetForState(NO, NO) ==
+                LCUpdaterExistingCopyTargetNone &&
+            LCUpdaterExistingCopyTargetForState(YES, NO) ==
+                LCUpdaterExistingCopyTargetEnabled &&
+            LCUpdaterExistingCopyTargetForState(NO, YES) ==
+                LCUpdaterExistingCopyTargetDisabled &&
+            LCUpdaterExistingCopyTargetForState(YES, YES) ==
+                LCUpdaterExistingCopyTargetConflictEnabled,
+            @"existing-copy replace target for every folder state");
+
+        // Bound .deb mapping: single dylib, name match, renamed
+        // bound tweak (exactly one unmatched inner name), and the
+        // ambiguous case that must refuse instead of twinning.
+        failures += LCExpect(
+            LCUpdaterDebBoundTargetIndex(@[@"Inner.dylib"], @"Renamed.dylib",
+                                         @[@NO]) == 0 &&
+            LCUpdaterDebBoundTargetIndex(
+                @[@"A.dylib", @"B.dylib"], @"b.DYLIB",
+                @[@YES, @YES]) == 1 &&
+            LCUpdaterDebBoundTargetIndex(
+                @[@"A.dylib", @"Inner.dylib"], @"Renamed.dylib",
+                @[@YES, @NO]) == 1 &&
+            LCUpdaterDebBoundTargetIndex(
+                @[@"A.dylib", @"Inner.dylib"], @"Renamed.dylib",
+                @[@NO, @NO]) == -2 &&
+            LCUpdaterDebBoundTargetIndex(
+                @[@"A.dylib", @"B.dylib"], @"Renamed.dylib",
+                @[@YES, @YES]) == -2 &&
+            LCUpdaterDebBoundTargetIndex(@[@"A.dylib"], nil, @[@NO]) == -1 &&
+            LCUpdaterDebBoundTargetIndex(@[], @"Renamed.dylib", @[]) == -1,
+            @"bound .deb target mapping incl. renamed and ambiguous");
+
         if (failures) {
             fprintf(stderr, "%d failure(s)\n", failures);
             return 1;

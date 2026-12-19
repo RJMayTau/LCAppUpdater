@@ -101,4 +101,34 @@ LCUpdaterDuplicateImportAction LCUpdaterDuplicateImportActionForState(
     BOOL disabledCopyExists,
     BOOL boundToUpdateSource);
 
+/// Which existing copy a replace installs over. The enabled copy
+/// is the live tweak: a conflict pair replaces it (the disabled
+/// copy is named to the user, never silently updated alone while
+/// the enabled copy keeps loading stale bytes); a disabled-only
+/// copy is replaced in place, preserving the disabled state.
+typedef NS_ENUM(NSInteger, LCUpdaterExistingCopyTarget) {
+    LCUpdaterExistingCopyTargetNone = 0,
+    LCUpdaterExistingCopyTargetEnabled,
+    LCUpdaterExistingCopyTargetDisabled,
+    /// Both copies exist: replace the enabled one.
+    LCUpdaterExistingCopyTargetConflictEnabled,
+};
+LCUpdaterExistingCopyTarget LCUpdaterExistingCopyTargetForState(
+    BOOL enabledCopyExists,
+    BOOL disabledCopyExists);
+
+/// Which extracted .dylib of a .deb belongs to an already-bound
+/// (possibly renamed) tweak, so a replace lands on that file
+/// instead of creating a twin under the archive's inner name.
+/// `nameMatchExists` parallels `extractedNames`: YES when some
+/// folder item already carries that inner name. Returns the
+/// extracted index, -1 when there is no bound tweak, or -2 when
+/// the mapping is ambiguous (several unmatched dylibs and none
+/// carries the bound name) — the caller must refuse rather than
+/// guess and twin. Pure.
+NSInteger LCUpdaterDebBoundTargetIndex(
+    NSArray<NSString *> *_Nullable extractedNames,
+    NSString *_Nullable boundDisplayName,
+    NSArray<NSNumber *> *_Nullable nameMatchExists);
+
 NS_ASSUME_NONNULL_END

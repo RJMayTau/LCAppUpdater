@@ -721,6 +721,24 @@ int main(void) {
     failures += LCExpect(rootWrittenInsideReal && rootLookupOK && rootPruneOK,
                          @"trusted backup root symlink is canonicalized for create, lookup, read, and prune");
 
+    // Case-only rename: registry lookup finds the case variant,
+    // exact key wins, ambiguous variants never guess, and the
+    // enabled/disabled conflict keys stay distinct.
+    NSDictionary *registry = @{@"Foo.dylib": @1,
+                               @"Bar.dylib.disabled": @2};
+    failures += LCExpect(
+        [LCUpdaterRegistryKeyForPath(registry, @"Foo.dylib")
+            isEqualToString:@"Foo.dylib"] &&
+        [LCUpdaterRegistryKeyForPath(registry, @"foo.DYLIB")
+            isEqualToString:@"Foo.dylib"] &&
+        [LCUpdaterRegistryKeyForPath(registry, @"bar.dylib.DISABLED")
+            isEqualToString:@"Bar.dylib.disabled"] &&
+        LCUpdaterRegistryKeyForPath(registry, @"Bar.dylib") == nil &&
+        LCUpdaterRegistryKeyForPath(registry, @"Missing.dylib") == nil &&
+        LCUpdaterRegistryKeyForPath(
+            @{@"Foo.dylib": @1, @"foo.dylib": @2}, @"FOO.dylib") == nil,
+        @"registry key case-only lookup");
+
     [fm removeItemAtPath:tempRoot error:nil];
     return failures == 0 ? 0 : 1;
 }

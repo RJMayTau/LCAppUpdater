@@ -27,7 +27,37 @@ int main(void) {
         CHECK([[LCUpdaterUILocale() localeIdentifier] hasPrefix:@"en"],
               "English locale");
 
+        // Structured own errors re-render after a language switch:
+        // key + numeric argument, and a wrapped system error.
+        NSError *http = LCUpdaterStructuredError(
+            @"LCAppUpdater.AppDownloads", 1,
+            @"Download failed (HTTP %ld).", @[@404]);
+        CHECK([LCUpdaterLocalizedErrorMessage(http) isEqualToString:
+               @"Download failed (HTTP 404)."],
+              "structured HTTP English");
+        NSError *wrapped = LCUpdaterStructuredError(
+            @"LCAppUpdater", 3,
+            @"Could not re-fetch this wrapped source without its signature. %@",
+            @[offline]);
+        CHECK([LCUpdaterLocalizedErrorMessage(wrapped) isEqualToString:
+               @"Could not re-fetch this wrapped source without its signature. The Internet connection appears to be offline."],
+              "structured wrapped English");
+        CHECK([LCUpdaterRenderLocalizedMessageKey(
+                   @"Using cache. %@", @[http]) isEqualToString:
+               @"Using cache. Download failed (HTTP 404)."],
+              "render Using cache English");
+
         [defaults setObject:@"zh-CN" forKey:LCUpdaterLanguageDefaultsKey];
+        CHECK([LCUpdaterLocalizedErrorMessage(http) isEqualToString:
+               @"下载失败（HTTP 404）。"],
+              "structured HTTP re-renders Chinese");
+        CHECK([LCUpdaterLocalizedErrorMessage(wrapped) isEqualToString:
+               @"无法在去除签名后重新获取此包装源。似乎已断开与互联网的连接。"],
+              "structured wrapped re-renders Chinese");
+        CHECK([LCUpdaterRenderLocalizedMessageKey(
+                   @"Using cache. %@", @[http]) isEqualToString:
+               @"已使用缓存。下载失败（HTTP 404）。"],
+              "render Using cache Chinese, detail kept");
         CHECK([LCUpdaterLocalizedErrorMessage(offline) isEqualToString:
                @"似乎已断开与互联网的连接。"], "offline Chinese");
         CHECK([[LCUpdaterUILocale() localeIdentifier] hasPrefix:@"zh"],

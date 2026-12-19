@@ -58,6 +58,9 @@ BOOL LCUpdaterBetaChannelEnabled(void);
 + (void)noteGitHubRateLimited;
 /// Message for a skipped check, with the remaining minutes.
 + (NSString *)gitHubRateLimitMessage;
+/// Structured form of the same message: re-renders after a UI
+/// language switch when stored as a source/download error.
++ (NSError *)gitHubRateLimitError;
 /// YES when a GitHub API response says "rate limit": a Retry-After header,
 /// or "rate limit" in the API's error message (parsed from the raw body).
 /// A bare 403 does not count. Shared with the source list, which used to

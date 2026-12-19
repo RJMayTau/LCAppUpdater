@@ -175,6 +175,10 @@ BOOL LCVersionsAreComparable(NSString * _Nullable a, NSString * _Nullable b);
 /// current-language message rather than showing stale language.
 @property (nonatomic, strong, nullable) NSError *error;
 @property (nonatomic, copy, nullable) NSString *errorMessageKey;
+/// Arguments for errorMessageKey when it is a format key with its
+/// own values (not the %@-for-error form): NSString / NSNumber /
+/// NSError, re-rendered with the key after a language switch.
+@property (nonatomic, copy, nullable) NSArray *errorMessageArguments;
 @property (nonatomic, assign) BOOL usedCache;
 @property (nonatomic, strong, nullable) NSDate *lastRefresh;
 /// Source health: last successful fetch (or cache write) and last

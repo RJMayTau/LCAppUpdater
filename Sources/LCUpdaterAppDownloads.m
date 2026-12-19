@@ -155,8 +155,15 @@ static NSString *LCUpdaterSHA256OfFileAtPath(NSString *path) {
     return hex;
 }
 
-static NSError *LCUpdaterDownloadError(NSString *message) {
-    return [NSError errorWithDomain:@"LCAppUpdater.AppDownloads" code:1 userInfo:@{NSLocalizedDescriptionKey: message ?: LCLocalized(@"Download Failed")}];
+/// Structured download error: key + arguments ride in userInfo so
+/// a failed download's message re-renders after a UI language
+/// switch instead of degrading to "Unknown Error".
+static NSError *LCUpdaterDownloadErrorWithKey(NSString *messageKey,
+                                              NSArray *arguments) {
+    return LCUpdaterStructuredError(@"LCAppUpdater.AppDownloads", 1,
+                                    messageKey.length ? messageKey
+                                                      : @"Download Failed",
+                                    arguments);
 }
 
 static NSString *LCUpdaterFormatRetryDate(NSDate *date) {
@@ -448,7 +455,11 @@ static NSError *LCUpdaterDownloadCancelledError(void); // defined with the deleg
 /// YES while the async verification pass (S7) owns the download's
 /// completion: didCompleteWithError: and pause/cancel defer to it.
 @property (nonatomic, assign) BOOL verifying;
-@property (nonatomic, copy, nullable) NSString *finishErrorMessage;
+/// Structured failure recorded by didFinishDownloadingToURL: /
+/// verification, completed by didCompleteWithError:. An NSError
+/// (not a pre-localized string) so it re-renders in the UI
+/// language current at completion / relocalization time.
+@property (nonatomic, strong, nullable) NSError *finishError;
 /// YES while cancelByProducingResumeData: is in flight: the session
 /// also calls didCompleteWithError: for that cancel, which must not
 /// finalize the download — the resume-data block owns the transition.
@@ -747,7 +758,7 @@ willPerformHTTPRedirection:(NSHTTPURLResponse *)response
             LCUpdaterEvaluateArchiveDownloadURL(request.URL, download.sourceURL, download.sourceIsGitHub);
         if (!policy.allowed) {
             dispatch_sync(_queue, ^{
-                download.finishErrorMessage = LCLocalized(@"Download unavailable");
+                download.finishError = LCUpdaterDownloadErrorWithKey(@"Download unavailable", nil);
             });
             completionHandler(nil);
             return;
@@ -913,17 +924,18 @@ willPerformHTTPRedirection:(NSHTTPURLResponse *)response
             if (!download.errorMessage.length) {
                 continue;
             }
-            // Foreign errors re-map; our own carry a description
-            // localized at creation, so they fall back to the
-            // stored key / a generic current-language message.
-            NSString *detail = nil;
-            if (download.error &&
-                ![download.error.domain hasPrefix:@"LCAppUpdater"]) {
-                detail = LCUpdaterLocalizedErrorMessage(download.error);
-            }
+            // Structured own errors and foreign (system) errors
+            // both re-render in the current language; the stored
+            // key + arguments cover failures with no error object.
+            // Only a truly unstructured message degrades to the
+            // generic current-language text.
+            NSString *detail = download.error
+                ? LCUpdaterLocalizedErrorMessage(download.error) : nil;
             download.errorMessage = detail.length ? detail
                 : download.errorMessageKey.length
-                    ? LCLocalized(download.errorMessageKey)
+                    ? LCUpdaterRenderLocalizedMessageKey(
+                          download.errorMessageKey,
+                          download.errorMessageArguments)
                     : LCLocalized(@"Unknown Error");
         }
     });
@@ -1231,7 +1243,19 @@ willPerformHTTPRedirection:(NSHTTPURLResponse *)response
         download.state = ([error.domain isEqualToString:@"LCAppUpdater.AppDownloads"] && error.code == -999)
             ? LCUpdaterAppDownloadStateCancelled : LCUpdaterAppDownloadStateFailed;
         download.error = error;
-        download.errorMessageKey = nil;
+        // Keep the structured form alongside the rendered text:
+        // relocalization re-renders from error / key + arguments,
+        // never from the frozen errorMessage.
+        id structuredKey =
+            error.userInfo[LCUpdaterErrorMessageKeyUserInfoKey];
+        id structuredArguments =
+            error.userInfo[LCUpdaterErrorMessageArgumentsUserInfoKey];
+        download.errorMessageKey =
+            [structuredKey isKindOfClass:[NSString class]]
+                ? structuredKey : nil;
+        download.errorMessageArguments =
+            [structuredArguments isKindOfClass:[NSArray class]]
+                ? structuredArguments : nil;
         download.errorMessage = LCUpdaterLocalizedErrorMessage(error);
         if (download.state == LCUpdaterAppDownloadStateCancelled) {
             [_downloads removeObject:download];
@@ -1274,7 +1298,7 @@ willPerformHTTPRedirection:(NSHTTPURLResponse *)response
     if (!policy.allowed || !identity.isValid || key.length == 0) {
         NSString *messageKey = policy.allowed ? @"Archive source information is missing." : @"Download unavailable";
         NSString *message = LCLocalized(messageKey);
-        NSError *error = LCUpdaterDownloadError(message);
+        NSError *error = LCUpdaterDownloadErrorWithKey(messageKey, nil);
         LCUpdaterAppDownload *failed = [[LCUpdaterAppDownload alloc] init];
         failed.appName = request.appName;
         failed.bundleIdentifier = request.bundleIdentifier;
@@ -1290,8 +1314,10 @@ willPerformHTTPRedirection:(NSHTTPURLResponse *)response
         failed.expectedSize = LCUpdaterNormalizedDeclaredSize(request.expectedSize);
         failed.expectedSHA256 = LCUpdaterNormalizedDeclaredSHA256(request.expectedSHA256);
         failed.state = LCUpdaterAppDownloadStateFailed;
+        failed.error = error;
         failed.errorMessage = message;
         failed.errorMessageKey = messageKey;
+        failed.errorMessageArguments = nil;
         if (completion) {
             dispatch_async(dispatch_get_main_queue(), ^{
                 completion(failed, nil, error);
@@ -1418,7 +1444,7 @@ willPerformHTTPRedirection:(NSHTTPURLResponse *)response
     NSString *provenanceKey = [self provenanceKeyForIdentity:identity];
     if (!identity.isValid || provenanceKey.length == 0) {
         [self completeDownload:download archivedFileURL:nil
-                         error:LCUpdaterDownloadError(LCLocalized(@"Download unavailable"))];
+                         error:LCUpdaterDownloadErrorWithKey(@"Download unavailable", nil)];
         return;
     }
     NSURLSessionDownloadTask *task = nil;
@@ -1432,7 +1458,7 @@ willPerformHTTPRedirection:(NSHTTPURLResponse *)response
         [self clearResumeDataForDownload:download];
         download.resumeFileName = nil;
         [self completeDownload:download archivedFileURL:nil
-                         error:LCUpdaterDownloadError(LCLocalized(@"The download link is no longer usable. Start the download again from its source."))];
+                         error:LCUpdaterDownloadErrorWithKey(@"The download link is no longer usable. Start the download again from its source.", nil)];
         return;
     }
     if (resumeData.length) {
@@ -1447,7 +1473,7 @@ willPerformHTTPRedirection:(NSHTTPURLResponse *)response
             download.resumeFileName = nil;
             if (redactedURL) {
                 [self completeDownload:download archivedFileURL:nil
-                                 error:LCUpdaterDownloadError(LCLocalized(@"The download link is no longer usable. Start the download again from its source."))];
+                                 error:LCUpdaterDownloadErrorWithKey(@"The download link is no longer usable. Start the download again from its source.", nil)];
                 return;
             }
             task = [_session downloadTaskWithRequest:[self requestForURL:download.remoteURL]];
@@ -1539,6 +1565,8 @@ willPerformHTTPRedirection:(NSHTTPURLResponse *)response
         download.errorMessage = nil;
         download.error = nil;
         download.errorMessageKey = nil;
+        download.errorMessageArguments = nil;
+        download.finishError = nil;
         // Re-register: failed downloads left _byURL in completeDownload:,
         // and a resumed download must be findable again (a second
         // downloadApp: for the same URL attaches instead of duplicating).
@@ -1760,7 +1788,8 @@ willPerformHTTPRedirection:(NSHTTPURLResponse *)response
 #pragma mark - Session delegate
 
 static NSError *LCUpdaterDownloadCancelledError(void) {
-    return [NSError errorWithDomain:@"LCAppUpdater.AppDownloads" code:-999 userInfo:@{NSLocalizedDescriptionKey: LCLocalized(@"Cancelled")}];
+    return LCUpdaterStructuredError(@"LCAppUpdater.AppDownloads", -999,
+                                    @"Cancelled", nil);
 }
 
 - (void)URLSession:(__unused NSURLSession *)session
@@ -1813,13 +1842,13 @@ didFinishDownloadingToURL:(NSURL *)location {
         // here — never archive it as an IPA.
         NSHTTPURLResponse *http = [downloadTask.response isKindOfClass:[NSHTTPURLResponse class]] ? (NSHTTPURLResponse *)downloadTask.response : nil;
         if (http && http.statusCode >= 400) {
-            download.finishErrorMessage = LCLocalizedFormat(@"Download failed (HTTP %ld).", (long)http.statusCode);
+            download.finishError = LCUpdaterDownloadErrorWithKey(@"Download failed (HTTP %ld).", @[@(http.statusCode)]);
             return;
         }
         NSDictionary *attrs = [fm attributesOfItemAtPath:location.path error:nil];
         int64_t size = [(NSNumber *)attrs[NSFileSize] longLongValue];
         if (size <= 0) {
-            download.finishErrorMessage = LCLocalized(@"The download finished but no file was received.");
+            download.finishError = LCUpdaterDownloadErrorWithKey(@"The download finished but no file was received.", nil);
             return;
         }
         // ZIP magic: an IPA is a ZIP. This catches HTML error pages
@@ -1828,23 +1857,23 @@ didFinishDownloadingToURL:(NSURL *)location {
         NSData *magic = [handle readDataOfLength:4];
         [handle closeFile];
         if (magic.length < 2 || ((const char *)magic.bytes)[0] != 'P' || ((const char *)magic.bytes)[1] != 'K') {
-            download.finishErrorMessage = LCLocalized(@"The download is not a valid IPA file (it may be a login or error page). Not saved.");
+            download.finishError = LCUpdaterDownloadErrorWithKey(@"The download is not a valid IPA file (it may be a login or error page). Not saved.", nil);
             return;
         }
         NSNumber *declaredSize = LCUpdaterNormalizedDeclaredSize(download.expectedSize);
         if (declaredSize && size != declaredSize.longLongValue) {
-            download.finishErrorMessage = LCLocalized(@"The download size does not match what the source declared. Not saved.");
+            download.finishError = LCUpdaterDownloadErrorWithKey(@"The download size does not match what the source declared. Not saved.", nil);
             return;
         }
         NSString *dir = [self archiveDirectory];
         if (![fm createDirectoryAtPath:dir withIntermediateDirectories:YES attributes:nil error:nil]) {
-            download.finishErrorMessage = LCLocalized(@"Could not create the download directory.");
+            download.finishError = LCUpdaterDownloadErrorWithKey(@"Could not create the download directory.", nil);
             return;
         }
         LCUpdaterArchiveIdentity *identity = [self identityForDownload:download];
         NSString *fileName = identity.isValid ? [identity slotFileName] : nil;
         if (fileName.length == 0) {
-            download.finishErrorMessage = LCLocalized(@"Download unavailable");
+            download.finishError = LCUpdaterDownloadErrorWithKey(@"Download unavailable", nil);
             return;
         }
         NSString *staged = [[dir stringByAppendingPathComponent:fileName] stringByAppendingString:@".part"];
@@ -1854,7 +1883,7 @@ didFinishDownloadingToURL:(NSURL *)location {
             LCUpdaterRemoveContainedRegularFile(staged, dir, nil);
         }
         if (![fm moveItemAtPath:location.path toPath:staged error:nil]) {
-            download.finishErrorMessage = LCLocalized(@"Could not save the downloaded IPA file.");
+            download.finishError = LCUpdaterDownloadErrorWithKey(@"Could not save the downloaded IPA file.", nil);
             return;
         }
         download.stagedPath = staged;
@@ -1911,16 +1940,18 @@ didFinishDownloadingToURL:(NSURL *)location {
         BOOL protectedDestination =
             [commitError.domain isEqualToString:LCUpdaterArchiveStoreErrorDomain] &&
             commitError.code == LCUpdaterArchiveStoreErrorDestinationProtected;
-        NSString *failure = protectedDestination
-            ? LCLocalized(@"This IPA is still install-protected, so the new download did not overwrite it. Try again after installation finishes.")
-            : LCLocalized(@"The download does not match the source's declared size or SHA-256. Not saved.");
+        NSString *failureKey = protectedDestination
+            ? @"This IPA is still install-protected, so the new download did not overwrite it. Try again after installation finishes."
+            : @"The download does not match the source's declared size or SHA-256. Not saved.";
         if (protectedDestination) {
             LCUpdaterLog(@"Download commit refused (install-protected destination): %@ %@",
                          download.appName, download.version);
         }
         LCUpdaterRemoveContainedRegularFile(staged, archiveDir, nil);
-        download.finishErrorMessage = failure;
-        [self completeDownload:download archivedFileURL:nil error:LCUpdaterDownloadError(failure)];
+        download.finishError =
+            LCUpdaterDownloadErrorWithKey(failureKey, nil);
+        [self completeDownload:download archivedFileURL:nil
+                         error:download.finishError];
         return;
     }
     download.verifiedArchivePath = dest;
@@ -1953,9 +1984,9 @@ didCompleteWithError:(nullable NSError *)error {
             }
             return; // otherwise the resume-data block owns the transition
         }
-        if (download.finishErrorMessage.length) {
+        if (download.finishError) {
             [self completeDownload:download archivedFileURL:nil
-                             error:LCUpdaterDownloadError(download.finishErrorMessage)];
+                             error:download.finishError];
             return;
         }
         if (error) {
@@ -1963,11 +1994,17 @@ didCompleteWithError:(nullable NSError *)error {
                 [self completeDownload:download archivedFileURL:nil error:LCUpdaterDownloadCancelledError()];
             } else {
                 NSHTTPURLResponse *http = [task.response isKindOfClass:[NSHTTPURLResponse class]] ? (NSHTTPURLResponse *)task.response : nil;
-                NSString *message = LCUpdaterLocalizedErrorMessage(error);
-                if (http && http.statusCode >= 400) {
-                    message = LCLocalizedFormat(@"Download failed (HTTP %ld).", (long)http.statusCode);
-                }
-                [self completeDownload:download archivedFileURL:nil error:LCUpdaterDownloadError(message)];
+                // HTTP specifics as a structured error; otherwise
+                // the original (system) error itself, unwrapped, so
+                // relocalization re-maps it instead of freezing the
+                // text rendered here.
+                NSError *failure = (http && http.statusCode >= 400)
+                    ? LCUpdaterDownloadErrorWithKey(
+                          @"Download failed (HTTP %ld).",
+                          @[@(http.statusCode)])
+                    : error;
+                [self completeDownload:download archivedFileURL:nil
+                                 error:failure];
             }
             return;
         }
@@ -1976,7 +2013,7 @@ didCompleteWithError:(nullable NSError *)error {
             download.resumeFileName = nil;
             [self completeDownload:download archivedFileURL:[NSURL fileURLWithPath:download.verifiedArchivePath] error:nil];
         } else {
-            [self completeDownload:download archivedFileURL:nil error:LCUpdaterDownloadError(LCLocalized(@"The download finished but no file was received."))];
+            [self completeDownload:download archivedFileURL:nil error:LCUpdaterDownloadErrorWithKey(@"The download finished but no file was received.", nil)];
         }
     });
 }
@@ -2158,7 +2195,7 @@ didCompleteWithError:(nullable NSError *)error {
         if (!identity.isValid) {
             if (completion) {
                 dispatch_async(dispatch_get_main_queue(), ^{
-                    completion(nil, NO, LCUpdaterDownloadError(LCLocalized(@"Download unavailable")));
+                    completion(nil, NO, LCUpdaterDownloadErrorWithKey(@"Download unavailable", nil));
                 });
             }
             return;

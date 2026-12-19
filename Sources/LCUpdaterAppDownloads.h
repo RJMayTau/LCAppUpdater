@@ -88,6 +88,9 @@ typedef NS_ENUM(NSInteger, LCUpdaterAppDownloadState) {
 /// localization key of a literal message. See LCSourceStatus.
 @property (nonatomic, strong, nullable) NSError *error;
 @property (nonatomic, copy, nullable) NSString *errorMessageKey;
+/// Arguments for errorMessageKey (NSString / NSNumber / NSError),
+/// re-rendered with the key after a language switch.
+@property (nonatomic, copy, nullable) NSArray *errorMessageArguments;
 @property (nonatomic, strong, nullable) NSURL *archivedFileURL; // set when finished
 @property (nonatomic, assign, readonly) BOOL canResume;
 @property (nonatomic, assign, readonly) double progress; // 0..1, -1 when unknown

@@ -52,6 +52,15 @@ FOUNDATION_EXPORT BOOL LCUpdaterTweakAutoMatchShouldRecordRemoteSHA(
     NSString * _Nullable installedPayloadSHA,
     NSString * _Nullable remotePayloadSHA);
 
+/// Registry key for a Tweaks-relative path: the exact key when
+/// present, else a case-only variant (the file was renamed with
+/// only letter case changed, on a case-insensitive filesystem),
+/// else nil. Exact wins so a conflict pair's enabled/disabled
+/// keys never collapse into each other. Pure.
+FOUNDATION_EXPORT NSString * _Nullable LCUpdaterRegistryKeyForPath(
+    NSDictionary * _Nullable registry,
+    NSString * _Nullable relativePath);
+
 /// Normalizes a Tweaks-relative path into a backup key. A disabled .dylib
 /// shares the enabled file's backup; folder paths are left unchanged.
 /// Invalid relative paths return an empty string.

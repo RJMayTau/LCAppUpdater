@@ -536,6 +536,7 @@ static NSString * const kUnlockedSourcesKey = @"LCAppUpdaterUnlockedSources";
     status.errorMessage = nil;
     status.error = nil;
     status.errorMessageKey = nil;
+    status.errorMessageArguments = nil;
     status.usedCache = NO;
     return status;
 }
@@ -548,6 +549,7 @@ static NSString * const kUnlockedSourcesKey = @"LCAppUpdaterUnlockedSources";
     status.errorMessage = nil;
     status.error = nil;
     status.errorMessageKey = nil;
+    status.errorMessageArguments = nil;
     status.usedCache = NO;
     return status;
 }
@@ -900,6 +902,14 @@ static NSString * const kUnlockedSourcesKey = @"LCAppUpdaterUnlockedSources";
 
 - (NSError *)errorWithCode:(NSInteger)code message:(NSString *)message {
     return [NSError errorWithDomain:@"LCAppUpdater" code:code userInfo:@{NSLocalizedDescriptionKey: message ?: LCLocalized(@"Unknown Error")}];
+}
+/// Structured variant: key + arguments re-render after a UI
+/// language switch (see LCUpdaterStructuredError).
+- (NSError *)errorWithCode:(NSInteger)code
+                messageKey:(NSString *)messageKey
+                 arguments:(nullable NSArray *)arguments {
+    return LCUpdaterStructuredError(@"LCAppUpdater", code,
+                                    messageKey, arguments);
 }
 
 - (NSError *)addJSONSourceURLString:(NSString *)raw {
@@ -1429,29 +1439,47 @@ static NSString * const kSourceHealthDefaultsKey =
 - (void)setErrorForStatus:(LCSourceStatus *)status
                     error:(nullable NSError *)error
                messageKey:(nullable NSString *)messageKey {
+    [self setErrorForStatus:status error:error messageKey:messageKey
+                  arguments:nil];
+}
+- (void)setErrorForStatus:(LCSourceStatus *)status
+                    error:(nullable NSError *)error
+               messageKey:(nullable NSString *)messageKey
+                arguments:(nullable NSArray *)arguments {
     status.error = error;
     status.errorMessageKey = messageKey;
+    status.errorMessageArguments = arguments;
     status.errorMessage = [self renderedErrorMessageForStatus:status
                                                  relocalizing:NO];
 }
 - (nullable NSString *)renderedErrorMessageForStatus:(LCSourceStatus *)status
                                         relocalizing:(BOOL)relocalizing {
-    // Our own errors carry a description localized at creation;
-    // re-mapping one after a language switch would just return
-    // that stale text, so only foreign (system/network) errors
-    // re-map. Own-error detail is dropped on a switch, keeping
-    // the key's message; the initial render keeps it.
+    // Structured own errors and foreign (system/network) errors
+    // both re-render in the current language, so the detail is
+    // never dropped on a switch. Only an unstructured own error
+    // (description frozen at creation, no structured form) is
+    // dropped while relocalizing, keeping the key's message; the
+    // initial render keeps it.
     NSString *detail = nil;
+    BOOL structured = [status.error.userInfo[
+        LCUpdaterErrorMessageKeyUserInfoKey] isKindOfClass:[NSString class]];
     if (status.error &&
-        !(relocalizing &&
+        !(relocalizing && !structured &&
           [status.error.domain hasPrefix:@"LCAppUpdater"])) {
         detail = LCUpdaterLocalizedErrorMessage(status.error);
     }
     NSString *key = status.errorMessageKey;
-    if (key.length && [key containsString:@"%@"]) {
+    if (key.length && [key containsString:@"%@"] &&
+        !status.errorMessageArguments.count) {
+        // The %@-for-error form ("Using cache. %@"): the detail is
+        // the argument, re-rendered above in the current language.
         return detail.length
             ? LCLocalizedFormat(key, detail)
             : LCLocalized(@"Using cache.");
+    }
+    if (key.length && status.errorMessageArguments.count) {
+        return LCUpdaterRenderLocalizedMessageKey(
+            key, status.errorMessageArguments);
     }
     if (detail.length) {
         return detail;
@@ -2155,7 +2183,9 @@ static NSString * const kSourceHealthDefaultsKey =
     BOOL fromCache = NO;
     NSURL *cacheURL = [self cacheFileURLForJSONSource:url];
     if (response && response.statusCode >= 400) {
-        error = [self errorWithCode:response.statusCode message:[NSString stringWithFormat:@"HTTP %ld", (long)response.statusCode]];
+        error = [self errorWithCode:response.statusCode
+                         messageKey:@"HTTP %ld"
+                          arguments:@[@(response.statusCode)]];
         data = nil;
     }
     if (!data.length || error) {
@@ -2178,7 +2208,9 @@ static NSString * const kSourceHealthDefaultsKey =
     // pre-decode bytes: decrypted plaintext is never written to cache.
     NSURL *currentURL = url;
     NSData *rawDataForCache = nil;
-    NSString *decodeFailure = nil;
+    // Structured, so the message (and a "Using cache. %@" detail
+    // built from it) re-renders after a language switch.
+    NSError *decodeFailure = nil;
     BOOL decodedOK = NO;
     for (int attempt = 0; attempt < 3 && data.length; attempt++) {
         NSData *decoded = nil; NSURL *refetch = nil; NSString *decodeError = nil;
@@ -2190,9 +2222,11 @@ static NSString * const kSourceHealthDefaultsKey =
                 // empty source as a success. When the cache was reached
                 // because the network fetch failed, that failure is the
                 // real cause — report it, not the wrapper.
-                decodeFailure = (fromCache && LCUpdaterLocalizedErrorMessage(error).length)
-                    ? LCUpdaterLocalizedErrorMessage(error)
-                    : LCLocalized(@"This wrapped source could not be re-fetched without its signature.");
+                decodeFailure = (fromCache && error)
+                    ? error
+                    : [self errorWithCode:3
+                               messageKey:@"This wrapped source could not be re-fetched without its signature."
+                                arguments:nil];
                 break;
             }
             // The refetch URL is derived from the configured URL,
@@ -2210,13 +2244,17 @@ static NSString * const kSourceHealthDefaultsKey =
                                           cachePolicy:cachePolicy
                                              response:&reResponse error:&reError];
             if (!reData.length || reError || reResponse.statusCode >= 400) {
-                NSString *detail = LCUpdaterLocalizedErrorMessage(reError).length
-                    ? LCUpdaterLocalizedErrorMessage(reError)
-                    : (reResponse.statusCode >= 400
-                        ? [NSString stringWithFormat:@"HTTP %ld", (long)reResponse.statusCode]
-                        : LCLocalized(@"Empty response."));
-                decodeFailure = LCLocalizedFormat(
-                    @"Could not re-fetch this wrapped source without its signature. %@", detail);
+                NSError *detail = reError
+                    ?: (reResponse.statusCode >= 400
+                        ? [self errorWithCode:reResponse.statusCode
+                                   messageKey:@"HTTP %ld"
+                                    arguments:@[@(reResponse.statusCode)]]
+                        : [self errorWithCode:3
+                                   messageKey:@"Empty response."
+                                    arguments:nil]);
+                decodeFailure = [self errorWithCode:3
+                    messageKey:@"Could not re-fetch this wrapped source without its signature. %@"
+                     arguments:@[detail]];
                 break;
             }
             data = reData;
@@ -2224,7 +2262,11 @@ static NSString * const kSourceHealthDefaultsKey =
             continue;
         }
         if (result == LCUpdaterSourceDecodeError) {
-            decodeFailure = decodeError ?: LCLocalized(@"Unable to decode this source.");
+            // decodeError is an English localization key.
+            decodeFailure = [self errorWithCode:3
+                messageKey:decodeError.length ? decodeError
+                                              : @"Unable to decode this source."
+                 arguments:nil];
             break;
         }
         rawDataForCache = fromCache ? nil : data;
@@ -2233,10 +2275,12 @@ static NSString * const kSourceHealthDefaultsKey =
         break;
     }
     if (!decodedOK) {
-        if (!decodeFailure.length) {
+        if (!decodeFailure) {
             // Still wrapped after every attempt (or empty): an error,
             // never an empty success, and never written to cache.
-            decodeFailure = LCLocalized(@"This source is still wrapped after re-fetching without its signature.");
+            decodeFailure = [self errorWithCode:3
+                messageKey:@"This source is still wrapped after re-fetching without its signature."
+                 arguments:nil];
         }
         // Decode/refetch failure falls back to the cache, decoded the
         // same way; an unusable cache (wrapper/error) does not count.
@@ -2250,11 +2294,10 @@ static NSString * const kSourceHealthDefaultsKey =
             data = cachedDecoded;
             fromCache = YES;
             rawDataForCache = nil;
-            error = [self errorWithCode:3 message:decodeFailure];
+            error = decodeFailure;
         } else {
-            status.error = nil;
-            status.errorMessageKey = nil;
-            status.errorMessage = decodeFailure;
+            [self setErrorForStatus:status error:decodeFailure
+                         messageKey:nil];
             LCUpdaterLog(@"JSON source decode failed: %@", LCUpdaterDiagnosticSourceOrigin(url));
             [self recordHealthForStatus:status success:NO date:[NSDate date]];
             return @[];
@@ -2277,7 +2320,9 @@ static NSString * const kSourceHealthDefaultsKey =
                 if (dict) {
                     fromCache = YES;
                     rawDataForCache = nil;
-                    error = [self errorWithCode:4 message:LCLocalized(@"The source is not valid AltStore JSON.")];
+                    error = [self errorWithCode:4
+                                     messageKey:@"The source is not valid AltStore JSON."
+                                      arguments:nil];
                 }
             }
         }
@@ -2387,20 +2432,24 @@ static NSString * const kSourceHealthDefaultsKey =
         // 1.5.16: paused after a rate limit — do not spend a request. The
         // cache fallback below still applies, so a cached source keeps
         // working while the API is paused.
-        error = [self errorWithCode:429 message:[LCUpdaterSelfUpdate gitHubRateLimitMessage]];
+        error = [LCUpdaterSelfUpdate gitHubRateLimitError];
     } else {
         data = api ? [self fetchURL:api headers:headers response:&response error:&error] : nil;
     }
     BOOL fromCache = NO;
     NSURL *cacheURL = [self cacheFileURLForGitHubRepo:repo];
     if (response.statusCode >= 400) {
-        NSString *message = [NSString stringWithFormat:@"GitHub HTTP %ld", (long)response.statusCode];
+        NSString *messageKey = @"GitHub HTTP %ld";
+        NSArray *messageArguments = @[@(response.statusCode)];
         if (response.statusCode == 404) {
-            message = LCLocalized(@"Repository not found, or its Releases are not public.");
+            messageKey = @"Repository not found, or its Releases are not public.";
+            messageArguments = nil;
         } else if (response.statusCode == 401) {
-            message = LCLocalized(@"The GitHub token is invalid. Re-enter it in Settings.");
+            messageKey = @"The GitHub token is invalid. Re-enter it in Settings.";
+            messageArguments = nil;
         } else if (response.statusCode == 403) {
-            message = token.length ? LCLocalized(@"GitHub API request was denied. Check the token permissions.") : LCLocalized(@"GitHub API rate limit reached (60 requests/hour without a token). Add a token in Settings > GitHub Access.");
+            messageKey = token.length ? @"GitHub API request was denied. Check the token permissions." : @"GitHub API rate limit reached (60 requests/hour without a token). Add a token in Settings > GitHub Access.";
+            messageArguments = nil;
         }
         // 1.5.16 review: a 403 counts as rate limiting when it carries a
         // Retry-After header OR the API's "rate limit exceeded" message.
@@ -2414,7 +2463,9 @@ static NSString * const kSourceHealthDefaultsKey =
         if (rateLimited) {
             [LCUpdaterSelfUpdate noteGitHubRateLimited];
         }
-        error = [self errorWithCode:response.statusCode message:message];
+        error = [self errorWithCode:response.statusCode
+                         messageKey:messageKey
+                          arguments:messageArguments];
         data = nil;
     }
     if (!data.length || error) {
@@ -2554,8 +2605,21 @@ static NSString * const kSourceHealthDefaultsKey =
     status.hasTweakReleaseAssets =
         (LCUpdaterRepoAssetsInReleases(releases) &
          LCUpdaterRepoAssetTweak) != 0;
-    [self storeHasTweakAssets:status.hasTweakReleaseAssets
-         forGitHubFullName:repo.fullName];
+    // A fetch that was in flight while the user removed this repo
+    // must not resurrect its marker (removal cleared it): persist
+    // only while the repo is still configured.
+    BOOL stillConfigured = NO;
+    for (LCGitHubRepo *configured in [self gitHubRepos]) {
+        if ([configured.fullName caseInsensitiveCompare:repo.fullName] ==
+                NSOrderedSame) {
+            stillConfigured = YES;
+            break;
+        }
+    }
+    if (stillConfigured) {
+        [self storeHasTweakAssets:status.hasTweakReleaseAssets
+             forGitHubFullName:repo.fullName];
+    }
     if (versions.count == 0) {
         if (!status.errorMessage.length) {
             [self setErrorForStatus:status error:nil
@@ -3184,6 +3248,7 @@ static NSString * const kSourceHealthDefaultsKey =
                 s.errorMessage = nil;
                 s.error = nil;
                 s.errorMessageKey = nil;
+                s.errorMessageArguments = nil;
                 s.usedCache = NO;
             }
         }
@@ -3196,6 +3261,7 @@ static NSString * const kSourceHealthDefaultsKey =
                 s.errorMessage = nil;
                 s.error = nil;
                 s.errorMessageKey = nil;
+                s.errorMessageArguments = nil;
                 s.usedCache = NO;
             }
         }

@@ -41,6 +41,29 @@ static NSNumber *LCTweakStateSafeNumber(id value) {
     return nil;
 }
 
+NSString *LCUpdaterRegistryKeyForPath(NSDictionary *registry,
+                                      NSString *relativePath) {
+    if (![registry isKindOfClass:[NSDictionary class]] ||
+        !relativePath.length) {
+        return nil;
+    }
+    if (registry[relativePath]) {
+        return relativePath;
+    }
+    NSString *match = nil;
+    for (id key in registry) {
+        if ([key isKindOfClass:[NSString class]] &&
+            [(NSString *)key caseInsensitiveCompare:relativePath] ==
+                NSOrderedSame) {
+            if (match) {
+                return nil; // ambiguous variants: never guess
+            }
+            match = (NSString *)key;
+        }
+    }
+    return match;
+}
+
 static NSString *LCTweakStateNonNilString(NSString * _Nullable value) {
     return value ?: @"";
 }

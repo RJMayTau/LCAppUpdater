@@ -276,13 +276,21 @@ static NSString *LCStripTag(NSString *tag) {
     LCUpdaterLog(@"GitHub rate limit noted; GitHub checks paused 15 min");
 }
 
-+ (NSString *)gitHubRateLimitMessage {
++ (NSInteger)gitHubRateLimitMinutes {
     NSDate *until = [self gitHubRateLimitedUntil];
-    NSInteger minutes = 15;
-    if (until) {
-        minutes = MAX(1, (NSInteger)ceil([until timeIntervalSinceNow] / 60.0));
+    if (!until) {
+        return 15;
     }
-    return LCLocalizedFormat(@"GitHub API rate-limited. Minutes until retry: %ld.", (long)minutes);
+    return MAX(1, (NSInteger)ceil([until timeIntervalSinceNow] / 60.0));
+}
++ (NSString *)gitHubRateLimitMessage {
+    return LCLocalizedFormat(@"GitHub API rate-limited. Minutes until retry: %ld.", (long)[self gitHubRateLimitMinutes]);
+}
++ (NSError *)gitHubRateLimitError {
+    return LCUpdaterStructuredError(
+        @"LCAppUpdater.SelfUpdate", 429,
+        @"GitHub API rate-limited. Minutes until retry: %ld.",
+        @[@([self gitHubRateLimitMinutes])]);
 }
 
 + (BOOL)responseIndicatesGitHubRateLimit:(NSHTTPURLResponse *)response data:(NSData *)data {

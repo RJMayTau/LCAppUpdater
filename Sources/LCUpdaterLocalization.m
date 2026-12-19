@@ -5,6 +5,10 @@
 #import <errno.h>
 
 NSString * const LCUpdaterLanguageDefaultsKey = @"LCAppUpdaterLanguage";
+NSString * const LCUpdaterErrorMessageKeyUserInfoKey =
+    @"LCAppUpdaterErrorMessageKey";
+NSString * const LCUpdaterErrorMessageArgumentsUserInfoKey =
+    @"LCAppUpdaterErrorMessageArguments";
 
 BOOL LCUpdaterUsesEnglish(void) {
     // The Settings language picker (System / English / 中文) writes
@@ -530,9 +534,17 @@ static NSDictionary<NSString *, NSString *> *LCUpdaterChineseStrings(void) {
             @"%@ is already imported. Check for updates instead of importing it again?": @"%@ 已经导入过了。改为检查更新，而不是重复导入？",
             @"%@ is already imported, but has no update source. Save one, or replace the file?": @"%@ 已经导入过了，但没有更新源。保存更新源，还是替换文件？",
             @"%@ is already imported but disabled. Enable it, or replace it with the new file?": @"%@ 已经导入过了，但处于禁用状态。启用它，还是用新文件替换？",
-            @"%@ is already imported, with both enabled and disabled copies.": @"%@ 已经导入过了，且同时有启用和禁用两份。",
             @"Delete Disabled Copy": @"删除禁用副本",
+            @"Delete Disabled Copy and Replace": @"删除禁用副本并替换",
             @"Replace": @"替换",
+            @"Replace Enabled Copy": @"替换启用副本",
+            @"%@ is already imported. Replace it with the new file?": @"%@ 已经导入过了。用新文件替换它吗？",
+            @"%@ is already imported, with both enabled and disabled copies. Replace the enabled copy?": @"%@ 已经导入过了，且同时有启用和禁用两份。替换启用副本吗？",
+            @"%lu tweaks are already imported. Replace them with the new file?": @"%lu 个插件已经导入过了。用新文件替换它们吗？",
+            @"%lu tweaks are already imported, including enabled and disabled copies. Replace the enabled copies?": @"%lu 个插件已经导入过了，其中包括启用和禁用两份。替换启用副本吗？",
+            @"HTTP %ld": @"HTTP %ld",
+            @"This .deb contains multiple tweaks, and the imported copy could not be matched to one of them. Rename it back to the .deb's file name, then try again.": @"此 .deb 包含多个插件，无法确定已导入副本对应哪一个。请将它改回 .deb 内的文件名后重试。",
+            @"GitHub HTTP %ld": @"GitHub HTTP %ld",
             @"%@ has already been added as an app source. Import it as a tweak instead?": @"%@ 已经添加为软件源了。改为导入为插件？",
             @"%@ has already been added as an app source.": @"%@ 已经添加为软件源了。",
             @"Save Failed": @"保存失败",
@@ -927,9 +939,127 @@ static BOOL LCTextContainsCJK(NSString *text) {
     return NO;
 }
 
+static NSString *LCUpdaterRenderStructuredArgument(id argument) {
+    if ([argument isKindOfClass:[NSError class]]) {
+        return LCUpdaterLocalizedErrorMessage((NSError *)argument) ?:
+            LCLocalized(@"Unknown Error");
+    }
+    if ([argument isKindOfClass:[NSNumber class]]) {
+        return [(NSNumber *)argument stringValue];
+    }
+    if ([argument isKindOfClass:[NSString class]]) {
+        return (NSString *)argument;
+    }
+    return argument ? [argument description] : @"";
+}
+
+NSString *LCUpdaterRenderLocalizedMessageKey(NSString *key,
+                                             NSArray *arguments) {
+    if (!key.length) {
+        return @"";
+    }
+    NSString *format = LCLocalized(key);
+    NSMutableString *out = [NSMutableString string];
+    NSUInteger nextArgument = 0;
+    NSUInteger i = 0;
+    while (i < format.length) {
+        unichar c = [format characterAtIndex:i];
+        if (c != '%') {
+            [out appendFormat:@"%C", c];
+            i++;
+            continue;
+        }
+        // Parse one conversion: %% / %@ / %d / %ld / %lu / %lld /
+        // %llu (the conversions our keys use), with an optional
+        // positional index (%1$@). Anything else is copied verbatim
+        // so a stray % in a translation cannot crash rendering.
+        NSUInteger j = i + 1;
+        NSUInteger positional = 0;
+        while (j < format.length) {
+            unichar d = [format characterAtIndex:j];
+            if (d < '0' || d > '9') { break; }
+            positional = positional * 10 + (NSUInteger)(d - '0');
+            j++;
+        }
+        if (positional > 0 && j < format.length &&
+            [format characterAtIndex:j] == '$') {
+            j++;
+        } else {
+            positional = 0;
+            j = i + 1;
+        }
+        while (j < format.length &&
+               ([format characterAtIndex:j] == 'l' ||
+                [format characterAtIndex:j] == 'h' ||
+                [format characterAtIndex:j] == 'q')) {
+            j++;
+        }
+        if (j >= format.length) {
+            [out appendString:@"%"];
+            break;
+        }
+        unichar conversion = [format characterAtIndex:j];
+        if (conversion == '%') {
+            [out appendString:@"%"];
+            i = j + 1;
+            continue;
+        }
+        if (conversion != '@' && conversion != 'd' &&
+            conversion != 'i' && conversion != 'u') {
+            [out appendString:[format substringWithRange:
+                NSMakeRange(i, j - i + 1)]];
+            i = j + 1;
+            continue;
+        }
+        NSUInteger index = positional > 0 ? positional - 1
+                                          : nextArgument++;
+        id argument = index < arguments.count ? arguments[index] : nil;
+        [out appendString:LCUpdaterRenderStructuredArgument(argument)];
+        i = j + 1;
+    }
+    return out;
+}
+
+NSError *LCUpdaterStructuredError(NSString *domain, NSInteger code,
+                                  NSString *messageKey,
+                                  NSArray *arguments) {
+    NSMutableDictionary *userInfo = [NSMutableDictionary dictionary];
+    userInfo[NSLocalizedDescriptionKey] =
+        LCUpdaterRenderLocalizedMessageKey(messageKey, arguments);
+    if (messageKey.length) {
+        userInfo[LCUpdaterErrorMessageKeyUserInfoKey] = messageKey;
+    }
+    if (arguments.count) {
+        userInfo[LCUpdaterErrorMessageArgumentsUserInfoKey] = arguments;
+        // Keep a wrapped error reachable as the underlying error too,
+        // for diagnostics that walk the chain.
+        for (id argument in arguments) {
+            if ([argument isKindOfClass:[NSError class]]) {
+                userInfo[NSUnderlyingErrorKey] = argument;
+                break;
+            }
+        }
+    }
+    return [NSError errorWithDomain:domain.length ? domain
+                                                   : @"LCAppUpdater"
+                               code:code userInfo:userInfo];
+}
+
 NSString *LCUpdaterLocalizedErrorMessage(NSError *error) {
     if (!error) {
         return nil; // preserve callers' ?: fallback semantics
+    }
+    // Structured own errors re-render in the current language;
+    // their stored description is frozen at creation time.
+    NSString *structuredKey =
+        error.userInfo[LCUpdaterErrorMessageKeyUserInfoKey];
+    if ([structuredKey isKindOfClass:[NSString class]] &&
+        structuredKey.length) {
+        id arguments =
+            error.userInfo[LCUpdaterErrorMessageArgumentsUserInfoKey];
+        return LCUpdaterRenderLocalizedMessageKey(
+            structuredKey,
+            [arguments isKindOfClass:[NSArray class]] ? arguments : nil);
     }
     NSString *domain = error.domain ?: @"";
     if ([domain isEqualToString:NSURLErrorDomain]) {

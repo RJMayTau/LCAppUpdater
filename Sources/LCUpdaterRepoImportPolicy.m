@@ -119,6 +119,54 @@ BOOL LCUpdaterRepoImportScanShouldStop(
     return pageSize == 0 || lastPageCount < pageSize;
 }
 
+LCUpdaterExistingCopyTarget LCUpdaterExistingCopyTargetForState(
+    BOOL enabledCopyExists,
+    BOOL disabledCopyExists) {
+    if (enabledCopyExists && disabledCopyExists) {
+        return LCUpdaterExistingCopyTargetConflictEnabled;
+    }
+    if (enabledCopyExists) {
+        return LCUpdaterExistingCopyTargetEnabled;
+    }
+    if (disabledCopyExists) {
+        return LCUpdaterExistingCopyTargetDisabled;
+    }
+    return LCUpdaterExistingCopyTargetNone;
+}
+
+NSInteger LCUpdaterDebBoundTargetIndex(
+    NSArray<NSString *> *extractedNames,
+    NSString *boundDisplayName,
+    NSArray<NSNumber *> *nameMatchExists) {
+    if (!boundDisplayName.length || extractedNames.count == 0) {
+        return -1;
+    }
+    if (extractedNames.count == 1) {
+        return 0;
+    }
+    NSInteger unmatchedIndex = -1;
+    NSUInteger unmatchedCount = 0;
+    for (NSUInteger i = 0; i < extractedNames.count; i++) {
+        NSString *name = LCRepoImportSafeString(extractedNames[i]);
+        if ([name caseInsensitiveCompare:boundDisplayName] ==
+                NSOrderedSame) {
+            return (NSInteger)i;
+        }
+        BOOL matched = i < nameMatchExists.count &&
+            [nameMatchExists[i] respondsToSelector:@selector(boolValue)] &&
+            nameMatchExists[i].boolValue;
+        if (!matched) {
+            unmatchedIndex = (NSInteger)i;
+            unmatchedCount++;
+        }
+    }
+    // The bound tweak was renamed: its dylib is the one extracted
+    // name nobody in the folder carries — but only when exactly
+    // one such name exists. Otherwise guessing could replace the
+    // wrong tweak or twin the bound one.
+    return unmatchedCount == 1 ? unmatchedIndex : -2;
+}
+
 LCUpdaterDuplicateImportAction LCUpdaterDuplicateImportActionForState(
     BOOL enabledCopyExists,
     BOOL disabledCopyExists,

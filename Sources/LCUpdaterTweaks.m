@@ -13,6 +13,7 @@
 #import "LCUpdaterMachO.h"
 #import "LCUpdaterModel.h"
 #import "LCUpdaterNotifications.h"
+#import "LCUpdaterRepoImportPolicy.h"
 #import "LCUpdaterService.h"
 #import <dlfcn.h>
 #import <mach-o/loader.h>
@@ -76,6 +77,60 @@ static void LCTweakTryPatchRPath(NSString *path) {
 @implementation LCUpdaterTweakUpdateInfo
 @end
 
+@interface LCUpdaterDebImportPlan ()
+@property (nonatomic, copy) NSArray<NSString *> *extractedPaths;
+@property (nonatomic, copy) NSString *tempDir;
+@property (nonatomic, copy) NSString *folder;
+@property (nonatomic, strong, nullable) LCUpdaterTweakSource *source;
+@property (nonatomic, copy, nullable) NSString *version;
+@property (nonatomic, copy, nullable) NSString *assetSHA256;
+@property (nonatomic, copy, nullable) NSString *assetName;
+/// Extracted index (NSNumber) -> matched existing copy to replace.
+@property (nonatomic, copy) NSDictionary<NSNumber *, LCUpdaterTweakItem *> *targetsByIndex;
+/// Extracted index (NSNumber) -> disabled conflict copy beside
+/// the target, when both copies exist.
+@property (nonatomic, copy) NSDictionary<NSNumber *, LCUpdaterTweakItem *> *conflictsByIndex;
+@property (nonatomic, copy, readwrite) NSArray<LCUpdaterTweakItem *> *existingItems;
+@property (nonatomic, copy, readwrite) NSArray<LCUpdaterTweakItem *> *conflictDisabledItems;
+@property (nonatomic, assign) BOOL consumed;
+@end
+
+@implementation LCUpdaterDebImportPlan
+- (BOOL)hasExistingCopies {
+    return self.existingItems.count > 0;
+}
+- (BOOL)hasConflictPair {
+    return self.conflictDisabledItems.count > 0;
+}
+- (NSArray<NSString *> *)existingDisplayNames {
+    NSMutableArray<NSString *> *names = [NSMutableArray array];
+    for (LCUpdaterTweakItem *item in self.existingItems) {
+        BOOL seen = NO;
+        for (NSString *name in names) {
+            if ([name caseInsensitiveCompare:item.displayName] ==
+                    NSOrderedSame) {
+                seen = YES;
+                break;
+            }
+        }
+        if (!seen) {
+            [names addObject:item.displayName];
+        }
+    }
+    return names;
+}
+- (void)discard {
+    if (self.consumed) {
+        return;
+    }
+    self.consumed = YES;
+    if (self.tempDir.length) {
+        [[NSFileManager defaultManager] removeItemAtPath:self.tempDir
+                                                   error:nil];
+    }
+}
+@end
+
 // ---------------------------------------------------------------------------
 // LCUpdaterTweakManager
 // ---------------------------------------------------------------------------
@@ -94,6 +149,8 @@ static void LCTweakTryPatchRPath(NSString *path) {
 
 @implementation LCUpdaterTweakManager {
     NSMutableDictionary<NSString *, LCUpdaterTweakUpdateInfo *> *_sharedUpdateResults;
+    // path -> [NSError, source fingerprint at failure time]
+    NSMutableDictionary<NSString *, NSArray *> *_sharedSourceErrors;
     // Results held by an open confirm dialog or a running install (#7).
     // A recheck may replace the cache entry, but a pinned result's
     // extraction dir must survive until the confirm/install releases it.
@@ -209,6 +266,103 @@ static NSString * const kLastTweakCheckResultKey =
     return _sharedUpdateResults;
 }
 
+- (NSMutableDictionary<NSString *, NSArray *> *)sharedSourceErrors {
+    if (!_sharedSourceErrors) {
+        _sharedSourceErrors = [NSMutableDictionary dictionary];
+    }
+    return _sharedSourceErrors;
+}
+
+- (nullable NSError *)sourceErrorForRelativePath:(NSString *)relativePath {
+    if (!relativePath.length) {
+        return nil;
+    }
+    NSArray *entry = [self sharedSourceErrors][relativePath];
+    if (!entry) {
+        return nil;
+    }
+    // The warning belongs to the source that failed: once the
+    // source is fixed (re-identified) or removed, it must not
+    // keep flagging the row.
+    LCUpdaterTweakSource *current =
+        [self sourceForRelativePath:relativePath];
+    NSString *fingerprint = entry.count > 1 ? entry[1] : @"";
+    if (!current ||
+        ![[LCUpdaterTweakManager fingerprintForSource:current]
+            isEqualToString:fingerprint]) {
+        [[self sharedSourceErrors] removeObjectForKey:relativePath];
+        return nil;
+    }
+    return [entry.firstObject isKindOfClass:[NSError class]]
+        ? entry.firstObject : nil;
+}
+
+- (void)recordSourceError:(NSError *)error
+        forRelativePath:(NSString *)relativePath {
+    if (!error || !relativePath.length) {
+        return;
+    }
+    LCUpdaterTweakSource *source =
+        [self sourceForRelativePath:relativePath];
+    [self sharedSourceErrors][relativePath] = @[
+        error,
+        [LCUpdaterTweakManager fingerprintForSource:source] ?: @"",
+    ];
+}
+
+- (void)clearSourceErrorForRelativePath:(NSString *)relativePath {
+    if (relativePath.length) {
+        [[self sharedSourceErrors] removeObjectForKey:relativePath];
+    }
+}
+
+- (void)pruneStaleSourceErrors {
+    for (NSString *key in [[self sharedSourceErrors].allKeys copy]) {
+        (void)[self sourceErrorForRelativePath:key];
+    }
+}
+
+/// Moves recorded source errors with a rename / enable-disable,
+/// so the warning follows the tweak instead of vanishing (or
+/// flagging a different file that later takes the old name).
+- (void)migrateSourceErrorsFromPrefix:(NSString *)oldPrefix
+                             toPrefix:(NSString *)newPrefix {
+    if (!oldPrefix.length || [oldPrefix isEqualToString:newPrefix]) {
+        return;
+    }
+    NSMutableDictionary<NSString *, NSArray *> *errors =
+        [self sharedSourceErrors];
+    NSString *childPrefix = [oldPrefix stringByAppendingString:@"/"];
+    for (NSString *key in [errors.allKeys copy]) {
+        if (![key isEqualToString:oldPrefix] &&
+            ![key hasPrefix:childPrefix]) {
+            continue;
+        }
+        NSString *rest = [key isEqualToString:oldPrefix]
+            ? @"" : [key substringFromIndex:childPrefix.length];
+        NSString *newKey = rest.length
+            ? [newPrefix stringByAppendingFormat:@"/%@", rest]
+            : newPrefix;
+        errors[newKey] = errors[key];
+        [errors removeObjectForKey:key];
+    }
+}
+
+- (void)removeSourceErrorsWithPrefix:(NSString *)prefix {
+    if (!prefix.length) {
+        return;
+    }
+    NSMutableDictionary<NSString *, NSArray *> *errors =
+        [self sharedSourceErrors];
+    NSString *childPrefix = [prefix stringByAppendingString:@"/"];
+    for (NSString *key in [errors.allKeys copy]) {
+        if ([key isEqualToString:prefix] ||
+            [key hasPrefix:childPrefix]) {
+            [errors removeObjectForKey:key];
+        }
+    }
+}
+
 - (NSMutableSet<LCUpdaterTweakUpdateInfo *> *)pinnedUpdateResults {
     if (!_pinnedUpdateResults) {
         _pinnedUpdateResults = [NSMutableSet set];
@@ -296,7 +450,9 @@ static NSString * const LCUpdaterTweakOriginalSHA256DefaultsKey = @"LCAppUpdater
     if (![value isKindOfClass:[NSDictionary class]]) {
         return nil;
     }
-    NSString *sha = LCSafeString(value[relativePath]);
+    NSString *key = LCUpdaterRegistryKeyForPath(
+        (NSDictionary *)value, relativePath);
+    NSString *sha = key ? LCSafeString(value[key]) : nil;
     return sha.length ? sha : nil;
 }
 
@@ -309,12 +465,17 @@ static NSString * const LCUpdaterTweakOriginalSHA256DefaultsKey = @"LCAppUpdater
     if (!all) {
         all = [NSMutableDictionary dictionary];
     }
+    NSString *variant = LCUpdaterRegistryKeyForPath(all, relativePath);
+    if (variant && ![variant isEqualToString:relativePath]) {
+        [all removeObjectForKey:variant];
+    }
     all[relativePath] = sha;
     [defaults setObject:all forKey:LCUpdaterTweakOriginalSHA256DefaultsKey];
 }
 
 - (void)migrateOriginalHashesFromPrefix:(NSString *)oldPrefix toPrefix:(NSString *)newPrefix {
-    if (!oldPrefix.length || [oldPrefix isEqualToString:newPrefix]) {
+    if (!oldPrefix.length || !newPrefix.length ||
+        [oldPrefix isEqualToString:newPrefix]) {
         return;
     }
     NSUserDefaults *defaults = [NSUserDefaults standardUserDefaults];
@@ -325,7 +486,8 @@ static NSString * const LCUpdaterTweakOriginalSHA256DefaultsKey = @"LCAppUpdater
     NSString *childPrefix = [oldPrefix stringByAppendingString:@"/"];
     NSMutableArray<NSString *> *keys = [NSMutableArray array];
     for (NSString *key in all) {
-        if ([key isEqualToString:oldPrefix] || [key hasPrefix:childPrefix]) {
+        if ([key caseInsensitiveCompare:oldPrefix] == NSOrderedSame ||
+            [key.lowercaseString hasPrefix:childPrefix.lowercaseString]) {
             [keys addObject:key];
         }
     }
@@ -333,7 +495,7 @@ static NSString * const LCUpdaterTweakOriginalSHA256DefaultsKey = @"LCAppUpdater
         return;
     }
     for (NSString *key in keys) {
-        NSString *rest = [key isEqualToString:oldPrefix] ? @"" : [key substringFromIndex:childPrefix.length];
+        NSString *rest = key.length == oldPrefix.length ? @"" : [key substringFromIndex:childPrefix.length];
         NSString *newKey = rest.length ? [newPrefix stringByAppendingFormat:@"/%@", rest] : newPrefix;
         all[newKey] = all[key];
         [all removeObjectForKey:key];
@@ -353,7 +515,8 @@ static NSString * const LCUpdaterTweakOriginalSHA256DefaultsKey = @"LCAppUpdater
     NSString *childPrefix = [prefix stringByAppendingString:@"/"];
     NSMutableArray<NSString *> *keys = [NSMutableArray array];
     for (NSString *key in all) {
-        if ([key isEqualToString:prefix] || [key hasPrefix:childPrefix]) {
+        if ([key caseInsensitiveCompare:prefix] == NSOrderedSame ||
+            [key.lowercaseString hasPrefix:childPrefix.lowercaseString]) {
             [keys addObject:key];
         }
     }
@@ -470,7 +633,12 @@ static NSString * const LCUpdaterTweakOriginalSHA256DefaultsKey = @"LCAppUpdater
     if (!relativePath.length) {
         return nil;
     }
-    return [LCUpdaterTweakSource fromDictionary:[self loadRegistry][relativePath]];
+    NSDictionary *registry = [self loadRegistry];
+    // Case-only rename (in-app or external): the registry key's
+    // letter case may lag the file's; the source still belongs
+    // to this tweak.
+    NSString *key = LCUpdaterRegistryKeyForPath(registry, relativePath);
+    return key ? [LCUpdaterTweakSource fromDictionary:registry[key]] : nil;
 }
 
 - (void)saveSource:(LCUpdaterTweakSource *)source forRelativePath:(NSString *)relativePath {
@@ -502,6 +670,12 @@ static NSString * const LCUpdaterTweakOriginalSHA256DefaultsKey = @"LCAppUpdater
         }
     }
     NSMutableDictionary *registry = [[self loadRegistry] mutableCopy];
+    // Drop a case-only variant key so the entry lives under the
+    // file's current spelling exactly once.
+    NSString *variant = LCUpdaterRegistryKeyForPath(registry, relativePath);
+    if (variant && ![variant isEqualToString:relativePath]) {
+        [registry removeObjectForKey:variant];
+    }
     registry[relativePath] = [source dictionaryValue];
     [self saveRegistry:registry];
 }
@@ -511,19 +685,26 @@ static NSString * const LCUpdaterTweakOriginalSHA256DefaultsKey = @"LCAppUpdater
         return;
     }
     NSMutableDictionary *registry = [[self loadRegistry] mutableCopy];
-    [registry removeObjectForKey:relativePath];
+    NSString *key = LCUpdaterRegistryKeyForPath(registry, relativePath);
+    if (key) {
+        [registry removeObjectForKey:key];
+    }
     [self saveRegistry:registry];
 }
 
 - (void)migrateRegistryFromPrefix:(NSString *)oldPrefix toPrefix:(NSString *)newPrefix {
-    if (!oldPrefix.length || [oldPrefix isEqualToString:newPrefix]) {
+    if (!oldPrefix.length || !newPrefix.length ||
+        [oldPrefix isEqualToString:newPrefix]) {
         return;
     }
     NSMutableDictionary *registry = [[self loadRegistry] mutableCopy];
     NSMutableArray<NSString *> *keys = [NSMutableArray array];
     NSString *childPrefix = [oldPrefix stringByAppendingString:@"/"];
     for (NSString *key in registry) {
-        if ([key isEqualToString:oldPrefix] || [key hasPrefix:childPrefix]) {
+        // Case-insensitive: a case-only rename must still move
+        // its registry entry to the new spelling.
+        if ([key caseInsensitiveCompare:oldPrefix] == NSOrderedSame ||
+            [key.lowercaseString hasPrefix:childPrefix.lowercaseString]) {
             [keys addObject:key];
         }
     }
@@ -531,7 +712,7 @@ static NSString * const LCUpdaterTweakOriginalSHA256DefaultsKey = @"LCAppUpdater
         return;
     }
     for (NSString *key in keys) {
-        NSString *rest = [key isEqualToString:oldPrefix] ? @"" : [key substringFromIndex:childPrefix.length];
+        NSString *rest = key.length == oldPrefix.length ? @"" : [key substringFromIndex:childPrefix.length];
         NSString *newKey = rest.length ? [newPrefix stringByAppendingFormat:@"/%@", rest] : newPrefix;
         registry[newKey] = registry[key];
         [registry removeObjectForKey:key];
@@ -547,7 +728,8 @@ static NSString * const LCUpdaterTweakOriginalSHA256DefaultsKey = @"LCAppUpdater
     NSMutableArray<NSString *> *keys = [NSMutableArray array];
     NSString *childPrefix = [prefix stringByAppendingString:@"/"];
     for (NSString *key in registry) {
-        if ([key isEqualToString:prefix] || [key hasPrefix:childPrefix]) {
+        if ([key caseInsensitiveCompare:prefix] == NSOrderedSame ||
+            [key.lowercaseString hasPrefix:childPrefix.lowercaseString]) {
             [keys addObject:key];
         }
     }
@@ -595,6 +777,8 @@ static NSString * const LCUpdaterTweakOriginalSHA256DefaultsKey = @"LCAppUpdater
         ? newFileName
         : [parentPrefix stringByAppendingFormat:@"/%@", newFileName];
     [self migrateRegistryFromPrefix:item.relativePath toPrefix:newRelativePath];
+    [self migrateSourceErrorsFromPrefix:item.relativePath
+                               toPrefix:newRelativePath];
     // Same as rename: the original-payload hash stash must follow the
     // enable/disable rename, or a later saved source falls back to the
     // patched on-disk hash and reports a phantom update.
@@ -627,6 +811,7 @@ static NSString * const LCUpdaterTweakOriginalSHA256DefaultsKey = @"LCAppUpdater
         return NO;
     }
     [self removeRegistryKeysWithPrefix:item.relativePath];
+    [self removeSourceErrorsWithPrefix:item.relativePath];
     [self removeOriginalHashesWithPrefix:item.relativePath];
     [self discardCachedUpdateResultsForRelativePath:item.relativePath];
     if (!LCUpdaterRemoveTweakBackups([self tweakBackupsRootPath], item.relativePath, item.isFolder)) {
@@ -713,14 +898,46 @@ static NSString * const LCUpdaterTweakOriginalSHA256DefaultsKey = @"LCAppUpdater
         return item;
     }
     NSString *newPath = [[item.fullPath stringByDeletingLastPathComponent] stringByAppendingPathComponent:newFileName];
-    if ([[NSFileManager defaultManager] fileExistsAtPath:newPath]) {
+    // A case-only rename targets the same file on a
+    // case-insensitive filesystem: fileExistsAtPath: says YES
+    // and a direct move may refuse. Route it through a temp
+    // name so the new spelling actually lands.
+    BOOL caseOnlyRename =
+        [newFileName caseInsensitiveCompare:item.fileName] ==
+            NSOrderedSame;
+    if (!caseOnlyRename &&
+        [[NSFileManager defaultManager] fileExistsAtPath:newPath]) {
         if (error) {
             *error = LCTweakError(LCLocalized(@"A file with the same name already exists."));
         }
         return nil;
     }
     NSError *moveError = nil;
-    if (![[NSFileManager defaultManager] moveItemAtPath:item.fullPath toPath:newPath error:&moveError]) {
+    BOOL moved = NO;
+    if (caseOnlyRename) {
+        NSString *tempPath = [item.fullPath stringByAppendingFormat:
+            @".%@.rename", NSUUID.UUID.UUIDString];
+        moved = [[NSFileManager defaultManager]
+                    moveItemAtPath:item.fullPath
+                            toPath:tempPath error:&moveError] &&
+                [[NSFileManager defaultManager]
+                    moveItemAtPath:tempPath
+                            toPath:newPath error:&moveError];
+        if (!moved &&
+            [[NSFileManager defaultManager] fileExistsAtPath:tempPath] &&
+            ![[NSFileManager defaultManager]
+                fileExistsAtPath:item.fullPath]) {
+            // Best effort: put the file back under its old name.
+            [[NSFileManager defaultManager] moveItemAtPath:tempPath
+                                                    toPath:item.fullPath
+                                                     error:nil];
+        }
+    } else {
+        moved = [[NSFileManager defaultManager]
+                    moveItemAtPath:item.fullPath
+                            toPath:newPath error:&moveError];
+    }
+    if (!moved) {
         if (error) {
             *error = moveError ?: LCTweakError(LCLocalized(@"Unknown Error"));
         }
@@ -731,6 +948,8 @@ static NSString * const LCUpdaterTweakOriginalSHA256DefaultsKey = @"LCAppUpdater
         ? newFileName
         : [parentPrefix stringByAppendingFormat:@"/%@", newFileName];
     [self migrateRegistryFromPrefix:item.relativePath toPrefix:newRelativePath];
+    [self migrateSourceErrorsFromPrefix:item.relativePath
+                               toPrefix:newRelativePath];
     [self migrateOriginalHashesFromPrefix:item.relativePath toPrefix:newRelativePath];
     [self discardCachedUpdateResultsForRelativePath:item.relativePath];
     if (!LCUpdaterMoveTweakBackups([self tweakBackupsRootPath], item.relativePath, newRelativePath, item.isFolder)) {
@@ -1544,6 +1763,74 @@ static NSString *LCUpdaterVersionFromFileName(NSString *fileName) {
     [self saveSource:source forRelativePath:relativePath];
 }
 
+/// Registry bookkeeping after a replace lands on an existing
+/// copy. A bound copy must not keep its old version/SHA (the
+/// next check would report a phantom update, or miss a real
+/// one): with a known importing source its entry moves to that
+/// source with the known version/SHA; a local replace refreshes
+/// the installed SHA and clears the HEAD baseline (the remote
+/// file did not change, the installed one did) while keeping
+/// the recorded version — never a fabricated one. An unbound
+/// copy is left unbound for the save-source offer to decide,
+/// except when the binding sat on the disabled conflict copy:
+/// it transfers to the enabled copy that was just replaced.
+/// `existingSource` / `conflictSource` are captured before any
+/// disabled-copy deletion. Call only after the replace succeeds.
+- (void)recordReplaceAtRelativePath:(NSString *)relativePath
+                     existingSource:(nullable LCUpdaterTweakSource *)existingSource
+                     conflictSource:(nullable LCUpdaterTweakSource *)conflictSource
+               conflictRelativePath:(nullable NSString *)conflictRelativePath
+                        knownSource:(nullable LCUpdaterTweakSource *)knownSource
+                            version:(nullable NSString *)version
+                        registrySHA:(nullable NSString *)registrySHA
+                         payloadSHA:(nullable NSString *)payloadSHA {
+    if (payloadSHA.length) {
+        [self noteOriginalPayloadHash:payloadSHA
+                      forRelativePath:relativePath];
+    }
+    LCUpdaterTweakSource *bound = existingSource ?: conflictSource;
+    if (bound) {
+        LCUpdaterTweakSource *updated = nil;
+        if (knownSource) {
+            updated = [LCUpdaterTweakSource
+                sourceWithKind:knownSource.kind];
+            updated.repo = knownSource.repo;
+            updated.urlString = knownSource.urlString;
+            updated.assetName = knownSource.assetName;
+            updated.installedVersion = version.length ? version
+                : ([bound hasSameIdentityAsSource:knownSource]
+                       ? bound.installedVersion : @"");
+            updated.installedSHA256 =
+                registrySHA.length ? registrySHA : (payloadSHA ?: @"");
+        } else {
+            updated = [LCUpdaterTweakSource sourceWithKind:bound.kind];
+            updated.repo = bound.repo;
+            updated.urlString = bound.urlString;
+            updated.assetName = bound.assetName;
+            updated.installedVersion = bound.installedVersion;
+            updated.installedSHA256 = payloadSHA ?: bound.installedSHA256;
+        }
+        // HEAD baseline describes the remote file against the old
+        // installed bytes; either replace invalidates that pairing.
+        updated.headETag = nil;
+        updated.headLastModified = nil;
+        updated.headContentLength = nil;
+        [self saveSource:updated forRelativePath:relativePath
+          fillMissingSHA:NO];
+        if (!existingSource && conflictRelativePath.length &&
+            ![conflictRelativePath isEqualToString:relativePath]) {
+            // Transferred off the disabled copy.
+            [self removeSourceForRelativePath:conflictRelativePath];
+        }
+    }
+    [self discardCachedUpdateResultsForRelativePath:relativePath];
+    if (conflictRelativePath.length) {
+        [self discardCachedUpdateResultsForRelativePath:
+            conflictRelativePath];
+    }
+    [self clearSourceErrorForRelativePath:relativePath];
+}
+
 - (void)recordPluginSelfUpdateToVersion:(NSString *)version
                                  sha256:(NSString *)sha256
                             destination:(NSString *)destination {
@@ -1971,13 +2258,45 @@ static NSString *LCUpdaterVersionFromFileName(NSString *fileName) {
         }
     }
     if (!targetUsed) {
-        // Preserve the enabled state: if the installed file is disabled
-        // (Foo.dylib.disabled), replace that file instead of installing an
-        // enabled Foo.dylib beside it.
-        NSString *disabledDestination = [destination stringByAppendingString:@".disabled"];
-        if ([[NSFileManager defaultManager] fileExistsAtPath:disabledDestination]) {
-            installDestination = disabledDestination;
-            installRelativePath = [relativePath stringByAppendingString:@".disabled"];
+        // Match the actual existing copy (exact filename/case):
+        // a disabled-only copy is replaced in place, preserving
+        // its state instead of installing an enabled twin; a
+        // conflict pair replaces the ENABLED copy — updating
+        // only the disabled one would leave the live tweak stale
+        // with no sign anything was wrong.
+        NSArray<LCUpdaterTweakItem *> *folderItems = folder.length
+            ? [self scanFolderItems:folder] : [self scanRootItems];
+        LCUpdaterTweakItem *enabledCopy = nil;
+        LCUpdaterTweakItem *disabledCopy = nil;
+        for (LCUpdaterTweakItem *candidate in folderItems) {
+            if (candidate.isFolder || candidate.isFramework ||
+                candidate.isTweakLoader ||
+                [candidate.displayName caseInsensitiveCompare:fileName] !=
+                    NSOrderedSame) {
+                continue;
+            }
+            if (candidate.isEnabled) {
+                enabledCopy = enabledCopy ?: candidate;
+            } else {
+                disabledCopy = disabledCopy ?: candidate;
+            }
+        }
+        LCUpdaterTweakItem *matched = nil;
+        switch (LCUpdaterExistingCopyTargetForState(enabledCopy != nil,
+                                                    disabledCopy != nil)) {
+            case LCUpdaterExistingCopyTargetEnabled:
+            case LCUpdaterExistingCopyTargetConflictEnabled:
+                matched = enabledCopy;
+                break;
+            case LCUpdaterExistingCopyTargetDisabled:
+                matched = disabledCopy;
+                break;
+            case LCUpdaterExistingCopyTargetNone:
+                break;
+        }
+        if (matched) {
+            installDestination = matched.fullPath;
+            installRelativePath = matched.relativePath;
         }
     }
     NSData *data = [NSData dataWithContentsOfFile:path];
@@ -2087,122 +2406,515 @@ static NSString *LCUpdaterVersionFromFileName(NSString *fileName) {
     }];
 }
 
+/// Existing enabled/disabled copies of a display name in a
+/// folder (case-insensitive), either may be nil.
+- (void)existingCopiesInFolder:(nullable NSString *)folder
+                   displayName:(NSString *)displayName
+                       enabled:(LCUpdaterTweakItem **)enabledOut
+                      disabled:(LCUpdaterTweakItem **)disabledOut {
+    LCUpdaterTweakItem *enabled = nil;
+    LCUpdaterTweakItem *disabled = nil;
+    NSArray<LCUpdaterTweakItem *> *items = folder.length
+        ? [self scanFolderItems:folder] : [self scanRootItems];
+    for (LCUpdaterTweakItem *item in items) {
+        if (item.isFolder || item.isFramework || item.isTweakLoader ||
+            [item.displayName caseInsensitiveCompare:displayName] !=
+                NSOrderedSame) {
+            continue;
+        }
+        if (item.isEnabled) {
+            enabled = enabled ?: item;
+        } else {
+            disabled = disabled ?: item;
+        }
+    }
+    if (enabledOut) { *enabledOut = enabled; }
+    if (disabledOut) { *disabledOut = disabled; }
+}
+
 - (void)replaceDylibData:(NSData *)data
-                fileName:(NSString *)fileName
-              intoFolder:(NSString *)relativeFolderPath
+              targetItem:(LCUpdaterTweakItem *)targetItem
+    conflictDisabledItem:(nullable LCUpdaterTweakItem *)conflictDisabledItem
+                  source:(nullable LCUpdaterTweakSource *)source
+                 version:(nullable NSString *)version
+                  sha256:(nullable NSString *)sha256
               completion:(void (^)(LCUpdaterTweakItem *, NSError *))completion {
-    void (^done)(LCUpdaterTweakItem *, NSError *) = ^(LCUpdaterTweakItem *item, NSError *error) {
+    void (^done)(LCUpdaterTweakItem *, NSError *) =
+        ^(LCUpdaterTweakItem *item, NSError *error) {
         dispatch_async(dispatch_get_main_queue(), ^{
             if (completion) {
                 completion(item, error);
             }
         });
     };
-    NSString *root = [self tweaksRootPath];
-    if (!root.length) {
-        done(nil, LCTweakError(LCLocalized(@"Tweaks folder not found.")));
+    if (!targetItem || targetItem.isFolder || targetItem.isFramework ||
+        targetItem.isTweakLoader ||
+        ![[NSFileManager defaultManager]
+            fileExistsAtPath:targetItem.fullPath]) {
+        done(nil, LCTweakError(LCLocalized(
+            @"The tweak file to replace was not found.")));
         return;
     }
-    NSString *folder = relativeFolderPath ?: @"";
-    NSString *relativePath = folder.length
-        ? [folder stringByAppendingFormat:@"/%@", fileName] : fileName;
-    NSString *destination = [root stringByAppendingPathComponent:relativePath];
-    NSString *disabledDestination =
-        [destination stringByAppendingString:@".disabled"];
-    NSFileManager *fm = [NSFileManager defaultManager];
-    BOOL enabledExists = [fm fileExistsAtPath:destination];
-    BOOL disabledExists = [fm fileExistsAtPath:disabledDestination];
-    if (!enabledExists && !disabledExists) {
+    // Capture registry state before the replace: the entry that
+    // must move to the new bytes (and, in a conflict pair, the
+    // binding that may sit on the disabled copy).
+    LCUpdaterTweakSource *existingSource =
+        [self sourceForRelativePath:targetItem.relativePath];
+    LCUpdaterTweakSource *conflictSource = conflictDisabledItem
+        ? [self sourceForRelativePath:conflictDisabledItem.relativePath]
+        : nil;
+    NSString *payloadSHA = LCSHA256HexOfData(data);
+    [[LCUpdaterSelfUpdate sharedUpdater]
+        installDylibData:data
+           toDestination:targetItem.fullPath
+            versionLabel:version
+            needsRestart:targetItem.isGlobal
+              completion:^(BOOL ok, NSString *message, BOOL restart) {
+        (void)restart;
+        if (!ok) {
+            // Signing failure restores the old file; registry and
+            // hash stash stay with the old bytes.
+            done(nil, LCTweakError(message));
+            return;
+        }
+        [self recordReplaceAtRelativePath:targetItem.relativePath
+                           existingSource:existingSource
+                           conflictSource:conflictSource
+                     conflictRelativePath:
+                         conflictDisabledItem.relativePath
+                              knownSource:source
+                                  version:version
+                              registrySHA:sha256.length ? sha256
+                                                        : payloadSHA
+                               payloadSHA:payloadSHA];
+        done([self itemForFileName:targetItem.fileName
+                          fullPath:targetItem.fullPath
+                      relativePath:targetItem.relativePath], nil);
+    }];
+}
+
+- (void)replaceDylibData:(NSData *)data
+                fileName:(NSString *)fileName
+              intoFolder:(nullable NSString *)relativeFolderPath
+              completion:(void (^)(LCUpdaterTweakItem *, NSError *))completion {
+    // Resolve the actual matched copy first (exact filename and
+    // state preserved; conflict pair -> enabled copy). Only a
+    // genuinely new name falls back to a plain import.
+    LCUpdaterTweakItem *enabled = nil;
+    LCUpdaterTweakItem *disabled = nil;
+    [self existingCopiesInFolder:relativeFolderPath
+                     displayName:fileName
+                         enabled:&enabled disabled:&disabled];
+    LCUpdaterTweakItem *target = enabled ?: disabled;
+    if (!target) {
         [self importDylibData:data
                      fileName:fileName
                    intoFolder:relativeFolderPath
                    completion:completion];
         return;
     }
-    // Replace the enabled copy when both exist (the conflict
-    // pair is named in the UI; replacing must not grow it), and
-    // preserve the disabled state when only that copy exists.
-    NSString *target = enabledExists ? destination : disabledDestination;
-    NSString *targetRelative = enabledExists
-        ? relativePath : [relativePath stringByAppendingString:@".disabled"];
-    NSString *targetFileName = enabledExists
-        ? fileName : [fileName stringByAppendingString:@".disabled"];
-    [[LCUpdaterSelfUpdate sharedUpdater]
-        installDylibData:data
-           toDestination:target
-            versionLabel:nil
-            needsRestart:folder.length == 0
-              completion:^(BOOL ok, NSString *message, BOOL restart) {
-        (void)restart;
-        if (!ok) {
-            done(nil, LCTweakError(message));
-            return;
-        }
-        // Only after the replace lands: noting it before would
-        // leave the new payload's hash recorded against the old
-        // file when signing fails and the backup is restored.
-        [self noteOriginalPayloadHash:LCSHA256HexOfData(data)
-                      forRelativePath:targetRelative];
-        done([self itemForFileName:targetFileName
-                          fullPath:target
-                      relativePath:targetRelative], nil);
-    }];
+    [self replaceDylibData:data
+                targetItem:target
+      conflictDisabledItem:enabled ? disabled : nil
+                    source:nil
+                   version:nil
+                    sha256:nil
+                completion:completion];
 }
 
-/// Extracts and installs every .dylib in .deb data. Shared by
-/// the URL import, the local-file import, and the unified
-/// GitHub import's .deb asset path, so all three install,
-/// sign, and report identically. Completion on the main queue;
-/// a signing failure still returns the installed items with
-/// the error alongside.
-- (void)importDebData:(NSData *)data
-           intoFolder:(NSString *)relativeFolderPath
-           completion:(void (^)(NSArray<LCUpdaterTweakItem *> *, NSError *))completion {
-    void (^done)(NSArray<LCUpdaterTweakItem *> *, NSError *) = ^(NSArray<LCUpdaterTweakItem *> *items, NSError *error) {
+/// YES when `item`'s registered source is the importing source
+/// (GitHub repo + asset, or .deb URL), or — local file, no known
+/// source — when it is bound to a same-named .deb asset.
+- (BOOL)item:(LCUpdaterTweakItem *)item
+    isBoundToImportSource:(nullable LCUpdaterTweakSource *)source
+                assetName:(nullable NSString *)assetName {
+    LCUpdaterTweakSource *bound =
+        [self sourceForRelativePath:item.relativePath];
+    if (!bound) {
+        return NO;
+    }
+    if (!source) {
+        return assetName.length &&
+            [bound.assetName caseInsensitiveCompare:assetName] ==
+                NSOrderedSame;
+    }
+    if (![bound.kind isEqualToString:source.kind]) {
+        return NO;
+    }
+    if ([source.kind isEqualToString:@"github"]) {
+        return [bound.repo caseInsensitiveCompare:source.repo] ==
+                   NSOrderedSame &&
+               [bound.assetName caseInsensitiveCompare:
+                   source.assetName.length ? source.assetName
+                                           : assetName] ==
+                   NSOrderedSame;
+    }
+    return source.urlString.length &&
+        [bound.urlString isEqualToString:source.urlString];
+}
+
+- (void)prepareDebData:(NSData *)data
+            intoFolder:(nullable NSString *)relativeFolderPath
+            targetItem:(nullable LCUpdaterTweakItem *)targetItem
+                source:(nullable LCUpdaterTweakSource *)source
+               version:(nullable NSString *)version
+           assetSHA256:(nullable NSString *)assetSHA256
+             assetName:(nullable NSString *)assetName
+            completion:(void (^)(LCUpdaterDebImportPlan *, NSError *))completion {
+    void (^done)(LCUpdaterDebImportPlan *, NSError *) =
+        ^(LCUpdaterDebImportPlan *plan, NSError *error) {
         dispatch_async(dispatch_get_main_queue(), ^{
             if (completion) {
-                completion(items, error);
+                completion(plan, error);
             }
         });
     };
     NSError *debError = nil;
-    NSArray<NSString *> *extracted = LCUpdaterDebExtractDylibs(data, &debError);
+    NSArray<NSString *> *extracted =
+        LCUpdaterDebExtractDylibs(data, &debError);
     if (!extracted) {
-        done(nil, debError ?: LCTweakError(LCLocalized(@"Could not extract the .deb file.")));
+        done(nil, debError ?: LCTweakError(LCLocalized(
+            @"Could not extract the .deb file.")));
         return;
     }
-    NSString *tempDir = [[extracted.firstObject stringByDeletingLastPathComponent] copy];
-    NSString *root = [self tweaksRootPath];
+    NSString *tempDir = [[extracted.firstObject
+        stringByDeletingLastPathComponent] copy];
     NSString *folder = relativeFolderPath ?: @"";
-    [self installExtractedDylibs:extracted
-                          folder:folder
-                            root:root
-                          source:nil
-              targetRelativePath:nil
-                   needsRestart:NO
-                           index:0
-                         success:0
-                           error:nil
-                      completion:^(NSUInteger installedCount, NSError *installError) {
-        [[NSFileManager defaultManager] removeItemAtPath:tempDir error:nil];
-        if (installError && installedCount == 0) {
-            done(nil, installError);
-            return;
+    NSArray<LCUpdaterTweakItem *> *items = folder.length
+        ? [self scanFolderItems:folder] : [self scanRootItems];
+    NSMutableArray<LCUpdaterTweakItem *> *tweaks = [NSMutableArray array];
+    for (LCUpdaterTweakItem *item in items) {
+        if (!item.isFolder && !item.isFramework && !item.isTweakLoader) {
+            [tweaks addObject:item];
         }
-        // Re-scan the folder for the items that were actually installed.
-        NSArray<LCUpdaterTweakItem *> *items = folder.length
-            ? [self scanFolderItems:folder]
-            : [self scanRootItems];
-        NSMutableArray<LCUpdaterTweakItem *> *installed = [NSMutableArray array];
-        for (NSString *path in extracted) {
-            NSString *name = [path lastPathComponent];
-            for (LCUpdaterTweakItem *item in items) {
-                if ([item.displayName isEqualToString:name]) {
-                    [installed addObject:item];
-                }
+    }
+    // The bound copy this .deb belongs to: the explicit target,
+    // else the folder item bound to the importing source. Several
+    // distinct bound tweaks for one asset cannot be told apart.
+    LCUpdaterTweakItem *boundItem = targetItem;
+    if (!boundItem) {
+        NSMutableArray<LCUpdaterTweakItem *> *bound =
+            [NSMutableArray array];
+        for (LCUpdaterTweakItem *item in tweaks) {
+            if ([self item:item isBoundToImportSource:source
+                                        assetName:assetName]) {
+                [bound addObject:item];
             }
         }
-        done(installed, installError);
+        NSMutableSet<NSString *> *boundNames = [NSMutableSet set];
+        for (LCUpdaterTweakItem *item in bound) {
+            [boundNames addObject:item.displayName.lowercaseString];
+        }
+        if (boundNames.count > 1) {
+            [[NSFileManager defaultManager] removeItemAtPath:tempDir
+                                                       error:nil];
+            done(nil, LCTweakError(LCLocalized(
+                @"This .deb contains multiple tweaks, and the imported copy could not be matched to one of them. Rename it back to the .deb's file name, then try again.")));
+            return;
+        }
+        for (LCUpdaterTweakItem *item in bound) {
+            if (item.isEnabled) {
+                boundItem = item;
+                break;
+            }
+            boundItem = boundItem ?: item;
+        }
+    }
+    NSMutableArray<NSString *> *extractedNames = [NSMutableArray array];
+    NSMutableArray<NSNumber *> *nameMatchExists = [NSMutableArray array];
+    for (NSString *path in extracted) {
+        NSString *name = path.lastPathComponent;
+        [extractedNames addObject:name];
+        BOOL matched = NO;
+        for (LCUpdaterTweakItem *item in tweaks) {
+            if ([item.displayName caseInsensitiveCompare:name] ==
+                    NSOrderedSame) {
+                matched = YES;
+                break;
+            }
+        }
+        [nameMatchExists addObject:@(matched)];
+    }
+    NSInteger boundIndex = LCUpdaterDebBoundTargetIndex(
+        extractedNames, boundItem.displayName, nameMatchExists);
+    if (boundIndex == -2) {
+        [[NSFileManager defaultManager] removeItemAtPath:tempDir
+                                                   error:nil];
+        done(nil, LCTweakError(LCLocalized(
+            @"This .deb contains multiple tweaks, and the imported copy could not be matched to one of them. Rename it back to the .deb's file name, then try again.")));
+        return;
+    }
+    NSMutableDictionary<NSNumber *, LCUpdaterTweakItem *> *targets =
+        [NSMutableDictionary dictionary];
+    NSMutableDictionary<NSNumber *, LCUpdaterTweakItem *> *conflicts =
+        [NSMutableDictionary dictionary];
+    NSMutableArray<LCUpdaterTweakItem *> *existing =
+        [NSMutableArray array];
+    NSMutableArray<LCUpdaterTweakItem *> *conflictItems =
+        [NSMutableArray array];
+    for (NSUInteger i = 0; i < extracted.count; i++) {
+        NSString *name = extractedNames[i];
+        LCUpdaterTweakItem *enabled = nil;
+        LCUpdaterTweakItem *disabled = nil;
+        for (LCUpdaterTweakItem *item in tweaks) {
+            if ([item.displayName caseInsensitiveCompare:name] !=
+                    NSOrderedSame) {
+                continue;
+            }
+            if (item.isEnabled) {
+                enabled = enabled ?: item;
+            } else {
+                disabled = disabled ?: item;
+            }
+        }
+        LCUpdaterTweakItem *target = nil;
+        LCUpdaterTweakItem *conflict = nil;
+        if ((NSInteger)i == boundIndex && boundItem) {
+            // The matched bound copy, filename/state preserved —
+            // unless it is the disabled half of a conflict pair:
+            // then the enabled copy is the live tweak to replace,
+            // and the bound disabled copy is the named conflict.
+            LCUpdaterTweakItem *twinEnabled = nil;
+            LCUpdaterTweakItem *twinDisabled = nil;
+            for (LCUpdaterTweakItem *item in tweaks) {
+                if ([item.displayName caseInsensitiveCompare:
+                        boundItem.displayName] != NSOrderedSame) {
+                    continue;
+                }
+                if (item.isEnabled) {
+                    twinEnabled = twinEnabled ?: item;
+                } else {
+                    twinDisabled = twinDisabled ?: item;
+                }
+            }
+            if (twinEnabled && twinDisabled) {
+                target = twinEnabled;
+                conflict = twinDisabled;
+            } else {
+                target = boundItem;
+            }
+            // A same-named conflict pair for the inner name is
+            // also explicit, even when the bound copy is renamed.
+            if (!conflict && enabled && disabled &&
+                ![enabled.relativePath
+                    isEqualToString:target.relativePath]) {
+                conflict = disabled;
+            }
+        } else {
+            switch (LCUpdaterExistingCopyTargetForState(
+                        enabled != nil, disabled != nil)) {
+                case LCUpdaterExistingCopyTargetEnabled:
+                    target = enabled;
+                    break;
+                case LCUpdaterExistingCopyTargetConflictEnabled:
+                    target = enabled;
+                    conflict = disabled;
+                    break;
+                case LCUpdaterExistingCopyTargetDisabled:
+                    target = disabled;
+                    break;
+                case LCUpdaterExistingCopyTargetNone:
+                    break;
+            }
+        }
+        if (target) {
+            targets[@(i)] = target;
+            BOOL seen = NO;
+            for (LCUpdaterTweakItem *item in existing) {
+                if ([item.relativePath
+                        isEqualToString:target.relativePath]) {
+                    seen = YES;
+                    break;
+                }
+            }
+            if (!seen) {
+                [existing addObject:target];
+            }
+        }
+        if (conflict) {
+            conflicts[@(i)] = conflict;
+            BOOL seen = NO;
+            for (LCUpdaterTweakItem *item in conflictItems) {
+                if ([item.relativePath
+                        isEqualToString:conflict.relativePath]) {
+                    seen = YES;
+                    break;
+                }
+            }
+            if (!seen) {
+                [conflictItems addObject:conflict];
+            }
+        }
+    }
+    LCUpdaterDebImportPlan *plan = [[LCUpdaterDebImportPlan alloc] init];
+    plan.extractedPaths = extracted;
+    plan.tempDir = tempDir;
+    plan.folder = folder;
+    plan.source = source;
+    plan.version = version;
+    plan.assetSHA256 = assetSHA256;
+    plan.assetName = assetName;
+    plan.targetsByIndex = targets;
+    plan.conflictsByIndex = conflicts;
+    plan.existingItems = existing;
+    plan.conflictDisabledItems = conflictItems;
+    done(plan, nil);
+}
+
+- (void)installDebPlan:(LCUpdaterDebImportPlan *)plan
+  deleteDisabledCopies:(BOOL)deleteDisabledCopies
+            completion:(void (^)(NSArray<LCUpdaterTweakItem *> *, NSError *))completion {
+    if (!plan || plan.consumed) {
+        dispatch_async(dispatch_get_main_queue(), ^{
+            if (completion) {
+                completion(nil, LCTweakError(LCLocalized(
+                    @"Could not extract the .deb file.")));
+            }
+        });
+        return;
+    }
+    [self installDebPlan:plan
+                   index:0
+               installed:[NSMutableArray array]
+    deleteDisabledCopies:deleteDisabledCopies
+              completion:completion];
+}
+
+- (void)installDebPlan:(LCUpdaterDebImportPlan *)plan
+                 index:(NSUInteger)index
+             installed:(NSMutableArray<LCUpdaterTweakItem *> *)installed
+  deleteDisabledCopies:(BOOL)deleteDisabledCopies
+            completion:(void (^)(NSArray<LCUpdaterTweakItem *> *, NSError *))completion {
+    void (^finish)(NSError *) = ^(NSError *error) {
+        [plan discard];
+        dispatch_async(dispatch_get_main_queue(), ^{
+            if (completion) {
+                completion(installed.count ? [installed copy] : nil,
+                           error);
+            }
+        });
+    };
+    if (index >= plan.extractedPaths.count) {
+        finish(nil);
+        return;
+    }
+    NSString *path = plan.extractedPaths[index];
+    NSString *fileName = path.lastPathComponent;
+    if ([fileName.lowercaseString isEqualToString:@"tweakloader.dylib"]) {
+        finish(LCTweakError(LCLocalized(
+            @"TweakLoader.dylib is LiveContainer's built-in loader and cannot be installed from a .deb.")));
+        return;
+    }
+    NSData *data = [NSData dataWithContentsOfFile:path];
+    if (!data.length || !LCUpdaterDataIsMachODylib(data)) {
+        finish(LCTweakError(LCLocalized(
+            @"The .dylib in this .deb is not a valid arm64 Mach-O tweak.")));
+        return;
+    }
+    LCUpdaterTweakItem *target = plan.targetsByIndex[@(index)];
+    LCUpdaterTweakItem *conflict = plan.conflictsByIndex[@(index)];
+    // Capture registry state before any disabled-copy deletion.
+    LCUpdaterTweakSource *existingSource = target
+        ? [self sourceForRelativePath:target.relativePath] : nil;
+    LCUpdaterTweakSource *conflictSource = conflict
+        ? [self sourceForRelativePath:conflict.relativePath] : nil;
+    if (deleteDisabledCopies && conflict) {
+        NSError *deleteError = nil;
+        if (![self deleteItem:conflict error:&deleteError]) {
+            finish(deleteError ?: LCTweakError(LCLocalized(
+                @"Unknown Error")));
+            return;
+        }
+    }
+    void (^next)(NSError *) = ^(NSError *error) {
+        if (error) {
+            finish(error);
+            return;
+        }
+        [self installDebPlan:plan
+                       index:index + 1
+                   installed:installed
+        deleteDisabledCopies:deleteDisabledCopies
+                  completion:completion];
+    };
+    if (!target) {
+        [self importDylibData:data
+                     fileName:fileName
+                   intoFolder:plan.folder.length ? plan.folder : nil
+                   completion:^(LCUpdaterTweakItem *item,
+                                NSError *importError) {
+            if (item) {
+                [installed addObject:item];
+            }
+            // Imported but unsigned still counts, with the error.
+            next(item ? importError
+                      : (importError ?: LCTweakError(LCLocalized(
+                            @"Unknown Error"))));
+        }];
+        return;
+    }
+    NSString *payloadSHA = LCSHA256HexOfData(data);
+    // GitHub .deb checks compare the asset digest + tag version;
+    // every other source compares the extracted payload SHA.
+    BOOL githubDeb = [plan.source.kind isEqualToString:@"github"];
+    NSString *registrySHA = githubDeb && plan.assetSHA256.length
+        ? plan.assetSHA256 : payloadSHA;
+    [[LCUpdaterSelfUpdate sharedUpdater]
+        installDylibData:data
+           toDestination:target.fullPath
+            versionLabel:plan.version
+            needsRestart:target.isGlobal
+              completion:^(BOOL ok, NSString *message, BOOL restart) {
+        (void)restart;
+        if (!ok) {
+            next(LCTweakError(message));
+            return;
+        }
+        [self recordReplaceAtRelativePath:target.relativePath
+                           existingSource:existingSource
+                           conflictSource:conflictSource
+                     conflictRelativePath:conflict.relativePath
+                              knownSource:plan.source
+                                  version:plan.version
+                              registrySHA:registrySHA
+                               payloadSHA:payloadSHA];
+        LCUpdaterTweakItem *refreshed =
+            [self itemForFileName:target.fileName
+                         fullPath:target.fullPath
+                     relativePath:target.relativePath];
+        if (refreshed) {
+            [installed addObject:refreshed];
+        }
+        next(nil);
+    }];
+}
+
+/// Extracts and installs every .dylib in .deb data without a
+/// duplicate card (callers that must ask first use
+/// prepareDebData: / installDebPlan:). Matched copies are still
+/// replaced in place — enabled copy in a conflict pair, never
+/// only the disabled one — and bound registry entries updated.
+- (void)importDebData:(NSData *)data
+           intoFolder:(nullable NSString *)relativeFolderPath
+           completion:(void (^)(NSArray<LCUpdaterTweakItem *> *, NSError *))completion {
+    [self prepareDebData:data
+              intoFolder:relativeFolderPath
+              targetItem:nil
+                  source:nil
+                 version:nil
+             assetSHA256:nil
+               assetName:nil
+              completion:^(LCUpdaterDebImportPlan *plan,
+                           NSError *error) {
+        if (!plan) {
+            if (completion) {
+                completion(nil, error);
+            }
+            return;
+        }
+        [self installDebPlan:plan
+        deleteDisabledCopies:NO
+                  completion:completion];
     }];
 }
 
@@ -2217,6 +2929,18 @@ static NSString *LCUpdaterVersionFromFileName(NSString *fileName) {
 
 - (void)importFromURL:(NSURL *)url
            intoFolder:(NSString *)relativeFolderPath
+      replaceExisting:(BOOL)replaceExisting
+           completion:(void (^)(NSArray<LCUpdaterTweakItem *> *, NSString *, NSError *))completion {
+    [self importFromURL:url
+             intoFolder:relativeFolderPath
+             targetItem:nil
+        replaceExisting:replaceExisting
+             completion:completion];
+}
+
+- (void)importFromURL:(NSURL *)url
+           intoFolder:(NSString *)relativeFolderPath
+           targetItem:(nullable LCUpdaterTweakItem *)targetItem
       replaceExisting:(BOOL)replaceExisting
            completion:(void (^)(NSArray<LCUpdaterTweakItem *> *, NSString *, NSError *))completion {
     void (^done)(NSArray<LCUpdaterTweakItem *> *, NSString *, NSError *) = ^(NSArray<LCUpdaterTweakItem *> *items, NSString *kind, NSError *error) {
@@ -2251,13 +2975,39 @@ static NSString *LCUpdaterVersionFromFileName(NSString *fileName) {
                             void (^)(LCUpdaterTweakItem *, NSError *)) =
                 ^(NSData *bytes, NSString *name, NSString *folder,
                   void (^handler)(LCUpdaterTweakItem *, NSError *)) {
-                    if (replaceExisting) {
-                        [self replaceDylibData:bytes fileName:name
-                                    intoFolder:folder completion:handler];
-                    } else {
+                    if (!replaceExisting) {
                         [self importDylibData:bytes fileName:name
                                    intoFolder:folder completion:handler];
+                        return;
                     }
+                    // Replace the actual matched copy (the UI's
+                    // target, else the same-named copy here), and
+                    // record this URL as the known source so a
+                    // bound registry entry follows the new bytes.
+                    LCUpdaterTweakItem *enabled = nil;
+                    LCUpdaterTweakItem *disabled = nil;
+                    [self existingCopiesInFolder:folder
+                                     displayName:name
+                                         enabled:&enabled
+                                        disabled:&disabled];
+                    LCUpdaterTweakItem *target =
+                        targetItem ?: (enabled ?: disabled);
+                    if (!target) {
+                        [self importDylibData:bytes fileName:name
+                                   intoFolder:folder completion:handler];
+                        return;
+                    }
+                    LCUpdaterTweakSource *known =
+                        [LCUpdaterTweakSource sourceWithKind:@"direct"];
+                    known.urlString = url.absoluteString;
+                    [self replaceDylibData:bytes
+                                targetItem:target
+                      conflictDisabledItem:
+                          target.isEnabled ? disabled : nil
+                                    source:known
+                                   version:nil
+                                    sha256:nil
+                                completion:handler];
                 };
             install(data, fileName, relativeFolderPath, ^(LCUpdaterTweakItem *item, NSError *importError) {
                 if (!item) {
@@ -2270,8 +3020,28 @@ static NSString *LCUpdaterVersionFromFileName(NSString *fileName) {
             });
             return;
         }
-        [self importDebData:data intoFolder:relativeFolderPath completion:^(NSArray<LCUpdaterTweakItem *> *items, NSError *importError) {
-            done(items, kind, importError);
+        LCUpdaterTweakSource *known =
+            [LCUpdaterTweakSource sourceWithKind:@"deb"];
+        known.urlString = url.absoluteString;
+        [self prepareDebData:data
+                  intoFolder:relativeFolderPath
+                  targetItem:targetItem
+                      source:known
+                     version:nil
+                 assetSHA256:nil
+                   assetName:url.lastPathComponent
+                  completion:^(LCUpdaterDebImportPlan *plan,
+                               NSError *planError) {
+            if (!plan) {
+                done(nil, kind, planError);
+                return;
+            }
+            [self installDebPlan:plan
+            deleteDisabledCopies:NO
+                      completion:^(NSArray<LCUpdaterTweakItem *> *items,
+                                   NSError *importError) {
+                done(items, kind, importError);
+            }];
         }];
     }];
 }
