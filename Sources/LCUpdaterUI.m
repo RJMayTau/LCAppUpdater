@@ -17975,8 +17975,10 @@ static UIContextMenuConfiguration *LCUpdaterTweakSourceCopyMenu(LCUpdaterTweakSo
     BOOL _didShowNextLaunchNote; // 1.5.16: folder-tweak note, tracked separately from the restart prompt
     UIBarButtonItem *_checkAllItem;
     UIBarButtonItem *_menuItem;
-    UIBarButtonItem *_batchEnableItem;
-    UIBarButtonItem *_batchDisableItem;
+    UIView *_batchBar;
+    UIButton *_batchEnableButton;
+    UIButton *_batchDisableButton;
+    UILabel *_batchCountLabel;
     BOOL _backingUp;
     UIRefreshControl *_refresh;
     NSMutableDictionary<NSString *, NSString *> *_sourceErrors;
@@ -18034,7 +18036,7 @@ static UIContextMenuConfiguration *LCUpdaterTweakSourceCopyMenu(LCUpdaterTweakSo
                             image:[UIImage systemImageNamed:@"arrow.down.app"]
                        identifier:nil
                           handler:^(__kindof UIAction *action) { [weakSelf importFromGitHubTapped]; }],
-        [UIAction actionWithTitle:LCLocalized(@"Select…")
+        [UIAction actionWithTitle:LCLocalized(@"Select to Enable/Disable…")
                             image:[UIImage systemImageNamed:@"checkmark.circle"]
                        identifier:nil
                           handler:^(__kindof UIAction *action) { [weakSelf beginBatchSelect]; }],
@@ -18082,14 +18084,12 @@ static UIContextMenuConfiguration *LCUpdaterTweakSourceCopyMenu(LCUpdaterTweakSo
     // controller and must not linger over the next page.
     if (self.isEditing) {
         [self setEditing:NO animated:NO];
-        _batchEnableItem = nil;
-        _batchDisableItem = nil;
         if (!_checkingAll) {
             _checkAllItem.enabled = YES;
         }
         _menuItem.enabled = !_backingUp;
     }
-    self.navigationController.toolbarHidden = YES;
+    [self removeBatchBar];
 }
 - (void)close {
     [self.tabBarController dismissViewControllerAnimated:YES completion:nil];
@@ -18243,6 +18243,16 @@ static UIContextMenuConfiguration *LCUpdaterTweakSourceCopyMenu(LCUpdaterTweakSo
     };
     return cell;
 }
+- (NSIndexPath *)tableView:(UITableView *)tableView willSelectRowAtIndexPath:(NSIndexPath *)indexPath {
+    // Batch selection only applies to real tweaks: folders and the
+    // built-in TweakLoader cannot be enabled/disabled.
+    if (tableView.isEditing &&
+        (indexPath.section != 0 || indexPath.row >= (NSInteger)_tweaks.count ||
+         _tweaks[(NSUInteger)indexPath.row].isTweakLoader)) {
+        return nil;
+    }
+    return indexPath;
+}
 - (void)tableView:(UITableView *)tableView didSelectRowAtIndexPath:(NSIndexPath *)indexPath {
     if (tableView.isEditing) {
         [self updateBatchControls];
@@ -18289,8 +18299,18 @@ static UIContextMenuConfiguration *LCUpdaterTweakSourceCopyMenu(LCUpdaterTweakSo
         if (item.isTweakLoader) continue;
         if (item.isEnabled) { canDisable = YES; } else { canEnable = YES; }
     }
-    _batchEnableItem.enabled = canEnable;
-    _batchDisableItem.enabled = canDisable;
+    _batchEnableButton.enabled = canEnable;
+    _batchDisableButton.enabled = canDisable;
+    NSUInteger selected = 0;
+    for (NSIndexPath *ip in self.tableView.indexPathsForSelectedRows ?: @[]) {
+        if (ip.section == 0 && ip.row < (NSInteger)_tweaks.count &&
+            !_tweaks[(NSUInteger)ip.row].isTweakLoader) {
+            selected++;
+        }
+    }
+    _batchCountLabel.text = selected
+        ? LCLocalizedFormat(@"%lu selected", (unsigned long)selected)
+        : LCLocalized(@"Select tweaks");
 }
 - (void)handleFolderLongPress:(UILongPressGestureRecognizer *)gesture {
     if (gesture.state != UIGestureRecognizerStateBegan || _folder.length) {
@@ -18346,18 +18366,100 @@ static UIContextMenuConfiguration *LCUpdaterTweakSourceCopyMenu(LCUpdaterTweakSo
 - (void)showError:(NSError *)error {
     [self showError:error completion:nil];
 }
+- (UIButton *)batchBarButtonWithTitle:(NSString *)title
+                               action:(SEL)action
+                                 bold:(BOOL)bold {
+    UIButton *button = [UIButton buttonWithType:UIButtonTypeSystem];
+    [button setTitle:title forState:UIControlStateNormal];
+    button.titleLabel.font = bold
+        ? [UIFont preferredFontForTextStyle:UIFontTextStyleHeadline]
+        : [UIFont preferredFontForTextStyle:UIFontTextStyleBody];
+    button.titleLabel.adjustsFontForContentSizeCategory = YES;
+    [button addTarget:self action:action forControlEvents:UIControlEventTouchUpInside];
+    button.translatesAutoresizingMaskIntoConstraints = NO;
+    [button.heightAnchor constraintGreaterThanOrEqualToConstant:44].active = YES;
+    return button;
+}
+/// The navigation controller toolbar shares the bottom edge with
+/// the (floating, iOS 26) tab bar and ends up underneath it, so
+/// batch actions live in our own bar pinned above the tab bar.
+- (void)showBatchBar {
+    [self removeBatchBar];
+    UIView *host = self.tabBarController.view ?: self.navigationController.view;
+    if (!host) {
+        return;
+    }
+    UIView *bar = [[UIView alloc] init];
+    bar.backgroundColor = [UIColor secondarySystemGroupedBackgroundColor];
+    bar.layer.cornerRadius = 16;
+    bar.layer.borderWidth = 1.0 / UIScreen.mainScreen.scale;
+    bar.layer.borderColor = [UIColor separatorColor].CGColor;
+    bar.layer.shadowColor = [UIColor blackColor].CGColor;
+    bar.layer.shadowOpacity = 0.18;
+    bar.layer.shadowRadius = 12;
+    bar.layer.shadowOffset = CGSizeMake(0, 4);
+    bar.translatesAutoresizingMaskIntoConstraints = NO;
+    _batchCountLabel = [[UILabel alloc] init];
+    _batchCountLabel.font = [UIFont preferredFontForTextStyle:UIFontTextStyleSubheadline];
+    _batchCountLabel.adjustsFontForContentSizeCategory = YES;
+    _batchCountLabel.textColor = [UIColor secondaryLabelColor];
+    _batchCountLabel.translatesAutoresizingMaskIntoConstraints = NO;
+    [_batchCountLabel setContentCompressionResistancePriority:UILayoutPriorityDefaultLow
+                                                       forAxis:UILayoutConstraintAxisHorizontal];
+    _batchEnableButton = [self batchBarButtonWithTitle:LCLocalized(@"Enable")
+                                                action:@selector(batchEnable) bold:NO];
+    _batchDisableButton = [self batchBarButtonWithTitle:LCLocalized(@"Disable")
+                                                 action:@selector(batchDisable) bold:NO];
+    UIButton *done = [self batchBarButtonWithTitle:LCLocalized(@"Done")
+                                            action:@selector(endBatchSelect) bold:YES];
+    UIStackView *stack = [[UIStackView alloc] initWithArrangedSubviews:
+        @[_batchCountLabel, _batchEnableButton, _batchDisableButton, done]];
+    stack.axis = UILayoutConstraintAxisHorizontal;
+    stack.alignment = UIStackViewAlignmentCenter;
+    stack.spacing = 16;
+    stack.translatesAutoresizingMaskIntoConstraints = NO;
+    [bar addSubview:stack];
+    [host addSubview:bar];
+    _batchBar = bar;
+    UITabBar *tabBar = self.tabBarController.tabBar;
+    NSLayoutYAxisAnchor *bottomAnchor =
+        (tabBar && !tabBar.hidden) ? tabBar.topAnchor : host.safeAreaLayoutGuide.bottomAnchor;
+    [NSLayoutConstraint activateConstraints:@[
+        [bar.leadingAnchor constraintEqualToAnchor:host.safeAreaLayoutGuide.leadingAnchor constant:16],
+        [bar.trailingAnchor constraintEqualToAnchor:host.safeAreaLayoutGuide.trailingAnchor constant:-16],
+        [bar.bottomAnchor constraintEqualToAnchor:bottomAnchor constant:-10],
+        [stack.leadingAnchor constraintEqualToAnchor:bar.leadingAnchor constant:16],
+        [stack.trailingAnchor constraintEqualToAnchor:bar.trailingAnchor constant:-16],
+        [stack.topAnchor constraintEqualToAnchor:bar.topAnchor constant:6],
+        [stack.bottomAnchor constraintEqualToAnchor:bar.bottomAnchor constant:-6],
+    ]];
+    [host bringSubviewToFront:bar];
+    // Keep the last rows reachable above the floating bar.
+    UIEdgeInsets inset = self.tableView.contentInset;
+    inset.bottom = 76;
+    self.tableView.contentInset = inset;
+    self.tableView.verticalScrollIndicatorInsets = inset;
+}
+- (void)removeBatchBar {
+    [_batchBar removeFromSuperview];
+    _batchBar = nil;
+    _batchEnableButton = nil;
+    _batchDisableButton = nil;
+    _batchCountLabel = nil;
+    UIEdgeInsets inset = self.tableView.contentInset;
+    if (inset.bottom == 76) {
+        inset.bottom = 0;
+        self.tableView.contentInset = inset;
+        self.tableView.verticalScrollIndicatorInsets = inset;
+    }
+}
 - (void)beginBatchSelect {
     if (self.isEditing || _backingUp) {
         return;
     }
     self.tableView.allowsMultipleSelectionDuringEditing = YES;
     [self setEditing:YES animated:YES];
-    _batchEnableItem = [[UIBarButtonItem alloc] initWithTitle:LCLocalized(@"Enable") style:UIBarButtonItemStylePlain target:self action:@selector(batchEnable)];
-    _batchDisableItem = [[UIBarButtonItem alloc] initWithTitle:LCLocalized(@"Disable") style:UIBarButtonItemStylePlain target:self action:@selector(batchDisable)];
-    UIBarButtonItem *done = [[UIBarButtonItem alloc] initWithTitle:LCLocalized(@"Done") style:UIBarButtonItemStyleDone target:self action:@selector(endBatchSelect)];
-    UIBarButtonItem *flex = [[UIBarButtonItem alloc] initWithBarButtonSystemItem:UIBarButtonSystemItemFlexibleSpace target:nil action:nil];
-    self.toolbarItems = @[_batchEnableItem, flex, _batchDisableItem, flex, done];
-    self.navigationController.toolbarHidden = NO;
+    [self showBatchBar];
     // While selecting, the other entry points are disabled: check-all
     // / import / backup acting on rows mid-selection (or a switch
     // toggle under the selection) is how state got out of sync.
@@ -18368,9 +18470,7 @@ static UIContextMenuConfiguration *LCUpdaterTweakSourceCopyMenu(LCUpdaterTweakSo
 }
 - (void)endBatchSelect {
     [self setEditing:NO animated:YES];
-    self.navigationController.toolbarHidden = YES;
-    _batchEnableItem = nil;
-    _batchDisableItem = nil;
+    [self removeBatchBar];
     if (!_checkingAll) {
         _checkAllItem.enabled = YES;
     }

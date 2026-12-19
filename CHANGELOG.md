@@ -9,6 +9,10 @@ Chinese, kept in the language they were originally written in.
 ## Unreleased (development) / 未发布（开发版）
 
 - Latest stable release: 1.5.23.
+- **1.5.24-beta.2**：修复插件页 Select 多选工具栏被悬浮 tab bar 遮挡
+  （Enable/Disable/Done 在 tab bar 下方、无法退出选择）：改为 tab bar
+  上方的悬浮操作条，显示已选数量，Enable/Disable 无可变更选择时禁用；
+  菜单项改名「选择以启用/禁用…」说明用途。
 - **1.5.24-beta.1**：修复中英文夹杂——系统错误（NSURLError 等）此前按
   设备语言显示（如英文界面出现「似乎已断开与互联网的连接」），现按界面
   语言映射；翻译模块硬编码英文错误、系统 Done/Cancel 按钮、日期格式
