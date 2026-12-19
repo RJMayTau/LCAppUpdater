@@ -4909,7 +4909,6 @@ static void LCUpdaterPresentFullNotes(UIViewController *host, NSString *title, N
     ]];
     __weak UIViewController *weakPage = page;
     page.navigationItem.rightBarButtonItem = [[UIBarButtonItem alloc] initWithTitle:LCLocalized(@"Done")
-                                                                                     style:UIBarButtonItemStyleDone
                                                                                      primaryAction:[UIAction actionWithHandler:^(__unused UIAction *action) {
         [weakPage dismissViewControllerAnimated:YES completion:nil];
     }]];
