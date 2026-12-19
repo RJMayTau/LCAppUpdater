@@ -61,7 +61,7 @@ static NSUInteger kDeferredRestoreGeneration = 0;
 void LCUpdaterDeferUpdateEvaluationUntilRefreshedSnapshot(void) {
     kDeferredRestoreGeneration =
         [[LCUpdaterService sharedService]
-            noteRestoredSourceConfiguration];
+            noteRestoredConfiguration];
     kDeferredRestoreEvaluation = YES;
 }
 

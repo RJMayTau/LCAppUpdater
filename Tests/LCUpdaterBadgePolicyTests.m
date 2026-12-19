@@ -193,6 +193,31 @@ int main(void) {
                  @"https://api.codetabs.com/v1/proxy?quest=https://api.allorigins.win/raw?url=https%3A%2F%2Fgithub.com%2FRainHuih%2FLCAppUpdater",
                  // Extra query items beside the embedded URL.
                  @"https://api.allorigins.win/raw?charset=utf-8&url=https%3A%2F%2Fgithub.com%2FRainHuih%2FLCAppUpdater",
+                 // WHATWG spellings of the embedded URL: the
+                 // proxy's URL parser strips TAB/CR/LF
+                 // anywhere and reads a backslash as a slash
+                 // for http(s), so these fetch the self repo
+                 // exactly like the plain spelling. Encoded
+                 // (%5C/%09/%0A/%0D, decoded once by the
+                 // proxy) and plain backslash forms alike.
+                 @"https://api.allorigins.win/raw?url=https%3A%5C%5Cgithub.com%5CRainHuih%5CLCAppUpdater%5Creleases",
+                 @"https://api.codetabs.com/v1/proxy?quest=https%3A%5C%5Craw.githubusercontent.com%5CRainHuih%5CLCAppUpdater%5Cmain%5Csource.json",
+                 @"https://api.codetabs.com/v1/proxy?quest=https:\\\\github.com\\RainHuih\\LCAppUpdater",
+                 @"https://api.codetabs.com/v1/proxy?quest=https://github.com\\RainHuih\\LCAppUpdater",
+                 @"https://api.allorigins.win/raw?url=https%3A%2F%2Fgit%09hub.com%2FRainHuih%2FLCAppUpdater",
+                 @"https://api.allorigins.win/raw?url=ht%09tps%3A%2F%2Fgithub.com%2FRainHuih%2FLCAppUpdater",
+                 @"https://api.allorigins.win/raw?url=https%3A%2F%2Fgithub.com%2FRain%0AHuih%2FLCAppUpdater",
+                 @"https://api.codetabs.com/v1/proxy?quest=https%3A%2F%2Fgithub.com%2FRainHuih%2FLCApp%0DUpdater",
+                 // Duplicate proxy parameters: every value
+                 // is scanned, so an innocuous first value
+                 // cannot shield a self second one (proxy
+                 // stacks disagree on first- vs last-wins),
+                 // and a self first value still flags when
+                 // a later duplicate is innocuous.
+                 @"https://api.allorigins.win/raw?url=https%3A%2F%2Fexample.com%2Fsource.json&url=https%3A%2F%2Fgithub.com%2FRainHuih%2FLCAppUpdater",
+                 @"https://api.allorigins.win/raw?url=https%3A%2F%2Fgithub.com%2FRainHuih%2FLCAppUpdater&url=https%3A%2F%2Fexample.com%2Fsource.json",
+                 @"https://api.codetabs.com/v1/proxy?quest=https://example.com/source.json&quest=https://github.com/RainHuih/LCAppUpdater",
+                 @"https://api.codetabs.com/v1/proxy?quest=https://github.com/someone/LCAppUpdater&quest=https://raw.githubusercontent.com/RainHuih/LCAppUpdater/main/source.json",
              ]) {
             failures += LCExpect(
                 LCUpdaterAppMatchIsSelfPlugin(nil, url),
@@ -263,6 +288,14 @@ int main(void) {
                  @"https://api.allorigins.win/raw?url=RainHuih%2FLCAppUpdater",
                  @"https://api.allorigins.win/raw?url=",
                  @"https://api.allorigins.win/raw?url=https%253A%252F%252Fgithub.com%252FRainHuih%252FLCAppUpdater",
+                 // WHATWG normalization and duplicate
+                 // scanning do not over-flag: backslash/tab
+                 // spellings of a non-self repo, and
+                 // duplicates that are all non-self, count.
+                 @"https://api.allorigins.win/raw?url=https%3A%5C%5Cgithub.com%5Csomeone%5CLCAppUpdater",
+                 @"https://api.allorigins.win/raw?url=https%3A%2F%2Fgit%09hub.com%2FRainHuih%2FLCAppUpdater2",
+                 @"https://api.allorigins.win/raw?url=https%3A%2F%2Fexample.com%2Fsource.json&url=https%3A%2F%2Fgithub.com%2Fsomeone%2FLCAppUpdater",
+                 @"https://api.codetabs.com/v1/proxy?quest=https://example.com/source.json&quest=https://github.com/RainHuih/LCAppUpdater2",
                  // Self URL only in the query of a non-self
                  // GitHub repo: the path identity decides.
                  @"https://github.com/someone/Other?url=https%3A%2F%2Fgithub.com%2FRainHuih%2FLCAppUpdater",

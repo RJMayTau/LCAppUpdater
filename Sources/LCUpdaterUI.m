@@ -18856,6 +18856,14 @@ static NSArray<NSString *> *LCUpdaterDiagnosticsExactSecrets(void) {
     // Sources/bindings in the backup make the current snapshot
     // stale for seeding/evaluation until the refresh below.
     BOOL sourcesOrBindingsRestored = NO;
+    // Ignored apps (including the legacy per-version store)
+    // and follows/baselines are classification state a
+    // snapshot build reads: restoring them must bump the
+    // state generation like the in-app ignore/follow
+    // mutations do, or an in-flight build (or a
+    // single-source merge into the pre-restore snapshot)
+    // classified from the old sets could still publish.
+    BOOL classificationRestored = NO;
     for (NSString *key in prefs) {
         Class expected = allowed[key];
         if (!expected) { continue; } // never write arbitrary keys; the token is not whitelisted
@@ -18905,11 +18913,13 @@ static NSArray<NSString *> *LCUpdaterDiagnosticsExactSecrets(void) {
         // baseline alerting for the version already current.
         if ([key isEqualToString:LCUpdaterFollowedAppsDefaultsKey]) {
             restoredFollows = value;
+            classificationRestored = YES;
             restored++;
             continue;
         }
         if ([key isEqualToString:LCUpdaterFollowBaselinesDefaultsKey]) {
             restoredBaselines = value;
+            classificationRestored = YES;
             restored++;
             continue;
         }
@@ -18920,6 +18930,10 @@ static NSArray<NSString *> *LCUpdaterDiagnosticsExactSecrets(void) {
             [key isEqualToString:LCUpdaterAppBindingsDefaultsKey] ||
             [key isEqualToString:@"LCAppUpdaterDisabledSources"]) {
             sourcesOrBindingsRestored = YES;
+        }
+        if ([key isEqualToString:LCUpdaterIgnoredAppsDefaultsKey] ||
+            [key isEqualToString:LCUpdaterLegacyIgnoredVersionsDefaultsKey]) {
+            classificationRestored = YES;
         }
         if ([key isEqualToString:LCUpdaterAppArchiveKeepCountDefaultsKey]) {
             archiveKeepChanged = YES;
@@ -18940,7 +18954,22 @@ static NSArray<NSString *> *LCUpdaterDiagnosticsExactSecrets(void) {
         // configuration (missing baselines stay seed-pending
         // meanwhile, and a background wave landing in the
         // window cannot seed or alert from the stale one).
+        // The deferral bumps the state generation, which
+        // also covers any classification state restored
+        // alongside the sources/bindings.
         LCUpdaterDeferUpdateEvaluationUntilRefreshedSnapshot();
+    } else if (classificationRestored) {
+        // Ignored/follows/baselines only: a plain generation
+        // bump, NOT the deferred gate. Sources/bindings are
+        // unchanged, so the current snapshot still describes
+        // them and baseline seeding plus the evaluation
+        // below proceed exactly as before; the bump only
+        // invalidates an in-flight build / single-source
+        // merge classified from the pre-restore ignored or
+        // follow sets, forcing it to rebuild instead of
+        // publishing over the restored state.
+        (void)[[LCUpdaterService sharedService]
+            noteRestoredConfiguration];
     }
     // A restored legacy per-version ignore store migrates to
     // per-app ignores now (merged with any restored per-app store).

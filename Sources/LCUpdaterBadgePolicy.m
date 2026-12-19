@@ -189,7 +189,7 @@ static BOOL LCUpdaterComponentsNameSelfRepo(
             isEqualToString:@"lcappupdater"];
 }
 
-/// The URL embedded in the query of a known CORS-proxy
+/// The URLs embedded in the query of a known CORS-proxy
 /// spelling: allorigins (?url=) and codetabs (?quest=)
 /// fetch the embedded URL server-side, so
 /// https://api.allorigins.win/raw?url=<encoded raw URL of
@@ -211,7 +211,23 @@ static BOOL LCUpdaterComponentsNameSelfRepo(
 /// Codetabs also accepts the embedded URL unencoded
 /// (?quest=https://raw.githubusercontent.com/…); the
 /// query-item value carries it verbatim either way.
-static NSString *LCUpdaterQueryEmbeddedProxyURL(
+///
+/// Every duplicate parameter value is returned, not just
+/// the first: proxy stacks disagree on whether the first
+/// or the last duplicate wins, so an innocuous first
+/// ?url= must not shield a self-repo second one (or vice
+/// versa) — any match flags the source.
+///
+/// Each value is normalized the way the WHATWG URL parser
+/// the proxy fetches with would read it, before recursing:
+/// ASCII TAB/CR/LF are removed anywhere in the string and
+/// a backslash is a slash for special (http/https)
+/// schemes. Without this, spellings like
+/// ?url=https%3A%5C%5Cgithub.com%5CRainHuih%5CLCAppUpdater
+/// or an embedded host/owner split by %09/%0A fetch the
+/// plugin's own repo through the proxy while NSURL
+/// parsing of the embedded value does not recognize it.
+static NSArray<NSString *> *LCUpdaterQueryEmbeddedProxyURLs(
     NSString *urlString, NSString *host) {
     NSString *parameter = nil;
     if ([host isEqualToString:@"allorigins.win"] ||
@@ -224,13 +240,13 @@ static NSString *LCUpdaterQueryEmbeddedProxyURL(
         parameter = @"quest";
     }
     if (!parameter) {
-        return nil;
+        return @[];
     }
     NSString *text = [urlString
         stringByTrimmingCharactersInSet:
             [NSCharacterSet whitespaceAndNewlineCharacterSet]];
     if (!text.length) {
-        return nil;
+        return @[];
     }
     NSURLComponents *components =
         [NSURLComponents componentsWithString:text];
@@ -239,16 +255,33 @@ static NSString *LCUpdaterQueryEmbeddedProxyURL(
         components = [NSURLComponents componentsWithString:
             [@"https://" stringByAppendingString:text]];
     }
+    NSMutableArray<NSString *> *embedded =
+        [NSMutableArray array];
     for (NSURLQueryItem *item in components.queryItems ?: @[]) {
-        if ([item.name isEqualToString:parameter] &&
-            item.value.length) {
-            return [item.value
-                stringByTrimmingCharactersInSet:
-                    [NSCharacterSet
-                        whitespaceAndNewlineCharacterSet]];
+        if (![item.name isEqualToString:parameter] ||
+            !item.value.length) {
+            continue;
+        }
+        NSString *trimmed = [item.value
+            stringByTrimmingCharactersInSet:
+                [NSCharacterSet
+                    whitespaceAndNewlineCharacterSet]];
+        // WHATWG normalization (see above): strip every
+        // TAB/CR/LF, then read backslashes as slashes.
+        NSString *stripped = [[trimmed
+            componentsSeparatedByCharactersInSet:
+                [NSCharacterSet
+                    characterSetWithCharactersInString:
+                        @"\t\r\n"]]
+            componentsJoinedByString:@""];
+        NSString *normalized = [stripped
+            stringByReplacingOccurrencesOfString:@"\\"
+                                      withString:@"/"];
+        if (normalized.length) {
+            [embedded addObject:normalized];
         }
     }
-    return nil;
+    return embedded;
 }
 
 static BOOL LCUpdaterAppMatchIsSelfPluginAtDepth(
@@ -331,15 +364,20 @@ static BOOL LCUpdaterAppMatchIsSelfPluginAtDepth(
         return YES;
     }
     // Query-embedded proxy spelling (allorigins ?url=,
-    // codetabs ?quest=): recurse on the embedded URL the
-    // same way — including a proxy nested inside a proxy,
-    // whose embedded value is itself a query-embedded
-    // spelling examined at the next level.
-    NSString *queryEmbedded =
-        LCUpdaterQueryEmbeddedProxyURL(sourceURLString, host);
-    return queryEmbedded.length &&
-        LCUpdaterAppMatchIsSelfPluginAtDepth(nil, queryEmbedded,
-                                            depth + 1);
+    // codetabs ?quest=): recurse on every embedded URL
+    // the same way — including a proxy nested inside a
+    // proxy, whose embedded value is itself a
+    // query-embedded spelling examined at the next level.
+    // Any duplicate value naming the self repo flags it.
+    for (NSString *queryEmbedded in
+         LCUpdaterQueryEmbeddedProxyURLs(sourceURLString,
+                                         host)) {
+        if (LCUpdaterAppMatchIsSelfPluginAtDepth(
+                nil, queryEmbedded, depth + 1)) {
+            return YES;
+        }
+    }
+    return NO;
 }
 
 @implementation LCUpdaterSourceIdentity

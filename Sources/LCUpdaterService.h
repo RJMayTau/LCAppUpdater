@@ -29,13 +29,20 @@ NSTimeInterval LCUpdaterSourceCacheTTL(void);
 /// plugin legs instead of announcing a partial set.
 @property (atomic, assign, readonly) BOOL refreshInFlight;
 /// Configuration written outside the service (a config
-/// restore replacing sources/bindings/disabled sources):
-/// bumps the state generation so an in-flight build
-/// classified from the old configuration is discarded and
-/// rebuilt, and returns the new generation. Snapshots built
-/// from the restored configuration are stamped at or after
-/// it; the pre-restore snapshot is stamped older.
-- (NSUInteger)noteRestoredSourceConfiguration;
+/// restore replacing sources/bindings/disabled sources, or
+/// the ignored/followed/baseline classification state a
+/// snapshot is classified from): bumps the state
+/// generation so an in-flight build classified from the
+/// old configuration is discarded and rebuilt (and a
+/// single-source merge into the pre-restore snapshot is
+/// refused), and returns the new generation. Snapshots
+/// built from the restored configuration are stamped at
+/// or after it; the pre-restore snapshot is stamped
+/// older. This is a plain bump only: whether evaluation/
+/// seeding must also wait for a refreshed snapshot (the
+/// deferred gate, needed when sources/bindings changed)
+/// is the caller's decision.
+- (NSUInteger)noteRestoredConfiguration;
 
 - (NSArray<LCInstalledApp *> *)scanInstalledApps;
 

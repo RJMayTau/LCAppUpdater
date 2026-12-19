@@ -54,7 +54,10 @@ BOOL LCUpdaterBadgeKeyIsSelfPlugin(NSString *relativePath,
 /// spellings, including percent-encoded and single-slash
 /// forms) and into the query-embedded URL of the known
 /// CORS proxies (allorigins ?url=, codetabs ?quest=,
-/// encoded or not, proxies nested in proxies included) —
+/// encoded or not, proxies nested in proxies included;
+/// every duplicate parameter value is examined and each
+/// embedded value is WHATWG-normalized first — TAB/CR/LF
+/// stripped, backslash read as slash) —
 /// only those documented host + parameter pairs, so a
 /// ?url= on any other host never flags a legitimate
 /// source — so those spellings cannot bypass the exclusion.

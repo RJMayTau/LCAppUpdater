@@ -476,7 +476,7 @@ static NSString * const kUnlockedSourcesKey = @"LCAppUpdaterUnlockedSources";
         return _stateGeneration;
     }
 }
-- (NSUInteger)noteRestoredSourceConfiguration {
+- (NSUInteger)noteRestoredConfiguration {
     [self bumpStateGeneration];
     return [self stateGeneration];
 }
