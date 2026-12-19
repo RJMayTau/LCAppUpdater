@@ -69,15 +69,139 @@ static NSString *LCDiagnosticsReplace(NSString *text, NSString *pattern,
                                       withTemplate:template];
 }
 
-/// Replace every URL-looking run with its redacted form. Trailing
-/// sentence punctuation is kept outside the URL.
+/// Credential name components. A full assignment name may carry
+/// any prefix/suffix components around one of these
+/// ("access_token", "x-api-key", "client_secret", "session_id",
+/// "auth-token", "signing_key", "sig"), so compound names cannot
+/// slip past a bare-name pattern. Component boundaries keep prose
+/// words that merely contain a component ("author:") unmatched.
+static NSString *LCDiagnosticsCredentialNamePattern(void) {
+    return @"(?:[A-Za-z0-9]+[_-])*(?:token|secret|password|passwd|pwd|"
+           @"api[_-]?key|apikey|access[_-]?key|private[_-]?key|"
+           @"signing[_-]?key|client[_-]?secret|auth|session|"
+           @"signature|sig|credential|bearer|cookie|"
+           @"(?:unlock|verification|activation|redemption|device)"
+           @"[_-]?code|udid)(?:[_-][A-Za-z0-9]+)*";
+}
+
+/// Host part of a URL-looking token, or nil when the token is not
+/// really an address. Keeps scheme (or "//") + host + port only.
+static NSString *LCDiagnosticsRedactedURLToken(NSString *token) {
+    NSString *rest = token;
+    NSString *prefix = @"";
+    NSRange schemeRange = [rest rangeOfString:@"://"];
+    if (schemeRange.location != NSNotFound) {
+        prefix = [[rest substringToIndex:schemeRange.location + 3]
+            lowercaseString];
+        rest = [rest substringFromIndex:schemeRange.location + 3];
+    } else if ([rest hasPrefix:@"//"]) {
+        prefix = @"//";
+        rest = [rest substringFromIndex:2];
+    } else {
+        // Opaque scheme with a credential query
+        // ("json:ghraw:xyz?access_token=…"): nothing is safe.
+        NSRange colon = [rest rangeOfString:@":"];
+        NSRange query = [rest rangeOfCharacterFromSet:
+            [NSCharacterSet characterSetWithCharactersInString:@"?&#"]];
+        if (colon.location != NSNotFound &&
+            query.location != NSNotFound &&
+            colon.location < query.location &&
+            [rest rangeOfString:@"/"].location == NSNotFound) {
+            return [NSString stringWithFormat:@"%@:<redacted>",
+                    [rest substringToIndex:colon.location]
+                        .lowercaseString];
+        }
+    }
+    // Userinfo ends at the last '@' before any path/query.
+    NSUInteger authorityEnd = rest.length;
+    for (NSUInteger i = 0; i < rest.length; i++) {
+        unichar c = [rest characterAtIndex:i];
+        if (c == '/' || c == '?' || c == '#') {
+            authorityEnd = i;
+            break;
+        }
+    }
+    NSString *authority = [rest substringToIndex:authorityEnd];
+    NSRange at = [authority rangeOfString:@"@"
+                                  options:NSBackwardsSearch];
+    if (at.location != NSNotFound) {
+        authority = [authority substringFromIndex:at.location + 1];
+    }
+    if (!authority.length) {
+        return nil;
+    }
+    // The one schemeless form kept whole: a GitHub owner/repo
+    // identity in the sources list (no query/fragment/extra path).
+    if (!prefix.length &&
+        [authority.lowercaseString isEqualToString:@"github.com"]) {
+        NSString *tail = [rest substringFromIndex:authorityEnd];
+        NSArray<NSString *> *parts =
+            [tail componentsSeparatedByString:@"/"];
+        if (parts.count == 3 && [parts[1] length] &&
+            [parts[2] length] &&
+            [tail rangeOfCharacterFromSet:
+                [NSCharacterSet characterSetWithCharactersInString:
+                    @"?#@ \t"]].location == NSNotFound) {
+            return token;
+        }
+    }
+    return [prefix stringByAppendingString:authority.lowercaseString];
+}
+
+/// Trim trailing sentence punctuation and unmatched closing
+/// brackets from a URL token, counting brackets once (linear):
+/// "(see https://x.test/a_(b))." keeps the outer paren outside,
+/// the balanced inner pair inside the redacted span.
+static NSUInteger LCDiagnosticsTrimURLTail(NSString *text,
+                                          NSUInteger start,
+                                          NSUInteger end) {
+    NSInteger paren = 0, bracket = 0, brace = 0;
+    for (NSUInteger i = start; i < end; i++) {
+        unichar c = [text characterAtIndex:i];
+        if (c == '(') { paren++; }
+        else if (c == ')') { paren--; }
+        else if (c == '[') { bracket++; }
+        else if (c == ']') { bracket--; }
+        else if (c == '{') { brace++; }
+        else if (c == '}') { brace--; }
+    }
+    while (end > start) {
+        unichar c = [text characterAtIndex:end - 1];
+        if (c == '.' || c == ',' || c == ';' || c == ':' ||
+            c == '!' || c == '?' || c == '\'' || c == '"') {
+            end--;
+            continue;
+        }
+        if (c == ')' && paren < 0) { paren++; end--; continue; }
+        if (c == ']' && bracket < 0) { bracket++; end--; continue; }
+        if (c == '}' && brace < 0) { brace++; end--; continue; }
+        break;
+    }
+    return end;
+}
+
+/// Replace every URL-looking run with its redacted form: scheme
+/// URLs, protocol-relative URLs, schemeless host/path, IPv4/IPv6
+/// authorities, and opaque-scheme tokens carrying a credential
+/// query. A path containing a space is still one token when the
+/// continuation looks like path/query text or the URL is quoted.
 static NSString *LCDiagnosticsRedactURLsInText(NSString *text) {
     static NSRegularExpression *regex;
     static dispatch_once_t once;
     dispatch_once(&once, ^{
+        NSString *host =
+            @"(?:\\[[0-9A-Fa-f:]+\\]|"
+            @"(?:[A-Za-z0-9-]+\\.)+[A-Za-z]{2,}|"
+            @"(?:\\d{1,3}\\.){3}\\d{1,3}|localhost)";
+        NSString *pattern = [NSString stringWithFormat:
+            @"(?:[A-Za-z][A-Za-z0-9+.-]*://[^\\s<>\"']+"
+            @"|//%@(?::\\d+)?(?:/[^\\s<>\"']*|\\?[^\\s<>\"']+|#[^\\s<>\"']+)?"
+            @"|(?:[^\\s/@:<>\"']+(?::[^\\s/@<>\"']*)?@)?%@(?::\\d+)?"
+            @"(?:/[^\\s<>\"']*|\\?[^\\s<>\"']+|#[^\\s<>\"']+)"
+            @"|[A-Za-z][A-Za-z0-9+.-]*:[^\\s<>\"'/]+[?&#][^\\s<>\"']+)",
+            host, host];
         regex = [NSRegularExpression
-            regularExpressionWithPattern:
-                @"\\b[a-zA-Z][a-zA-Z0-9+.-]*://[^\\s<>\"'\\)\\]]+"
+            regularExpressionWithPattern:pattern
                                  options:0
                                    error:nil];
     });
@@ -92,24 +216,124 @@ static NSString *LCDiagnosticsRedactURLsInText(NSString *text) {
                          range:NSMakeRange(0, text.length)];
     for (NSTextCheckingResult *match in matches) {
         NSRange range = match.range;
+        if (range.location < cursor) {
+            continue;
+        }
+        NSUInteger end = range.location + range.length;
+        // Quoted URL with a space in its path: extend to the
+        // closing quote on the same line.
+        if (range.location > 0) {
+            unichar quote = [text characterAtIndex:range.location - 1];
+            if (quote == '"' || quote == '\'') {
+                NSUInteger scan = end;
+                while (scan < text.length &&
+                       [text characterAtIndex:scan] != quote &&
+                       [text characterAtIndex:scan] != '\n') {
+                    scan++;
+                }
+                if (scan < text.length &&
+                    [text characterAtIndex:scan] == quote &&
+                    scan > end) {
+                    end = scan;
+                }
+            }
+        }
+        // Unquoted space-in-path: extend across a single space
+        // when the next segment carries query/assignment/file
+        // shape, or the token so far ends mid-path.
+        for (NSUInteger extensions = 0; extensions < 4; extensions++) {
+            if (end + 1 >= text.length ||
+                [text characterAtIndex:end] != ' ') {
+                break;
+            }
+            NSUInteger segStart = end + 1;
+            NSUInteger segEnd = segStart;
+            while (segEnd < text.length) {
+                unichar c = [text characterAtIndex:segEnd];
+                if (c == ' ' || c == '\t' || c == '\n' || c == '<' ||
+                    c == '>' || c == '"' || c == '\'') {
+                    break;
+                }
+                segEnd++;
+            }
+            if (segEnd == segStart) {
+                break;
+            }
+            NSString *segment = [text substringWithRange:
+                NSMakeRange(segStart, segEnd - segStart)];
+            BOOL queryLike =
+                [segment rangeOfCharacterFromSet:
+                    [NSCharacterSet characterSetWithCharactersInString:
+                        @"?&#="]].location != NSNotFound;
+            BOOL fileLike = [segment rangeOfString:@"."
+                options:NSBackwardsSearch].location != NSNotFound &&
+                segEnd - segStart > 2;
+            BOOL midPath = end > range.location &&
+                [text characterAtIndex:end - 1] == '/';
+            if (!queryLike && !fileLike && !midPath) {
+                break;
+            }
+            end = segEnd;
+        }
+        end = LCDiagnosticsTrimURLTail(text, range.location, end);
+        if (end <= range.location) {
+            continue;
+        }
+        NSString *token = [text substringWithRange:
+            NSMakeRange(range.location, end - range.location)];
+        NSString *redacted = LCDiagnosticsRedactedURLToken(token);
+        if (!redacted) {
+            continue;
+        }
         [result appendString:
             [text substringWithRange:NSMakeRange(cursor,
                                                  range.location - cursor)]];
-        NSString *url = [text substringWithRange:range];
-        NSString *trailing = @"";
-        while (url.length &&
-               [@".,;:!?" containsString:
-                   [url substringFromIndex:url.length - 1]]) {
-            trailing = [[url substringFromIndex:url.length - 1]
-                stringByAppendingString:trailing];
-            url = [url substringToIndex:url.length - 1];
-        }
-        [result appendString:LCUpdaterDiagnosticsRedactedURLString(url)];
-        [result appendString:trailing];
-        cursor = range.location + range.length;
+        [result appendString:redacted];
+        cursor = end;
     }
     [result appendString:[text substringFromIndex:cursor]];
     return result;
+}
+
+/// Every spelling of an exact secret that could appear in text:
+/// verbatim, JSON-escaped, slash-escaped, \u-escaped, and
+/// percent-encoded. Removal-only; never rendered.
+static NSArray<NSString *> *LCDiagnosticsSecretSpellings(
+    NSString *secret) {
+    NSMutableSet<NSString *> *spellings = [NSMutableSet set];
+    [spellings addObject:secret];
+    NSData *json = [NSJSONSerialization
+        dataWithJSONObject:@[secret] options:0 error:nil];
+    if (json) {
+        NSString *encoded = [[NSString alloc] initWithData:json
+            encoding:NSUTF8StringEncoding];
+        // ["..."] -> the escaped body between the quotes.
+        if (encoded.length > 4) {
+            NSString *body = [encoded substringWithRange:
+                NSMakeRange(2, encoded.length - 4)];
+            [spellings addObject:body];
+            [spellings addObject:
+                [body stringByReplacingOccurrencesOfString:@"/"
+                                                withString:@"\\/"]];
+        }
+    }
+    NSMutableString *unicode = [NSMutableString string];
+    for (NSUInteger i = 0; i < secret.length; i++) {
+        unichar c = [secret characterAtIndex:i];
+        if (c < 0x20 || c > 0x7E || c == '"' || c == '\\') {
+            [unicode appendFormat:@"\\u%04x", c];
+        } else {
+            [unicode appendFormat:@"%C", c];
+        }
+    }
+    [spellings addObject:unicode];
+    NSString *percent = [secret
+        stringByAddingPercentEncodingWithAllowedCharacters:
+            [NSCharacterSet alphanumericCharacterSet]];
+    if (percent.length) {
+        [spellings addObject:percent];
+    }
+    return [spellings allObjects];
 }
 
 NSString *LCUpdaterDiagnosticsScrubbedTextWithSecrets(
@@ -118,14 +342,20 @@ NSString *LCUpdaterDiagnosticsScrubbedTextWithSecrets(
         return @"";
     }
     NSString *result = text;
-    // Exact known secrets first: pattern rules below are the safety
-    // net for shapes, this removes the actual saved values even if
-    // they have an unusual shape.
+    // Exact known secrets first, in every escaped spelling: pattern
+    // rules below are the safety net for shapes, this removes the
+    // actual saved values even if they have an unusual shape.
     for (id secret in secrets ?: @[]) {
         if ([secret isKindOfClass:[NSString class]] &&
             [secret length] >= 4) {
-            result = [result stringByReplacingOccurrencesOfString:secret
-                                                       withString:@"***"];
+            for (NSString *spelling in
+                 LCDiagnosticsSecretSpellings(secret)) {
+                if (spelling.length >= 4) {
+                    result = [result
+                        stringByReplacingOccurrencesOfString:spelling
+                                                  withString:@"***"];
+                }
+            }
         }
     }
     // Container / home paths carry per-install UUIDs and usernames.
@@ -136,40 +366,81 @@ NSString *LCUpdaterDiagnosticsScrubbedTextWithSecrets(
     result = LCDiagnosticsReplace(result, @"/Users/[^/\\s]+", @"~");
     // Credential-bearing URLs anywhere in the text.
     result = LCDiagnosticsRedactURLsInText(result);
-    // Authorization headers and bearer tokens.
+    NSString *name = LCDiagnosticsCredentialNamePattern();
+    // Authorization headers, any scheme (Bearer/Basic/Digest/
+    // Token/custom), with or without the colon.
     result = LCDiagnosticsReplace(result,
-        @"\\b(authorization\\s*[:=]\\s*)(?:bearer\\s+|basic\\s+)?[^\\s,;]+",
+        @"\\b((?:proxy-)?authorization\\s*[:=]\\s*)"
+        @"(?:[A-Za-z][A-Za-z0-9_-]*\\s+)?"
+        @"(?:\"[^\"]*\"|'[^']*'|[^\\s,;]+)",
+        @"$1***");
+    result = LCDiagnosticsReplace(result,
+        @"\\b((?:proxy-)?authorization\\s+)"
+        @"(?:[A-Za-z][A-Za-z0-9_-]*\\s+)?"
+        @"[A-Za-z0-9._~+/=-]*[0-9._~+/=-][A-Za-z0-9._~+/=-]{6,}",
         @"$1***");
     result = LCDiagnosticsReplace(result,
         @"\\bbearer\\s+[A-Za-z0-9._~+/=-]{8,}", @"Bearer ***");
-    // Cookie headers carry session credentials to end of line.
+    // Cookie headers carry session credentials to end of line,
+    // with a colon, '=', or bare space before name=value pairs.
     result = LCDiagnosticsReplace(result,
         @"\\b(cookie|set-cookie)(\\s*[:=]\\s*)[^\\r\\n]+", @"$1$2***");
-    // Space-separated UDID / unlock code ("udid 00008110-…",
-    // "unlock code ABC-123"): the assignment patterns below need
-    // ':' or '=', so cover the bare form too. Values under 4
-    // characters are prose ("udid and …"), not identifiers.
     result = LCDiagnosticsReplace(result,
-        @"\\b(udid|(?:unlock|verification)[_\\- ]?code)(\\s+)"
-        @"[A-Za-z0-9][A-Za-z0-9._-]{3,}",
+        @"\\b(cookie|set-cookie)(\\s+)(?=[^\\s=;]+=[^\\s;]+)[^\\r\\n]+",
         @"$1$2***");
-    // JSON-style credential fields: "token": "value".
+    // API-key headers without a colon.
     result = LCDiagnosticsReplace(result,
-        @"(\"[^\"]*(?:token|api[_-]?key|secret|password|passwd|udid|"
-        @"unlock|credential)[^\"]*\"\\s*:\\s*\")[^\"]*(\")",
-        @"$1***$2");
-    // key=value / key: value assignments. Bare "code" is excluded so
+        @"\\b(x-api-key|api-key|apikey)(\\s+)"
+        @"(?:\"[^\"]*\"|'[^']*'|[^\\s,;]+)",
+        @"$1$2***");
+    // Chinese credential labels, with 是/为/colon or bare value,
+    // including grouped codes ("解锁码 ABCD-1234-EFGH").
+    result = LCDiagnosticsReplace(result,
+        @"(解锁码|兑换码|激活码|设备码|验证码|校验码|密码|密钥|令牌)"
+        @"(\\s*(?:是|为)?\\s*[:：=]?\\s*)"
+        @"[A-Za-z0-9][A-Za-z0-9._-]{2,}"
+        @"(?:[- ][A-Za-z0-9]{2,})*",
+        @"$1$2***");
+    // "unlock code is X" / "verification code ABCD-1234" and the
+    // bare space-separated UDID form.
+    result = LCDiagnosticsReplace(result,
+        @"\\b(udid|(?:unlock|verification|activation|redemption|"
+        @"device)[_\\- ]?code)(\\s+(?:is\\s+)?|\\s*[:=]\\s*)"
+        @"[A-Za-z0-9][A-Za-z0-9._-]{2,}"
+        @"(?:[- ][A-Za-z0-9]{2,})*",
+        @"$1$2***");
+    // Quoted credential fields, either quote style for the name
+    // and the value: "access_token": 'value with spaces'.
+    result = LCDiagnosticsReplace(result,
+        [NSString stringWithFormat:
+            @"([\"']%@[\"']\\s*[:=]\\s*)([\"'])(?:(?!\\2)[^\\r\\n])*\\2",
+            name],
+        @"$1$2***$2");
+    result = LCDiagnosticsReplace(result,
+        [NSString stringWithFormat:
+            @"([\"']%@[\"']\\s*[:=]\\s*)[^\\s\"',;&\\]}]+", name],
+        @"$1***");
+    // key=value / key: value assignments with compound names and
+    // quoted values containing spaces. Bare "code" is excluded so
     // "error code: 404" stays readable; unlock/verification codes
     // and query-style code= are covered separately.
     result = LCDiagnosticsReplace(result,
-        @"\\b(token|api[_-]?key|apikey|secret|password|passwd|pwd|udid|"
-        @"(?:unlock|verification)[_\\- ]?code|credential|"
-        @"private[_-]?key|access[_-]?key)(\\s*[:=]\\s*\"?)[^\\s\"',;&]+",
-        @"$1$2***");
+        [NSString stringWithFormat:
+            @"\\b(%@)(\\s*[:=]\\s*)([\"'])(?:(?!\\3)[^\\r\\n])*\\3",
+            name],
+        @"$1$2$3***$3");
     result = LCDiagnosticsReplace(result,
-        @"([?&](?:udid|code|token|key|secret|password|auth)=)[^&\\s]+",
+        [NSString stringWithFormat:
+            @"\\b(%@)(\\s*[:=]\\s*)[^\\s\"',;&\\]}]+", name],
+        @"$1$2***");
+    // Query/fragment parameters with compound names, including
+    // inside opaque-scheme strings ("json:ghraw:…?access_token=").
+    result = LCDiagnosticsReplace(result,
+        [NSString stringWithFormat:
+            @"((?:[?&#;]|&amp;)(?:%@|code|key)=)[^&\\s\"'<>]+", name],
         @"$1***");
-    // Known token shapes (GitHub, OpenAI-style, Slack, AWS, Google).
+    // Known token shapes (GitHub, OpenAI-style, Slack, AWS,
+    // Google, Groq, Hugging Face, GitLab, npm, xAI, Telegram).
     result = LCDiagnosticsReplace(result,
         @"\\bgh[pousr]_[A-Za-z0-9]{20,}\\b", @"***");
     result = LCDiagnosticsReplace(result,
@@ -179,19 +450,40 @@ NSString *LCUpdaterDiagnosticsScrubbedTextWithSecrets(
     result = LCDiagnosticsReplace(result,
         @"\\bxox[baprs]-[A-Za-z0-9-]{10,}\\b", @"***");
     result = LCDiagnosticsReplace(result,
-        @"\\bAKIA[0-9A-Z]{16}\\b", @"***");
+        @"\\b(?:AKIA|ASIA)[0-9A-Z]{16}\\b", @"***");
     result = LCDiagnosticsReplace(result,
         @"\\bAIza[0-9A-Za-z_-]{20,}\\b", @"***");
+    result = LCDiagnosticsReplace(result,
+        @"\\bgsk_[A-Za-z0-9]{20,}\\b", @"***");
+    result = LCDiagnosticsReplace(result,
+        @"\\bhf_[A-Za-z0-9]{20,}\\b", @"***");
+    result = LCDiagnosticsReplace(result,
+        @"\\bglpat-[A-Za-z0-9_-]{16,}\\b", @"***");
+    result = LCDiagnosticsReplace(result,
+        @"\\bnpm_[A-Za-z0-9]{20,}\\b", @"***");
+    result = LCDiagnosticsReplace(result,
+        @"\\bxai-[A-Za-z0-9]{20,}\\b", @"***");
+    result = LCDiagnosticsReplace(result,
+        @"\\b\\d{8,10}:[A-Za-z0-9_-]{35}\\b", @"***");
     // JWTs.
     result = LCDiagnosticsReplace(result,
         @"\\beyJ[A-Za-z0-9_-]{8,}\\.[A-Za-z0-9_-]{8,}\\."
         @"[A-Za-z0-9_-]{8,}\\b",
         @"***");
-    // UDIDs: modern grouped form, then legacy 40-hex (a SHA-1 in a
-    // log line is redacted too — conservative, hashes of payloads
-    // are 64-hex SHA-256 and stay).
+    // Grouped unlock-style codes (letter+digit groups), even
+    // without a label.
+    result = LCDiagnosticsReplace(result,
+        @"\\b(?=[A-Za-z0-9-]*[A-Za-z])(?=[A-Za-z0-9-]*[0-9])"
+        @"[A-Za-z0-9]{4}(?:-[A-Za-z0-9]{4}){2,}\\b",
+        @"***");
+    // UDIDs: modern grouped form, undashed 24/25-hex, then legacy
+    // 40-hex (a SHA-1 in a log line is redacted too —
+    // conservative, hashes of payloads are 64-hex SHA-256 and
+    // stay).
     result = LCDiagnosticsReplace(result,
         @"\\b[0-9A-Fa-f]{8}-[0-9A-Fa-f]{16}\\b", @"***");
+    result = LCDiagnosticsReplace(result,
+        @"\\b[0-9A-Fa-f]{24,25}\\b", @"***");
     result = LCDiagnosticsReplace(result,
         @"\\b[0-9A-Fa-f]{40}\\b", @"***");
     // UUIDs (container / install identifiers).
@@ -211,28 +503,78 @@ NSString *LCUpdaterDiagnosticsScrubbedText(NSString *text) {
 }
 
 /// YES when a dictionary key names a credential. Checked at every
-/// depth of the settings tree, whitelist or not.
+/// depth of the settings tree, whitelist or not. Component-based
+/// (snake_case and camelCase split) so "authToken", "session_id",
+/// "unlockCode", "cookie" and "verification" drop, while a key
+/// merely containing a component as a substring ("author") stays.
 static BOOL LCDiagnosticsKeyLooksSecret(NSString *key) {
-    NSString *lower = key.lowercaseString;
-    for (NSString *needle in @[@"token", @"apikey", @"api_key",
-                               @"api-key", @"secret", @"password",
-                               @"passwd", @"udid", @"unlockcode",
-                               @"unlock_code", @"credential",
-                               @"authorization", @"privatekey",
-                               @"private_key"]) {
-        if ([lower containsString:needle]) {
+    NSMutableArray<NSString *> *components = [NSMutableArray array];
+    NSMutableString *current = [NSMutableString string];
+    for (NSUInteger i = 0; i < key.length; i++) {
+        unichar c = [key characterAtIndex:i];
+        BOOL upper = c >= 'A' && c <= 'Z';
+        BOOL lower = c >= 'a' && c <= 'z';
+        BOOL digit = c >= '0' && c <= '9';
+        if (!upper && !lower && !digit) {
+            if (current.length) {
+                [components addObject:current.lowercaseString];
+                current = [NSMutableString string];
+            }
+            continue;
+        }
+        if (upper && current.length) {
+            unichar previous = [current characterAtIndex:
+                current.length - 1];
+            if ((previous >= 'a' && previous <= 'z') ||
+                (previous >= '0' && previous <= '9')) {
+                [components addObject:current.lowercaseString];
+                current = [NSMutableString string];
+            }
+        }
+        [current appendFormat:@"%C", c];
+    }
+    if (current.length) {
+        [components addObject:current.lowercaseString];
+    }
+    static NSSet<NSString *> *needles;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        needles = [NSSet setWithArray:@[
+            @"token", @"secret", @"password", @"passwd", @"pwd",
+            @"udid", @"unlock", @"verification", @"credential",
+            @"authorization", @"auth", @"session", @"cookie",
+            @"signature", @"sig", @"bearer", @"apikey",
+        ]];
+    });
+    for (NSString *component in components) {
+        if ([needles containsObject:component]) {
+            return YES;
+        }
+    }
+    // Pairs whose parts are innocuous alone: api+key,
+    // private+key, signing+key, access+key, client+secret is
+    // already caught by "secret".
+    for (NSUInteger i = 0; i + 1 < components.count; i++) {
+        NSString *pair = [NSString stringWithFormat:@"%@%@",
+            components[i], components[i + 1]];
+        if ([pair isEqualToString:@"apikey"] ||
+            [pair isEqualToString:@"privatekey"] ||
+            [pair isEqualToString:@"signingkey"] ||
+            [pair isEqualToString:@"accesskey"]) {
             return YES;
         }
     }
     return NO;
 }
 
-static id LCDiagnosticsSanitizedValue(id value, NSUInteger depth) {
+static id LCDiagnosticsSanitizedValue(id value, NSUInteger depth,
+                                      NSArray<NSString *> *secrets) {
     if (depth > 6) {
         return nil;
     }
     if ([value isKindOfClass:[NSString class]]) {
-        return LCUpdaterDiagnosticsScrubbedText(value);
+        return LCUpdaterDiagnosticsScrubbedTextWithSecrets(value,
+                                                            secrets);
     }
     if ([value isKindOfClass:[NSNumber class]]) {
         return isfinite([value doubleValue]) ? value : nil;
@@ -243,7 +585,8 @@ static id LCDiagnosticsSanitizedValue(id value, NSUInteger depth) {
             if (items.count >= 500) {
                 break;
             }
-            id sanitized = LCDiagnosticsSanitizedValue(item, depth + 1);
+            id sanitized = LCDiagnosticsSanitizedValue(item, depth + 1,
+                                                       secrets);
             if (sanitized) {
                 [items addObject:sanitized];
             }
@@ -257,10 +600,21 @@ static id LCDiagnosticsSanitizedValue(id value, NSUInteger depth) {
                 LCDiagnosticsKeyLooksSecret(key)) {
                 continue;
             }
+            // Keys are scrubbed too: a source URL used as a key
+            // reduces to its host, an exact secret in a key is
+            // removed (and the entry dropped if nothing safe is
+            // left of the key).
+            NSString *safeKey =
+                LCUpdaterDiagnosticsScrubbedTextWithSecrets(key,
+                                                            secrets);
+            if (!safeKey.length ||
+                [safeKey containsString:@"***"]) {
+                continue;
+            }
             id sanitized = LCDiagnosticsSanitizedValue(
-                ((NSDictionary *)value)[key], depth + 1);
+                ((NSDictionary *)value)[key], depth + 1, secrets);
             if (sanitized) {
-                entries[key] = sanitized;
+                entries[safeKey] = sanitized;
             }
         }
         return entries;
@@ -268,9 +622,11 @@ static id LCDiagnosticsSanitizedValue(id value, NSUInteger depth) {
     return nil;
 }
 
-NSDictionary<NSString *, id> *LCUpdaterDiagnosticsSanitizedSettings(
+NSDictionary<NSString *, id> *
+LCUpdaterDiagnosticsSanitizedSettingsWithSecrets(
         NSDictionary<NSString *, id> *values,
-        NSDictionary<NSString *, Class> *whitelist) {
+        NSDictionary<NSString *, Class> *whitelist,
+        NSArray<NSString *> *secrets) {
     NSMutableDictionary<NSString *, id> *result =
         [NSMutableDictionary dictionary];
     if (![values isKindOfClass:[NSDictionary class]] ||
@@ -286,12 +642,19 @@ NSDictionary<NSString *, id> *LCUpdaterDiagnosticsSanitizedSettings(
         if (!value || ![value isKindOfClass:expected]) {
             continue;
         }
-        id sanitized = LCDiagnosticsSanitizedValue(value, 0);
+        id sanitized = LCDiagnosticsSanitizedValue(value, 0, secrets);
         if (sanitized) {
             result[key] = sanitized;
         }
     }
     return result;
+}
+
+NSDictionary<NSString *, id> *LCUpdaterDiagnosticsSanitizedSettings(
+        NSDictionary<NSString *, id> *values,
+        NSDictionary<NSString *, Class> *whitelist) {
+    return LCUpdaterDiagnosticsSanitizedSettingsWithSecrets(
+        values, whitelist, nil);
 }
 
 static NSString *LCDiagnosticsInfoString(NSDictionary *info,
@@ -399,7 +762,8 @@ NSString *LCUpdaterDiagnosticsBundleText(NSDictionary<NSString *, id> *info) {
         if (LCDiagnosticsKeyLooksSecret(key)) {
             continue;
         }
-        id value = LCDiagnosticsSanitizedValue(settings[key], 0);
+        id value = LCDiagnosticsSanitizedValue(settings[key], 0,
+                                               secrets);
         if (value) {
             sanitized[key] = value;
         }

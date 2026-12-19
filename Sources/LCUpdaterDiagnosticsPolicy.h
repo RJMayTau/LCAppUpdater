@@ -56,6 +56,13 @@ FOUNDATION_EXPORT NSDictionary<NSString *, id> *
 LCUpdaterDiagnosticsSanitizedSettings(
     NSDictionary<NSString *, id> * _Nullable values,
     NSDictionary<NSString *, Class> * _Nullable whitelist);
+/// As above, additionally removing exact secret values (and their
+/// escaped spellings) from every string and dictionary key.
+FOUNDATION_EXPORT NSDictionary<NSString *, id> *
+LCUpdaterDiagnosticsSanitizedSettingsWithSecrets(
+    NSDictionary<NSString *, id> * _Nullable values,
+    NSDictionary<NSString *, Class> * _Nullable whitelist,
+    NSArray<NSString *> * _Nullable secrets);
 
 /// Render the readable .txt bundle. Recognized `info` keys (all
 /// optional): pluginVersion, exportedAt, iosVersion, deviceModel,

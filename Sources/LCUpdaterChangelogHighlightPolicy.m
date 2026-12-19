@@ -1,7 +1,19 @@
 // LCAppUpdater — changelog keyword highlight policy (Foundation only).
 // Copyright (c) 2026 LCAppUpdater contributors. MIT License.
+//
+// Linear-time implementation: the text is copied once into a
+// unichar buffer (bounded to LCUpdaterChangelogHighlightMaxLength),
+// backtick runs / bracket and paren matches are precomputed in
+// single passes, excluded ranges are sorted and merged once, and
+// the keyword scan walks a cursor over them. Adversarial notes
+// (unmatched backticks/brackets/parens, long URL tails) cannot
+// force quadratic rescans on the main thread.
 
 #import "LCUpdaterChangelogHighlightPolicy.h"
+#import <stdlib.h>
+#import <string.h>
+
+const NSUInteger LCUpdaterChangelogHighlightMaxLength = 20000;
 
 static BOOL LCIsASCIIWordChar(unichar c) {
     return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
@@ -25,11 +37,9 @@ static NSArray<NSString *> *LCChangelogKeywords(void) {
     static dispatch_once_t once;
     dispatch_once(&once, ^{
         NSArray<NSString *> *all = @[
-            // English: phrases first, then single words.
             @"breaking changes", @"breaking change", @"breaking",
             @"deprecated", @"deprecation", @"important", @"security",
             @"critical", @"warning", @"fixed", @"fixes", @"fix",
-            // Chinese (simplified + traditional): compounds first.
             @"破坏性变更", @"破壞性變更", @"破坏性", @"破壞性",
             @"安全修复", @"安全修復", @"安全", @"修复", @"修復",
             @"重要", @"注意", @"警告", @"弃用", @"棄用",
@@ -46,26 +56,25 @@ static NSArray<NSString *> *LCChangelogKeywords(void) {
     return keywords;
 }
 
-/// End index (exclusive) if `keyword` matches `text` at `start`,
-/// else NSNotFound. The space inside a phrase matches one or more
+/// End index (exclusive) if `keyword` matches buf[start..], else
+/// NSNotFound. The space inside a phrase matches one or more
 /// spaces/tabs/hyphens ("breaking-change", "breaking  change").
-static NSUInteger LCMatchKeywordAt(NSString *text, NSUInteger start,
-                                   NSString *keyword) {
+static NSUInteger LCMatchKeywordAt(const unichar *buf, NSUInteger length,
+                                   NSUInteger start, NSString *keyword) {
     NSUInteger i = start;
     for (NSUInteger k = 0; k < keyword.length; k++) {
         unichar want = [keyword characterAtIndex:k];
         if (want == ' ') {
             NSUInteger sepStart = i;
-            while (i < text.length) {
-                unichar c = [text characterAtIndex:i];
+            while (i < length) {
+                unichar c = buf[i];
                 if (c != ' ' && c != '\t' && c != '-') { break; }
                 i++;
             }
             if (i == sepStart) { return NSNotFound; }
             continue;
         }
-        if (i >= text.length ||
-            LCFoldASCII([text characterAtIndex:i]) != want) {
+        if (i >= length || LCFoldASCII(buf[i]) != want) {
             return NSNotFound;
         }
         i++;
@@ -73,54 +82,40 @@ static NSUInteger LCMatchKeywordAt(NSString *text, NSUInteger start,
     return i;
 }
 
-static BOOL LCRangesIntersect(NSRange a, NSRange b) {
-    return a.location < NSMaxRange(b) && b.location < NSMaxRange(a);
-}
-
-static BOOL LCIndexInRanges(NSUInteger index, NSArray<NSValue *> *ranges) {
-    for (NSValue *value in ranges) {
-        NSRange range = value.rangeValue;
-        if (index >= range.location && index < NSMaxRange(range)) {
-            return YES;
-        }
-    }
-    return NO;
-}
-
 /// Trim trailing sentence punctuation and unmatched closing
-/// brackets from a URL/path span: "(see https://x.test/fix)." keeps
-/// the closing paren and period outside the excluded span.
-static NSUInteger LCTrimURLTail(NSString *text, NSUInteger start,
+/// brackets from a URL/path span, counting brackets once.
+static NSUInteger LCTrimURLTail(const unichar *buf, NSUInteger start,
                                 NSUInteger end) {
+    NSInteger paren = 0, bracket = 0, brace = 0;
+    for (NSUInteger i = start; i < end; i++) {
+        unichar c = buf[i];
+        if (c == '(') { paren++; }
+        else if (c == ')') { paren--; }
+        else if (c == '[') { bracket++; }
+        else if (c == ']') { bracket--; }
+        else if (c == '{') { brace++; }
+        else if (c == '}') { brace--; }
+    }
     while (end > start) {
-        unichar c = [text characterAtIndex:end - 1];
+        unichar c = buf[end - 1];
         if (c == '.' || c == ',' || c == ';' || c == ':' ||
             c == '!' || c == '?' || c == '\'' || c == '"') {
             end--;
             continue;
         }
-        if (c == ')' || c == ']' || c == '}') {
-            unichar open = (c == ')') ? '(' : (c == ']') ? '[' : '{';
-            NSInteger depth = 0;
-            for (NSUInteger i = start; i < end; i++) {
-                unichar t = [text characterAtIndex:i];
-                if (t == open) { depth++; }
-                else if (t == c) { depth--; }
-            }
-            if (depth < 0) { end--; continue; }
-        }
+        if (c == ')' && paren < 0) { paren++; end--; continue; }
+        if (c == ']' && bracket < 0) { bracket++; end--; continue; }
+        if (c == '}' && brace < 0) { brace++; end--; continue; }
         break;
     }
     return end;
 }
 
-/// End of a URL/path token starting at `start`: runs to whitespace
-/// or a delimiter that cannot be part of the address as written in
-/// prose/Markdown (<, >, quotes), tail-trimmed as above.
-static NSUInteger LCURLTokenEnd(NSString *text, NSUInteger start) {
+static NSUInteger LCURLTokenEnd(const unichar *buf, NSUInteger length,
+                                NSUInteger start) {
     NSUInteger i = start;
-    while (i < text.length) {
-        unichar c = [text characterAtIndex:i];
+    while (i < length) {
+        unichar c = buf[i];
         if (LCIsSpaceChar(c) || c == '<' || c == '>' || c == '"' ||
             c == '\'' || c == '`' || c == '|' ||
             c == 0xFF0C || c == 0x3002 || c == 0xFF1B || c == 0xFF1A ||
@@ -130,14 +125,14 @@ static NSUInteger LCURLTokenEnd(NSString *text, NSUInteger start) {
         }
         i++;
     }
-    return LCTrimURLTail(text, start, i);
+    return LCTrimURLTail(buf, start, i);
 }
 
-static BOOL LCHasFoldedPrefixAt(NSString *text, NSUInteger start,
-                                NSString *prefix) {
-    if (start + prefix.length > text.length) { return NO; }
+static BOOL LCHasFoldedPrefixAt(const unichar *buf, NSUInteger length,
+                                NSUInteger start, NSString *prefix) {
+    if (start + prefix.length > length) { return NO; }
     for (NSUInteger k = 0; k < prefix.length; k++) {
-        if (LCFoldASCII([text characterAtIndex:start + k]) !=
+        if (LCFoldASCII(buf[start + k]) !=
             [prefix characterAtIndex:k]) {
             return NO;
         }
@@ -145,10 +140,7 @@ static BOOL LCHasFoldedPrefixAt(NSString *text, NSUInteger start,
     return YES;
 }
 
-/// YES when the dotted ASCII token text[start..<end] ends in a
-/// well-known top-level domain, i.e. it is a bare domain name
-/// rather than prose or a file name.
-static BOOL LCIsKnownDomainToken(NSString *text, NSUInteger start,
+static BOOL LCIsKnownDomainToken(const unichar *buf, NSUInteger start,
                                  NSUInteger end) {
     static NSSet<NSString *> *tlds;
     static dispatch_once_t once;
@@ -162,102 +154,156 @@ static BOOL LCIsKnownDomainToken(NSString *text, NSUInteger start,
     });
     NSUInteger dot = NSNotFound;
     for (NSUInteger i = start; i < end; i++) {
-        if ([text characterAtIndex:i] == '.') { dot = i; }
+        if (buf[i] == '.') { dot = i; }
     }
     if (dot == NSNotFound || dot == start || dot + 1 >= end) {
         return NO;
     }
-    NSString *tld = [[text substringWithRange:
-        NSMakeRange(dot + 1, end - dot - 1)] lowercaseString];
+    NSString *tld = [[NSString stringWithCharacters:buf + dot + 1
+                                             length:end - dot - 1]
+        lowercaseString];
     return [tlds containsObject:tld];
 }
 
 /// Spans that must never be highlighted, found in the text itself:
 /// backtick code spans, scheme/www. URLs, email addresses, bare
-/// domain/paths ("example.com/security-fix") and raw Markdown
-/// links ("[text](url)" — only present when Markdown parsing fell
-/// back to raw text; rendered links arrive via excludedRanges).
-static NSArray<NSValue *> *LCIntrinsicExcludedRanges(NSString *text) {
+/// domain/paths and raw Markdown links. All sub-scans are linear:
+/// backtick pairing uses a precomputed next-same-length-run table,
+/// Markdown links use precomputed next-']'/newline and matching
+/// paren tables, so no position ever rescans the tail.
+static NSArray<NSValue *> *LCIntrinsicExcludedRanges(
+    const unichar *buf, NSUInteger length) {
     NSMutableArray<NSValue *> *excluded = [NSMutableArray array];
-    NSUInteger length = text.length;
-    NSUInteger i = 0;
-    while (i < length) {
-        unichar c = [text characterAtIndex:i];
-
-        // Backtick code span: a run of N backticks closed by a run
-        // of the same length. Unmatched runs exclude nothing.
-        if (c == '`') {
-            NSUInteger runEnd = i;
-            while (runEnd < length &&
-                   [text characterAtIndex:runEnd] == '`') {
-                runEnd++;
-            }
-            NSUInteger ticks = runEnd - i;
-            NSUInteger j = runEnd;
-            NSUInteger closeEnd = NSNotFound;
-            while (j < length) {
-                if ([text characterAtIndex:j] == '`') {
-                    NSUInteger closeRunEnd = j;
-                    while (closeRunEnd < length &&
-                           [text characterAtIndex:closeRunEnd] == '`') {
-                        closeRunEnd++;
-                    }
-                    if (closeRunEnd - j == ticks) {
-                        closeEnd = closeRunEnd;
-                        break;
-                    }
-                    j = closeRunEnd;
-                } else {
-                    j++;
+    if (length == 0) {
+        return excluded;
+    }
+    // Precompute: backtick runs, matching close paren per '(',
+    // next ']' and next newline at/after each index.
+    NSUInteger *runStart = malloc(length * sizeof(NSUInteger));
+    NSUInteger *runEnd = malloc(length * sizeof(NSUInteger));
+    NSUInteger runCount = 0;
+    NSInteger *parenMatch = malloc(length * sizeof(NSInteger));
+    NSUInteger *nextCloseBracket =
+        malloc((length + 1) * sizeof(NSUInteger));
+    NSUInteger *nextNewline = malloc((length + 1) * sizeof(NSUInteger));
+    if (!runStart || !runEnd || !parenMatch || !nextCloseBracket ||
+        !nextNewline) {
+        free(runStart); free(runEnd); free(parenMatch);
+        free(nextCloseBracket); free(nextNewline);
+        return excluded;
+    }
+    for (NSUInteger i = 0; i < length; i++) {
+        parenMatch[i] = -1;
+    }
+    {
+        NSUInteger *stack = malloc(length * sizeof(NSUInteger));
+        NSUInteger depth = 0;
+        if (stack) {
+            for (NSUInteger i = 0; i < length; i++) {
+                if (buf[i] == '(') {
+                    stack[depth++] = i;
+                } else if (buf[i] == ')' && depth > 0) {
+                    parenMatch[stack[--depth]] = (NSInteger)i;
                 }
             }
-            if (closeEnd != NSNotFound) {
-                [excluded addObject:[NSValue valueWithRange:
-                    NSMakeRange(i, closeEnd - i)]];
-                i = closeEnd;
-            } else {
-                i = runEnd;
-            }
+            free(stack);
+        }
+    }
+    nextCloseBracket[length] = NSNotFound;
+    nextNewline[length] = NSNotFound;
+    for (NSInteger i = (NSInteger)length - 1; i >= 0; i--) {
+        nextCloseBracket[i] = buf[i] == ']' ? (NSUInteger)i
+                                            : nextCloseBracket[i + 1];
+        nextNewline[i] = buf[i] == '\n' ? (NSUInteger)i
+                                        : nextNewline[i + 1];
+    }
+    for (NSUInteger i = 0; i < length;) {
+        if (buf[i] != '`') {
+            i++;
             continue;
         }
+        NSUInteger end = i;
+        while (end < length && buf[end] == '`') {
+            end++;
+        }
+        runStart[runCount] = i;
+        runEnd[runCount] = end;
+        runCount++;
+        i = end;
+    }
+    // Next run of the same length for each run (reverse pass).
+    NSInteger *nextSameRun = NULL;
+    if (runCount) {
+        nextSameRun = malloc(runCount * sizeof(NSInteger));
+        NSMutableDictionary<NSNumber *, NSNumber *> *lastByLength =
+            [NSMutableDictionary dictionary];
+        for (NSInteger r = (NSInteger)runCount - 1; r >= 0; r--) {
+            NSNumber *key = @(runEnd[r] - runStart[r]);
+            NSNumber *next = lastByLength[key];
+            nextSameRun[r] = next ? next.integerValue : -1;
+            lastByLength[key] = @(r);
+        }
+    }
+    // Backtick spans, greedy left-to-right like the original:
+    // an opener pairs with the next same-length run; everything
+    // between is code. Unmatched runs exclude nothing.
+    NSMutableArray<NSValue *> *codeSpans = [NSMutableArray array];
+    for (NSUInteger r = 0; r < runCount;) {
+        NSInteger close = nextSameRun ? nextSameRun[r] : -1;
+        if (close >= 0) {
+            [codeSpans addObject:[NSValue valueWithRange:
+                NSMakeRange(runStart[r],
+                            runEnd[close] - runStart[r])]];
+            r = (NSUInteger)close + 1;
+        } else {
+            r++;
+        }
+    }
+    free(nextSameRun);
 
-        // Raw Markdown link/image: [text](destination). The whole
-        // construct is excluded so neither label nor URL matches.
+    NSUInteger codeIndex = 0;
+    NSUInteger i = 0;
+    while (i < length) {
+        while (codeIndex < codeSpans.count &&
+               NSMaxRange(codeSpans[codeIndex].rangeValue) <= i) {
+            codeIndex++;
+        }
+        if (codeIndex < codeSpans.count &&
+            i >= codeSpans[codeIndex].rangeValue.location &&
+            i < NSMaxRange(codeSpans[codeIndex].rangeValue)) {
+            [excluded addObject:codeSpans[codeIndex]];
+            i = NSMaxRange(codeSpans[codeIndex].rangeValue);
+            codeIndex++;
+            continue;
+        }
+        unichar c = buf[i];
+
+        // Raw Markdown link/image: [text](destination).
         if (c == '[') {
-            NSUInteger close = i + 1;
-            while (close < length &&
-                   [text characterAtIndex:close] != ']' &&
-                   [text characterAtIndex:close] != '\n') {
-                close++;
-            }
-            if (close + 1 < length &&
-                [text characterAtIndex:close] == ']' &&
-                [text characterAtIndex:close + 1] == '(') {
-                NSUInteger end = close + 2;
-                NSInteger depth = 1;
-                while (end < length && depth > 0) {
-                    unichar t = [text characterAtIndex:end];
-                    if (t == '(') { depth++; }
-                    else if (t == ')') { depth--; }
-                    end++;
-                }
-                if (depth == 0) {
-                    [excluded addObject:[NSValue valueWithRange:
-                        NSMakeRange(i, end - i)]];
-                    i = end;
-                    continue;
-                }
+            NSUInteger close = i + 1 <= length
+                ? nextCloseBracket[i + 1] : NSNotFound;
+            NSUInteger newline = i + 1 <= length
+                ? nextNewline[i + 1] : NSNotFound;
+            if (close != NSNotFound &&
+                (newline == NSNotFound || close < newline) &&
+                close + 1 < length && buf[close + 1] == '(' &&
+                parenMatch[close + 1] >= 0) {
+                NSUInteger end = (NSUInteger)parenMatch[close + 1] + 1;
+                [excluded addObject:[NSValue valueWithRange:
+                    NSMakeRange(i, end - i)]];
+                i = end;
+                continue;
             }
             i++;
             continue;
         }
 
         // Scheme / www. URL.
-        if ((LCHasFoldedPrefixAt(text, i, @"http://") ||
-             LCHasFoldedPrefixAt(text, i, @"https://") ||
-             LCHasFoldedPrefixAt(text, i, @"www.")) &&
-            (i == 0 || !LCIsASCIIWordChar([text characterAtIndex:i - 1]))) {
-            NSUInteger end = LCURLTokenEnd(text, i);
+        if ((LCHasFoldedPrefixAt(buf, length, i, @"http://") ||
+             LCHasFoldedPrefixAt(buf, length, i, @"https://") ||
+             LCHasFoldedPrefixAt(buf, length, i, @"www.")) &&
+            (i == 0 || !LCIsASCIIWordChar(buf[i - 1]))) {
+            NSUInteger end = LCURLTokenEnd(buf, length, i);
             if (end > i) {
                 [excluded addObject:[NSValue valueWithRange:
                     NSMakeRange(i, end - i)]];
@@ -266,22 +312,16 @@ static NSArray<NSValue *> *LCIntrinsicExcludedRanges(NSString *text) {
             }
         }
 
-        // Email address or bare domain/path. Scan an ASCII token of
-        // address characters; it is excluded only when it really
-        // looks like an address (contains '@' with a dotted domain
-        // after it, or a dot before a '/' path), so ordinary prose
-        // words and version numbers stay matchable.
+        // Email address or bare domain/path.
         if (((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
              (c >= '0' && c <= '9')) &&
-            (i == 0 || (!LCIsASCIIWordChar([text characterAtIndex:i - 1]) &&
-                        [text characterAtIndex:i - 1] != '.' &&
-                        [text characterAtIndex:i - 1] != '@' &&
-                        [text characterAtIndex:i - 1] != '-' &&
-                        [text characterAtIndex:i - 1] != '/'))) {
+            (i == 0 || (!LCIsASCIIWordChar(buf[i - 1]) &&
+                        buf[i - 1] != '.' && buf[i - 1] != '@' &&
+                        buf[i - 1] != '-' && buf[i - 1] != '/'))) {
             NSUInteger j = i;
             BOOL hasDot = NO;
             while (j < length) {
-                unichar t = [text characterAtIndex:j];
+                unichar t = buf[j];
                 if (LCIsASCIIWordChar(t) || t == '.' || t == '-' ||
                     t == '%' || t == '+') {
                     if (t == '.') { hasDot = YES; }
@@ -290,18 +330,15 @@ static NSArray<NSValue *> *LCIntrinsicExcludedRanges(NSString *text) {
                     break;
                 }
             }
-            // Sentence-final period is not part of a bare domain.
             NSUInteger tokenEnd = j;
-            while (tokenEnd > i &&
-                   [text characterAtIndex:tokenEnd - 1] == '.') {
+            while (tokenEnd > i && buf[tokenEnd - 1] == '.') {
                 tokenEnd--;
             }
-            if (j < length && [text characterAtIndex:j] == '@') {
-                // Email: require a dotted domain after the '@'.
+            if (j < length && buf[j] == '@') {
                 NSUInteger domainEnd = j + 1;
                 BOOL domainDot = NO;
                 while (domainEnd < length) {
-                    unichar t = [text characterAtIndex:domainEnd];
+                    unichar t = buf[domainEnd];
                     if (LCIsASCIIWordChar(t) || t == '.' || t == '-') {
                         if (t == '.') { domainDot = YES; }
                         domainEnd++;
@@ -310,26 +347,21 @@ static NSArray<NSValue *> *LCIntrinsicExcludedRanges(NSString *text) {
                     }
                 }
                 if (domainDot && domainEnd > j + 1) {
-                    NSUInteger end = LCTrimURLTail(text, i, domainEnd);
+                    NSUInteger end = LCTrimURLTail(buf, i, domainEnd);
                     [excluded addObject:[NSValue valueWithRange:
                         NSMakeRange(i, end - i)]];
                     i = end;
                     continue;
                 }
             } else if (hasDot && tokenEnd > i &&
-                       (j >= length ||
-                        [text characterAtIndex:j] != '/') &&
-                       LCIsKnownDomainToken(text, i, tokenEnd)) {
-                // Bare domain with a known TLD ("security.com"):
-                // an address, not prose. Unknown suffixes
-                // ("Hello.World", "notes.txt") stay matchable.
+                       (j >= length || buf[j] != '/') &&
+                       LCIsKnownDomainToken(buf, i, tokenEnd)) {
                 [excluded addObject:[NSValue valueWithRange:
                     NSMakeRange(i, tokenEnd - i)]];
                 i = tokenEnd;
                 continue;
-            } else if (hasDot && j < length &&
-                       [text characterAtIndex:j] == '/') {
-                NSUInteger end = LCURLTokenEnd(text, i);
+            } else if (hasDot && j < length && buf[j] == '/') {
+                NSUInteger end = LCURLTokenEnd(buf, length, i);
                 if (end > i) {
                     [excluded addObject:[NSValue valueWithRange:
                         NSMakeRange(i, end - i)]];
@@ -343,72 +375,111 @@ static NSArray<NSValue *> *LCIntrinsicExcludedRanges(NSString *text) {
 
         i++;
     }
+    free(runStart);
+    free(runEnd);
+    free(parenMatch);
+    free(nextCloseBracket);
+    free(nextNewline);
     return excluded;
 }
 
 NSArray<NSValue *> *LCUpdaterChangelogKeywordRanges(
     NSString *text, NSArray<NSValue *> *excludedRanges) {
-    if (text.length == 0) {
+    if (![text isKindOfClass:[NSString class]] || text.length == 0) {
         return @[];
     }
+    NSUInteger length = MIN(text.length,
+                            LCUpdaterChangelogHighlightMaxLength);
+    unichar *buf = malloc(length * sizeof(unichar));
+    if (!buf) {
+        return @[];
+    }
+    [text getCharacters:buf range:NSMakeRange(0, length)];
+
     NSMutableArray<NSValue *> *excluded =
-        [LCIntrinsicExcludedRanges(text) mutableCopy];
-    for (NSValue *value in excludedRanges) {
+        [LCIntrinsicExcludedRanges(buf, length) mutableCopy];
+    for (NSValue *value in excludedRanges ?: @[]) {
         NSRange range = value.rangeValue;
-        // Clamp caller ranges to the text; ignore empty/invalid.
-        if (range.location >= text.length || range.length == 0) {
+        if (range.location >= length || range.length == 0) {
             continue;
         }
-        if (NSMaxRange(range) > text.length) {
-            range.length = text.length - range.location;
+        if (NSMaxRange(range) > length) {
+            range.length = length - range.location;
         }
         [excluded addObject:[NSValue valueWithRange:range]];
+    }
+    // Sort and merge once; the scan below walks a cursor over the
+    // merged ranges instead of testing every range per position.
+    [excluded sortUsingComparator:
+        ^NSComparisonResult(NSValue *a, NSValue *b) {
+            NSRange ra = a.rangeValue;
+            NSRange rb = b.rangeValue;
+            if (ra.location != rb.location) {
+                return ra.location < rb.location ? NSOrderedAscending
+                                                 : NSOrderedDescending;
+            }
+            return ra.length > rb.length ? NSOrderedAscending
+                                         : NSOrderedDescending;
+        }];
+    NSMutableArray<NSValue *> *merged = [NSMutableArray array];
+    for (NSValue *value in excluded) {
+        NSRange range = value.rangeValue;
+        NSValue *last = merged.lastObject;
+        if (last && range.location <= NSMaxRange(last.rangeValue)) {
+            NSRange lastRange = last.rangeValue;
+            NSUInteger end = MAX(NSMaxRange(lastRange),
+                                 NSMaxRange(range));
+            merged[merged.count - 1] = [NSValue valueWithRange:
+                NSMakeRange(lastRange.location,
+                            end - lastRange.location)];
+        } else {
+            [merged addObject:value];
+        }
     }
 
     NSArray<NSString *> *keywords = LCChangelogKeywords();
     NSMutableArray<NSValue *> *matches = [NSMutableArray array];
+    NSUInteger excludedIndex = 0;
     NSUInteger i = 0;
-    while (i < text.length) {
-        if (LCIndexInRanges(i, excluded)) {
-            i++;
+    while (i < length) {
+        while (excludedIndex < merged.count &&
+               NSMaxRange(merged[excludedIndex].rangeValue) <= i) {
+            excludedIndex++;
+        }
+        NSRange nextExcluded = excludedIndex < merged.count
+            ? merged[excludedIndex].rangeValue
+            : NSMakeRange(NSNotFound, 0);
+        if (nextExcluded.location != NSNotFound &&
+            i >= nextExcluded.location) {
+            i = NSMaxRange(nextExcluded);
             continue;
         }
         BOOL matched = NO;
         for (NSString *keyword in keywords) {
-            // English keywords need ASCII word boundaries; Chinese
-            // keywords match as substrings. A keyword is English
-            // when its first character is an ASCII letter.
             unichar first = [keyword characterAtIndex:0];
-            if (LCFoldASCII([text characterAtIndex:i]) != first) {
+            if (LCFoldASCII(buf[i]) != first) {
                 continue;
             }
             BOOL english = (first >= 'a' && first <= 'z');
-            if (english && i > 0 &&
-                LCIsASCIIWordChar([text characterAtIndex:i - 1])) {
+            if (english && i > 0 && LCIsASCIIWordChar(buf[i - 1])) {
                 continue;
             }
-            NSUInteger end = LCMatchKeywordAt(text, i, keyword);
+            NSUInteger end = LCMatchKeywordAt(buf, length, i, keyword);
             if (end == NSNotFound) {
                 continue;
             }
-            if (english && end < text.length &&
-                LCIsASCIIWordChar([text characterAtIndex:end])) {
+            if (english && end < length &&
+                LCIsASCIIWordChar(buf[end])) {
                 continue;
             }
-            NSRange range = NSMakeRange(i, end - i);
-            BOOL intersects = NO;
-            for (NSValue *value in excluded) {
-                if (LCRangesIntersect(range, value.rangeValue)) {
-                    intersects = YES;
-                    break;
-                }
-            }
-            if (intersects) {
-                // A shorter keyword at the same position could
-                // still fit outside the excluded span; keep trying.
+            // Intersecting the next excluded range disqualifies
+            // this keyword; a shorter one may still fit before it.
+            if (nextExcluded.location != NSNotFound &&
+                end > nextExcluded.location) {
                 continue;
             }
-            [matches addObject:[NSValue valueWithRange:range]];
+            [matches addObject:[NSValue valueWithRange:
+                NSMakeRange(i, end - i)]];
             i = end;
             matched = YES;
             break;
@@ -417,5 +488,6 @@ NSArray<NSValue *> *LCUpdaterChangelogKeywordRanges(
             i++;
         }
     }
+    free(buf);
     return matches;
 }

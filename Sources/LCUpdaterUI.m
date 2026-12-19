@@ -28,6 +28,7 @@
 #import "LCUpdaterService.h"
 #import "LCUpdaterSelfUpdate.h"
 #import "LCUpdaterTargetAdapter.h"
+#import "LCUpdaterTokenStore.h"
 #import "LCUpdaterTranslation.h"
 #import "LCUpdaterUnlockPolicy.h"
 #import "LCUpdaterTweaks.h"
@@ -2015,6 +2016,13 @@ static NSAttributedString *LCVersionTransitionText(NSString *from, NSString *to,
 // color alone), skipping links, code spans and fenced code blocks.
 // App descriptions pass NO — marketing copy is not a changelog.
 static NSAttributedString *LCMarkdownAttributedString(NSString *notes, CGFloat maxFontSize, UIColor *textColor, BOOL highlightKeywords) {
+    // Cumulative bound: adversarial notes cannot make the main
+    // thread parse/highlight more than 20k characters, however
+    // many lines they split into.
+    if (notes.length > LCUpdaterChangelogHighlightMaxLength) {
+        notes = [notes substringToIndex:
+            LCUpdaterChangelogHighlightMaxLength];
+    }
     NSString *text = [notes stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
     if (text.length == 0) {
         return nil;
@@ -2275,7 +2283,7 @@ static NSAttributedString *LCMarkdownAttributedString(NSString *notes, CGFloat m
     return out;
 }
 
-static NSAttributedString *LCNotesAttributedString(NSString *notes) {
+static NSAttributedString *LCNotesAttributedStringUncached(NSString *notes) {
     // Full notes: the row collapses to 3 lines with Expand, so
     // the text itself must not be pre-truncated (a 480-char cap
     // made expanded/translated notes incomplete). Generous cap
@@ -2297,6 +2305,36 @@ static NSAttributedString *LCNotesAttributedString(NSString *notes) {
         NSForegroundColorAttributeName: [UIColor labelColor],
         NSParagraphStyleAttributeName: style
     }];
+}
+
+/// Detail cells re-render the same notes on every reload/scroll
+/// pass; cache the rendered string (bounded, keyed by the notes
+/// plus the Dynamic Type category the fonts were scaled for).
+static NSAttributedString *LCNotesAttributedString(NSString *notes) {
+    if (!notes.length ||
+        notes.length > LCUpdaterChangelogHighlightMaxLength) {
+        return LCNotesAttributedStringUncached(notes);
+    }
+    static NSCache<NSString *, NSAttributedString *> *cache;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        cache = [[NSCache alloc] init];
+        cache.countLimit = 24;
+    });
+    NSString *category = UIApplication.sharedApplication
+        .preferredContentSizeCategory ?: @"";
+    NSString *key = [NSString stringWithFormat:@"%@\n%@",
+                     category, notes];
+    NSAttributedString *cached = [cache objectForKey:key];
+    if (cached) {
+        return cached;
+    }
+    NSAttributedString *rendered =
+        LCNotesAttributedStringUncached(notes);
+    if (rendered) {
+        [cache setObject:rendered forKey:key];
+    }
+    return rendered;
 }
 
 // 1.5.20: full app description for the version page's 简介 section. Unlike
@@ -2862,6 +2900,7 @@ static NSAttributedString *LCUpdaterConfirmNotesText(NSString *rawNotes);
 @property (nonatomic, copy, nullable) NSString *metaLine;
 @property (nonatomic, copy, nullable) NSString *ipaInfoLine;
 @property (nonatomic, assign) BOOL ipaInfoWarning;
+@property (nonatomic, assign) BOOL confirmBlocked;
 /// Pre-update backup status (app/tweak/self update): whether the
 /// current version is kept for rollback, or honestly that no
 /// backup exists. Nil for fresh installs and reinstalls.
@@ -3196,6 +3235,7 @@ static NSAttributedString *LCUpdaterConfirmNotesText(NSString *rawNotes);
     confirm.configuration = confirmConfig;
     confirm.titleLabel.font = LCScaledFont(16, UIFontWeightSemibold);
     confirm.accessibilityLabel = self.confirmTitle;
+    confirm.enabled = !self.confirmBlocked;
     [confirm addTarget:self action:@selector(confirmTapped) forControlEvents:UIControlEventTouchUpInside];
     UIStackView *buttons = [[UIStackView alloc] initWithArrangedSubviews:@[cancel, confirm]];
     buttons.axis = UILayoutConstraintAxisHorizontal;
@@ -3280,6 +3320,9 @@ static NSAttributedString *LCUpdaterConfirmNotesText(NSString *rawNotes);
     [self resolveWithConfirm:NO];
 }
 - (void)confirmTapped {
+    if (self.confirmBlocked) {
+        return;
+    }
     [self resolveWithConfirm:YES];
 }
 - (void)presentationControllerDidDismiss:(UIPresentationController *)presentationController {
@@ -3461,6 +3504,9 @@ static void LCUpdaterConfirmInstall(UIViewController *host,
                                     NSString * _Nullable expectedBundleIdentifier,
                                     NSString * _Nullable backupStatus,
                                     BOOL backupStatusWarning,
+                                    NSString * _Nullable declaredVersion,
+                                    NSString * _Nullable declaredBuild,
+                                    BOOL strictIdentity,
                                     void (^onConfirm)(void),
                                     void (^ _Nullable onCancel)(void)) {
     NSMutableArray<NSString *> *meta = [NSMutableArray array];
@@ -3498,10 +3544,23 @@ static void LCUpdaterConfirmInstall(UIViewController *host,
         dispatch_async(dispatch_get_main_queue(), ^{
             {
                 NSMutableArray<NSString *> *lines = [NSMutableArray array];
-                BOOL warning = NO;
+                // Clean version/build compared separately: a
+                // build-carrying install no longer false-warns.
+                // Bundle mismatch always blocks the handoff;
+                // version/build mismatch blocks rollback and
+                // backup-guarded installs, warns otherwise.
+                LCUpdaterIPAIdentityVerdict verdict =
+                    LCUpdaterIPAIdentityCheck(
+                        info, expectedBundleIdentifier,
+                        declaredVersion.length ? declaredVersion
+                                               : toVersion,
+                        declaredBuild, strictIdentity);
+                BOOL warning =
+                    verdict != LCUpdaterIPAIdentityOK;
+                sheet.confirmBlocked =
+                    verdict == LCUpdaterIPAIdentityBlocked;
                 if (!info || (expectedBundleIdentifier.length && !info.bundleIdentifier.length) ||
                     (toVersion.length && !info.version.length)) {
-                    warning = YES;
                     [lines addObject:LCLocalized(@"Warning: could not verify this IPA against the source listing.")];
                 }
                 if (info) {
@@ -3523,17 +3582,14 @@ static void LCUpdaterConfirmInstall(UIViewController *host,
                 }
                 if (expectedBundleIdentifier.length && info.bundleIdentifier.length &&
                     ![info.bundleIdentifier.lowercaseString isEqualToString:expectedBundleIdentifier.lowercaseString]) {
-                    warning = YES;
                     [lines addObject:LCLocalized(@"Warning: bundle ID differs from the source listing.")];
-                }
-                NSString *declared = toVersion;
-                if ([declared hasPrefix:@"v"] || [declared hasPrefix:@"V"]) declared = [declared substringFromIndex:1];
-                if (declared.length && info.version.length &&
-                    ![info.version isEqualToString:declared] &&
-                    ![info.buildVersion isEqualToString:declared]) {
-                    warning = YES;
+                } else if (verdict != LCUpdaterIPAIdentityOK &&
+                           info.version.length) {
                     [lines addObject:LCLocalizedFormat(@"Warning: IPA version %@ differs from the source listing %@.", info.version, toVersion)];
                 }
+                }
+                if (sheet.confirmBlocked) {
+                    [lines addObject:LCLocalized(@"Install is blocked because this IPA does not match the listing.")];
                 }
                 sheet.ipaInfoLine = [lines componentsJoinedByString:@"\n"];
                 sheet.ipaInfoWarning = warning;
@@ -4316,7 +4372,8 @@ static LCUpdaterFallbackCandidate *LCUpdaterNextFallbackCandidate(
 /// backupStatus is nil when this install replaces nothing
 /// (fresh install / reinstall).
 @property (nonatomic, copy, nullable) NSString *backupPath;
-@property (nonatomic, strong, nullable) NSNumber *backupDesignation;
+@property (nonatomic, copy, nullable) NSString *backupDesignation;
+@property (nonatomic, copy, nullable) NSString *fromBuildVersion;
 @property (nonatomic, copy, nullable) NSString *backupStatus;
 @property (nonatomic, assign) BOOL backupStatusWarning;
 @property (nonatomic, assign) BOOL backupHandedOff;
@@ -4381,15 +4438,28 @@ static void LCUpdaterDownloadThenInstallWithOptions(UIViewController *host,
     // downloads: designate its archived copy (when Downloads has
     // one) as the protected pre-update backup. No exact copy means
     // no backup — the confirm sheet says so honestly.
-    if (LCUpdaterInstallReplacesInstalledVersion(fromVersion,
-                                                 version.version)) {
+    for (LCInstalledApp *installed in
+         [LCUpdaterService sharedService].latestSnapshot.installedApps
+             ?: @[]) {
+        if ([installed.bundleIdentifier
+                caseInsensitiveCompare:bundleIdentifier ?: @""] ==
+            NSOrderedSame) {
+            state.fromBuildVersion = installed.buildVersion;
+            break;
+        }
+    }
+    if (LCUpdaterInstallReplacesInstalledVersionBuild(
+            fromVersion, state.fromBuildVersion,
+            version.version, version.buildVersion)) {
         BOOL backupProtected = NO;
-        NSNumber *backupDesignation = nil;
+        NSString *backupDesignation = nil;
         LCUpdaterArchivedIPA *backup =
             [[LCUpdaterAppDownloadManager sharedManager]
                 preparePreUpdateBackupForBundleIdentifier:bundleIdentifier
                                            currentVersion:fromVersion
+                                             currentBuild:state.fromBuildVersion
                                             targetVersion:version.version
+                                              targetBuild:version.buildVersion
                                             excludingPath:nil
                                              outProtected:&backupProtected
                                          outDesignation:&backupDesignation];
@@ -4638,7 +4708,11 @@ static void LCUpdaterDownloadThenInstallAttempt(
                 void (^handoff)(void) = ^{
                     state.backupHandedOff = YES;
                     [manager beginInstallHandoffForPath:fileURL.path
-                                       bundleIdentifier:LCSafeString(finished.bundleIdentifier) ?: bundleIdentifier];
+                                       bundleIdentifier:LCSafeString(finished.bundleIdentifier) ?: bundleIdentifier
+                                          targetVersion:version.version
+                                            targetBuild:version.buildVersion
+                                             backupPath:state.backupPath
+                                      backupDesignation:state.backupDesignation];
                     LCUpdaterLog(@"Install handoff (downloaded): %@ %@ -> %@", finished.appName, finished.version, fileURL.lastPathComponent);
                     UIViewController *strongHost = weakHost;
                     if (strongHost) {
@@ -4649,7 +4723,29 @@ static void LCUpdaterDownloadThenInstallAttempt(
                 };
                 LCUpdaterDismissWaitingAlert(alert, ^{
                     if (!requiresConfirmation) {
-                        handoff();
+                        // No confirm sheet to block on: verify the
+                        // package identity here and refuse the
+                        // handoff on a bundle mismatch.
+                        dispatch_async(dispatch_get_global_queue(
+                                           QOS_CLASS_USER_INITIATED, 0), ^{
+                            LCUpdaterIPAInfo *info =
+                                LCUpdaterReadIPAInfo(fileURL.path);
+                            LCUpdaterIPAIdentityVerdict verdict =
+                                LCUpdaterIPAIdentityCheck(
+                                    info, bundleIdentifier,
+                                    version.version,
+                                    version.buildVersion, NO);
+                            dispatch_async(dispatch_get_main_queue(), ^{
+                                if (verdict ==
+                                    LCUpdaterIPAIdentityBlocked) {
+                                    LCUpdaterLog(@"Install handoff blocked: IPA identity mismatch for %@",
+                                                 bundleIdentifier ?: @"");
+                                    LCUpdaterReleaseFlowBackup(state);
+                                    return;
+                                }
+                                handoff();
+                            });
+                        });
                         return;
                     }
                     UIViewController *presenter = weakHost ?: LCUpdaterHostTopViewController();
@@ -4661,7 +4757,8 @@ static void LCUpdaterDownloadThenInstallAttempt(
                     LCUpdaterConfirmInstall(presenter, appName, fromVersion,
                                             toVersion, version, sourceIdentity,
                                             confirmTitle, iconURL, iconImage, fileURL.path, bundleIdentifier,
-                                            state.backupStatus, state.backupStatusWarning, handoff, ^{
+                                            state.backupStatus, state.backupStatusWarning,
+                                            version.version, version.buildVersion, NO, handoff, ^{
                         LCUpdaterReleaseFlowBackup(state);
                     });
                 });
@@ -4687,7 +4784,12 @@ static void LCUpdaterDownloadThenInstallAttempt(
     [manager lookupReusableArchiveForRequest:request completion:^(NSURL *archived, __unused BOOL contentConflict, __unused NSError *lookupError) {
         void (^installArchived)(void) = ^{
             state.backupHandedOff = YES;
-            [manager beginInstallHandoffForPath:archived.path bundleIdentifier:bundleIdentifier];
+            [manager beginInstallHandoffForPath:archived.path
+                               bundleIdentifier:bundleIdentifier
+                                  targetVersion:version.version
+                                    targetBuild:version.buildVersion
+                                     backupPath:state.backupPath
+                              backupDesignation:state.backupDesignation];
             LCUpdaterLog(@"Install handoff (archived): %@ %@ -> %@", appName, toVersion, archived.lastPathComponent);
             UIViewController *controller = weakHost;
             if (controller) {
@@ -4712,14 +4814,34 @@ static void LCUpdaterDownloadThenInstallAttempt(
                             LCUpdaterConfirmInstall(presenter, appName, fromVersion,
                                                     toVersion, version, sourceIdentity,
                                                     confirmTitle, iconURL, iconImage, archived.path, bundleIdentifier,
-                                                    state.backupStatus, state.backupStatusWarning, installArchived, ^{
+                                                    state.backupStatus, state.backupStatusWarning,
+                                                    version.version, version.buildVersion, NO, installArchived, ^{
                                 LCUpdaterReleaseFlowBackup(state);
                             });
                         } else {
                             LCUpdaterReleaseFlowBackup(state);
                         }
                     } else {
-                        installArchived();
+                        dispatch_async(dispatch_get_global_queue(
+                                           QOS_CLASS_USER_INITIATED, 0), ^{
+                            LCUpdaterIPAInfo *info =
+                                LCUpdaterReadIPAInfo(archived.path);
+                            LCUpdaterIPAIdentityVerdict verdict =
+                                LCUpdaterIPAIdentityCheck(
+                                    info, bundleIdentifier,
+                                    version.version,
+                                    version.buildVersion, NO);
+                            dispatch_async(dispatch_get_main_queue(), ^{
+                                if (verdict ==
+                                    LCUpdaterIPAIdentityBlocked) {
+                                    LCUpdaterLog(@"Install handoff blocked: IPA identity mismatch for %@",
+                                                 bundleIdentifier ?: @"");
+                                    LCUpdaterReleaseFlowBackup(state);
+                                    return;
+                                }
+                                installArchived();
+                            });
+                        });
                     }
                     return;
                 }
@@ -9519,6 +9641,7 @@ static void LCUpdaterPresentAlertFromController(UIViewController *preferred, UIA
 static void LCUpdaterInstallArchivedIPA(
     UIViewController *host, LCUpdaterArchivedIPA *archived,
     NSString * _Nullable installedVersion,
+    NSString * _Nullable installedBuild,
     UIImage * _Nullable installedIcon,
     void (^ _Nullable onArchivesChanged)(void)) {
     if (!host || !archived.filePath.length) {
@@ -9527,21 +9650,32 @@ static void LCUpdaterInstallArchivedIPA(
     LCUpdaterAppDownloadManager *manager =
         [LCUpdaterAppDownloadManager sharedManager];
     BOOL rollback = [manager isRollbackArchive:archived
-                              installedVersion:installedVersion];
+                              installedVersion:installedVersion
+                                installedBuild:installedBuild];
     NSString *backupPath = nil;
-    NSNumber *backupDesignation = nil;
+    NSString *backupDesignation = nil;
     NSString *backupStatus = nil;
     BOOL backupWarning = NO;
-    if (LCUpdaterInstallReplacesInstalledVersion(installedVersion,
-                                                 archived.version)) {
+    NSString *archivedCleanVersion = nil;
+    LCUpdaterSplitArchiveVersion(archived.version,
+                                 &archivedCleanVersion, NULL);
+    if (LCUpdaterInstallReplacesInstalledVersionBuild(
+            installedVersion, installedBuild,
+            archivedCleanVersion ?: archived.version,
+            archived.buildVersion)) {
         BOOL backupProtected = NO;
         LCUpdaterArchivedIPA *backup =
             [manager preparePreUpdateBackupForBundleIdentifier:
                          archived.bundleIdentifier
                                                 currentVersion:
                                                     installedVersion
+                                                  currentBuild:
+                                                    installedBuild
                                                  targetVersion:
-                                                     archived.version
+                                                     archivedCleanVersion
+                                                         ?: archived.version
+                                                   targetBuild:
+                                                     archived.buildVersion
                                                  excludingPath:
                                                      archived.filePath
                                                   outProtected:
@@ -9561,7 +9695,9 @@ static void LCUpdaterInstallArchivedIPA(
         archived.version, nil, nil,
         rollback ? LCLocalized(@"Roll Back") : LCLocalized(@"Install"),
         nil, installedIcon, archived.filePath, archived.bundleIdentifier,
-        backupStatus, backupWarning, ^{
+        backupStatus, backupWarning,
+        archivedCleanVersion ?: archived.version, archived.buildVersion,
+        rollback || backupPath.length > 0, ^{
         UIViewController *controller = weakHost;
         if (!controller) {
             [manager releasePreUpdateBackupAtPath:backupPath designation:backupDesignation];
@@ -9587,13 +9723,20 @@ static void LCUpdaterInstallArchivedIPA(
             }
             if (valid) {
                 [manager beginInstallHandoffForPath:archived.filePath
-                                   bundleIdentifier:handoffBundle];
+                                   bundleIdentifier:handoffBundle
+                                      targetVersion:archivedCleanVersion
+                                          ?: archived.version
+                                        targetBuild:archived.buildVersion
+                                         backupPath:backupPath
+                                  backupDesignation:backupDesignation];
                 LCUpdaterLog(@"Install handoff (archived%@): %@ %@ -> %@",
                              rollback ? @", rollback" : @"",
                              archived.appName, archived.version,
                              archived.filePath);
                 LCDismissAndInstall(strongController, fileURL,
-                                    handoffBundle, archived.version, nil);
+                                    handoffBundle,
+                                    archivedCleanVersion ?: archived.version,
+                                    archived.buildVersion);
                 return;
             }
             // S1: the archived file no longer matches its download
@@ -9637,6 +9780,7 @@ static void LCUpdaterInstallArchivedIPA(
     NSArray<LCUpdaterArchivedIPA *> *_archives;
     NSMutableSet<NSString *> *_deletingPaths;
     NSDictionary<NSString *, NSString *> *_installedVersionsByBundle;
+    NSDictionary<NSString *, NSString *> *_installedBuildsByBundle;
 }
 - (void)viewDidLoad {
     [super viewDidLoad];
@@ -9737,14 +9881,21 @@ static void LCUpdaterInstallArchivedIPA(
     _archives = [manager archivedIPAs];
     NSMutableDictionary<NSString *, NSString *> *installed =
         [NSMutableDictionary dictionary];
+    NSMutableDictionary<NSString *, NSString *> *installedBuilds =
+        [NSMutableDictionary dictionary];
     for (LCInstalledApp *app in
          [LCUpdaterService sharedService].latestSnapshot.installedApps
              ?: @[]) {
         if (app.bundleIdentifier.length && app.version.length) {
             installed[app.bundleIdentifier.lowercaseString] = app.version;
+            if (app.buildVersion.length) {
+                installedBuilds[app.bundleIdentifier.lowercaseString] =
+                    app.buildVersion;
+            }
         }
     }
     _installedVersionsByBundle = installed;
+    _installedBuildsByBundle = installedBuilds;
     [self.tableView reloadData];
 }
 - (NSInteger)numberOfSectionsInTableView:(UITableView *)tableView {
@@ -9807,8 +9958,13 @@ static void LCUpdaterInstallArchivedIPA(
         NSString *installedVersion = archived.bundleIdentifier.length
             ? _installedVersionsByBundle[
                   archived.bundleIdentifier.lowercaseString] : nil;
+        NSString *installedBuild = archived.bundleIdentifier.length
+            ? _installedBuildsByBundle[
+                  archived.bundleIdentifier.lowercaseString] : nil;
         BOOL rollback = [[LCUpdaterAppDownloadManager sharedManager]
-            isRollbackArchive:archived installedVersion:installedVersion];
+            isRollbackArchive:archived
+             installedVersion:installedVersion
+               installedBuild:installedBuild];
         [cell configureTitle:archived.appName
                  versionFrom:nil
                    versionTo:archived.version
@@ -9998,6 +10154,7 @@ static void LCUpdaterInstallArchivedIPA(
 }
 - (void)installArchivedIPA:(LCUpdaterArchivedIPA *)archived {
     NSString *installedVersion = nil;
+    NSString *installedBuild = nil;
     UIImage *installedIcon = nil;
     LCUpdaterSnapshot *snapshot =
         [LCUpdaterService sharedService].latestSnapshot;
@@ -10006,6 +10163,7 @@ static void LCUpdaterInstallArchivedIPA(
             if ([app.bundleIdentifier
                     isEqualToString:archived.bundleIdentifier]) {
                 installedVersion = app.version;
+                installedBuild = app.buildVersion;
                 installedIcon = app.icon;
                 break;
             }
@@ -10013,7 +10171,7 @@ static void LCUpdaterInstallArchivedIPA(
     }
     __weak typeof(self) weakSelf = self;
     LCUpdaterInstallArchivedIPA(self, archived, installedVersion,
-                                installedIcon, ^{
+                                installedBuild, installedIcon, ^{
         [weakSelf reloadFromManager];
     });
 }
@@ -10063,9 +10221,23 @@ static void LCUpdaterInstallArchivedIPA(
 /// on a background queue; `protectedNames` (file names, resume
 /// data) marks matching files in-use. Depth and entry count are
 /// capped so a pathological tree cannot stall the page.
+static NSArray<LCUpdaterStorageItem *> *
+LCUpdaterStorageScanRootsProtected(
+    NSArray<NSString *> *roots, BOOL recursive,
+    NSSet<NSString *> *protectedNames,
+    NSSet<NSString *> *protectedDirectories);
 static NSArray<LCUpdaterStorageItem *> *LCUpdaterStorageScanRoots(
     NSArray<NSString *> *roots, BOOL recursive,
     NSSet<NSString *> *protectedNames) {
+    return LCUpdaterStorageScanRootsProtected(roots, recursive,
+                                              protectedNames, nil);
+}
+
+static NSArray<LCUpdaterStorageItem *> *
+LCUpdaterStorageScanRootsProtected(
+    NSArray<NSString *> *roots, BOOL recursive,
+    NSSet<NSString *> *protectedNames,
+    NSSet<NSString *> *protectedDirectories) {
     NSMutableArray<LCUpdaterStorageItem *> *items = [NSMutableArray array];
     NSUInteger visited = 0;
     for (NSString *root in roots) {
@@ -10085,9 +10257,28 @@ static NSArray<LCUpdaterStorageItem *> *LCUpdaterStorageScanRoots(
             }
             visited++;
             if (S_ISREG(fileStat.st_mode)) {
+                // Atomic-write temp files are never counted or
+                // cleaned: a writer may still own them.
+                if (LCUpdaterStorageIsAtomicTempFileName(
+                        path.lastPathComponent)) {
+                    continue;
+                }
                 BOOL protectedName = protectedNames &&
                     [protectedNames containsObject:path.lastPathComponent];
-                [items addObject:[LCUpdaterStorageItem
+                if (!protectedName && protectedDirectories.count) {
+                    NSString *standard =
+                        path.stringByStandardizingPath;
+                    for (NSString *directory in
+                         protectedDirectories) {
+                        if ([standard hasPrefix:
+                                [directory stringByAppendingString:
+                                    @"/"]]) {
+                            protectedName = YES;
+                            break;
+                        }
+                    }
+                }
+                LCUpdaterStorageItem *item = [LCUpdaterStorageItem
                     itemWithPath:path
                             size:(int64_t)fileStat.st_size
                     modifiedDate:[NSDate
@@ -10097,7 +10288,13 @@ static NSArray<LCUpdaterStorageItem *> *LCUpdaterStorageScanRoots(
                          version:nil
                       protection:protectedName
                           ? LCUpdaterStorageProtectionInUse
-                          : LCUpdaterStorageProtectionNone]];
+                          : LCUpdaterStorageProtectionNone];
+                item.inode = (uint64_t)fileStat.st_ino;
+                item.mtimeSec =
+                    (int64_t)fileStat.st_mtimespec.tv_sec;
+                item.mtimeNsec =
+                    (int64_t)fileStat.st_mtimespec.tv_nsec;
+                [items addObject:item];
                 continue;
             }
             if (!S_ISDIR(fileStat.st_mode) || depth >= 16 ||
@@ -10125,50 +10322,59 @@ static NSArray<LCUpdaterStorageItem *> *LCUpdaterStorageScanRoots(
 /// never touched. Background queue only.
 static void LCUpdaterStorageDeleteItems(
     NSArray<LCUpdaterStorageItem *> *items, NSArray<NSString *> *roots,
-    NSUInteger *outDeleted, int64_t *outFreed, NSUInteger *outFailed) {
+    NSUInteger *outDeleted, int64_t *outFreed, NSUInteger *outFailed,
+    NSUInteger *outKept) {
     NSUInteger deleted = 0;
     NSUInteger failed = 0;
+    NSUInteger kept = 0;
     int64_t freed = 0;
-    NSMutableArray<NSString *> *standardRoots = [NSMutableArray array];
-    for (NSString *root in roots) {
-        if (root.length) {
-            [standardRoots addObject:root.stringByStandardizingPath];
-        }
-    }
     for (LCUpdaterStorageItem *item in items) {
-        if (item.isProtected || !item.path.length) {
+        if (!item.path.length) {
             continue;
         }
-        NSString *path = item.path.stringByStandardizingPath;
-        BOOL contained = NO;
-        for (NSString *root in standardRoots) {
-            if ([path isEqualToString:root] ||
-                [path hasPrefix:[root stringByAppendingString:@"/"]]) {
-                contained = YES;
+        // Re-check in-use protection at deletion: a tweak update
+        // or rollback that started after the snapshot keeps its
+        // backups; atomic temp files are never deleted.
+        if (item.isProtected ||
+            LCUpdaterTweakBackupPathIsInUse(item.path) ||
+            LCUpdaterStorageIsAtomicTempFileName(
+                item.path.lastPathComponent)) {
+            kept++;
+            continue;
+        }
+        BOOL removed = NO;
+        BOOL gone = NO;
+        for (NSString *root in roots) {
+            if (!root.length) {
+                continue;
+            }
+            NSError *error = nil;
+            // fd-based contained unlink of exactly the snapshotted
+            // file (inode+size+mtime): a swapped symlink, a
+            // replaced file, or a file changed since the snapshot
+            // is kept, never followed outside the root.
+            if (LCUpdaterRemoveContainedRegularFileIfUnchanged(
+                    item.path, root, item.inode, item.size,
+                    item.mtimeSec, item.mtimeNsec, &error)) {
+                removed = YES;
                 break;
             }
+            if (LCUpdaterClassifyArchiveDeleteError(error) ==
+                LCUpdaterArchiveDeleteFailureNotFound) {
+                gone = YES;
+            }
         }
-        struct stat fileStat;
-        if (!contained ||
-            lstat(path.fileSystemRepresentation, &fileStat) != 0 ||
-            !S_ISREG(fileStat.st_mode)) {
-            // Gone, swapped for a link, or outside the category
-            // roots: not deleted and not counted as freed.
-            continue;
-        }
-        NSError *error = nil;
-        if ([[NSFileManager defaultManager] removeItemAtPath:path
-                                                       error:&error]) {
+        if (removed) {
             deleted++;
-            freed += fileStat.st_size > 0 ? (int64_t)fileStat.st_size : 0;
-        } else if ([[NSFileManager defaultManager]
-                       fileExistsAtPath:path]) {
-            failed++;
+            freed += item.size > 0 ? item.size : 0;
+        } else if (!gone) {
+            kept++;
         }
     }
     if (outDeleted) { *outDeleted = deleted; }
     if (outFreed) { *outFreed = freed; }
     if (outFailed) { *outFailed = failed; }
+    if (outKept) { *outKept = kept; }
 }
 
 /// Storage cleanup page: sizes by category (downloaded IPAs,
@@ -10344,7 +10550,9 @@ static void LCUpdaterStorageDeleteItems(
                     @(LCUpdaterStorageCategoryDuplicateIPAs):
                         LCUpdaterStorageDuplicateItems(archiveItems),
                     @(LCUpdaterStorageCategoryTweakBackups):
-                        LCUpdaterStorageScanRoots(tweakRoots, YES, nil),
+                        LCUpdaterStorageScanRootsProtected(
+                            tweakRoots, YES, nil,
+                            LCUpdaterTweakBackupInUseDirectories()),
                     @(LCUpdaterStorageCategorySourceCache):
                         LCUpdaterStorageScanRoots(sourceRoots, NO, nil),
                     @(LCUpdaterStorageCategoryIconCache):
@@ -10605,16 +10813,28 @@ static void LCUpdaterStorageDeleteItems(
         for (LCUpdaterStorageItem *item in eligible) {
             [paths addObject:item.path];
         }
-        [[LCUpdaterAppDownloadManager sharedManager]
-            cleanStorageArchivesAtPaths:paths
-                             completion:^(NSUInteger deletedCount,
+        LCUpdaterAppDownloadManager *manager =
+            [LCUpdaterAppDownloadManager sharedManager];
+        void (^archiveCompletion)(NSUInteger, int64_t, NSUInteger,
+                                  NSUInteger) =
+            ^(NSUInteger deletedCount,
                                           int64_t freedBytes,
                                           NSUInteger keptProtectedCount,
                                           NSUInteger failedCount) {
                                  (void)deletedCount;
                                  finish(freedBytes, keptProtectedCount,
                                         failedCount);
-                             }];
+                             };
+        if (category == LCUpdaterStorageCategoryDuplicateIPAs) {
+            // Fresh duplicate eligibility is re-run on the
+            // manager queue at deletion (keeper race).
+            [manager cleanStorageDuplicateArchivesAtPaths:paths
+                                               completion:
+                                                   archiveCompletion];
+        } else {
+            [manager cleanStorageArchivesAtPaths:paths
+                                      completion:archiveCompletion];
+        }
         return;
     }
     NSArray<NSString *> *roots = _roots[@(category)] ?: @[];
@@ -10625,37 +10845,31 @@ static void LCUpdaterStorageDeleteItems(
         dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
             NSUInteger deleted = 0;
             NSUInteger failed = 0;
+            NSUInteger kept = 0;
             int64_t freed = 0;
             LCUpdaterStorageDeleteItems(items, roots, &deleted, &freed,
-                                        &failed);
+                                        &failed, &kept);
             (void)deleted;
             dispatch_async(dispatch_get_main_queue(), ^{
-                finish(freed, keptProtected, failed);
+                finish(freed, keptProtected + kept, failed);
             });
         });
     };
     if (category == LCUpdaterStorageCategoryOtherCaches) {
-        // Resume data protection is re-checked at deletion time,
-        // like archives: a download paused after the snapshot (or
-        // after the confirm card) may now need a file the snapshot
-        // counted as orphaned. Such files are kept, not deleted.
+        // Resume-data recheck + delete are one manager-queue
+        // turn, so a download paused after the snapshot keeps
+        // its resume file.
         [[LCUpdaterAppDownloadManager sharedManager]
-            storageResumeDataWithCompletion:
-                ^(__unused NSString *resumeDirectory,
-                  NSSet<NSString *> *protectedNames) {
-            NSMutableArray<LCUpdaterStorageItem *> *deletable =
-                [NSMutableArray array];
-            NSUInteger keptProtected = 0;
-            for (LCUpdaterStorageItem *item in eligible) {
-                if ([protectedNames containsObject:
-                        item.path.lastPathComponent]) {
-                    keptProtected++;
-                } else {
-                    [deletable addObject:item];
-                }
-            }
-            deleteEligible(deletable, keptProtected);
-        }];
+            cleanStorageOtherCacheItems:eligible
+                                  roots:roots
+                             completion:^(NSUInteger deletedCount,
+                                          int64_t freedBytes,
+                                          NSUInteger keptProtectedCount,
+                                          NSUInteger failedCount) {
+                                 (void)deletedCount;
+                                 finish(freedBytes, keptProtectedCount,
+                                        failedCount);
+                             }];
         return;
     }
     deleteEligible(eligible, 0);
@@ -11987,6 +12201,7 @@ static BOOL LCManageHasDescription(LCAppUpdateMatch *match) {
     /// with the snapshot and on archive changes. Nil hides the row
     /// (same presentation as tweak Manage's backup row).
     LCUpdaterArchivedIPA *_rollbackArchive;
+    NSDate *_lastDownloadsReload;
 }
 
 - (instancetype)initWithApp:(LCInstalledApp *)app match:(LCAppUpdateMatch *)match {
@@ -12067,10 +12282,32 @@ static BOOL LCManageHasDescription(LCAppUpdateMatch *match) {
 }
 
 - (void)downloadsChanged:(__unused NSNotification *)note {
-    if (!self.isViewLoaded) {
+    // Progress ticks post several times a second while a download
+    // runs; the rollback archive cannot change until it finishes,
+    // and that transition posts again. Skip while downloading,
+    // off-window, or within the throttle window, and reload only
+    // when the rollback archive actually changed (same guard as
+    // the Storage page).
+    if (!self.isViewLoaded || !self.view.window ||
+        (_lastDownloadsReload &&
+         [[NSDate date] timeIntervalSinceDate:_lastDownloadsReload] <
+             3.0)) {
         return;
     }
+    for (LCUpdaterAppDownload *download in
+         [[LCUpdaterAppDownloadManager sharedManager] allDownloads]) {
+        if (download.state == LCUpdaterAppDownloadStateDownloading) {
+            return;
+        }
+    }
+    _lastDownloadsReload = [NSDate date];
+    NSString *previousPath = _rollbackArchive.filePath;
+    NSString *previousVersion = _rollbackArchive.version;
     [self refreshRollbackArchive];
+    if ([previousPath isEqualToString:_rollbackArchive.filePath] &&
+        [previousVersion isEqualToString:_rollbackArchive.version]) {
+        return;
+    }
     [self rebuildSections];
     [self.tableView reloadData];
 }
@@ -12078,7 +12315,8 @@ static BOOL LCManageHasDescription(LCAppUpdateMatch *match) {
 - (void)refreshRollbackArchive {
     _rollbackArchive = [[LCUpdaterAppDownloadManager sharedManager]
         rollbackArchiveForBundleIdentifier:_app.bundleIdentifier
-                          installedVersion:_app.version];
+                          installedVersion:_app.version
+                            installedBuild:_app.buildVersion];
 }
 
 - (void)applySnapshot:(LCUpdaterSnapshot *)snapshot {
@@ -12377,6 +12615,7 @@ static BOOL LCManageHasDescription(LCAppUpdateMatch *match) {
         cell.detailTextLabel.text = restore
             ? LCLocalized(@"Updates for this app are ignored.")
             : LCLocalized(@"Ignore all updates for this app.");
+        cell.accessibilityLabel = nil;
         return cell;
     }
     if (row == LCUpdaterManageActionRollback) {
@@ -12439,6 +12678,8 @@ static BOOL LCManageHasDescription(LCAppUpdateMatch *match) {
                              [UIColor systemBlueColor]);
     cell.textLabel.text = title;
     cell.detailTextLabel.text = [meta componentsJoinedByString:@" · "];
+    // A reused rollback cell must not keep its rollback label.
+    cell.accessibilityLabel = nil;
     return cell;
 }
 
@@ -12610,7 +12851,8 @@ static BOOL LCManageHasDescription(LCAppUpdateMatch *match) {
                 // deliberately untouched.
                 __weak typeof(self) weakSelf = self;
                 LCUpdaterInstallArchivedIPA(self, _rollbackArchive,
-                                            _app.version, _app.icon, ^{
+                                            _app.version, _app.buildVersion,
+                                            _app.icon, ^{
                     LCUpdaterInstalledManageViewController *controller =
                         weakSelf;
                     [controller refreshRollbackArchive];
@@ -15944,9 +16186,46 @@ static NSDictionary<NSString *, Class> *LCConfigBackupWhitelist(void) {
     return map;
 }
 
+/// Every exact secret value diagnostics redaction must remove:
+/// both stored GitHub token copies (Keychain + fallback), every
+/// translation provider's key (Keychain + fallback, plus legacy),
+/// and the device UDID under every defaults key it may live in.
+/// Removal only; never rendered or logged.
+static NSArray<NSString *> *LCUpdaterDiagnosticsExactSecrets(void) {
+    NSMutableArray<NSString *> *secrets = [NSMutableArray array];
+    LCUpdaterService *service = [LCUpdaterService sharedService];
+    NSMutableArray<NSString *> *candidates = [NSMutableArray array];
+    [candidates addObjectsFromArray:
+        LCUpdaterGitHubTokenAllStoredCopies() ?: @[]];
+    [candidates addObjectsFromArray:
+        LCUpdaterTranslationAllStoredAPIKeys() ?: @[]];
+    if ([service gitHubToken].length) {
+        [candidates addObject:[service gitHubToken]];
+    }
+    if ([service deviceUDID].length) {
+        [candidates addObject:[service deviceUDID]];
+    }
+    NSUserDefaults *defaults = [NSUserDefaults standardUserDefaults];
+    for (NSString *key in @[@"LCAppUpdaterDeviceUDID", @"LCUDID",
+                            @"UDID", @"DeviceUDID", @"deviceUDID"]) {
+        NSString *value = [defaults stringForKey:key];
+        if (value.length) {
+            [candidates addObject:value];
+        }
+    }
+    for (NSString *candidate in candidates) {
+        if (candidate.length &&
+            ![secrets containsObject:candidate]) {
+            [secrets addObject:candidate];
+        }
+    }
+    return secrets;
+}
+
 /// 1.5.16: diagnostics log viewer (Livebox idea). Read-only text view
-/// over Caches/LCAppUpdater.log; share exports the file, "清空" truncates
-/// it. The log itself redacts the GitHub token and the home path.
+/// over Caches/LCAppUpdater.log; share exports a scrubbed copy
+/// (never the raw file), "清空" truncates it. Viewing stays raw:
+/// it is the user's own log on their own device.
 @interface LCUpdaterLogViewController : UIViewController
 @end
 
@@ -15994,7 +16273,23 @@ static NSDictionary<NSString *, Class> *LCConfigBackupWhitelist(void) {
         [self presentViewController:alert animated:YES completion:nil];
         return;
     }
-    UIActivityViewController *share = [[UIActivityViewController alloc] initWithActivityItems:@[url] applicationActivities:nil];
+    // Share a scrubbed copy, never the raw log file: credentials,
+    // UDIDs and unlock codes are redacted exactly as in Export
+    // Diagnostics.
+    NSString *scrubbed = LCUpdaterDiagnosticsScrubbedTextWithSecrets(
+        LCUpdaterLogContents(), LCUpdaterDiagnosticsExactSecrets());
+    NSString *path = [NSTemporaryDirectory()
+        stringByAppendingPathComponent:@"LCAppUpdater-Log.txt"];
+    if (![scrubbed writeToFile:path atomically:YES
+                      encoding:NSUTF8StringEncoding error:nil]) {
+        UIAlertController *alert = [UIAlertController alertControllerWithTitle:LCLocalized(@"Log Empty")
+                                                                       message:LCLocalized(@"There is no log to export yet.")
+                                                                preferredStyle:UIAlertControllerStyleAlert];
+        [alert addAction:[UIAlertAction actionWithTitle:LCLocalized(@"OK") style:UIAlertActionStyleDefault handler:nil]];
+        [self presentViewController:alert animated:YES completion:nil];
+        return;
+    }
+    UIActivityViewController *share = [[UIActivityViewController alloc] initWithActivityItems:@[[NSURL fileURLWithPath:path]] applicationActivities:nil];
     share.popoverPresentationController.barButtonItem = self.navigationItem.rightBarButtonItems.lastObject;
     [self presentViewController:share animated:YES completion:nil];
 }
@@ -17492,7 +17787,7 @@ static NSDictionary<NSString *, Class> *LCConfigBackupWhitelist(void) {
                 }];
     [alert addAction:export];
     alert.preferredAction = export;
-    [self presentViewController:alert animated:YES completion:nil];
+    LCUpdaterPresentResult(self, alert);
 }
 - (void)exportDiagnostics {
     LCUpdaterService *service = [LCUpdaterService sharedService];
@@ -17526,8 +17821,11 @@ static NSDictionary<NSString *, Class> *LCConfigBackupWhitelist(void) {
             rawSettings[key] = value;
         }
     }
+    NSArray<NSString *> *secrets =
+        LCUpdaterDiagnosticsExactSecrets();
     NSDictionary *settings =
-        LCUpdaterDiagnosticsSanitizedSettings(rawSettings, whitelist);
+        LCUpdaterDiagnosticsSanitizedSettingsWithSecrets(
+            rawSettings, whitelist, secrets);
     LCUpdaterSnapshot *snapshot = service.latestSnapshot;
     NSUInteger appCount = snapshot
         ? snapshot.installedApps.count
@@ -17539,14 +17837,6 @@ static NSDictionary<NSString *, Class> *LCConfigBackupWhitelist(void) {
         ? [NSString stringWithUTF8String:systemInfo.machine] : nil;
     NSDictionary *hostInfo = [NSBundle mainBundle].infoDictionary;
     NSISO8601DateFormatter *iso = [[NSISO8601DateFormatter alloc] init];
-    NSMutableArray<NSString *> *secrets = [NSMutableArray array];
-    for (NSString *secret in @[[service gitHubToken] ?: @"",
-                               [service deviceUDID] ?: @"",
-                               LCUpdaterTranslationAPIKeyRead() ?: @""]) {
-        if (secret.length) {
-            [secrets addObject:secret];
-        }
-    }
     NSString *bundle = LCUpdaterDiagnosticsBundleText(@{
         @"pluginVersion": LCUpdaterVersion ?: @"",
         @"exportedAt": [iso stringFromDate:[NSDate date]],

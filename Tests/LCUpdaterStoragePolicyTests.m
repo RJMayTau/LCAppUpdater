@@ -201,6 +201,51 @@ int main(void) {
         CHECK(LCUpdaterStorageGrandTotalBytes(nil) == 0,
               "nil summaries total zero");
 
+        // --- D6: duplicates need equal size (and SHA when indexed).
+        NSArray *diffSize = @[
+            Item(@"/a/new.ipa", 200, 30, @"com.a", @"1.0",
+                 LCUpdaterStorageProtectionNone),
+            Item(@"/a/old.ipa", 100, 10, @"com.a", @"1.0",
+                 LCUpdaterStorageProtectionNone),
+        ];
+        CHECK(LCUpdaterStorageDuplicateItems(diffSize).count == 0,
+              "different size is not a duplicate");
+        LCUpdaterStorageItem *shaKeeper =
+            Item(@"/a/new.ipa", 100, 30, @"com.a", @"1.0",
+                 LCUpdaterStorageProtectionNone);
+        shaKeeper.sha256 = @"aaaa";
+        LCUpdaterStorageItem *shaSame =
+            Item(@"/a/old.ipa", 100, 10, @"com.a", @"1.0",
+                 LCUpdaterStorageProtectionNone);
+        shaSame.sha256 = @"aaaa";
+        LCUpdaterStorageItem *shaDiff =
+            Item(@"/a/diff.ipa", 100, 20, @"com.a", @"1.0",
+                 LCUpdaterStorageProtectionNone);
+        shaDiff.sha256 = @"bbbb";
+        CHECK([Paths(LCUpdaterStorageDuplicateItems(
+                   @[shaKeeper, shaSame, shaDiff]))
+                  isEqualToSet:[NSSet setWithObject:@"/a/old.ipa"]],
+              "duplicate requires matching indexed SHA");
+        // Keeper race: fresh snapshot where the old keeper is gone
+        // makes the requested path the keeper, so it is kept.
+        NSSet *eligible = LCUpdaterStorageDuplicateEligiblePaths(
+            @[shaSame], @[@"/a/old.ipa"]);
+        CHECK(eligible.count == 0,
+              "former duplicate turned keeper is kept on fresh check");
+        eligible = LCUpdaterStorageDuplicateEligiblePaths(
+            @[shaKeeper, shaSame], @[@"/a/old.ipa", @"/a/new.ipa"]);
+        CHECK([eligible isEqualToSet:
+                   [NSSet setWithObject:@"/a/old.ipa"]],
+              "fresh eligibility only redundant copies");
+        // --- D8: atomic temp names excluded.
+        CHECK(LCUpdaterStorageIsAtomicTempFileName(@".hidden") &&
+              LCUpdaterStorageIsAtomicTempFileName(@"x.tmp") &&
+              LCUpdaterStorageIsAtomicTempFileName(@"x.part") &&
+              LCUpdaterStorageIsAtomicTempFileName(@"x.tmp.123") &&
+              LCUpdaterStorageIsAtomicTempFileName(@"x~") &&
+              !LCUpdaterStorageIsAtomicTempFileName(@"20261219-120000.dylib"),
+              "atomic temp file names recognized");
+
         if (failures) {
             fprintf(stderr, "%d storage policy test(s) failed\n", failures);
             return 1;

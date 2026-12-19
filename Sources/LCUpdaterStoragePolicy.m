@@ -146,9 +146,13 @@ NSArray<LCUpdaterStorageItem *> *LCUpdaterStorageDuplicateItems(
          LCUpdaterStorageDedupedItems(archiveItems)) {
         NSString *key = LCUpdaterStorageDuplicateGroupKey(
             item.bundleIdentifier, item.version);
-        if (!key) {
+        if (!key || item.size <= 0) {
             continue;
         }
+        // Equal size is part of duplicate proof: same bundle +
+        // version at a different size is a different build.
+        key = [NSString stringWithFormat:@"%@\n%lld", key,
+               (long long)item.size];
         NSMutableArray<LCUpdaterStorageItem *> *group = groups[key];
         if (!group) {
             group = [NSMutableArray array];
@@ -180,9 +184,18 @@ NSArray<LCUpdaterStorageItem *> *LCUpdaterStorageDuplicateItems(
             }
         }
         for (LCUpdaterStorageItem *item in group) {
-            if (item != keeper) {
-                [redundant addObject:item];
+            if (item == keeper) {
+                continue;
             }
+            // When both copies carry an indexed SHA-256 they must
+            // match; a mismatch is a different build at the same
+            // size, never a proven duplicate.
+            if (item.sha256.length && keeper.sha256.length &&
+                [item.sha256 caseInsensitiveCompare:keeper.sha256] !=
+                    NSOrderedSame) {
+                continue;
+            }
+            [redundant addObject:item];
         }
     }
     return [redundant sortedArrayUsingComparator:
@@ -190,6 +203,43 @@ NSArray<LCUpdaterStorageItem *> *LCUpdaterStorageDuplicateItems(
                             LCUpdaterStorageItem *b) {
             return [a.path compare:b.path];
         }];
+}
+
+BOOL LCUpdaterStorageIsAtomicTempFileName(NSString *fileName) {
+    if (![fileName isKindOfClass:[NSString class]] ||
+        !fileName.length) {
+        return NO;
+    }
+    NSString *name = fileName.lastPathComponent.lowercaseString;
+    if ([name hasPrefix:@"."]) {
+        return YES; // hidden atomic-write temp (".<name>.XXXXXX")
+    }
+    if ([name hasSuffix:@".tmp"] || [name hasSuffix:@".part"] ||
+        [name hasSuffix:@".partial"] || [name hasSuffix:@"~"] ||
+        [name containsString:@".tmp."]) {
+        return YES;
+    }
+    return NO;
+}
+
+NSSet<NSString *> *LCUpdaterStorageDuplicateEligiblePaths(
+    NSArray<LCUpdaterStorageItem *> *freshArchiveItems,
+    NSArray<NSString *> *requestedPaths) {
+    NSMutableSet<NSString *> *requested = [NSMutableSet set];
+    for (id path in requestedPaths ?: @[]) {
+        if ([path isKindOfClass:[NSString class]] &&
+            [(NSString *)path length]) {
+            [requested addObject:path];
+        }
+    }
+    NSMutableSet<NSString *> *eligible = [NSMutableSet set];
+    for (LCUpdaterStorageItem *item in
+         LCUpdaterStorageDuplicateItems(freshArchiveItems)) {
+        if (!item.isProtected && [requested containsObject:item.path]) {
+            [eligible addObject:item.path];
+        }
+    }
+    return [eligible copy];
 }
 
 LCUpdaterStorageSummary *LCUpdaterStorageDuplicateSummary(

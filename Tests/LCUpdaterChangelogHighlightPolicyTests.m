@@ -187,6 +187,43 @@ int main(void) {
             ? LCPass(@"ranges are exact and sorted")
             : LCFail(@"ranges are exact and sorted");
 
+        // --- H1: adversarial unmatched brackets/backticks/parens
+        // and many excluded ranges stay bounded and correct.
+        NSMutableString *adversarial = [NSMutableString string];
+        for (NSUInteger i = 0; i < 4000; i++) {
+            [adversarial appendString:@"[`( "];
+        }
+        [adversarial appendString:@"fix"];
+        NSArray<NSValue *> *advRanges =
+            LCUpdaterChangelogKeywordRanges(adversarial, nil);
+        failures += (
+            advRanges.count == 1 &&
+            [advRanges.firstObject rangeValue].location ==
+                adversarial.length - 3 ? LCPass(@"adversarial unmatched brackets still find keyword") : LCFail(@"adversarial highlight case"));
+        NSMutableString *manyLinks = [NSMutableString string];
+        for (NSUInteger i = 0; i < 400; i++) {
+            [manyLinks appendString:@"[fix](https://example.com/x) "];
+        }
+        [manyLinks appendString:@"security"];
+        NSArray<NSValue *> *linkRanges =
+            LCUpdaterChangelogKeywordRanges(manyLinks, nil);
+        failures += (
+            linkRanges.count == 1 ? LCPass(@"keywords inside many links excluded, prose kept") : LCFail(@"adversarial highlight case"));
+        NSMutableString *longText = [NSMutableString string];
+        for (NSUInteger i = 0; i < 30000; i++) {
+            [longText appendString:@"x"];
+        }
+        [longText appendString:@" fix"];
+        failures += (
+            LCUpdaterChangelogKeywordRanges(longText, nil).count == 0 ? LCPass(@"highlight input bounded to 20k characters") : LCFail(@"adversarial highlight case"));
+        NSMutableString *ticks = [NSMutableString string];
+        for (NSUInteger i = 0; i < 5000; i++) {
+            [ticks appendString:@"`"];
+        }
+        [ticks appendString:@" fix `code fix` warning"];
+        failures += (
+            LCUpdaterChangelogKeywordRanges(ticks, nil).count >= 1 ? LCPass(@"backtick runs do not stall or swallow prose") : LCFail(@"adversarial highlight case"));
+
         if (failures) {
             fprintf(stderr, "%d changelog highlight test(s) failed\n",
                     failures);

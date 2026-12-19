@@ -567,6 +567,108 @@ int main(void) {
                          [parsedVersion isEqualToString:@"1.0"],
                          @"plain legacy filename still parses");
 
+    // --- B3: marker target version/build attribution.
+    failures += LCExpect(
+        LCUpdaterMarkerMatchesTargetVersion(@"1.3.0", @"50",
+                                            @"1.3.0", @"50") &&
+        !LCUpdaterMarkerMatchesTargetVersion(@"1.3.0", @"50",
+                                             @"1.3.0", @"49") &&
+        !LCUpdaterMarkerMatchesTargetVersion(@"1.3.0", @"50",
+                                             @"1.2.0", @"50") &&
+        !LCUpdaterMarkerMatchesTargetVersion(@"1.3.0", @"50",
+                                             @"1.3.0", nil) &&
+        LCUpdaterMarkerMatchesTargetVersion(@"1.3.0", nil,
+                                            @"1.3.0", @"49") &&
+        LCUpdaterMarkerMatchesTargetVersion(nil, nil,
+                                            @"9.9", @"1"),
+        @"marker matches target version and build exactly");
+    // Finished/auto-delete require target match when recorded.
+    {
+        NSDate *handoffDate =
+            [NSDate dateWithTimeIntervalSince1970:2000];
+        LCUpdaterPendingHandoffSummary *summary =
+            [LCUpdaterPendingHandoffSummary
+                summaryWithPath:@"/a/update.ipa"
+               bundleIdentifier:@"app.a"
+                    handoffDate:handoffDate];
+        summary.targetVersion = @"1.3.0";
+        summary.targetBuild = @"50";
+        LCUpdaterInstalledAppMarker *wrongBuild =
+            [LCUpdaterInstalledAppMarker
+                markerWithBundleIdentifier:@"app.a"
+                          installationDate:
+                              [NSDate dateWithTimeIntervalSince1970:3000]
+                                bundlePath:@"/apps/a.app"
+                     installationSucceeded:YES];
+        wrongBuild.installedVersion = @"1.3.0";
+        wrongBuild.installedBuild = @"49";
+        failures += LCExpect(
+            LCUpdaterFinishedHandoffPaths(@[summary],
+                                          @[wrongBuild]).count == 0 &&
+            LCUpdaterAutoDeleteHandoffPaths(@[summary],
+                                            @[wrongBuild]).count == 0,
+            @"wrong-build marker neither finishes nor deletes");
+        wrongBuild.installedBuild = @"50";
+        failures += LCExpect(
+            [LCUpdaterAutoDeleteHandoffPaths(@[summary],
+                                             @[wrongBuild])
+                containsObject:@"/a/update.ipa"],
+            @"exact target marker auto-deletes");
+    }
+    // --- D7: unchanged fd delete.
+    {
+        NSString *root = [tempRoot
+            stringByAppendingPathComponent:@"unchanged"];
+        NSString *file = [root stringByAppendingPathComponent:@"f.bin"];
+        LCWriteText(file, @"hello");
+        struct stat st;
+        memset(&st, 0, sizeof(st));
+        lstat(file.fileSystemRepresentation, &st);
+        failures += LCExpect(
+            !LCUpdaterRemoveContainedRegularFileIfUnchanged(
+                file, root, (uint64_t)st.st_ino + 1, 5,
+                (int64_t)st.st_mtimespec.tv_sec,
+                (int64_t)st.st_mtimespec.tv_nsec, nil) &&
+            [fm fileExistsAtPath:file],
+            @"changed inode kept by unchanged delete");
+        failures += LCExpect(
+            LCUpdaterRemoveContainedRegularFileIfUnchanged(
+                file, root, (uint64_t)st.st_ino, 5,
+                (int64_t)st.st_mtimespec.tv_sec,
+                (int64_t)st.st_mtimespec.tv_nsec, nil) &&
+            ![fm fileExistsAtPath:file],
+            @"unchanged file deleted by fd");
+        NSString *outside = [tempRoot
+            stringByAppendingPathComponent:@"outside.bin"];
+        LCWriteText(outside, @"secret");
+        NSString *link = [root stringByAppendingPathComponent:@"link.bin"];
+        [fm createSymbolicLinkAtPath:link
+                 withDestinationPath:outside error:nil];
+        struct stat linkStat;
+        memset(&linkStat, 0, sizeof(linkStat));
+        lstat(link.fileSystemRepresentation, &linkStat);
+        failures += LCExpect(
+            !LCUpdaterRemoveContainedRegularFileIfUnchanged(
+                link, root, (uint64_t)linkStat.st_ino,
+                (int64_t)linkStat.st_size,
+                (int64_t)linkStat.st_mtimespec.tv_sec,
+                (int64_t)linkStat.st_mtimespec.tv_nsec, nil) &&
+            [fm fileExistsAtPath:outside],
+            @"symlink escape never deletes outside file");
+        // Single-file root (translation cache shape).
+        NSString *single = [tempRoot
+            stringByAppendingPathComponent:@"single.json"];
+        LCWriteText(single, @"{}");
+        memset(&st, 0, sizeof(st));
+        lstat(single.fileSystemRepresentation, &st);
+        failures += LCExpect(
+            LCUpdaterRemoveContainedRegularFileIfUnchanged(
+                single, single, (uint64_t)st.st_ino, 2,
+                (int64_t)st.st_mtimespec.tv_sec,
+                (int64_t)st.st_mtimespec.tv_nsec, nil),
+            @"single-file root unchanged delete");
+    }
+
     [fm removeItemAtPath:tempRoot error:nil];
 
     return failures == 0 ? 0 : 1;

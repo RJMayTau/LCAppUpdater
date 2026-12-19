@@ -291,6 +291,81 @@ int main(void) {
             releasedPlan.count == 2,
             @"released backup returns to ordinary keep-count pruning");
 
+        // --- B1: build-suffixed archive versions split clean+build.
+        NSString *clean = nil;
+        NSString *build = nil;
+        LCUpdaterSplitArchiveVersion(@"1.2.3 (45)", &clean, &build);
+        failures += LCExpect(
+            [clean isEqualToString:@"1.2.3"] &&
+            [build isEqualToString:@"45"],
+            @"archive version splits into clean and build");
+        LCUpdaterRollbackArchiveCandidate *suffixed =
+            LCArchive(@"/a/suffixed.ipa", bundle, @"1.2.3 (45)", 400);
+        failures += LCExpect(
+            [suffixed.version isEqualToString:@"1.2.3"] &&
+            [suffixed.buildVersion isEqualToString:@"45"],
+            @"candidate factory splits build suffix");
+        failures += LCExpect(
+            LCUpdaterSelectPreUpdateBackupWithBuild(
+                @[suffixed], bundle, @"1.2.3", @"45", nil) == suffixed,
+            @"build-suffixed archive backs up installed clean version");
+        LCUpdaterRollbackArchiveCandidate *otherBuild =
+            LCArchive(@"/a/other.ipa", bundle, @"1.2.3 (44)", 500);
+        LCUpdaterRollbackArchiveCandidate *unknownBuild =
+            LCArchive(@"/a/unknown.ipa", bundle, @"1.2.3", 600);
+        failures += LCExpect(
+            LCUpdaterSelectPreUpdateBackupWithBuild(
+                @[otherBuild, unknownBuild, suffixed], bundle,
+                @"1.2.3", @"45", nil) == suffixed,
+            @"exact build preferred over unknown and other builds");
+        failures += LCExpect(
+            LCUpdaterSelectPreUpdateBackupWithBuild(
+                @[otherBuild], bundle, @"1.2.3", @"45", nil) == nil,
+            @"known different build is not the backup");
+        failures += LCExpect(
+            LCUpdaterSelectPreUpdateBackupWithBuild(
+                @[otherBuild, unknownBuild], bundle, @"1.2.3",
+                @"45", nil) == unknownBuild,
+            @"build-unknown copy is the fallback backup");
+        failures += LCExpect(
+            LCUpdaterArchiveVersionBuildIsRollback(
+                @"1.2.3", @"44", @"1.2.3", @"45") &&
+            !LCUpdaterArchiveVersionBuildIsRollback(
+                @"1.2.3", @"45", @"1.2.3", @"45") &&
+            !LCUpdaterArchiveVersionBuildIsRollback(
+                @"1.2.3", @"46", @"1.2.3", @"45") &&
+            !LCUpdaterArchiveVersionBuildIsRollback(
+                @"1.2.3", nil, @"1.2.3", @"45") &&
+            LCUpdaterArchiveVersionBuildIsRollback(
+                @"1.2.2", nil, @"1.2.3", @"45"),
+            @"same-version rollback only with strictly older build");
+        failures += LCExpect(
+            LCUpdaterInstallReplacesInstalledVersionBuild(
+                @"1.2.3", @"45", @"1.2.3", @"46") &&
+            !LCUpdaterInstallReplacesInstalledVersionBuild(
+                @"1.2.3", @"45", @"1.2.3", @"45"),
+            @"same version different build replaces installed copy");
+        // Designations parse as a UUID token list (refcount).
+        NSDictionary *designatedEntry = @{
+            LCUpdaterPreUpdateBackupIndexKey: @YES,
+            LCUpdaterPreUpdateBackupForVersionIndexKey: @"1.3.0",
+            LCUpdaterPreUpdateBackupForBuildIndexKey: @"50",
+            LCUpdaterPreUpdateBackupSinceIndexKey: @1000,
+            LCUpdaterPreUpdateBackupDesignationsIndexKey:
+                @[@"UUID-ONE", @"UUID-TWO"],
+        };
+        NSString *targetVersion = nil;
+        NSString *targetBuild = nil;
+        NSArray<NSString *> *designations = nil;
+        failures += LCExpect(
+            LCUpdaterPreUpdateBackupProtectionFromIndexEntryEx(
+                designatedEntry, &targetVersion, &targetBuild,
+                NULL, NULL, NULL, &designations) &&
+            [targetVersion isEqualToString:@"1.3.0"] &&
+            [targetBuild isEqualToString:@"50"] &&
+            designations.count == 2,
+            @"backup entry parses target build and designations");
+
         if (failures) {
             fprintf(stderr, "%d rollback policy test(s) failed\n",
                     failures);

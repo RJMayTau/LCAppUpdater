@@ -64,6 +64,13 @@ NSString * _Nullable LCUpdaterTranslationAPIKeyRead(void);
 /// once a base URL exists.
 void LCUpdaterTranslationAPIKeyWrite(NSString * _Nullable key);
 
+/// Every stored translation key: all four providers, Keychain and
+/// UserDefaults fallback copies, plus legacy single-account
+/// storage. For diagnostics exact-secret removal only; origin
+/// binding is ignored here (a stale/unbound key must still never
+/// appear in an export). Never rendered.
+NSArray<NSString *> *LCUpdaterTranslationAllStoredAPIKeys(void);
+
 /// Effective OpenAI-compatible base URL: the preset URL for
 /// preset providers (stored base ignored), the explicitly stored
 /// custom base for the custom provider, or nil when the custom

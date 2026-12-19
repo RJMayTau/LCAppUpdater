@@ -344,6 +344,47 @@ NSString *LCUpdaterTranslationAPIKeyRead(void) {
     return nil;
 }
 
+NSArray<NSString *> *LCUpdaterTranslationAllStoredAPIKeys(void) {
+    NSMutableSet<NSString *> *keys = [NSMutableSet set];
+    NSUserDefaults *defaults = [NSUserDefaults standardUserDefaults];
+    NSMutableArray<NSString *> *accounts =
+        [NSMutableArray arrayWithObject:kKeychainAccount];
+    NSMutableArray<NSString *> *fallbackKeys =
+        [NSMutableArray arrayWithObject:kFallbackKey];
+    for (NSString *provider in @[@"openai", @"deepseek", @"qwen",
+                                 @"custom"]) {
+        [accounts addObject:LCKeychainAccountForProvider(provider)];
+        [fallbackKeys addObject:LCFallbackKeyForProvider(provider)];
+    }
+    for (NSString *account in accounts) {
+        NSMutableDictionary *query =
+            LCKeychainQueryForAccount(account);
+        query[(__bridge id)kSecReturnData] = @YES;
+        query[(__bridge id)kSecMatchLimit] =
+            (__bridge id)kSecMatchLimitOne;
+        CFTypeRef result = NULL;
+        OSStatus status = SecItemCopyMatching(
+            (__bridge CFDictionaryRef)query, &result);
+        if (status == errSecSuccess && result) {
+            NSData *data = CFBridgingRelease(result);
+            NSString *key = LCTrimmed([[NSString alloc]
+                initWithData:data encoding:NSUTF8StringEncoding]);
+            if (key.length) {
+                [keys addObject:key];
+            }
+        } else if (result) {
+            CFRelease(result);
+        }
+    }
+    for (NSString *fallbackKey in fallbackKeys) {
+        NSString *key = LCTrimmed([defaults stringForKey:fallbackKey]);
+        if (key.length) {
+            [keys addObject:key];
+        }
+    }
+    return [keys allObjects];
+}
+
 void LCUpdaterTranslationAPIKeyWrite(NSString *key) {
     key = LCTrimmed(key);
     NSString *provider = LCUpdaterTranslationProvider();

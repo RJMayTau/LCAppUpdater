@@ -66,6 +66,8 @@ typedef NS_ENUM(NSInteger, LCUpdaterAppDownloadState) {
 /// Version the pending install replaces this backup with, when
 /// `preUpdateBackup` is YES and the index recorded it.
 @property (nonatomic, copy, nullable) NSString *preUpdateBackupForVersion;
+/// Build split from the archive version ("1.2.3 (45)" -> "45").
+@property (nonatomic, copy, nullable) NSString *buildVersion;
 @end
 
 /// One download (in progress, paused, failed, or finished).
@@ -210,52 +212,66 @@ typedef NS_ENUM(NSInteger, LCUpdaterAppDownloadState) {
 /// as the pre-update backup before an update/rollback install
 /// starts downloading, so the download's own pruning cannot delete
 /// it. Returns that archive, or nil when Downloads holds no exact
-/// bundle ID + version copy — the installed app cannot be
-/// extracted, so there is no backup to keep. `outProtected` is YES
-/// only when the protection flag was written to the index, and
-/// `outDesignation` then carries the designation token the caller
-/// must pass back to release exactly this designation (a newer
-/// flow may have re-designated the same file meanwhile; releasing
-/// the older flow must not clear the newer one's protection).
-/// Preparing supersedes any older designation for the same app
-/// that has not been handed off yet; a backup already awaiting
-/// install confirmation is never superseded or reset.
+/// bundle ID + version (+build, when known) copy — the installed
+/// app cannot be extracted, so there is no backup to keep.
+/// `outProtected` is YES only when the protection flag was written
+/// to the index, and `outDesignation` then carries this flow's
+/// UUID designation token: designations are flow-scoped and
+/// refcounted in the index, so one flow cancelling never clears
+/// another flow's protection, and preparing never supersedes a
+/// different flow's backup. A backup already handed off awaiting
+/// install confirmation is not re-designated (outProtected YES,
+/// designation nil): its protection belongs to that install.
 - (nullable LCUpdaterArchivedIPA *)preparePreUpdateBackupForBundleIdentifier:(nullable NSString *)bundleIdentifier
                                                              currentVersion:(nullable NSString *)currentVersion
+                                                               currentBuild:(nullable NSString *)currentBuild
                                                               targetVersion:(nullable NSString *)targetVersion
+                                                                targetBuild:(nullable NSString *)targetBuild
                                                               excludingPath:(nullable NSString *)excludingPath
                                                                outProtected:(nullable BOOL *)outProtected
-                                                           outDesignation:(NSNumber *_Nullable *_Nullable)outDesignation;
-/// Release a prepared backup that never reached the install
-/// handoff (download failed/paused/cancelled, confirm cancelled).
-/// Only the designation identified by `designation` is released;
-/// a mismatched or missing token leaves the flag alone. A backup
-/// whose install was already handed off is only released by
-/// reconciliation after confirmed success, never here.
+                                                           outDesignation:(NSString *_Nullable *_Nullable)outDesignation;
+/// Release one flow's prepared backup designation when its install
+/// never reached the handoff (download failed/paused/cancelled,
+/// confirm cancelled). Only that designation is removed; the flag
+/// clears only when no designation remains and no handoff is
+/// pending. A backup whose install was already handed off is only
+/// released by reconciliation after confirmed success, never here.
 - (void)releasePreUpdateBackupAtPath:(nullable NSString *)path
-                        designation:(nullable NSNumber *)designation;
+                        designation:(nullable NSString *)designation;
 /// The archived previous version a one-tap rollback would install
-/// (highest version below `installedVersion` for this bundle ID),
-/// or nil. Explicit installs only: rollback never touches the
-/// update badge or the app's ignore state.
+/// (highest version below installed for this bundle ID, including
+/// a same-version older build), or nil. Explicit installs only:
+/// rollback never touches the update badge or the ignore state.
 - (nullable LCUpdaterArchivedIPA *)rollbackArchiveForBundleIdentifier:(nullable NSString *)bundleIdentifier
-                                                      installedVersion:(nullable NSString *)installedVersion;
+                                                      installedVersion:(nullable NSString *)installedVersion
+                                                        installedBuild:(nullable NSString *)installedBuild;
 /// YES when this archived version is strictly older than the
-/// installed version of the same app (Downloads "Roll Back").
+/// installed version of the same app (Downloads "Roll Back"),
+/// including a same-version older build.
 - (BOOL)isRollbackArchive:(LCUpdaterArchivedIPA *)archived
-         installedVersion:(nullable NSString *)installedVersion;
+         installedVersion:(nullable NSString *)installedVersion
+           installedBuild:(nullable NSString *)installedBuild;
 
 /// Track an install handoff to LiveContainer. While unconfirmed, the path is
 /// protected from automatic pruning and manual deletion for up to 30 minutes.
 /// When LiveContainer records a successful installation at or after the
 /// handoff time, reconciliation releases the protection immediately; with
 /// keep count 0 the corresponding archive is then deleted automatically.
-/// Also stamps the pending pre-update backup for this bundle ID with
-/// the handoff, so its protection lasts until this install is
-/// confirmed successful (then ordinary retention applies; keep 0
-/// deletes the backup too).
-- (void)beginInstallHandoffForPath:(NSString *)path bundleIdentifier:(nullable NSString *)bundleIdentifier;
-/// Legacy alias for beginInstallHandoffForPath:bundleIdentifier: with nil.
+/// Also stamps exactly the backup this flow designated
+/// (`backupPath` + `backupDesignation`) with the handoff, so its
+/// protection lasts until this install is confirmed successful
+/// (then ordinary retention applies; keep 0 deletes the backup
+/// too). No backup/designation means no stamp — never the first
+/// flagged archive for the bundle. The target version/build are
+/// recorded on both the handoff and the backup so release/delete
+/// attribution can require an exact installed-marker match.
+- (void)beginInstallHandoffForPath:(NSString *)path
+                  bundleIdentifier:(nullable NSString *)bundleIdentifier
+                     targetVersion:(nullable NSString *)targetVersion
+                       targetBuild:(nullable NSString *)targetBuild
+                        backupPath:(nullable NSString *)backupPath
+                 backupDesignation:(nullable NSString *)backupDesignation;
+/// Legacy alias with no target/backup attribution.
 - (void)protectPathFromPruning:(NSString *)path;
 /// Reconcile pending handoffs against LiveContainer's installed-app metadata.
 /// Safe to call repeatedly; runs off the main thread.
@@ -274,6 +290,28 @@ typedef NS_ENUM(NSInteger, LCUpdaterAppDownloadState) {
 /// never deleted. `freedBytes` sums only files actually deleted.
 /// Completion runs on the main queue.
 - (void)cleanStorageArchivesAtPaths:(NSArray<NSString *> *)paths
+                         completion:(nullable void (^)(NSUInteger deletedCount,
+                                                        int64_t freedBytes,
+                                                        NSUInteger keptProtectedCount,
+                                                        NSUInteger failedCount))completion;
+/// Duplicate-IPAs clean: like above, but duplicate eligibility is
+/// re-run on a fresh snapshot on the manager queue at deletion
+/// time — a requested path that became the keeper, became
+/// protected, or stopped being a proven duplicate (size/SHA) is
+/// kept and counted in `keptProtectedCount`.
+- (void)cleanStorageDuplicateArchivesAtPaths:(NSArray<NSString *> *)paths
+                                  completion:(nullable void (^)(NSUInteger deletedCount,
+                                                                 int64_t freedBytes,
+                                                                 NSUInteger keptProtectedCount,
+                                                                 NSUInteger failedCount))completion;
+/// Other-caches clean on the manager queue: resume-data
+/// protection is rechecked and the deletion performed in the same
+/// queue turn, so a download paused after the snapshot cannot
+/// lose its resume file between check and delete. Items carry
+/// inode/mtime snapshots; changed files are kept. Roots may
+/// include single-file roots.
+- (void)cleanStorageOtherCacheItems:(NSArray<LCUpdaterStorageItem *> *)items
+                              roots:(NSArray<NSString *> *)roots
                          completion:(nullable void (^)(NSUInteger deletedCount,
                                                         int64_t freedBytes,
                                                         NSUInteger keptProtectedCount,

@@ -16,7 +16,10 @@
 //   the same bundle ID + version is currently in progress/paused
 //   (the archive is the copy that download is refreshing).
 // - Duplicate IPAs: copies beyond the keeper within one bundle ID +
-//   version group. The keeper is the newest protected copy when the
+//   version group whose size also matches the keeper's (and whose
+//   indexed SHA-256 matches when both are recorded) — same
+//   bundle+version alone does not prove two files are the same
+//   build. The keeper is the newest protected copy when the
 //   group has one (a protected copy is never deleted, so it is the
 //   copy that stays), otherwise the newest copy. Every other
 //   protected copy also stays; only unprotected redundant copies
@@ -72,6 +75,15 @@ typedef NS_OPTIONS(NSUInteger, LCUpdaterStorageProtection) {
 @property (nonatomic, copy, nullable) NSString *version;
 @property (nonatomic, assign) LCUpdaterStorageProtection protection;
 @property (nonatomic, readonly) BOOL isProtected;
+/// Indexed SHA-256 for archives when recorded (duplicate proof);
+/// nil when unknown.
+@property (nonatomic, copy, nullable) NSString *sha256;
+/// File identity snapshot (inode + mtime sec/nsec) for fd-based
+/// contained deletion: a file changed since enumeration is kept.
+/// Zero inode = unknown, deletion fails closed.
+@property (nonatomic, assign) uint64_t inode;
+@property (nonatomic, assign) int64_t mtimeSec;
+@property (nonatomic, assign) int64_t mtimeNsec;
 + (instancetype)itemWithPath:(NSString *)path
                         size:(int64_t)size
                 modifiedDate:(nullable NSDate *)modifiedDate
@@ -137,6 +149,23 @@ LCUpdaterStorageDuplicateItems(
 FOUNDATION_EXPORT LCUpdaterStorageSummary *
 LCUpdaterStorageDuplicateSummary(
     NSArray<LCUpdaterStorageItem *> * _Nullable archiveItems);
+
+/// YES for atomic-write temp file names (Foundation atomic
+/// writes, "<name>.<UUID>.tmp", "<name>.part", hidden temp files):
+/// never counted or deleted by a storage clean, since a write may
+/// be in flight under that name.
+FOUNDATION_EXPORT BOOL LCUpdaterStorageIsAtomicTempFileName(
+    NSString * _Nullable fileName);
+
+/// Duplicate-clean eligibility re-run on a fresh snapshot: of the
+/// requested paths, those still redundant duplicates (keeper
+/// excluded) and unprotected right now. A path that became the
+/// keeper, became protected, or stopped being a proven duplicate
+/// (size/SHA changed) is not returned.
+FOUNDATION_EXPORT NSSet<NSString *> *
+LCUpdaterStorageDuplicateEligiblePaths(
+    NSArray<LCUpdaterStorageItem *> * _Nullable freshArchiveItems,
+    NSArray<NSString *> * _Nullable requestedPaths);
 
 /// Grand total across category summaries. The duplicate summary
 /// must NOT be passed in: its bytes are already inside the

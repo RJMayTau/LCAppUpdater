@@ -81,6 +81,7 @@ static NSDictionary<NSString *, NSString *> *LCUpdaterChineseStrings(void) {
             @"IPA: %@": @"IPA：%@",
             @"iOS %@+": @"iOS %@+",
             @"Warning: bundle ID differs from the source listing.": @"警告：Bundle ID 与源中标注不一致。",
+            @"Install is blocked because this IPA does not match the listing.": @"此 IPA 与标注不一致，安装已被阻止。",
             @"Warning: could not verify this IPA against the source listing.": @"警告：无法核对这个 IPA 与源中标注是否一致。",
             @"Warning: IPA version %@ differs from the source listing %@.": @"警告：IPA 版本 %@ 与源中标注的 %@ 不一致。",
             @"Downloading… %ld%%%@%@": @"正在下载… %ld%%%@%@",

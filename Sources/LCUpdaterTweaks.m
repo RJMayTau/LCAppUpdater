@@ -1630,10 +1630,41 @@ static NSString *LCUpdaterVersionFromFileName(NSString *fileName) {
     return [self dateFromBackupFileName:path.lastPathComponent];
 }
 
+- (NSString *)relativePathForDestination:(NSString *)destination {
+    NSString *root = [self tweaksRootPath];
+    if (!root.length || !destination.length) {
+        return nil;
+    }
+    NSString *prefix = [root stringByAppendingString:@"/"];
+    if (![destination hasPrefix:prefix]) {
+        return nil;
+    }
+    NSString *relativePath =
+        [destination substringFromIndex:prefix.length];
+    return relativePath.length ? relativePath : nil;
+}
+
+- (void)beginBackupUseForDestination:(NSString *)destination {
+    LCUpdaterTweakBackupMarkInUse([self tweakBackupsRootPath],
+        [self relativePathForDestination:destination]);
+}
+
+- (void)endBackupUseForDestination:(NSString *)destination {
+    LCUpdaterTweakBackupUnmarkInUse([self tweakBackupsRootPath],
+        [self relativePathForDestination:destination]);
+}
+
 - (BOOL)backupDylibAtDestination:(NSString *)destination {
     if (!destination.length) {
         return NO;
     }
+    [self beginBackupUseForDestination:destination];
+    BOOL result = [self backupDylibAtDestinationInUse:destination];
+    [self endBackupUseForDestination:destination];
+    return result;
+}
+
+- (BOOL)backupDylibAtDestinationInUse:(NSString *)destination {
     NSString *root = [self tweaksRootPath];
     if (!root.length) {
         return NO;
@@ -1676,7 +1707,13 @@ static NSString *LCUpdaterVersionFromFileName(NSString *fileName) {
 
 - (void)rollbackItem:(LCUpdaterTweakItem *)item
           completion:(void (^)(BOOL, NSString *, BOOL))completion {
+    __block BOOL backupUseMarked = NO;
     void (^done)(BOOL, NSString *, BOOL) = ^(BOOL ok, NSString *message, BOOL restart) {
+        if (backupUseMarked) {
+            backupUseMarked = NO;
+            LCUpdaterTweakBackupUnmarkInUse(
+                [self tweakBackupsRootPath], item.relativePath);
+        }
         if (item) {
             LCUpdaterLog(@"Rollback %@: %@", item.displayName, ok ? @"succeeded" : (message ?: @"failed"));
         }
@@ -1690,6 +1727,9 @@ static NSString *LCUpdaterVersionFromFileName(NSString *fileName) {
         done(NO, LCLocalized(@"This tweak cannot be rolled back."), NO);
         return;
     }
+    LCUpdaterTweakBackupMarkInUse([self tweakBackupsRootPath],
+                                  item.relativePath);
+    backupUseMarked = YES;
     NSString *backupName = nil;
     NSData *data = LCUpdaterTweakReadLatestBackupData([self tweakBackupsRootPath],
                                                        item.relativePath, &backupName);

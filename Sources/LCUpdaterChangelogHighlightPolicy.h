@@ -31,7 +31,13 @@
 
 NS_ASSUME_NONNULL_BEGIN
 
+FOUNDATION_EXTERN const NSUInteger LCUpdaterChangelogHighlightMaxLength;
+
 /// Keyword ranges in `text`, sorted by location and non-overlapping.
+/// Scanning is linear and bounded: only the first
+/// LCUpdaterChangelogHighlightMaxLength characters are examined,
+/// so adversarial notes cannot stall the main thread; keywords
+/// past the bound are simply not highlighted.
 /// `excludedRanges` are NSValue-wrapped NSRanges (link/code runs
 /// from the Markdown renderer); a keyword intersecting one is
 /// skipped entirely. Empty text yields an empty array.

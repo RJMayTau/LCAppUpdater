@@ -42,12 +42,23 @@ FOUNDATION_EXPORT NSString * const LCUpdaterPreUpdateBackupForVersionIndexKey;
 FOUNDATION_EXPORT NSString * const LCUpdaterPreUpdateBackupSinceIndexKey;
 FOUNDATION_EXPORT NSString * const LCUpdaterPreUpdateBackupHandoffDateIndexKey;
 FOUNDATION_EXPORT NSString * const LCUpdaterPreUpdateBackupUpdateFileIndexKey;
+/// Flow-scoped designation tokens (UUID strings) holding this
+/// backup: one per in-flight flow, refcounted by list membership
+/// so one flow cancelling never clears another flow's protection.
+FOUNDATION_EXPORT NSString * const LCUpdaterPreUpdateBackupDesignationsIndexKey;
+/// Build number of the pending install's target version, recorded
+/// alongside the target version so release/delete attribution can
+/// require an exact version+build match with the installed marker.
+FOUNDATION_EXPORT NSString * const LCUpdaterPreUpdateBackupForBuildIndexKey;
 
 /// One archived IPA, reduced to what selection needs.
 @interface LCUpdaterRollbackArchiveCandidate : NSObject
 @property (nonatomic, copy) NSString *path;
 @property (nonatomic, copy, nullable) NSString *bundleIdentifier;
+/// Clean version, split from any " (build)" suffix the archive
+/// index carries ("1.2.3 (45)" -> version "1.2.3", build "45").
 @property (nonatomic, copy) NSString *version;
+@property (nonatomic, copy, nullable) NSString *buildVersion;
 @property (nonatomic, strong, nullable) NSDate *modifiedDate;
 @property (nonatomic, assign) int64_t size;
 + (instancetype)candidateWithPath:(NSString *)path
@@ -55,7 +66,22 @@ FOUNDATION_EXPORT NSString * const LCUpdaterPreUpdateBackupUpdateFileIndexKey;
                           version:(NSString *)version
                      modifiedDate:(nullable NSDate *)modifiedDate
                              size:(int64_t)size;
++ (instancetype)candidateWithPath:(NSString *)path
+                 bundleIdentifier:(nullable NSString *)bundleIdentifier
+                          version:(NSString *)version
+                     buildVersion:(nullable NSString *)buildVersion
+                     modifiedDate:(nullable NSDate *)modifiedDate
+                             size:(int64_t)size;
 @end
+
+/// Split an archive/source version string into clean version and
+/// build: "1.2.3 (45)" -> ("1.2.3", "45"); a string without a
+/// parenthesised build suffix is its own clean version, build nil.
+/// An explicit build argument elsewhere always wins over the suffix.
+FOUNDATION_EXPORT void LCUpdaterSplitArchiveVersion(
+    NSString * _Nullable version,
+    NSString * _Nullable * _Nullable outCleanVersion,
+    NSString * _Nullable * _Nullable outBuildVersion);
 
 /// YES when an install from `currentVersion` to `targetVersion`
 /// replaces the installed version, so a pre-update backup status
@@ -64,6 +90,13 @@ FOUNDATION_EXPORT NSString * const LCUpdaterPreUpdateBackupUpdateFileIndexKey;
 FOUNDATION_EXPORT BOOL LCUpdaterInstallReplacesInstalledVersion(
     NSString * _Nullable currentVersion,
     NSString * _Nullable targetVersion);
+/// Build-aware form: same clean version with a different known
+/// build also replaces the installed copy.
+FOUNDATION_EXPORT BOOL LCUpdaterInstallReplacesInstalledVersionBuild(
+    NSString * _Nullable currentVersion,
+    NSString * _Nullable currentBuild,
+    NSString * _Nullable targetVersion,
+    NSString * _Nullable targetBuild);
 
 /// The archive to keep as the pre-update backup: same bundle ID
 /// (trimmed, case-insensitive) and a version matching the installed
@@ -76,6 +109,16 @@ LCUpdaterSelectPreUpdateBackup(
     NSString * _Nullable bundleIdentifier,
     NSString * _Nullable currentVersion,
     NSString * _Nullable excludingPath);
+/// Build-aware form: an exact build match wins over a build-unknown
+/// copy, and a copy whose known build differs from the installed
+/// build is a different build, never the backup of this install.
+FOUNDATION_EXPORT LCUpdaterRollbackArchiveCandidate * _Nullable
+LCUpdaterSelectPreUpdateBackupWithBuild(
+    NSArray<LCUpdaterRollbackArchiveCandidate *> *candidates,
+    NSString * _Nullable bundleIdentifier,
+    NSString * _Nullable currentVersion,
+    NSString * _Nullable currentBuild,
+    NSString * _Nullable excludingPath);
 
 /// YES when `version` is a comparable version strictly older than
 /// the installed version. Equal, newer, missing and incomparable
@@ -83,6 +126,13 @@ LCUpdaterSelectPreUpdateBackup(
 FOUNDATION_EXPORT BOOL LCUpdaterArchiveVersionIsRollback(
     NSString * _Nullable version,
     NSString * _Nullable installedVersion);
+/// Build-aware form: the same clean version with a strictly older
+/// known build is a rollback; equal/newer/unknown builds are not.
+FOUNDATION_EXPORT BOOL LCUpdaterArchiveVersionBuildIsRollback(
+    NSString * _Nullable version,
+    NSString * _Nullable buildVersion,
+    NSString * _Nullable installedVersion,
+    NSString * _Nullable installedBuild);
 
 /// The one-tap rollback target: same bundle ID, strictly older
 /// than installed, highest such version first (the previous
@@ -93,6 +143,12 @@ LCUpdaterSelectRollbackArchive(
     NSArray<LCUpdaterRollbackArchiveCandidate *> *candidates,
     NSString * _Nullable bundleIdentifier,
     NSString * _Nullable installedVersion);
+FOUNDATION_EXPORT LCUpdaterRollbackArchiveCandidate * _Nullable
+LCUpdaterSelectRollbackArchiveWithBuild(
+    NSArray<LCUpdaterRollbackArchiveCandidate *> *candidates,
+    NSString * _Nullable bundleIdentifier,
+    NSString * _Nullable installedVersion,
+    NSString * _Nullable installedBuild);
 
 /// Parse the backup-protection fields of one archive index entry.
 /// Returns YES only for a well-formed flag; malformed companion
@@ -105,6 +161,18 @@ FOUNDATION_EXPORT BOOL LCUpdaterPreUpdateBackupProtectionFromIndexEntry(
     NSDate * _Nullable * _Nullable outDesignatedSince,
     NSDate * _Nullable * _Nullable outHandoffDate,
     NSString * _Nullable * _Nullable outUpdateFile);
+/// Extended parse: also the target build and the flow designation
+/// tokens holding the backup (empty for legacy entries written
+/// before flow-scoped designations; those keep timestamp-only
+/// release semantics and are never stamped by a new flow).
+FOUNDATION_EXPORT BOOL LCUpdaterPreUpdateBackupProtectionFromIndexEntryEx(
+    NSDictionary * _Nullable entry,
+    NSString * _Nullable * _Nullable outForVersion,
+    NSString * _Nullable * _Nullable outForBuild,
+    NSDate * _Nullable * _Nullable outDesignatedSince,
+    NSDate * _Nullable * _Nullable outHandoffDate,
+    NSString * _Nullable * _Nullable outUpdateFile,
+    NSArray<NSString *> * _Nullable * _Nullable outDesignations);
 
 typedef NS_ENUM(NSInteger, LCUpdaterBackupRetentionAction) {
     /// Install not confirmed successful (or attribution ambiguous):

@@ -43,6 +43,18 @@ int main(void){@autoreleasepool{
  CHECK(LCUpdaterReadIPAInfo(path)==nil);
  [@"not a zip" writeToFile:path atomically:YES encoding:NSUTF8StringEncoding error:nil];
  CHECK(LCUpdaterReadIPAInfo(path)==nil);
+ // B4 identity verdicts.
+ LCUpdaterIPAInfo *ident=[[LCUpdaterIPAInfo alloc]init];
+ ident.bundleIdentifier=@"com.example.app"; ident.version=@"1.2.3"; ident.buildVersion=@"45";
+ CHECK(LCUpdaterIPAIdentityCheck(ident,@"com.example.app",@"1.2.3",nil,NO)==LCUpdaterIPAIdentityOK);
+ CHECK(LCUpdaterIPAIdentityCheck(ident,@"com.example.app",@"1.2.3 (45)",nil,YES)==LCUpdaterIPAIdentityOK);
+ CHECK(LCUpdaterIPAIdentityCheck(ident,@"com.example.app",@"1.2.3",@"45",YES)==LCUpdaterIPAIdentityOK);
+ CHECK(LCUpdaterIPAIdentityCheck(ident,@"com.other.app",@"1.2.3",nil,NO)==LCUpdaterIPAIdentityBlocked);
+ CHECK(LCUpdaterIPAIdentityCheck(ident,@"com.example.app",@"1.2.4",nil,NO)==LCUpdaterIPAIdentityWarning);
+ CHECK(LCUpdaterIPAIdentityCheck(ident,@"com.example.app",@"1.2.4",nil,YES)==LCUpdaterIPAIdentityBlocked);
+ CHECK(LCUpdaterIPAIdentityCheck(ident,@"com.example.app",@"1.2.3",@"46",YES)==LCUpdaterIPAIdentityBlocked);
+ CHECK(LCUpdaterIPAIdentityCheck(nil,@"com.example.app",@"1.2.3",nil,NO)==LCUpdaterIPAIdentityWarning);
+ CHECK(LCUpdaterIPAIdentityCheck(nil,@"com.example.app",@"1.2.3",nil,YES)==LCUpdaterIPAIdentityBlocked);
  if(fails){NSLog(@"%d failures",fails);return 1;}
  NSLog(@"speed/ipa tests passed");return 0;
 }}

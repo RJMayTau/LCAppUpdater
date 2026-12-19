@@ -123,13 +123,18 @@ install flow.
   tweak update sources, links, ignored apps, and settings; the GitHub
   token and translation keys are never exported — diagnostic logs,
   **Export Diagnostics**, and **Storage**).
-- **Export Diagnostics** (Settings → Data) shares a redacted `.txt` bundle
-  (versions, counts, source hosts only, whitelisted settings, recent log)
-  for issue reports; tokens, API keys, UDID, and unlock codes are never
-  included. **Storage** (Settings → Data) shows usage by category
-  (downloaded/duplicate IPAs, tweak backups, source/icon/translation/other
-  caches) with one-tap cleaning that always keeps protected files
-  (pending installs, pre-update backups, in-use resume data).
+- **Export Diagnostics** (Settings → Data) shows a preview of what is
+  included, then shares a redacted `.txt` bundle (versions, counts, source
+  hosts only, whitelisted settings, recent log) for issue reports; tokens,
+  API keys, UDID, and unlock codes are never included. Sharing from
+  **View Log** likewise exports a redacted copy, never the raw log file
+  (viewing the log on device stays raw). **Storage** (Settings → Data)
+  shows usage by category (downloaded IPAs, duplicate IPAs — same bundle,
+  version and size, with matching SHA-256 when indexed — tweak backups,
+  and source/icon/translation/other caches) with one-tap cleaning that
+  always keeps protected files (pending installs, pre-update backups,
+  in-use resume data, and tweak backups of a tweak being updated or
+  rolled back).
 - Release-note keywords (**breaking change**, **security**, **fix**,
   重要 / 警告 / 修复 …) are highlighted in version rows, the confirmation
   sheet, and full release notes, original and translated alike.

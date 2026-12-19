@@ -486,6 +486,69 @@ BOOL LCUpdaterRemoveContainedRegularFile(NSString *path,
     return YES;
 }
 
+BOOL LCUpdaterRemoveContainedRegularFileIfUnchanged(
+    NSString *path, NSString *rootDirectory,
+    uint64_t expectedInode, int64_t expectedSize,
+    int64_t expectedMtimeSec, int64_t expectedMtimeNsec,
+    NSError **error) {
+    if (error) {
+        *error = nil;
+    }
+    if (expectedInode == 0) {
+        LCUpdaterSetPOSIXError(error, EPERM);
+        return NO;
+    }
+    NSString *root = rootDirectory;
+    if ([path isKindOfClass:[NSString class]] &&
+        [root isKindOfClass:[NSString class]] &&
+        [path.stringByStandardizingPath
+            isEqualToString:root.stringByStandardizingPath]) {
+        // Single-file root (e.g. the translation cache file).
+        root = path.stringByDeletingLastPathComponent;
+    }
+    NSString *leaf = nil;
+    struct stat leafStat;
+    memset(&leafStat, 0, sizeof(leafStat));
+    int parentFd = LCUpdaterOpenContainedParent(path, root, YES,
+                                                &leaf, &leafStat);
+    if (parentFd < 0) {
+        LCUpdaterSetPOSIXError(error, errno);
+        return NO;
+    }
+    // The enumerated snapshot must still be this exact file:
+    // same inode, size and mtime, rechecked on the parent fd
+    // immediately before unlinkat so a swapped-in symlink or a
+    // rewritten cache file is kept, never deleted.
+    struct stat checkStat;
+    memset(&checkStat, 0, sizeof(checkStat));
+    if (fstatat(parentFd, leaf.fileSystemRepresentation, &checkStat,
+                AT_SYMLINK_NOFOLLOW) != 0) {
+        int saved = errno;
+        close(parentFd);
+        LCUpdaterSetPOSIXError(error, saved);
+        return NO;
+    }
+    if (!S_ISREG(checkStat.st_mode) ||
+        (uint64_t)checkStat.st_ino != expectedInode ||
+        (int64_t)checkStat.st_size != expectedSize ||
+        (int64_t)checkStat.st_mtimespec.tv_sec != expectedMtimeSec ||
+        (int64_t)checkStat.st_mtimespec.tv_nsec != expectedMtimeNsec ||
+        checkStat.st_dev != leafStat.st_dev ||
+        checkStat.st_ino != leafStat.st_ino) {
+        close(parentFd);
+        LCUpdaterSetPOSIXError(error, EPERM);
+        return NO;
+    }
+    if (unlinkat(parentFd, leaf.fileSystemRepresentation, 0) != 0) {
+        int saved = errno;
+        close(parentFd);
+        LCUpdaterSetPOSIXError(error, saved);
+        return NO;
+    }
+    close(parentFd);
+    return YES;
+}
+
 @implementation LCUpdaterArchivePlanEntry
 + (instancetype)entryWithPath:(NSString *)path
                      groupKey:(NSString *)groupKey
@@ -583,11 +646,83 @@ NSArray<LCUpdaterArchivePlanEntry *> *LCUpdaterPlanArchivePruning(
 }
 @end
 
+static NSString *LCUpdaterCleanVersionString(NSString *version,
+                                             NSString **outBuild) {
+    if (outBuild) { *outBuild = nil; }
+    if (![version isKindOfClass:[NSString class]]) {
+        return nil;
+    }
+    NSString *trimmed = [version stringByTrimmingCharactersInSet:
+        [NSCharacterSet whitespaceAndNewlineCharacterSet]];
+    if ([trimmed hasSuffix:@")"]) {
+        NSRange open = [trimmed rangeOfString:@" ("
+                                      options:NSBackwardsSearch];
+        if (open.location != NSNotFound && open.location > 0) {
+            NSString *inner = [trimmed substringWithRange:
+                NSMakeRange(open.location + 2,
+                            trimmed.length - open.location - 3)];
+            if (inner.length &&
+                [inner rangeOfCharacterFromSet:
+                    [NSCharacterSet characterSetWithCharactersInString:
+                        @"() \t"]].location == NSNotFound) {
+                if (outBuild) { *outBuild = inner; }
+                trimmed = [trimmed substringToIndex:open.location];
+            }
+        }
+    }
+    if (([trimmed hasPrefix:@"v"] || [trimmed hasPrefix:@"V"]) &&
+        trimmed.length > 1) {
+        unichar next = [trimmed characterAtIndex:1];
+        if (next >= '0' && next <= '9') {
+            trimmed = [trimmed substringFromIndex:1];
+        }
+    }
+    return trimmed.length ? trimmed : nil;
+}
+
+BOOL LCUpdaterMarkerMatchesTargetVersion(NSString *targetVersion,
+                                         NSString *targetBuild,
+                                         NSString *installedVersion,
+                                         NSString *installedBuild) {
+    NSString *suffixBuild = nil;
+    NSString *targetClean =
+        LCUpdaterCleanVersionString(targetVersion, &suffixBuild);
+    if (!targetClean.length) {
+        return YES; // legacy handoff: no recorded target
+    }
+    NSString *installedClean =
+        LCUpdaterCleanVersionString(installedVersion, NULL);
+    if (!installedClean.length ||
+        [installedClean caseInsensitiveCompare:targetClean] !=
+            NSOrderedSame) {
+        return NO;
+    }
+    NSString *wantedBuild = [targetBuild isKindOfClass:[NSString class]]
+        ? [targetBuild stringByTrimmingCharactersInSet:
+              [NSCharacterSet whitespaceAndNewlineCharacterSet]]
+        : nil;
+    if (!wantedBuild.length) {
+        wantedBuild = suffixBuild;
+    }
+    if (!wantedBuild.length) {
+        return YES;
+    }
+    NSString *actualBuild =
+        [installedBuild isKindOfClass:[NSString class]]
+        ? [installedBuild stringByTrimmingCharactersInSet:
+              [NSCharacterSet whitespaceAndNewlineCharacterSet]]
+        : nil;
+    return actualBuild.length &&
+        [actualBuild isEqualToString:wantedBuild];
+}
+
 static BOOL LCUpdaterInstallHandoffMatches(
     NSString *expectedBundleIdentifier,
     NSDate *handoffDate,
     NSArray<LCUpdaterInstalledAppMarker *> *markers,
-    BOOL requireSuccess) {
+    BOOL requireSuccess,
+    NSString *targetVersion,
+    NSString *targetBuild) {
     expectedBundleIdentifier =
         LCUpdaterTrimmedBundleID(expectedBundleIdentifier);
     if (!handoffDate || expectedBundleIdentifier.length == 0) {
@@ -602,7 +737,10 @@ static BOOL LCUpdaterInstallHandoffMatches(
             continue;
         }
         if ([marker.installationDate compare:handoffDate] != NSOrderedAscending &&
-            (!requireSuccess || marker.installationSucceeded)) {
+            (!requireSuccess || marker.installationSucceeded) &&
+            LCUpdaterMarkerMatchesTargetVersion(
+                targetVersion, targetBuild,
+                marker.installedVersion, marker.installedBuild)) {
             return YES;
         }
     }
@@ -613,14 +751,14 @@ BOOL LCUpdaterInstallHandoffFinished(
     NSString *expectedBundleIdentifier,
     NSDate *handoffDate,
     NSArray<LCUpdaterInstalledAppMarker *> *markers) {
-    return LCUpdaterInstallHandoffMatches(expectedBundleIdentifier, handoffDate, markers, NO);
+    return LCUpdaterInstallHandoffMatches(expectedBundleIdentifier, handoffDate, markers, NO, nil, nil);
 }
 
 BOOL LCUpdaterInstallHandoffSucceeded(
     NSString *expectedBundleIdentifier,
     NSDate *handoffDate,
     NSArray<LCUpdaterInstalledAppMarker *> *markers) {
-    return LCUpdaterInstallHandoffMatches(expectedBundleIdentifier, handoffDate, markers, YES);
+    return LCUpdaterInstallHandoffMatches(expectedBundleIdentifier, handoffDate, markers, YES, nil, nil);
 }
 
 NSString *LCUpdaterObservedInstalledBundleIdentifier(id infoBundleIdentifier,
@@ -655,12 +793,16 @@ BOOL LCUpdaterInstalledBundleIsUsable(
 }
 @end
 
-BOOL LCUpdaterParseInstallHandoffRecord(
+BOOL LCUpdaterParseInstallHandoffRecordEx(
     id record,
     NSString *archiveDirectory,
     NSString **outPath,
     NSString **outBundleIdentifier,
-    NSDate **outHandoffDate) {
+    NSDate **outHandoffDate,
+    NSString **outTargetVersion,
+    NSString **outTargetBuild,
+    NSString **outBackupFile,
+    NSString **outBackupDesignation) {
     if (outPath) {
         *outPath = nil;
     }
@@ -670,6 +812,10 @@ BOOL LCUpdaterParseInstallHandoffRecord(
     if (outHandoffDate) {
         *outHandoffDate = nil;
     }
+    if (outTargetVersion) { *outTargetVersion = nil; }
+    if (outTargetBuild) { *outTargetBuild = nil; }
+    if (outBackupFile) { *outBackupFile = nil; }
+    if (outBackupDesignation) { *outBackupDesignation = nil; }
     if (![record isKindOfClass:[NSDictionary class]] ||
         ![archiveDirectory isKindOfClass:[NSString class]] ||
         archiveDirectory.length == 0) {
@@ -720,7 +866,45 @@ BOOL LCUpdaterParseInstallHandoffRecord(
     if (outHandoffDate) {
         *outHandoffDate = handoffDate;
     }
+    // Optional attribution fields: malformed values are dropped
+    // individually, never trusted and never fatal to the record.
+    struct {
+        NSString *key;
+        NSString **out;
+        BOOL fileNameOnly;
+    } optionalFields[] = {
+        { @"targetVersion", outTargetVersion, NO },
+        { @"targetBuild", outTargetBuild, NO },
+        { @"backupFile", outBackupFile, YES },
+        { @"backupDesignation", outBackupDesignation, NO },
+    };
+    for (NSUInteger i = 0;
+         i < sizeof(optionalFields) / sizeof(optionalFields[0]); i++) {
+        if (!optionalFields[i].out) {
+            continue;
+        }
+        id value = dict[optionalFields[i].key];
+        if ([value isKindOfClass:[NSString class]] &&
+            [(NSString *)value length] > 0 &&
+            [(NSString *)value length] <= 512 &&
+            (!optionalFields[i].fileNameOnly ||
+             [(NSString *)value rangeOfString:@"/"].location ==
+                 NSNotFound)) {
+            *optionalFields[i].out = value;
+        }
+    }
     return YES;
+}
+
+BOOL LCUpdaterParseInstallHandoffRecord(
+    id record,
+    NSString *archiveDirectory,
+    NSString **outPath,
+    NSString **outBundleIdentifier,
+    NSDate **outHandoffDate) {
+    return LCUpdaterParseInstallHandoffRecordEx(
+        record, archiveDirectory, outPath, outBundleIdentifier,
+        outHandoffDate, NULL, NULL, NULL, NULL);
 }
 
 static NSDictionary<NSString *, NSArray<LCUpdaterPendingHandoffSummary *> *> *
@@ -749,7 +933,7 @@ NSSet<NSString *> *LCUpdaterFinishedHandoffPaths(
         LCUpdaterPendingHandoffsByBundle(pending);
     for (NSArray<LCUpdaterPendingHandoffSummary *> *group in groups.allValues) {
         for (LCUpdaterPendingHandoffSummary *summary in group) {
-            if (LCUpdaterInstallHandoffFinished(summary.bundleIdentifier, summary.handoffDate, markers)) {
+            if (LCUpdaterInstallHandoffMatches(summary.bundleIdentifier, summary.handoffDate, markers, NO, summary.targetVersion, summary.targetBuild)) {
                 [paths addObject:summary.path];
             }
         }
@@ -776,7 +960,7 @@ NSSet<NSString *> *LCUpdaterAutoDeleteHandoffPaths(
             continue;
         }
         LCUpdaterPendingHandoffSummary *summary = group.firstObject;
-        if (LCUpdaterInstallHandoffSucceeded(summary.bundleIdentifier, summary.handoffDate, markers)) {
+        if (LCUpdaterInstallHandoffMatches(summary.bundleIdentifier, summary.handoffDate, markers, YES, summary.targetVersion, summary.targetBuild)) {
             [paths addObject:summary.path];
         }
     }

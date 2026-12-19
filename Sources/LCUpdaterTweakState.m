@@ -1456,6 +1456,83 @@ static NSString *LCTweakCanonicalBackupPath(const char *canonicalRoot,
         stringByAppendingPathComponent:fileName];
 }
 
+static NSMutableDictionary<NSString *, NSNumber *> *
+LCTweakBackupInUseCounts(void) {
+    static NSMutableDictionary<NSString *, NSNumber *> *counts;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        counts = [NSMutableDictionary dictionary];
+    });
+    return counts;
+}
+
+static NSString *LCTweakBackupDirectoryForUse(NSString *backupsRoot,
+                                              NSString *relativePath) {
+    NSString *key = LCUpdaterTweakBackupKey(relativePath, NO);
+    if (!backupsRoot.length || !key.length) {
+        return nil;
+    }
+    return [[backupsRoot stringByAppendingPathComponent:key]
+        stringByStandardizingPath];
+}
+
+void LCUpdaterTweakBackupMarkInUse(NSString *backupsRoot,
+                                   NSString *relativePath) {
+    NSString *directory =
+        LCTweakBackupDirectoryForUse(backupsRoot, relativePath);
+    if (!directory.length) {
+        return;
+    }
+    NSMutableDictionary<NSString *, NSNumber *> *counts =
+        LCTweakBackupInUseCounts();
+    @synchronized (counts) {
+        counts[directory] = @(counts[directory].integerValue + 1);
+    }
+}
+
+void LCUpdaterTweakBackupUnmarkInUse(NSString *backupsRoot,
+                                     NSString *relativePath) {
+    NSString *directory =
+        LCTweakBackupDirectoryForUse(backupsRoot, relativePath);
+    if (!directory.length) {
+        return;
+    }
+    NSMutableDictionary<NSString *, NSNumber *> *counts =
+        LCTweakBackupInUseCounts();
+    @synchronized (counts) {
+        NSInteger next = counts[directory].integerValue - 1;
+        if (next <= 0) {
+            [counts removeObjectForKey:directory];
+        } else {
+            counts[directory] = @(next);
+        }
+    }
+}
+
+NSSet<NSString *> *LCUpdaterTweakBackupInUseDirectories(void) {
+    NSMutableDictionary<NSString *, NSNumber *> *counts =
+        LCTweakBackupInUseCounts();
+    @synchronized (counts) {
+        return [NSSet setWithArray:counts.allKeys];
+    }
+}
+
+BOOL LCUpdaterTweakBackupPathIsInUse(NSString *path) {
+    if (!path.length) {
+        return NO;
+    }
+    NSString *standard = path.stringByStandardizingPath;
+    for (NSString *directory in
+         LCUpdaterTweakBackupInUseDirectories()) {
+        if ([standard isEqualToString:directory] ||
+            [standard hasPrefix:
+                [directory stringByAppendingString:@"/"]]) {
+            return YES;
+        }
+    }
+    return NO;
+}
+
 BOOL LCUpdaterTweakCreateBackup(NSString *backupsRoot,
                                 NSString *relativePath,
                                 NSString *sourcePath,

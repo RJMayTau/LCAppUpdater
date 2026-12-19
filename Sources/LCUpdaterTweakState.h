@@ -77,6 +77,22 @@ FOUNDATION_EXPORT BOOL LCUpdaterMoveTweakBackups(
     NSString * _Nullable newRelativePath,
     BOOL isFolder);
 
+/// In-use protection for tweak backups: while an update, rollback,
+/// or backup creation for a tweak is in flight, its backup
+/// directory is marked in use (refcounted) so storage cleanup
+/// keeps those backups. Mark/unmark must pair.
+FOUNDATION_EXPORT void LCUpdaterTweakBackupMarkInUse(
+    NSString * _Nullable backupsRoot,
+    NSString * _Nullable relativePath);
+FOUNDATION_EXPORT void LCUpdaterTweakBackupUnmarkInUse(
+    NSString * _Nullable backupsRoot,
+    NSString * _Nullable relativePath);
+/// Standardized backup directories currently in use.
+FOUNDATION_EXPORT NSSet<NSString *> *LCUpdaterTweakBackupInUseDirectories(void);
+/// YES when `path` is inside an in-use backup directory.
+FOUNDATION_EXPORT BOOL LCUpdaterTweakBackupPathIsInUse(
+    NSString * _Nullable path);
+
 /// Deletes the backup directory for a deleted tweak, or the whole backup tree
 /// for a deleted folder. Returns YES when nothing existed or cleanup succeeded.
 FOUNDATION_EXPORT BOOL LCUpdaterRemoveTweakBackups(

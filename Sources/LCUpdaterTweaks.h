@@ -224,6 +224,12 @@ FOUNDATION_EXPORT NSString * const LCUpdaterTweakUpdatesDidChangeNotification;
 /// is already identical and no new copy is created. NO when the
 /// destination is not under the Tweaks root or the copy fails.
 - (BOOL)backupDylibAtDestination:(NSString *)destination;
+/// Mark/unmark the backups of the tweak at `destination` in use
+/// for the whole replace/sign duration (storage cleanup keeps
+/// them). Must pair; a destination outside the Tweaks root is a
+/// no-op both ways.
+- (void)beginBackupUseForDestination:(NSString *)destination;
+- (void)endBackupUseForDestination:(NSString *)destination;
 /// Reinstalls the newest backup for a tweak through the same sign flow as
 /// an update (which first backs up the current file, so a rollback is
 /// itself reversible). On success the registry's recorded version/SHA and

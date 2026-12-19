@@ -114,3 +114,97 @@ LCUpdaterIPAInfo *LCUpdaterReadIPAInfo(NSString *path) {
         [fh closeFile];
     }
 }
+
+
+static NSString *LCTrimmedOrNil(NSString *value) {
+    if (![value isKindOfClass:[NSString class]]) {
+        return nil;
+    }
+    NSString *trimmed = [value stringByTrimmingCharactersInSet:
+        [NSCharacterSet whitespaceAndNewlineCharacterSet]];
+    return trimmed.length ? trimmed : nil;
+}
+
+LCUpdaterIPAIdentityVerdict LCUpdaterIPAIdentityCheck(
+    LCUpdaterIPAInfo *info,
+    NSString *expectedBundleIdentifier,
+    NSString *declaredVersion,
+    NSString *declaredBuild,
+    BOOL strictVersion) {
+    NSString *expectedBundle = LCTrimmedOrNil(expectedBundleIdentifier);
+    // Split a declared "1.2.3 (45)" into clean + build.
+    NSString *declaredClean = LCTrimmedOrNil(declaredVersion);
+    NSString *suffixBuild = nil;
+    if ([declaredClean hasSuffix:@")"]) {
+        NSRange open = [declaredClean rangeOfString:@" ("
+                                           options:NSBackwardsSearch];
+        if (open.location != NSNotFound && open.location > 0) {
+            NSString *inner = [declaredClean substringWithRange:
+                NSMakeRange(open.location + 2,
+                            declaredClean.length - open.location - 3)];
+            if (inner.length &&
+                [inner rangeOfCharacterFromSet:
+                    [NSCharacterSet characterSetWithCharactersInString:
+                        @"() \t"]].location == NSNotFound) {
+                suffixBuild = inner;
+                declaredClean =
+                    [declaredClean substringToIndex:open.location];
+            }
+        }
+    }
+    if (([declaredClean hasPrefix:@"v"] ||
+         [declaredClean hasPrefix:@"V"]) &&
+        declaredClean.length > 1) {
+        unichar next = [declaredClean characterAtIndex:1];
+        if (next >= '0' && next <= '9') {
+            declaredClean = [declaredClean substringFromIndex:1];
+        }
+    }
+    NSString *wantedBuild = LCTrimmedOrNil(declaredBuild) ?: suffixBuild;
+
+    if (!info) {
+        return strictVersion ? LCUpdaterIPAIdentityBlocked
+                             : LCUpdaterIPAIdentityWarning;
+    }
+    NSString *actualBundle = LCTrimmedOrNil(info.bundleIdentifier);
+    if (expectedBundle.length) {
+        if (!actualBundle.length) {
+            return strictVersion ? LCUpdaterIPAIdentityBlocked
+                                 : LCUpdaterIPAIdentityWarning;
+        }
+        if ([actualBundle caseInsensitiveCompare:expectedBundle] !=
+            NSOrderedSame) {
+            return LCUpdaterIPAIdentityBlocked;
+        }
+    }
+    NSString *actualVersion = LCTrimmedOrNil(info.version);
+    NSString *actualBuild = LCTrimmedOrNil(info.buildVersion);
+    if (declaredClean.length) {
+        if (!actualVersion.length) {
+            return strictVersion ? LCUpdaterIPAIdentityBlocked
+                                 : LCUpdaterIPAIdentityWarning;
+        }
+        BOOL versionMatches =
+            [actualVersion caseInsensitiveCompare:declaredClean] ==
+                NSOrderedSame ||
+            // Some listings declare the build as the version.
+            (actualBuild.length &&
+             [actualBuild caseInsensitiveCompare:declaredClean] ==
+                 NSOrderedSame && !wantedBuild.length);
+        if (!versionMatches) {
+            return strictVersion ? LCUpdaterIPAIdentityBlocked
+                                 : LCUpdaterIPAIdentityWarning;
+        }
+        if (wantedBuild.length && actualBuild.length &&
+            ![actualBuild isEqualToString:wantedBuild]) {
+            return strictVersion ? LCUpdaterIPAIdentityBlocked
+                                 : LCUpdaterIPAIdentityWarning;
+        }
+        if (wantedBuild.length && !actualBuild.length &&
+            strictVersion) {
+            // Rollback to a specific build cannot be verified.
+            return LCUpdaterIPAIdentityBlocked;
+        }
+    }
+    return LCUpdaterIPAIdentityOK;
+}

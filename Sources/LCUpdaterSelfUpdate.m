@@ -1394,6 +1394,22 @@ static NSArray<NSDictionary *> *LCUpdaterDylibAssetsInReleaseJSON(NSDictionary *
         successMessage:(NSString *)successMessage
           needsRestart:(BOOL)needsRestart
             completion:(void (^)(BOOL, NSString *, BOOL))completion {
+    // The tweak's backups stay protected from storage cleanup for
+    // the whole replace/sign duration, not just backup creation.
+    [[LCUpdaterTweakManager sharedManager]
+        beginBackupUseForDestination:destination];
+    void (^rawCompletion)(BOOL, NSString *, BOOL) = completion;
+    __block BOOL backupUseEnded = NO;
+    completion = ^(BOOL ok, NSString *message, BOOL restart) {
+        if (!backupUseEnded) {
+            backupUseEnded = YES;
+            [[LCUpdaterTweakManager sharedManager]
+                endBackupUseForDestination:destination];
+        }
+        if (rawCompletion) {
+            rawCompletion(ok, message, restart);
+        }
+    };
     NSFileManager *fm = [NSFileManager defaultManager];
     // 1.5.16: keep a persistent backup (last 3 per tweak) before replacing,
     // so a bad update can be rolled back from the Manage page. Best-effort:

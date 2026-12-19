@@ -242,6 +242,102 @@ int main(void) {
               LCContains(empty, @"(log is empty)"),
               "empty bundle renders");
 
+        // --- D1-D5: compound names, schemes, quoting, URLs, codes.
+        NSArray<NSArray<NSString *> *> *leakCases = @[
+            @[@"access_token=FAKEVALUE123", @"FAKEVALUE123"],
+            @[@"client_secret: FAKEVALUE123", @"FAKEVALUE123"],
+            @[@"signing_key=FAKEVALUE123", @"FAKEVALUE123"],
+            @[@"sig=FAKEVALUE123", @"FAKEVALUE123"],
+            @[@"signature=FAKEVALUE123", @"FAKEVALUE123"],
+            @[@"session=FAKEVALUE123", @"FAKEVALUE123"],
+            @[@"auth=FAKEVALUE123", @"FAKEVALUE123"],
+            @[@"json:ghraw:https://example.com/x?access_token=FAKEVALUE123",
+              @"FAKEVALUE123"],
+            @[@"Authorization: Token FAKEVALUE123", @"FAKEVALUE123"],
+            @[@"Authorization: Digest username=x, response=FAKEVALUE123",
+              @"FAKEVALUE123"],
+            @[@"Authorization FAKEVALUE123", @"FAKEVALUE123"],
+            @[@"{'access_token': 'FAKEVALUE123'}", @"FAKEVALUE123"],
+            @[@"password='FAKE VALUE 123'", @"FAKE VALUE"],
+            @[@"token=\"FAKE VALUE 123\"", @"FAKE VALUE"],
+            @[@"Cookie FAKEVALUE123", @"FAKEVALUE123"],
+            @[@"X-Api-Key FAKEVALUE123", @"FAKEVALUE123"],
+            @[@"see //example.com/private/FAKEVALUE123 end",
+              @"FAKEVALUE123"],
+            @[@"see example.com/private/FAKEVALUE123?x=1 end",
+              @"FAKEVALUE123"],
+            @[@"see http://[2001:db8::1]/private/FAKEVALUE123 end",
+              @"FAKEVALUE123"],
+            @[@"(see https://example.com/a_(b)/FAKEVALUE123) end",
+              @"FAKEVALUE123"],
+            @[@"see \"https://example.com/my path/FAKEVALUE123\" end",
+              @"FAKEVALUE123"],
+            @[@"解锁码：FAKECODE123", @"FAKECODE123"],
+            @[@"兑换码 FAKECODE123", @"FAKECODE123"],
+            @[@"激活码=FAKECODE123", @"FAKECODE123"],
+            @[@"设备码：FAKECODE123", @"FAKECODE123"],
+            @[@"unlock code is FAKECODE123", @"FAKECODE123"],
+            @[@"code ABCD-EFGH-IJKL-MNOP", @"ABCD-EFGH"],
+            @[@"udid 00008110001A2B3C4D5E6F70", @"00008110001A"],
+            @[@"udid 00008110001A2B3C4D5E6F7", @"00008110001A"],
+            @[@"key gsk_FAKEVALUE123456", @"gsk_FAKE"],
+            @[@"key hf_FAKEVALUE123456", @"hf_FAKE"],
+            @[@"key glpat-FAKEVALUE123456", @"glpat-FAKE"],
+            @[@"key npm_FAKEVALUE123456", @"npm_FAKE"],
+            @[@"key xai-FAKEVALUE123456", @"xai-FAKE"],
+            @[@"key ASIAFAKEVALUE12345", @"ASIAFAKE"],
+            @[@"bot 123456789:AAFAKEVALUE1234567890abcdefghi",
+              @"AAFAKEVALUE"],
+        ];
+        for (NSArray<NSString *> *testCase in leakCases) {
+            NSString *scrubbed =
+                LCUpdaterDiagnosticsScrubbedText(testCase[0]);
+            CHECK(!LCContains(scrubbed, testCase[1]),
+                  "diagnostics leak case scrubbed");
+            CHECK([LCUpdaterDiagnosticsScrubbedText(scrubbed)
+                      isEqualToString:scrubbed],
+                  "diagnostics scrub idempotent");
+        }
+        CHECK(LCContains(LCUpdaterDiagnosticsScrubbedText(
+                  @"author: someone error code: 404"),
+                  @"author: someone"),
+              "prose author preserved");
+        CHECK(LCContains(LCUpdaterDiagnosticsScrubbedText(
+                  @"source github.com/owner/repo ok"),
+                  @"github.com/owner/repo"),
+              "github owner/repo preserved");
+        // Exact secrets: JSON-escaped spelling removed; settings
+        // sanitized with secrets; credential keys and secret keys.
+        NSString *secret = @"FAKE\"SECRET\\123";
+        NSString *escaped = LCUpdaterDiagnosticsScrubbedTextWithSecrets(
+            @"value FAKE\\\"SECRET\\\\123 end", @[secret]);
+        CHECK(!LCContains(escaped, @"SECRET"),
+              "json-escaped exact secret scrubbed");
+        NSDictionary *settings =
+            LCUpdaterDiagnosticsSanitizedSettingsWithSecrets(
+                @{@"enabled": @YES,
+                  @"authToken": @"FAKEVALUE123",
+                  @"session_id": @"FAKEVALUE123",
+                  @"unlockCode": @"FAKEVALUE123",
+                  @"cookie": @"FAKEVALUE123",
+                  @"verification": @"FAKEVALUE123",
+                  @"author": @"someone",
+                  @"nested": @{@"note": @"FAKEVALUE123",
+                               @"FAKEVALUE123": @"x"}},
+                @{@"enabled": [NSNumber class],
+                  @"authToken": [NSString class],
+                  @"session_id": [NSString class],
+                  @"unlockCode": [NSString class],
+                  @"cookie": [NSString class],
+                  @"verification": [NSString class],
+                  @"author": [NSString class],
+                  @"nested": [NSDictionary class]},
+                @[@"FAKEVALUE123"]);
+        NSString *settingsText = settings.description;
+        CHECK(!LCContains(settingsText, @"FAKEVALUE123") &&
+              LCContains(settingsText, @"someone"),
+              "settings secrets and credential keys dropped");
+
         if (failures) {
             fprintf(stderr, "%d diagnostics policy test(s) failed\n",
                     failures);

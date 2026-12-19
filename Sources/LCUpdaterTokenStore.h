@@ -40,4 +40,9 @@ NSString * _Nullable LCUpdaterGitHubTokenRead(void);
 /// UserDefaults when the Keychain write fails.
 void LCUpdaterGitHubTokenWrite(NSString * _Nullable token);
 
+/// Every stored copy of the token (Keychain and UserDefaults
+/// fallback, which may differ after a failed write), for
+/// diagnostics exact-secret removal only. Never rendered.
+NSArray<NSString *> *LCUpdaterGitHubTokenAllStoredCopies(void);
+
 NS_ASSUME_NONNULL_END

@@ -238,3 +238,24 @@ void LCUpdaterGitHubTokenWrite(NSString *token) {
         LCUpdaterLog(@"%@", logLine);
     }
 }
+
+
+NSArray<NSString *> *LCUpdaterGitHubTokenAllStoredCopies(void) {
+    NSMutableSet<NSString *> *copies = [NSMutableSet set];
+    NSString *keychain = LCKeychainReadToken(NULL);
+    if (keychain.length) {
+        [copies addObject:keychain];
+    }
+    id legacyRaw = [[NSUserDefaults standardUserDefaults]
+        objectForKey:LCUpdaterGitHubTokenDefaultsKey];
+    NSString *legacy = LCTokenTrimmed(
+        [legacyRaw isKindOfClass:[NSString class]] ? legacyRaw : nil);
+    if (legacy.length) {
+        [copies addObject:legacy];
+    }
+    NSString *resolved = LCUpdaterGitHubTokenRead();
+    if (resolved.length) {
+        [copies addObject:resolved];
+    }
+    return [copies allObjects];
+}
