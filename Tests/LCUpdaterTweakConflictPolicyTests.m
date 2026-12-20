@@ -56,7 +56,7 @@ int main(void) {
               "empty kind is unbound");
 
         // (a) Duplicate name in overlapping scope.
-        NSArray *conflicts = LCUpdaterTweakConflictsForCandidates(
+        NSArray<LCUpdaterTweakConflict *> *conflicts = LCUpdaterTweakConflictsForCandidates(
             @[D(@"YouTube/Foo.dylib.disabled", @"Foo.dylib", NO, nil)],
             @[D(@"Foo.dylib", @"foo.dylib", YES, nil),
               D(@"YouTube/Foo.dylib.disabled", @"Foo.dylib", NO, nil)]);
