@@ -1718,20 +1718,6 @@ BOOL LCUpdaterKeepZeroShouldPruneArchive(
     return YES;
 }
 
-BOOL LCUpdaterKeepZeroDirectHandoffEligible(
-    NSUInteger keepCount,
-    BOOL httpsURL,
-    BOOL isRollbackDownload,
-    BOOL backupProtected,
-    BOOL hasSHA256,
-    BOOL isGitHub,
-    BOOL declaredStrictlyNewerOrFresh,
-    BOOL hasSensitiveQuery) {
-    return keepCount == 0 && httpsURL && !isRollbackDownload &&
-        !backupProtected && !hasSHA256 && !isGitHub &&
-        declaredStrictlyNewerOrFresh && !hasSensitiveQuery;
-}
-
 BOOL LCUpdaterKeepZeroFinishedHandoffShouldDelete(
     NSUInteger keepCount,
     BOOL finished) {

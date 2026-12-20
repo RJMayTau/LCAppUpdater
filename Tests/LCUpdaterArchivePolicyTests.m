@@ -1618,26 +1618,6 @@ int main(void) {
             !LCUpdaterKeepZeroFinishedHandoffShouldDelete(0, NO) &&
             !LCUpdaterKeepZeroFinishedHandoffShouldDelete(1, YES),
             @"keep-0 finished handoff deletes unproven/ambiguous");
-        failures += LCExpect(
-            LCUpdaterKeepZeroDirectHandoffEligible(
-                0, YES, NO, NO, NO, NO, YES, NO) &&
-            !LCUpdaterKeepZeroDirectHandoffEligible(
-                1, YES, NO, NO, NO, NO, YES, NO) &&
-            !LCUpdaterKeepZeroDirectHandoffEligible(
-                0, NO, NO, NO, NO, NO, YES, NO) &&
-            !LCUpdaterKeepZeroDirectHandoffEligible(
-                0, YES, YES, NO, NO, NO, YES, NO) &&
-            !LCUpdaterKeepZeroDirectHandoffEligible(
-                0, YES, NO, YES, NO, NO, YES, NO) &&
-            !LCUpdaterKeepZeroDirectHandoffEligible(
-                0, YES, NO, NO, YES, NO, YES, NO) &&
-            !LCUpdaterKeepZeroDirectHandoffEligible(
-                0, YES, NO, NO, NO, YES, YES, NO) &&
-            !LCUpdaterKeepZeroDirectHandoffEligible(
-                0, YES, NO, NO, NO, NO, NO, NO) &&
-            !LCUpdaterKeepZeroDirectHandoffEligible(
-                0, YES, NO, NO, NO, NO, YES, YES),
-            @"keep-0 direct handoff eligibility guards");
     }
 
     [fm removeItemAtPath:tempRoot error:nil];
