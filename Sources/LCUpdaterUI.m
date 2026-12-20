@@ -3723,6 +3723,7 @@ static void LCUpdaterConfirmInstallQueued(UIViewController *host, BOOL queued,
                                     NSNumber * _Nullable declaredSize,
                                     BOOL strictIdentity,
                                     NSString * _Nullable installedBuild,
+                                    NSString * _Nullable footnote,
                                     void (^onConfirm)(NSString * _Nullable actualBundleIdentifier),
                                     void (^ _Nullable onCancel)(void)) {
     NSMutableArray<NSString *> *meta = [NSMutableArray array];
@@ -3742,7 +3743,8 @@ static void LCUpdaterConfirmInstallQueued(UIViewController *host, BOOL queued,
     sheet.metaLine = meta.count ? [meta componentsJoinedByString:@" · "] : nil;
     sheet.notesText = version ? LCUpdaterConfirmNotesText(version.localizedDescription) : nil;
     sheet.notesRawText = version.localizedDescription;
-    sheet.footnote = LCLocalized(@"Download complete. Confirm to hand off to LiveContainer; the result is up to LiveContainer. Cancel to keep it in Settings > Download Manager.");
+    sheet.footnote = footnote.length ? footnote
+        : LCLocalized(@"Download complete. Confirm to hand off to LiveContainer; the result is up to LiveContainer. Cancel to keep it in Settings > Download Manager.");
     sheet.confirmTitle = confirmTitle.length ? confirmTitle : LCLocalized(@"Update");
     sheet.backupStatus = backupStatus;
     sheet.backupStatusWarning = backupStatusWarning;
@@ -3893,7 +3895,7 @@ static void LCUpdaterConfirmInstall(UIViewController *host,
         version, sourceIdentity, confirmTitle, iconURL, iconImage, ipaPath,
         expectedBundleIdentifier, backupStatus, backupStatusWarning,
         declaredVersion, declaredBuild, declaredSize, strictIdentity,
-        installedBuild, onConfirm, onCancel);
+        installedBuild, nil, onConfirm, onCancel);
 }
 
 static void LCUpdaterDownloadThenInstall(UIViewController *host,
@@ -5086,6 +5088,72 @@ static void LCUpdaterDownloadThenInstallWithOptions(UIViewController *host,
             backup, backupProtected, fromVersion, &warning);
         state.backupStatusWarning = warning;
     }
+    // Keep 0 direct handoff (Hui 2026-12-21): don't download
+    // ourselves only to delete the archive afterwards. Same
+    // confirm card, then pass the URL to LiveContainer
+    // (livecontainer://install?url=), which downloads to temp
+    // and cleans up — nothing ever enters Download Manager.
+    // Guards keep the archive flow where it matters: rollback
+    // (strict identity), a protected pre-update backup (its
+    // release needs reconciliation), a SHA-256 asset (LC
+    // would not verify it). Locked sources have no download
+    // URL and fail the https check. Tradeoffs at keep 0: no
+    // multi-thread/background download, fallback source,
+    // mismatch warning, or release-alias recording (#32 tag
+    // mismatch can re-report); LC's own download UI/errors
+    // apply.
+    LCUpdaterDownloadURLPolicyResult *directPolicy =
+        version.downloadURL
+            ? LCUpdaterEvaluateArchiveDownloadURL(
+                  version.downloadURL, version.sourceURL,
+                  version.isGitHub)
+            : nil;
+    NSURL *directURL = directPolicy.resolvedURL
+        ?: version.downloadURL;
+    if (LCUpdaterKeepZeroDirectHandoffEligible(
+            LCUpdaterAppArchiveKeepCount(),
+            directPolicy.allowed &&
+                [directURL.scheme.lowercaseString
+                    isEqualToString:@"https"],
+            state.isRollbackDownload,
+            state.backupPath.length > 0,
+            version.assetSHA256.length > 0)) {
+        void (^releaseGuard)(void) = ^{
+            NSMutableDictionary<NSString *, NSString *> *flights =
+                LCUpdaterDownloadInstallInFlight();
+            if ([flights[state.flowKey]
+                    isEqualToString:state.flowToken]) {
+                [flights removeObjectForKey:state.flowKey];
+            }
+        };
+        void (^directHandoff)(void) = ^{
+            releaseGuard();
+            LCUpdaterLog(@"Install handoff (keep-0 direct URL): "
+                         @"%@ %@",
+                         appName ?: @"", toVersion ?: @"");
+            LCDismissAndInstall(
+                LCUpdaterHostTopViewController() ?: host,
+                directURL, bundleIdentifier,
+                version.version, version.buildVersion);
+        };
+        if (!requiresConfirmation) {
+            directHandoff();
+            return;
+        }
+        LCUpdaterConfirmInstallQueued(
+            host, YES, appName, fromVersion, toVersion, version,
+            sourceIdentity, confirmTitle, iconURL, iconImage,
+            nil, bundleIdentifier, nil, NO,
+            version.version, version.buildVersion, version.size,
+            NO, state.fromBuildVersion,
+            LCLocalized(@"Confirm to let LiveContainer download and install it directly; nothing is kept in Download Manager."),
+            ^(__unused NSString *actualBundleIdentifier) {
+                directHandoff();
+            }, ^{
+                releaseGuard();
+            });
+        return;
+    }
     LCUpdaterDownloadThenInstallAttempt(host, state);
 }
 
@@ -5596,7 +5664,7 @@ static void LCUpdaterPresentPersistedPendingOutcome(
             declaredVersion.length ? declaredVersion : version,
             LCUpdaterPendingOutcomeDeclaredBuild(record), nil,
             strictIdentity,
-            fromBuild,
+            fromBuild, nil,
             ^(NSString *actualBundleIdentifier) {
                 NSString *handoffBundle =
                     actualBundleIdentifier.length
@@ -6138,7 +6206,7 @@ static void LCUpdaterDownloadThenInstallAttempt(
                                             confirmTitle, iconURL, iconImage, fileURL.path, bundleIdentifier,
                                             state.backupStatus, state.backupStatusWarning,
                                             version.version, version.buildVersion, version.size, strictIdentity(),
-                                    state.fromBuildVersion,
+                                    state.fromBuildVersion, nil,
                                             ^(NSString *actualBundleIdentifier) {
                                                 handoff(actualBundleIdentifier);
                                             }, ^{
@@ -6318,7 +6386,7 @@ static void LCUpdaterDownloadThenInstallAttempt(
                                     confirmTitle, iconURL, iconImage, archived.path, bundleIdentifier,
                                     state.backupStatus, state.backupStatusWarning,
                                     version.version, version.buildVersion, version.size, strictIdentity(),
-                                    state.fromBuildVersion,
+                                    state.fromBuildVersion, nil,
                                     ^(NSString *actualBundleIdentifier) {
                                         installArchived(actualBundleIdentifier);
                                     }, ^{

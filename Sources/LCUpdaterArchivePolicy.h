@@ -360,6 +360,23 @@ FOUNDATION_EXPORT BOOL LCUpdaterKeepZeroShouldPruneArchive(
 /// or attribution ambiguous. Requiring proven-unique success
 /// stranded just-installed archives behind the handoff
 /// exemption and mtime grace (beta.3 device report).
+/// Keep-0 direct handoff (Hui 2026-12-21): instead of
+/// downloading ourselves and then deleting the archive, show
+/// the same confirm card and pass the download URL to
+/// LiveContainer (livecontainer://install?url=), which
+/// downloads to temp and cleans up. Eligible only at keep 0
+/// for an allowed https URL, never for a rollback download
+/// (strict identity), a protected pre-update backup (its
+/// release needs the archive flow), or a SHA-256 asset (LC
+/// would not verify it). Locked sources have no download URL
+/// and fail the https check upstream.
+FOUNDATION_EXPORT BOOL LCUpdaterKeepZeroDirectHandoffEligible(
+    NSUInteger keepCount,
+    BOOL httpsURL,
+    BOOL isRollbackDownload,
+    BOOL backupProtected,
+    BOOL hasSHA256);
+
 FOUNDATION_EXPORT BOOL LCUpdaterKeepZeroFinishedHandoffShouldDelete(
     NSUInteger keepCount,
     BOOL finished);

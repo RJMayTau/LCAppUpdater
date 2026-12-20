@@ -1718,6 +1718,16 @@ BOOL LCUpdaterKeepZeroShouldPruneArchive(
     return YES;
 }
 
+BOOL LCUpdaterKeepZeroDirectHandoffEligible(
+    NSUInteger keepCount,
+    BOOL httpsURL,
+    BOOL isRollbackDownload,
+    BOOL backupProtected,
+    BOOL hasSHA256) {
+    return keepCount == 0 && httpsURL && !isRollbackDownload &&
+        !backupProtected && !hasSHA256;
+}
+
 BOOL LCUpdaterKeepZeroFinishedHandoffShouldDelete(
     NSUInteger keepCount,
     BOOL finished) {

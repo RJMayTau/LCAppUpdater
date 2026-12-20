@@ -329,6 +329,7 @@ static NSDictionary<NSString *, NSString *> *LCUpdaterChineseStrings(void) {
             @"Delete Data": @"删除数据",
             @"Description": @"简介",
             @"Download complete. Confirm to hand off to LiveContainer; the result is up to LiveContainer. Cancel to keep it in Settings > Download Manager.": @"下载完成。确认后交给 LiveContainer 安装，结果以其为准；取消则保留在「设置 > 下载管理」。",
+            @"Confirm to let LiveContainer download and install it directly; nothing is kept in Download Manager.": @"确认后由 LiveContainer 直接下载安装，下载管理不保留文件。",
             @"Downloads first, then confirms before handing off to LiveContainer": @"会先下载，下载完成后确认再交给 LiveContainer 安装",
             @"Enter a GitHub repository (owner/repo) or a JSON source URL. It will be added as a source first, then linked to this app.": @"输入 GitHub 仓库（owner/repo）或 JSON 软件源地址。会先添加为软件源，再关联到这个应用。",
             @"Enter manually…": @"手动输入…",
