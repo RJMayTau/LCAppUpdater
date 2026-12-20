@@ -9,8 +9,19 @@ BOOL LCUpdaterShouldNotifyDownloadOutcome(BOOL backgrounded,
            outcome == LCUpdaterDownloadOutcomeFailed;
 }
 
+const NSTimeInterval LCUpdaterPendingDownloadOutcomeLifetime = 24 * 60 * 60;
+BOOL LCUpdaterDownloadNotificationTappable(BOOL authorized,
+                                           BOOL provisional,
+                                           BOOL alertEnabled) {
+    return authorized && !provisional && alertEnabled;
+}
+BOOL LCUpdaterPendingDownloadOutcomeExpired(NSTimeInterval createdAt,
+                                            NSTimeInterval now) {
+    return createdAt <= 0 || now - createdAt >
+        LCUpdaterPendingDownloadOutcomeLifetime;
+}
 NSString *LCUpdaterDownloadNotificationIdentifier(
-    NSString *bundleIdentifier, NSString *appName) {
+    NSString *bundleIdentifier, NSString *appName, NSString *version) {
     NSString *raw = bundleIdentifier.length ? bundleIdentifier
                     : (appName.length ? appName : @"app");
     NSMutableString *clean = [NSMutableString string];
@@ -28,10 +39,12 @@ NSString *LCUpdaterDownloadNotificationIdentifier(
     // FNV-1a hash of the full raw identity (bundle + name, length-
     // prefixed so field boundaries cannot shift) so distinct apps
     // keep distinct identifiers while the same app stays stable.
+    // Bundle present: name excluded (spelling must not split).
+    NSString *primary = bundleIdentifier.length ? bundleIdentifier
+                                                : (appName ?: @"");
     NSString *identity = [NSString stringWithFormat:@"%lu:%@|%lu:%@",
-        (unsigned long)(bundleIdentifier.length),
-        bundleIdentifier ?: @"",
-        (unsigned long)(appName.length), appName ?: @""];
+        (unsigned long)primary.length, primary,
+        (unsigned long)(version.length), version ?: @""];
     NSData *bytes = [identity dataUsingEncoding:NSUTF8StringEncoding];
     const unsigned char *rawBytes = bytes.bytes;
     uint64_t hash = 1469598103934665603ULL;

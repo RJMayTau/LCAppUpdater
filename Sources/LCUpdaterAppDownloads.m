@@ -2131,6 +2131,20 @@ willPerformHTTPRedirection:(NSHTTPURLResponse *)response
     });
 }
 
+- (void)beginBackgroundWork {
+    dispatch_async(dispatch_get_main_queue(), ^{
+        self.pendingCompletionDeliveries++;
+        [self syncDownloadBackgroundTask];
+    });
+}
+- (void)endBackgroundWork {
+    dispatch_async(dispatch_get_main_queue(), ^{
+        if (self.pendingCompletionDeliveries > 0) {
+            self.pendingCompletionDeliveries--;
+        }
+        [self syncDownloadBackgroundTask];
+    });
+}
 /// Throttled progress notification (at most ~4/second per download).
 - (void)postProgressNotificationForDownload:(LCUpdaterAppDownload *)download {
     NSDate *now = [NSDate date];
@@ -2521,6 +2535,9 @@ willPerformHTTPRedirection:(NSHTTPURLResponse *)response
     LCUpdaterLog(@"Download multi-thread: %@ %@ (%lld bytes, %lu chunks)",
                  download.appName, download.version, totalBytes,
                  (unsigned long)chunks.count);
+    // Persist immediately + per completed chunk: process death
+    // mid-download must restore as paused with progress, not lose it.
+    [self storeMultiResumeStateForDownload:download];
     [self startChunkWorkersForDownload:download];
 }
 
@@ -2866,6 +2883,9 @@ didReceiveResponse:(NSURLResponse *)response
     if (chunkComplete) {
         [download.multiCompletedChunks addObject:@(context.chunkIndex)];
         [self updateMultiReceivedBytes:download];
+        @try { [download.multiHandle synchronizeFile]; }
+        @catch (__unused NSException *e) {}
+        [self storeMultiResumeStateForDownload:download];
         if (download.multiCompletedChunks.count >=
             download.multiChunks.count) {
             [self finishMultiDownload:download];
@@ -3207,6 +3227,8 @@ didReceiveResponse:(NSURLResponse *)response
         },
     };
     [[NSUserDefaults standardUserDefaults] setObject:map forKey:LCUpdaterAppDownloadResumeMapDefaultsKey];
+    // Kill-process durability: defaults cache must reach disk.
+    [[NSUserDefaults standardUserDefaults] synchronize];
 }
 
 /// Rebuild paused entries from the resume map, so a paused download

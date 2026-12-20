@@ -311,9 +311,23 @@ void LCUpdaterPostDownloadNotification(NSString *appName,
     UNUserNotificationCenter *center =
         [UNUserNotificationCenter currentNotificationCenter];
     void (^post)(void) = ^{
+        if (finished) { return; } // expiry already fell back in-app
         [center getNotificationSettingsWithCompletionHandler:
             ^(UNNotificationSettings *settings) {
-            if (!LCUpdaterNotificationSettingsArePresentable(settings)) {
+            if (finished) { return; }
+            // Provisional / alerts-off would hide the confirm
+            // behind an invisible notification: fall back in-app.
+            BOOL authorized =
+                settings.authorizationStatus ==
+                    UNAuthorizationStatusAuthorized ||
+                settings.authorizationStatus ==
+                    UNAuthorizationStatusEphemeral;
+            if (!LCUpdaterDownloadNotificationTappable(
+                    authorized,
+                    settings.authorizationStatus ==
+                        UNAuthorizationStatusProvisional,
+                    settings.alertSetting ==
+                        UNNotificationSettingEnabled)) {
                 finish(NO);
                 return;
             }
@@ -332,7 +346,7 @@ void LCUpdaterPostDownloadNotification(NSString *appName,
             content.sound = [UNNotificationSound defaultSound];
             NSString *identifier =
                 LCUpdaterDownloadNotificationIdentifier(bundleIdentifier,
-                                                        appName);
+                                                        appName, version);
             content.userInfo = @{@"LCAppUpdaterDownloadIdentifier":
                                      identifier};
             UNNotificationRequest *request = [UNNotificationRequest
@@ -359,6 +373,7 @@ void LCUpdaterPostDownloadNotification(NSString *appName,
                 UNAuthorizationStatusNotDetermined) {
             LCUpdaterRequestUpdateNotificationPermission(
                 ^(BOOL granted) {
+                if (finished) { return; }
                 if (granted) {
                     post();
                 } else {

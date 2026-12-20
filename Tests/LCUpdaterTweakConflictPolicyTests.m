@@ -130,6 +130,39 @@ int main(void) {
             @[]);
         CHECK(conflicts.count == 0, "batch disjoint folders ok");
 
+        // Asset-aware same source: different assets in one repo ok,
+        // same asset (case-insensitive) warns, nil asset wildcards.
+        LCUpdaterTweakConflictDescriptor *a1 = D(@"A.dylib.disabled", @"A.dylib", NO, gh1);
+        a1.sourceAssetName = @"Foo.dylib";
+        LCUpdaterTweakConflictDescriptor *a2 = D(@"B.dylib", @"B.dylib", YES, gh1);
+        a2.sourceAssetName = @"Bar.dylib";
+        CHECK(LCUpdaterTweakConflictsForCandidates(@[a1], @[a2]).count == 0,
+              "same repo different asset ok");
+        a2.sourceAssetName = @"foo.DYLIB";
+        conflicts = LCUpdaterTweakConflictsForCandidates(@[a1], @[a2]);
+        CHECK(conflicts.count == 1 && conflicts[0].existingIsEnabled,
+              "same asset warns, existing enabled flag");
+        a2.sourceAssetName = nil;
+        CHECK(LCUpdaterTweakConflictsForCandidates(@[a1], @[a2]).count == 1,
+              "nil asset wildcards");
+        // .deb siblings: different names sharing package binding ok,
+        // same name still duplicate.
+        LCUpdaterTweakConflictDescriptor *d1 = D(@"Sib1.dylib.disabled", @"Sib1.dylib", NO, gh1);
+        d1.sourceAssetName = @"pkg.deb"; d1.sourceIsDebPackage = YES;
+        LCUpdaterTweakConflictDescriptor *d2 = D(@"Sib2.dylib", @"Sib2.dylib", YES, gh1);
+        d2.sourceAssetName = @"pkg.deb"; d2.sourceIsDebPackage = YES;
+        CHECK(LCUpdaterTweakConflictsForCandidates(@[d1], @[d2]).count == 0,
+              "deb siblings ok");
+        d2.displayName = @"Sib1.dylib";
+        CHECK(LCUpdaterTweakConflictsForCandidates(@[d1], @[d2]).count >= 1,
+              "deb same name warns");
+        // Batch internal flag.
+        conflicts = LCUpdaterTweakConflictsForCandidates(
+            @[D(@"Foo.dylib.disabled", @"Foo.dylib", NO, nil),
+              D(@"YouTube/Foo.dylib.disabled", @"Foo.dylib", NO, nil)], @[]);
+        CHECK(conflicts.count == 1 && !conflicts[0].existingIsEnabled,
+              "batch internal not enabled");
+
         if (failures) {
             NSLog(@"%d tweak conflict policy test(s) failed", failures);
             return 1;

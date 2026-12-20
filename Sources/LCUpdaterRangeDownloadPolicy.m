@@ -184,5 +184,8 @@ LCUpdaterRangeChunkFailureAction LCUpdaterRangeChunkFailureDecide(
     if (attemptsSoFar <= LCUpdaterRangeDownloadMaxChunkRetries) {
         return LCUpdaterRangeChunkRetry;
     }
-    return LCUpdaterRangeChunkFailDownload;
+    // Retries exhausted (network/5xx, partial progress made):
+    // single connection is the last resort, not outright failure.
+    // It surfaces the real error itself if it also fails.
+    return LCUpdaterRangeChunkFallBackToSingle;
 }

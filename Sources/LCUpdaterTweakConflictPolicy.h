@@ -36,6 +36,10 @@ typedef NS_ENUM(NSInteger, LCUpdaterTweakConflictKind) {
 /// Normalized source identity from
 /// LCUpdaterTweakConflictSourceIdentity, or nil when unbound.
 @property (nonatomic, copy, nullable) NSString *sourceIdentity;
+/// Bound asset name (normalized lower in policy), nil = unspecified.
+@property (nonatomic, copy, nullable) NSString *sourceAssetName;
+/// Source is a .deb package: its sibling dylibs share one binding.
+@property (nonatomic, assign) BOOL sourceIsDebPackage;
 + (instancetype)descriptorWithRelativePath:(NSString *)relativePath
                                displayName:(NSString *)displayName
                                  isEnabled:(BOOL)isEnabled
@@ -50,10 +54,12 @@ typedef NS_ENUM(NSInteger, LCUpdaterTweakConflictKind) {
 @property (nonatomic, copy) NSString *existingPath;
 @property (nonatomic, copy) NSString *existingName;
 @property (nonatomic, assign) LCUpdaterTweakConflictKind kind;
+/// NO for batch-internal pairs (neither enabled yet).
+@property (nonatomic, assign) BOOL existingIsEnabled;
 @end
 
-/// Normalized update-source identity (kind + repo/URL; the asset
-/// name is deliberately not part of it). GitHub repos compare
+/// Normalized update-source base identity (kind + repo/URL).
+/// Same-source also compares sourceAssetName (see descriptor). GitHub repos compare
 /// case-insensitively with any github.com prefix / ".git" suffix
 /// stripped; URLs compare with scheme and host lowercased.
 /// Returns nil when kind or its repo/URL is empty.

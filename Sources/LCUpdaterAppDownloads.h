@@ -276,6 +276,11 @@ typedef NS_ENUM(NSInteger, LCUpdaterAppDownloadState) {
 /// Reconcile pending handoffs against LiveContainer's installed-app metadata.
 /// Safe to call repeatedly; runs off the main thread.
 - (void)reconcileInstallHandoffs;
+/// Hold/release the download background task across post-download
+/// work (verify, identity check, outcome gating) that outlives the
+/// completion callback. Balanced pairs, main queue.
+- (void)beginBackgroundWork;
+- (void)endBackgroundWork;
 
 /// Storage page (Settings > Data > Storage): every archived IPA as
 /// a policy item with its current protection (pending install

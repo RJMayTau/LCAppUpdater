@@ -151,12 +151,12 @@ int main(void) {
               "chunk network retries");
         CHECK(LCUpdaterRangeChunkFailureDecide(
                   0, NO, LCUpdaterRangeDownloadMaxChunkRetries + 1) ==
-                  LCUpdaterRangeChunkFailDownload,
-              "chunk retries exhausted fails");
+                  LCUpdaterRangeChunkFallBackToSingle,
+              "chunk retries exhausted falls back");
         CHECK(LCUpdaterRangeChunkFailureDecide(
                   503, NO, LCUpdaterRangeDownloadMaxChunkRetries + 1) ==
-                  LCUpdaterRangeChunkFailDownload,
-              "chunk 503 exhausted fails");
+                  LCUpdaterRangeChunkFallBackToSingle,
+              "chunk 503 exhausted falls back");
 
         if (failures) {
             NSLog(@"%d range download policy test(s) failed", failures);

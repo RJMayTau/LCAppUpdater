@@ -82,6 +82,8 @@ static void LCUpdaterPushChoiceWhenFree(UIViewController *host,
 // Defined with the Tweaks page below; Settings diagnostics counts
 // every tweak on disk through it.
 static NSArray<LCUpdaterTweakItem *> *LCUpdaterAllTweakItemsOnDisk(void);
+@class LCUpdaterDownloadProgressViewController;
+@class LCUpdaterWaitingViewController;
 
 /// Keep the compact card sheets opaque. On iOS 26.1+, a small
 /// page-sheet detent otherwise gets the system's Liquid Glass
@@ -3539,6 +3541,8 @@ static void LCUpdaterPresentConfirmSheetAttempt(UIViewController *host,
     }
     if (!presenter || [presenter isKindOfClass:[UIAlertController class]] ||
         presenter.presentedViewController ||
+        [presenter isKindOfClass:[LCUpdaterDownloadProgressViewController class]] ||
+        [presenter isKindOfClass:[LCUpdaterWaitingViewController class]] ||
         [presenter isKindOfClass:[LCUpdaterConfirmInstallViewController class]]) {
         // Another modal is up. If it is already dismissing (waiting
         // alert / previous sheet), retry briefly instead of silently
@@ -4000,7 +4004,8 @@ static LCUpdaterTweakConflictDescriptor *
 LCUpdaterConflictDescriptorForItem(LCUpdaterTweakItem *item) {
     LCUpdaterTweakSource *source = [[LCUpdaterTweakManager sharedManager]
         sourceForRelativePath:item.relativePath];
-    return [LCUpdaterTweakConflictDescriptor
+    LCUpdaterTweakConflictDescriptor *descriptor =
+        [LCUpdaterTweakConflictDescriptor
         descriptorWithRelativePath:item.relativePath
                        displayName:item.displayName
                          isEnabled:item.isEnabled
@@ -4010,6 +4015,11 @@ LCUpdaterConflictDescriptorForItem(LCUpdaterTweakItem *item) {
                         ? LCUpdaterTweakConflictSourceIdentity(
                               source.kind, source.repo, source.urlString)
                         : nil];
+    descriptor.sourceAssetName = source.assetName;
+    descriptor.sourceIsDebPackage =
+        [source.kind.lowercaseString isEqualToString:@"deb"] ||
+        [source.assetName.lowercaseString hasSuffix:@".deb"];
+    return descriptor;
 }
 
 /// Conflicts for enabling `items` against every enabled tweak
@@ -4037,21 +4047,26 @@ static void LCUpdaterConfirmEnableDespiteConflicts(
     UIViewController *host,
     NSArray<LCUpdaterTweakConflict *> *conflicts,
     void (^proceed)(void), void (^onCancel)(void)) {
+    BOOL anyBatchInternal = NO;
+    for (LCUpdaterTweakConflict *c in conflicts) {
+        if (!c.existingIsEnabled) { anyBatchInternal = YES; break; }
+    }
     NSMutableArray<NSString *> *lines = [NSMutableArray arrayWithObject:
-        LCLocalized(@"Enabling may conflict with already-enabled tweaks:")];
+        anyBatchInternal ? LCLocalized(@"Enabling may conflict:")
+        : LCLocalized(@"Enabling may conflict with already-enabled tweaks:")];
     for (LCUpdaterTweakConflict *conflict in conflicts) {
         if (lines.count > 8) {
             [lines addObject:@"…"];
             break;
         }
-        [lines addObject:conflict.kind ==
-                LCUpdaterTweakConflictDuplicateName
-            ? LCLocalizedFormat(
-                  @"%@: same name as enabled %@ (%@)",
+        BOOL dup = conflict.kind == LCUpdaterTweakConflictDuplicateName;
+        [lines addObject:conflict.existingIsEnabled
+            ? LCLocalizedFormat(dup ? @"%@: same name as enabled %@ (%@)"
+                                    : @"%@: same update source as enabled %@ (%@)",
                   conflict.candidateName, conflict.existingName,
                   conflict.existingPath)
-            : LCLocalizedFormat(
-                  @"%@: same update source as enabled %@ (%@)",
+            : LCLocalizedFormat(dup ? @"%@: same name as %@ (%@), also being enabled"
+                                    : @"%@: same update source as %@ (%@), also being enabled",
                   conflict.candidateName, conflict.existingName,
                   conflict.existingPath)];
     }
@@ -4083,6 +4098,8 @@ static void LCUpdaterConfirmEnableDespiteConflicts(
 @property (nonatomic, assign) BOOL showsPause;
 @property (nonatomic, copy) void (^onPause)(void);
 @property (nonatomic, copy) void (^onCancel)(void);
+/// Tweak/self-update cards: button only closes card, work continues.
+@property (nonatomic, assign) BOOL cancelDismissesCardOnly;
 /// Background: dismiss the card only; the download keeps
 /// running and its completion still reaches confirm/alert
 /// (plus a notification). Distinct from Pause/Cancel, which
@@ -4262,11 +4279,13 @@ static void LCUpdaterConfirmEnableDespiteConflicts(
     UIButtonConfiguration *cancelConfig = [UIButtonConfiguration grayButtonConfiguration];
     cancelConfig.cornerStyle = UIButtonConfigurationCornerStyleFixed;
     cancelConfig.background.cornerRadius = 12;
-    cancelConfig.title = LCLocalized(@"Cancel");
-    cancelConfig.baseForegroundColor = [UIColor systemRedColor];
+    cancelConfig.title = LCLocalized(self.cancelDismissesCardOnly ? @"Close" : @"Cancel");
+    if (!self.cancelDismissesCardOnly) {
+        cancelConfig.baseForegroundColor = [UIColor systemRedColor];
+    }
     cancel.configuration = cancelConfig;
     cancel.titleLabel.font = LCScaledFont(15, UIFontWeightSemibold);
-    cancel.accessibilityLabel = LCLocalized(@"Cancel Download");
+    cancel.accessibilityLabel = LCLocalized(self.cancelDismissesCardOnly ? @"Close" : @"Cancel Download");
     [cancel addTarget:self action:@selector(cancelTapped)
         forControlEvents:UIControlEventTouchUpInside];
     UIStackView *buttons = [[UIStackView alloc]
@@ -4584,6 +4603,7 @@ static UIViewController *LCUpdaterMakeTweakDownloadCard(
         [[LCUpdaterDownloadProgressViewController alloc] init];
     card.manualTitle = title;
     card.manualVersion = version;
+    card.cancelDismissesCardOnly = YES;
     [card updateManualReceived:0 expected:0 status:status];
     return card;
 }
@@ -4898,6 +4918,8 @@ static LCUpdaterFallbackCandidate *LCUpdaterNextFallbackCandidate(
 /// download): identity checks are strict, like archived
 /// rollback, even when no backup archive exists.
 @property (nonatomic, assign) BOOL isRollbackDownload;
+/// Background task held across lookup/download/verify/identity.
+@property (nonatomic, assign) BOOL backgroundWorkHeld;
 @end
 
 @implementation LCUpdaterDownloadFallbackState
@@ -5038,15 +5060,126 @@ static void LCUpdaterRefreshFlowBackupStatus(
 }
 
 /// Pending background-download outcomes, keyed by notification
-/// identifier: [presentBlock, discardBlock]. A backgrounded
-/// download's confirm/error card is NOT auto-presented when
-/// LiveContainer returns to the foreground (Hui 2026-12-20:
-/// "如果在 LC 在前台，我建议发通知，点通知才能弹窗") — it
-/// presents fresh, against the then-current host, when the
-/// notification/banner is tapped. The old flow queued the card
-/// against the pre-background host; when that page was gone by
-/// tap time, Install dismissed the card and handed off to a
-/// dead host, doing nothing.
+/// identifier: [presentBlock, discardBlock, token, createdAt].
+/// A backgrounded download's confirm/error card presents only on
+/// notification tap (Hui 2026-12-20), fresh against the current
+/// host. Records also persist (defaults, not config backup) so a
+/// tap after process death reconstructs the outcome from the
+/// archive instead of doing nothing. Pending expires after
+/// LCUpdaterPendingDownloadOutcomeLifetime: a dismissed
+/// notification must not leak backup protection or pop stale.
+static NSString * const kPendingDownloadOutcomesKey =
+    @"LCAppUpdaterPendingDownloadOutcomes";
+
+static NSMutableDictionary<NSString *, NSDictionary *> *
+LCUpdaterPersistedPendingOutcomes(void) {
+    NSDictionary *stored = [[NSUserDefaults standardUserDefaults]
+        dictionaryForKey:kPendingDownloadOutcomesKey];
+    return stored ? [stored mutableCopy] : [NSMutableDictionary dictionary];
+}
+static void LCUpdaterSavePersistedPendingOutcomes(
+    NSDictionary *records) {
+    NSUserDefaults *defaults = [NSUserDefaults standardUserDefaults];
+    if (records.count) {
+        [defaults setObject:records forKey:kPendingDownloadOutcomesKey];
+    } else {
+        [defaults removeObjectForKey:kPendingDownloadOutcomesKey];
+    }
+}
+static void LCUpdaterReleasePersistedBackup(NSDictionary *record) {
+    NSString *backupPath = record[@"backupPath"];
+    if ([backupPath isKindOfClass:[NSString class]] &&
+        backupPath.length) {
+        [[LCUpdaterAppDownloadManager sharedManager]
+            releasePreUpdateBackupAtPath:backupPath
+                             designation:record[@"backupDesignation"]];
+    }
+}
+static NSMutableDictionary<NSString *, NSArray *> *
+LCUpdaterPendingDownloadOutcomes(void);
+static void LCUpdaterSweepExpiredPendingOutcomes(void) {
+    NSTimeInterval now = [NSDate date].timeIntervalSince1970;
+    NSMutableDictionary *pending = LCUpdaterPendingDownloadOutcomes();
+    for (NSString *identifier in [pending.allKeys copy]) {
+        NSArray *entry = pending[identifier];
+        NSTimeInterval created = entry.count > 3
+            ? [entry[3] doubleValue] : 0;
+        if (LCUpdaterPendingDownloadOutcomeExpired(created, now)) {
+            [pending removeObjectForKey:identifier];
+            void (^discard)(void) = entry.count > 1 ? entry[1] : nil;
+            if (discard) { discard(); }
+        }
+    }
+    NSMutableDictionary *records = LCUpdaterPersistedPendingOutcomes();
+    BOOL changed = NO;
+    for (NSString *identifier in [records.allKeys copy]) {
+        NSDictionary *record = records[identifier];
+        if (pending[identifier]) { continue; }
+        if (LCUpdaterPendingDownloadOutcomeExpired(
+                [record[@"createdAt"] doubleValue], now)) {
+            [records removeObjectForKey:identifier];
+            changed = YES;
+            LCUpdaterReleasePersistedBackup(record);
+        }
+    }
+    if (changed) { LCUpdaterSavePersistedPendingOutcomes(records); }
+}
+/// Reconstruct an outcome after process death from its record.
+static void LCUpdaterPresentPersistedPendingOutcome(
+    NSDictionary *record) {
+    NSString *appName = record[@"appName"];
+    NSString *version = record[@"version"];
+    NSString *bundleIdentifier = record[@"bundleIdentifier"];
+    NSString *archivePath = record[@"archivePath"];
+    BOOL success = [record[@"success"] boolValue];
+    UIViewController *host = LCUpdaterHostTopViewController();
+    if (success && [archivePath isKindOfClass:[NSString class]] &&
+        [[NSFileManager defaultManager] fileExistsAtPath:archivePath]) {
+        LCUpdaterConfirmInstallQueued(host, YES, appName, nil,
+            version, nil, nil,
+            LCLocalized(@"Install"), nil, nil, archivePath,
+            bundleIdentifier, nil, NO, version, nil, nil, NO,
+            ^(NSString *actualBundleIdentifier) {
+                NSString *handoffBundle =
+                    actualBundleIdentifier.length
+                        ? actualBundleIdentifier : bundleIdentifier;
+                [[LCUpdaterAppDownloadManager sharedManager]
+                    beginInstallHandoffForPath:archivePath
+                              bundleIdentifier:handoffBundle
+                                 targetVersion:version
+                                   targetBuild:nil
+                                    backupPath:record[@"backupPath"]
+                             backupDesignation:
+                                 record[@"backupDesignation"]];
+                LCDismissAndInstall(
+                    LCUpdaterHostTopViewController() ?: host,
+                    [NSURL fileURLWithPath:archivePath],
+                    handoffBundle, version, nil);
+            }, ^{
+                LCUpdaterReleasePersistedBackup(record);
+            });
+        return;
+    }
+    NSString *message = record[@"message"];
+    if (![message isKindOfClass:[NSString class]] ||
+        !message.length) {
+        message = success
+            ? LCLocalized(@"The downloaded file is no longer available. It may have been cleaned up in Settings > Download Manager.")
+            : LCLocalized(@"Download Failed");
+    }
+    LCUpdaterReleasePersistedBackup(record);
+    UIAlertController *card = [UIAlertController
+        alertControllerWithTitle:success
+            ? LCLocalized(@"Download Failed")
+            : LCLocalizedFormat(@"%@ Download Failed",
+                                appName ?: @"")
+                         message:message
+                  preferredStyle:UIAlertControllerStyleAlert];
+    [card addAction:[UIAlertAction
+        actionWithTitle:LCLocalized(@"OK")
+                  style:UIAlertActionStyleDefault handler:nil]];
+    LCUpdaterPresentResult(host, card);
+}
 static NSMutableDictionary<NSString *, NSArray *> *
 LCUpdaterPendingDownloadOutcomes(void) {
     static NSMutableDictionary<NSString *, NSArray *> *pending;
@@ -5055,34 +5188,53 @@ LCUpdaterPendingDownloadOutcomes(void) {
         pending = [NSMutableDictionary dictionary];
         LCUpdaterSetDownloadNotificationTapHandler(
             ^(NSString *identifier) {
+            LCUpdaterSweepExpiredPendingOutcomes();
             NSArray *entry =
                 LCUpdaterPendingDownloadOutcomes()[identifier];
-            if (!entry) {
-                // Stale notification (relaunch, or already
-                // resolved): the archive stays in Downloads.
-                LCUpdaterLog(@"Download notification tap with no "
-                             @"pending outcome: %@", identifier);
+            NSMutableDictionary *records =
+                LCUpdaterPersistedPendingOutcomes();
+            NSDictionary *record = records[identifier];
+            if (record) {
+                [records removeObjectForKey:identifier];
+                LCUpdaterSavePersistedPendingOutcomes(records);
+            }
+            if (entry) {
+                [LCUpdaterPendingDownloadOutcomes()
+                    removeObjectForKey:identifier];
+                void (^present)(void) = entry[0];
+                if (present) { present(); }
                 return;
             }
-            [LCUpdaterPendingDownloadOutcomes()
-                removeObjectForKey:identifier];
-            void (^present)(void) = entry[0];
-            if (present) { present(); }
+            if (record &&
+                !LCUpdaterPendingDownloadOutcomeExpired(
+                    [record[@"createdAt"] doubleValue],
+                    [NSDate date].timeIntervalSince1970)) {
+                LCUpdaterPresentPersistedPendingOutcome(record);
+                return;
+            }
+            if (record) { LCUpdaterReleasePersistedBackup(record); }
+            LCUpdaterLog(@"Download notification tap with no "
+                         @"pending outcome: %@", identifier);
         });
     });
     return pending;
 }
+/// Register the tap handler + sweep at overlay install, so a
+/// notification tap after relaunch is handled even before any
+/// new download flow runs.
+static void LCUpdaterRegisterPendingDownloadOutcomes(void) {
+    (void)LCUpdaterPendingDownloadOutcomes();
+    LCUpdaterSweepExpiredPendingOutcomes();
+}
 
-/// Present a download outcome now (foreground download), or —
-/// for a backgrounded download — park it behind its completion
-/// notification and present only on tap. If the notification
-/// cannot be posted (permission denied/off), present in-app
-/// immediately instead of stranding the outcome. `discard`
-/// runs only if a newer outcome for the same app replaces this
-/// pending one (e.g. releasing its backup protection).
+/// Present now (foreground), or park behind the completion
+/// notification (backgrounded). Unpostable notification falls
+/// back to in-app presentation. `record` carries archive/backup
+/// facts for post-relaunch reconstruction.
 static void LCUpdaterGateDownloadOutcome(
     BOOL backgrounded, NSString *appName, NSString *version,
     NSString *bundleIdentifier, BOOL success, NSString *message,
+    NSDictionary *record,
     void (^present)(void), void (^discard)(void)) {
     if (!backgrounded ||
         !LCUpdaterShouldNotifyDownloadOutcome(
@@ -5092,28 +5244,44 @@ static void LCUpdaterGateDownloadOutcome(
         if (present) { present(); }
         return;
     }
+    LCUpdaterSweepExpiredPendingOutcomes();
     NSString *identifier = LCUpdaterDownloadNotificationIdentifier(
-        bundleIdentifier, appName);
+        bundleIdentifier, appName, version);
     NSMutableDictionary<NSString *, NSArray *> *pending =
         LCUpdaterPendingDownloadOutcomes();
     NSArray *replaced = pending[identifier];
     if (replaced) {
-        void (^oldDiscard)(void) = replaced[1];
+        void (^oldDiscard)(void) = replaced.count > 1
+            ? replaced[1] : nil;
         if (oldDiscard) { oldDiscard(); }
     }
     NSString *token = [NSUUID UUID].UUIDString;
-    pending[identifier] = @[present ?: ^{}, discard ?: ^{}, token];
+    NSTimeInterval created = [NSDate date].timeIntervalSince1970;
+    pending[identifier] = @[present ?: ^{}, discard ?: ^{}, token,
+                            @(created)];
+    NSMutableDictionary *fullRecord =
+        [NSMutableDictionary dictionaryWithDictionary:record ?: @{}];
+    fullRecord[@"appName"] = appName ?: @"";
+    fullRecord[@"version"] = version ?: @"";
+    fullRecord[@"bundleIdentifier"] = bundleIdentifier ?: @"";
+    fullRecord[@"success"] = @(success);
+    fullRecord[@"message"] = message ?: @"";
+    fullRecord[@"createdAt"] = @(created);
+    NSMutableDictionary *records = LCUpdaterPersistedPendingOutcomes();
+    records[identifier] = fullRecord;
+    LCUpdaterSavePersistedPendingOutcomes(records);
     LCUpdaterPostDownloadNotification(appName, version,
         bundleIdentifier, success, message, ^(BOOL posted) {
         if (posted) {
             return; // presents on notification tap
         }
-        // No tappable notification: fall back to presenting
-        // in-app now (queued against the current host), unless
-        // a newer outcome already replaced this pending one.
         NSArray *entry = pending[identifier];
         if (entry.count > 2 && [entry[2] isEqualToString:token]) {
             [pending removeObjectForKey:identifier];
+            NSMutableDictionary *current =
+                LCUpdaterPersistedPendingOutcomes();
+            [current removeObjectForKey:identifier];
+            LCUpdaterSavePersistedPendingOutcomes(current);
             if (present) { present(); }
         }
     });
@@ -5144,7 +5312,15 @@ static void LCUpdaterDownloadThenInstallAttempt(
     LCUpdaterAppDownloadManager *manager =
         [LCUpdaterAppDownloadManager sharedManager];
     __weak typeof(host) weakHost = host;
+    if (!state.backgroundWorkHeld) {
+        state.backgroundWorkHeld = YES;
+        [manager beginBackgroundWork];
+    }
     void (^endFlow)(void) = ^{
+        if (state.backgroundWorkHeld) {
+            state.backgroundWorkHeld = NO;
+            [manager endBackgroundWork];
+        }
         if (state.flowEnded) {
             return;
         }
@@ -5156,9 +5332,11 @@ static void LCUpdaterDownloadThenInstallAttempt(
         }
     };
     BOOL (^tryFallback)(void) = ^BOOL {
+        // Host gone (backgrounded, page rebuilt) must not skip
+        // fallback: the attempt runs host-less in background.
         UIViewController *controller =
             weakHost ?: LCUpdaterHostTopViewController();
-        if (!controller || state.flowEnded) {
+        if (state.flowEnded) {
             return NO;
         }
         LCUpdaterFallbackCandidate *candidate =
@@ -5215,7 +5393,7 @@ static void LCUpdaterDownloadThenInstallAttempt(
         // before. Built inside the block so a tapped card is
         // fresh against the then-current host.
         LCUpdaterGateDownloadOutcome(state.backgrounded, appName,
-            state.attemptToVersion, bundleIdentifier, NO, shown, ^{
+            state.attemptToVersion, bundleIdentifier, NO, shown, nil, ^{
             UIAlertController *failed = [UIAlertController
                 alertControllerWithTitle:title
                                  message:shown
@@ -5312,8 +5490,9 @@ static void LCUpdaterDownloadThenInstallAttempt(
     // and the archived-verify-failure path (S1: a corrupt archive is
     // deleted and re-downloaded instead of installed).
     void (^startDownload)(void) = ^{
-        UIViewController *controller = weakHost;
-        if (!controller) {
+        UIViewController *controller =
+            weakHost ?: LCUpdaterHostTopViewController();
+        if (!controller && !state.backgrounded) {
             endFlow();
             LCUpdaterReleaseFlowBackup(state);
             return;
@@ -5483,6 +5662,10 @@ static void LCUpdaterDownloadThenInstallAttempt(
                                 state.backgrounded, appName, toVersion,
                                 bundleIdentifier, !blocked,
                                 blocked ? LCLocalized(@"Install is blocked because this IPA does not match the listing.") : nil,
+                                @{@"archivePath": fileURL.path ?: @"",
+                                  @"backupPath": state.backupPath ?: @"",
+                                  @"backupDesignation":
+                                      state.backupDesignation ?: @""},
                                 presentConfirm, ^{
                                 LCUpdaterReleaseFlowBackup(state);
                             });
@@ -5491,7 +5674,7 @@ static void LCUpdaterDownloadThenInstallAttempt(
                 });
             }];
         }];
-        if (!state.backgrounded) {
+        if (!state.backgrounded && controller) {
             progressAlert = LCUpdaterPresentDownloadProgressAlert(controller, download);
         }
         progressAlert.onBackground = ^{
@@ -5545,7 +5728,9 @@ static void LCUpdaterDownloadThenInstallAttempt(
         };
         void (^presentArchivedConfirm)(void) = ^{
             LCUpdaterRefreshFlowBackupStatus(state);
-            LCUpdaterConfirmInstallQueued(weakHost, YES, appName, fromVersion,
+            LCUpdaterConfirmInstallQueued(
+                LCUpdaterHostTopViewController() ?: weakHost,
+                YES, appName, fromVersion,
                                     toVersion, version, sourceIdentity,
                                     confirmTitle, iconURL, iconImage, archived.path, bundleIdentifier,
                                     state.backupStatus, state.backupStatusWarning,
@@ -5582,8 +5767,24 @@ static void LCUpdaterDownloadThenInstallAttempt(
                             // the archive. No-confirmation installs
                             // hand off only when clean; any
                             // mismatch presents the confirm card.
-                            if (requiresConfirmation) {
-                                presentArchivedConfirm();
+                            if (requiresConfirmation ||
+                                state.backgrounded) {
+                                // Backgrounded fallback reuse must
+                                // not bypass the notification gate.
+                                LCUpdaterGateDownloadOutcome(
+                                    state.backgrounded, appName,
+                                    toVersion, bundleIdentifier, YES,
+                                    nil,
+                                    @{@"archivePath":
+                                          archived.path ?: @"",
+                                      @"backupPath":
+                                          state.backupPath ?: @"",
+                                      @"backupDesignation":
+                                          state.backupDesignation
+                                              ?: @""},
+                                    presentArchivedConfirm, ^{
+                                    LCUpdaterReleaseFlowBackup(state);
+                                });
                                 return;
                             }
                             LCUpdaterIPAIdentityVerdict verdict =
@@ -5603,7 +5804,16 @@ static void LCUpdaterDownloadThenInstallAttempt(
                             }
                             LCUpdaterLog(@"Install identity/size mismatch for %@, presenting confirm",
                                          bundleIdentifier ?: @"");
-                            presentArchivedConfirm();
+                            LCUpdaterGateDownloadOutcome(
+                                state.backgrounded, appName, toVersion,
+                                bundleIdentifier, YES, nil,
+                                @{@"archivePath": archived.path ?: @"",
+                                  @"backupPath": state.backupPath ?: @"",
+                                  @"backupDesignation":
+                                      state.backupDesignation ?: @""},
+                                presentArchivedConfirm, ^{
+                                LCUpdaterReleaseFlowBackup(state);
+                            });
                         });
                     });
                     return;
@@ -17522,6 +17732,7 @@ static void LCUpdaterStartPluginInstall(UIViewController *host,
     LCUpdaterDownloadProgressViewController *card =
         [[LCUpdaterDownloadProgressViewController alloc] init];
     card.manualTitle = @"LCAppUpdater";
+    card.cancelDismissesCardOnly = YES;
     card.manualVersion = info.version;
     if (!LCUpdaterBeginWaitingOperation(LCUpdaterFolderGuardKey(nil), card)) {
         UIAlertController *busy = [UIAlertController
@@ -21246,6 +21457,7 @@ typedef NS_ENUM(NSInteger, LCUpdaterSourceManageRow) {
     // hides it on other pages or while a modal is presented.
     [self startVisibilityTimer];
     LCUpdaterAttachFallbackGestures();
+    LCUpdaterRegisterPendingDownloadOutcomes();
 }
 
 - (void)buildPillInView:(UIView *)view {
@@ -22485,14 +22697,32 @@ static UIContextMenuConfiguration *LCUpdaterTweakSourceCopyMenu(LCUpdaterTweakSo
         if (item.isTweakLoader || item.isEnabled == enabled) continue;
         [targets addObject:item];
     }
+    // Enabling: only prechecked (non-guard-busy) targets may
+    // perform. A target excluded as guard-busy must not enable
+    // unchecked if its guard releases while the conflict card
+    // is up; it counts as failed and can be reselected.
+    NSArray<LCUpdaterTweakItem *> *performTargets = targets;
+    NSUInteger excludedBusy = 0;
+    if (enabled) {
+        NSMutableArray<LCUpdaterTweakItem *> *candidates =
+            [NSMutableArray array];
+        for (LCUpdaterTweakItem *item in targets) {
+            if (!LCUpdaterOperationGuardBusy(
+                    LCUpdaterFileGuardKey(item.relativePath))) {
+                [candidates addObject:item];
+            }
+        }
+        excludedBusy = targets.count - candidates.count;
+        performTargets = candidates;
+    }
     __weak typeof(self) weakSelf = self;
     void (^perform)(void) = ^{
         LCUpdaterTweaksViewController *controller = weakSelf;
         if (!controller) return;
         NSMutableArray<LCUpdaterTweakItem *> *changedItems =
             [NSMutableArray array];
-        NSUInteger failed = 0;
-        for (LCUpdaterTweakItem *item in targets) {
+        NSUInteger failed = excludedBusy;
+        for (LCUpdaterTweakItem *item in performTargets) {
             if (LCUpdaterOperationGuardBusy(
                     LCUpdaterFileGuardKey(item.relativePath))) {
                 failed++; // install/rollback/sign in flight on this file
@@ -22535,16 +22765,8 @@ static UIContextMenuConfiguration *LCUpdaterTweakSourceCopyMenu(LCUpdaterTweakSo
         // that would actually enable (not guard-busy) can
         // conflict. Cancel aborts the batch enable and keeps
         // the selection, so the user can adjust it.
-        NSMutableArray<LCUpdaterTweakItem *> *candidates =
-            [NSMutableArray array];
-        for (LCUpdaterTweakItem *item in targets) {
-            if (!LCUpdaterOperationGuardBusy(
-                    LCUpdaterFileGuardKey(item.relativePath))) {
-                [candidates addObject:item];
-            }
-        }
         NSArray<LCUpdaterTweakConflict *> *conflicts =
-            LCUpdaterConflictsForEnablingItems(candidates);
+            LCUpdaterConflictsForEnablingItems(performTargets);
         if (conflicts.count) {
             LCUpdaterConfirmEnableDespiteConflicts(
                 self, conflicts, perform, nil);

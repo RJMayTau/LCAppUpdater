@@ -152,10 +152,19 @@ static void LCUpdaterAddConflicts(
         conflict.existingPath = existing.relativePath;
         conflict.existingName = existing.displayName;
         conflict.kind = LCUpdaterTweakConflictDuplicateName;
+        conflict.existingIsEnabled = existing.isEnabled;
         [conflicts addObject:conflict];
     }
+    NSString *candidateAsset = LCUpdaterTrimmed(candidate.sourceAssetName).lowercaseString;
+    NSString *existingAsset = LCUpdaterTrimmed(existing.sourceAssetName).lowercaseString;
+    BOOL assetMatch = !candidateAsset.length || !existingAsset.length ||
+        [candidateAsset isEqualToString:existingAsset];
+    BOOL debSiblings = candidate.sourceIsDebPackage &&
+        existing.sourceIsDebPackage &&
+        ![candidateName isEqualToString:existingName];
     if (candidate.sourceIdentity.length &&
-        [candidate.sourceIdentity isEqualToString:existing.sourceIdentity]) {
+        [candidate.sourceIdentity isEqualToString:existing.sourceIdentity] &&
+        assetMatch && !debSiblings) {
         LCUpdaterTweakConflict *conflict =
             [[LCUpdaterTweakConflict alloc] init];
         conflict.candidatePath = candidate.relativePath;
@@ -163,6 +172,7 @@ static void LCUpdaterAddConflicts(
         conflict.existingPath = existing.relativePath;
         conflict.existingName = existing.displayName;
         conflict.kind = LCUpdaterTweakConflictSameSource;
+        conflict.existingIsEnabled = existing.isEnabled;
         [conflicts addObject:conflict];
     }
 }
