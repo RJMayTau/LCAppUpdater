@@ -18,7 +18,7 @@ int main(void){ @autoreleasepool{
   Expect(!LCUpdaterReleaseAliasDictionaryMatches(aliases,@"com.example.app",@"gh:owner/repo",@"1.2.8",@"7",assetA,@"1.1.5",@"42",now),@"newer tag not suppressed");
   Expect(!LCUpdaterReleaseAliasDictionaryMatches(aliases,@"com.example.app",@"gh:owner/repo",@"1.2.7",@"7",assetA,@"1.1.4",@"42",now),@"different installed not suppressed");
   Expect(!LCUpdaterReleaseAliasDictionaryMatches(aliases,@"com.example.app",@"gh:owner/repo",@"1.2.7",@"7",assetA,@"1.1.5",@"43",now),@"actual build mismatch");
-  Expect(!LCUpdaterReleaseAliasDictionaryMatches(aliases,@"com.example.app",@"gh:owner/repo",@"1.2.7",@"7",assetA,@"1.1.5",@"42",now+31*24*60*60),@"expired alias not suppressed");
+  Expect(LCUpdaterReleaseAliasDictionaryMatches(aliases,@"com.example.app",@"gh:owner/repo",@"1.2.7",@"7",assetA,@"1.1.5",@"42",now+365*24*60*60),@"alias does not expire into false update");
   Expect(!LCUpdaterReleaseAliasDictionaryMatches(nil,@"com.example.app",@"gh:owner/repo",@"1.2.7",nil,assetA,@"1.1.5",nil,now),@"nil aliases");
   // No asset identity: never records, never matches (legacy
   // records keyed without an asset fail closed).
@@ -36,7 +36,7 @@ int main(void){ @autoreleasepool{
   Expect(LCUpdaterReleaseAliasDictionaryMatches(repacked,@"com.example.app",@"gh:owner/repo",@"1.2.7",@"7",assetA,@"1.1.6",@"43",now+20*24*60*60),@"repack overwrites actual");
   Expect(!LCUpdaterReleaseAliasDictionaryMatches(repacked,@"com.example.app",@"gh:owner/repo",@"1.2.7",@"7",assetA,@"1.1.5",@"42",now+20*24*60*60),@"repack drops stale actual");
   Expect(LCUpdaterReleaseAliasDictionaryMatches(repacked,@"com.example.app",@"gh:owner/repo",@"1.2.7",@"7",assetA,@"1.1.6",@"43",now+31*24*60*60),@"repack extends expiry");
-  Expect(!LCUpdaterReleaseAliasDictionaryMatches(repacked,@"com.example.app",@"gh:owner/repo",@"1.2.7",@"7",assetA,@"1.1.6",@"43",now+51*24*60*60),@"extended expiry still expires");
+  Expect(LCUpdaterReleaseAliasDictionaryMatches(repacked,@"com.example.app",@"gh:owner/repo",@"1.2.7",@"7",assetA,@"1.1.6",@"43",now+51*24*60*60),@"repack alias persists");
   // Variant B records independently of variant A.
   NSDictionary *both=LCUpdaterReleaseAliasDictionaryRecording(
       aliases,@"com.example.app",@"gh:owner/repo",@"1.2.7",@"7",assetB,

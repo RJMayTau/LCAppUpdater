@@ -594,8 +594,14 @@ LCUpdaterBackupRetentionActionAfterInstall(NSUInteger keepCount,
 BOOL LCUpdaterPreUpdateBackupDesignationExpired(NSDate *designatedSince,
                                                 NSDate *handoffDate,
                                                 NSDate *now) {
-    if (handoffDate || !now) {
+    if (!now) {
         return NO;
+    }
+    if (handoffDate) {
+        // Handed-off but never confirmed (cancelled / signing
+        // failed / abandoned): protection cannot be forever.
+        return [now timeIntervalSinceDate:handoffDate] >
+            7 * 24 * 60 * 60;
     }
     if (!designatedSince) {
         // Our own designations always record the time; a flag

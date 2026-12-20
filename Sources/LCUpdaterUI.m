@@ -12283,9 +12283,11 @@ static void LCUpdaterInstallArchivedIPA(
             isRollbackArchive:archived
              installedVersion:installedVersion
                installedBuild:installedBuild];
+        NSString *displayVersion = archived.actualVersion.length
+            ? archived.actualVersion : archived.version;
         [cell configureTitle:archived.appName
                  versionFrom:nil
-                   versionTo:archived.version
+                   versionTo:displayVersion
                emphasizeNew:NO
                   secondary:nil
                      source:nil
@@ -12313,20 +12315,20 @@ static void LCUpdaterInstallArchivedIPA(
         [cell setActionAccessibilityLabel:rollback
             ? (archived.sourceLabel.length
                 ? LCLocalizedFormat(@"Roll back %@ to %@ from %@",
-                                   archived.appName, archived.version,
+                                   archived.appName, displayVersion,
                                    archived.sourceLabel)
                 : LCLocalizedFormat(@"Roll back %@ to %@",
-                                   archived.appName, archived.version))
+                                   archived.appName, displayVersion))
             : (archived.sourceLabel.length
                 ? LCLocalizedFormat(@"Install %@ %@ from %@",
-                                   archived.appName, archived.version,
+                                   archived.appName, displayVersion,
                                    archived.sourceLabel)
                 : LCLocalizedFormat(@"Install %@ %@", archived.appName,
                                     archived.version))];
         NSMutableArray<NSString *> *accessible =
             [NSMutableArray arrayWithObject:
                 [NSString stringWithFormat:@"%@ %@", archived.appName,
-                                           archived.version]];
+                                           displayVersion]];
         [accessible addObjectsFromArray:meta];
         cell.accessibilityLabel =
             [accessible componentsJoinedByString:@", "];
@@ -18777,6 +18779,7 @@ static NSDictionary<NSString *, Class> *LCConfigBackupWhitelist(void) {
             // state and stays out (a restored backup must not
             // suppress alerts this device never announced).
             LCUpdaterFollowedAppsDefaultsKey: [NSDictionary class],
+            @"LCAppUpdaterInstalledReleaseAliases": [NSDictionary class],
             LCUpdaterFollowBaselinesDefaultsKey: [NSDictionary class],
             // Legacy per-version ignores: accepted on restore so
             // old backups migrate to per-app ignores on read.
@@ -20301,8 +20304,11 @@ static NSArray<NSString *> *LCUpdaterDiagnosticsExactSecrets(void) {
               options:labels
         selectedIndex:(NSInteger)MIN(current, 3)
              onSelect:^(NSInteger index) {
-                 [[NSUserDefaults standardUserDefaults] setObject:@(index)
-                                                           forKey:LCUpdaterAppArchiveKeepCountDefaultsKey];
+                 NSUserDefaults *defaults =
+                     [NSUserDefaults standardUserDefaults];
+                 [defaults setObject:@(index)
+                              forKey:LCUpdaterAppArchiveKeepCountDefaultsKey];
+                 [defaults synchronize];
                  [[LCUpdaterAppDownloadManager sharedManager] pruneArchivesNow];
                  [weakSelf.tableView reloadData];
              }];

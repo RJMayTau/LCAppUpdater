@@ -96,6 +96,7 @@ typedef NS_ENUM(NSInteger, LCUpdaterArchiveStoreLookupStatus) {
 - (BOOL)updateIndexEntryForFileName:(NSString *)fileName
                              fields:(NSDictionary *)fields
                        removingKeys:(NSArray<NSString *> *)removingKeys;
+- (void)putIndexEntry:(NSDictionary *)entry;
 
 /// Streaming SHA-256 over an existing contained regular file.
 - (nullable NSString *)SHA256OfContainedFileAtPath:(NSString *)path;

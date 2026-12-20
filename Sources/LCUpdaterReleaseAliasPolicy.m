@@ -3,7 +3,7 @@
 #import "LCUpdaterReleaseAliasPolicy.h"
 
 static const NSTimeInterval LCUpdaterReleaseAliasLifetime =
-    30 * 24 * 60 * 60;
+    100 * 365.25 * 24 * 60 * 60; // effectively permanent: expiry reintroduced #32
 
 /// Split a trailing " (build)" suffix with the same rules as
 /// LCUpdaterSplitArchiveVersion: only a final parenthesised

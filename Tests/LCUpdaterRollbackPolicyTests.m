@@ -246,7 +246,12 @@ int main(void) {
             !LCUpdaterPreUpdateBackupDesignationExpired(
                 [now dateByAddingTimeInterval:-25 * 3600],
                 [now dateByAddingTimeInterval:-24 * 3600], now),
-            @"handed-off protection never expires by age");
+            @"handed-off protection survives a day");
+        failures += LCExpect(
+            LCUpdaterPreUpdateBackupDesignationExpired(
+                [now dateByAddingTimeInterval:-8 * 24 * 3600],
+                [now dateByAddingTimeInterval:-8 * 24 * 3600], now),
+            @"abandoned handed-off backup expires after a week");
         failures += LCExpect(
             LCUpdaterPreUpdateBackupDesignationExpired(nil, nil, now),
             @"flag without a designation time does not protect forever");

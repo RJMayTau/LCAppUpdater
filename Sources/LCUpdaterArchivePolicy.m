@@ -800,7 +800,18 @@ BOOL LCUpdaterInstallHandoffSucceeded(
 
 NSString *LCUpdaterObservedInstalledBundleIdentifier(id infoBundleIdentifier,
                                                      NSDictionary *lcAppInfo) {
-    (void)lcAppInfo;
+    // Unify with installed scan: under doUseLCBundleId the
+    // Info.plist ID is LC-rewritten; original ID is identity.
+    if ([lcAppInfo[@"doUseLCBundleId"]
+            respondsToSelector:@selector(boolValue)] &&
+        [lcAppInfo[@"doUseLCBundleId"] boolValue]) {
+        id original = lcAppInfo[@"LCOrignalBundleIdentifier"];
+        if ([original isKindOfClass:[NSString class]]) {
+            NSString *bundle =
+                LCUpdaterTrimmedBundleID((NSString *)original);
+            if (bundle.length) return bundle;
+        }
+    }
     if (![infoBundleIdentifier isKindOfClass:[NSString class]]) {
         return nil;
     }
