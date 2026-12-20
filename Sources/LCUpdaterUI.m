@@ -5119,7 +5119,19 @@ static void LCUpdaterDownloadThenInstallWithOptions(UIViewController *host,
                     isEqualToString:@"api.github.com"],
             state.isRollbackDownload,
             state.backupPath.length > 0,
-            version.assetSHA256.length > 0)) {
+            version.assetSHA256.length > 0,
+            version.isGitHub,
+            !fromVersion.length ||
+                (LCUpdaterInstallReplacesInstalledVersionBuild(
+                     fromVersion, state.fromBuildVersion,
+                     version.version, version.buildVersion) &&
+                 !state.isRollbackDownload &&
+                 LCCompareVersions(version.version, fromVersion) !=
+                     NSOrderedAscending),
+            [directURL.query.lowercaseString
+                containsString:@"udid="] ||
+                [directURL.query.lowercaseString
+                    containsString:@"code="])) {
         void (^releaseGuard)(void) = ^{
             NSMutableDictionary<NSString *, NSString *> *flights =
                 LCUpdaterDownloadInstallInFlight();
@@ -5145,7 +5157,8 @@ static void LCUpdaterDownloadThenInstallWithOptions(UIViewController *host,
         LCUpdaterConfirmInstallQueued(
             host, YES, appName, fromVersion, toVersion, version,
             sourceIdentity, confirmTitle, iconURL, iconImage,
-            nil, bundleIdentifier, nil, NO,
+            nil, bundleIdentifier, state.backupStatus,
+            state.backupStatusWarning,
             version.version, version.buildVersion, version.size,
             NO, state.fromBuildVersion,
             LCLocalized(@"Confirm to let LiveContainer download and install it directly; nothing is kept in Download Manager."),

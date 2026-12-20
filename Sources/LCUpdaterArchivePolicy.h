@@ -368,14 +368,22 @@ FOUNDATION_EXPORT BOOL LCUpdaterKeepZeroShouldPruneArchive(
 /// for an allowed https URL, never for a rollback download
 /// (strict identity), a protected pre-update backup (its
 /// release needs the archive flow), or a SHA-256 asset (LC
-/// would not verify it). Locked sources have no download URL
+/// would not verify it), a GitHub asset (#32 alias recording
+/// needs the archive flow; private assets need the token), a
+/// declared version not strictly newer than installed (equal/
+/// unknown direction needs actual-identity checks and the
+/// speculative backup hold), or a URL carrying udid/code
+/// query credentials. Locked sources have no download URL
 /// and fail the https check upstream.
 FOUNDATION_EXPORT BOOL LCUpdaterKeepZeroDirectHandoffEligible(
     NSUInteger keepCount,
     BOOL httpsURL,
     BOOL isRollbackDownload,
     BOOL backupProtected,
-    BOOL hasSHA256);
+    BOOL hasSHA256,
+    BOOL isGitHub,
+    BOOL declaredStrictlyNewerOrFresh,
+    BOOL hasSensitiveQuery);
 
 FOUNDATION_EXPORT BOOL LCUpdaterKeepZeroFinishedHandoffShouldDelete(
     NSUInteger keepCount,

@@ -1620,17 +1620,23 @@ int main(void) {
             @"keep-0 finished handoff deletes unproven/ambiguous");
         failures += LCExpect(
             LCUpdaterKeepZeroDirectHandoffEligible(
-                0, YES, NO, NO, NO) &&
+                0, YES, NO, NO, NO, NO, YES, NO) &&
             !LCUpdaterKeepZeroDirectHandoffEligible(
-                1, YES, NO, NO, NO) &&
+                1, YES, NO, NO, NO, NO, YES, NO) &&
             !LCUpdaterKeepZeroDirectHandoffEligible(
-                0, NO, NO, NO, NO) &&
+                0, NO, NO, NO, NO, NO, YES, NO) &&
             !LCUpdaterKeepZeroDirectHandoffEligible(
-                0, YES, YES, NO, NO) &&
+                0, YES, YES, NO, NO, NO, YES, NO) &&
             !LCUpdaterKeepZeroDirectHandoffEligible(
-                0, YES, NO, YES, NO) &&
+                0, YES, NO, YES, NO, NO, YES, NO) &&
             !LCUpdaterKeepZeroDirectHandoffEligible(
-                0, YES, NO, NO, YES),
+                0, YES, NO, NO, YES, NO, YES, NO) &&
+            !LCUpdaterKeepZeroDirectHandoffEligible(
+                0, YES, NO, NO, NO, YES, YES, NO) &&
+            !LCUpdaterKeepZeroDirectHandoffEligible(
+                0, YES, NO, NO, NO, NO, NO, NO) &&
+            !LCUpdaterKeepZeroDirectHandoffEligible(
+                0, YES, NO, NO, NO, NO, YES, YES),
             @"keep-0 direct handoff eligibility guards");
     }
 
