@@ -9,6 +9,29 @@ Chinese, kept in the language they were originally written in.
 ## Unreleased (development) / 未发布（开发版）
 
 - Latest stable release: 1.5.23.
+- **1.5.24-beta.9** — EN: Tweak downloads and updates now use
+  the same progress ring as app downloads (indeterminate
+  quarter arc starting at 12 o'clock) instead of a spinner;
+  tweak imports too. Enabling a tweak now warns first when it
+  conflicts with an already-enabled tweak in an overlapping
+  scope — same name (would inject twice) or same update
+  source — with Enable Anyway / Cancel; batch enable shows
+  one aggregated card. 中文：插件下载/更新改用与应用下载相同
+  的进度圆圈（不确定态四分之一弧、从 12 点起弧），不再是转
+  圈等待卡；插件导入同样。启用插件前新增冲突预检：与重叠
+  范围内已启用的插件同名（会重复注入）或更新源相同时先
+  弹窗警告，可选「仍要启用」/「取消」；批量启用合并为一
+  张卡。Also: a backgrounded download's install-confirm /
+  error card now presents on notification tap (foreground
+  banner tap included), built fresh against the current host
+  instead of auto-popping on return bound to the pre-
+  background page — tapping Install on that stale card did
+  nothing when the page was gone. No notification permission
+  falls back to presenting in-app. 中文：后台下载完成后的
+  安装确认/错误卡改为点通知（前台横幅同样）才弹出，并按
+  当前页面新建，不再回到前台自动弹出且绑定后台前的旧页
+  面——旧页面已消失时点「安装」毫无反应。无通知权限时回
+  退为应用内直接弹出。
 - **1.5.24-beta.8** — EN: Background downloads. The download
   dialog gains a Download in Background button: the card
   dismisses, the download keeps running (progress, pause and

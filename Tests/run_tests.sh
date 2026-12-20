@@ -311,3 +311,10 @@ xcrun clang -fobjc-arc -framework Foundation -I "$ROOT/Sources" \
   "$ROOT/Sources/LCUpdaterBackgroundDownloadPolicy.m" \
   "$ROOT/Tests/LCUpdaterBackgroundDownloadPolicyTests.m" -o "$BG_OUT"
 "$BG_OUT"
+
+TWEAK_CONFLICT_OUT="${TMPDIR:-/tmp}/lcappupdater-tweak-conflict-policy-tests"
+xcrun clang -fobjc-arc -framework Foundation -I "$ROOT/Sources" \
+  "$ROOT/Sources/LCUpdaterTweakConflictPolicy.m" \
+  "$ROOT/Tests/LCUpdaterTweakConflictPolicyTests.m" \
+  -o "$TWEAK_CONFLICT_OUT"
+"$TWEAK_CONFLICT_OUT"

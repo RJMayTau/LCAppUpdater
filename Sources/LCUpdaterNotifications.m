@@ -91,6 +91,14 @@ void LCUpdaterSetNotifyUpdatesEnabled(BOOL enabled) {
         forKey:LCUpdaterNotifyUpdatesDefaultsKey];
 }
 
+static void (^kDownloadNotificationTapHandler)(NSString *);
+
+void LCUpdaterSetDownloadNotificationTapHandler(
+    void (^handler)(NSString *identifier)) {
+    kDownloadNotificationTapHandler = [handler copy];
+    LCUpdaterInstallUpdateNotificationDelegate();
+}
+
 /// Foreground presentation: without a delegate, iOS suppresses
 /// banners while LiveContainer is in the foreground, so an update
 /// alert scheduled from a foreground check was invisible. This
@@ -142,12 +150,33 @@ void LCUpdaterSetNotifyUpdatesEnabled(BOOL enabled) {
 - (void)userNotificationCenter:(UNUserNotificationCenter *)center
     didReceiveNotificationResponse:(UNNotificationResponse *)response
              withCompletionHandler:(void (^)(void))completionHandler {
+    NSString *identifier = response.notification.request.identifier;
+    BOOL downloadTap =
+        [identifier hasPrefix:@"LCAppUpdater.download."] &&
+        [response.actionIdentifier
+            isEqualToString:UNNotificationDefaultActionIdentifier];
+    if (downloadTap && kDownloadNotificationTapHandler) {
+        // Present the pending outcome card now, on the tap —
+        // the card is built fresh against the current host, so
+        // no stale host/action target from before backgrounding
+        // is involved. Still chain the host delegate below.
+        void (^handler)(NSString *) = kDownloadNotificationTapHandler;
+        dispatch_async(dispatch_get_main_queue(), ^{
+            handler(identifier);
+        });
+    }
     id<UNUserNotificationCenterDelegate> host = self.hostDelegate;
     if ([host respondsToSelector:
             @selector(userNotificationCenter:didReceiveNotificationResponse:withCompletionHandler:)]) {
+        __block BOOL completed = NO;
         [host userNotificationCenter:center
             didReceiveNotificationResponse:response
-                     withCompletionHandler:completionHandler];
+                     withCompletionHandler:^{
+            if (!completed) {
+                completed = YES;
+                completionHandler();
+            }
+        }];
         return;
     }
     completionHandler();
@@ -244,11 +273,12 @@ void LCUpdaterPostDownloadNotification(NSString *appName,
                                        NSString *version,
                                        NSString *bundleIdentifier,
                                        BOOL success,
-                                       NSString *message) {
+                                       NSString *message,
+                                       void (^completion)(BOOL posted)) {
     if (![NSThread isMainThread]) {
         dispatch_async(dispatch_get_main_queue(), ^{
             LCUpdaterPostDownloadNotification(appName, version,
-                bundleIdentifier, success, message);
+                bundleIdentifier, success, message, completion);
         });
         return;
     }
@@ -258,12 +288,23 @@ void LCUpdaterPostDownloadNotification(NSString *appName,
     // and suspension here would lose the notification.
     __block UIBackgroundTaskIdentifier task =
         UIBackgroundTaskInvalid;
-    void (^endTask)(void) = ^{
+    __block BOOL finished = NO;
+    void (^finish)(BOOL) = ^(BOOL posted) {
+        if (finished) {
+            return;
+        }
+        finished = YES;
         if (task != UIBackgroundTaskInvalid) {
             [[UIApplication sharedApplication] endBackgroundTask:task];
             task = UIBackgroundTaskInvalid;
         }
+        if (completion) {
+            dispatch_async(dispatch_get_main_queue(), ^{
+                completion(posted);
+            });
+        }
     };
+    void (^endTask)(void) = ^{ finish(NO); };
     task = [[UIApplication sharedApplication]
         beginBackgroundTaskWithName:@"LCAppUpdater.DownloadNotify"
         expirationHandler:^{ endTask(); }];
@@ -273,7 +314,7 @@ void LCUpdaterPostDownloadNotification(NSString *appName,
         [center getNotificationSettingsWithCompletionHandler:
             ^(UNNotificationSettings *settings) {
             if (!LCUpdaterNotificationSettingsArePresentable(settings)) {
-                endTask();
+                finish(NO);
                 return;
             }
             UNMutableNotificationContent *content =
@@ -292,6 +333,8 @@ void LCUpdaterPostDownloadNotification(NSString *appName,
             NSString *identifier =
                 LCUpdaterDownloadNotificationIdentifier(bundleIdentifier,
                                                         appName);
+            content.userInfo = @{@"LCAppUpdaterDownloadIdentifier":
+                                     identifier};
             UNNotificationRequest *request = [UNNotificationRequest
                 requestWithIdentifier:identifier
                               content:content
@@ -302,7 +345,7 @@ void LCUpdaterPostDownloadNotification(NSString *appName,
                     LCUpdaterLog(@"Download notification failed: %@",
                                  LCUpdaterLocalizedErrorMessage(error));
                 }
-                endTask();
+                finish(error == nil);
             }];
         }];
     };
@@ -319,7 +362,7 @@ void LCUpdaterPostDownloadNotification(NSString *appName,
                 if (granted) {
                     post();
                 } else {
-                    endTask();
+                    finish(NO);
                 }
             });
             return;

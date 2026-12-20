@@ -51,17 +51,29 @@ void LCUpdaterUpdateNotificationAuthorization(
 void LCUpdaterRequestUpdateNotificationPermission(
     void (^completion)(BOOL granted));
 
+/// Handler for taps on download completion/failure
+/// notifications, called on the main queue with the request
+/// identifier. The UI registers it once and presents the
+/// pending confirm/error card from it: a backgrounded
+/// download's outcome card is presented on notification tap,
+/// never auto-popped when LiveContainer returns to the
+/// foreground (Hui 2026-12-20).
+void LCUpdaterSetDownloadNotificationTapHandler(
+    void (^ _Nullable handler)(NSString *identifier));
+
 /// Post a download completion/failure notification (background
 /// downloads only; the caller gates on the user having
-/// backgrounded the dialog). No-op without presentable
-/// permission — the in-app confirm/alert still presents.
-/// Tapping it foregrounds LiveContainer, where that confirm/
-/// alert is already waiting. Main queue.
+/// backgrounded the dialog). Completion (main queue) reports
+/// whether it was actually posted: without presentable
+/// permission it is not, and the caller then presents the
+/// outcome card in-app instead of stranding it behind a
+/// notification nobody can tap.
 void LCUpdaterPostDownloadNotification(NSString *appName,
                                        NSString * _Nullable version,
                                        NSString * _Nullable bundleIdentifier,
                                        BOOL success,
-                                       NSString * _Nullable message);
+                                       NSString * _Nullable message,
+                                       void (^ _Nullable completion)(BOOL posted));
 
 /// Note that a background check leg (app refresh, tweak check, or
 /// plugin check) completed. Calls are coalesced with a ~3s
