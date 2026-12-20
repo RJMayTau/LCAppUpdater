@@ -57,13 +57,13 @@ typedef NS_ENUM(NSInteger, LCUpdaterTweakConflictKind) {
 /// case-insensitively with any github.com prefix / ".git" suffix
 /// stripped; URLs compare with scheme and host lowercased.
 /// Returns nil when kind or its repo/URL is empty.
-nullable NSString *LCUpdaterTweakConflictSourceIdentity(
-    nullable NSString *kind, nullable NSString *repo,
-    nullable NSString *urlString);
+NSString * _Nullable LCUpdaterTweakConflictSourceIdentity(
+    NSString * _Nullable kind, NSString * _Nullable repo,
+    NSString * _Nullable urlString);
 
 /// Display name normalized for duplicate detection: trimmed,
 /// ".disabled" suffix stripped, lowercased.
-NSString *LCUpdaterTweakConflictNormalizedName(nullable NSString *displayName);
+NSString *LCUpdaterTweakConflictNormalizedName(NSString * _Nullable displayName);
 
 /// Whether two tweak relative paths can be injected into the
 /// same process: either is global (no folder), or both live in

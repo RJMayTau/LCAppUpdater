@@ -2,15 +2,6 @@
 # Build LCAppUpdater.dylib for iOS arm64. Requires Xcode and the iPhoneOS SDK.
 set -eu
 
-# TEMP-DIAG: surface compiler/test errors as annotations.
-if [ -z "${LC_DIAG:-}" ]; then
-  LC_DIAG=1; export LC_DIAG
-  code=0
-  out=$(sh "$0" "$@" 2>&1) || code=$?
-  printf '%s\n' "$out"
-  printf '%s\n' "$out" | grep -E "error:|FAIL:|tests failed|Undefined symbols" | head -30 | while IFS= read -r l; do echo "::error::$l"; done
-  exit $code
-fi
 
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
