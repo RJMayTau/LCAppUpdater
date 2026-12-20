@@ -6,9 +6,25 @@ Chinese, kept in the language they were originally written in.
 
 [English README](README.md) · [简体中文 README](README.zh-CN.md)
 
-## Unreleased (development) / 未发布（开发版）
+## v1.5.24 — Follow alerts, multi-thread & background downloads / 关注提醒、多线程与后台下载
 
-- Latest stable release: 1.5.23.
+> Formal release consolidating 1.5.24-beta.1 to beta.10: language
+> consistency fixes and a unified GitHub import entry (IPA source or
+> tweak repo auto-detected); Tweaks Select floating action bar;
+> fallback-source retry on download failure, pre-update backup with
+> one-tap rollback, changelog keyword highlighting, redacted
+> diagnostics export and a storage cleanup page; Follow app with
+> priority update alerts; encrypted-source Unlock hardening with
+> UDID-only recovery and persistence; app detail file size, download
+> ring starting exactly at 12 o'clock, per-source search/sort;
+> synthetic bundle-ID/size mismatch warn-and-allow for encrypted
+> sources; multi-threaded Range downloads with automatic fallback;
+> background downloads with completion notifications (tap to
+> confirm); tweak download ring and conflict precheck; swipe
+> left/right on Sources/Installed to switch source/filter.
+
+正式版变更（经 1.5.24-beta.1 至 beta.10 迭代，最新在前）：
+
 - **1.5.24-beta.10** — EN: Swipe left/right on the Sources
   and Installed lists to switch pills (All + each source /
   status filters), wrapping at both ends; the pill bar
