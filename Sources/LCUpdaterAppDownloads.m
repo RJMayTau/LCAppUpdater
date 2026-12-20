@@ -28,6 +28,7 @@
 // Copyright (c) 2026 LCAppUpdater contributors. MIT License.
 
 #import "LCUpdaterAppDownloads.h"
+#import <UIKit/UIKit.h>
 #import "LCUpdaterDownloadSpeedPolicy.h"
 #import "LCUpdaterRangeDownloadPolicy.h"
 #import "LCUpdaterArchivePolicy.h"
@@ -654,6 +655,12 @@ static NSError *LCUpdaterDownloadCancelledError(void); // defined with the deleg
 /// alive without a 1-second archive scan for hours.
 @property (nonatomic, assign) NSTimeInterval desiredReconcileInterval;
 @property (nonatomic, strong) LCUpdaterArchiveStore *archiveStore;
+/// Background task held while any download is actively
+/// downloading, so backgrounding LiveContainer does not
+/// suspend a background download mid-flight (system grants
+/// a bounded window; expiry just ends the task).
+@property (nonatomic, assign) UIBackgroundTaskIdentifier downloadBackgroundTask;
+@property (nonatomic, assign) BOOL downloadBackgroundTaskHeld;
 - (nullable LCUpdaterArchiveIdentity *)identityForRequest:(LCUpdaterAppDownloadRequest *)request;
 - (nullable LCUpdaterArchiveIdentity *)identityForDownload:(LCUpdaterAppDownload *)download;
 - (nullable NSString *)provenanceKeyForIdentity:(nullable LCUpdaterArchiveIdentity *)identity;
@@ -2077,8 +2084,44 @@ willPerformHTTPRedirection:(NSHTTPURLResponse *)response
 #pragma mark - Downloads
 
 - (void)postChangeNotification {
+    [self syncDownloadBackgroundTask];
     dispatch_async(dispatch_get_main_queue(), ^{
         [[NSNotificationCenter defaultCenter] postNotificationName:LCUpdaterAppDownloadsDidChangeNotification object:nil];
+    });
+}
+/// Main-queue state sync: hold a background task while any
+/// download is in the downloading state, release otherwise.
+- (void)syncDownloadBackgroundTask {
+    dispatch_async(dispatch_get_main_queue(), ^{
+        BOOL active = NO;
+        for (LCUpdaterAppDownload *download in [self allDownloads]) {
+            if (download.state == LCUpdaterAppDownloadStateDownloading) {
+                active = YES;
+                break;
+            }
+        }
+        UIApplication *app = [UIApplication sharedApplication];
+        if (active && !self.downloadBackgroundTaskHeld) {
+            __weak typeof(self) weakSelf = self;
+            self.downloadBackgroundTask = [app
+                beginBackgroundTaskWithName:@"LCAppUpdater.Download"
+                expirationHandler:^{
+                    LCUpdaterAppDownloadManager *manager = weakSelf;
+                    if (manager && manager.downloadBackgroundTaskHeld) {
+                        manager.downloadBackgroundTaskHeld = NO;
+                        [app endBackgroundTask:
+                            manager.downloadBackgroundTask];
+                        manager.downloadBackgroundTask =
+                            UIBackgroundTaskInvalid;
+                    }
+                }];
+            self.downloadBackgroundTaskHeld =
+                self.downloadBackgroundTask != UIBackgroundTaskInvalid;
+        } else if (!active && self.downloadBackgroundTaskHeld) {
+            self.downloadBackgroundTaskHeld = NO;
+            [app endBackgroundTask:self.downloadBackgroundTask];
+            self.downloadBackgroundTask = UIBackgroundTaskInvalid;
+        }
     });
 }
 

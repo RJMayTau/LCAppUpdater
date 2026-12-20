@@ -24,6 +24,7 @@
 #import "LCUpdaterLocalization.h"
 #import "LCUpdaterLog.h"
 #import "LCUpdaterNotifications.h"
+#import "LCUpdaterBackgroundDownloadPolicy.h"
 #import "LCUpdaterPresentationPolicy.h"
 #import "LCUpdaterRingPolicy.h"
 #import "LCUpdaterRollbackPolicy.h"
@@ -3896,6 +3897,12 @@ static UIViewController *LCUpdaterMakeWaitingCard(NSString *title, NSString *mes
 @property (nonatomic, assign) BOOL showsPause;
 @property (nonatomic, copy) void (^onPause)(void);
 @property (nonatomic, copy) void (^onCancel)(void);
+/// Background: dismiss the card only; the download keeps
+/// running and its completion still reaches confirm/alert
+/// (plus a notification). Distinct from Pause/Cancel, which
+/// abandon the install flow.
+@property (nonatomic, copy) void (^onBackground)(void);
+@property (nonatomic, assign, readonly) BOOL backgrounded;
 @property (nonatomic, assign, readonly) BOOL userDismissed;
 /// Set the moment the download completes, before any dismissal:
 /// a host-busy presentation retry must never present a stale
@@ -3929,6 +3936,7 @@ static UIViewController *LCUpdaterMakeWaitingCard(NSString *title, NSString *mes
     UILabel *_detailLabel;
     NSTimer *_timer;
     BOOL _userDismissed;
+    BOOL _backgrounded;
     BOOL _finished;
     BOOL _indeterminate;
     /// NO until the first determinate value is on the ring: that
@@ -3943,6 +3951,7 @@ static UIViewController *LCUpdaterMakeWaitingCard(NSString *title, NSString *mes
     UIButton *_pauseButton;
 }
 - (BOOL)userDismissed { return _userDismissed; }
+- (BOOL)backgrounded { return _backgrounded; }
 - (BOOL)finished { return _finished; }
 - (void)markFinished {
     _finished = YES;
@@ -4081,9 +4090,30 @@ static UIViewController *LCUpdaterMakeWaitingCard(NSString *title, NSString *mes
     buttons.distribution = UIStackViewDistributionFillEqually;
     buttons.translatesAutoresizingMaskIntoConstraints = NO;
     [buttons.heightAnchor constraintEqualToConstant:44].active = YES;
+    // App downloads only (not plugin self-update): send the
+    // download to the background; progress stays in Downloads
+    // and completion posts a notification.
+    UIButton *background = [UIButton buttonWithType:UIButtonTypeSystem];
+    background.hidden = !self.download;
+    background.translatesAutoresizingMaskIntoConstraints = NO;
+    UIButtonConfiguration *backgroundConfig =
+        [UIButtonConfiguration grayButtonConfiguration];
+    backgroundConfig.cornerStyle = UIButtonConfigurationCornerStyleFixed;
+    backgroundConfig.background.cornerRadius = 12;
+    backgroundConfig.title = LCLocalized(@"Download in Background");
+    backgroundConfig.image =
+        [UIImage systemImageNamed:@"arrow.down.circle"];
+    backgroundConfig.imagePadding = 6;
+    background.configuration = backgroundConfig;
+    background.titleLabel.font = LCScaledFont(15, UIFontWeightSemibold);
+    background.accessibilityLabel =
+        LCLocalized(@"Download in Background");
+    [background addTarget:self action:@selector(backgroundTapped)
+        forControlEvents:UIControlEventTouchUpInside];
+    [background.heightAnchor constraintEqualToConstant:44].active = YES;
 
     UIStackView *stack = [[UIStackView alloc]
-        initWithArrangedSubviews:@[header, buttons]];
+        initWithArrangedSubviews:@[header, buttons, background]];
     stack.axis = UILayoutConstraintAxisVertical;
     stack.spacing = 18;
     stack.translatesAutoresizingMaskIntoConstraints = NO;
@@ -4319,6 +4349,14 @@ static UIViewController *LCUpdaterMakeWaitingCard(NSString *title, NSString *mes
     _userDismissed = YES;
     _finished = YES;
     [_timer invalidate];
+    [self dismissViewControllerAnimated:YES completion:block];
+}
+- (void)backgroundTapped {
+    if (_backgrounded || _userDismissed) { return; }
+    _backgrounded = YES;
+    [_timer invalidate];
+    _timer = nil;
+    void (^block)(void) = self.onBackground;
     [self dismissViewControllerAnimated:YES completion:block];
 }
 - (void)pauseTapped {
@@ -4625,6 +4663,9 @@ static LCUpdaterFallbackCandidate *LCUpdaterNextFallbackCandidate(
 @property (nonatomic, copy) NSString *flowKey;
 @property (nonatomic, copy) NSString *flowToken;
 @property (nonatomic, assign) BOOL flowEnded;
+/// User sent the download to the background: no progress card
+/// for later fallback attempts, completion/failure notify.
+@property (nonatomic, assign) BOOL backgrounded;
 /// Pre-update backup prepared before the first attempt downloads
 /// (so the download's commit prune cannot delete it), held across
 /// fallback attempts, released if the flow ends before handoff,
@@ -4871,6 +4912,12 @@ static void LCUpdaterDownloadThenInstallAttempt(
         if (!title.length) {
             title = LCLocalized(@"Download Failed");
         }
+        if (LCUpdaterShouldNotifyDownloadOutcome(
+                state.backgrounded,
+                LCUpdaterDownloadOutcomeFailed)) {
+            LCUpdaterPostDownloadNotification(appName,
+                state.attemptToVersion, bundleIdentifier, NO, shown);
+        }
         UIAlertController *failed = [UIAlertController
             alertControllerWithTitle:title
                              message:shown
@@ -5022,6 +5069,12 @@ static void LCUpdaterDownloadThenInstallAttempt(
                     });
                     return;
                 }
+                if (LCUpdaterShouldNotifyDownloadOutcome(
+                        state.backgrounded,
+                        LCUpdaterDownloadOutcomeSucceeded)) {
+                    LCUpdaterPostDownloadNotification(appName,
+                        toVersion, bundleIdentifier, YES, nil);
+                }
                 // Hui 2026-12-17: confirm after the download, right
                 // before the jump to LiveContainer's install flow.
                 // Cancel keeps the downloaded archive (Downloads page)
@@ -5117,7 +5170,22 @@ static void LCUpdaterDownloadThenInstallAttempt(
                 });
             }];
         }];
-        progressAlert = LCUpdaterPresentDownloadProgressAlert(controller, download);
+        if (!state.backgrounded) {
+            progressAlert = LCUpdaterPresentDownloadProgressAlert(controller, download);
+        }
+        progressAlert.onBackground = ^{
+            state.backgrounded = YES;
+            // Permission only on this opt-in tap, and only when
+            // undetermined (follow-alert pattern); denied still
+            // backgrounds — Downloads/confirm remain in-app.
+            LCUpdaterUpdateNotificationAuthorization(
+                ^(BOOL authorized, BOOL determined) {
+                if (!determined) {
+                    LCUpdaterRequestUpdateNotificationPermission(
+                        ^(__unused BOOL granted) {});
+                }
+            });
+        };
         // Pause/Cancel abandons this flow now (a paused download's
         // completion may not fire until a later resume): release
         // the guard so the app can be tapped again.

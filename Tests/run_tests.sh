@@ -305,3 +305,9 @@ xcrun clang -fobjc-arc -framework Foundation -I "$ROOT/Sources" \
   "$ROOT/Tests/LCUpdaterRangeDownloadPolicyTests.m" \
   -o "$RANGE_DOWNLOAD_OUT"
 "$RANGE_DOWNLOAD_OUT"
+
+BG_OUT="${TMPDIR:-/tmp}/lcappupdater-background-download-tests"
+xcrun clang -fobjc-arc -framework Foundation -I "$ROOT/Sources" \
+  "$ROOT/Sources/LCUpdaterBackgroundDownloadPolicy.m" \
+  "$ROOT/Tests/LCUpdaterBackgroundDownloadPolicyTests.m" -o "$BG_OUT"
+"$BG_OUT"

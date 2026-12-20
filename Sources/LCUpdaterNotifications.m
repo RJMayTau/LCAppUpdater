@@ -4,6 +4,7 @@
 #import "LCUpdaterNotifications.h"
 #import "LCUpdaterBadgePolicy.h"
 #import "LCUpdaterFollowPolicy.h"
+#import "LCUpdaterBackgroundDownloadPolicy.h"
 #import "LCUpdaterBatchPolicy.h"
 #import "LCUpdaterDownloadURLPolicy.h"
 #import "LCUpdaterLocalization.h"
@@ -117,7 +118,8 @@ void LCUpdaterSetNotifyUpdatesEnabled(BOOL enabled) {
     BOOL ours = [requestIdentifier
             isEqualToString:kNotificationIdentifier] ||
         [requestIdentifier hasPrefix:
-            kFollowNotificationIdentifierPrefix];
+            kFollowNotificationIdentifierPrefix] ||
+        [requestIdentifier hasPrefix:@"LCAppUpdater.download."];
     UNNotificationPresentationOptions oursOptions =
         UNNotificationPresentationOptionBanner |
         UNNotificationPresentationOptionList |
@@ -236,6 +238,56 @@ void LCUpdaterRequestUpdateNotificationPermission(
                 }
             });
         }];
+}
+
+void LCUpdaterPostDownloadNotification(NSString *appName,
+                                       NSString *version,
+                                       NSString *bundleIdentifier,
+                                       BOOL success,
+                                       NSString *message) {
+    if (![NSThread isMainThread]) {
+        dispatch_async(dispatch_get_main_queue(), ^{
+            LCUpdaterPostDownloadNotification(appName, version,
+                bundleIdentifier, success, message);
+        });
+        return;
+    }
+    LCUpdaterInstallUpdateNotificationDelegate();
+    UNUserNotificationCenter *center =
+        [UNUserNotificationCenter currentNotificationCenter];
+    [center getNotificationSettingsWithCompletionHandler:
+        ^(UNNotificationSettings *settings) {
+        if (!LCUpdaterNotificationSettingsArePresentable(settings)) {
+            return;
+        }
+        UNMutableNotificationContent *content =
+            [[UNMutableNotificationContent alloc] init];
+        NSString *name = appName.length ? appName
+            : LCLocalized(@"Download App");
+        content.title = success
+            ? LCLocalizedFormat(@"%@ Downloaded", name)
+            : LCLocalizedFormat(@"%@ Download Failed", name);
+        content.body = message.length ? message
+            : (version.length
+                ? LCLocalizedFormat(
+                    @"Version %@ is ready to install.", version)
+                : LCLocalized(@"Ready to install."));
+        content.sound = [UNNotificationSound defaultSound];
+        NSString *identifier =
+            LCUpdaterDownloadNotificationIdentifier(bundleIdentifier,
+                                                    appName);
+        UNNotificationRequest *request = [UNNotificationRequest
+            requestWithIdentifier:identifier
+                          content:content
+                          trigger:nil];
+        [center addNotificationRequest:request
+                 withCompletionHandler:^(NSError * _Nullable error) {
+            if (error) {
+                LCUpdaterLog(@"Download notification failed: %@",
+                             LCUpdaterLocalizedErrorMessage(error));
+            }
+        }];
+    }];
 }
 
 /// One evaluation posts at a time (main queue only): the fingerprint

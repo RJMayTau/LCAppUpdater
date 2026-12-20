@@ -9,6 +9,16 @@ Chinese, kept in the language they were originally written in.
 ## Unreleased (development) / 未发布（开发版）
 
 - Latest stable release: 1.5.23.
+- **1.5.24-beta.8** — EN: Background downloads. The download
+  dialog gains a Download in Background button: the card
+  dismisses, the download keeps running (progress, pause and
+  cancel stay in Settings > Download Manager), and completion
+  or failure posts a notification; tapping it returns to the
+  install confirmation. Permission is requested only on the
+  first background tap. 中文：后台下载。下载弹窗新增「后台下载」
+  按钮：弹窗关闭、下载继续（进度/暂停/取消在设置 > 下载管理），
+  完成或失败发通知，点通知回到安装确认。通知权限只在首次点
+  后台下载时请求。
 - **1.5.24-beta.7** — EN: The download progress ring now
   starts exactly at 12 o'clock. The arc uses a butt line cap
   (a round cap extends half the line width before the start

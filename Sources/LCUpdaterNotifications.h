@@ -51,6 +51,18 @@ void LCUpdaterUpdateNotificationAuthorization(
 void LCUpdaterRequestUpdateNotificationPermission(
     void (^completion)(BOOL granted));
 
+/// Post a download completion/failure notification (background
+/// downloads only; the caller gates on the user having
+/// backgrounded the dialog). No-op without presentable
+/// permission — the in-app confirm/alert still presents.
+/// Tapping it foregrounds LiveContainer, where that confirm/
+/// alert is already waiting. Main queue.
+void LCUpdaterPostDownloadNotification(NSString *appName,
+                                       NSString * _Nullable version,
+                                       NSString * _Nullable bundleIdentifier,
+                                       BOOL success,
+                                       NSString * _Nullable message);
+
 /// Note that a background check leg (app refresh, tweak check, or
 /// plugin check) completed. Calls are coalesced with a ~3s
 /// debounce (waiting, bounded, for legs still running) so one wave
