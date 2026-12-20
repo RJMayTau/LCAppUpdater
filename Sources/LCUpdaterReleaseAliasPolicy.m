@@ -1,7 +1,6 @@
 // LCAppUpdater — installed release-tag alias policy (issue #32).
 // Copyright (c) 2026 LCAppUpdater contributors. MIT License.
 #import "LCUpdaterReleaseAliasPolicy.h"
-#import <string.h>
 
 static const NSTimeInterval LCUpdaterReleaseAliasLifetime =
     100 * 365.25 * 24 * 60 * 60; // effectively permanent: expiry reintroduced #32
@@ -448,8 +447,8 @@ BOOL LCUpdaterBindingIsAuto(NSDictionary *binding) {
     id autoValue = binding[@"auto"];
     // Genuine boolean only: @1 / @"YES" from an import is manual.
     return [autoValue isKindOfClass:[NSNumber class]] &&
-        strcmp([(NSNumber *)autoValue objCType],
-               @encode(BOOL)) == 0 &&
+        CFGetTypeID((__bridge CFTypeRef)autoValue) ==
+            CFBooleanGetTypeID() &&
         [(NSNumber *)autoValue boolValue];
 }
 LCUpdaterAutoBindingDecision LCUpdaterAutoBindingDecisionFor(
