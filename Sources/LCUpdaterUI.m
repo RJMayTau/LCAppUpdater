@@ -736,7 +736,9 @@ static void LCUpdaterDismissWaitingAlert(UIViewController *alert,
     // Ring card: stop its timer / block stale re-presentation
     // the moment the work completes, before any dismissal.
     if ([alert respondsToSelector:@selector(markFinished)]) {
-        [(id)alert markFinished];
+        // performSelector: the ring card class is declared
+        // further down this file.
+        [(id)alert performSelector:@selector(markFinished)];
     }
     if (!alert || !alert.presentingViewController) {
         if (completion) {
