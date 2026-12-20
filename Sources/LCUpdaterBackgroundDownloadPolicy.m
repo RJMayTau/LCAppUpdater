@@ -88,6 +88,7 @@ NSDictionary *LCUpdaterPendingDownloadOutcomeRecord(
     for (NSString *key in @[@"archivePath", @"backupPath",
                             @"backupDesignation",
                             @"declaredVersion", @"declaredBuild",
+                            @"actualVersion", @"actualBuild",
                             @"sourceKey", @"assetKey",
                             @"fromVersion", @"fromBuild"]) {
         NSString *value =
@@ -155,4 +156,14 @@ BOOL LCUpdaterPendingOutcomeStrictIdentity(
     // was backup-guarded, hence strict.
     return LCUpdaterPendingOutcomeStringField(
         record, @"backupPath").length > 0;
+}
+NSString *LCUpdaterPendingOutcomeActualVersion(
+    NSDictionary *record) {
+    return LCUpdaterPendingOutcomeStringField(
+        record, @"actualVersion");
+}
+NSString *LCUpdaterPendingOutcomeActualBuild(
+    NSDictionary *record) {
+    return LCUpdaterPendingOutcomeStringField(
+        record, @"actualBuild");
 }

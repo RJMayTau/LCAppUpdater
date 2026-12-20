@@ -1523,6 +1523,43 @@ int main(void) {
             @"commit destination protection past expiry");
     }
 
+    // External replace/delete: index state must not be
+    // inherited by a different file at the same path, or by a
+    // later same-name file after external deletion.
+    failures += LCExpect(
+        LCUpdaterArchiveIndexFingerprintActionFor(NO, YES, YES, YES) ==
+            LCUpdaterArchiveIndexFingerprintDropEntry &&
+        LCUpdaterArchiveIndexFingerprintActionFor(YES, YES, NO, YES) ==
+            LCUpdaterArchiveIndexFingerprintDropEntry &&
+        LCUpdaterArchiveIndexFingerprintActionFor(YES, YES, YES, NO) ==
+            LCUpdaterArchiveIndexFingerprintDropEntry &&
+        LCUpdaterArchiveIndexFingerprintActionFor(YES, NO, NO, NO) ==
+            LCUpdaterArchiveIndexFingerprintDropEntry &&
+        LCUpdaterArchiveIndexFingerprintActionFor(YES, NO, NO, YES) ==
+            LCUpdaterArchiveIndexFingerprintAdopt &&
+        LCUpdaterArchiveIndexFingerprintActionFor(YES, YES, YES, YES) ==
+            LCUpdaterArchiveIndexFingerprintKeep,
+        @"archive index fingerprint actions");
+    // Keep-0 auto-delete: non-busy failures retry (bounded),
+    // NotFound does not; backoff grows and caps.
+    failures += LCExpect(
+        LCUpdaterAutoDeleteShouldRetry(
+            LCUpdaterArchiveDeleteFailureBusy, 0) &&
+        LCUpdaterAutoDeleteShouldRetry(
+            LCUpdaterArchiveDeleteFailurePermissionDenied, 0) &&
+        LCUpdaterAutoDeleteShouldRetry(
+            LCUpdaterArchiveDeleteFailureOther, 19) &&
+        !LCUpdaterAutoDeleteShouldRetry(
+            LCUpdaterArchiveDeleteFailureOther, 20) &&
+        !LCUpdaterAutoDeleteShouldRetry(
+            LCUpdaterArchiveDeleteFailureNotFound, 0) &&
+        !LCUpdaterAutoDeleteShouldRetry(
+            LCUpdaterArchiveDeleteFailureNone, 0) &&
+        LCUpdaterAutoDeleteRetryBackoff(0) == 1.5 &&
+        LCUpdaterAutoDeleteRetryBackoff(1) == 3.0 &&
+        LCUpdaterAutoDeleteRetryBackoff(100) == 60.0,
+        @"auto-delete retry policy");
+
     [fm removeItemAtPath:tempRoot error:nil];
 
     return failures == 0 ? 0 : 1;

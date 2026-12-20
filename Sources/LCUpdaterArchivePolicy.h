@@ -528,4 +528,39 @@ typedef NS_ENUM(NSInteger, LCUpdaterArchiveDeleteFailure) {
 FOUNDATION_EXPORT LCUpdaterArchiveDeleteFailure LCUpdaterClassifyArchiveDeleteError(
     NSError * _Nullable error);
 
+typedef NS_ENUM(NSInteger, LCUpdaterArchiveIndexFingerprintAction) {
+    LCUpdaterArchiveIndexFingerprintKeep = 0,
+    /// Legacy entry without a recorded file fingerprint whose
+    /// recorded size (when present) still matches: adopt the
+    /// current file's fingerprint once.
+    LCUpdaterArchiveIndexFingerprintAdopt,
+    /// File missing, fingerprint mismatch, or recorded-size
+    /// mismatch: the index entry (designation / delete-pending /
+    /// identity) must not be inherited by whatever file now sits
+    /// at that path, or by a later same-name file.
+    LCUpdaterArchiveIndexFingerprintDropEntry
+};
+
+/// Decide an index entry's fate from the file now at its path.
+/// `recordedSizeMatches` is YES when no actual size was recorded
+/// or it equals the current size.
+FOUNDATION_EXPORT LCUpdaterArchiveIndexFingerprintAction
+LCUpdaterArchiveIndexFingerprintActionFor(BOOL fileExists,
+                                         BOOL hasFingerprint,
+                                         BOOL fingerprintMatches,
+                                         BOOL recordedSizeMatches);
+
+/// YES when a failed keep-0 auto-delete should be retried
+/// instead of releasing the handoff and stranding the archive:
+/// every failure except NotFound (already gone) retries, up to
+/// a bounded attempt count so a permanent error cannot spin
+/// the reconcile timer forever.
+FOUNDATION_EXPORT BOOL LCUpdaterAutoDeleteShouldRetry(
+    LCUpdaterArchiveDeleteFailure failure, NSUInteger attemptsSoFar);
+
+/// Backoff before the next auto-delete retry: grows from the
+/// base interval, capped at one minute.
+FOUNDATION_EXPORT NSTimeInterval LCUpdaterAutoDeleteRetryBackoff(
+    NSUInteger attemptsSoFar);
+
 NS_ASSUME_NONNULL_END

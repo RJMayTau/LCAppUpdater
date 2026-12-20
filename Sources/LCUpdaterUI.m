@@ -29,6 +29,7 @@
 #import "LCUpdaterRingPolicy.h"
 #import "LCUpdaterSwipeSwitchPolicy.h"
 #import "LCUpdaterTweakConflictPolicy.h"
+#import "LCUpdaterReleaseAliasPolicy.h"
 #import "LCUpdaterRollbackPolicy.h"
 #import "LCUpdaterStoragePolicy.h"
 #import "LCUpdaterPreferenceStorage.h"
@@ -1772,9 +1773,18 @@ static NSNumber *LCUpdaterArchivedDisplaySize(
     }
     NSNumber *found = nil;
     for (LCUpdaterArchivedIPA *archived in archives ?: @[]) {
-        if (archived.size <= 0 ||
-            ![LCTrimmedBundleIdentifier(archived.bundleIdentifier)
-                  .lowercaseString isEqualToString:bundle]) {
+        // The archive is this source version's asset under
+        // either identity: the source may declare a synthetic
+        // bundle (Y) for an IPA whose actual bundle is the
+        // installed app (X, #32), and callers pass X. Matching
+        // only the declared bundle hid the size fact.
+        BOOL bundleMatches =
+            [LCTrimmedBundleIdentifier(archived.bundleIdentifier)
+                  .lowercaseString isEqualToString:bundle] ||
+            [LCTrimmedBundleIdentifier(
+                 archived.actualBundleIdentifier)
+                  .lowercaseString isEqualToString:bundle];
+        if (archived.size <= 0 || !bundleMatches) {
             continue;
         }
         NSString *cleanVersion = nil;
@@ -3667,9 +3677,13 @@ static NSString *LCUpdaterBackupStatusText(
     if (outWarning) {
         *outWarning = NO;
     }
+    // Name the version the backup actually restores, not its
+    // declared tag when the two differ (#32).
+    NSString *backupVersion = backup.actualVersion.length
+        ? backup.actualVersion : backup.version;
     if (backup && protectedFlag) {
         return LCLocalizedFormat(
-            @"Backup: %@ kept for rollback", backup.version);
+            @"Backup: %@ kept for rollback", backupVersion);
     }
     if (backup) {
         if (outWarning) {
@@ -3677,7 +3691,7 @@ static NSString *LCUpdaterBackupStatusText(
         }
         return LCLocalizedFormat(
             @"Backup: %@ in Downloads, not protected from cleanup",
-            backup.version);
+            backupVersion);
     }
     if (outWarning) {
         *outWarning = YES;
@@ -5329,6 +5343,25 @@ static void LCUpdaterPresentPersistedPendingOutcome(
                 backup, backup != nil, fromVersion,
                 &backupWarning);
         }
+        // Badge poll waits for the IPA's actual version, not
+        // the declared tag/display string (#32): persisted
+        // actual facts first, then the archive index's
+        // recorded actual identity (legacy records).
+        NSDictionary *archiveEntry =
+            [[LCUpdaterAppDownloadManager sharedManager]
+                archiveIndexEntryForFileName:
+                    archivePath.lastPathComponent];
+        NSString *pollVersion = nil;
+        NSString *pollBuild = nil;
+        LCUpdaterBadgePollTargetIdentity(
+            LCUpdaterPendingOutcomeActualVersion(record) ?:
+                LCSafeString(archiveEntry[@"actualVersion"]),
+            LCUpdaterPendingOutcomeActualVersion(record)
+                ? LCUpdaterPendingOutcomeActualBuild(record)
+                : LCSafeString(archiveEntry[@"actualBuild"]),
+            declaredVersion.length ? declaredVersion : version,
+            LCUpdaterPendingOutcomeDeclaredBuild(record),
+            &pollVersion, &pollBuild);
         LCUpdaterConfirmInstallQueued(host, YES, appName,
             fromVersion,
             version, nil, nil,
@@ -5358,7 +5391,7 @@ static void LCUpdaterPresentPersistedPendingOutcome(
                 LCDismissAndInstall(
                     LCUpdaterHostTopViewController() ?: host,
                     [NSURL fileURLWithPath:archivePath],
-                    handoffBundle, version, nil);
+                    handoffBundle, pollVersion, pollBuild);
             }, ^{
                 LCUpdaterReleasePersistedBackup(record);
             });
@@ -5816,6 +5849,12 @@ static void LCUpdaterDownloadThenInstallAttempt(
                 // strict bundle mismatch deletes the archive and
                 // tries a fallback source; an ordinary mismatch
                 // warns on the confirm card below.
+                // Actual internal version/build, filled in by
+                // the identity read below before any handoff:
+                // the badge poll waits for these, not the
+                // declared tag (#32).
+                __block NSString *actualVersion = nil;
+                __block NSString *actualBuild = nil;
                 void (^handoff)(NSString *) =
                     ^(NSString *actualBundleIdentifier) {
                     NSString *handoffBundle =
@@ -5833,13 +5872,19 @@ static void LCUpdaterDownloadThenInstallAttempt(
                                              backupPath:state.backupPath
                                       backupDesignation:state.backupDesignation];
                     LCUpdaterLog(@"Install handoff (downloaded): %@ %@ -> %@", finished.appName, finished.version, fileURL.lastPathComponent);
+                    NSString *pollVersion = nil;
+                    NSString *pollBuild = nil;
+                    LCUpdaterBadgePollTargetIdentity(
+                        actualVersion, actualBuild,
+                        version.version, version.buildVersion,
+                        &pollVersion, &pollBuild);
                     // Fresh host at confirm time: the page that
                     // started the download may be gone after
                     // backgrounding (Install then did nothing).
                     LCDismissAndInstall(
                         LCUpdaterHostTopViewController() ?: weakHost,
                         fileURL, handoffBundle,
-                        version.version, version.buildVersion);
+                        pollVersion, pollBuild);
                 };
                 void (^presentConfirm)(void) = ^{
                     // Queued presentation: host may be gone or
@@ -5867,6 +5912,8 @@ static void LCUpdaterDownloadThenInstallAttempt(
                         LCUpdaterIPAInfo *info =
                             LCUpdaterReadIPAInfo(fileURL.path);
                         dispatch_async(dispatch_get_main_queue(), ^{
+                            actualVersion = info.version;
+                            actualBuild = info.buildVersion;
                             LCUpdaterApplyPostDownloadBackup(
                                 state, info, bundleIdentifier,
                                 fileURL.path);
@@ -5934,6 +5981,10 @@ static void LCUpdaterDownloadThenInstallAttempt(
                                       version.version ?: @"",
                                   @"declaredBuild":
                                       version.buildVersion ?: @"",
+                                  @"actualVersion":
+                                      actualVersion ?: @"",
+                                  @"actualBuild":
+                                      actualBuild ?: @"",
                                   @"assetKey":
                                       LCUpdaterAliasAssetKeyForVersion(version, policy) ?: @"",
                                   @"fromVersion": fromVersion ?: @"",
@@ -5981,6 +6032,10 @@ static void LCUpdaterDownloadThenInstallAttempt(
         };
     };
     [manager lookupReusableArchiveForRequest:request completion:^(NSURL *archived, __unused BOOL contentConflict, __unused NSError *lookupError) {
+        // Actual internal version/build from the identity
+        // read in proceed below, for the badge poll target.
+        __block NSString *actualVersion = nil;
+        __block NSString *actualBuild = nil;
         void (^installArchived)(NSString *) =
             ^(NSString *actualBundleIdentifier) {
             NSString *handoffBundle =
@@ -5996,10 +6051,16 @@ static void LCUpdaterDownloadThenInstallAttempt(
                                      backupPath:state.backupPath
                               backupDesignation:state.backupDesignation];
             LCUpdaterLog(@"Install handoff (archived): %@ %@ -> %@", appName, toVersion, archived.lastPathComponent);
+            NSString *pollVersion = nil;
+            NSString *pollBuild = nil;
+            LCUpdaterBadgePollTargetIdentity(
+                actualVersion, actualBuild,
+                version.version, version.buildVersion,
+                &pollVersion, &pollBuild);
             UIViewController *controller = weakHost;
             if (controller) {
                 LCDismissAndInstall(controller, archived, handoffBundle,
-                                    version.version, version.buildVersion);
+                                    pollVersion, pollBuild);
             }
         };
         void (^presentArchivedConfirm)(void) = ^{
@@ -6034,6 +6095,8 @@ static void LCUpdaterDownloadThenInstallAttempt(
                         LCUpdaterIPAInfo *info =
                             LCUpdaterReadIPAInfo(archived.path);
                         dispatch_async(dispatch_get_main_queue(), ^{
+                            actualVersion = info.version;
+                            actualBuild = info.buildVersion;
                             LCUpdaterApplyPostDownloadBackup(
                                 state, info, bundleIdentifier,
                                 archived.path);
@@ -6068,6 +6131,10 @@ static void LCUpdaterDownloadThenInstallAttempt(
                                           version.version ?: @"",
                                       @"declaredBuild":
                                           version.buildVersion ?: @"",
+                                      @"actualVersion":
+                                          actualVersion ?: @"",
+                                      @"actualBuild":
+                                          actualBuild ?: @"",
                                       @"assetKey":
                                           LCUpdaterAliasAssetKeyForVersion(version, policy) ?: @"",
                                       @"fromVersion": fromVersion ?: @"",
@@ -6111,6 +6178,10 @@ static void LCUpdaterDownloadThenInstallAttempt(
                                       version.version ?: @"",
                                   @"declaredBuild":
                                       version.buildVersion ?: @"",
+                                  @"actualVersion":
+                                      actualVersion ?: @"",
+                                  @"actualBuild":
+                                      actualBuild ?: @"",
                                   @"assetKey":
                                       LCUpdaterAliasAssetKeyForVersion(version, policy) ?: @"",
                                   @"fromVersion": fromVersion ?: @"",
@@ -10379,6 +10450,16 @@ typedef NS_ENUM(NSInteger, LCUpdaterVersionsSectionKind) {
     // can newly provide an actual-size fallback: rescan lazily.
     _archivedIPAsCache = nil;
     _archivedIPAsLoaded = NO;
+    // A release alias may have been recorded while this page
+    // was off-screen (install confirmed in LiveContainer):
+    // recompute the direct resolution so it stops showing
+    // "Update available" for the release just installed.
+    if (_directSource && self.selectedSourceApp) {
+        _resolution = LCUpdaterResolveSourceTargetForInstalledBundle(
+            LCUpdaterTargetSourceFromSourceApp(self.selectedSourceApp),
+            _installed.bundleIdentifier,
+            _installed.version, _installed.buildVersion);
+    }
     [self reloadAppHeader];
     [self.tableView reloadData];
 }
@@ -11710,10 +11791,13 @@ static void LCUpdaterInstallArchivedIPA(
                              rollback ? @", rollback" : @"",
                              archived.appName, archived.version,
                              archived.filePath);
+                // Badge poll target is the actual internal
+                // version (effectiveTargetVersion), never the
+                // declared tag it may differ from (#32).
                 LCDismissAndInstall(strongController, fileURL,
                                     handoffBundle,
-                                    archivedCleanVersion ?: archived.version,
-                                    archived.buildVersion);
+                                    effectiveTargetVersion,
+                                    effectiveTargetBuild);
                 return;
             }
             // S1: the archived file no longer matches its download
@@ -14718,9 +14802,15 @@ static BOOL LCManageHasDescription(LCAppUpdateMatch *match) {
                                  [UIColor systemBlueColor]);
         cell.textLabel.text =
             LCLocalized(@"Roll Back to Previous Version");
+        // Name the actual previous version it installs, not
+        // the archive's declared tag (#32).
+        NSString *rollbackVersion =
+            _rollbackArchive.actualVersion.length
+                ? _rollbackArchive.actualVersion
+                : _rollbackArchive.version;
         NSMutableArray<NSString *> *meta = [NSMutableArray array];
-        if (_rollbackArchive.version.length) {
-            [meta addObject:_rollbackArchive.version];
+        if (rollbackVersion.length) {
+            [meta addObject:rollbackVersion];
         }
         if (_rollbackArchive.preUpdateBackup) {
             [meta addObject:LCLocalized(@"Pre-update backup")];
@@ -14736,7 +14826,7 @@ static BOOL LCManageHasDescription(LCAppUpdateMatch *match) {
             [meta componentsJoinedByString:@" · "];
         cell.accessibilityLabel = LCLocalizedFormat(
             @"Roll back %@ to %@", _app.displayName,
-            _rollbackArchive.version);
+            rollbackVersion);
         return cell;
     }
     LCSourceVersion *version = row == LCUpdaterManageActionUpdate
@@ -21769,6 +21859,8 @@ typedef NS_ENUM(NSInteger, LCUpdaterSourceManageRow) {
 @property (nonatomic, copy, nullable) NSString *badgePollTargetVersion;
 @property (nonatomic, copy, nullable) NSString *badgePollTargetBuildVersion;
 @property (nonatomic, assign) NSUInteger badgePollPresentForcedGeneration;
+@property (nonatomic, assign) BOOL aliasSnapshotRefreshInFlight;
+@property (nonatomic, assign) BOOL aliasSnapshotRefreshPending;
 @property (nonatomic, assign) NSTimeInterval lastPillLongPressTime;
 @property (nonatomic, weak, nullable) UIView *overlayHostView;
 @property (nonatomic, assign) CGSize overlayHostBoundsSize;
@@ -21801,12 +21893,57 @@ typedef NS_ENUM(NSInteger, LCUpdaterSourceManageRow) {
                                                  selector:@selector(applicationDidBecomeActive)
                                                      name:UIApplicationDidBecomeActiveNotification
                                                    object:nil];
+        // A recorded release alias (#32) changes snapshot
+        // classification: refresh badge + snapshot at once so
+        // the detail stops showing "Update available" for the
+        // release just installed, instead of waiting for an
+        // unrelated refresh.
+        [[NSNotificationCenter defaultCenter] addObserver:instance
+                                                 selector:@selector(installedReleaseAliasDidChange)
+                                                     name:LCUpdaterInstalledReleaseAliasDidChangeNotification
+                                                   object:nil];
     });
     return instance;
 }
 
 - (void)selfUpdateDidChange {
     [self updateBadgeLabel];
+}
+
+/// Alias recorded/cleared on the download-manager queue:
+/// reclassify from caches (installed rescan, no network) and
+/// broadcast, coalescing bursts into one trailing refresh.
+- (void)installedReleaseAliasDidChange {
+    if (![NSThread isMainThread]) {
+        dispatch_async(dispatch_get_main_queue(), ^{
+            [self installedReleaseAliasDidChange];
+        });
+        return;
+    }
+    if (_aliasSnapshotRefreshInFlight) {
+        _aliasSnapshotRefreshPending = YES;
+        return;
+    }
+    _aliasSnapshotRefreshInFlight = YES;
+    __weak typeof(self) weakSelf = self;
+    [[LCUpdaterService sharedService]
+        refreshCacheOnlyWithCompletion:
+            ^(LCUpdaterSnapshot *snapshot) {
+        LCUpdaterUI *strongSelf = weakSelf;
+        if (!strongSelf) {
+            return;
+        }
+        strongSelf->_aliasSnapshotRefreshInFlight = NO;
+        [strongSelf updateBadgeWithSnapshot:snapshot];
+        [[NSNotificationCenter defaultCenter]
+            postNotificationName:
+                LCUpdaterSnapshotDidRefreshNotification
+                          object:snapshot];
+        if (strongSelf->_aliasSnapshotRefreshPending) {
+            strongSelf->_aliasSnapshotRefreshPending = NO;
+            [strongSelf installedReleaseAliasDidChange];
+        }
+    }];
 }
 
 - (void)noteInstallHandoff {

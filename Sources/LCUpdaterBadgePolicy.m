@@ -493,6 +493,30 @@ BOOL LCUpdaterBadgeShouldNotifyAfterPrune(NSArray<NSString *> *staleKeys) {
     return staleKeys.count > 0;
 }
 
+void LCUpdaterBadgePollTargetIdentity(
+    NSString *actualVersion,
+    NSString *actualBuild,
+    NSString *declaredVersion,
+    NSString *declaredBuild,
+    NSString **outVersion,
+    NSString **outBuild) {
+    NSString *actual = [actualVersion isKindOfClass:[NSString class]]
+        ? [actualVersion stringByTrimmingCharactersInSet:
+              [NSCharacterSet whitespaceAndNewlineCharacterSet]]
+        : nil;
+    if (actual.length) {
+        NSString *build = [actualBuild isKindOfClass:[NSString class]]
+            ? [actualBuild stringByTrimmingCharactersInSet:
+                  [NSCharacterSet whitespaceAndNewlineCharacterSet]]
+            : nil;
+        if (outVersion) { *outVersion = actual; }
+        if (outBuild) { *outBuild = build.length ? build : nil; }
+        return;
+    }
+    if (outVersion) { *outVersion = declaredVersion; }
+    if (outBuild) { *outBuild = declaredBuild; }
+}
+
 NSString *LCUpdaterTweakPathByStrippingDisabled(NSString *relativePath) {
     NSString *path = relativePath ?: @"";
     if ([path.lowercaseString hasSuffix:@".disabled"]) {

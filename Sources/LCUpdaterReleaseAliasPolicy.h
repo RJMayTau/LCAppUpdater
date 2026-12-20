@@ -23,6 +23,15 @@ NS_ASSUME_NONNULL_BEGIN
 /// carrying its build as a trailing " (build)" suffix with no
 /// separate declared build normalizes to that version + build,
 /// so the split (record) and raw (query) spellings key alike.
+/// Posted (on the recording thread) whenever recording actually
+/// changes the stored alias dictionary — a new/overwritten alias
+/// or a cleared one. Snapshot classification reads aliases, so
+/// observers must refresh the snapshot/badge/detail from it:
+/// without this the recorded alias only took effect on some
+/// later unrelated refresh and the detail kept showing
+/// "Update available" for the release just installed (#32).
+FOUNDATION_EXPORT NSString * const
+    LCUpdaterInstalledReleaseAliasDidChangeNotification;
 FOUNDATION_EXPORT void LCUpdaterRecordInstalledReleaseAlias(
     NSString * _Nullable installedBundleIdentifier,
     NSString * _Nullable sourceKey,

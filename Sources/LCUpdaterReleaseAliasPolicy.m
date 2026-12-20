@@ -236,6 +236,8 @@ BOOL LCUpdaterReleaseAliasDictionaryMatches(
     NSString *build = LCUpdaterAliasCleanField(installedBuild);
     return build.length && [build isEqualToString:recordedBuild];
 }
+NSString * const LCUpdaterInstalledReleaseAliasDidChangeNotification =
+    @"LCAppUpdaterInstalledReleaseAliasDidChange";
 static NSString * const LCUpdaterReleaseAliasesDefaultsKey =
     @"LCAppUpdaterInstalledReleaseAliases";
 void LCUpdaterRecordInstalledReleaseAlias(
@@ -259,6 +261,14 @@ void LCUpdaterRecordInstalledReleaseAlias(
                      forKey:LCUpdaterReleaseAliasesDefaultsKey];
     } else {
         [defaults removeObjectForKey:LCUpdaterReleaseAliasesDefaultsKey];
+    }
+    NSDictionary *previous =
+        [stored isKindOfClass:[NSDictionary class]] ? stored : @{};
+    if (![updated isEqualToDictionary:previous]) {
+        [[NSNotificationCenter defaultCenter]
+            postNotificationName:
+                LCUpdaterInstalledReleaseAliasDidChangeNotification
+                          object:nil];
     }
 }
 BOOL LCUpdaterInstalledReleaseAliasMatches(

@@ -104,5 +104,23 @@ int main(void){ @autoreleasepool{
       @"1.2.7",@"8",now+120);
   Expect(LCUpdaterReleaseAliasDictionaryMatches(suffixBuildOnly,@"com.example.app",@"gh:owner/repo",@"1.2.7 (7)",nil,assetA,@"1.2.7",@"8",now+120),
       @"suffix different actual build records");
+  // Recording posts the change notification observers use to
+  // refresh snapshot/badge/detail; a no-op record (no asset
+  // identity) posts nothing, and clearing posts again.
+  __block int aliasChanges=0;
+  id observer=[[NSNotificationCenter defaultCenter]
+      addObserverForName:LCUpdaterInstalledReleaseAliasDidChangeNotification
+      object:nil queue:nil
+      usingBlock:^(__unused NSNotification *note){ aliasChanges++; }];
+  NSString *notifyAsset=@"https://github.com/owner/repo/releases/download/v3.0.0/App-notify.ipa";
+  LCUpdaterRecordInstalledReleaseAlias(@"com.example.notify",@"gh:owner/repo",@"3.0.0",nil,notifyAsset,@"2.9.0",@"9");
+  Expect(aliasChanges==1,@"alias record posts change notification");
+  Expect(LCUpdaterInstalledReleaseAliasMatches(@"com.example.notify",@"gh:owner/repo",@"3.0.0",nil,notifyAsset,@"2.9.0",@"9"),@"recorded alias matches");
+  LCUpdaterRecordInstalledReleaseAlias(@"com.example.notify",@"gh:owner/repo",@"3.0.0",nil,nil,@"2.9.0",@"9");
+  Expect(aliasChanges==1,@"no-op alias record posts nothing");
+  LCUpdaterRecordInstalledReleaseAlias(@"com.example.notify",@"gh:owner/repo",@"3.0.0",nil,notifyAsset,@"3.0.0",nil);
+  Expect(aliasChanges==2,@"alias clear posts change notification");
+  Expect(!LCUpdaterInstalledReleaseAliasMatches(@"com.example.notify",@"gh:owner/repo",@"3.0.0",nil,notifyAsset,@"2.9.0",@"9"),@"cleared alias no longer matches");
+  [[NSNotificationCenter defaultCenter] removeObserver:observer];
   if(failures) return 1; NSLog(@"alias tests passed"); return 0;
 }}

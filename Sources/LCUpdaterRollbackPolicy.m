@@ -24,25 +24,67 @@ NSString * const LCUpdaterLegacyBackupDesignationToken =
 NSString * const LCUpdaterPreUpdateBackupDeletePendingIndexKey =
     @"preUpdateBackupDeletePending";
 
+static NSString *LCUpdaterArchiveIdentityTrimmed(NSString *value) {
+    if (![value isKindOfClass:[NSString class]]) {
+        return nil;
+    }
+    NSString *trimmed = [value
+        stringByTrimmingCharactersInSet:
+            [NSCharacterSet whitespaceAndNewlineCharacterSet]];
+    return trimmed.length ? trimmed : nil;
+}
+
 NSString *LCUpdaterEffectiveArchiveBundleIdentifier(
     NSString *actualBundleIdentifier,
     NSString *declaredBundleIdentifier) {
-    NSString *actual = [actualBundleIdentifier
-        isKindOfClass:[NSString class]]
-        ? [actualBundleIdentifier
-              stringByTrimmingCharactersInSet:
-                  [NSCharacterSet whitespaceAndNewlineCharacterSet]]
-        : nil;
-    if (actual.length) {
-        return actual;
+    return LCUpdaterArchiveIdentityTrimmed(actualBundleIdentifier) ?:
+        LCUpdaterArchiveIdentityTrimmed(declaredBundleIdentifier);
+}
+
+BOOL LCUpdaterArchiveActualIdentityNeedsRead(
+    NSString *actualBundleIdentifier,
+    NSString *actualVersion) {
+    return !LCUpdaterArchiveIdentityTrimmed(actualBundleIdentifier) ||
+        !LCUpdaterArchiveIdentityTrimmed(actualVersion);
+}
+
+NSDictionary<NSString *, NSString *> *
+LCUpdaterArchiveActualIdentityBackfillFields(
+    NSString *recordedBundleIdentifier,
+    NSString *recordedVersion,
+    NSString *readBundleIdentifier,
+    NSString *readVersion,
+    NSString *readBuild) {
+    NSString *readBundle =
+        LCUpdaterArchiveIdentityTrimmed(readBundleIdentifier);
+    NSString *readCleanVersion =
+        LCUpdaterArchiveIdentityTrimmed(readVersion);
+    NSString *readCleanBuild =
+        LCUpdaterArchiveIdentityTrimmed(readBuild);
+    NSMutableDictionary<NSString *, NSString *> *fields =
+        [NSMutableDictionary dictionary];
+    if (readBundle && readCleanVersion) {
+        // Complete read: the package is authoritative, even
+        // over a partially recorded identity that disagrees.
+        fields[@"actualBundleIdentifier"] = readBundle;
+        fields[@"actualVersion"] = readCleanVersion;
+        if (readCleanBuild) {
+            fields[@"actualBuild"] = readCleanBuild;
+        }
+        return [fields copy];
     }
-    NSString *declared = [declaredBundleIdentifier
-        isKindOfClass:[NSString class]]
-        ? [declaredBundleIdentifier
-              stringByTrimmingCharactersInSet:
-                  [NSCharacterSet whitespaceAndNewlineCharacterSet]]
-        : nil;
-    return declared.length ? declared : nil;
+    if (readBundle &&
+        !LCUpdaterArchiveIdentityTrimmed(recordedBundleIdentifier)) {
+        fields[@"actualBundleIdentifier"] = readBundle;
+    }
+    if (readCleanVersion &&
+        !LCUpdaterArchiveIdentityTrimmed(recordedVersion)) {
+        fields[@"actualVersion"] = readCleanVersion;
+        if (readCleanBuild) {
+            fields[@"actualBuild"] = readCleanBuild;
+        }
+    }
+    return [fields copy];
 }
 
 BOOL LCUpdaterHandoffAutoDeleteBlockedByBackup(

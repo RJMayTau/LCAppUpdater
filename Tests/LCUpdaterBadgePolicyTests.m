@@ -467,6 +467,42 @@ int main(void) {
                     LCUpdaterTweakUpdateIdentifier(@"A.dylib", @"1%7C2", @"aa")],
             @"escaped pipe distinct from literal percent spelling");
 
+        // #32 badge poll target: actual internal version/build
+        // win over the declared tag (polling for the tag never
+        // lands); declared is only the unknown-actual fallback,
+        // and an actual version never pairs with a declared
+        // build.
+        NSString *pollVersion = nil;
+        NSString *pollBuild = nil;
+        LCUpdaterBadgePollTargetIdentity(
+            @"1.1.5", @"42", @"1.2.7", @"7",
+            &pollVersion, &pollBuild);
+        failures += LCExpect(
+            [pollVersion isEqualToString:@"1.1.5"] &&
+            [pollBuild isEqualToString:@"42"],
+            @"badge poll target prefers actual identity");
+        LCUpdaterBadgePollTargetIdentity(
+            @"1.1.5", nil, @"1.2.7", @"7",
+            &pollVersion, &pollBuild);
+        failures += LCExpect(
+            [pollVersion isEqualToString:@"1.1.5"] &&
+            pollBuild == nil,
+            @"badge poll actual version drops declared build");
+        LCUpdaterBadgePollTargetIdentity(
+            nil, nil, @"1.2.7", @"7",
+            &pollVersion, &pollBuild);
+        failures += LCExpect(
+            [pollVersion isEqualToString:@"1.2.7"] &&
+            [pollBuild isEqualToString:@"7"],
+            @"badge poll target falls back to declared");
+        LCUpdaterBadgePollTargetIdentity(
+            @"  ", @"42", @"1.2.7", @"7",
+            &pollVersion, &pollBuild);
+        failures += LCExpect(
+            [pollVersion isEqualToString:@"1.2.7"] &&
+            [pollBuild isEqualToString:@"7"],
+            @"badge poll blank actual falls back to declared");
+
         if (failures) {
             fprintf(stderr, "badge policy tests failed: %d\n", failures);
             return 1;

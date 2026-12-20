@@ -1654,6 +1654,40 @@ BOOL LCUpdaterShouldAutoDeleteAfterInstall(
     return keepCount == 0 && installSucceeded && !fileBusy;
 }
 
+LCUpdaterArchiveIndexFingerprintAction
+LCUpdaterArchiveIndexFingerprintActionFor(BOOL fileExists,
+                                         BOOL hasFingerprint,
+                                         BOOL fingerprintMatches,
+                                         BOOL recordedSizeMatches) {
+    if (!fileExists || !recordedSizeMatches) {
+        return LCUpdaterArchiveIndexFingerprintDropEntry;
+    }
+    if (!hasFingerprint) {
+        return LCUpdaterArchiveIndexFingerprintAdopt;
+    }
+    return fingerprintMatches
+        ? LCUpdaterArchiveIndexFingerprintKeep
+        : LCUpdaterArchiveIndexFingerprintDropEntry;
+}
+
+BOOL LCUpdaterAutoDeleteShouldRetry(
+    LCUpdaterArchiveDeleteFailure failure, NSUInteger attemptsSoFar) {
+    if (failure == LCUpdaterArchiveDeleteFailureNone ||
+        failure == LCUpdaterArchiveDeleteFailureNotFound) {
+        return NO;
+    }
+    return attemptsSoFar < 20;
+}
+
+NSTimeInterval LCUpdaterAutoDeleteRetryBackoff(
+    NSUInteger attemptsSoFar) {
+    NSTimeInterval backoff = 1.5;
+    for (NSUInteger i = 0; i < attemptsSoFar && backoff < 60.0; i++) {
+        backoff *= 2.0;
+    }
+    return MIN(backoff, 60.0);
+}
+
 LCUpdaterArchiveDeleteFailure LCUpdaterClassifyArchiveDeleteError(NSError *error) {
     if (![error isKindOfClass:[NSError class]]) {
         return LCUpdaterArchiveDeleteFailureOther;

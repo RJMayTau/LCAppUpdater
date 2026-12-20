@@ -740,6 +740,79 @@ int main(void) {
                 LCUpdaterPostDownloadBackupNone,
             @"post-download backup designation decision");
 
+        // #32 legacy actual-identity backfill: an incomplete
+        // recorded identity always needs a package read (the
+        // declared bundle never gates it — index Y / actual X
+        // is the stranded case); a complete one never does.
+        failures += LCExpect(
+            LCUpdaterArchiveActualIdentityNeedsRead(nil, nil) &&
+            LCUpdaterArchiveActualIdentityNeedsRead(
+                @"app.actual", nil) &&
+            LCUpdaterArchiveActualIdentityNeedsRead(
+                nil, @"1.1.5") &&
+            LCUpdaterArchiveActualIdentityNeedsRead(
+                @"  ", @"1.1.5") &&
+            !LCUpdaterArchiveActualIdentityNeedsRead(
+                @"app.actual", @"1.1.5"),
+            @"legacy archive identity read gate");
+        // Complete read backfills bundle+version+build and
+        // overwrites a partial recorded identity that
+        // disagrees; no package build means no build field
+        // (caller removes the stale recorded build).
+        NSDictionary *backfill =
+            LCUpdaterArchiveActualIdentityBackfillFields(
+                nil, nil, @"app.actual", @"1.1.5", @"42");
+        NSDictionary *backfillOverwrite =
+            LCUpdaterArchiveActualIdentityBackfillFields(
+                @"app.wrong", @"9.9.9",
+                @"app.actual", @"1.1.5", nil);
+        failures += LCExpect(
+            [backfill[@"actualBundleIdentifier"]
+                isEqualToString:@"app.actual"] &&
+            [backfill[@"actualVersion"]
+                isEqualToString:@"1.1.5"] &&
+            [backfill[@"actualBuild"] isEqualToString:@"42"] &&
+            [backfillOverwrite[@"actualBundleIdentifier"]
+                isEqualToString:@"app.actual"] &&
+            [backfillOverwrite[@"actualVersion"]
+                isEqualToString:@"1.1.5"] &&
+            backfillOverwrite[@"actualBuild"] == nil,
+            @"legacy backfill complete read is authoritative");
+        // Direction-crossing legacy archive: declared tag
+        // 2.0 (newer than installed 1.5) but actual 1.1.5 —
+        // after backfill the candidate identity is a rollback,
+        // not an install, and matches the installed bundle.
+        failures += LCExpect(
+            LCUpdaterArchiveVersionBuildIsRollback(
+                backfill[@"actualVersion"],
+                backfill[@"actualBuild"], @"1.5.0", nil) &&
+            [LCUpdaterEffectiveArchiveBundleIdentifier(
+                 backfill[@"actualBundleIdentifier"],
+                 @"app.declared")
+                isEqualToString:@"app.actual"],
+            @"backfilled legacy archive is rollback for actual bundle");
+        // Partial reads fill only the missing piece; an
+        // unreadable package learns nothing.
+        NSDictionary *bundleOnly =
+            LCUpdaterArchiveActualIdentityBackfillFields(
+                nil, @"1.1.5", @"app.actual", nil, nil);
+        NSDictionary *versionOnly =
+            LCUpdaterArchiveActualIdentityBackfillFields(
+                @"app.actual", nil, nil, @"1.1.5", @"42");
+        failures += LCExpect(
+            bundleOnly.count == 1 &&
+            [bundleOnly[@"actualBundleIdentifier"]
+                isEqualToString:@"app.actual"] &&
+            versionOnly.count == 2 &&
+            [versionOnly[@"actualVersion"]
+                isEqualToString:@"1.1.5"] &&
+            LCUpdaterArchiveActualIdentityBackfillFields(
+                nil, nil, nil, nil, nil).count == 0 &&
+            LCUpdaterArchiveActualIdentityBackfillFields(
+                @"app.actual", nil,
+                @"app.other", nil, nil).count == 0,
+            @"legacy backfill partial read fills missing only");
+
         if (failures) {
             fprintf(stderr, "%d rollback policy test(s) failed\n",
                     failures);

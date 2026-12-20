@@ -43,6 +43,8 @@ int main(void) {
               @"backupDesignation": @"TOKEN",
               @"declaredVersion": @"177.1",
               @"declaredBuild": @"42",
+              @"actualVersion": @"176.5",
+              @"actualBuild": @"41",
               @"sourceKey": @"gh:owner/repo",
               @"assetKey": @"https://example.com/App.ipa",
               @"fromVersion": @"176.0",
@@ -53,6 +55,11 @@ int main(void) {
         CHECK([record[@"version"] hasPrefix:@"2.2.6"], "display version stored for card");
         CHECK([LCUpdaterPendingOutcomeDeclaredVersion(record) isEqualToString:@"177.1"], "declared version persisted, not display");
         CHECK([LCUpdaterPendingOutcomeDeclaredBuild(record) isEqualToString:@"42"], "declared build persisted");
+        // Actual internal version/build persist for the
+        // reconstructed badge poll target (#32).
+        CHECK([LCUpdaterPendingOutcomeActualVersion(record) isEqualToString:@"176.5"], "actual version persisted");
+        CHECK([LCUpdaterPendingOutcomeActualBuild(record) isEqualToString:@"41"], "actual build persisted");
+        CHECK(LCUpdaterPendingOutcomeActualVersion(@{@"version": @"1.0"}) == nil, "legacy actual version nil");
         CHECK([LCUpdaterPendingOutcomeSourceKey(record) isEqualToString:@"gh:owner/repo"], "source key persisted");
         CHECK([LCUpdaterPendingOutcomeAssetKey(record) isEqualToString:@"https://example.com/App.ipa"], "asset key persisted");
         CHECK([record[@"archivePath"] isEqualToString:@"/tmp/App.ipa"], "archive path preserved");

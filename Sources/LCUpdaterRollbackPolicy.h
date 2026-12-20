@@ -80,6 +80,35 @@ LCUpdaterEffectiveArchiveBundleIdentifier(
     NSString * _Nullable actualBundleIdentifier,
     NSString * _Nullable declaredBundleIdentifier);
 
+/// YES when an archive's recorded actual identity is incomplete
+/// (bundle or version missing), so the package itself must be
+/// read to learn it. The declared bundle never gates this: a
+/// legacy archive whose index declares a different bundle (Y)
+/// than the IPA actually carries (the installed X, #32) is
+/// exactly the archive a declared-bundle guard would strand —
+/// invisible as a rollback/backup candidate for X, and judged
+/// by its declared tag's direction instead of its own.
+FOUNDATION_EXPORT BOOL
+LCUpdaterArchiveActualIdentityNeedsRead(
+    NSString * _Nullable actualBundleIdentifier,
+    NSString * _Nullable actualVersion);
+
+/// Index fields backfilling an archive's actual identity from
+/// a package read. A complete read (bundle + version) is
+/// authoritative and overwrites every recorded actual field
+/// (build included: absent from the result when the package
+/// carries none, so the caller removes any stale recorded
+/// build). A partial read fills only the missing piece and
+/// never overwrites a recorded value with a guess. Empty when
+/// the read learned nothing new.
+FOUNDATION_EXPORT NSDictionary<NSString *, NSString *> *
+LCUpdaterArchiveActualIdentityBackfillFields(
+    NSString * _Nullable recordedBundleIdentifier,
+    NSString * _Nullable recordedVersion,
+    NSString * _Nullable readBundleIdentifier,
+    NSString * _Nullable readVersion,
+    NSString * _Nullable readBuild);
+
 /// Cross-protection between the two keep-0 auto-deletes of one
 /// file: a handoff's confirmed-install delete must not remove a
 /// file a pending backup designation still protects, and a

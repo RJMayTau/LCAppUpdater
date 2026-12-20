@@ -80,4 +80,14 @@ NSString * _Nullable LCUpdaterPendingOutcomeFromBuild(
 /// carry a backup path — that install was backup-guarded.
 BOOL LCUpdaterPendingOutcomeStrictIdentity(
     NSDictionary * _Nullable record);
+/// The IPA's ACTUAL internal version/build read before the
+/// outcome was parked, for the reconstructed handoff's badge
+/// poll target (#32: polling for the declared tag never lands
+/// when the package carries a different internal version).
+/// Nil for legacy records; the caller then falls back to the
+/// archive index's recorded actual identity, then declared.
+NSString * _Nullable LCUpdaterPendingOutcomeActualVersion(
+    NSDictionary * _Nullable record);
+NSString * _Nullable LCUpdaterPendingOutcomeActualBuild(
+    NSDictionary * _Nullable record);
 NS_ASSUME_NONNULL_END
