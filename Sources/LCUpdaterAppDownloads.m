@@ -56,6 +56,7 @@
 #import <unistd.h>
 
 NSString * const LCUpdaterAppDownloadsDidChangeNotification = @"LCUpdaterAppDownloadsDidChange";
+NSString * const LCUpdaterAppDownloadsProgressKey = @"progress";
 NSString * const LCUpdaterAppArchiveKeepCountDefaultsKey = @"LCAppUpdaterAppArchiveKeepCount";
 NSString * const LCUpdaterAppDownloadResumeMapDefaultsKey = @"LCAppUpdaterDownloadResumeMap";
 NSString * const LCUpdaterAppDownloadedIPAsDefaultsKey = @"LCAppUpdaterDownloadedIPAs";
@@ -1148,6 +1149,11 @@ willPerformHTTPRedirection:(NSHTTPURLResponse *)response
             (NSTimeInterval)fileStat.st_mtimespec.tv_sec +
             (NSTimeInterval)fileStat.st_mtimespec.tv_nsec / 1000000000.0];
         archived.bundleIdentifier = LCSafeString(entry[@"bundleIdentifier"]);
+        archived.actualBundleIdentifier =
+            LCSafeString(entry[@"actualBundleIdentifier"]);
+        archived.actualVersion =
+            LCSafeString(entry[@"actualVersion"]);
+        archived.actualBuild = LCSafeString(entry[@"actualBuild"]);
         NSString *backupForVersion = nil;
         archived.preUpdateBackup =
             LCUpdaterPreUpdateBackupProtectionFromIndexEntry(
@@ -1195,18 +1201,45 @@ willPerformHTTPRedirection:(NSHTTPURLResponse *)response
 #pragma mark - Pre-update backup / rollback
 
 /// Queue-only candidate view of the current archives for the pure
-/// selection policy.
+/// selection policy. Candidates carry the IPA's ACTUAL internal
+/// bundle/version/build whenever known: comparing the installed
+/// app against the archive's declared tag would miss the backup
+/// copy of the installed version exactly when tag and internal
+/// version differ (#32), and would misjudge rollback direction.
+/// Archives committed before the actual identity was recorded
+/// are read from the package, but only when their indexed
+/// bundle already matches the wanted app (bounded reads).
 - (NSArray<LCUpdaterRollbackArchiveCandidate *> *)rollbackCandidatesFromArchives:
-    (NSArray<LCUpdaterArchivedIPA *> *)archives {
+    (NSArray<LCUpdaterArchivedIPA *> *)archives
+    forBundleIdentifier:(NSString *)bundleIdentifier {
     NSMutableArray<LCUpdaterRollbackArchiveCandidate *> *candidates =
         [NSMutableArray array];
     for (LCUpdaterArchivedIPA *item in archives) {
+        NSString *actualBundle = item.actualBundleIdentifier;
+        NSString *actualVersion = item.actualVersion;
+        NSString *actualBuild = item.actualBuild;
+        if (!actualVersion.length &&
+            bundleIdentifier.length &&
+            [item.bundleIdentifier
+                caseInsensitiveCompare:bundleIdentifier] ==
+                NSOrderedSame) {
+            LCUpdaterIPAInfo *info =
+                LCUpdaterReadIPAInfo(item.filePath);
+            actualBundle = info.bundleIdentifier;
+            actualVersion = info.version;
+            actualBuild = info.buildVersion;
+        }
         [candidates addObject:
             [LCUpdaterRollbackArchiveCandidate
                 candidateWithPath:LCUpdaterArchivePathKey(item.filePath)
-                 bundleIdentifier:item.bundleIdentifier
-                          version:item.version
-                     buildVersion:item.buildVersion
+                 bundleIdentifier:actualVersion.length
+                     ? (actualBundle.length ? actualBundle
+                                            : item.bundleIdentifier)
+                     : item.bundleIdentifier
+                          version:actualVersion.length
+                              ? actualVersion : item.version
+                     buildVersion:actualVersion.length
+                              ? actualBuild : item.buildVersion
                      modifiedDate:item.modifiedDate
                              size:item.size]];
     }
@@ -1318,7 +1351,8 @@ willPerformHTTPRedirection:(NSHTTPURLResponse *)response
         NSArray<LCUpdaterArchivedIPA *> *archives = [self scanArchivedIPAs];
         NSArray<LCUpdaterRollbackArchiveCandidate *> *candidates =
             LCUpdaterOrderedPreUpdateBackupCandidates(
-                [self rollbackCandidatesFromArchives:archives],
+                [self rollbackCandidatesFromArchives:archives
+                                 forBundleIdentifier:bundleIdentifier],
                 bundleIdentifier,
                 currentVersion,
                 currentBuild,
@@ -1454,7 +1488,8 @@ willPerformHTTPRedirection:(NSHTTPURLResponse *)response
         NSArray<LCUpdaterArchivedIPA *> *archives = [self scanArchivedIPAs];
         NSArray<LCUpdaterRollbackArchiveCandidate *> *candidates =
             LCUpdaterOrderedRollbackCandidates(
-                [self rollbackCandidatesFromArchives:archives],
+                [self rollbackCandidatesFromArchives:archives
+                                 forBundleIdentifier:bundleIdentifier],
                 bundleIdentifier, installedVersion, installedBuild);
         result = [self verifiedArchiveFromCandidates:candidates
             archives:archives
@@ -1475,9 +1510,15 @@ willPerformHTTPRedirection:(NSHTTPURLResponse *)response
 - (BOOL)isRollbackArchive:(LCUpdaterArchivedIPA *)archived
          installedVersion:(NSString *)installedVersion
            installedBuild:(NSString *)installedBuild {
+    // Actual internal version decides direction when known:
+    // a declared tag newer than installed can still carry an
+    // older IPA (#32), which is a rollback, not an install.
     return archived.bundleIdentifier.length > 0 &&
         LCUpdaterArchiveVersionBuildIsRollback(
-            archived.version, archived.buildVersion,
+            archived.actualVersion.length
+                ? archived.actualVersion : archived.version,
+            archived.actualVersion.length
+                ? archived.actualBuild : archived.buildVersion,
             installedVersion, installedBuild);
 }
 
@@ -1520,7 +1561,15 @@ willPerformHTTPRedirection:(NSHTTPURLResponse *)response
     for (LCUpdaterInstallHandoff *handoff in sorted) {
         [items addObject:[handoff dictionaryValue]];
     }
-    [[NSUserDefaults standardUserDefaults] setObject:items forKey:kInstallHandoffsDefaultsKey];
+    NSUserDefaults *defaults = [NSUserDefaults standardUserDefaults];
+    [defaults setObject:items forKey:kInstallHandoffsDefaultsKey];
+    // Handoff records are crash-recovery state: if the process
+    // dies during LiveContainer's install, a lost record strands
+    // the keep-0 archive (and its backup designation, written to
+    // the same defaults domain) with nothing to reconcile.
+    // Flush now; this runs on the serial queue at state
+    // transitions, never on a progress path.
+    [defaults synchronize];
 }
 
 - (void)restoreInstallHandoffsOnQueue {
@@ -1727,7 +1776,6 @@ willPerformHTTPRedirection:(NSHTTPURLResponse *)response
         }
         self->_handoffs[key] = handoff;
         self->_lastMarkerScanDate = nil;
-        [self persistHandoffsOnQueue];
         // Stamp exactly this flow's designation record, so
         // reconciliation can hold its protection until this
         // install is confirmed successful — including after the
@@ -1771,6 +1819,11 @@ willPerformHTTPRedirection:(NSHTTPURLResponse *)response
                 }
             }
         }
+        // Persist after stamping: the synchronize inside
+        // flushes the handoff record and the backup designation
+        // (same defaults domain) together, so a process death
+        // mid-install cannot keep one and lose the other.
+        [self persistHandoffsOnQueue];
         LCUpdaterLog(@"Install handoff recorded: %@ (bundle %@)", key.lastPathComponent, handoff.bundleIdentifier ?: @"unknown");
         self->_desiredReconcileInterval =
             LCUpdaterReconcileTimerInterval;
@@ -2661,9 +2714,22 @@ willPerformHTTPRedirection:(NSHTTPURLResponse *)response
 #pragma mark - Downloads
 
 - (void)postChangeNotification {
+    [self postChangeNotificationProgressOnly:NO];
+}
+/// Progress-only posts carry LCUpdaterAppDownloadsProgressKey so
+/// observers can skip the archive rescan; structural posts omit
+/// it and must reload archives (a keep-0 auto-delete with an
+/// unrelated download still listed otherwise left the deleted
+/// IPA's row in Download Manager).
+- (void)postChangeNotificationProgressOnly:(BOOL)progressOnly {
     [self syncDownloadBackgroundTask];
+    NSDictionary *userInfo = progressOnly
+        ? @{LCUpdaterAppDownloadsProgressKey: @YES} : nil;
     dispatch_async(dispatch_get_main_queue(), ^{
-        [[NSNotificationCenter defaultCenter] postNotificationName:LCUpdaterAppDownloadsDidChangeNotification object:nil];
+        [[NSNotificationCenter defaultCenter]
+            postNotificationName:LCUpdaterAppDownloadsDidChangeNotification
+                          object:nil
+                        userInfo:userInfo];
     });
 }
 /// Main-queue state sync: hold a background task while any
@@ -2723,7 +2789,7 @@ willPerformHTTPRedirection:(NSHTTPURLResponse *)response
         return;
     }
     download.lastProgressNote = now;
-    [self postChangeNotification];
+    [self postChangeNotificationProgressOnly:YES];
 }
 
 - (void)completeDownload:(LCUpdaterAppDownload *)download archivedFileURL:(nullable NSURL *)fileURL error:(nullable NSError *)error {
@@ -4117,6 +4183,14 @@ didFinishDownloadingToURL:(NSURL *)location {
         return;
     }
     LCUpdaterArchiveIdentity *identity = [self identityForDownload:download];
+    // Stamp the package's actual internal identity so the
+    // index record carries it for backup/rollback selection
+    // (declared tag may differ, #32). Unreadable package:
+    // fields stay nil and selection reads the file itself.
+    LCUpdaterIPAInfo *stagedInfo = LCUpdaterReadIPAInfo(staged);
+    identity.actualBundleIdentifier = stagedInfo.bundleIdentifier;
+    identity.actualVersion = stagedInfo.version;
+    identity.actualBuild = stagedInfo.buildVersion;
     NSURL *committedURL = nil;
     NSError *commitError = nil;
     BOOL committed = identity.isValid &&
@@ -4311,7 +4385,13 @@ didCompleteWithError:(nullable NSError *)error {
         NSError *result = nil;
         BOOL changed = NO;
         LCUpdaterInstallHandoff *handoff = _handoffs[key];
-        if (handoff && !handoff.completed && [handoff.protectionExpiry timeIntervalSinceNow] > 0) {
+        // An ambiguous-finished record is retained only for the
+        // keep-0 auto-delete retry: LiveContainer already
+        // finished reading the IPA, so manual deletion is safe
+        // and must not be refused as still-installing.
+        if (handoff && !handoff.completed &&
+            !handoff.ambiguousFinished &&
+            [handoff.protectionExpiry timeIntervalSinceNow] > 0) {
             result = LCUpdaterProtectedArchiveError(handoff.protectionExpiry);
         } else if (LCUpdaterPathIsContainedInDirectory(key, archiveDir, YES)) {
             NSError *rawError = nil;
@@ -4469,7 +4549,12 @@ didCompleteWithError:(nullable NSError *)error {
         for (LCUpdaterArchivedIPA *item in [self scanArchivedIPAs]) {
             NSString *key = LCUpdaterArchivePathKey(item.filePath);
             LCUpdaterInstallHandoff *handoff = _handoffs[key];
-            if (handoff && !handoff.completed && [handoff.protectionExpiry timeIntervalSinceDate:now] > 0) {
+            // Ambiguous-finished: install already finished, the
+            // record only awaits the keep-0 retry (see manual
+            // delete); Clear All may remove it.
+            if (handoff && !handoff.completed &&
+                !handoff.ambiguousFinished &&
+                [handoff.protectionExpiry timeIntervalSinceDate:now] > 0) {
                 NSString *message = LCLocalizedFormat(
                     @"%@ is still protected while LiveContainer may be using it. Try again after installation finishes; protection is automatically released no later than %@.",
                     item.fileName,
@@ -4555,7 +4640,11 @@ didCompleteWithError:(nullable NSError *)error {
     for (LCUpdaterArchivedIPA *archived in [self scanArchivedIPAs]) {
         NSString *pathKey = LCUpdaterArchivePathKey(archived.filePath);
         LCUpdaterInstallHandoff *handoff = _handoffs[pathKey];
-        NSDate *handoffExpiry = (handoff && !handoff.completed)
+        // Ambiguous-finished installs are done reading the IPA;
+        // only the keep-0 retry record remains, so storage
+        // cleanup is not blocked by the protection window.
+        NSDate *handoffExpiry = (handoff && !handoff.completed &&
+                                 !handoff.ambiguousFinished)
             ? handoff.protectionExpiry : nil;
         NSString *groupKey = LCUpdaterStorageDuplicateGroupKey(
             archived.bundleIdentifier, archived.version);

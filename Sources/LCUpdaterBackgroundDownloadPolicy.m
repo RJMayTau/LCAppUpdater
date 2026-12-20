@@ -88,12 +88,22 @@ NSDictionary *LCUpdaterPendingDownloadOutcomeRecord(
     for (NSString *key in @[@"archivePath", @"backupPath",
                             @"backupDesignation",
                             @"declaredVersion", @"declaredBuild",
-                            @"sourceKey", @"assetKey"]) {
+                            @"sourceKey", @"assetKey",
+                            @"fromVersion", @"fromBuild"]) {
         NSString *value =
             LCUpdaterPendingOutcomeStringField(facts, key);
         if (value.length) {
             record[key] = value;
         }
+    }
+    // Strict identity only ever persists as a genuine @YES;
+    // anything else drops (the backup-path fallback in the
+    // getter still covers backup-guarded legacy records).
+    id strict = [facts isKindOfClass:[NSDictionary class]]
+        ? facts[@"strictIdentity"] : nil;
+    if ([strict isKindOfClass:[NSNumber class]] &&
+        [(NSNumber *)strict boolValue]) {
+        record[@"strictIdentity"] = @YES;
     }
     record[@"appName"] = appName ?: @"";
     record[@"version"] = displayVersion ?: @"";
@@ -122,4 +132,27 @@ NSString *LCUpdaterPendingOutcomeSourceKey(
 NSString *LCUpdaterPendingOutcomeAssetKey(
     NSDictionary *record) {
     return LCUpdaterPendingOutcomeStringField(record, @"assetKey");
+}
+NSString *LCUpdaterPendingOutcomeFromVersion(
+    NSDictionary *record) {
+    return LCUpdaterPendingOutcomeStringField(record, @"fromVersion");
+}
+NSString *LCUpdaterPendingOutcomeFromBuild(
+    NSDictionary *record) {
+    return LCUpdaterPendingOutcomeStringField(record, @"fromBuild");
+}
+BOOL LCUpdaterPendingOutcomeStrictIdentity(
+    NSDictionary *record) {
+    if (![record isKindOfClass:[NSDictionary class]]) {
+        return NO;
+    }
+    id strict = record[@"strictIdentity"];
+    if ([strict isKindOfClass:[NSNumber class]] &&
+        [(NSNumber *)strict boolValue]) {
+        return YES;
+    }
+    // Legacy record: a persisted backup path means the flow
+    // was backup-guarded, hence strict.
+    return LCUpdaterPendingOutcomeStringField(
+        record, @"backupPath").length > 0;
 }

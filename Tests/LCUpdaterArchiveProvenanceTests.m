@@ -1038,6 +1038,12 @@ int main(void) {
         aliasIdentity.declaredVersion = @"1.2.7";
         aliasIdentity.declaredBuild = @"7";
         aliasIdentity.assetKey = aliasIdentity.canonicalDownloadURL;
+        // Actual internal identity differs from the tag (#32):
+        // it persists beside the declared facts so backup /
+        // rollback selection compares actual versions.
+        aliasIdentity.actualBundleIdentifier = @"com.example.alias";
+        aliasIdentity.actualVersion = @"1.1.5";
+        aliasIdentity.actualBuild = @"42";
         NSString *aliasStage =
             [archiveDir stringByAppendingPathComponent:@"alias.part"];
         LCWriteData(aliasStage, @"ALIAS_IPA");
@@ -1056,7 +1062,11 @@ int main(void) {
             [aliasEntry[@"declaredVersion"] isEqualToString:@"1.2.7"] &&
             [aliasEntry[@"declaredBuild"] isEqualToString:@"7"] &&
             [aliasEntry[@"assetKey"] isEqualToString:
-                aliasIdentity.canonicalDownloadURL],
+                aliasIdentity.canonicalDownloadURL] &&
+            [aliasEntry[@"actualBundleIdentifier"]
+                isEqualToString:@"com.example.alias"] &&
+            [aliasEntry[@"actualVersion"] isEqualToString:@"1.1.5"] &&
+            [aliasEntry[@"actualBuild"] isEqualToString:@"42"],
             @"archive commit persists source/declared/asset for alias");
         LCUpdaterArchiveRecord *aliasRecord =
             LCUpdaterArchiveRecordFromDictionary(aliasEntry);
@@ -1065,7 +1075,9 @@ int main(void) {
             [aliasRecord.sourceKey isEqualToString:@"gh:owner/repo"] &&
             [aliasRecord.declaredVersion isEqualToString:@"1.2.7"] &&
             [aliasRecord.assetKey isEqualToString:
-                aliasIdentity.canonicalDownloadURL],
+                aliasIdentity.canonicalDownloadURL] &&
+            [aliasRecord.actualVersion isEqualToString:@"1.1.5"] &&
+            [aliasRecord.actualBuild isEqualToString:@"42"],
             @"archive record parses alias metadata");
         LCUpdaterArchiveIdentity *bareIdentity =
             LCIdentity(@"AliasApp", @"com.example.alias", @"1.2.7 (7)",
@@ -1086,12 +1098,16 @@ int main(void) {
         malformed[@"sourceKey"] = @42;
         malformed[@"declaredVersion"] = @42;
         malformed[@"assetKey"] = @42;
+        malformed[@"actualVersion"] = @42;
+        malformed[@"actualBuild"] = @42;
         LCUpdaterArchiveRecord *malformedRecord =
             LCUpdaterArchiveRecordFromDictionary(malformed);
         failures += LCCheck(
             malformedRecord && !malformedRecord.sourceKey &&
             !malformedRecord.declaredVersion &&
-            !malformedRecord.assetKey,
+            !malformedRecord.assetKey &&
+            !malformedRecord.actualVersion &&
+            !malformedRecord.actualBuild,
             @"malformed alias metadata drops without invalidating record");
     }
     // Legacy archives: source key derives from canonical source.

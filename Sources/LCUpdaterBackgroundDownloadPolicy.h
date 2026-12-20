@@ -41,7 +41,11 @@ BOOL LCUpdaterPendingDownloadOutcomeExpired(NSTimeInterval createdAt,
 /// (declaredVersion/declaredBuild/sourceKey/assetKey) and are
 /// preserved verbatim when well-formed, so reconstruction hands
 /// off the true declared version — never the display string —
-/// for release-alias recording.
+/// for release-alias recording. The confirm identity facts
+/// (fromVersion/fromBuild/strictIdentity) ride along too, so a
+/// reconstructed confirm keeps the original backup/rollback
+/// strictness and direction check instead of silently
+/// downgrading to warn-and-allow after process death.
 NSDictionary *LCUpdaterPendingDownloadOutcomeRecord(
     NSDictionary * _Nullable facts,
     NSString * _Nullable appName,
@@ -62,5 +66,18 @@ NSString * _Nullable LCUpdaterPendingOutcomeDeclaredBuild(
 NSString * _Nullable LCUpdaterPendingOutcomeSourceKey(
     NSDictionary * _Nullable record);
 NSString * _Nullable LCUpdaterPendingOutcomeAssetKey(
+    NSDictionary * _Nullable record);
+/// Installed version/build the download was replacing, for the
+/// reconstructed confirm's direction check. Nil for legacy
+/// records.
+NSString * _Nullable LCUpdaterPendingOutcomeFromVersion(
+    NSDictionary * _Nullable record);
+NSString * _Nullable LCUpdaterPendingOutcomeFromBuild(
+    NSDictionary * _Nullable record);
+/// YES when the reconstructed confirm must keep strict
+/// identity (backup-guarded or rollback download). Legacy
+/// records without the flag still count as strict when they
+/// carry a backup path — that install was backup-guarded.
+BOOL LCUpdaterPendingOutcomeStrictIdentity(
     NSDictionary * _Nullable record);
 NS_ASSUME_NONNULL_END

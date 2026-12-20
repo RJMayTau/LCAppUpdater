@@ -255,6 +255,29 @@ NSString *LCUpdaterTargetIdentityForCandidate(LCUpdaterTargetSource *source,
     return [@"target-sha256:" stringByAppendingString:hex];
 }
 
+/// YES when this candidate is the exact asset whose proven
+/// install recorded a release alias for the installed app
+/// (declared tag differs from the IPA's internal version, #32).
+static BOOL LCUpdaterCandidateAliasMatchesInstalled(
+    LCUpdaterTargetCandidate *candidate,
+    LCUpdaterTargetSource *source,
+    NSString *installedBundleIdentifier,
+    NSString *installedVersion,
+    NSString *installedBuildVersion) {
+    return LCUpdaterInstalledReleaseAliasMatches(
+        installedBundleIdentifier,
+        LCUpdaterNormalizedTargetSourceKey(source),
+        candidate.version, candidate.buildVersion,
+        // Asset identity: canonical URL of the exact asset
+        // this candidate would download, matching the key
+        // recorded at install. Another variant of the same
+        // release has a different URL and is not suppressed.
+        LCUpdaterCanonicalArchiveURLString(
+            LCUpdaterCandidateDownloadPolicy(candidate, source)
+                .resolvedURL ?: candidate.downloadURL),
+        installedVersion, installedBuildVersion);
+}
+
 static LCUpdaterTargetResolution *
 LCUpdaterResolveTargets(NSArray<LCUpdaterTargetSource *> *sources,
                         NSString *installedBundleIdentifier,
@@ -274,6 +297,50 @@ LCUpdaterResolveTargets(NSArray<LCUpdaterTargetSource *> *sources,
                 LCUpdaterCompareTargetCandidates(candidate, bestCandidate, source, bestSource) == NSOrderedAscending) {
                 bestCandidate = candidate;
                 bestSource = source;
+            }
+        }
+    }
+
+    // Same declared version/build, several asset variants:
+    // the lexical/download-URL tie-break must not pick a
+    // variant the user did not install over the variant whose
+    // proven install recorded an alias — that re-reports the
+    // installed release as an update forever and would install
+    // the wrong variant (#32). Prefer an alias-current
+    // candidate tied with the best on rank and declared
+    // version/build; a strictly newer declared candidate
+    // still wins and reports its update.
+    if (bestCandidate &&
+        LCUpdaterDownloadRank(bestCandidate, bestSource) == 2 &&
+        !LCUpdaterCandidateAliasMatchesInstalled(
+            bestCandidate, bestSource, installedBundleIdentifier,
+            installedVersion, installedBuildVersion)) {
+        for (LCUpdaterTargetSource *source in sources) {
+            BOOL replaced = NO;
+            for (LCUpdaterTargetCandidate *candidate in
+                 source.candidates) {
+                if (candidate == bestCandidate ||
+                    LCUpdaterDownloadRank(candidate, source) != 2 ||
+                    LCUpdaterVersionCompare(
+                        candidate.version, candidate.buildVersion,
+                        bestCandidate.version,
+                        bestCandidate.buildVersion) !=
+                        NSOrderedSame) {
+                    continue;
+                }
+                if (LCUpdaterCandidateAliasMatchesInstalled(
+                        candidate, source,
+                        installedBundleIdentifier,
+                        installedVersion,
+                        installedBuildVersion)) {
+                    bestCandidate = candidate;
+                    bestSource = source;
+                    replaced = YES;
+                    break;
+                }
+            }
+            if (replaced) {
+                break;
             }
         }
     }
@@ -302,18 +369,8 @@ LCUpdaterResolveTargets(NSArray<LCUpdaterTargetSource *> *sources,
     resolution.hasAllowedDownload = YES;
     if (LCUpdaterVersionMatchesInstalled(bestCandidate.version, bestCandidate.buildVersion,
                                          installedVersion, installedBuildVersion) ||
-        LCUpdaterInstalledReleaseAliasMatches(
-            installedBundleIdentifier,
-            LCUpdaterNormalizedTargetSourceKey(bestSource),
-            bestCandidate.version, bestCandidate.buildVersion,
-            // Asset identity: canonical URL of the exact asset
-            // this candidate would download, matching the key
-            // recorded at install. Another variant of the same
-            // release has a different URL and is not suppressed.
-            LCUpdaterCanonicalArchiveURLString(
-                LCUpdaterCandidateDownloadPolicy(bestCandidate,
-                                                 bestSource)
-                    .resolvedURL ?: bestCandidate.downloadURL),
+        LCUpdaterCandidateAliasMatchesInstalled(
+            bestCandidate, bestSource, installedBundleIdentifier,
             installedVersion, installedBuildVersion)) {
         // Alias: this declared (tag) version was already installed
         // and its IPA carries a different internal version (#32).

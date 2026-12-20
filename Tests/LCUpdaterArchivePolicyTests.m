@@ -1287,16 +1287,38 @@ int main(void) {
             [coProvenPaths containsObject:@"/a/update.ipa"] &&
             [coProvenPaths containsObject:@"/a/copy.ipa"],
             @"co-proven ambiguous pair both auto-delete");
-        // A retained blocker whose target does not match the
-        // proving marker, or an unidentified retained blocker,
-        // still blocks.
+        // A blocker whose recorded actual target does not
+        // match the proving marker cannot have produced it
+        // and does not block, retained or not: a cancelled
+        // different-version handoff kept alive by its backup
+        // must not deadlock keep-0 cleanup of the version
+        // that did install. A different build likewise.
         coProven.targetVersion = @"3.0";
+        coProven.ambiguousFinished = NO;
         failures += LCExpect(
-            ![LCUpdaterAutoDeleteHandoffPaths(
-                  @[update, coProven], @[marker])
-                 containsObject:@"/a/update.ipa"],
-            @"retained different-target blocker still blocks");
+            [LCUpdaterAutoDeleteHandoffPaths(
+                 @[update, coProven], @[marker])
+                containsObject:@"/a/update.ipa"],
+            @"different-target blocker does not block auto-delete");
         coProven.targetVersion = @"2.0";
+        coProven.targetBuild = @"21";
+        failures += LCExpect(
+            [LCUpdaterAutoDeleteHandoffPaths(
+                 @[update, coProven], @[marker])
+                containsObject:@"/a/update.ipa"],
+            @"different-build blocker does not block auto-delete");
+        // An unidentified blocker with a known different
+        // target likewise cannot have produced the marker;
+        // an unknown target still blocks (fail closed).
+        earlyUnidentified.targetVersion = @"3.0";
+        failures += LCExpect(
+            [LCUpdaterAutoDeleteHandoffPaths(
+                 @[update, earlyUnidentified], @[marker])
+                containsObject:@"/a/update.ipa"],
+            @"unidentified different-target blocker does not block");
+        earlyUnidentified.targetVersion = nil;
+        coProven.targetBuild = @"20";
+        coProven.ambiguousFinished = YES;
         earlyUnidentified.ambiguousFinished = YES;
         failures += LCExpect(
             ![LCUpdaterAutoDeleteHandoffPaths(

@@ -99,6 +99,14 @@ typedef NS_ENUM(NSInteger, LCUpdaterArchiveProvenanceMatch) {
 @property (nonatomic, copy, nullable) NSString *declaredVersion;
 @property (nonatomic, copy, nullable) NSString *declaredBuild;
 @property (nonatomic, copy, nullable) NSString *assetKey;
+/// The IPA's actual internal identity, read from the staged
+/// package at commit. Backup/rollback selection must compare
+/// the installed app against this, never the declared tag
+/// (#32: tag 1.2.7, internal 1.1.5). Like the alias metadata,
+/// deliberately NOT part of the provenance digest/slot.
+@property (nonatomic, copy, nullable) NSString *actualBundleIdentifier;
+@property (nonatomic, copy, nullable) NSString *actualVersion;
+@property (nonatomic, copy, nullable) NSString *actualBuild;
 @property (nonatomic, readonly) BOOL isValid;
 + (nullable instancetype)identityWithAppName:(NSString *)appName
                             bundleIdentifier:(nullable NSString *)bundleIdentifier
@@ -132,6 +140,13 @@ typedef NS_ENUM(NSInteger, LCUpdaterArchiveProvenanceMatch) {
 @property (nonatomic, copy, nullable) NSString *declaredVersion;
 @property (nonatomic, copy, nullable) NSString *declaredBuild;
 @property (nonatomic, copy, nullable) NSString *assetKey;
+/// Actual internal identity (see identity): persisted so
+/// backup/rollback selection compares actual versions.
+/// Optional; legacy records without it still parse/reuse and
+/// selection falls back to reading the package.
+@property (nonatomic, copy, nullable) NSString *actualBundleIdentifier;
+@property (nonatomic, copy, nullable) NSString *actualVersion;
+@property (nonatomic, copy, nullable) NSString *actualBuild;
 - (NSDictionary *)dictionaryValue;
 @end
 

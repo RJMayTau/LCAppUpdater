@@ -1070,6 +1070,23 @@ NSSet<NSString *> *LCUpdaterAutoDeleteHandoffPaths(
                         caseInsensitiveCompare:
                             summary.bundleIdentifier] ==
                         NSOrderedSame) {
+                    // A blocker whose recorded actual target is
+                    // known and does not match this proof marker
+                    // cannot have produced it (a different
+                    // version/build IPA), so it does not block:
+                    // a cancelled different-version handoff —
+                    // retained indefinitely while backup-linked —
+                    // must not deadlock keep-0 cleanup of the
+                    // version that did install. An unknown
+                    // target still blocks (fail closed), as in
+                    // the alias/backup ambiguity rules.
+                    if (other.targetVersion.length > 0 &&
+                        !LCUpdaterMarkerMatchesTargetVersion(
+                            other.targetVersion, other.targetBuild,
+                            proof.installedVersion,
+                            proof.installedBuild)) {
+                        continue;
+                    }
                     // Co-proven retained blocker: itself finished
                     // and proven by this same marker, so both
                     // archives are copies of the installed

@@ -53,7 +53,9 @@ static NSDictionary *LCUpdaterArchiveStoreSanitizedIndexEntry(NSDictionary *entr
             [copy removeObjectForKey:@"sourceKey"];
         }
     }
-    for (NSString *key in @[@"declaredVersion", @"declaredBuild"]) {
+    for (NSString *key in @[@"declaredVersion", @"declaredBuild",
+                            @"actualBundleIdentifier",
+                            @"actualVersion", @"actualBuild"]) {
         id value = copy[key];
         if (value &&
             (![value isKindOfClass:[NSString class]] ||
@@ -458,6 +460,13 @@ static NSDictionary *LCUpdaterArchiveStoreSanitizedIndexEntry(NSDictionary *entr
     record.declaredBuild = identity.declaredBuild;
     record.assetKey = identity.assetKey.length
         ? identity.assetKey : identity.canonicalDownloadURL;
+    // Actual internal identity read from the staged package:
+    // backup/rollback selection compares this against the
+    // installed app, never the declared tag (#32).
+    record.actualBundleIdentifier =
+        identity.actualBundleIdentifier;
+    record.actualVersion = identity.actualVersion;
+    record.actualBuild = identity.actualBuild;
     [self putIndexEntry:[record dictionaryValue]];
     if (outFinalURL) {
         *outFinalURL = [NSURL fileURLWithPath:destination];

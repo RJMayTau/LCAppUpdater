@@ -9,6 +9,14 @@
 NS_ASSUME_NONNULL_BEGIN
 
 FOUNDATION_EXPORT NSString * const LCUpdaterAppDownloadsDidChangeNotification;
+/// userInfo key (@YES) on LCUpdaterAppDownloadsDidChangeNotification
+/// when the post is only a download-progress tick: archives did not
+/// change, so observers may update progress cells in place instead
+/// of rescanning. Every other post (archive added/deleted/pruned,
+/// backup flag, download state transition) omits it and observers
+/// must reload archives too — treating a structural post as a
+/// progress tick leaves deleted IPAs listed in Download Manager.
+FOUNDATION_EXPORT NSString * const LCUpdaterAppDownloadsProgressKey;
 /// UserDefaults key for the per-app archive keep count (NSNumber, 0-3,
 /// default 2). Included in the config-backup whitelist.
 FOUNDATION_EXPORT NSString * const LCUpdaterAppArchiveKeepCountDefaultsKey;
@@ -68,6 +76,13 @@ typedef NS_ENUM(NSInteger, LCUpdaterAppDownloadState) {
 @property (nonatomic, copy, nullable) NSString *preUpdateBackupForVersion;
 /// Build split from the archive version ("1.2.3 (45)" -> "45").
 @property (nonatomic, copy, nullable) NSString *buildVersion;
+/// The IPA's actual internal identity recorded at commit, when
+/// known (nil for archives committed before it was recorded).
+/// `version`/`bundleIdentifier` above stay the source-declared
+/// values; backup/rollback comparisons use the actual ones.
+@property (nonatomic, copy, nullable) NSString *actualBundleIdentifier;
+@property (nonatomic, copy, nullable) NSString *actualVersion;
+@property (nonatomic, copy, nullable) NSString *actualBuild;
 @end
 
 /// One download (in progress, paused, failed, or finished).

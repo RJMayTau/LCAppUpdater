@@ -3813,10 +3813,25 @@ static void LCUpdaterConfirmInstallQueued(UIViewController *host, BOOL queued,
                     ![info.bundleIdentifier.lowercaseString isEqualToString:expectedBundleIdentifier.lowercaseString]) {
                     [lines addObject:LCLocalizedFormat(@"Warning: IPA bundle ID %@ differs from the source listing %@.", info.bundleIdentifier, expectedBundleIdentifier)];
                 }
+                // Compare clean versions: a GitHub tag's v
+                // prefix or a " (build)" suffix is not a
+                // version mismatch and must not warn.
+                NSString *declaredClean = nil;
+                LCUpdaterSplitArchiveVersion(declaredVersion,
+                                             &declaredClean, NULL);
+                NSString *declaredBare = declaredClean;
+                if (declaredBare.length > 1 &&
+                    ([declaredBare hasPrefix:@"v"] ||
+                     [declaredBare hasPrefix:@"V"]) &&
+                    [declaredBare characterAtIndex:1] >= '0' &&
+                    [declaredBare characterAtIndex:1] <= '9') {
+                    declaredBare =
+                        [declaredBare substringFromIndex:1];
+                }
                 if (verdict != LCUpdaterIPAIdentityOK &&
                     info.version.length &&
-                    declaredVersion.length &&
-                    [info.version caseInsensitiveCompare:declaredVersion] != NSOrderedSame) {
+                    declaredBare.length &&
+                    [info.version caseInsensitiveCompare:declaredBare] != NSOrderedSame) {
                     [lines addObject:LCLocalizedFormat(@"Warning: IPA version %@ differs from the source listing %@.", info.version, declaredVersion)];
                 }
                 if (sizeMismatch) {
@@ -5177,10 +5192,45 @@ static void LCUpdaterPresentPersistedPendingOutcome(
     UIViewController *host = LCUpdaterHostTopViewController();
     if (success && [archivePath isKindOfClass:[NSString class]] &&
         [[NSFileManager defaultManager] fileExistsAtPath:archivePath]) {
-        LCUpdaterConfirmInstallQueued(host, YES, appName, nil,
+        // Reconstructed confirm keeps the original identity
+        // facts: installed from-version/build for the direction
+        // check, declared version/build (not the display
+        // string) for the mismatch verdict, and backup/rollback
+        // strictness — process death must not downgrade a
+        // strict install to warn-and-allow.
+        NSString *fromVersion =
+            LCUpdaterPendingOutcomeFromVersion(record);
+        NSString *backupStatus = nil;
+        BOOL backupWarning = NO;
+        NSString *recordBackupPath = record[@"backupPath"];
+        if ([recordBackupPath isKindOfClass:[NSString class]] &&
+            recordBackupPath.length) {
+            // Same honesty rule as the in-memory confirm: only
+            // claim the backup while its flag still stands.
+            LCUpdaterArchivedIPA *backup = nil;
+            for (LCUpdaterArchivedIPA *item in
+                 [[LCUpdaterAppDownloadManager sharedManager]
+                     archivedIPAs]) {
+                if (item.preUpdateBackup &&
+                    [item.filePath
+                        isEqualToString:recordBackupPath]) {
+                    backup = item;
+                    break;
+                }
+            }
+            backupStatus = LCUpdaterBackupStatusText(
+                backup, backup != nil, fromVersion,
+                &backupWarning);
+        }
+        LCUpdaterConfirmInstallQueued(host, YES, appName,
+            fromVersion,
             version, nil, nil,
             LCLocalized(@"Install"), nil, nil, archivePath,
-            bundleIdentifier, nil, NO, version, nil, nil, NO, nil,
+            bundleIdentifier, backupStatus, backupWarning,
+            declaredVersion.length ? declaredVersion : version,
+            LCUpdaterPendingOutcomeDeclaredBuild(record), nil,
+            LCUpdaterPendingOutcomeStrictIdentity(record),
+            LCUpdaterPendingOutcomeFromBuild(record),
             ^(NSString *actualBundleIdentifier) {
                 NSString *handoffBundle =
                     actualBundleIdentifier.length
@@ -5739,7 +5789,11 @@ static void LCUpdaterDownloadThenInstallAttempt(
                                   @"declaredBuild":
                                       version.buildVersion ?: @"",
                                   @"assetKey":
-                                      LCUpdaterAliasAssetKeyForVersion(version, policy) ?: @""},
+                                      LCUpdaterAliasAssetKeyForVersion(version, policy) ?: @"",
+                                  @"fromVersion": fromVersion ?: @"",
+                                  @"fromBuild":
+                                      state.fromBuildVersion ?: @"",
+                                  @"strictIdentity": @(strictIdentity())},
                                 presentConfirm, ^{
                                 LCUpdaterReleaseFlowBackup(state);
                             });
@@ -5866,7 +5920,11 @@ static void LCUpdaterDownloadThenInstallAttempt(
                                       @"declaredBuild":
                                           version.buildVersion ?: @"",
                                       @"assetKey":
-                                          LCUpdaterAliasAssetKeyForVersion(version, policy) ?: @""},
+                                          LCUpdaterAliasAssetKeyForVersion(version, policy) ?: @"",
+                                      @"fromVersion": fromVersion ?: @"",
+                                      @"fromBuild":
+                                          state.fromBuildVersion ?: @"",
+                                      @"strictIdentity": @(strictIdentity())},
                                     presentArchivedConfirm, ^{
                                     LCUpdaterReleaseFlowBackup(state);
                                 });
@@ -5905,7 +5963,11 @@ static void LCUpdaterDownloadThenInstallAttempt(
                                   @"declaredBuild":
                                       version.buildVersion ?: @"",
                                   @"assetKey":
-                                      LCUpdaterAliasAssetKeyForVersion(version, policy) ?: @""},
+                                      LCUpdaterAliasAssetKeyForVersion(version, policy) ?: @"",
+                                  @"fromVersion": fromVersion ?: @"",
+                                  @"fromBuild":
+                                      state.fromBuildVersion ?: @"",
+                                  @"strictIdentity": @(strictIdentity())},
                                 presentArchivedConfirm, ^{
                                 LCUpdaterReleaseFlowBackup(state);
                             });
@@ -11261,23 +11323,37 @@ static void LCUpdaterInstallArchivedIPA(
     NSString *archivedCleanVersion = nil;
     LCUpdaterSplitArchiveVersion(archived.version,
                                  &archivedCleanVersion, NULL);
+    // Whether this install replaces the installed version is
+    // judged by the IPA's actual internal version when known,
+    // not its declared tag (#32): a tag equal to the installed
+    // version can still carry an older IPA whose install needs
+    // the backup guard. The declared version still rides the
+    // confirm/handoff for alias recording below.
+    NSString *effectiveTargetVersion =
+        archived.actualVersion.length
+            ? archived.actualVersion
+            : (archivedCleanVersion ?: archived.version);
+    NSString *effectiveTargetBuild =
+        archived.actualVersion.length
+            ? archived.actualBuild : archived.buildVersion;
     if (LCUpdaterInstallReplacesInstalledVersionBuild(
             installedVersion, installedBuild,
-            archivedCleanVersion ?: archived.version,
-            archived.buildVersion)) {
+            effectiveTargetVersion,
+            effectiveTargetBuild)) {
         BOOL backupProtected = NO;
         LCUpdaterArchivedIPA *backup =
             [manager preparePreUpdateBackupForBundleIdentifier:
-                         archived.bundleIdentifier
+                         archived.actualBundleIdentifier.length
+                             ? archived.actualBundleIdentifier
+                             : archived.bundleIdentifier
                                                 currentVersion:
                                                     installedVersion
                                                   currentBuild:
                                                     installedBuild
                                                  targetVersion:
-                                                     archivedCleanVersion
-                                                         ?: archived.version
+                                                     effectiveTargetVersion
                                                    targetBuild:
-                                                     archived.buildVersion
+                                                     effectiveTargetBuild
                                                  excludingPath:
                                                      archived.filePath
                                                   outProtected:
@@ -11466,11 +11542,18 @@ static void LCUpdaterInstallArchivedIPA(
         [controller reloadFromManager];
     };
 }
-- (void)downloadsDidChange:(__unused NSNotification *)note {
+- (void)downloadsDidChange:(NSNotification *)note {
     if (!self.isViewLoaded) return;
     LCUpdaterAppDownloadManager *manager = [LCUpdaterAppDownloadManager sharedManager];
     NSArray<LCUpdaterAppDownload *> *downloads = [manager allDownloads];
-    // Progress ticks: update visible cells in place, no reload churn.
+    // Progress ticks only: update visible cells in place, no
+    // reload churn. A structural post (archive auto-deleted
+    // after a keep-0 install, pruned, backup flag changed)
+    // must reload archives even when the downloads list is
+    // unchanged — an unrelated paused/failed download still
+    // listed otherwise kept the deleted IPA's row on screen.
+    BOOL progressOnly =
+        [note.userInfo[LCUpdaterAppDownloadsProgressKey] boolValue];
     // Same count is not enough — a finished download replaced by a new
     // one (or a reorder) keeps the count but changes which download a
     // row shows; reconfiguring in place would leave the cell's button
@@ -11484,7 +11567,7 @@ static void LCUpdaterInstallArchivedIPA(
             }
         }
     }
-    if (sameIdentityAndOrder && downloads.count > 0) {
+    if (progressOnly && sameIdentityAndOrder && downloads.count > 0) {
         _downloads = downloads;
         BOOL heightChanged = NO;
         for (UITableViewCell *cell in self.tableView.visibleCells) {

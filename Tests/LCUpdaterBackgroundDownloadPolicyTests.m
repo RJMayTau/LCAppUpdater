@@ -44,7 +44,10 @@ int main(void) {
               @"declaredVersion": @"177.1",
               @"declaredBuild": @"42",
               @"sourceKey": @"gh:owner/repo",
-              @"assetKey": @"https://example.com/App.ipa"},
+              @"assetKey": @"https://example.com/App.ipa",
+              @"fromVersion": @"176.0",
+              @"fromBuild": @"40",
+              @"strictIdentity": @YES},
             @"App", @"2.2.6 \u00b7 App.ipa \u00b7 Pre-release",
             @"com.example.app", YES, nil, 1000, @"tok");
         CHECK([record[@"version"] hasPrefix:@"2.2.6"], "display version stored for card");
@@ -53,10 +56,25 @@ int main(void) {
         CHECK([LCUpdaterPendingOutcomeSourceKey(record) isEqualToString:@"gh:owner/repo"], "source key persisted");
         CHECK([LCUpdaterPendingOutcomeAssetKey(record) isEqualToString:@"https://example.com/App.ipa"], "asset key persisted");
         CHECK([record[@"archivePath"] isEqualToString:@"/tmp/App.ipa"], "archive path preserved");
+        // Confirm identity facts persist for reconstruction:
+        // from-version/build + strictness survive process death.
+        CHECK([LCUpdaterPendingOutcomeFromVersion(record) isEqualToString:@"176.0"], "from version persisted");
+        CHECK([LCUpdaterPendingOutcomeFromBuild(record) isEqualToString:@"40"], "from build persisted");
+        CHECK(LCUpdaterPendingOutcomeStrictIdentity(record), "strict identity persisted");
+        // Legacy backup-guarded record (no flag) is still
+        // strict; a plain legacy record is not; a malformed
+        // strict value drops instead of trusting truthiness.
+        CHECK(LCUpdaterPendingOutcomeStrictIdentity(@{@"backupPath": @"/tmp/old.ipa"}), "legacy backup record strict");
+        CHECK(!LCUpdaterPendingOutcomeStrictIdentity(@{@"version": @"1.0"}), "legacy plain record not strict");
+        NSDictionary *badStrict = LCUpdaterPendingDownloadOutcomeRecord(
+            @{@"strictIdentity": @"yes"}, @"App", @"1.0",
+            @"com.example.app", YES, nil, 1000, @"t");
+        CHECK(!LCUpdaterPendingOutcomeStrictIdentity(badStrict), "malformed strict dropped");
         // Legacy record with only the display version: declared
         // is nil (fail closed), never the display string.
         NSDictionary *legacy = @{@"version": @"2.2.6 \u00b7 App.ipa"};
         CHECK(LCUpdaterPendingOutcomeDeclaredVersion(legacy) == nil, "legacy declared nil");
+        CHECK(LCUpdaterPendingOutcomeFromVersion(legacy) == nil, "legacy from version nil");
         // Malformed facts drop individually.
         NSDictionary *malformed = LCUpdaterPendingDownloadOutcomeRecord(
             @{@"declaredVersion": @123, @"assetKey": @""},

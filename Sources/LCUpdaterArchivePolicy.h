@@ -248,22 +248,26 @@ FOUNDATION_EXPORT NSSet<NSString *> *LCUpdaterFinishedHandoffPaths(
     NSArray<LCUpdaterInstalledAppMarker *> *markers);
 
 /// Return the paths eligible for keep=0 auto-deletion. LiveContainer ignores
-/// new install requests while another install is running, so when more than
-/// one handoff exists for the same bundle (case-insensitive) we cannot know
-/// which archive produced a new installationDate. In that ambiguous case no
-/// path is returned and every archive is retained for manual deletion/retry.
-/// A pending handoff without a bundle identifier cannot be matched to an app
-/// and could belong to any bundle, so it suppresses auto-deletion for every
-/// identified handoff until that ambiguity is gone.
+/// new install requests while another install is running, so when another
+/// handoff for the same bundle (case-insensitive) could have produced the
+/// proving marker we cannot know which archive did. In that ambiguous case
+/// no path is returned and every archive is retained for manual
+/// deletion/retry. A pending handoff without a bundle identifier could
+/// belong to any bundle, so it likewise suppresses auto-deletion while it
+/// could have produced the marker.
 /// Ambiguity is marker-relative: a blocker handed off AFTER the
 /// proving marker's installationDate cannot have produced that
 /// marker, so it does not suppress auto-deletion (a backup-linked
 /// blocker retained past its decay window must not deadlock a
-/// confirmation that predates it). A blocker handed off at or
-/// before the marker still blocks, unless it is itself a
-/// retained ambiguous-finished handoff co-proven by the same
-/// marker (same bundle, target matching): two proven copies of
-/// the installed version must not block each other forever.
+/// confirmation that predates it). A blocker whose recorded
+/// actual target is known and does not match the marker likewise
+/// cannot have produced it and does not block, however long it
+/// is retained. A blocker handed off at or before the marker
+/// with a matching or unknown target still blocks, unless it is
+/// itself a retained ambiguous-finished handoff co-proven by
+/// the same marker (same bundle, target matching): two proven
+/// copies of the installed version must not block each other
+/// forever.
 /// Any one unblocked proving marker makes the handoff eligible.
 /// For a unique handoff, both completion and verified usability are required.
 FOUNDATION_EXPORT NSSet<NSString *> *LCUpdaterAutoDeleteHandoffPaths(

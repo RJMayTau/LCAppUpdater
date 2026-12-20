@@ -690,6 +690,9 @@ static NSString *LCUpdaterArchiveSanitizedComponent(NSString *value) {
     copy.declaredVersion = self.declaredVersion;
     copy.declaredBuild = self.declaredBuild;
     copy.assetKey = self.assetKey;
+    copy.actualBundleIdentifier = self.actualBundleIdentifier;
+    copy.actualVersion = self.actualVersion;
+    copy.actualBuild = self.actualBuild;
     copy.valid = self.valid;
     return copy;
 }
@@ -799,6 +802,33 @@ static NSString *LCUpdaterArchiveSanitizedComponent(NSString *value) {
     if (assetKey.length) {
         dict[@"assetKey"] = assetKey;
     }
+    // Actual internal identity, bounded like the declared
+    // fields; malformed values simply do not persist.
+    NSString *actualBundle = LCUpdaterTrimmedBundleID(
+        self.actualBundleIdentifier);
+    if (actualBundle.length && actualBundle.length <= 512) {
+        dict[@"actualBundleIdentifier"] = actualBundle;
+    }
+    NSString *actualVersion = [self.actualVersion
+        isKindOfClass:[NSString class]]
+        ? [self.actualVersion
+              stringByTrimmingCharactersInSet:
+                  [NSCharacterSet
+                      whitespaceAndNewlineCharacterSet]]
+        : nil;
+    if (actualVersion.length && actualVersion.length <= 512) {
+        dict[@"actualVersion"] = actualVersion;
+    }
+    NSString *actualBuild = [self.actualBuild
+        isKindOfClass:[NSString class]]
+        ? [self.actualBuild
+              stringByTrimmingCharactersInSet:
+                  [NSCharacterSet
+                      whitespaceAndNewlineCharacterSet]]
+        : nil;
+    if (actualBuild.length && actualBuild.length <= 512) {
+        dict[@"actualBuild"] = actualBuild;
+    }
     return dict;
 }
 @end
@@ -893,6 +923,23 @@ LCUpdaterArchiveRecord *LCUpdaterArchiveRecordFromDictionary(id value) {
     record.assetKey =
         LCUpdaterCanonicalArchiveURLStringFromString(
             LCUpdaterRecordString(dict, @"assetKey"));
+    record.actualBundleIdentifier = LCUpdaterTrimmedBundleID(
+        LCUpdaterRecordString(dict, @"actualBundleIdentifier"));
+    if (record.actualBundleIdentifier.length > 512) {
+        record.actualBundleIdentifier = nil;
+    }
+    NSString *actualVersion =
+        LCUpdaterRecordString(dict, @"actualVersion");
+    record.actualVersion =
+        actualVersion.length > 0 &&
+            actualVersion.length <= 512
+        ? actualVersion : nil;
+    NSString *actualBuild =
+        LCUpdaterRecordString(dict, @"actualBuild");
+    record.actualBuild =
+        actualBuild.length > 0 &&
+            actualBuild.length <= 512
+        ? actualBuild : nil;
     if (record.file.length == 0 || record.appName.length == 0 || record.version.length == 0 ||
         record.canonicalSourceURL.length == 0 || record.canonicalDownloadURL.length == 0 ||
         record.downloadScheme.length == 0 || !record.actualSize ||

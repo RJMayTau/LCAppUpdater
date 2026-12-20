@@ -402,10 +402,57 @@ int main(void) {
                 @"1.1.5", @"42").state ==
                 LCUpdaterTargetStateUpdate,
             @"alias does not suppress other asset variant");
-        // Clear the recorded alias again (actual == declared).
+        // Both variants in ONE source (the aggregate shape):
+        // the installed variant B must win the tie over the
+        // lexical-first variant A, or the installed release
+        // re-reports as an update to the wrong variant.
         LCUpdaterRecordInstalledReleaseAlias(
             @"com.example.alias-target", @"gh:owner/repo",
             @"1.2.7", nil, assetA, @"1.2.7", nil);
+        LCUpdaterRecordInstalledReleaseAlias(
+            @"com.example.alias-target", @"gh:owner/repo",
+            @"1.2.7", nil, assetB, @"1.1.5", @"42");
+        LCUpdaterTargetSource *aliasBoth =
+            LCSource(@"gh:owner/repo",
+                     @"https://github.com/owner/repo",
+                     @[LCCandidate(@"1.2.7", nil, LCDate(1),
+                                   assetA, NO),
+                       LCCandidate(@"1.2.7", nil, LCDate(1),
+                                   assetB, NO)]);
+        aliasBoth.isGitHub = YES;
+        aliasBoth.gitHubFullName = @"owner/repo";
+        LCUpdaterTargetResolution *bothResolution =
+            LCUpdaterResolveSourceTargetForInstalledBundle(
+                aliasBoth, @"com.example.alias-target",
+                @"1.1.5", @"42");
+        failures += LCCheck(
+            bothResolution.state ==
+                LCUpdaterTargetStateCurrent &&
+            [bothResolution.targetCandidate.downloadURL
+                .absoluteString isEqualToString:assetB],
+            @"alias-current variant wins same-tag tie");
+        // A strictly newer declared candidate still reports
+        // its update over the alias-current variant.
+        LCUpdaterTargetSource *aliasNewer =
+            LCSource(@"gh:owner/repo",
+                     @"https://github.com/owner/repo",
+                     @[LCCandidate(@"1.2.7", nil, LCDate(1),
+                                   assetB, NO),
+                       LCCandidate(@"1.2.8", nil, LCDate(2),
+                                   @"https://github.com/owner/repo/releases/download/v1.2.8/App-B.ipa",
+                                   NO)]);
+        aliasNewer.isGitHub = YES;
+        aliasNewer.gitHubFullName = @"owner/repo";
+        failures += LCCheck(
+            LCUpdaterResolveSourceTargetForInstalledBundle(
+                aliasNewer, @"com.example.alias-target",
+                @"1.1.5", @"42").state ==
+                LCUpdaterTargetStateUpdate,
+            @"newer tag still updates over alias-current variant");
+        // Clear the recorded alias again (actual == declared).
+        LCUpdaterRecordInstalledReleaseAlias(
+            @"com.example.alias-target", @"gh:owner/repo",
+            @"1.2.7", nil, assetB, @"1.2.7", nil);
     }
 
     return failures == 0 ? 0 : 1;
