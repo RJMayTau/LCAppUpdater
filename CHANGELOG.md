@@ -9,6 +9,18 @@ Chinese, kept in the language they were originally written in.
 ## Unreleased (development) / 未发布（开发版）
 
 - Latest stable release: 1.5.23.
+- **1.5.24-beta.7** — EN: The download progress ring now
+  starts exactly at 12 o'clock. The arc uses a butt line cap
+  (a round cap extends half the line width before the start
+  point, so the tail poked counterclockwise past the top and
+  the ring never read as starting at zero); roundness at the
+  leading end is a dot centred on the arc end, spinning with
+  the indeterminate arc. 0% is an empty ring, progress sweeps
+  clockwise from the top. 中文：下载进度圆圈现在严格从 12 点
+  方向起弧。圆弧改用平头线帽（圆头线帽会越过起点半个线宽，
+  尾巴逆时针探出顶部，看起来不像从 0 开始）；前端的圆头改
+  为居中于弧端的圆点，不确定态旋转时一起转。0% 为空环，
+  进度从顶部顺时针扫。
 - **1.5.24-beta.6** — EN: Encrypted-source installs no longer
   fail with "The downloaded content does not match its source"
   when the source declares a synthetic bundle ID or a rounded

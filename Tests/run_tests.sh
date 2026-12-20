@@ -290,4 +290,11 @@ xcrun clang -fobjc-arc -framework Foundation -I "$ROOT/Sources" \
   "$ROOT/Sources/LCUpdaterVersionOrder.m" \
   "$ROOT/Tests/LCUpdaterFollowPolicyTests.m" \
   -o "$FOLLOW_POLICY_OUT"
+
+RING_POLICY_OUT="${TMPDIR:-/tmp}/lcappupdater-ring-policy-tests"
+xcrun clang -fobjc-arc -framework Foundation -I "$ROOT/Sources" \
+  "$ROOT/Sources/LCUpdaterRingPolicy.m" \
+  "$ROOT/Tests/LCUpdaterRingPolicyTests.m" \
+  -o "$RING_POLICY_OUT"
+"$RING_POLICY_OUT"
 "$FOLLOW_POLICY_OUT"

@@ -24,6 +24,7 @@
 #import "LCUpdaterLog.h"
 #import "LCUpdaterNotifications.h"
 #import "LCUpdaterPresentationPolicy.h"
+#import "LCUpdaterRingPolicy.h"
 #import "LCUpdaterRollbackPolicy.h"
 #import "LCUpdaterStoragePolicy.h"
 #import "LCUpdaterPreferenceStorage.h"
@@ -3909,6 +3910,19 @@ static UIViewController *LCUpdaterMakeWaitingCard(NSString *title, NSString *mes
 @implementation LCUpdaterDownloadProgressViewController {
     CAShapeLayer *_ringLayer;
     CAShapeLayer *_ringTrackLayer;
+    /// Container spun for the indeterminate arc; holds the
+    /// progress arc and its leading-end dot so both rotate
+    /// together around the ring centre.
+    CALayer *_ringSpinLayer;
+    /// Round dot centred on the arc end. The arc itself uses a
+    /// butt cap (see viewDidLoad), so this dot is the only
+    /// roundness and it can never shift the 12-o'clock start.
+    CAShapeLayer *_ringEndDotLayer;
+    CGFloat _ringFraction;
+    /// Last ring bounds the layer paths were built for; layout
+    /// passes with unchanged bounds must not rebuild them (see
+    /// viewDidLayoutSubviews).
+    CGRect _ringLayoutBounds;
     UILabel *_percentLabel;
     UILabel *_titleLabel;
     UILabel *_detailLabel;
@@ -3948,13 +3962,23 @@ static UIViewController *LCUpdaterMakeWaitingCard(NSString *title, NSString *mes
     _ringTrackLayer.strokeColor =
         [[UIColor systemBlueColor] colorWithAlphaComponent:0.15].CGColor;
     _ringTrackLayer.lineWidth = 6;
+    // Butt cap on the progress arc: a round cap extends half
+    // the line width before the path start, so the arc tail
+    // poked counterclockwise past 12 o'clock and the ring
+    // never read as starting at zero (still reported on
+    // beta.6). The leading end gets its roundness from
+    // _ringEndDotLayer. The track is a full circle, so its
+    // round cap only fills the seam where the path ends meet
+    // at the top — butt caps there can antialias into a
+    // hairline notch at exactly 12 o'clock, and the cap disk
+    // lies inside the track band, so it adds no bulge.
     _ringTrackLayer.lineCap = kCALineCapRound;
     [ring.layer addSublayer:_ringTrackLayer];
     _ringLayer = [CAShapeLayer layer];
     _ringLayer.fillColor = [UIColor clearColor].CGColor;
     _ringLayer.strokeColor = [UIColor systemBlueColor].CGColor;
     _ringLayer.lineWidth = 6;
-    _ringLayer.lineCap = kCALineCapRound;
+    _ringLayer.lineCap = kCALineCapButt;
     // CAShapeLayer defaults strokeEnd to 1: setting 0 bare would
     // implicitly animate a full ring shrinking to nothing on
     // presentation. Land empty with actions disabled, and stay
@@ -3965,7 +3989,14 @@ static UIViewController *LCUpdaterMakeWaitingCard(NSString *title, NSString *mes
     _ringLayer.strokeEnd = 0;
     _ringLayer.hidden = YES;
     [CATransaction commit];
-    [ring.layer addSublayer:_ringLayer];
+    _ringEndDotLayer = [CAShapeLayer layer];
+    _ringEndDotLayer.fillColor = [UIColor systemBlueColor].CGColor;
+    _ringEndDotLayer.strokeColor = [UIColor clearColor].CGColor;
+    _ringEndDotLayer.hidden = YES;
+    _ringSpinLayer = [CALayer layer];
+    [_ringSpinLayer addSublayer:_ringLayer];
+    [_ringSpinLayer addSublayer:_ringEndDotLayer];
+    [ring.layer addSublayer:_ringSpinLayer];
     _percentLabel = [[UILabel alloc] init];
     _percentLabel.translatesAutoresizingMaskIntoConstraints = NO;
     _percentLabel.font = LCScaledFont(17, UIFontWeightSemibold);
@@ -4088,24 +4119,37 @@ static UIViewController *LCUpdaterMakeWaitingCard(NSString *title, NSString *mes
     if (radius <= 0) {
         return;
     }
+    CGPoint center = CGPointMake(CGRectGetMidX(ring.bounds),
+                                 CGRectGetMidY(ring.bounds));
     UIBezierPath *path = [UIBezierPath
-        bezierPathWithArcCenter:CGPointMake(CGRectGetMidX(ring.bounds),
-                                            CGRectGetMidY(ring.bounds))
+        bezierPathWithArcCenter:center
                          radius:radius
-                     startAngle:-M_PI_2
-                       endAngle:3 * M_PI_2
+                     startAngle:LCUpdaterRingStartAngle
+                       endAngle:LCUpdaterRingEndAngle(1)
                       clockwise:YES];
     // Path/frame changes are implicitly animated by default;
     // a layout pass must never morph the arc away from its
-    // 12-o'clock start. The path itself starts at -pi/2 (top)
-    // and sweeps clockwise to 3pi/2.
-    [CATransaction begin];
-    [CATransaction setDisableActions:YES];
-    _ringTrackLayer.frame = ring.bounds;
-    _ringTrackLayer.path = path.CGPath;
-    _ringLayer.frame = ring.bounds;
-    _ringLayer.path = path.CGPath;
-    [CATransaction commit];
+    // 12-o'clock start. The path starts at the policy start
+    // angle (top) and sweeps clockwise a full turn; the butt
+    // cap keeps the visible tail exactly at the top. Only
+    // rebuild when the ring bounds actually changed: layout
+    // passes also run on every detail-label update, and
+    // re-setting the dot path with actions disabled would
+    // snap the dot to its end point mid-animation while the
+    // arc is still sweeping to meet it.
+    if (!CGRectEqualToRect(ring.bounds, _ringLayoutBounds)) {
+        _ringLayoutBounds = ring.bounds;
+        [CATransaction begin];
+        [CATransaction setDisableActions:YES];
+        _ringTrackLayer.frame = ring.bounds;
+        _ringTrackLayer.path = path.CGPath;
+        _ringSpinLayer.frame = ring.bounds;
+        _ringLayer.frame = _ringSpinLayer.bounds;
+        _ringLayer.path = path.CGPath;
+        _ringEndDotLayer.frame = _ringSpinLayer.bounds;
+        [self updateRingEndDotWithCenter:center radius:radius];
+        [CATransaction commit];
+    }
     CGFloat width = CGRectGetWidth(self.view.bounds);
     if (width > 0) {
         CGSize fitting = [self.view systemLayoutSizeFittingSize:
@@ -4120,6 +4164,25 @@ static UIViewController *LCUpdaterMakeWaitingCard(NSString *title, NSString *mes
             }
         }
     }
+}
+/// Place the leading-end dot for _ringFraction. Caller wraps
+/// in a CATransaction (disabled actions for layout/first value,
+/// timed for progress updates so dot and arc move together).
+- (void)updateRingEndDotWithCenter:(CGPoint)center radius:(CGFloat)radius {
+    if (_ringFraction <= 0 || radius <= 0) {
+        _ringEndDotLayer.hidden = YES;
+        _ringEndDotLayer.path = nil;
+        return;
+    }
+    CGPoint end = LCUpdaterRingEndPoint(center, radius, _ringFraction);
+    CGFloat dotRadius = _ringLayer.lineWidth / 2.0;
+    _ringEndDotLayer.hidden = NO;
+    _ringEndDotLayer.path = [UIBezierPath
+        bezierPathWithArcCenter:end
+                         radius:dotRadius
+                     startAngle:0
+                       endAngle:2 * M_PI
+                      clockwise:YES].CGPath;
 }
 - (void)updateManualReceived:(int64_t)received
                     expected:(int64_t)expected
@@ -4179,16 +4242,20 @@ static UIViewController *LCUpdaterMakeWaitingCard(NSString *title, NSString *mes
     if (progress >= 0) {
         if (_indeterminate) {
             _indeterminate = NO;
-            [_ringLayer removeAnimationForKey:@"spin"];
+            [_ringSpinLayer removeAnimationForKey:@"spin"];
         }
         CGFloat value = (CGFloat)MIN(MAX(progress, 0), 1);
         BOOL firstValue = !_ringHasDeterminateValue;
         _ringHasDeterminateValue = YES;
         [CATransaction begin];
-        if (firstValue || value <= 0) {
+        if (firstValue || value <= 0 || _ringFraction <= 0) {
             // First value lands exactly (no sweep from full/0);
             // 0% is an empty ring immediately, round-cap dot
-            // included in the hiding.
+            // included in the hiding. Leaving 0 also snaps:
+            // the dot was hidden with no path, so it cannot
+            // animate in step with the arc and would sit
+            // detached at the end point while the arc grows
+            // to meet it.
             [CATransaction setDisableActions:YES];
         } else {
             [CATransaction setAnimationDuration:0.3];
@@ -4197,6 +4264,15 @@ static UIViewController *LCUpdaterMakeWaitingCard(NSString *title, NSString *mes
         }
         _ringLayer.hidden = value <= 0;
         _ringLayer.strokeEnd = value;
+        _ringFraction = value;
+        UIView *ring = _percentLabel.superview;
+        CGFloat radius = (MIN(CGRectGetWidth(ring.bounds),
+                              CGRectGetHeight(ring.bounds)) -
+                          _ringLayer.lineWidth) / 2.0;
+        [self updateRingEndDotWithCenter:
+            CGPointMake(CGRectGetMidX(ring.bounds),
+                        CGRectGetMidY(ring.bounds))
+                                  radius:radius];
         [CATransaction commit];
         _percentLabel.text = [NSString stringWithFormat:@"%ld%%",
             (long)lround(progress * 100)];
@@ -4215,6 +4291,15 @@ static UIViewController *LCUpdaterMakeWaitingCard(NSString *title, NSString *mes
             [CATransaction setDisableActions:YES];
             _ringLayer.hidden = NO;
             _ringLayer.strokeEnd = 0.25;
+            _ringFraction = 0.25;
+            UIView *ring = _percentLabel.superview;
+            CGFloat radius = (MIN(CGRectGetWidth(ring.bounds),
+                                  CGRectGetHeight(ring.bounds)) -
+                              _ringLayer.lineWidth) / 2.0;
+            [self updateRingEndDotWithCenter:
+                CGPointMake(CGRectGetMidX(ring.bounds),
+                            CGRectGetMidY(ring.bounds))
+                                      radius:radius];
             [CATransaction commit];
             CABasicAnimation *spin =
                 [CABasicAnimation animationWithKeyPath:@"transform.rotation.z"];
@@ -4222,7 +4307,7 @@ static UIViewController *LCUpdaterMakeWaitingCard(NSString *title, NSString *mes
             spin.toValue = @(2 * M_PI);
             spin.duration = 1.0;
             spin.repeatCount = HUGE_VALF;
-            [_ringLayer addAnimation:spin forKey:@"spin"];
+            [_ringSpinLayer addAnimation:spin forKey:@"spin"];
         }
     }
 }
