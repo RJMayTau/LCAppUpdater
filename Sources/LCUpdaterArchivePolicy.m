@@ -1709,12 +1709,17 @@ BOOL LCUpdaterKeepZeroShouldPruneArchive(
     NSDate *modifiedDate,
     NSDate *now,
     NSTimeInterval recentGraceInterval) {
-    if (preUpdateBackup || protectedHandoff || isExceptPath ||
-        referencedByPendingOutcome) {
+    if (preUpdateBackup || protectedHandoff || isExceptPath) {
         return NO;
     }
     if (matchesInstalled) {
+        // Already proven installed: a stale pending-outcome
+        // record (installed from Download Manager instead of
+        // the notification) must not keep it for 24h.
         return YES;
+    }
+    if (referencedByPendingOutcome) {
+        return NO;
     }
     if (!modifiedDate || !now) {
         return YES;

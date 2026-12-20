@@ -1621,8 +1621,10 @@ int main(void) {
                 NO, YES, NO, NO, YES, old, now, 1800) &&
             !LCUpdaterKeepZeroShouldPruneArchive(
                 NO, NO, YES, NO, YES, old, now, 1800) &&
+            LCUpdaterKeepZeroShouldPruneArchive(
+                NO, NO, NO, YES, YES, old, now, 1800) &&
             !LCUpdaterKeepZeroShouldPruneArchive(
-                NO, NO, NO, YES, YES, old, now, 1800),
+                NO, NO, NO, YES, NO, old, now, 1800),
             @"keep-0 prune-all exemptions and grace");
         failures += LCExpect(
             LCUpdaterKeepZeroFinishedHandoffShouldDelete(0, YES) &&
