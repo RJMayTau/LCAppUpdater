@@ -33,6 +33,7 @@
 #import "LCUpdaterRangeDownloadPolicy.h"
 #import "LCUpdaterReleaseAliasPolicy.h"
 #import "LCUpdaterArchivePolicy.h"
+#import "LCUpdaterBackgroundDownloadPolicy.h"
 #import "LCUpdaterArchiveProvenance.h"
 #import "LCUpdaterArchiveStore.h"
 #import "LCUpdaterCore.h"
@@ -5157,23 +5158,43 @@ didCompleteWithError:(nullable NSError *)error {
     NSString *exceptKey = LCUpdaterArchivePathKey(exceptPath);
     BOOL prunedAny = NO;
     if (keep == 0) {
-        // Keep 0 means no retained copy of the installed version:
-        // archives already matching the installed actual identity
-        // (installed outside the plugin, before keep was lowered,
-        // or confirmation was missed) are deleted here instead of
-        // stranding forever. Backups and protected handoffs exempt.
+        // Keep 0 means retain none: prune every archive except
+        // the exemptions (designated backup, protected handoff,
+        // just-archived exceptPath, archive referenced by an
+        // unexpired pending background-download outcome). The
+        // old matching-installed-only loop stranded any residual
+        // that did not strictly match the installed copy (older
+        // version, app not installed, identity/build mismatch,
+        // dontSign) forever. Non-matching archives get the
+        // protection interval as a recent-mtime grace: a
+        // foreground download whose install confirm is still on
+        // screen has no handoff yet. Matching-installed archives
+        // prune immediately at any age, as before.
         NSArray<LCUpdaterInstalledAppMarker *> *markers =
             LCUpdaterInstalledAppMarkers(nil, nil);
+        // Persisted pending outcomes (key owned by LCUpdaterUI):
+        // a background download's confirm card, possibly after
+        // relaunch, must not lose its IPA. In-memory-only
+        // foreground confirms are covered by the recent grace.
+        NSDictionary *pendingRecords =
+            [[NSUserDefaults standardUserDefaults]
+                dictionaryForKey:
+                    @"LCAppUpdaterPendingDownloadOutcomes"];
+        NSMutableSet<NSString *> *pendingPaths =
+            [NSMutableSet set];
+        for (NSString *path in
+             LCUpdaterPendingOutcomeProtectedPaths(
+                 pendingRecords, now.timeIntervalSince1970)) {
+            [pendingPaths addObject:LCUpdaterArchivePathKey(path)];
+        }
         for (LCUpdaterArchivedIPA *item in all) {
             NSString *pathKey = LCUpdaterArchivePathKey(item.filePath);
-            if (item.preUpdateBackup ||
-                [protectedPaths containsObject:pathKey] ||
-                [pathKey isEqualToString:exceptKey]) continue;
             NSString *declaredVersion = nil;
             NSString *declaredBuild = nil;
             LCUpdaterSplitArchiveVersion(item.version,
                                          &declaredVersion,
                                          &declaredBuild);
+            BOOL matchesInstalled = NO;
             for (LCUpdaterInstalledAppMarker *marker in markers) {
                 if (LCUpdaterKeepZeroArchiveMatchesInstalled(
                         item.bundleIdentifier, declaredVersion,
@@ -5185,19 +5206,35 @@ didCompleteWithError:(nullable NSError *)error {
                         marker.installedVersion,
                         marker.installedBuild,
                         marker.installationSucceeded)) {
-                    NSError *rawError = nil;
-                    if (LCUpdaterRemoveContainedRegularFile(
-                            pathKey, [self archiveDirectory],
-                            &rawError)) {
-                        [self removeArchiveIndexForFileName:
-                            item.fileName];
-                        [_handoffs removeObjectForKey:pathKey];
-                        prunedAny = YES;
-                        LCUpdaterLog(@"Keep-0 installed archive "
-                                     @"pruned: %@", item.fileName);
-                    }
+                    matchesInstalled = YES;
                     break;
                 }
+            }
+            if (!LCUpdaterKeepZeroShouldPruneArchive(
+                    item.preUpdateBackup,
+                    [protectedPaths containsObject:pathKey],
+                    [pathKey isEqualToString:exceptKey],
+                    [pendingPaths containsObject:pathKey],
+                    matchesInstalled,
+                    item.modifiedDate, now,
+                    LCUpdaterPruneProtectionInterval)) {
+                continue;
+            }
+            NSError *rawError = nil;
+            if (LCUpdaterRemoveContainedRegularFile(
+                    pathKey, [self archiveDirectory], &rawError)) {
+                [self removeArchiveIndexForFileName:item.fileName];
+                [_handoffs removeObjectForKey:pathKey];
+                prunedAny = YES;
+                LCUpdaterLog(@"Keep-0 archive pruned (%@): %@",
+                             matchesInstalled ? @"installed"
+                                              : @"residual",
+                             item.fileName);
+            } else {
+                LCUpdaterLog(@"Keep-0 archive prune failed: %@ (%@)",
+                             item.fileName,
+                             LCUpdaterLocalizedErrorMessage(rawError)
+                                 ?: @"unknown error");
             }
         }
         all = [self scanArchivedIPAs];

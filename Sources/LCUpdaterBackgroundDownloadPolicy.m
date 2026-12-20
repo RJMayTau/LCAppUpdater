@@ -167,3 +167,33 @@ NSString *LCUpdaterPendingOutcomeActualBuild(
     return LCUpdaterPendingOutcomeStringField(
         record, @"actualBuild");
 }
+
+NSSet<NSString *> *LCUpdaterPendingOutcomeProtectedPaths(
+    NSDictionary *records, NSTimeInterval now) {
+    NSMutableSet<NSString *> *paths = [NSMutableSet set];
+    if (![records isKindOfClass:[NSDictionary class]]) {
+        return [paths copy];
+    }
+    for (id key in records) {
+        NSDictionary *record = records[key];
+        id success = [record isKindOfClass:[NSDictionary class]]
+            ? record[@"success"] : nil;
+        id createdAt = [record isKindOfClass:[NSDictionary class]]
+            ? record[@"createdAt"] : nil;
+        if (![success isKindOfClass:[NSNumber class]] ||
+            ![success boolValue] ||
+            ![createdAt isKindOfClass:[NSNumber class]] ||
+            LCUpdaterPendingDownloadOutcomeExpired(
+                [createdAt doubleValue], now)) {
+            continue;
+        }
+        for (NSString *field in @[@"archivePath", @"backupPath"]) {
+            NSString *path =
+                LCUpdaterPendingOutcomeStringField(record, field);
+            if (path.length) {
+                [paths addObject:path];
+            }
+        }
+    }
+    return [paths copy];
+}

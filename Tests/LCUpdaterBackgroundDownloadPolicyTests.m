@@ -89,6 +89,32 @@ int main(void) {
         CHECK(LCUpdaterPendingOutcomeDeclaredVersion(malformed) == nil &&
               LCUpdaterPendingOutcomeAssetKey(malformed) == nil, "malformed facts dropped");
         CHECK(LCUpdaterPendingOutcomeDeclaredVersion(nil) == nil, "nil record declared nil");
+        // Keep-0 prune exemption: only unexpired successful
+        // pending outcomes protect their archive/backup paths.
+        NSDictionary *pendingRecords = @{
+            @"fresh": @{@"success": @YES, @"createdAt": @1000,
+                        @"archivePath": @"/tmp/new.ipa",
+                        @"backupPath": @"/tmp/old.ipa"},
+            @"expired": @{@"success": @YES, @"createdAt": @1000,
+                          @"archivePath": @"/tmp/stale.ipa"},
+            @"failed": @{@"success": @NO, @"createdAt": @1000,
+                         @"archivePath": @"/tmp/failed.ipa"},
+            @"malformed": @{@"success": @"yes", @"createdAt": @"soon",
+                            @"archivePath": @"/tmp/bad.ipa"},
+            @"junk": @"not-a-record",
+        };
+        NSSet *protectedPaths = LCUpdaterPendingOutcomeProtectedPaths(
+            pendingRecords, 1000 + 3600);
+        CHECK([protectedPaths containsObject:@"/tmp/new.ipa"] &&
+              [protectedPaths containsObject:@"/tmp/old.ipa"] &&
+              ![protectedPaths containsObject:@"/tmp/failed.ipa"] &&
+              ![protectedPaths containsObject:@"/tmp/bad.ipa"],
+              "pending outcome protects archive+backup");
+        CHECK(LCUpdaterPendingOutcomeProtectedPaths(
+                  pendingRecords, 1000 + 25 * 3600).count == 0,
+              "expired pending outcome protects nothing");
+        CHECK(LCUpdaterPendingOutcomeProtectedPaths(nil, 1000).count == 0,
+              "nil pending records protect nothing");
         if (failures) { NSLog(@"%d background download test(s) failed", failures); return 1; }
         NSLog(@"background download policy tests passed");
     }

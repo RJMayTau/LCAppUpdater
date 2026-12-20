@@ -90,4 +90,11 @@ NSString * _Nullable LCUpdaterPendingOutcomeActualVersion(
     NSDictionary * _Nullable record);
 NSString * _Nullable LCUpdaterPendingOutcomeActualBuild(
     NSDictionary * _Nullable record);
+/// Archive/backup paths an unexpired successful pending outcome
+/// still references: keep-0 pruning must not delete the IPA its
+/// confirm card will install (or the backup it claims) before
+/// the notification is tapped or the record expires. Expired,
+/// failed and malformed records protect nothing.
+NSSet<NSString *> *LCUpdaterPendingOutcomeProtectedPaths(
+    NSDictionary * _Nullable records, NSTimeInterval now);
 NS_ASSUME_NONNULL_END

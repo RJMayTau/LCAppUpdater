@@ -332,6 +332,29 @@ FOUNDATION_EXPORT BOOL LCUpdaterKeepZeroArchiveMatchesInstalled(
     NSString * _Nullable installedBuild,
     BOOL installationSucceeded);
 
+/// Keep 0 means retain none: every archive is pruned except the
+/// exemptions — designated pre-update backup (rollback safety),
+/// protected handoff (unexpired protection, or completed awaiting
+/// its reconcile delete), the just-archived exceptPath, and an
+/// archive referenced by an unexpired pending background-download
+/// outcome (its confirm card must not lose the IPA). An archive
+/// matching the proven installed copy prunes immediately at any
+/// age. Any other archive (older version, app not installed,
+/// identity mismatch, dontSign) prunes once it is older than
+/// `recentGraceInterval`: a just-downloaded archive whose
+/// foreground install confirm is still on screen has no handoff
+/// yet, so recent files get that window; an old residual deletes
+/// on the next prune. Unknown modification date counts as old.
+FOUNDATION_EXPORT BOOL LCUpdaterKeepZeroShouldPruneArchive(
+    BOOL preUpdateBackup,
+    BOOL protectedHandoff,
+    BOOL isExceptPath,
+    BOOL referencedByPendingOutcome,
+    BOOL matchesInstalled,
+    NSDate * _Nullable modifiedDate,
+    NSDate *now,
+    NSTimeInterval recentGraceInterval);
+
 FOUNDATION_EXPORT BOOL LCUpdaterShouldAutoDeleteAfterInstall(
     NSUInteger keepCount,
     BOOL installSucceeded,

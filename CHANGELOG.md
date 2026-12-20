@@ -8,6 +8,21 @@ Chinese, kept in the language they were originally written in.
 
 ## Unreleased
 
+- **1.5.25-beta.3** — EN: Keep 0 now really retains none: any
+  archive that is not a designated backup, a protected handoff,
+  the just-downloaded file, or referenced by an unexpired
+  pending background-download confirm is pruned, not only one
+  strictly matching the installed copy — an older-version,
+  not-installed or identity-mismatched residual no longer
+  strands in Download Manager. A just-downloaded archive gets
+  a 30-minute grace so a foreground install confirm still on
+  screen keeps its IPA.
+- **1.5.25-beta.3**：保留 0 份现在真的不保留：除指定备份、受保护
+  交接、刚下载的文件和未过期后台下载确认引用的归档外，其余归档
+  全部清理，不再只删与已安装版本严格匹配的那份——旧版本、未安装
+  或身份不一致的残留不再滞留在下载管理。刚下载的归档有 30 分钟
+  宽限，前台安装确认卡还在时不会被删。
+
 - **1.5.25-beta.2** — EN: Keep-0 cleanup now also runs on launch,
   foreground and opening Download Manager, so an archive that was
   installed and confirmed before upgrading (no handoff or

@@ -1700,6 +1700,30 @@ BOOL LCUpdaterKeepZeroArchiveMatchesInstalled(
         [build isEqualToString:installedBuildTrimmed];
 }
 
+BOOL LCUpdaterKeepZeroShouldPruneArchive(
+    BOOL preUpdateBackup,
+    BOOL protectedHandoff,
+    BOOL isExceptPath,
+    BOOL referencedByPendingOutcome,
+    BOOL matchesInstalled,
+    NSDate *modifiedDate,
+    NSDate *now,
+    NSTimeInterval recentGraceInterval) {
+    if (preUpdateBackup || protectedHandoff || isExceptPath ||
+        referencedByPendingOutcome) {
+        return NO;
+    }
+    if (matchesInstalled) {
+        return YES;
+    }
+    if (!modifiedDate || !now) {
+        return YES;
+    }
+    // Future mtime (clock skew) is recent, never a delete reason.
+    return [now timeIntervalSinceDate:modifiedDate] >=
+        recentGraceInterval;
+}
+
 BOOL LCUpdaterShouldAutoDeleteAfterInstall(
     NSUInteger keepCount,
     BOOL installSucceeded,
