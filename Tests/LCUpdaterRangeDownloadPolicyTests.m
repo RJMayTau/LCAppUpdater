@@ -158,6 +158,14 @@ int main(void) {
                   LCUpdaterRangeChunkFallBackToSingle,
               "chunk 503 exhausted falls back");
 
+        CHECK(LCUpdaterRangeChunkFailureDecide(206, YES, 1) ==
+                  LCUpdaterRangeChunkRetry,
+              "truncated chunk retries");
+        CHECK(LCUpdaterRangeChunkFailureDecide(
+                  206, YES, LCUpdaterRangeDownloadMaxChunkRetries + 1) ==
+                  LCUpdaterRangeChunkFallBackToSingle,
+              "truncated chunk exhausted falls back");
+
         if (failures) {
             NSLog(@"%d range download policy test(s) failed", failures);
             return 1;

@@ -91,10 +91,10 @@ void LCUpdaterSetNotifyUpdatesEnabled(BOOL enabled) {
         forKey:LCUpdaterNotifyUpdatesDefaultsKey];
 }
 
-static void (^kDownloadNotificationTapHandler)(NSString *);
+static void (^kDownloadNotificationTapHandler)(NSString *, NSString *);
 
 void LCUpdaterSetDownloadNotificationTapHandler(
-    void (^handler)(NSString *identifier)) {
+    void (^handler)(NSString *identifier, NSString *token)) {
     kDownloadNotificationTapHandler = [handler copy];
     LCUpdaterInstallUpdateNotificationDelegate();
 }
@@ -160,9 +160,14 @@ void LCUpdaterSetDownloadNotificationTapHandler(
         // the card is built fresh against the current host, so
         // no stale host/action target from before backgrounding
         // is involved. Still chain the host delegate below.
-        void (^handler)(NSString *) = kDownloadNotificationTapHandler;
+        void (^handler)(NSString *, NSString *) =
+            kDownloadNotificationTapHandler;
+        NSString *token = response.notification.request.content
+            .userInfo[@"LCAppUpdaterDownloadToken"];
         dispatch_async(dispatch_get_main_queue(), ^{
-            handler(identifier);
+            handler(identifier,
+                    [token isKindOfClass:[NSString class]]
+                        ? token : nil);
         });
     }
     id<UNUserNotificationCenterDelegate> host = self.hostDelegate;
@@ -269,16 +274,22 @@ void LCUpdaterRequestUpdateNotificationPermission(
         }];
 }
 
+void LCUpdaterRemoveDeliveredDownloadNotification(NSString *identifier) {
+    if (!identifier.length) { return; }
+    [[UNUserNotificationCenter currentNotificationCenter]
+        removeDeliveredNotificationsWithIdentifiers:@[identifier]];
+}
 void LCUpdaterPostDownloadNotification(NSString *appName,
                                        NSString *version,
                                        NSString *bundleIdentifier,
                                        BOOL success,
                                        NSString *message,
+                                       NSString *token,
                                        void (^completion)(BOOL posted)) {
     if (![NSThread isMainThread]) {
         dispatch_async(dispatch_get_main_queue(), ^{
             LCUpdaterPostDownloadNotification(appName, version,
-                bundleIdentifier, success, message, completion);
+                bundleIdentifier, success, message, token, completion);
         });
         return;
     }
@@ -348,7 +359,9 @@ void LCUpdaterPostDownloadNotification(NSString *appName,
                 LCUpdaterDownloadNotificationIdentifier(bundleIdentifier,
                                                         appName, version);
             content.userInfo = @{@"LCAppUpdaterDownloadIdentifier":
-                                     identifier};
+                                     identifier,
+                                 @"LCAppUpdaterDownloadToken":
+                                     token ?: @""};
             UNNotificationRequest *request = [UNNotificationRequest
                 requestWithIdentifier:identifier
                               content:content

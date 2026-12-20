@@ -17,7 +17,7 @@ int main(void) {
         CHECK([ident isEqualToString:LCUpdaterDownloadNotificationIdentifier(@"com.example.app", @"App", @"1.0")], "identifier stable");
         CHECK(![LCUpdaterDownloadNotificationIdentifier(nil, @"\u6b32\u671b\u5973\u795e", @"1.0") isEqualToString:LCUpdaterDownloadNotificationIdentifier(nil, @"\u522b\u7684\u5e94\u7528", @"1.0")], "chinese names distinct");
         CHECK(![LCUpdaterDownloadNotificationIdentifier(@"a|b", nil, @"1.0") isEqualToString:LCUpdaterDownloadNotificationIdentifier(@"a-b", nil, @"1.0")], "separator collision distinct");
-        CHECK(![LCUpdaterDownloadNotificationIdentifier(@"Com.Example.App", nil, @"1.0") isEqualToString:LCUpdaterDownloadNotificationIdentifier(@"com.example.app", nil, @"1.0")], "case distinct");
+        CHECK([LCUpdaterDownloadNotificationIdentifier(@"Com.Example.App", nil, @"1.0") isEqualToString:LCUpdaterDownloadNotificationIdentifier(@"com.example.app", nil, @"1.0")], "bundle case same");
         NSString *longA = [@"" stringByPaddingToLength:200 withString:@"a" startingAtIndex:0];
         CHECK(![LCUpdaterDownloadNotificationIdentifier([longA stringByAppendingString:@"1"], nil, @"1.0") isEqualToString:LCUpdaterDownloadNotificationIdentifier([longA stringByAppendingString:@"2"], nil, @"1.0")], "truncation distinct");
         NSString *evil = LCUpdaterDownloadNotificationIdentifier(@"a|b\nc d", nil, @"1.0");

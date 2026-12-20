@@ -3198,6 +3198,8 @@ didReceiveResponse:(NSURLResponse *)response
     if (key.length == 0 || !download.resumeFileName.length) {
         return;
     }
+    @try { [download.multiHandle synchronizeFile]; }
+    @catch (__unused NSException *e) {}
     NSMutableDictionary *map = [[[NSUserDefaults standardUserDefaults] dictionaryForKey:LCUpdaterAppDownloadResumeMapDefaultsKey] ?: @{} mutableCopy];
     NSMutableArray<NSNumber *> *completed =
         [download.multiCompletedChunks.allObjects mutableCopy] ?: [NSMutableArray array];

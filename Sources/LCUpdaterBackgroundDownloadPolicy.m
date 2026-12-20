@@ -40,8 +40,10 @@ NSString *LCUpdaterDownloadNotificationIdentifier(
     // prefixed so field boundaries cannot shift) so distinct apps
     // keep distinct identifiers while the same app stays stable.
     // Bundle present: name excluded (spelling must not split).
-    NSString *primary = bundleIdentifier.length ? bundleIdentifier
-                                                : (appName ?: @"");
+    NSString *primary = bundleIdentifier.length
+        ? [[bundleIdentifier stringByTrimmingCharactersInSet:
+              [NSCharacterSet whitespaceCharacterSet]] lowercaseString]
+        : (appName ?: @"");
     NSString *identity = [NSString stringWithFormat:@"%lu:%@|%lu:%@",
         (unsigned long)primary.length, primary,
         (unsigned long)(version.length), version ?: @""];

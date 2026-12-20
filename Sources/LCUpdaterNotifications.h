@@ -59,7 +59,9 @@ void LCUpdaterRequestUpdateNotificationPermission(
 /// never auto-popped when LiveContainer returns to the
 /// foreground (Hui 2026-12-20).
 void LCUpdaterSetDownloadNotificationTapHandler(
-    void (^ _Nullable handler)(NSString *identifier));
+    void (^ _Nullable handler)(NSString *identifier,
+                               NSString * _Nullable token));
+void LCUpdaterRemoveDeliveredDownloadNotification(NSString *identifier);
 
 /// Post a download completion/failure notification (background
 /// downloads only; the caller gates on the user having
@@ -73,6 +75,7 @@ void LCUpdaterPostDownloadNotification(NSString *appName,
                                        NSString * _Nullable bundleIdentifier,
                                        BOOL success,
                                        NSString * _Nullable message,
+                                       NSString * _Nullable token,
                                        void (^ _Nullable completion)(BOOL posted));
 
 /// Note that a background check leg (app refresh, tweak check, or

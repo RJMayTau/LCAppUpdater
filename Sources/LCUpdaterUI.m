@@ -5085,6 +5085,7 @@ static void LCUpdaterSavePersistedPendingOutcomes(
     } else {
         [defaults removeObjectForKey:kPendingDownloadOutcomesKey];
     }
+    [defaults synchronize];
 }
 static void LCUpdaterReleasePersistedBackup(NSDictionary *record) {
     NSString *backupPath = record[@"backupPath"];
@@ -5187,13 +5188,26 @@ LCUpdaterPendingDownloadOutcomes(void) {
     dispatch_once(&once, ^{
         pending = [NSMutableDictionary dictionary];
         LCUpdaterSetDownloadNotificationTapHandler(
-            ^(NSString *identifier) {
+            ^(NSString *identifier, NSString *token) {
             LCUpdaterSweepExpiredPendingOutcomes();
             NSArray *entry =
                 LCUpdaterPendingDownloadOutcomes()[identifier];
             NSMutableDictionary *records =
                 LCUpdaterPersistedPendingOutcomes();
             NSDictionary *record = records[identifier];
+            // Stale notification (superseded outcome): token
+            // mismatch must not present the newer confirm.
+            NSString *entryToken = entry.count > 2 ? entry[2] : nil;
+            NSString *recordToken = record[@"token"];
+            if (token.length &&
+                ((entryToken.length &&
+                  ![entryToken isEqualToString:token]) ||
+                 (!entry && recordToken.length &&
+                  ![recordToken isEqualToString:token]))) {
+                LCUpdaterLog(@"Stale download notification tap: %@",
+                             identifier);
+                return;
+            }
             if (record) {
                 [records removeObjectForKey:identifier];
                 LCUpdaterSavePersistedPendingOutcomes(records);
@@ -5267,11 +5281,12 @@ static void LCUpdaterGateDownloadOutcome(
     fullRecord[@"success"] = @(success);
     fullRecord[@"message"] = message ?: @"";
     fullRecord[@"createdAt"] = @(created);
+    fullRecord[@"token"] = token;
     NSMutableDictionary *records = LCUpdaterPersistedPendingOutcomes();
     records[identifier] = fullRecord;
     LCUpdaterSavePersistedPendingOutcomes(records);
     LCUpdaterPostDownloadNotification(appName, version,
-        bundleIdentifier, success, message, ^(BOOL posted) {
+        bundleIdentifier, success, message, token, ^(BOOL posted) {
         if (posted) {
             return; // presents on notification tap
         }
@@ -5282,6 +5297,7 @@ static void LCUpdaterGateDownloadOutcome(
                 LCUpdaterPersistedPendingOutcomes();
             [current removeObjectForKey:identifier];
             LCUpdaterSavePersistedPendingOutcomes(current);
+            LCUpdaterRemoveDeliveredDownloadNotification(identifier);
             if (present) { present(); }
         }
     });
