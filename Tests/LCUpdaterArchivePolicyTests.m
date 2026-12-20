@@ -1592,40 +1592,27 @@ int main(void) {
             @"com.example.app", @"1.1.5", @"15", YES),
         @"keep-0 installed archive match");
 
-    // Keep 0 retains none: old non-matching residual prunes,
-    // exemptions never do, matching-installed prunes at any
-    // age, and a recent non-matching archive (foreground
-    // confirm still on screen, no handoff yet) gets the grace.
+    // Keep 0 retains none, unconditionally: any non-exempt
+    // archive prunes regardless of age or matching; only
+    // backup / in-progress handoff / exceptPath / pending
+    // confirm (not yet installed) survive.
     {
-        NSDate *now = [NSDate dateWithTimeIntervalSince1970:100000];
-        NSDate *old = [NSDate dateWithTimeIntervalSince1970:100000 - 3600];
-        NSDate *recent = [NSDate dateWithTimeIntervalSince1970:100000 - 60];
-        NSDate *boundary = [NSDate dateWithTimeIntervalSince1970:100000 - 1800];
-        NSDate *future = [NSDate dateWithTimeIntervalSince1970:100000 + 60];
         failures += LCExpect(
             LCUpdaterKeepZeroShouldPruneArchive(
-                NO, NO, NO, NO, NO, old, now, 1800) &&
+                NO, NO, NO, NO, NO) &&
             LCUpdaterKeepZeroShouldPruneArchive(
-                NO, NO, NO, NO, NO, boundary, now, 1800) &&
+                NO, NO, NO, NO, YES) &&
+            !LCUpdaterKeepZeroShouldPruneArchive(
+                YES, NO, NO, NO, YES) &&
+            !LCUpdaterKeepZeroShouldPruneArchive(
+                NO, YES, NO, NO, YES) &&
+            !LCUpdaterKeepZeroShouldPruneArchive(
+                NO, NO, YES, NO, YES) &&
             LCUpdaterKeepZeroShouldPruneArchive(
-                NO, NO, NO, NO, NO, nil, now, 1800) &&
+                NO, NO, NO, YES, YES) &&
             !LCUpdaterKeepZeroShouldPruneArchive(
-                NO, NO, NO, NO, NO, recent, now, 1800) &&
-            !LCUpdaterKeepZeroShouldPruneArchive(
-                NO, NO, NO, NO, NO, future, now, 1800) &&
-            LCUpdaterKeepZeroShouldPruneArchive(
-                NO, NO, NO, NO, YES, recent, now, 1800) &&
-            !LCUpdaterKeepZeroShouldPruneArchive(
-                YES, NO, NO, NO, YES, old, now, 1800) &&
-            !LCUpdaterKeepZeroShouldPruneArchive(
-                NO, YES, NO, NO, YES, old, now, 1800) &&
-            !LCUpdaterKeepZeroShouldPruneArchive(
-                NO, NO, YES, NO, YES, old, now, 1800) &&
-            LCUpdaterKeepZeroShouldPruneArchive(
-                NO, NO, NO, YES, YES, old, now, 1800) &&
-            !LCUpdaterKeepZeroShouldPruneArchive(
-                NO, NO, NO, YES, NO, old, now, 1800),
-            @"keep-0 prune-all exemptions and grace");
+                NO, NO, NO, YES, NO),
+            @"keep-0 prune-all unconditional exemptions");
         failures += LCExpect(
             LCUpdaterKeepZeroFinishedHandoffShouldDelete(0, YES) &&
             !LCUpdaterKeepZeroFinishedHandoffShouldDelete(0, NO) &&

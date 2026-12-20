@@ -332,28 +332,26 @@ FOUNDATION_EXPORT BOOL LCUpdaterKeepZeroArchiveMatchesInstalled(
     NSString * _Nullable installedBuild,
     BOOL installationSucceeded);
 
-/// Keep 0 means retain none: every archive is pruned except the
-/// exemptions — designated pre-update backup (rollback safety),
-/// protected handoff (unexpired protection, or completed awaiting
-/// its reconcile delete), the just-archived exceptPath, and an
-/// archive referenced by an unexpired pending background-download
-/// outcome (its confirm card must not lose the IPA). An archive
-/// matching the proven installed copy prunes immediately at any
-/// age. Any other archive (older version, app not installed,
-/// identity mismatch, dontSign) prunes once it is older than
-/// `recentGraceInterval`: a just-downloaded archive whose
-/// foreground install confirm is still on screen has no handoff
-/// yet, so recent files get that window; an old residual deletes
-/// on the next prune. Unknown modification date counts as old.
+/// Keep 0 means retain none, unconditionally: every archive is
+/// pruned on launch / foreground / Download Manager open except
+/// the in-progress exemptions — designated pre-update backup
+/// (rollback safety), an install handoff still in progress
+/// (LiveContainer may be reading the IPA), the just-archived
+/// exceptPath (its confirm is presenting), and an archive
+/// referenced by an unexpired pending background-download
+/// outcome (confirm awaiting notification tap), unless it is
+/// already proven installed. No mtime grace, no matching
+/// requirement: the grace/matching layers stranded residuals
+/// across beta.1-beta.3 device reports (Hui 2026-12-21:
+/// simplify). A foreground confirm left open across a
+/// background/foreground cycle can lose its IPA and must
+/// re-download; that is the accepted keep-0 tradeoff.
 FOUNDATION_EXPORT BOOL LCUpdaterKeepZeroShouldPruneArchive(
     BOOL preUpdateBackup,
     BOOL protectedHandoff,
     BOOL isExceptPath,
     BOOL referencedByPendingOutcome,
-    BOOL matchesInstalled,
-    NSDate * _Nullable modifiedDate,
-    NSDate *now,
-    NSTimeInterval recentGraceInterval);
+    BOOL matchesInstalled);
 
 /// Keep 0 + finished handoff (LiveContainer wrote
 /// installationDate for this bundle/version/build after the

@@ -1705,28 +1705,17 @@ BOOL LCUpdaterKeepZeroShouldPruneArchive(
     BOOL protectedHandoff,
     BOOL isExceptPath,
     BOOL referencedByPendingOutcome,
-    BOOL matchesInstalled,
-    NSDate *modifiedDate,
-    NSDate *now,
-    NSTimeInterval recentGraceInterval) {
+    BOOL matchesInstalled) {
     if (preUpdateBackup || protectedHandoff || isExceptPath) {
         return NO;
     }
-    if (matchesInstalled) {
-        // Already proven installed: a stale pending-outcome
-        // record (installed from Download Manager instead of
-        // the notification) must not keep it for 24h.
-        return YES;
-    }
-    if (referencedByPendingOutcome) {
+    if (referencedByPendingOutcome && !matchesInstalled) {
+        // Confirm awaiting notification tap keeps its IPA;
+        // already proven installed, the record is stale
+        // (installed from Download Manager instead).
         return NO;
     }
-    if (!modifiedDate || !now) {
-        return YES;
-    }
-    // Future mtime (clock skew) is recent, never a delete reason.
-    return [now timeIntervalSinceDate:modifiedDate] >=
-        recentGraceInterval;
+    return YES;
 }
 
 BOOL LCUpdaterKeepZeroFinishedHandoffShouldDelete(

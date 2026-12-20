@@ -5182,24 +5182,19 @@ didCompleteWithError:(nullable NSError *)error {
     NSString *exceptKey = LCUpdaterArchivePathKey(exceptPath);
     BOOL prunedAny = NO;
     if (keep == 0) {
-        // Keep 0 means retain none: prune every archive except
-        // the exemptions (designated backup, protected handoff,
-        // just-archived exceptPath, archive referenced by an
-        // unexpired pending background-download outcome). The
-        // old matching-installed-only loop stranded any residual
-        // that did not strictly match the installed copy (older
-        // version, app not installed, identity/build mismatch,
-        // dontSign) forever. Non-matching archives get the
-        // protection interval as a recent-mtime grace: a
-        // foreground download whose install confirm is still on
-        // screen has no handoff yet. Matching-installed archives
-        // prune immediately at any age, as before.
+        // Keep 0 means retain none, unconditionally (Hui
+        // 2026-12-21 simplify): prune every archive except the
+        // in-progress exemptions — designated backup, install
+        // handoff still in progress, just-archived exceptPath,
+        // pending background-download confirm not yet tapped
+        // (unless already proven installed). No mtime grace,
+        // no matching requirement; those layers stranded
+        // residuals across beta.1-beta.3.
         NSArray<LCUpdaterInstalledAppMarker *> *markers =
             LCUpdaterInstalledAppMarkers(nil, nil);
         // Persisted pending outcomes (key owned by LCUpdaterUI):
         // a background download's confirm card, possibly after
-        // relaunch, must not lose its IPA. In-memory-only
-        // foreground confirms are covered by the recent grace.
+        // relaunch, must not lose its IPA before the tap.
         NSDictionary *pendingRecords =
             [[NSUserDefaults standardUserDefaults]
                 dictionaryForKey:
@@ -5243,9 +5238,7 @@ didCompleteWithError:(nullable NSError *)error {
                     protectedHandoff,
                     [pathKey isEqualToString:exceptKey],
                     pendingOutcome,
-                    matchesInstalled,
-                    item.modifiedDate, now,
-                    LCUpdaterPruneProtectionInterval)) {
+                    matchesInstalled)) {
                 // Diagnostics: a keep-0 residual must say why it
                 // survived (beta.1-beta.3 device reports had no
                 // log line distinguishing the exemptions).
@@ -5254,9 +5247,7 @@ didCompleteWithError:(nullable NSError *)error {
                 NSString *reason = item.preUpdateBackup ? @"backup"
                     : protectedHandoff   ? @"handoff"
                     : pendingOutcome     ? @"pending-outcome"
-                    : [pathKey isEqualToString:exceptKey]
-                                         ? @"except"
-                                         : @"recent-grace";
+                    : @"except";
                 static NSMutableDictionary<NSString *, NSDate *>
                     *keptLogDates;
                 if (!keptLogDates) {
