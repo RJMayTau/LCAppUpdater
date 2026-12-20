@@ -18,13 +18,15 @@ Chinese, kept in the language they were originally written in.
   matching requirement — launch / foreground / Download
   Manager open deletes every archive except a designated
   backup, an install still in progress, and a pending
-  background-download confirm not yet tapped.
+  background-download confirm not yet tapped, and never the
+  archive whose install confirm card is on screen.
 - **1.5.25-beta.4**：保留 0 份时，安装已结束的归档立即删除，
   即使未证明成功（dontSign、签名失败）或归因有歧义；此前未过期
   交接豁免加 30 分钟宽限会让刚安装的归档滞留在下载管理。清理
   现在会记录保留原因（备份/交接/待确认）。保留 0 份改为无条件
   清理：无宽限、无匹配要求，启动/回前台/打开下载管理即删全部
-  归档，仅豁免指定备份、安装进行中和未点通知的后台下载确认。
+  归档，仅豁免指定备份、安装进行中、未点通知的后台下载确认，
+  以及确认卡还在屏上的那份归档。
 
 - **1.5.25-beta.3** — EN: Keep 0 now really retains none: any
   archive that is not a designated backup, a protected handoff,

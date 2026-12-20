@@ -340,18 +340,20 @@ FOUNDATION_EXPORT BOOL LCUpdaterKeepZeroArchiveMatchesInstalled(
 /// exceptPath (its confirm is presenting), and an archive
 /// referenced by an unexpired pending background-download
 /// outcome (confirm awaiting notification tap), unless it is
-/// already proven installed. No mtime grace, no matching
+/// already proven installed, and an archive whose install
+/// confirm card is on screen (or queued to present): prune
+/// must never delete the IPA out from under a confirm the
+/// user has not answered yet. No mtime grace, no matching
 /// requirement: the grace/matching layers stranded residuals
 /// across beta.1-beta.3 device reports (Hui 2026-12-21:
-/// simplify). A foreground confirm left open across a
-/// background/foreground cycle can lose its IPA and must
-/// re-download; that is the accepted keep-0 tradeoff.
+/// simplify).
 FOUNDATION_EXPORT BOOL LCUpdaterKeepZeroShouldPruneArchive(
     BOOL preUpdateBackup,
     BOOL protectedHandoff,
     BOOL isExceptPath,
     BOOL referencedByPendingOutcome,
-    BOOL matchesInstalled);
+    BOOL matchesInstalled,
+    BOOL confirmPresenting);
 
 /// Keep 0 + finished handoff (LiveContainer wrote
 /// installationDate for this bundle/version/build after the

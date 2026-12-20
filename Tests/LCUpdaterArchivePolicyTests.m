@@ -1599,19 +1599,25 @@ int main(void) {
     {
         failures += LCExpect(
             LCUpdaterKeepZeroShouldPruneArchive(
-                NO, NO, NO, NO, NO) &&
+                NO, NO, NO, NO, NO, NO) &&
             LCUpdaterKeepZeroShouldPruneArchive(
-                NO, NO, NO, NO, YES) &&
+                NO, NO, NO, NO, YES, NO) &&
             !LCUpdaterKeepZeroShouldPruneArchive(
-                YES, NO, NO, NO, YES) &&
+                YES, NO, NO, NO, YES, NO) &&
             !LCUpdaterKeepZeroShouldPruneArchive(
-                NO, YES, NO, NO, YES) &&
+                NO, YES, NO, NO, YES, NO) &&
             !LCUpdaterKeepZeroShouldPruneArchive(
-                NO, NO, YES, NO, YES) &&
+                NO, NO, YES, NO, YES, NO) &&
             LCUpdaterKeepZeroShouldPruneArchive(
-                NO, NO, NO, YES, YES) &&
+                NO, NO, NO, YES, YES, NO) &&
             !LCUpdaterKeepZeroShouldPruneArchive(
-                NO, NO, NO, YES, NO),
+                NO, NO, NO, YES, NO, NO) &&
+            // Confirm card on screen: never prune its IPA,
+            // installed-matching or not.
+            !LCUpdaterKeepZeroShouldPruneArchive(
+                NO, NO, NO, NO, NO, YES) &&
+            !LCUpdaterKeepZeroShouldPruneArchive(
+                NO, NO, NO, YES, YES, YES),
             @"keep-0 prune-all unconditional exemptions");
         failures += LCExpect(
             LCUpdaterKeepZeroFinishedHandoffShouldDelete(0, YES) &&

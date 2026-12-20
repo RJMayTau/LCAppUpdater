@@ -1705,8 +1705,10 @@ BOOL LCUpdaterKeepZeroShouldPruneArchive(
     BOOL protectedHandoff,
     BOOL isExceptPath,
     BOOL referencedByPendingOutcome,
-    BOOL matchesInstalled) {
-    if (preUpdateBackup || protectedHandoff || isExceptPath) {
+    BOOL matchesInstalled,
+    BOOL confirmPresenting) {
+    if (preUpdateBackup || protectedHandoff || isExceptPath ||
+        confirmPresenting) {
         return NO;
     }
     if (referencedByPendingOutcome && !matchesInstalled) {

@@ -223,6 +223,11 @@ typedef NS_ENUM(NSInteger, LCUpdaterAppDownloadState) {
 - (void)clearAllArchivesWithCompletion:(nullable void (^)(NSUInteger deletedCount, NSArray<NSString *> *skippedMessages))completion;
 /// Re-run pruning now (e.g. after the keep count changes).
 - (void)pruneArchivesNow;
+/// Pin/unpin an archive while its install confirm card is on
+/// screen (or queued): keep-0 prune must not delete the IPA
+/// before the user answers. Refcounted; pair every begin.
+- (void)beginConfirmPresentingForArchiveAtPath:(nullable NSString *)path;
+- (void)endConfirmPresentingForArchiveAtPath:(nullable NSString *)path;
 /// Designate the archived copy of the currently installed version
 /// as the pre-update backup before an update/rollback install
 /// starts downloading, so the download's own pruning cannot delete

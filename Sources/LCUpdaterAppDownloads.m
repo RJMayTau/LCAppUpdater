@@ -710,6 +710,8 @@ static NSError *LCUpdaterDownloadCancelledError(void); // defined with the deleg
 @property (nonatomic, strong) NSMutableDictionary<NSString *, NSMutableArray<void (^)(LCUpdaterAppDownload *, NSURL * _Nullable, NSError * _Nullable)> *> *waitersByURL;
 /// standardized path -> install handoff state (queue-only).
 @property (nonatomic, strong) NSMutableDictionary<NSString *, LCUpdaterInstallHandoff *> *handoffs;
+/// standardized path -> confirm-card pin count (queue-only).
+@property (nonatomic, strong) NSMutableDictionary<NSString *, NSNumber *> *confirmPresentingCounts;
 /// Timestamp of the last installed-app metadata scan (queue-only).
 @property (nonatomic, strong, nullable) NSDate *lastMarkerScanDate;
 /// Main-thread timer while any handoff is pending or awaiting retry.
@@ -791,6 +793,7 @@ static const char LCUpdaterAppDownloadsQueueSpecificKey;
         _byDataTask = [NSMutableDictionary dictionary];
         _waitersByURL = [NSMutableDictionary dictionary];
         _handoffs = [NSMutableDictionary dictionary];
+        _confirmPresentingCounts = [NSMutableDictionary dictionary];
         LCUpdaterUserDefaultsStorage *storage =
             [[LCUpdaterUserDefaultsStorage alloc] initWithUserDefaults:[NSUserDefaults standardUserDefaults]];
         _archiveStore = [[LCUpdaterArchiveStore alloc]
@@ -5179,6 +5182,10 @@ didCompleteWithError:(nullable NSError *)error {
                 LCUpdaterArchivePathKey(item.filePath)];
         }
     }
+    // Confirm card on screen/queued: never prune its IPA
+    // (also protects it from the cap plan below).
+    [protectedPaths addObjectsFromArray:
+        _confirmPresentingCounts.allKeys];
     NSString *exceptKey = LCUpdaterArchivePathKey(exceptPath);
     BOOL prunedAny = NO;
     if (keep == 0) {
@@ -5233,12 +5240,15 @@ didCompleteWithError:(nullable NSError *)error {
                 [protectedPaths containsObject:pathKey];
             BOOL pendingOutcome =
                 [pendingPaths containsObject:pathKey];
+            BOOL confirmPresenting =
+                _confirmPresentingCounts[pathKey] != nil;
             if (!LCUpdaterKeepZeroShouldPruneArchive(
                     item.preUpdateBackup,
                     protectedHandoff,
                     [pathKey isEqualToString:exceptKey],
                     pendingOutcome,
-                    matchesInstalled)) {
+                    matchesInstalled,
+                    confirmPresenting)) {
                 // Diagnostics: a keep-0 residual must say why it
                 // survived (beta.1-beta.3 device reports had no
                 // log line distinguishing the exemptions).
@@ -5246,6 +5256,7 @@ didCompleteWithError:(nullable NSError *)error {
                 // reconcile tick while a handoff is pending.
                 NSString *reason = item.preUpdateBackup ? @"backup"
                     : protectedHandoff   ? @"handoff"
+                    : confirmPresenting  ? @"confirm"
                     : pendingOutcome     ? @"pending-outcome"
                     : @"except";
                 static NSMutableDictionary<NSString *, NSDate *>
@@ -5339,6 +5350,30 @@ didCompleteWithError:(nullable NSError *)error {
         [self pruneArchivesExceptPath:nil];
         [self syncReconcileTimerForPending:pending];
         [self postChangeNotification];
+    });
+}
+
+- (void)beginConfirmPresentingForArchiveAtPath:(NSString *)path {
+    if (!path.length) { return; }
+    NSString *key = LCUpdaterArchivePathKey(path);
+    dispatch_sync(_queue, ^{
+        NSUInteger count =
+            self->_confirmPresentingCounts[key].unsignedIntegerValue;
+        self->_confirmPresentingCounts[key] = @(count + 1);
+    });
+}
+
+- (void)endConfirmPresentingForArchiveAtPath:(NSString *)path {
+    if (!path.length) { return; }
+    NSString *key = LCUpdaterArchivePathKey(path);
+    dispatch_sync(_queue, ^{
+        NSUInteger count =
+            self->_confirmPresentingCounts[key].unsignedIntegerValue;
+        if (count <= 1) {
+            [self->_confirmPresentingCounts removeObjectForKey:key];
+        } else {
+            self->_confirmPresentingCounts[key] = @(count - 1);
+        }
     });
 }
 

@@ -3754,12 +3754,35 @@ static void LCUpdaterConfirmInstallQueued(UIViewController *host, BOOL queued,
     // sources declare synthetic ones); filled in below before
     // the sheet is presented, nil when unreadable.
     __block NSString *actualBundleIdentifier = nil;
+    // Pin the archive while the confirm card is queued/on
+    // screen: keep-0 prune (launch/foreground/Download
+    // Manager) must not delete the IPA before the user
+    // answers. Released exactly once, after the handler
+    // runs (confirm hands off first, so handoff protection
+    // takes over without a gap).
+    if (ipaPath.length) {
+        [[LCUpdaterAppDownloadManager sharedManager]
+            beginConfirmPresentingForArchiveAtPath:ipaPath];
+    }
+    __block BOOL confirmPinReleased = NO;
+    void (^releaseConfirmPin)(void) = ^{
+        if (confirmPinReleased || !ipaPath.length) { return; }
+        confirmPinReleased = YES;
+        [[LCUpdaterAppDownloadManager sharedManager]
+            endConfirmPresentingForArchiveAtPath:ipaPath];
+    };
     sheet.onConfirm = ^{
         if (onConfirm) {
             onConfirm(actualBundleIdentifier);
         }
+        releaseConfirmPin();
     };
-    sheet.onCancel = onCancel;
+    sheet.onCancel = ^{
+        if (onCancel) {
+            onCancel();
+        }
+        releaseConfirmPin();
+    };
     if (!ipaPath.length) {
         if (queued) {
             LCUpdaterPresentConfirmSheetQueued(host, sheet);
