@@ -494,6 +494,19 @@ int main(void) {
             LCUpdaterBackupDesignationsPending(afterExpiry, t0) &&
             !LCUpdaterBackupDesignationsPending(@[stale], t0),
             @"expiry drops old unhanded token only, recent/handed survive");
+        // Handed designation older than 7 days is no longer
+        // pending (must not block keep-0 auto-delete forever).
+        LCUpdaterBackupDesignation *staleHanded =
+            [LCUpdaterBackupDesignation
+                designationWithToken:@"TOKEN-STALE-HANDED"
+                     designatedSince:[t0 dateByAddingTimeInterval:
+                                         -8 * 24 * 60 * 60]
+                          forVersion:@"1.3.0" forBuild:nil];
+        staleHanded.handoffDate =
+            [t0 dateByAddingTimeInterval:-8 * 24 * 60 * 60];
+        failures += LCExpect(
+            !LCUpdaterBackupDesignationsPending(@[staleHanded], t0),
+            @"handed designation expires after 7 days");
         // Legacy bare tokens: shared handoff attributed to first.
         NSArray<LCUpdaterBackupDesignation *> *legacyRecords =
             LCUpdaterBackupDesignationsFromIndexEntry(@{

@@ -355,6 +355,17 @@ FOUNDATION_EXPORT BOOL LCUpdaterKeepZeroShouldPruneArchive(
     NSDate *now,
     NSTimeInterval recentGraceInterval);
 
+/// Keep 0 + finished handoff (LiveContainer wrote
+/// installationDate for this bundle/version/build after the
+/// handoff, so it no longer reads the IPA) deletes the archive
+/// even when success is unproven (dontSign / signing failure)
+/// or attribution ambiguous. Requiring proven-unique success
+/// stranded just-installed archives behind the handoff
+/// exemption and mtime grace (beta.3 device report).
+FOUNDATION_EXPORT BOOL LCUpdaterKeepZeroFinishedHandoffShouldDelete(
+    NSUInteger keepCount,
+    BOOL finished);
+
 FOUNDATION_EXPORT BOOL LCUpdaterShouldAutoDeleteAfterInstall(
     NSUInteger keepCount,
     BOOL installSucceeded,

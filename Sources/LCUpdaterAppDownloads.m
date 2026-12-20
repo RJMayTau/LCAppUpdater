@@ -3015,11 +3015,30 @@ willPerformHTTPRedirection:(NSHTTPURLResponse *)response
             if (![finishedPaths containsObject:path]) {
                 continue;
             }
-            if (keep == 0 && [autoDeletePaths containsObject:path]) {
+            if (LCUpdaterKeepZeroFinishedHandoffShouldDelete(
+                    keep, YES)) {
+                // Finished = LiveContainer wrote installationDate
+                // for this bundle/version/build after the handoff,
+                // so it is no longer reading the IPA. Keep 0
+                // retains none: delete even when success is not
+                // proven (dontSign / signing failure / invalid
+                // executable) or attribution is ambiguous.
+                // Requiring proven-unique success stranded exactly
+                // those archives: prune exempted the unexpired
+                // handoff, then the 30-minute mtime grace, so a
+                // just-installed archive sat in Download Manager
+                // for half an hour or more (beta.3 device report).
+                // A pending backup designation still defers the
+                // delete below (cross-protection).
                 handoff.completed = YES;
                 handoff.ambiguousFinished = NO;
                 changed = YES;
-                LCUpdaterLog(@"Install handoff confirmed: %@", path.lastPathComponent);
+                LCUpdaterLog(@"Install handoff finished (keep 0, %@): %@",
+                             [autoDeletePaths containsObject:path]
+                                 ? @"proven"
+                                 : (ambiguousRetain ? @"ambiguous"
+                                                    : @"unproven"),
+                             path.lastPathComponent);
             } else if (ambiguousRetain) {
                 // Proven succeeded but attribution is still
                 // ambiguous: keep the record for retry instead of
@@ -3518,7 +3537,8 @@ willPerformHTTPRedirection:(NSHTTPURLResponse *)response
          youngestHandedAge < LCUpdaterMarkerScanFastWindow)) {
         _desiredReconcileInterval = LCUpdaterReconcileTimerInterval;
     } else if (handoffPending || handedBackupPending) {
-        _desiredReconcileInterval = LCUpdaterMarkerScanSlowInterval;
+        _desiredReconcileInterval =
+            [self markerScanIntervalForYoungestAge:youngestHandedAge];
     } else if (backupPending) {
         _desiredReconcileInterval = 60.0;
     } else {
@@ -5142,7 +5162,11 @@ didCompleteWithError:(nullable NSError *)error {
     NSDate *now = [NSDate date];
     for (NSString *path in _handoffs) {
         LCUpdaterInstallHandoff *handoff = _handoffs[path];
-        if (handoff.completed || [handoff.protectionExpiry timeIntervalSinceDate:now] > 0) {
+        // A completed handoff owes its keep-0 delete; exempting
+        // it here stranded it whenever reconcile's delete was
+        // deferred. Designated backups stay exempt below.
+        if (!handoff.completed &&
+            [handoff.protectionExpiry timeIntervalSinceDate:now] > 0) {
             [protectedPaths addObject:path];
         }
     }
@@ -5210,14 +5234,50 @@ didCompleteWithError:(nullable NSError *)error {
                     break;
                 }
             }
+            BOOL protectedHandoff =
+                [protectedPaths containsObject:pathKey];
+            BOOL pendingOutcome =
+                [pendingPaths containsObject:pathKey];
             if (!LCUpdaterKeepZeroShouldPruneArchive(
                     item.preUpdateBackup,
-                    [protectedPaths containsObject:pathKey],
+                    protectedHandoff,
                     [pathKey isEqualToString:exceptKey],
-                    [pendingPaths containsObject:pathKey],
+                    pendingOutcome,
                     matchesInstalled,
                     item.modifiedDate, now,
                     LCUpdaterPruneProtectionInterval)) {
+                // Diagnostics: a keep-0 residual must say why it
+                // survived (beta.1-beta.3 device reports had no
+                // log line distinguishing the exemptions).
+                // Throttled per file+reason: prune runs on every
+                // reconcile tick while a handoff is pending.
+                NSString *reason = item.preUpdateBackup ? @"backup"
+                    : protectedHandoff   ? @"handoff"
+                    : pendingOutcome     ? @"pending-outcome"
+                    : [pathKey isEqualToString:exceptKey]
+                                         ? @"except"
+                                         : @"recent-grace";
+                static NSMutableDictionary<NSString *, NSDate *>
+                    *keptLogDates;
+                if (!keptLogDates) {
+                    keptLogDates = [NSMutableDictionary dictionary];
+                }
+                NSString *logKey = [NSString stringWithFormat:
+                    @"%@|%@", pathKey, reason];
+                NSDate *lastLogged = keptLogDates[logKey];
+                if (!lastLogged ||
+                    [now timeIntervalSinceDate:lastLogged] >= 60.0) {
+                    keptLogDates[logKey] = now;
+                    LCUpdaterLog(
+                        @"Keep-0 archive kept (%@): %@ age=%.0fs "
+                        @"matchesInstalled=%d",
+                        reason, item.fileName,
+                        item.modifiedDate
+                            ? [now timeIntervalSinceDate:
+                                       item.modifiedDate]
+                            : -1.0,
+                        matchesInstalled);
+                }
                 continue;
             }
             NSError *rawError = nil;

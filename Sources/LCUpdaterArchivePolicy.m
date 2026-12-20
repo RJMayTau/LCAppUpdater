@@ -1724,6 +1724,12 @@ BOOL LCUpdaterKeepZeroShouldPruneArchive(
         recentGraceInterval;
 }
 
+BOOL LCUpdaterKeepZeroFinishedHandoffShouldDelete(
+    NSUInteger keepCount,
+    BOOL finished) {
+    return keepCount == 0 && finished;
+}
+
 BOOL LCUpdaterShouldAutoDeleteAfterInstall(
     NSUInteger keepCount,
     BOOL installSucceeded,

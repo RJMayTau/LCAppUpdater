@@ -1624,6 +1624,11 @@ int main(void) {
             !LCUpdaterKeepZeroShouldPruneArchive(
                 NO, NO, NO, YES, YES, old, now, 1800),
             @"keep-0 prune-all exemptions and grace");
+        failures += LCExpect(
+            LCUpdaterKeepZeroFinishedHandoffShouldDelete(0, YES) &&
+            !LCUpdaterKeepZeroFinishedHandoffShouldDelete(0, NO) &&
+            !LCUpdaterKeepZeroFinishedHandoffShouldDelete(1, YES),
+            @"keep-0 finished handoff deletes unproven/ambiguous");
     }
 
     [fm removeItemAtPath:tempRoot error:nil];

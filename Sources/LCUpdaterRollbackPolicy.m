@@ -923,9 +923,11 @@ BOOL LCUpdaterBackupDesignationsPending(
     NSArray<LCUpdaterBackupDesignation *> *designations,
     NSDate *now) {
     for (LCUpdaterBackupDesignation *record in designations ?: @[]) {
-        if (record.handoffDate ||
-            !LCUpdaterPreUpdateBackupDesignationExpired(
-                record.designatedSince, nil, now)) {
+        // Handed records expire after 7 days, unhanded after
+        // 24h; a handed record must not stay pending forever
+        // (it blocked keep-0 auto-delete cross-protection).
+        if (!LCUpdaterPreUpdateBackupDesignationExpired(
+                record.designatedSince, record.handoffDate, now)) {
             return YES;
         }
     }

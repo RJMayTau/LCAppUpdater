@@ -8,6 +8,18 @@ Chinese, kept in the language they were originally written in.
 
 ## Unreleased
 
+- **1.5.25-beta.4** — EN: Keep 0 deletes a finished install's
+  archive immediately even when success is not proven (dontSign,
+  signing failure) or attribution is ambiguous; previously the
+  unexpired-handoff exemption plus the 30-minute grace stranded
+  a just-installed archive in Download Manager. Prune now logs
+  why a keep-0 archive was kept (backup / handoff / pending
+  outcome / recent grace).
+- **1.5.25-beta.4**：保留 0 份时，安装已结束的归档立即删除，
+  即使未证明成功（dontSign、签名失败）或归因有歧义；此前未过期
+  交接豁免加 30 分钟宽限会让刚安装的归档滞留在下载管理。清理
+  现在会记录保留原因（备份/交接/待确认/宽限）。
+
 - **1.5.25-beta.3** — EN: Keep 0 now really retains none: any
   archive that is not a designated backup, a protected handoff,
   the just-downloaded file, or referenced by an unexpired
