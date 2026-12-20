@@ -1017,6 +1017,58 @@ int main(void) {
                 @"1.0", @"10", @[newerMarker],
                 @[newerEvidence]),
             @"evidence strictly newer than backup supersedes");
+        // Evidence for the SAME target as the record is that
+        // install confirming, not superseding it: a co-proven
+        // same-target handoff must not drop the first handoff
+        // and strand its keep-0 archive. Unknown evidence
+        // build still counts as same target; a proven
+        // different build is a different install.
+        LCUpdaterInstalledAppMarker *sameMarker =
+            [LCUpdaterInstalledAppMarker
+                markerWithBundleIdentifier:@"app.super"
+                         installationDate:
+                             [t0 dateByAddingTimeInterval:7200]
+                               bundlePath:nil
+                    installationSucceeded:YES];
+        sameMarker.installedVersion = @"2.0";
+        sameMarker.installedBuild = @"20";
+        LCUpdaterPendingHandoffSummary *sameEvidence =
+            [LCUpdaterPendingHandoffSummary
+                summaryWithPath:@"/a/v2-again.ipa"
+               bundleIdentifier:@"app.super"
+                    handoffDate:[t0 dateByAddingTimeInterval:3600]];
+        sameEvidence.targetVersion = @"2.0";
+        sameEvidence.targetBuild = @"20";
+        failures += LCExpect(
+            !LCUpdaterHandedInstallSupersededByMarkers(
+                @"app.super", t0, @"2.0", @"20", YES,
+                @"1.0", @"10", @[sameMarker],
+                @[sameEvidence]),
+            @"same-target evidence does not supersede");
+        sameEvidence.targetBuild = nil;
+        failures += LCExpect(
+            !LCUpdaterHandedInstallSupersededByMarkers(
+                @"app.super", t0, @"2.0", @"20", YES,
+                @"1.0", @"10", @[sameMarker],
+                @[sameEvidence]),
+            @"same-target unknown-build evidence does not supersede");
+        LCUpdaterInstalledAppMarker *diffBuildMarker =
+            [LCUpdaterInstalledAppMarker
+                markerWithBundleIdentifier:@"app.super"
+                         installationDate:
+                             [t0 dateByAddingTimeInterval:7200]
+                               bundlePath:nil
+                    installationSucceeded:YES];
+        diffBuildMarker.installedVersion = @"2.0";
+        diffBuildMarker.installedBuild = @"21";
+        sameEvidence.targetBuild = @"21";
+        failures += LCExpect(
+            LCUpdaterHandedInstallSupersededByMarkers(
+                @"app.super", t0, @"2.0", @"20", YES,
+                @"1.0", @"10", @[diffBuildMarker],
+                @[sameEvidence]),
+            @"different-build evidence supersedes");
+
         // Same version, newer build than the backup supersedes;
         // same version and build does not.
         LCUpdaterInstalledAppMarker *newBuild =

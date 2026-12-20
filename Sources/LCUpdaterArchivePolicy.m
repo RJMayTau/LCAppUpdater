@@ -1390,6 +1390,48 @@ BOOL LCUpdaterHandedInstallSupersededByMarkers(
                     NSOrderedAscending) {
                 continue;
             }
+            // Evidence for the SAME target as this record is
+            // that install confirming, never a later install
+            // superseding it: treating a co-proven same-target
+            // handoff as supersession dropped the first
+            // handoff (stranding its keep-0 archive) instead of
+            // letting both confirm and delete.
+            NSString *recordSuffixBuild = nil;
+            NSString *recordClean =
+                LCUpdaterCleanVersionString(targetVersion,
+                                            &recordSuffixBuild);
+            NSString *evidenceSuffixBuild = nil;
+            NSString *evidenceClean =
+                LCUpdaterCleanVersionString(
+                    evidence.targetVersion, &evidenceSuffixBuild);
+            NSString *recordBuild = [targetBuild
+                isKindOfClass:[NSString class]]
+                ? [targetBuild stringByTrimmingCharactersInSet:
+                      [NSCharacterSet
+                          whitespaceAndNewlineCharacterSet]]
+                : nil;
+            if (!recordBuild.length) {
+                recordBuild = recordSuffixBuild;
+            }
+            NSString *evidenceBuild = [evidence.targetBuild
+                isKindOfClass:[NSString class]]
+                ? [evidence.targetBuild
+                      stringByTrimmingCharactersInSet:
+                          [NSCharacterSet
+                              whitespaceAndNewlineCharacterSet]]
+                : nil;
+            if (!evidenceBuild.length) {
+                evidenceBuild = evidenceSuffixBuild;
+            }
+            BOOL sameTarget = recordClean.length &&
+                evidenceClean.length &&
+                [recordClean caseInsensitiveCompare:evidenceClean] ==
+                    NSOrderedSame &&
+                !(recordBuild.length && evidenceBuild.length &&
+                  ![recordBuild isEqualToString:evidenceBuild]);
+            if (sameTarget) {
+                continue;
+            }
             if (LCUpdaterMarkerMatchesTargetVersion(
                     evidence.targetVersion, evidence.targetBuild,
                     marker.installedVersion,

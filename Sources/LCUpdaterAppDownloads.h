@@ -245,6 +245,23 @@ typedef NS_ENUM(NSInteger, LCUpdaterAppDownloadState) {
                                                               excludingPath:(nullable NSString *)excludingPath
                                                                outProtected:(nullable BOOL *)outProtected
                                                            outDesignation:(NSString *_Nullable *_Nullable)outDesignation;
+/// Speculative form for a download whose declared version equals
+/// the installed version: the IPA's actual internal version is
+/// unknown until it lands, and may replace the installed copy
+/// (#32). Designates the installed copy before the download so
+/// commit pruning cannot delete it; the caller releases the
+/// designation after the download if the actual IPA does not
+/// replace the installed version, and only then treats it as
+/// the real (strict) backup. `targetVersion`/`targetBuild` are
+/// the declared values recorded on the designation.
+- (nullable LCUpdaterArchivedIPA *)prepareSpeculativePreUpdateBackupForBundleIdentifier:(nullable NSString *)bundleIdentifier
+                                                             currentVersion:(nullable NSString *)currentVersion
+                                                               currentBuild:(nullable NSString *)currentBuild
+                                                              targetVersion:(nullable NSString *)targetVersion
+                                                                targetBuild:(nullable NSString *)targetBuild
+                                                              excludingPath:(nullable NSString *)excludingPath
+                                                               outProtected:(nullable BOOL *)outProtected
+                                                           outDesignation:(NSString *_Nullable *_Nullable)outDesignation;
 /// Release one flow's prepared backup designation when its install
 /// never reached the handoff (download failed/paused/cancelled,
 /// confirm cancelled). Only that designation is removed; the flag

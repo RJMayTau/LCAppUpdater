@@ -650,6 +650,96 @@ int main(void) {
             boolParsed3.count == 1 && boolParsed3[0].actualTarget,
             @"actualTarget accepts only genuine persisted true");
 
+        // #32 effective archive bundle: actual wins over a
+        // declared nil/synthetic bundle; declared is only the
+        // fallback when the actual identity is unknown.
+        failures += LCExpect(
+            [LCUpdaterEffectiveArchiveBundleIdentifier(
+                 @"app.actual", @"app.synthetic")
+                isEqualToString:@"app.actual"] &&
+            [LCUpdaterEffectiveArchiveBundleIdentifier(
+                 @"app.actual", nil)
+                isEqualToString:@"app.actual"] &&
+            [LCUpdaterEffectiveArchiveBundleIdentifier(
+                 nil, @"app.declared")
+                isEqualToString:@"app.declared"] &&
+            LCUpdaterEffectiveArchiveBundleIdentifier(
+                nil, nil) == nil &&
+            [LCUpdaterEffectiveArchiveBundleIdentifier(
+                 @"  ", @" app.declared ")
+                isEqualToString:@"app.declared"],
+            @"effective archive bundle prefers actual (#32)");
+
+        // #23 cross-protection: each keep-0 delete defers to
+        // the other's pending state, and only to that.
+        failures += LCExpect(
+            LCUpdaterHandoffAutoDeleteBlockedByBackup(YES) &&
+            !LCUpdaterHandoffAutoDeleteBlockedByBackup(NO) &&
+            LCUpdaterBackupDeleteBlockedByHandoff(YES) &&
+            !LCUpdaterBackupDeleteBlockedByHandoff(NO),
+            @"keep-0 deletes cross-protect backup/handoff");
+
+        // #23 release/expiry retention: a confirmed backup
+        // held by a sibling designation deletes at keep 0 once
+        // the last designation goes, defers behind a pending
+        // handoff, and returns to pruning at keep 1-3.
+        failures += LCExpect(
+            LCUpdaterBackupReleaseRetentionAction(
+                0, YES, NO, NO) ==
+                LCUpdaterBackupReleaseRetentionDelete &&
+            LCUpdaterBackupReleaseRetentionAction(
+                0, YES, NO, YES) ==
+                LCUpdaterBackupReleaseRetentionDeleteDeferred &&
+            LCUpdaterBackupReleaseRetentionAction(
+                0, YES, YES, NO) ==
+                LCUpdaterBackupReleaseRetentionKeepProtected &&
+            LCUpdaterBackupReleaseRetentionAction(
+                2, YES, NO, NO) ==
+                LCUpdaterBackupReleaseRetentionPrune &&
+            LCUpdaterBackupReleaseRetentionAction(
+                0, NO, NO, NO) ==
+                LCUpdaterBackupReleaseRetentionPrune,
+            @"backup release re-evaluates retention");
+
+        // #23 stale backup index: a pending designation on a
+        // missing file drops the entry; present protects;
+        // expired/none never blocks.
+        failures += LCExpect(
+            LCUpdaterStaleBackupIndexActionFor(YES, YES) ==
+                LCUpdaterStaleBackupIndexProtect &&
+            LCUpdaterStaleBackupIndexActionFor(NO, YES) ==
+                LCUpdaterStaleBackupIndexDropEntry &&
+            LCUpdaterStaleBackupIndexActionFor(YES, NO) ==
+                LCUpdaterStaleBackupIndexIgnore &&
+            LCUpdaterStaleBackupIndexActionFor(NO, NO) ==
+                LCUpdaterStaleBackupIndexIgnore,
+            @"stale backup index self-heals");
+
+        // #32 post-download backup: declared == installed but
+        // actual replaces keeps/prepares the backup; actual
+        // same/different/unreadable releases the speculative
+        // hold; fresh installs never designate.
+        failures += LCExpect(
+            LCUpdaterPostDownloadBackupActionFor(
+                YES, YES, YES, YES) ==
+                LCUpdaterPostDownloadBackupKeepSpeculative &&
+            LCUpdaterPostDownloadBackupActionFor(
+                YES, YES, NO, NO) ==
+                LCUpdaterPostDownloadBackupPrepare &&
+            LCUpdaterPostDownloadBackupActionFor(
+                YES, YES, YES, NO) ==
+                LCUpdaterPostDownloadBackupNone &&
+            LCUpdaterPostDownloadBackupActionFor(
+                YES, NO, YES, YES) ==
+                LCUpdaterPostDownloadBackupReleaseSpeculative &&
+            LCUpdaterPostDownloadBackupActionFor(
+                YES, NO, YES, NO) ==
+                LCUpdaterPostDownloadBackupNone &&
+            LCUpdaterPostDownloadBackupActionFor(
+                NO, YES, NO, NO) ==
+                LCUpdaterPostDownloadBackupNone,
+            @"post-download backup designation decision");
+
         if (failures) {
             fprintf(stderr, "%d rollback policy test(s) failed\n",
                     failures);

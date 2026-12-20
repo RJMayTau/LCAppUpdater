@@ -4962,6 +4962,12 @@ static LCUpdaterFallbackCandidate *LCUpdaterNextFallbackCandidate(
 @property (nonatomic, copy, nullable) NSString *backupStatus;
 @property (nonatomic, assign) BOOL backupStatusWarning;
 @property (nonatomic, assign) BOOL backupHandedOff;
+/// Designation held only until the downloaded IPA's actual
+/// identity is known (declared version equalled installed):
+/// it protects the installed copy from commit pruning, but
+/// does not make identity strict or claim a backup status
+/// unless the actual IPA replaces the installed version.
+@property (nonatomic, assign) BOOL backupSpeculative;
 /// Downloading an older version than installed (rollback by
 /// download): identity checks are strict, like archived
 /// rollback, even when no backup archive exists.
@@ -5082,6 +5088,7 @@ static void LCUpdaterReleaseFlowBackup(
                          designation:state.backupDesignation];
     state.backupPath = nil;
     state.backupDesignation = nil;
+    state.backupSpeculative = NO;
 }
 
 /// The backup was prepared before the download; if it was deleted
@@ -5105,6 +5112,106 @@ static void LCUpdaterRefreshFlowBackupStatus(
     state.backupStatus = LCUpdaterBackupStatusText(
         nil, NO, state.fromVersion, &warning);
     state.backupStatusWarning = warning;
+}
+
+/// Post-download backup designation (#32): the declared tag
+/// may equal the installed version while the IPA's actual
+/// internal version replaces it (older = rollback, newer =
+/// update). Once the actual identity is known, keep the
+/// speculative designation as the real backup (strict from
+/// here, status shown), designate the installed copy now if
+/// none is held, or release the speculative hold when the
+/// actual IPA does not replace the installed copy (same
+/// version, different bundle, unreadable) so ordinary
+/// warn-and-allow identity rules are unchanged.
+static void LCUpdaterApplyPostDownloadBackup(
+    LCUpdaterDownloadFallbackState *state,
+    LCUpdaterIPAInfo *info, NSString *bundleIdentifier,
+    NSString *excludingPath) {
+    BOOL sameBundle = info.bundleIdentifier.length &&
+        bundleIdentifier.length &&
+        [info.bundleIdentifier
+            caseInsensitiveCompare:bundleIdentifier] ==
+            NSOrderedSame;
+    BOOL actualReplaces = sameBundle &&
+        LCUpdaterInstallReplacesInstalledVersionBuild(
+            state.fromVersion, state.fromBuildVersion,
+            info.version, info.buildVersion);
+    if (actualReplaces &&
+        LCUpdaterArchiveVersionBuildIsRollback(
+            info.version, info.buildVersion,
+            state.fromVersion, state.fromBuildVersion)) {
+        state.isRollbackDownload = YES;
+    }
+    LCUpdaterPostDownloadBackupAction action =
+        LCUpdaterPostDownloadBackupActionFor(
+            state.fromVersion.length > 0, actualReplaces,
+            state.backupPath.length > 0, state.backupSpeculative);
+    LCUpdaterAppDownloadManager *manager =
+        [LCUpdaterAppDownloadManager sharedManager];
+    switch (action) {
+        case LCUpdaterPostDownloadBackupKeepSpeculative: {
+            state.backupSpeculative = NO;
+            LCUpdaterArchivedIPA *backup = nil;
+            for (LCUpdaterArchivedIPA *item in
+                 [manager archivedIPAs]) {
+                if (item.preUpdateBackup &&
+                    [item.filePath
+                        isEqualToString:state.backupPath]) {
+                    backup = item;
+                    break;
+                }
+            }
+            if (!backup) {
+                state.backupPath = nil;
+                state.backupDesignation = nil;
+            }
+            BOOL warning = NO;
+            state.backupStatus = LCUpdaterBackupStatusText(
+                backup, backup != nil, state.fromVersion,
+                &warning);
+            state.backupStatusWarning = warning;
+            break;
+        }
+        case LCUpdaterPostDownloadBackupReleaseSpeculative:
+            LCUpdaterReleaseFlowBackup(state);
+            state.backupStatus = nil;
+            state.backupStatusWarning = NO;
+            break;
+        case LCUpdaterPostDownloadBackupPrepare: {
+            BOOL backupProtected = NO;
+            NSString *backupDesignation = nil;
+            LCUpdaterArchivedIPA *backup = [manager
+                preparePreUpdateBackupForBundleIdentifier:
+                    bundleIdentifier
+                                           currentVersion:
+                                               state.fromVersion
+                                             currentBuild:
+                                                 state.fromBuildVersion
+                                            targetVersion:info.version
+                                              targetBuild:
+                                                  info.buildVersion
+                                            excludingPath:excludingPath
+                                             outProtected:
+                                                 &backupProtected
+                                         outDesignation:
+                                             &backupDesignation];
+            state.backupPath =
+                backupProtected ? backup.filePath : nil;
+            state.backupDesignation =
+                backupProtected ? backupDesignation : nil;
+            state.backupSpeculative = NO;
+            BOOL warning = NO;
+            state.backupStatus = LCUpdaterBackupStatusText(
+                backup, backupProtected, state.fromVersion,
+                &warning);
+            state.backupStatusWarning = warning;
+            break;
+        }
+        case LCUpdaterPostDownloadBackupNone:
+        default:
+            break;
+    }
 }
 
 /// Pending background-download outcomes, keyed by notification
@@ -5423,6 +5530,41 @@ static void LCUpdaterDownloadThenInstallAttempt(
         state.backgroundWorkHeld = YES;
         [manager beginBackgroundWork];
     }
+    // Declared version equals installed: the actual IPA may
+    // still replace it (#32), and the download's commit prune
+    // could delete the installed copy before the confirm.
+    // Hold it speculatively (not strict, no status claim)
+    // until the actual identity decides; re-held per fallback
+    // attempt after a mismatch released it.
+    if (!state.backupPath.length && fromVersion.length &&
+        bundleIdentifier.length &&
+        !LCUpdaterInstallReplacesInstalledVersionBuild(
+            fromVersion, state.fromBuildVersion,
+            state.originalVersion, state.originalBuildVersion)) {
+        BOOL backupProtected = NO;
+        NSString *backupDesignation = nil;
+        LCUpdaterArchivedIPA *backup = [manager
+            prepareSpeculativePreUpdateBackupForBundleIdentifier:
+                bundleIdentifier
+                                                   currentVersion:
+                                                       fromVersion
+                                                     currentBuild:
+                                                         state.fromBuildVersion
+                                                    targetVersion:
+                                                        state.originalVersion
+                                                      targetBuild:
+                                                          state.originalBuildVersion
+                                                    excludingPath:nil
+                                                     outProtected:
+                                                         &backupProtected
+                                                 outDesignation:
+                                                     &backupDesignation];
+        if (backupProtected && backup.filePath.length) {
+            state.backupPath = backup.filePath;
+            state.backupDesignation = backupDesignation;
+            state.backupSpeculative = YES;
+        }
+    }
     void (^endFlow)(void) = ^{
         if (state.backgroundWorkHeld) {
             state.backgroundWorkHeld = NO;
@@ -5521,7 +5663,8 @@ static void LCUpdaterDownloadThenInstallAttempt(
     // aside), so a mis-tagged release can still install or
     // roll back after the user confirms the actual version.
     BOOL (^strictIdentity)(void) = ^BOOL {
-        return state.backupPath.length > 0 ||
+        return (state.backupPath.length > 0 &&
+                !state.backupSpeculative) ||
             state.isRollbackDownload;
     };
     // Strict (rollback/backup-guarded) bundle mismatch only:
@@ -5724,6 +5867,9 @@ static void LCUpdaterDownloadThenInstallAttempt(
                         LCUpdaterIPAInfo *info =
                             LCUpdaterReadIPAInfo(fileURL.path);
                         dispatch_async(dispatch_get_main_queue(), ^{
+                            LCUpdaterApplyPostDownloadBackup(
+                                state, info, bundleIdentifier,
+                                fileURL.path);
                             if (handleBundleMismatch(fileURL.path,
                                                      info)) {
                                 return;
@@ -5888,6 +6034,9 @@ static void LCUpdaterDownloadThenInstallAttempt(
                         LCUpdaterIPAInfo *info =
                             LCUpdaterReadIPAInfo(archived.path);
                         dispatch_async(dispatch_get_main_queue(), ^{
+                            LCUpdaterApplyPostDownloadBackup(
+                                state, info, bundleIdentifier,
+                                archived.path);
                             if (handleBundleMismatch(archived.path,
                                                      info)) {
                                 return;
@@ -7480,6 +7629,87 @@ static LCInstalledApp *LCUpdaterInstalledAppForBundleIdentifier(LCUpdaterSnapsho
         }
     }
     return nil;
+}
+
+/// Same source listing? Pointer identity first, then stable
+/// source key + app name + declared bundle (a status-page copy
+/// of a library app is the same listing, not a different app
+/// from the same source).
+static BOOL LCUpdaterSourceAppsSameListing(LCSourceApp *a,
+                                           LCSourceApp *b) {
+    if (!a || !b) {
+        return NO;
+    }
+    if (a == b) {
+        return YES;
+    }
+    NSString *keyA = LCUpdaterTargetSourceKeyForSourceApp(a);
+    NSString *keyB = LCUpdaterTargetSourceKeyForSourceApp(b);
+    if (!keyA.length || ![keyA isEqualToString:keyB]) {
+        return NO;
+    }
+    if (a.name.length && b.name.length &&
+        [a.name caseInsensitiveCompare:b.name] != NSOrderedSame) {
+        return NO;
+    }
+    NSString *bundleA =
+        LCTrimmedBundleIdentifier(a.bundleIdentifier).lowercaseString;
+    NSString *bundleB =
+        LCTrimmedBundleIdentifier(b.bundleIdentifier).lowercaseString;
+    return [bundleA ?: @"" isEqualToString:bundleB ?: @""];
+}
+
+/// Match for a source app, binding-equivalent fallback (#32):
+/// the declared bundle's match first; otherwise a bound match
+/// whose bound source is this listing — installed X bound to a
+/// source declaring nil/Y is the same app, and Sources/Browse/
+/// detail must resolve against X (installed version, alias key)
+/// instead of showing Install forever with no from-version.
+/// Mirrors the aggregate rule in Service matching, where the
+/// binding only applies when no bundle-ID match exists.
+static LCAppUpdateMatch *LCUpdaterMatchForSourceApp(
+    LCUpdaterSnapshot *snapshot, LCSourceApp *app) {
+    if (!snapshot || !app) {
+        return nil;
+    }
+    LCAppUpdateMatch *declared =
+        LCUpdaterMatchForBundleIdentifier(snapshot,
+                                          app.bundleIdentifier);
+    if (declared) {
+        return declared;
+    }
+    NSArray *matches = [(snapshot.updates ?: @[])
+        arrayByAddingObjectsFromArray:snapshot.upToDate ?: @[]];
+    for (LCAppUpdateMatch *match in matches) {
+        if (!match.bound || !match.installed) {
+            continue;
+        }
+        LCSourceApp *bound = [[LCUpdaterService sharedService]
+            boundSourceAppForInstalledApp:match.installed
+                                inLibrary:snapshot.library ?: @[]];
+        if (LCUpdaterSourceAppsSameListing(bound, app)) {
+            return match;
+        }
+    }
+    return nil;
+}
+
+static LCInstalledApp *LCUpdaterInstalledAppForSourceApp(
+    LCUpdaterSnapshot *snapshot, LCSourceApp *app) {
+    LCAppUpdateMatch *match =
+        LCUpdaterMatchForSourceApp(snapshot, app);
+    return match.installed ?:
+        LCUpdaterInstalledAppForBundleIdentifier(
+            snapshot, app.bundleIdentifier);
+}
+
+/// Bundle identity to key an install/detail flow by for a
+/// source app: the installed app's bundle when one is matched
+/// (bound X over declared Y/nil), else the declared bundle.
+static NSString *LCUpdaterEffectiveBundleForSourceApp(
+    LCSourceApp *app, LCInstalledApp *installed) {
+    return installed.bundleIdentifier.length
+        ? installed.bundleIdentifier : app.bundleIdentifier;
 }
 
 static LCSourceStatus *LCUpdaterFirstWarningStatus(LCUpdaterSnapshot *snapshot) {
@@ -9107,9 +9337,9 @@ LCUpdaterDisplayIdentityForVersionWithCurrentSources(LCSourceVersion *version) {
 
 static LCUpdaterTargetResolution *LCUpdaterResolutionForSourceApp(LCSourceApp *app,
                                                                   LCUpdaterSnapshot *snapshot) {
-    LCAppUpdateMatch *match = LCUpdaterMatchForBundleIdentifier(snapshot, app.bundleIdentifier);
+    LCAppUpdateMatch *match = LCUpdaterMatchForSourceApp(snapshot, app);
     LCInstalledApp *installed = match.installed ?:
-        LCUpdaterInstalledAppForBundleIdentifier(snapshot, app.bundleIdentifier);
+        LCUpdaterInstalledAppForSourceApp(snapshot, app);
     return LCUpdaterResolveSourceTargetForInstalledBundle(
         LCUpdaterTargetSourceFromSourceApp(app),
         installed.bundleIdentifier,
@@ -9769,7 +9999,12 @@ typedef NS_ENUM(NSInteger, LCUpdaterVersionsSectionKind) {
         _installed = installed;
         _versions = [versions copy] ?: @[];
         _match = match;
-        _bundleIdentifier = [LCTrimmedBundleIdentifier(bundleIdentifier) copy];
+        // Installed identity wins over the source-declared
+        // bundle: a bound source declaring nil/Y for installed
+        // X must key install/ignore/follow/alias flows by X.
+        _bundleIdentifier = [LCTrimmedBundleIdentifier(
+            installed.bundleIdentifier.length
+                ? installed.bundleIdentifier : bundleIdentifier) copy];
         _iconURL = iconURL;
         _expandedRows = [NSMutableSet set];
         _translatedNotes = [NSMutableDictionary dictionary];
@@ -9884,12 +10119,18 @@ typedef NS_ENUM(NSInteger, LCUpdaterVersionsSectionKind) {
     }
     _displayMap = LCUpdaterSourceDisplayMap(snapshot);
     NSString *bundle = LCTrimmedBundleIdentifier(
-        _bundleIdentifier.length ? _bundleIdentifier
-            : (_installed.bundleIdentifier.length
-                ? _installed.bundleIdentifier
+        _installed.bundleIdentifier.length
+            ? _installed.bundleIdentifier
+            : (_bundleIdentifier.length ? _bundleIdentifier
                 : self.selectedSourceApp.bundleIdentifier)).lowercaseString;
     LCAppUpdateMatch *newMatch = bundle.length
         ? LCUpdaterMatchForBundleIdentifier(snapshot, bundle) : nil;
+    if (!newMatch && self.selectedSourceApp) {
+        // Bound source declaring nil/Y: resolve through the
+        // binding to installed X instead of losing the match.
+        newMatch = LCUpdaterMatchForSourceApp(
+            snapshot, self.selectedSourceApp);
+    }
     if (newMatch) {
         _match = newMatch;
         if (newMatch.installed) {
@@ -9901,10 +10142,14 @@ typedef NS_ENUM(NSInteger, LCUpdaterVersionsSectionKind) {
     BOOL hadPicker = _sourceApps.count > 1;
     if (_directSource || hadPicker) {
         NSMutableArray<LCSourceApp *> *group = [NSMutableArray array];
-        if (hadPicker && bundle.length) {
+        NSString *groupBundle = LCTrimmedBundleIdentifier(
+            self.selectedSourceApp.bundleIdentifier.length
+                ? self.selectedSourceApp.bundleIdentifier
+                : bundle).lowercaseString;
+        if (hadPicker && groupBundle.length) {
             for (LCSourceApp *candidate in snapshot.library) {
                 if ([LCTrimmedBundleIdentifier(candidate.bundleIdentifier)
-                        .lowercaseString isEqualToString:bundle]) {
+                        .lowercaseString isEqualToString:groupBundle]) {
                     [group addObject:candidate];
                 }
             }
@@ -9918,10 +10163,12 @@ typedef NS_ENUM(NSInteger, LCUpdaterVersionsSectionKind) {
         LCSourceApp *rebound = nil;
         for (NSUInteger pass = 0; pass < 2 && !rebound; pass++) {
             for (LCSourceApp *candidate in pool) {
-                BOOL sameApp = bundle.length
+                BOOL sameApp = LCUpdaterSourceAppsSameListing(
+                        candidate, old) ||
+                    (bundle.length
                     ? [LCTrimmedBundleIdentifier(candidate.bundleIdentifier)
                           .lowercaseString isEqualToString:bundle]
-                    : [candidate.name isEqualToString:old.name ?: @""];
+                    : [candidate.name isEqualToString:old.name ?: @""]);
                 if (!sameApp) {
                     continue;
                 }
@@ -11378,12 +11625,24 @@ static void LCUpdaterInstallArchivedIPA(
     // a version tag mismatch only warns. Recorded actual
     // size/SHA verification below is integrity and stays
     // strict.
+    // Archived-path intent is the IPA's ACTUAL identity: the
+    // expected bundle and the confirm's declared version/build
+    // are the actual ones, so a tag crossing the installed
+    // version cannot direction-invert-block a rollback/
+    // reinstall whose actual direction was already judged
+    // above, and a declared nil/synthetic bundle cannot
+    // strict-block the legit actual bundle. The declared tag
+    // still rides the handoff below for alias recording, and
+    // the sheet still shows it as the target version.
     LCUpdaterConfirmInstall(host, archived.appName, installedVersion,
         archived.version, nil, nil,
         rollback ? LCLocalized(@"Roll Back") : LCLocalized(@"Install"),
-        nil, installedIcon, archived.filePath, archived.bundleIdentifier,
+        nil, installedIcon, archived.filePath,
+        LCUpdaterEffectiveArchiveBundleIdentifier(
+            archived.actualBundleIdentifier,
+            archived.bundleIdentifier),
         backupStatus, backupWarning,
-        archivedCleanVersion ?: archived.version, archived.buildVersion,
+        effectiveTargetVersion, effectiveTargetBuild,
         LCSafeNumber(archiveEntry[@"declaredSize"]),
         rollback || backupPath.length > 0, installedBuild,
         ^(NSString *actualBundleIdentifier) {
@@ -11395,8 +11654,12 @@ static void LCUpdaterInstallArchivedIPA(
         NSDictionary *entry = archiveEntry;
         NSString *handoffBundle = actualBundleIdentifier.length
             ? actualBundleIdentifier
-            : (archived.bundleIdentifier.length
-                   ? archived.bundleIdentifier
+            : (LCUpdaterEffectiveArchiveBundleIdentifier(
+                   archived.actualBundleIdentifier,
+                   archived.bundleIdentifier).length
+                   ? LCUpdaterEffectiveArchiveBundleIdentifier(
+                         archived.actualBundleIdentifier,
+                         archived.bundleIdentifier)
                    : LCSafeString(entry[@"bundleIdentifier"]));
         NSNumber *expectedSize = LCSafeNumber(entry[@"actualSize"])
             ?: LCSafeNumber(entry[@"size"]);
@@ -11676,12 +11939,16 @@ static void LCUpdaterInstallArchivedIPA(
         }
         LCUpdaterAppCell *cell = [tableView dequeueReusableCellWithIdentifier:@"app" forIndexPath:indexPath];
         LCUpdaterArchivedIPA *archived = _archives[indexPath.row];
-        NSString *installedVersion = archived.bundleIdentifier.length
+        NSString *effectiveBundle =
+            LCUpdaterEffectiveArchiveBundleIdentifier(
+                archived.actualBundleIdentifier,
+                archived.bundleIdentifier);
+        NSString *installedVersion = effectiveBundle.length
             ? _installedVersionsByBundle[
-                  archived.bundleIdentifier.lowercaseString] : nil;
-        NSString *installedBuild = archived.bundleIdentifier.length
+                  effectiveBundle.lowercaseString] : nil;
+        NSString *installedBuild = effectiveBundle.length
             ? _installedBuildsByBundle[
-                  archived.bundleIdentifier.lowercaseString] : nil;
+                  effectiveBundle.lowercaseString] : nil;
         BOOL rollback = [[LCUpdaterAppDownloadManager sharedManager]
             isRollbackArchive:archived
              installedVersion:installedVersion
@@ -11879,10 +12146,14 @@ static void LCUpdaterInstallArchivedIPA(
     UIImage *installedIcon = nil;
     LCUpdaterSnapshot *snapshot =
         [LCUpdaterService sharedService].latestSnapshot;
-    if (archived.bundleIdentifier.length) {
+    NSString *effectiveBundle =
+        LCUpdaterEffectiveArchiveBundleIdentifier(
+            archived.actualBundleIdentifier,
+            archived.bundleIdentifier);
+    if (effectiveBundle.length) {
         for (LCInstalledApp *app in snapshot.installedApps ?: @[]) {
             if ([app.bundleIdentifier
-                    caseInsensitiveCompare:archived.bundleIdentifier] ==
+                    caseInsensitiveCompare:effectiveBundle] ==
                 NSOrderedSame) {
                 installedVersion = app.version;
                 installedBuild = app.buildVersion;
@@ -15459,9 +15730,9 @@ static void LCUpdaterConfigureSourceAppCellWithSourceLabel(
                                             NSString * _Nullable sourceLabelOverride) {
     LCUpdaterTargetResolution *resolution = cachedResolution ?:
         LCUpdaterResolutionForSourceApp(app, snapshot);
-    LCAppUpdateMatch *match = LCUpdaterMatchForBundleIdentifier(snapshot, app.bundleIdentifier);
+    LCAppUpdateMatch *match = LCUpdaterMatchForSourceApp(snapshot, app);
     LCInstalledApp *installed = match.installed ?:
-        LCUpdaterInstalledAppForBundleIdentifier(snapshot, app.bundleIdentifier);
+        LCUpdaterInstalledAppForSourceApp(snapshot, app);
     LCUpdaterSourceDisplayIdentity *identity =
         LCUpdaterDisplayIdentityForSourceApp(app, displayMap);
     LCSourceVersion *target = LCUpdaterTargetVersionForResolution(resolution);
@@ -15502,8 +15773,8 @@ static void LCUpdaterConfigureSourceAppCellWithSourceLabel(
         ? LCLocalizedFormat(@"Unlock %@", app.name)
         : LCUpdaterInstallAccessibilityLabel(resolution, app.name, versionTo, identity)];
     NSString *capturedName = app.name ?: @"";
-    NSString *capturedBundle = app.bundleIdentifier.length
-        ? app.bundleIdentifier : installed.bundleIdentifier;
+    NSString *capturedBundle =
+        LCUpdaterEffectiveBundleForSourceApp(app, installed);
     LCUpdaterTargetResolution *capturedResolution = resolution;
     LCSourceVersion *capturedTarget = target;
     LCUpdaterSourceDisplayIdentity *capturedIdentity = identity;
@@ -16181,11 +16452,10 @@ static NSString *LCUpdaterBrowseEntryStableKey(LCSourceApp *app) {
     }
     LCUpdaterTargetResolution *resolution;
     if (group) {
-        LCAppUpdateMatch *match =
-            LCUpdaterMatchForBundleIdentifier(_snapshot, app.bundleIdentifier);
+            LCAppUpdateMatch *match =
+            LCUpdaterMatchForSourceApp(_snapshot, app);
         LCInstalledApp *installed = match.installed ?:
-            LCUpdaterInstalledAppForBundleIdentifier(_snapshot,
-                                                     app.bundleIdentifier);
+            LCUpdaterInstalledAppForSourceApp(_snapshot, app);
         NSMutableArray<LCUpdaterTargetSource *> *sources = [NSMutableArray array];
         for (LCSourceApp *member in group) {
             [sources addObject:LCUpdaterTargetSourceFromSourceApp(member)];
@@ -16708,10 +16978,9 @@ measuredSourceHeadsForCurrentSurfacesWithViewport:(CGFloat)viewport {
             merged[bundle] = group;
             LCSourceApp *representative = group.firstObject;
             LCAppUpdateMatch *match =
-                LCUpdaterMatchForBundleIdentifier(_snapshot, app.bundleIdentifier);
+                LCUpdaterMatchForSourceApp(_snapshot, app);
             LCInstalledApp *installed = match.installed ?:
-                LCUpdaterInstalledAppForBundleIdentifier(_snapshot,
-                                                         app.bundleIdentifier);
+                LCUpdaterInstalledAppForSourceApp(_snapshot, app);
             NSMutableArray<LCUpdaterTargetSource *> *sources = [NSMutableArray array];
             for (LCSourceApp *member in group) {
                 [sources addObject:LCUpdaterTargetSourceFromSourceApp(member)];
@@ -16873,13 +17142,13 @@ measuredSourceHeadsForCurrentSurfacesWithViewport:(CGFloat)viewport {
 }
 
 - (void)openVersionsForApp:(LCSourceApp *)app {
-    LCAppUpdateMatch *match = LCUpdaterMatchForBundleIdentifier(_snapshot, app.bundleIdentifier);
-    LCInstalledApp *installed = match.installed ?: LCUpdaterInstalledAppForBundleIdentifier(_snapshot, app.bundleIdentifier);
+    LCAppUpdateMatch *match = LCUpdaterMatchForSourceApp(_snapshot, app);
+    LCInstalledApp *installed = match.installed ?: LCUpdaterInstalledAppForSourceApp(_snapshot, app);
     LCUpdaterVersionsViewController *page = [[LCUpdaterVersionsViewController alloc] initWithTitle:app.name
                                                                                         installed:installed
                                                                                          versions:app.versions
                                                                                             match:match
-                                                                                 bundleIdentifier:app.bundleIdentifier
+                                                                                 bundleIdentifier:LCUpdaterEffectiveBundleForSourceApp(app, installed)
                                                                                           iconURL:app.iconURL];
     page.appDescription = app.appDescription;
     page.appSubtitle = app.subtitle;
@@ -17079,9 +17348,9 @@ measuredSourceHeadsForCurrentSurfacesWithViewport:(CGFloat)viewport {
     LCSourceApp *app = _entries[indexPath.item];
     BOOL showSource = _selectedSourceKey == nil;
     LCUpdaterTargetResolution *resolution = [self resolutionForApp:app];
-    LCAppUpdateMatch *match = LCUpdaterMatchForBundleIdentifier(_snapshot, app.bundleIdentifier);
+    LCAppUpdateMatch *match = LCUpdaterMatchForSourceApp(_snapshot, app);
     LCInstalledApp *installed = match.installed ?:
-        LCUpdaterInstalledAppForBundleIdentifier(_snapshot, app.bundleIdentifier);
+        LCUpdaterInstalledAppForSourceApp(_snapshot, app);
     LCUpdaterSourceDisplayIdentity *identity =
         LCUpdaterDisplayIdentityForSourceApp(app, _displayMap);
     NSString *version = LCUpdaterResolutionVersionString(
@@ -21463,13 +21732,13 @@ typedef NS_ENUM(NSInteger, LCUpdaterSourceManageRow) {
     }
     if (indexPath.section == 2 && _displayedApps.count > 0) {
         LCSourceApp *app = _displayedApps[indexPath.row];
-        LCAppUpdateMatch *match = LCUpdaterMatchForBundleIdentifier(_snapshot, app.bundleIdentifier);
-        LCInstalledApp *installed = match.installed ?: LCUpdaterInstalledAppForBundleIdentifier(_snapshot, app.bundleIdentifier);
+        LCAppUpdateMatch *match = LCUpdaterMatchForSourceApp(_snapshot, app);
+        LCInstalledApp *installed = match.installed ?: LCUpdaterInstalledAppForSourceApp(_snapshot, app);
         LCUpdaterVersionsViewController *page = [[LCUpdaterVersionsViewController alloc] initWithTitle:app.name
                                                                                             installed:installed
                                                                                              versions:app.versions
                                                                                                 match:match
-                                                                                     bundleIdentifier:app.bundleIdentifier
+                                                                                     bundleIdentifier:LCUpdaterEffectiveBundleForSourceApp(app, installed)
                                                                                               iconURL:app.iconURL];
         page.appDescription = app.appDescription;
         page.appSubtitle = app.subtitle;

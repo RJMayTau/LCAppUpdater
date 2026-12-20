@@ -21,6 +21,87 @@ NSString * const LCUpdaterPreUpdateBackupForBuildIndexKey =
     @"preUpdateBackupForBuild";
 NSString * const LCUpdaterLegacyBackupDesignationToken =
     @"legacy-backup";
+NSString * const LCUpdaterPreUpdateBackupDeletePendingIndexKey =
+    @"preUpdateBackupDeletePending";
+
+NSString *LCUpdaterEffectiveArchiveBundleIdentifier(
+    NSString *actualBundleIdentifier,
+    NSString *declaredBundleIdentifier) {
+    NSString *actual = [actualBundleIdentifier
+        isKindOfClass:[NSString class]]
+        ? [actualBundleIdentifier
+              stringByTrimmingCharactersInSet:
+                  [NSCharacterSet whitespaceAndNewlineCharacterSet]]
+        : nil;
+    if (actual.length) {
+        return actual;
+    }
+    NSString *declared = [declaredBundleIdentifier
+        isKindOfClass:[NSString class]]
+        ? [declaredBundleIdentifier
+              stringByTrimmingCharactersInSet:
+                  [NSCharacterSet whitespaceAndNewlineCharacterSet]]
+        : nil;
+    return declared.length ? declared : nil;
+}
+
+BOOL LCUpdaterHandoffAutoDeleteBlockedByBackup(
+    BOOL backupDesignationPending) {
+    return backupDesignationPending;
+}
+
+BOOL LCUpdaterBackupDeleteBlockedByHandoff(
+    BOOL handoffPendingUnfinished) {
+    return handoffPendingUnfinished;
+}
+
+LCUpdaterBackupReleaseRetention
+LCUpdaterBackupReleaseRetentionAction(NSUInteger keepCount,
+                                      BOOL deletePending,
+                                      BOOL designationPending,
+                                      BOOL handoffBlocksDelete) {
+    if (designationPending) {
+        return LCUpdaterBackupReleaseRetentionKeepProtected;
+    }
+    if (deletePending && keepCount == 0) {
+        return handoffBlocksDelete
+            ? LCUpdaterBackupReleaseRetentionDeleteDeferred
+            : LCUpdaterBackupReleaseRetentionDelete;
+    }
+    return LCUpdaterBackupReleaseRetentionPrune;
+}
+
+LCUpdaterStaleBackupIndexAction
+LCUpdaterStaleBackupIndexActionFor(BOOL backupFileExists,
+                                   BOOL designationPending) {
+    if (!designationPending) {
+        return LCUpdaterStaleBackupIndexIgnore;
+    }
+    return backupFileExists
+        ? LCUpdaterStaleBackupIndexProtect
+        : LCUpdaterStaleBackupIndexDropEntry;
+}
+
+LCUpdaterPostDownloadBackupAction
+LCUpdaterPostDownloadBackupActionFor(BOOL hasInstalledVersion,
+                                     BOOL actualReplacesInstalled,
+                                     BOOL backupHeld,
+                                     BOOL backupSpeculative) {
+    if (!hasInstalledVersion) {
+        return LCUpdaterPostDownloadBackupNone;
+    }
+    if (actualReplacesInstalled) {
+        if (backupHeld && backupSpeculative) {
+            return LCUpdaterPostDownloadBackupKeepSpeculative;
+        }
+        return backupHeld
+            ? LCUpdaterPostDownloadBackupNone
+            : LCUpdaterPostDownloadBackupPrepare;
+    }
+    return (backupHeld && backupSpeculative)
+        ? LCUpdaterPostDownloadBackupReleaseSpeculative
+        : LCUpdaterPostDownloadBackupNone;
+}
 
 
 void LCUpdaterSplitArchiveVersion(NSString *version,
