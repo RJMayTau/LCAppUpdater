@@ -8,7 +8,7 @@ if [ -z "${LC_DIAG:-}" ]; then
   code=0
   out=$(sh "$0" "$@" 2>&1) || code=$?
   printf '%s\n' "$out"
-  printf '%s\n' "$out" | grep -E "error:|FAIL:|test(s) failed|Undefined symbols|ld:  | head -30 | while IFS= read -r l; do echo "::error::$l"; done
+  printf '%s\n' "$out" | grep -E "error:|FAIL:|tests failed|Undefined symbols" | head -30 | while IFS= read -r l; do echo "::error::$l"; done
   exit $code
 fi
 
