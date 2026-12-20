@@ -2506,6 +2506,17 @@ willPerformHTTPRedirection:(NSHTTPURLResponse *)response
         (LCUpdaterAppArchiveKeepCount() > 0 ||
          deletePendingBackups.count == 0)) {
         _desiredReconcileInterval = LCUpdaterReconcileTimerInterval;
+        if (LCUpdaterAppArchiveKeepCount() == 0) {
+            // No handoff/backup/delete-pending state left, but a
+            // plain archive matching the installed copy can still
+            // strand at keep 0 (installed and confirmed before an
+            // upgrade, or confirmation missed entirely): prune is
+            // the only path that deletes it, and reconcile is the
+            // only trigger on launch / foreground / Downloads
+            // open. Without this the archive stayed forever
+            // unless the user re-toggled Keep IPAs.
+            [self pruneArchivesExceptPath:nil];
+        }
         return NO;
     }
 
@@ -3453,9 +3464,12 @@ willPerformHTTPRedirection:(NSHTTPURLResponse *)response
         [self persistHandoffsOnQueue];
         [self postChangeNotification];
     }
-    if (pruneAfterBackupRelease) {
+    if (pruneAfterBackupRelease || keep == 0) {
         // Ordinary keep-count/cap retention applies again now that
-        // protection has ended.
+        // protection has ended. At keep 0 also catch archives
+        // whose handoff record was dropped this round (or never
+        // existed) but which match the installed copy; protected
+        // handoffs and designated backups stay exempt in prune.
         [self pruneArchivesExceptPath:nil];
     }
     BOOL handoffPending = NO;
@@ -5141,6 +5155,7 @@ didCompleteWithError:(nullable NSError *)error {
         }
     }
     NSString *exceptKey = LCUpdaterArchivePathKey(exceptPath);
+    BOOL prunedAny = NO;
     if (keep == 0) {
         // Keep 0 means no retained copy of the installed version:
         // archives already matching the installed actual identity
@@ -5154,20 +5169,22 @@ didCompleteWithError:(nullable NSError *)error {
             if (item.preUpdateBackup ||
                 [protectedPaths containsObject:pathKey] ||
                 [pathKey isEqualToString:exceptKey]) continue;
-            NSString *bundle = item.actualBundleIdentifier.length
-                ? item.actualBundleIdentifier : item.bundleIdentifier;
-            NSString *version = item.actualVersion.length
-                ? item.actualVersion : nil;
-            if (!bundle.length || !version.length) continue;
+            NSString *declaredVersion = nil;
+            NSString *declaredBuild = nil;
+            LCUpdaterSplitArchiveVersion(item.version,
+                                         &declaredVersion,
+                                         &declaredBuild);
             for (LCUpdaterInstalledAppMarker *marker in markers) {
-                if ([marker.bundleIdentifier
-                        caseInsensitiveCompare:bundle] == NSOrderedSame &&
-                    [marker.installedVersion
-                        isEqualToString:version] &&
-                    (!item.actualBuild.length ||
-                     !marker.installedBuild.length ||
-                     [marker.installedBuild
-                         isEqualToString:item.actualBuild])) {
+                if (LCUpdaterKeepZeroArchiveMatchesInstalled(
+                        item.bundleIdentifier, declaredVersion,
+                        declaredBuild.length ? declaredBuild
+                                             : item.buildVersion,
+                        item.actualBundleIdentifier,
+                        item.actualVersion, item.actualBuild,
+                        marker.bundleIdentifier,
+                        marker.installedVersion,
+                        marker.installedBuild,
+                        marker.installationSucceeded)) {
                     NSError *rawError = nil;
                     if (LCUpdaterRemoveContainedRegularFile(
                             pathKey, [self archiveDirectory],
@@ -5175,6 +5192,7 @@ didCompleteWithError:(nullable NSError *)error {
                         [self removeArchiveIndexForFileName:
                             item.fileName];
                         [_handoffs removeObjectForKey:pathKey];
+                        prunedAny = YES;
                         LCUpdaterLog(@"Keep-0 installed archive "
                                      @"pruned: %@", item.fileName);
                     }
@@ -5206,12 +5224,19 @@ didCompleteWithError:(nullable NSError *)error {
         NSError *rawError = nil;
         if (LCUpdaterRemoveContainedRegularFile(entry.path, archiveDir, &rawError)) {
             [self removeArchiveIndexForFileName:entry.path.lastPathComponent];
+            prunedAny = YES;
             LCUpdaterLog(@"Archive pruned: %@", entry.path.lastPathComponent);
         } else if (LCUpdaterClassifyArchiveDeleteError(rawError) == LCUpdaterArchiveDeleteFailureNotFound) {
             [self removeArchiveIndexForFileName:entry.path.lastPathComponent];
         } else {
             LCUpdaterLog(@"Archive prune failed: %@ (%@)", entry.path.lastPathComponent, LCUpdaterLocalizedErrorMessage(rawError) ?: @"unknown error");
         }
+    }
+    if (prunedAny) {
+        // Structural change: Downloads must drop the deleted
+        // rows even when prune ran from reconcile (launch /
+        // foreground / page open), not only from pruneArchivesNow.
+        [self postChangeNotification];
     }
 }
 

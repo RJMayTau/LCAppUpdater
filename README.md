@@ -319,7 +319,7 @@ link, or a `.deb` link.
 ## Beta channel
 
 Settings → LCAppUpdater → **Beta** (off by default). When enabled,
-self-update also offers GitHub prerelease builds (e.g. `1.5.25-beta.1`);
+self-update also offers GitHub prerelease builds (e.g. `1.5.25-beta.2`);
 when disabled, only stable releases are offered. Beta builds are for
 testing and may be less stable.
 

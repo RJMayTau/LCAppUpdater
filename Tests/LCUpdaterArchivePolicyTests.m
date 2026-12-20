@@ -1560,6 +1560,38 @@ int main(void) {
         LCUpdaterAutoDeleteRetryBackoff(100) == 60.0,
         @"auto-delete retry policy");
 
+    // Keep-0 residue prune (no handoff state): actual identity
+    // matches the proven installed copy; declared identity is
+    // only a fallback for an unreadable package, so a synthetic
+    // declared bundle never matches; signing failure and known
+    // build mismatch never delete.
+    failures += LCExpect(
+        LCUpdaterKeepZeroArchiveMatchesInstalled(
+            @"com.synthetic.app1", @"1.2.7", nil,
+            @"com.example.app", @"1.1.5", @"15",
+            @"com.example.app", @"1.1.5", @"15", YES) &&
+        LCUpdaterKeepZeroArchiveMatchesInstalled(
+            @"com.example.app", @"1.1.5", nil,
+            nil, nil, nil,
+            @"COM.EXAMPLE.APP", @"1.1.5", @"15", YES) &&
+        !LCUpdaterKeepZeroArchiveMatchesInstalled(
+            @"com.synthetic.app1", @"1.1.5", nil,
+            nil, nil, nil,
+            @"com.example.app", @"1.1.5", @"15", YES) &&
+        !LCUpdaterKeepZeroArchiveMatchesInstalled(
+            @"com.example.app", @"1.1.5", nil,
+            @"com.example.app", @"1.1.5", @"15",
+            @"com.example.app", @"1.1.5", @"15", NO) &&
+        !LCUpdaterKeepZeroArchiveMatchesInstalled(
+            @"com.example.app", @"1.1.5", nil,
+            @"com.example.app", @"1.1.5", @"16",
+            @"com.example.app", @"1.1.5", @"15", YES) &&
+        !LCUpdaterKeepZeroArchiveMatchesInstalled(
+            @"com.example.app", @"1.1.4", nil,
+            @"com.example.app", @"1.1.4", nil,
+            @"com.example.app", @"1.1.5", @"15", YES),
+        @"keep-0 installed archive match");
+
     [fm removeItemAtPath:tempRoot error:nil];
 
     return failures == 0 ? 0 : 1;

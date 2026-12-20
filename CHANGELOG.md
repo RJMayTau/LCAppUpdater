@@ -8,6 +8,18 @@ Chinese, kept in the language they were originally written in.
 
 ## Unreleased
 
+- **1.5.25-beta.2** — EN: Keep-0 cleanup now also runs on launch,
+  foreground and opening Download Manager, so an archive that was
+  installed and confirmed before upgrading (no handoff or
+  delete-pending state left) is deleted instead of stranding
+  until Keep IPAs is re-toggled (#23). Matching uses the IPA's
+  actual identity and requires a proven successful install;
+  designated backups and protected handoffs stay exempt.
+- **1.5.25-beta.2**：保留 0 份清理现在也会在启动、回到前台和打开
+  下载管理时运行，升级前已安装确认、无交接/待删状态残留的归档会
+  被删除，不再要重新切换「保留 IPA」才清理（#23）。匹配按 IPA
+  实际身份且须证明安装成功；指定备份与受保护交接仍豁免。
+
 - **1.5.25-beta.1** — EN: Fix false update loop when a bound GitHub
   release tag differs from the IPA's internal version (#32): the
   installed tag-to-actual version is recorded on confirmed install

@@ -312,6 +312,26 @@ FOUNDATION_EXPORT BOOL LCUpdaterHandoffCreatesBackupAmbiguity(
 /// confirmed successful install, and only when the file is not currently
 /// busy. Failed, cancelled, signature-failed or unconfirmed installs (and
 /// keep count 1-3) always keep the file.
+/// YES when an archive is the already-installed copy a keep-0
+/// prune may delete without a handoff record (installed before
+/// an upgrade, confirmation missed, or keep lowered afterwards).
+/// The IPA's actual identity wins; the declared identity is only
+/// a fallback when the package identity is unreadable, so a
+/// synthetic declared bundle never matches the installed app.
+/// The marker must prove a successful install, and a known build
+/// mismatch on either side blocks the match.
+FOUNDATION_EXPORT BOOL LCUpdaterKeepZeroArchiveMatchesInstalled(
+    NSString * _Nullable declaredBundleIdentifier,
+    NSString * _Nullable declaredVersion,
+    NSString * _Nullable declaredBuild,
+    NSString * _Nullable actualBundleIdentifier,
+    NSString * _Nullable actualVersion,
+    NSString * _Nullable actualBuild,
+    NSString * _Nullable installedBundleIdentifier,
+    NSString * _Nullable installedVersion,
+    NSString * _Nullable installedBuild,
+    BOOL installationSucceeded);
+
 FOUNDATION_EXPORT BOOL LCUpdaterShouldAutoDeleteAfterInstall(
     NSUInteger keepCount,
     BOOL installSucceeded,

@@ -1647,6 +1647,59 @@ BOOL LCUpdaterHandoffSummaryMatchesBackupRecord(
     return YES;
 }
 
+BOOL LCUpdaterKeepZeroArchiveMatchesInstalled(
+    NSString *declaredBundleIdentifier,
+    NSString *declaredVersion,
+    NSString *declaredBuild,
+    NSString *actualBundleIdentifier,
+    NSString *actualVersion,
+    NSString *actualBuild,
+    NSString *installedBundleIdentifier,
+    NSString *installedVersion,
+    NSString *installedBuild,
+    BOOL installationSucceeded) {
+    if (!installationSucceeded) {
+        return NO;
+    }
+    NSString *bundle = LCUpdaterTrimmedBundleID(actualBundleIdentifier);
+    if (!bundle.length) {
+        bundle = LCUpdaterTrimmedBundleID(declaredBundleIdentifier);
+    }
+    NSString *installedBundle =
+        LCUpdaterTrimmedBundleID(installedBundleIdentifier);
+    if (!bundle.length || !installedBundle.length ||
+        [bundle caseInsensitiveCompare:installedBundle] !=
+            NSOrderedSame) {
+        return NO;
+    }
+    NSString *version = [actualVersion
+        stringByTrimmingCharactersInSet:
+            [NSCharacterSet whitespaceAndNewlineCharacterSet]];
+    NSString *build = [actualBuild
+        stringByTrimmingCharactersInSet:
+            [NSCharacterSet whitespaceAndNewlineCharacterSet]];
+    if (!version.length) {
+        version = [declaredVersion
+            stringByTrimmingCharactersInSet:
+                [NSCharacterSet whitespaceAndNewlineCharacterSet]];
+        build = [declaredBuild
+            stringByTrimmingCharactersInSet:
+                [NSCharacterSet whitespaceAndNewlineCharacterSet]];
+    }
+    NSString *installed = [installedVersion
+        stringByTrimmingCharactersInSet:
+            [NSCharacterSet whitespaceAndNewlineCharacterSet]];
+    if (!version.length || !installed.length ||
+        ![version isEqualToString:installed]) {
+        return NO;
+    }
+    NSString *installedBuildTrimmed = [installedBuild
+        stringByTrimmingCharactersInSet:
+            [NSCharacterSet whitespaceAndNewlineCharacterSet]];
+    return !build.length || !installedBuildTrimmed.length ||
+        [build isEqualToString:installedBuildTrimmed];
+}
+
 BOOL LCUpdaterShouldAutoDeleteAfterInstall(
     NSUInteger keepCount,
     BOOL installSucceeded,
