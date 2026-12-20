@@ -5126,8 +5126,11 @@ static void LCUpdaterDownloadThenInstallWithOptions(UIViewController *host,
                      fromVersion, state.fromBuildVersion,
                      version.version, version.buildVersion) &&
                  !state.isRollbackDownload &&
-                 LCCompareVersions(version.version, fromVersion) !=
-                     NSOrderedAscending),
+                 LCCompareVersions(version.version,
+                                   version.buildVersion,
+                                   fromVersion,
+                                   state.fromBuildVersion) ==
+                     NSOrderedDescending),
             [directURL.query.lowercaseString
                 containsString:@"udid="] ||
                 [directURL.query.lowercaseString
