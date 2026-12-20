@@ -4022,6 +4022,25 @@ static NSString * const kSourceHealthDefaultsKey =
             }
         }
         if (matches.count == 0) {
+            // Alias-derived match (#32): installed from a GitHub
+            // source whose declared bundle is nil (name-based
+            // suggestion failed, e.g. a Chinese display name) and
+            // never manually bound. The release alias recorded at
+            // proven install (actual bundle + source key + actual
+            // version) proves this source produced the installed
+            // app; without this the detail shows "No matching
+            // source" / Version History 0 forever, alias or not.
+            for (LCSourceApp *sourceApp in library) {
+                if (LCUpdaterInstalledReleaseAliasHasSource(
+                        app.bundleIdentifier,
+                        LCUpdaterTargetSourceKeyForSourceApp(sourceApp),
+                        app.version, app.buildVersion)) {
+                    [matches addObject:sourceApp];
+                    boundDerived = YES;
+                }
+            }
+        }
+        if (matches.count == 0) {
             [unmatched addObject:app];
             continue;
         }

@@ -40,6 +40,18 @@ FOUNDATION_EXPORT void LCUpdaterRecordInstalledReleaseAlias(
     NSString * _Nullable assetKey,
     NSString * _Nullable actualVersion,
     NSString * _Nullable actualBuild);
+/// Whether any recorded alias proves this source produced the
+/// installed app (installed bundle + source key + recorded actual
+/// version/build == installed). Matching fallback for a GitHub
+/// source whose declared bundle is nil/unmatched (name-based
+/// suggestion failed): the alias recorded at install time is the
+/// only link back to the installed actual bundle, and without it
+/// the app shows "No matching source" forever (#32).
+FOUNDATION_EXPORT BOOL LCUpdaterInstalledReleaseAliasHasSource(
+    NSString * _Nullable installedBundleIdentifier,
+    NSString * _Nullable sourceKey,
+    NSString * _Nullable installedVersion,
+    NSString * _Nullable installedBuild);
 FOUNDATION_EXPORT BOOL LCUpdaterInstalledReleaseAliasMatches(
     NSString * _Nullable installedBundleIdentifier,
     NSString * _Nullable sourceKey,
@@ -68,6 +80,13 @@ FOUNDATION_EXPORT BOOL LCUpdaterReleaseAliasDictionaryMatches(
     NSString * _Nullable declaredVersion,
     NSString * _Nullable declaredBuild,
     NSString * _Nullable assetKey,
+    NSString * _Nullable installedVersion,
+    NSString * _Nullable installedBuild,
+    NSTimeInterval now);
+FOUNDATION_EXPORT BOOL LCUpdaterReleaseAliasDictionaryHasSource(
+    NSDictionary * _Nullable aliases,
+    NSString * _Nullable installedBundleIdentifier,
+    NSString * _Nullable sourceKey,
     NSString * _Nullable installedVersion,
     NSString * _Nullable installedBuild,
     NSTimeInterval now);

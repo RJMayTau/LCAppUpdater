@@ -236,6 +236,81 @@ BOOL LCUpdaterReleaseAliasDictionaryMatches(
     NSString *build = LCUpdaterAliasCleanField(installedBuild);
     return build.length && [build isEqualToString:recordedBuild];
 }
+/// Parse a length-prefixed alias key back into its fields
+/// (bundle, source, declared, declaredBuild, asset). Returns nil
+/// for anything not exactly that shape (legacy keys fail closed).
+static NSArray<NSString *> *LCUpdaterAliasKeyFields(NSString *key) {
+    if (![key isKindOfClass:[NSString class]] || !key.length) {
+        return nil;
+    }
+    NSMutableArray<NSString *> *fields = [NSMutableArray array];
+    NSUInteger pos = 0;
+    for (NSUInteger i = 0; i < 5; i++) {
+        NSRange colon = [key rangeOfString:@":"
+                                   options:0
+                                     range:NSMakeRange(pos,
+                                         key.length - pos)];
+        if (colon.location == NSNotFound) return nil;
+        NSString *lengthText = [key substringWithRange:
+            NSMakeRange(pos, colon.location - pos)];
+        if (!lengthText.length) return nil;
+        NSUInteger length = 0;
+        for (NSUInteger j = 0; j < lengthText.length; j++) {
+            unichar c = [lengthText characterAtIndex:j];
+            if (c < '0' || c > '9') return nil;
+            length = length * 10 + (c - '0');
+            if (length > key.length) return nil;
+        }
+        NSUInteger start = colon.location + 1;
+        if (start + length > key.length) return nil;
+        [fields addObject:[key substringWithRange:
+            NSMakeRange(start, length)]];
+        pos = start + length;
+        if (i < 4) {
+            if (pos >= key.length ||
+                [key characterAtIndex:pos] != '|') return nil;
+            pos++;
+        }
+    }
+    return pos == key.length ? [fields copy] : nil;
+}
+BOOL LCUpdaterReleaseAliasDictionaryHasSource(
+    NSDictionary *aliases,
+    NSString *installedBundleIdentifier,
+    NSString *sourceKey,
+    NSString *installedVersion,
+    NSString *installedBuild,
+    NSTimeInterval now) {
+    NSString *bundle = LCUpdaterAliasCleanField(
+        installedBundleIdentifier).lowercaseString;
+    NSString *source = LCUpdaterAliasCleanSourceKey(sourceKey);
+    NSString *installed = LCUpdaterAliasCleanVersion(installedVersion);
+    if (!bundle.length || !source.length || !installed.length ||
+        ![aliases isKindOfClass:[NSDictionary class]]) {
+        return NO;
+    }
+    NSString *build = LCUpdaterAliasCleanField(installedBuild);
+    for (NSString *key in aliases) {
+        NSArray<NSString *> *fields = LCUpdaterAliasKeyFields(key);
+        if (fields.count != 5 ||
+            ![fields[0] isEqualToString:bundle] ||
+            ![fields[1] isEqualToString:source]) {
+            continue;
+        }
+        id record = aliases[key];
+        if (LCUpdaterAliasRecordExpired(record, now)) continue;
+        NSString *recorded = LCUpdaterAliasCleanVersion(
+            ((NSDictionary *)record)[@"actualVersion"]);
+        if (![recorded isEqualToString:installed]) continue;
+        NSString *recordedBuild = LCUpdaterAliasCleanField(
+            ((NSDictionary *)record)[@"actualBuild"]);
+        if (!recordedBuild.length ||
+            (build.length && [build isEqualToString:recordedBuild])) {
+            return YES;
+        }
+    }
+    return NO;
+}
 NSString * const LCUpdaterInstalledReleaseAliasDidChangeNotification =
     @"LCAppUpdaterInstalledReleaseAliasDidChange";
 static NSString * const LCUpdaterReleaseAliasesDefaultsKey =
@@ -285,6 +360,20 @@ BOOL LCUpdaterInstalledReleaseAliasMatches(
         [stored isKindOfClass:[NSDictionary class]] ? stored : nil,
         installedBundleIdentifier, sourceKey,
         declaredVersion, declaredBuild, assetKey,
+        installedVersion, installedBuild,
+        [NSDate date].timeIntervalSince1970);
+}
+
+BOOL LCUpdaterInstalledReleaseAliasHasSource(
+    NSString *installedBundleIdentifier,
+    NSString *sourceKey,
+    NSString *installedVersion,
+    NSString *installedBuild) {
+    id stored = [[NSUserDefaults standardUserDefaults]
+        objectForKey:LCUpdaterReleaseAliasesDefaultsKey];
+    return LCUpdaterReleaseAliasDictionaryHasSource(
+        [stored isKindOfClass:[NSDictionary class]] ? stored : nil,
+        installedBundleIdentifier, sourceKey,
         installedVersion, installedBuild,
         [NSDate date].timeIntervalSince1970);
 }

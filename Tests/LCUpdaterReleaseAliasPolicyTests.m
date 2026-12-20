@@ -55,6 +55,15 @@ int main(void){ @autoreleasepool{
       @"1.2.7",@"8",now+180);
   Expect(LCUpdaterReleaseAliasDictionaryMatches(buildOnly,@"com.example.app",@"gh:owner/repo",@"1.2.7",@"7",assetA,@"1.2.7",@"8",now+180),@"actual==declared different build records build");
   Expect(!LCUpdaterReleaseAliasDictionaryMatches(buildOnly,@"com.example.app",@"gh:owner/repo",@"1.2.7",@"7",assetA,@"1.1.5",@"42",now+180),@"different build drops stale actual");
+  // Alias-derived source match: proves origin when the source
+  // declares no bundle and no manual binding exists.
+  Expect(LCUpdaterReleaseAliasDictionaryHasSource(aliases,@"com.example.app",@"gh:owner/repo",@"1.1.5",@"42",now),@"alias proves source for installed");
+  Expect(LCUpdaterReleaseAliasDictionaryHasSource(aliases,@"COM.EXAMPLE.APP",@"gh:Owner/Repo",@"v1.1.5",@"42",now),@"alias source match case-insensitive");
+  Expect(!LCUpdaterReleaseAliasDictionaryHasSource(aliases,@"com.other.app",@"gh:owner/repo",@"1.1.5",@"42",now),@"alias source other bundle");
+  Expect(!LCUpdaterReleaseAliasDictionaryHasSource(aliases,@"com.example.app",@"gh:other/repo",@"1.1.5",@"42",now),@"alias source other repo");
+  Expect(!LCUpdaterReleaseAliasDictionaryHasSource(aliases,@"com.example.app",@"gh:owner/repo",@"1.1.4",@"42",now),@"alias source other installed version");
+  Expect(!LCUpdaterReleaseAliasDictionaryHasSource(aliases,@"com.example.app",@"gh:owner/repo",@"1.1.5",@"43",now),@"alias source other installed build");
+  Expect(!LCUpdaterReleaseAliasDictionaryHasSource(nil,@"com.example.app",@"gh:owner/repo",@"1.1.5",@"42",now),@"alias source nil");
   // Legacy string record never matches.
   NSDictionary *legacy=@{@"com.example.app|1.2.7":@"1.1.5 (42)"};
   Expect(!LCUpdaterReleaseAliasDictionaryMatches(legacy,@"com.example.app",@"gh:owner/repo",@"1.2.7",nil,assetA,@"1.1.5",@"42",now),@"legacy record fail-closed");

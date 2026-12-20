@@ -8,6 +8,17 @@ Chinese, kept in the language they were originally written in.
 
 ## Unreleased
 
+- **1.5.25-beta.4** — EN: A GitHub source whose declared bundle
+  ID is unknown (name-based suggestion failed) now matches the
+  app it installed: the recorded release alias proves the origin,
+  and a proven install also persists an app binding actual
+  bundle -> repo. Previously such an app showed "No matching
+  source" with an empty version history after install (#32).
+- **1.5.25-beta.4**：声明 bundle ID 未知（名称猜测失败）的
+  GitHub 源现在能匹配它安装的应用：已记录的版本 alias 证明
+  来源，证明安装成功时还会持久化实际 bundle -> 仓库的应用
+  绑定。此前这类应用安装后显示「未匹配软件源」、版本历史为
+  空（#32）。
 - **1.5.25-beta.4** — EN: Keep 0 deletes a finished install's
   archive immediately even when success is not proven (dontSign,
   signing failure) or attribution is ambiguous; previously the

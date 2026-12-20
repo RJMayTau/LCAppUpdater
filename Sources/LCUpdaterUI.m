@@ -8032,6 +8032,15 @@ static LCAppUpdateMatch *LCUpdaterMatchForSourceApp(
         if (LCUpdaterSourceAppsSameListing(bound, app)) {
             return match;
         }
+        // Alias-derived match (no manual binding): the recorded
+        // alias proves this listing produced the installed app.
+        if (LCUpdaterInstalledReleaseAliasHasSource(
+                match.installed.bundleIdentifier,
+                LCUpdaterTargetSourceKeyForSourceApp(app),
+                match.installed.version,
+                match.installed.buildVersion)) {
+            return match;
+        }
     }
     return nil;
 }

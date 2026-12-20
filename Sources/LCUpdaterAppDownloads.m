@@ -2847,6 +2847,28 @@ willPerformHTTPRedirection:(NSHTTPURLResponse *)response
             done.declaredVersion, done.declaredBuild,
             done.assetKey,
             done.targetVersion, done.targetBuild);
+        // Proven install from a GitHub source: persist the link
+        // actual bundle -> repo as an app binding (unless the user
+        // already bound this bundle elsewhere). A repo whose
+        // declared bundle is nil (name suggestion failed) would
+        // otherwise never match the installed app again (#32:
+        // "No matching source" after install).
+        if ([done.sourceKey.lowercaseString hasPrefix:@"gh:"] &&
+            ![[LCUpdaterService sharedService]
+                appBindingForBundleIdentifier:done.bundleIdentifier]) {
+            NSString *repo = [done.sourceKey substringFromIndex:3];
+            if (repo.length) {
+                [[LCUpdaterService sharedService]
+                    saveAppBinding:@{
+                        @"kind": @"github",
+                        @"repo": repo,
+                        @"sourceName": [NSString stringWithFormat:
+                            @"GitHub \u00b7 %@", repo],
+                        @"appName": @"",
+                    }
+                    forBundleIdentifier:done.bundleIdentifier];
+            }
+        }
         done.aliasRecorded = YES;
         changed = YES;
     }
