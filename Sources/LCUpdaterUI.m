@@ -82,8 +82,6 @@ static void LCUpdaterPushChoiceWhenFree(UIViewController *host,
 // Defined with the Tweaks page below; Settings diagnostics counts
 // every tweak on disk through it.
 static NSArray<LCUpdaterTweakItem *> *LCUpdaterAllTweakItemsOnDisk(void);
-@class LCUpdaterDownloadProgressViewController;
-@class LCUpdaterWaitingViewController;
 
 /// Keep the compact card sheets opaque. On iOS 26.1+, a small
 /// page-sheet detent otherwise gets the system's Liquid Glass
@@ -3541,8 +3539,8 @@ static void LCUpdaterPresentConfirmSheetAttempt(UIViewController *host,
     }
     if (!presenter || [presenter isKindOfClass:[UIAlertController class]] ||
         presenter.presentedViewController ||
-        [presenter isKindOfClass:[LCUpdaterDownloadProgressViewController class]] ||
-        [presenter isKindOfClass:[LCUpdaterWaitingViewController class]] ||
+        [presenter isKindOfClass:NSClassFromString(@"LCUpdaterDownloadProgressViewController")] ||
+        [presenter isKindOfClass:NSClassFromString(@"LCUpdaterWaitingViewController")] ||
         [presenter isKindOfClass:[LCUpdaterConfirmInstallViewController class]]) {
         // Another modal is up. If it is already dismissing (waiting
         // alert / previous sheet), retry briefly instead of silently
