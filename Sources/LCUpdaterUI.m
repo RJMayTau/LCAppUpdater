@@ -3481,19 +3481,26 @@ static NSAttributedString *LCUpdaterConfirmNotesText(NSString *rawNotes) {
 
 static void LCUpdaterPresentConfirmSheetAttempt(UIViewController *host,
                                                 LCUpdaterConfirmInstallViewController *sheet,
-                                                NSUInteger attempt) {
-    if (!sheet) {
+                                                NSUInteger attempt,
+                                                BOOL queued) {
+    if (!sheet || sheet.presentingViewController) {
         return;
     }
-    UIViewController *presenter = LCUpdaterPresentableHost(host);
+    UIViewController *presenter = LCUpdaterPresentableHost(host) ?:
+        (queued ? LCUpdaterPresentableHost(nil) : nil);
     // A confirm sheet is already up (double-tap): never stack a
     // second one; resolve this one as cancelled so its pin releases.
-    if ([presenter isKindOfClass:[LCUpdaterConfirmInstallViewController class]]) {
+    // A queued (download-completion) confirm instead waits its turn:
+    // the download already finished and notified, so cancelling it
+    // would strand the install with no card waiting on return.
+    if ([presenter isKindOfClass:[LCUpdaterConfirmInstallViewController class]] &&
+        !queued) {
         [sheet resolveAsCancelledWithoutPresentation];
         return;
     }
     if (!presenter || [presenter isKindOfClass:[UIAlertController class]] ||
-        presenter.presentedViewController) {
+        presenter.presentedViewController ||
+        [presenter isKindOfClass:[LCUpdaterConfirmInstallViewController class]]) {
         // Another modal is up. If it is already dismissing (waiting
         // alert / previous sheet), retry briefly instead of silently
         // cancelling a confirmation the user asked for; a modal that
@@ -3505,13 +3512,28 @@ static void LCUpdaterPresentConfirmSheetAttempt(UIViewController *host,
         // download/waiting card) is not dismissing yet: wait for it
         // instead of resolving the confirmation as cancelled and
         // losing the install step. ~10s cap, then cancel as before.
+        if (queued && attempt < 2000) {
+            // Queue like LCUpdaterPresentResult (~10 minutes):
+            // host gone, another card/alert up, or mid-dismissal
+            // all resolve by waiting, re-resolving the top host
+            // each attempt. Only the full window drops it (as a
+            // cancel, releasing the backup pin).
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW,
+                                         (int64_t)(0.3 * NSEC_PER_SEC)),
+                           dispatch_get_main_queue(), ^{
+                LCUpdaterPresentConfirmSheetAttempt(host, sheet,
+                                                    attempt + 1, queued);
+            });
+            return;
+        }
         if ((dismissing ||
              [presenter isKindOfClass:[UIAlertController class]]) &&
             attempt < 100) {
             dispatch_after(dispatch_time(DISPATCH_TIME_NOW,
                                          (int64_t)(0.1 * NSEC_PER_SEC)),
                            dispatch_get_main_queue(), ^{
-                LCUpdaterPresentConfirmSheetAttempt(host, sheet, attempt + 1);
+                LCUpdaterPresentConfirmSheetAttempt(host, sheet,
+                                                    attempt + 1, queued);
             });
             return;
         }
@@ -3554,14 +3576,24 @@ static void LCUpdaterPresentConfirmSheetAttempt(UIViewController *host,
     }
     __weak UIViewController *weakPresenter = presenter;
     [presenter presentViewController:sheet animated:YES completion:^{
-        if (weakPresenter.presentedViewController != sheet) {
-            [sheet resolveAsCancelledWithoutPresentation];
+        if (weakPresenter.presentedViewController != sheet &&
+            !sheet.presentingViewController) {
+            if (queued && attempt < 2000) {
+                LCUpdaterPresentConfirmSheetAttempt(host, sheet,
+                                                    attempt + 1, queued);
+            } else {
+                [sheet resolveAsCancelledWithoutPresentation];
+            }
         }
     }];
 }
 static void LCUpdaterPresentConfirmSheet(UIViewController *host,
                                          LCUpdaterConfirmInstallViewController *sheet) {
-    LCUpdaterPresentConfirmSheetAttempt(host, sheet, 0);
+    LCUpdaterPresentConfirmSheetAttempt(host, sheet, 0, NO);
+}
+static void LCUpdaterPresentConfirmSheetQueued(UIViewController *host,
+                                               LCUpdaterConfirmInstallViewController *sheet) {
+    LCUpdaterPresentConfirmSheetAttempt(host, sheet, 0, YES);
 }
 
 /// Backup-status line for the confirm sheet. A protected exact
@@ -3599,7 +3631,7 @@ static NSString *LCUpdaterBackupStatusText(
 // chips, size/date meta, backup status, notes excerpt. Nothing
 // installs without this tap; the handoff itself is unchanged.
 // onCancel releases the prepared pre-update backup protection.
-static void LCUpdaterConfirmInstall(UIViewController *host,
+static void LCUpdaterConfirmInstallQueued(UIViewController *host, BOOL queued,
                                     NSString *appName,
                                     NSString *fromVersion,
                                     NSString *toVersion,
@@ -3652,7 +3684,11 @@ static void LCUpdaterConfirmInstall(UIViewController *host,
     };
     sheet.onCancel = onCancel;
     if (!ipaPath.length) {
-        LCUpdaterPresentConfirmSheet(host, sheet);
+        if (queued) {
+            LCUpdaterPresentConfirmSheetQueued(host, sheet);
+        } else {
+            LCUpdaterPresentConfirmSheet(host, sheet);
+        }
         return;
     }
     // Pre-install IPA info: parse the actual package (bounded, off
@@ -3731,9 +3767,39 @@ static void LCUpdaterConfirmInstall(UIViewController *host,
                 sheet.ipaInfoLine = [lines componentsJoinedByString:@"\n"];
                 sheet.ipaInfoWarning = warning;
             }
-            LCUpdaterPresentConfirmSheet(host, sheet);
+            if (queued) {
+                LCUpdaterPresentConfirmSheetQueued(host, sheet);
+            } else {
+                LCUpdaterPresentConfirmSheet(host, sheet);
+            }
         });
     });
+}
+
+static void LCUpdaterConfirmInstall(UIViewController *host,
+                                    NSString *appName,
+                                    NSString *fromVersion,
+                                    NSString *toVersion,
+                                    LCSourceVersion *version,
+                                    LCUpdaterSourceDisplayIdentity * _Nullable sourceIdentity,
+                                    NSString *confirmTitle,
+                                    NSURL * _Nullable iconURL,
+                                    UIImage * _Nullable iconImage,
+                                    NSString * _Nullable ipaPath,
+                                    NSString * _Nullable expectedBundleIdentifier,
+                                    NSString * _Nullable backupStatus,
+                                    BOOL backupStatusWarning,
+                                    NSString * _Nullable declaredVersion,
+                                    NSString * _Nullable declaredBuild,
+                                    NSNumber * _Nullable declaredSize,
+                                    BOOL strictIdentity,
+                                    void (^onConfirm)(NSString * _Nullable actualBundleIdentifier),
+                                    void (^ _Nullable onCancel)(void)) {
+    LCUpdaterConfirmInstallQueued(host, NO, appName, fromVersion, toVersion,
+        version, sourceIdentity, confirmTitle, iconURL, iconImage, ipaPath,
+        expectedBundleIdentifier, backupStatus, backupStatusWarning,
+        declaredVersion, declaredBuild, declaredSize, strictIdentity,
+        onConfirm, onCancel);
 }
 
 static void LCUpdaterDownloadThenInstall(UIViewController *host,
@@ -4356,8 +4422,14 @@ static UIViewController *LCUpdaterMakeWaitingCard(NSString *title, NSString *mes
     _backgrounded = YES;
     [_timer invalidate];
     _timer = nil;
+    // Run onBackground synchronously, before the dismissal
+    // animation: it flips the flow state to backgrounded, and a
+    // completion/fallback landing during the animation must
+    // already see it (no re-presented progress card, no lost
+    // notification). As a dismiss completion it raced both.
     void (^block)(void) = self.onBackground;
-    [self dismissViewControllerAnimated:YES completion:block];
+    if (block) { block(); }
+    [self dismissViewControllerAnimated:YES completion:nil];
 }
 - (void)pauseTapped {
     void (^block)(void) = self.onPause;
@@ -5069,12 +5141,11 @@ static void LCUpdaterDownloadThenInstallAttempt(
                     });
                     return;
                 }
-                if (LCUpdaterShouldNotifyDownloadOutcome(
-                        state.backgrounded,
-                        LCUpdaterDownloadOutcomeSucceeded)) {
-                    LCUpdaterPostDownloadNotification(appName,
-                        toVersion, bundleIdentifier, YES, nil);
-                }
+                // Success notification is posted only after the
+                // IPA identity check below: a strict bundle
+                // mismatch deletes the archive and falls back, and
+                // the user must not be told "ready to install"
+                // for a package that is about to be rejected.
                 // Hui 2026-12-17: confirm after the download, right
                 // before the jump to LiveContainer's install flow.
                 // Cancel keeps the downloaded archive (Downloads page)
@@ -5107,14 +5178,12 @@ static void LCUpdaterDownloadThenInstallAttempt(
                     }
                 };
                 void (^presentConfirm)(void) = ^{
-                    UIViewController *presenter =
-                        weakHost ?: LCUpdaterHostTopViewController();
-                    if (!presenter) {
-                        LCUpdaterReleaseFlowBackup(state);
-                        return;
-                    }
+                    // Queued presentation: host may be gone or
+                    // another card up when a background download
+                    // finishes; the confirm waits (re-resolving
+                    // the top host) instead of being dropped.
                     LCUpdaterRefreshFlowBackupStatus(state);
-                    LCUpdaterConfirmInstall(presenter, appName, fromVersion,
+                    LCUpdaterConfirmInstallQueued(weakHost, YES, appName, fromVersion,
                                             toVersion, version, sourceIdentity,
                                             confirmTitle, iconURL, iconImage, fileURL.path, bundleIdentifier,
                                             state.backupStatus, state.backupStatusWarning,
@@ -5135,6 +5204,25 @@ static void LCUpdaterDownloadThenInstallAttempt(
                                                      info)) {
                                 return;
                             }
+                            LCUpdaterIPAIdentityVerdict verdict =
+                                LCUpdaterIPAIdentityCheck(
+                                    info, bundleIdentifier,
+                                    version.version,
+                                    version.buildVersion,
+                                    strictIdentity());
+                            BOOL sizeMismatch = info &&
+                                LCUpdaterDeclaredSizeMismatch(
+                                    LCUpdaterNormalizedDeclaredSize(version.size),
+                                    info.fileSize);
+                            // Identity validated (not blocked):
+                            // now the success notification is true.
+                            if (verdict != LCUpdaterIPAIdentityBlocked &&
+                                LCUpdaterShouldNotifyDownloadOutcome(
+                                    state.backgrounded,
+                                    LCUpdaterDownloadOutcomeSucceeded)) {
+                                LCUpdaterPostDownloadNotification(appName,
+                                    toVersion, bundleIdentifier, YES, nil);
+                            }
                             endFlow();
                             if (requiresConfirmation) {
                                 presentConfirm();
@@ -5147,16 +5235,6 @@ static void LCUpdaterDownloadThenInstallAttempt(
                             // instead of silently allowing or
                             // blocking, so the user sees the
                             // actual bundle ID that would install.
-                            LCUpdaterIPAIdentityVerdict verdict =
-                                LCUpdaterIPAIdentityCheck(
-                                    info, bundleIdentifier,
-                                    version.version,
-                                    version.buildVersion,
-                                    strictIdentity());
-                            BOOL sizeMismatch = info &&
-                                LCUpdaterDeclaredSizeMismatch(
-                                    LCUpdaterNormalizedDeclaredSize(version.size),
-                                    info.fileSize);
                             if (verdict == LCUpdaterIPAIdentityOK &&
                                 !sizeMismatch) {
                                 handoff(info.bundleIdentifier);
@@ -5223,14 +5301,8 @@ static void LCUpdaterDownloadThenInstallAttempt(
             }
         };
         void (^presentArchivedConfirm)(void) = ^{
-            UIViewController *presenter =
-                weakHost ?: LCUpdaterHostTopViewController();
-            if (!presenter) {
-                LCUpdaterReleaseFlowBackup(state);
-                return;
-            }
             LCUpdaterRefreshFlowBackupStatus(state);
-            LCUpdaterConfirmInstall(presenter, appName, fromVersion,
+            LCUpdaterConfirmInstallQueued(weakHost, YES, appName, fromVersion,
                                     toVersion, version, sourceIdentity,
                                     confirmTitle, iconURL, iconImage, archived.path, bundleIdentifier,
                                     state.backupStatus, state.backupStatusWarning,

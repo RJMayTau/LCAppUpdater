@@ -661,6 +661,12 @@ static NSError *LCUpdaterDownloadCancelledError(void); // defined with the deleg
 /// a bounded window; expiry just ends the task).
 @property (nonatomic, assign) UIBackgroundTaskIdentifier downloadBackgroundTask;
 @property (nonatomic, assign) BOOL downloadBackgroundTaskHeld;
+/// Completion deliveries in flight (main queue): the background
+/// task must outlive the waiter callbacks, not just the transfer
+/// — verify/notify/confirm all chain from them, and ending the
+/// task when the state flips to finished let suspension kill
+/// that chain before it ran.
+@property (nonatomic, assign) NSUInteger pendingCompletionDeliveries;
 - (nullable LCUpdaterArchiveIdentity *)identityForRequest:(LCUpdaterAppDownloadRequest *)request;
 - (nullable LCUpdaterArchiveIdentity *)identityForDownload:(LCUpdaterAppDownload *)download;
 - (nullable NSString *)provenanceKeyForIdentity:(nullable LCUpdaterArchiveIdentity *)identity;
@@ -2093,7 +2099,7 @@ willPerformHTTPRedirection:(NSHTTPURLResponse *)response
 /// download is in the downloading state, release otherwise.
 - (void)syncDownloadBackgroundTask {
     dispatch_async(dispatch_get_main_queue(), ^{
-        BOOL active = NO;
+        BOOL active = self.pendingCompletionDeliveries > 0;
         for (LCUpdaterAppDownload *download in [self allDownloads]) {
             if (download.state == LCUpdaterAppDownloadStateDownloading) {
                 active = YES;
@@ -2181,11 +2187,27 @@ willPerformHTTPRedirection:(NSHTTPURLResponse *)response
         [_downloads removeObject:download];
         LCUpdaterLog(@"Download finished: %@ %@ -> %@", download.appName, download.version, fileURL.lastPathComponent ?: @"");
     }
-    [self postChangeNotification];
     NSArray *blocks = [waiters copy] ?: @[];
+    if (blocks.count) {
+        // Increment before the change notification syncs the
+        // background task, decrement after every waiter ran:
+        // the task is released only once completion handling
+        // (verify, notification, confirm queueing) has started.
+        dispatch_async(dispatch_get_main_queue(), ^{
+            self.pendingCompletionDeliveries++;
+            [self syncDownloadBackgroundTask];
+        });
+    }
+    [self postChangeNotification];
     dispatch_async(dispatch_get_main_queue(), ^{
         for (void (^block)(LCUpdaterAppDownload *, NSURL * _Nullable, NSError * _Nullable) in blocks) {
             block(download, fileURL, error);
+        }
+        if (blocks.count) {
+            if (self.pendingCompletionDeliveries > 0) {
+                self.pendingCompletionDeliveries--;
+            }
+            [self syncDownloadBackgroundTask];
         }
     });
 }

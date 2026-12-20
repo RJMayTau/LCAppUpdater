@@ -253,40 +253,78 @@ void LCUpdaterPostDownloadNotification(NSString *appName,
         return;
     }
     LCUpdaterInstallUpdateNotificationDelegate();
+    // Hold a background task across the async settings/add
+    // round-trip: the download's own task may already have ended,
+    // and suspension here would lose the notification.
+    __block UIBackgroundTaskIdentifier task =
+        UIBackgroundTaskInvalid;
+    void (^endTask)(void) = ^{
+        if (task != UIBackgroundTaskInvalid) {
+            [[UIApplication sharedApplication] endBackgroundTask:task];
+            task = UIBackgroundTaskInvalid;
+        }
+    };
+    task = [[UIApplication sharedApplication]
+        beginBackgroundTaskWithName:@"LCAppUpdater.DownloadNotify"
+        expirationHandler:^{ endTask(); }];
     UNUserNotificationCenter *center =
         [UNUserNotificationCenter currentNotificationCenter];
+    void (^post)(void) = ^{
+        [center getNotificationSettingsWithCompletionHandler:
+            ^(UNNotificationSettings *settings) {
+            if (!LCUpdaterNotificationSettingsArePresentable(settings)) {
+                endTask();
+                return;
+            }
+            UNMutableNotificationContent *content =
+                [[UNMutableNotificationContent alloc] init];
+            NSString *name = appName.length ? appName
+                : LCLocalized(@"Download App");
+            content.title = success
+                ? LCLocalizedFormat(@"%@ Downloaded", name)
+                : LCLocalizedFormat(@"%@ Download Failed", name);
+            content.body = message.length ? message
+                : (version.length
+                    ? LCLocalizedFormat(
+                        @"Version %@ is ready to install.", version)
+                    : LCLocalized(@"Ready to install."));
+            content.sound = [UNNotificationSound defaultSound];
+            NSString *identifier =
+                LCUpdaterDownloadNotificationIdentifier(bundleIdentifier,
+                                                        appName);
+            UNNotificationRequest *request = [UNNotificationRequest
+                requestWithIdentifier:identifier
+                              content:content
+                              trigger:nil];
+            [center addNotificationRequest:request
+                     withCompletionHandler:^(NSError * _Nullable error) {
+                if (error) {
+                    LCUpdaterLog(@"Download notification failed: %@",
+                                 LCUpdaterLocalizedErrorMessage(error));
+                }
+                endTask();
+            }];
+        }];
+    };
+    // Permission race: the user backgrounded the download and the
+    // authorization prompt from that tap may still be undecided
+    // when a fast download finishes. If still undetermined, ask
+    // now and post on grant instead of silently dropping it.
     [center getNotificationSettingsWithCompletionHandler:
         ^(UNNotificationSettings *settings) {
-        if (!LCUpdaterNotificationSettingsArePresentable(settings)) {
+        if (settings.authorizationStatus ==
+                UNAuthorizationStatusNotDetermined) {
+            LCUpdaterRequestUpdateNotificationPermission(
+                ^(BOOL granted) {
+                if (granted) {
+                    post();
+                } else {
+                    endTask();
+                }
+            });
             return;
         }
-        UNMutableNotificationContent *content =
-            [[UNMutableNotificationContent alloc] init];
-        NSString *name = appName.length ? appName
-            : LCLocalized(@"Download App");
-        content.title = success
-            ? LCLocalizedFormat(@"%@ Downloaded", name)
-            : LCLocalizedFormat(@"%@ Download Failed", name);
-        content.body = message.length ? message
-            : (version.length
-                ? LCLocalizedFormat(
-                    @"Version %@ is ready to install.", version)
-                : LCLocalized(@"Ready to install."));
-        content.sound = [UNNotificationSound defaultSound];
-        NSString *identifier =
-            LCUpdaterDownloadNotificationIdentifier(bundleIdentifier,
-                                                    appName);
-        UNNotificationRequest *request = [UNNotificationRequest
-            requestWithIdentifier:identifier
-                          content:content
-                          trigger:nil];
-        [center addNotificationRequest:request
-                 withCompletionHandler:^(NSError * _Nullable error) {
-            if (error) {
-                LCUpdaterLog(@"Download notification failed: %@",
-                             LCUpdaterLocalizedErrorMessage(error));
-            }
-        }];
+        post();
     }];
 }
 
