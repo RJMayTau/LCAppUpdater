@@ -9,6 +9,25 @@ Chinese, kept in the language they were originally written in.
 ## Unreleased (development) / 未发布（开发版）
 
 - Latest stable release: 1.5.23.
+- **1.5.24-beta.6** — EN: Encrypted-source installs no longer
+  fail with "The downloaded content does not match its source"
+  when the source declares a synthetic bundle ID or a rounded
+  size: an ordinary install now warns on the confirm card
+  (declared vs actual bundle ID/version/size, with the actual
+  bundle ID shown and used for the handoff) and proceeds on
+  confirm, keeping the archive instead of deleting it and
+  looping through fallback sources. A declared-size mismatch
+  alone never rejects a download or archive reuse. Rollback
+  and backup-guarded installs keep strict identity, declared
+  SHA-256 stays a hard integrity check, and corrupt/non-IPA
+  content, self-update and tweak identity checks are unchanged.
+  中文：加密源声明合成 Bundle ID 或取整大小时，普通安装不再以
+  「下载内容与记录的来源不一致」失败：确认卡会警告并对照显示
+  声明与实际的 Bundle ID/版本/大小（实际 Bundle ID 会显示并
+  用于交接），确认后继续安装，归档保留、不再删除并循环尝试
+  备用源。仅大小不一致不再拒绝下载或归档复用。回滚与有备份
+  保护的安装仍严格校验身份，声明的 SHA-256 仍为硬性完整性
+  校验，损坏/非 IPA 内容、自更新与插件身份校验不变。
 - **1.5.24-beta.5** — EN: App detail pages (Installed and
   Sources) and the Manage page now show a labeled **File Size**
   for the target/latest downloadable version (falling back to

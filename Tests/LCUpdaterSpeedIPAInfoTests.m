@@ -49,7 +49,20 @@ int main(void){@autoreleasepool{
  CHECK(LCUpdaterIPAIdentityCheck(ident,@"com.example.app",@"1.2.3",nil,NO)==LCUpdaterIPAIdentityOK);
  CHECK(LCUpdaterIPAIdentityCheck(ident,@"com.example.app",@"1.2.3 (45)",nil,YES)==LCUpdaterIPAIdentityOK);
  CHECK(LCUpdaterIPAIdentityCheck(ident,@"com.example.app",@"1.2.3",@"45",YES)==LCUpdaterIPAIdentityOK);
- CHECK(LCUpdaterIPAIdentityCheck(ident,@"com.other.app",@"1.2.3",nil,NO)==LCUpdaterIPAIdentityBlocked);
+ // Ordinary install: bundle mismatch (incl. synthetic encrypted-
+ // source IDs) warns, never blocks; strict rollback/backup blocks.
+ CHECK(LCUpdaterIPAIdentityCheck(ident,@"com.other.app",@"1.2.3",nil,NO)==LCUpdaterIPAIdentityWarning);
+ CHECK(LCUpdaterIPAIdentityCheck(ident,@"com.other.app",@"1.2.3",nil,YES)==LCUpdaterIPAIdentityBlocked);
+ CHECK(LCUpdaterIPAIdentityCheck(ident,@"com.linkstore.app51346.51346",@"25.0.0",nil,NO)==LCUpdaterIPAIdentityWarning);
+ CHECK(LCUpdaterIPAIdentityCheck(ident,@"com.linkstore.app51346.51346",@"25.0.0",nil,YES)==LCUpdaterIPAIdentityBlocked);
+ // Declared size mismatch alone warns (never rejects); invalid
+ // declarations and exact sizes do not warn.
+ CHECK(LCUpdaterDeclaredSizeMismatch(@171000000,179000000)==YES);
+ CHECK(LCUpdaterDeclaredSizeMismatch(@179000000,179000000)==NO);
+ CHECK(LCUpdaterDeclaredSizeMismatch(nil,179000000)==NO);
+ CHECK(LCUpdaterDeclaredSizeMismatch(@0,179000000)==NO);
+ CHECK(LCUpdaterDeclaredSizeMismatch(@171.5,179000000)==NO);
+ CHECK(LCUpdaterDeclaredSizeMismatch(@171000000,0)==NO);
  CHECK(LCUpdaterIPAIdentityCheck(ident,@"com.example.app",@"1.2.4",nil,NO)==LCUpdaterIPAIdentityWarning);
  CHECK(LCUpdaterIPAIdentityCheck(ident,@"com.example.app",@"1.2.4",nil,YES)==LCUpdaterIPAIdentityBlocked);
  CHECK(LCUpdaterIPAIdentityCheck(ident,@"com.example.app",@"1.2.3",@"46",YES)==LCUpdaterIPAIdentityBlocked);

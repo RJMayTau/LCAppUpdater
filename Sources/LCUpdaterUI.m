@@ -3611,8 +3611,9 @@ static void LCUpdaterConfirmInstall(UIViewController *host,
                                     BOOL backupStatusWarning,
                                     NSString * _Nullable declaredVersion,
                                     NSString * _Nullable declaredBuild,
+                                    NSNumber * _Nullable declaredSize,
                                     BOOL strictIdentity,
-                                    void (^onConfirm)(void),
+                                    void (^onConfirm)(NSString * _Nullable actualBundleIdentifier),
                                     void (^ _Nullable onCancel)(void)) {
     NSMutableArray<NSString *> *meta = [NSMutableArray array];
     NSString *size = LCFormatSize(
@@ -3637,7 +3638,15 @@ static void LCUpdaterConfirmInstall(UIViewController *host,
     sheet.backupStatusWarning = backupStatusWarning;
     sheet.iconURL = iconURL;
     sheet.iconImage = iconImage;
-    sheet.onConfirm = onConfirm;
+    // The handoff uses the IPA's actual bundle ID (encrypted
+    // sources declare synthetic ones); filled in below before
+    // the sheet is presented, nil when unreadable.
+    __block NSString *actualBundleIdentifier = nil;
+    sheet.onConfirm = ^{
+        if (onConfirm) {
+            onConfirm(actualBundleIdentifier);
+        }
+    };
     sheet.onCancel = onCancel;
     if (!ipaPath.length) {
         LCUpdaterPresentConfirmSheet(host, sheet);
@@ -3653,17 +3662,27 @@ static void LCUpdaterConfirmInstall(UIViewController *host,
                 NSMutableArray<NSString *> *lines = [NSMutableArray array];
                 // Clean version/build compared separately: a
                 // build-carrying install no longer false-warns.
-                // Bundle mismatch always blocks the handoff;
-                // version/build mismatch blocks rollback and
-                // backup-guarded installs, warns otherwise.
+                // Bundle/version/build mismatch blocks only
+                // rollback and backup-guarded installs; an
+                // ordinary install warns here (declared vs
+                // actual) and proceeds on confirm.
                 LCUpdaterIPAIdentityVerdict verdict =
                     LCUpdaterIPAIdentityCheck(
                         info, expectedBundleIdentifier,
                         declaredVersion.length ? declaredVersion
                                                : toVersion,
                         declaredBuild, strictIdentity);
+                actualBundleIdentifier =
+                    info.bundleIdentifier.length
+                        ? info.bundleIdentifier : nil;
+                NSNumber *normalizedDeclaredSize =
+                    LCUpdaterNormalizedDeclaredSize(declaredSize);
+                BOOL sizeMismatch = info &&
+                    LCUpdaterDeclaredSizeMismatch(
+                        normalizedDeclaredSize, info.fileSize);
                 BOOL warning =
-                    verdict != LCUpdaterIPAIdentityOK;
+                    verdict != LCUpdaterIPAIdentityOK ||
+                    sizeMismatch;
                 sheet.confirmBlocked =
                     verdict == LCUpdaterIPAIdentityBlocked;
                 if (!info || (expectedBundleIdentifier.length && !info.bundleIdentifier.length) ||
@@ -3689,10 +3708,18 @@ static void LCUpdaterConfirmInstall(UIViewController *host,
                 }
                 if (expectedBundleIdentifier.length && info.bundleIdentifier.length &&
                     ![info.bundleIdentifier.lowercaseString isEqualToString:expectedBundleIdentifier.lowercaseString]) {
-                    [lines addObject:LCLocalized(@"Warning: bundle ID differs from the source listing.")];
-                } else if (verdict != LCUpdaterIPAIdentityOK &&
-                           info.version.length) {
-                    [lines addObject:LCLocalizedFormat(@"Warning: IPA version %@ differs from the source listing %@.", info.version, toVersion)];
+                    [lines addObject:LCLocalizedFormat(@"Warning: IPA bundle ID %@ differs from the source listing %@.", info.bundleIdentifier, expectedBundleIdentifier)];
+                }
+                if (verdict != LCUpdaterIPAIdentityOK &&
+                    info.version.length &&
+                    declaredVersion.length &&
+                    [info.version caseInsensitiveCompare:declaredVersion] != NSOrderedSame) {
+                    [lines addObject:LCLocalizedFormat(@"Warning: IPA version %@ differs from the source listing %@.", info.version, declaredVersion)];
+                }
+                if (sizeMismatch) {
+                    [lines addObject:LCLocalizedFormat(@"Warning: IPA size %@ differs from the source listing %@.",
+                        LCFormatSize(@(info.fileSize)) ?: @"?",
+                        LCFormatSize(normalizedDeclaredSize) ?: @"?")];
                 }
                 }
                 if (sheet.confirmBlocked) {
@@ -4775,13 +4802,18 @@ static void LCUpdaterDownloadThenInstallAttempt(
         return state.backupPath.length > 0 ||
             state.isRollbackDownload;
     };
-    // Bundle-mismatch identity block is fallback-eligible: this
-    // source served another app's package, so delete the archive
-    // (never reuse it in a loop) and let failWithTitle try the
-    // next source. Returns YES when it handled the file.
+    // Strict (rollback/backup-guarded) bundle mismatch only:
+    // this source served another app's package for an install
+    // where identity must hold, so delete the archive (never
+    // reuse it in a loop) and let failWithTitle try the next
+    // source. An ordinary install never reaches here: encrypted
+    // sources declare synthetic bundle IDs, so it warns on the
+    // confirm card and keeps the archive. Returns YES when it
+    // handled the file.
     BOOL (^handleBundleMismatch)(NSString *, LCUpdaterIPAInfo *) =
         ^BOOL(NSString *path, LCUpdaterIPAInfo *info) {
-        if (!info.bundleIdentifier.length ||
+        if (!strictIdentity() ||
+            !info.bundleIdentifier.length ||
             !bundleIdentifier.length ||
             [info.bundleIdentifier
                 caseInsensitiveCompare:bundleIdentifier] ==
@@ -4910,13 +4942,19 @@ static void LCUpdaterDownloadThenInstallAttempt(
                 // and does not jump. This replaces the old
                 // pre-download confirm, so there is exactly one.
                 // The flow stays open until identity is checked: a
-                // bundle mismatch deletes the archive and tries a
-                // fallback source instead of stranding the user on
-                // a blocked confirm sheet.
-                void (^handoff)(void) = ^{
+                // strict bundle mismatch deletes the archive and
+                // tries a fallback source; an ordinary mismatch
+                // warns on the confirm card below.
+                void (^handoff)(NSString *) =
+                    ^(NSString *actualBundleIdentifier) {
+                    NSString *handoffBundle =
+                        actualBundleIdentifier.length
+                            ? actualBundleIdentifier
+                            : (LCSafeString(finished.bundleIdentifier)
+                                   ?: bundleIdentifier);
                     state.backupHandedOff = YES;
                     [manager beginInstallHandoffForPath:fileURL.path
-                                       bundleIdentifier:LCSafeString(finished.bundleIdentifier) ?: bundleIdentifier
+                                       bundleIdentifier:handoffBundle
                                           targetVersion:version.version
                                             targetBuild:version.buildVersion
                                              backupPath:state.backupPath
@@ -4925,9 +4963,28 @@ static void LCUpdaterDownloadThenInstallAttempt(
                     UIViewController *strongHost = weakHost;
                     if (strongHost) {
                         LCDismissAndInstall(strongHost, fileURL,
-                                            LCSafeString(finished.bundleIdentifier) ?: bundleIdentifier,
+                                            handoffBundle,
                                             version.version, version.buildVersion);
                     }
+                };
+                void (^presentConfirm)(void) = ^{
+                    UIViewController *presenter =
+                        weakHost ?: LCUpdaterHostTopViewController();
+                    if (!presenter) {
+                        LCUpdaterReleaseFlowBackup(state);
+                        return;
+                    }
+                    LCUpdaterRefreshFlowBackupStatus(state);
+                    LCUpdaterConfirmInstall(presenter, appName, fromVersion,
+                                            toVersion, version, sourceIdentity,
+                                            confirmTitle, iconURL, iconImage, fileURL.path, bundleIdentifier,
+                                            state.backupStatus, state.backupStatusWarning,
+                                            version.version, version.buildVersion, version.size, strictIdentity(),
+                                            ^(NSString *actualBundleIdentifier) {
+                                                handoff(actualBundleIdentifier);
+                                            }, ^{
+                        LCUpdaterReleaseFlowBackup(state);
+                    });
                 };
                 LCUpdaterDismissWaitingAlert(alert, ^{
                     dispatch_async(dispatch_get_global_queue(
@@ -4940,40 +4997,35 @@ static void LCUpdaterDownloadThenInstallAttempt(
                                 return;
                             }
                             endFlow();
-                            if (!requiresConfirmation) {
-                                // No confirm sheet to block on:
-                                // verify identity here, strict
-                                // when backup-guarded or a
-                                // rollback download.
-                                LCUpdaterIPAIdentityVerdict verdict =
-                                    LCUpdaterIPAIdentityCheck(
-                                        info, bundleIdentifier,
-                                        version.version,
-                                        version.buildVersion,
-                                        strictIdentity());
-                                if (verdict ==
-                                    LCUpdaterIPAIdentityBlocked) {
-                                    LCUpdaterLog(@"Install handoff blocked: IPA identity mismatch for %@",
-                                                 bundleIdentifier ?: @"");
-                                    LCUpdaterReleaseFlowBackup(state);
-                                    return;
-                                }
-                                handoff();
+                            if (requiresConfirmation) {
+                                presentConfirm();
                                 return;
                             }
-                            UIViewController *presenter = weakHost ?: LCUpdaterHostTopViewController();
-                            if (!presenter) {
-                                LCUpdaterReleaseFlowBackup(state);
+                            // No-confirmation path: a clean IPA
+                            // hands off directly; any mismatch
+                            // (bundle/version/size, or a strict
+                            // block) presents the confirm card
+                            // instead of silently allowing or
+                            // blocking, so the user sees the
+                            // actual bundle ID that would install.
+                            LCUpdaterIPAIdentityVerdict verdict =
+                                LCUpdaterIPAIdentityCheck(
+                                    info, bundleIdentifier,
+                                    version.version,
+                                    version.buildVersion,
+                                    strictIdentity());
+                            BOOL sizeMismatch = info &&
+                                LCUpdaterDeclaredSizeMismatch(
+                                    LCUpdaterNormalizedDeclaredSize(version.size),
+                                    info.fileSize);
+                            if (verdict == LCUpdaterIPAIdentityOK &&
+                                !sizeMismatch) {
+                                handoff(info.bundleIdentifier);
                                 return;
                             }
-                            LCUpdaterRefreshFlowBackupStatus(state);
-                            LCUpdaterConfirmInstall(presenter, appName, fromVersion,
-                                                    toVersion, version, sourceIdentity,
-                                                    confirmTitle, iconURL, iconImage, fileURL.path, bundleIdentifier,
-                                                    state.backupStatus, state.backupStatusWarning,
-                                                    version.version, version.buildVersion, strictIdentity(), handoff, ^{
-                                LCUpdaterReleaseFlowBackup(state);
-                            });
+                            LCUpdaterLog(@"Install identity/size mismatch for %@, presenting confirm",
+                                         bundleIdentifier ?: @"");
+                            presentConfirm();
                         });
                     });
                 });
@@ -4997,10 +5049,14 @@ static void LCUpdaterDownloadThenInstallAttempt(
         };
     };
     [manager lookupReusableArchiveForRequest:request completion:^(NSURL *archived, __unused BOOL contentConflict, __unused NSError *lookupError) {
-        void (^installArchived)(void) = ^{
+        void (^installArchived)(NSString *) =
+            ^(NSString *actualBundleIdentifier) {
+            NSString *handoffBundle =
+                actualBundleIdentifier.length
+                    ? actualBundleIdentifier : bundleIdentifier;
             state.backupHandedOff = YES;
             [manager beginInstallHandoffForPath:archived.path
-                               bundleIdentifier:bundleIdentifier
+                               bundleIdentifier:handoffBundle
                                   targetVersion:version.version
                                     targetBuild:version.buildVersion
                                      backupPath:state.backupPath
@@ -5008,9 +5064,28 @@ static void LCUpdaterDownloadThenInstallAttempt(
             LCUpdaterLog(@"Install handoff (archived): %@ %@ -> %@", appName, toVersion, archived.lastPathComponent);
             UIViewController *controller = weakHost;
             if (controller) {
-                LCDismissAndInstall(controller, archived, bundleIdentifier,
+                LCDismissAndInstall(controller, archived, handoffBundle,
                                     version.version, version.buildVersion);
             }
+        };
+        void (^presentArchivedConfirm)(void) = ^{
+            UIViewController *presenter =
+                weakHost ?: LCUpdaterHostTopViewController();
+            if (!presenter) {
+                LCUpdaterReleaseFlowBackup(state);
+                return;
+            }
+            LCUpdaterRefreshFlowBackupStatus(state);
+            LCUpdaterConfirmInstall(presenter, appName, fromVersion,
+                                    toVersion, version, sourceIdentity,
+                                    confirmTitle, iconURL, iconImage, archived.path, bundleIdentifier,
+                                    state.backupStatus, state.backupStatusWarning,
+                                    version.version, version.buildVersion, version.size, strictIdentity(),
+                                    ^(NSString *actualBundleIdentifier) {
+                                        installArchived(actualBundleIdentifier);
+                                    }, ^{
+                LCUpdaterReleaseFlowBackup(state);
+            });
         };
         void (^proceed)(void) = ^{
             if (!archived) {
@@ -5019,10 +5094,10 @@ static void LCUpdaterDownloadThenInstallAttempt(
             }
             [manager verifyArchiveForRequest:request filePath:archived.path completion:^(BOOL valid, BOOL provenanceMiss) {
                 if (valid) {
-                    // Identity first, flow still open: a bundle
-                    // mismatch deletes the reused archive and
-                    // tries a fallback source, so the same wrong
-                    // archive is never offered again in a loop.
+                    // Identity first, flow still open: a strict
+                    // bundle mismatch deletes the reused archive
+                    // and tries a fallback source; an ordinary
+                    // mismatch keeps it and warns at confirm.
                     dispatch_async(dispatch_get_global_queue(
                                        QOS_CLASS_USER_INITIATED, 0), ^{
                         LCUpdaterIPAInfo *info =
@@ -5035,37 +5110,31 @@ static void LCUpdaterDownloadThenInstallAttempt(
                             endFlow();
                             // Already downloaded: this confirm is
                             // the post-download one; cancel keeps
-                            // the archive.
+                            // the archive. No-confirmation installs
+                            // hand off only when clean; any
+                            // mismatch presents the confirm card.
                             if (requiresConfirmation) {
-                                UIViewController *presenter = weakHost ?: LCUpdaterHostTopViewController();
-                                if (presenter) {
-                                    LCUpdaterRefreshFlowBackupStatus(state);
-                                    LCUpdaterConfirmInstall(presenter, appName, fromVersion,
-                                                            toVersion, version, sourceIdentity,
-                                                            confirmTitle, iconURL, iconImage, archived.path, bundleIdentifier,
-                                                            state.backupStatus, state.backupStatusWarning,
-                                                            version.version, version.buildVersion, strictIdentity(), installArchived, ^{
-                                        LCUpdaterReleaseFlowBackup(state);
-                                    });
-                                } else {
-                                    LCUpdaterReleaseFlowBackup(state);
-                                }
-                            } else {
-                                LCUpdaterIPAIdentityVerdict verdict =
-                                    LCUpdaterIPAIdentityCheck(
-                                        info, bundleIdentifier,
-                                        version.version,
-                                        version.buildVersion,
-                                        strictIdentity());
-                                if (verdict ==
-                                    LCUpdaterIPAIdentityBlocked) {
-                                    LCUpdaterLog(@"Install handoff blocked: IPA identity mismatch for %@",
-                                                 bundleIdentifier ?: @"");
-                                    LCUpdaterReleaseFlowBackup(state);
-                                    return;
-                                }
-                                installArchived();
+                                presentArchivedConfirm();
+                                return;
                             }
+                            LCUpdaterIPAIdentityVerdict verdict =
+                                LCUpdaterIPAIdentityCheck(
+                                    info, bundleIdentifier,
+                                    version.version,
+                                    version.buildVersion,
+                                    strictIdentity());
+                            BOOL sizeMismatch = info &&
+                                LCUpdaterDeclaredSizeMismatch(
+                                    LCUpdaterNormalizedDeclaredSize(version.size),
+                                    info.fileSize);
+                            if (verdict == LCUpdaterIPAIdentityOK &&
+                                !sizeMismatch) {
+                                installArchived(info.bundleIdentifier);
+                                return;
+                            }
+                            LCUpdaterLog(@"Install identity/size mismatch for %@, presenting confirm",
+                                         bundleIdentifier ?: @"");
+                            presentArchivedConfirm();
                         });
                     });
                     return;
@@ -10444,23 +10513,33 @@ static void LCUpdaterInstallArchivedIPA(
     }
     NSURL *fileURL = [NSURL fileURLWithPath:archived.filePath];
     __weak UIViewController *weakHost = host;
+    NSDictionary *archiveEntry =
+        [manager archiveIndexEntryForFileName:archived.fileName];
+    // Ordinary Downloads install warns on bundle/version/size
+    // mismatch (declared vs actual on the card) and hands off
+    // with the actual bundle ID; rollback/backup-guarded stays
+    // strict. Recorded actual size/SHA verification below is
+    // integrity and stays strict.
     LCUpdaterConfirmInstall(host, archived.appName, installedVersion,
         archived.version, nil, nil,
         rollback ? LCLocalized(@"Roll Back") : LCLocalized(@"Install"),
         nil, installedIcon, archived.filePath, archived.bundleIdentifier,
         backupStatus, backupWarning,
         archivedCleanVersion ?: archived.version, archived.buildVersion,
-        rollback || backupPath.length > 0, ^{
+        LCSafeNumber(archiveEntry[@"declaredSize"]),
+        rollback || backupPath.length > 0,
+        ^(NSString *actualBundleIdentifier) {
         UIViewController *controller = weakHost;
         if (!controller) {
             [manager releasePreUpdateBackupAtPath:backupPath designation:backupDesignation];
             return;
         }
-        NSDictionary *entry =
-            [manager archiveIndexEntryForFileName:archived.fileName];
-        NSString *handoffBundle = archived.bundleIdentifier.length
-            ? archived.bundleIdentifier
-            : LCSafeString(entry[@"bundleIdentifier"]);
+        NSDictionary *entry = archiveEntry;
+        NSString *handoffBundle = actualBundleIdentifier.length
+            ? actualBundleIdentifier
+            : (archived.bundleIdentifier.length
+                   ? archived.bundleIdentifier
+                   : LCSafeString(entry[@"bundleIdentifier"]));
         NSNumber *expectedSize = LCSafeNumber(entry[@"actualSize"])
             ?: LCSafeNumber(entry[@"size"]);
         NSString *expectedSHA = LCSafeString(entry[@"actualSHA256"])

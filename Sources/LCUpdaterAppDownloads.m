@@ -2657,8 +2657,13 @@ didFinishDownloadingToURL:(NSURL *)location {
         }
         NSNumber *declaredSize = LCUpdaterNormalizedDeclaredSize(download.expectedSize);
         if (declaredSize && size != declaredSize.longLongValue) {
-            download.finishError = LCUpdaterDownloadErrorWithKey(@"The download size does not match what the source declared. Not saved.", nil);
-            return;
+            // Advisory only: encrypted sources may declare a
+            // rounded size. Keep the file; the confirm sheet
+            // warns with declared vs actual. SHA-256 (when
+            // declared) is still enforced at commit.
+            LCUpdaterLog(@"Download size differs from declared (%lld != %lld), keeping: %@ %@",
+                         size, declaredSize.longLongValue,
+                         download.appName ?: @"", download.version ?: @"");
         }
         NSString *dir = [self archiveDirectory];
         if (![fm createDirectoryAtPath:dir withIntermediateDirectories:YES attributes:nil error:nil]) {
@@ -2737,7 +2742,7 @@ didFinishDownloadingToURL:(NSURL *)location {
             commitError.code == LCUpdaterArchiveStoreErrorDestinationProtected;
         NSString *failureKey = protectedDestination
             ? @"This IPA is still install-protected, so the new download did not overwrite it. Try again after installation finishes."
-            : @"The download does not match the source's declared size or SHA-256. Not saved.";
+            : @"The download does not match the source's declared SHA-256. Not saved.";
         if (protectedDestination) {
             LCUpdaterLog(@"Download commit refused (install-protected destination): %@ %@",
                          download.appName, download.version);
@@ -2957,8 +2962,8 @@ didCompleteWithError:(nullable NSError *)error {
     });
 }
 
-/// Verify an archived file before installing it (S1): size against the
-/// expected size when the source declared one, SHA-256 when it did.
+/// Verify an archived file before installing it (S1): recorded
+/// actual size and SHA-256 (integrity), not source declarations.
 /// Archives recorded before 1.5.17 carry no expected values, so they
 /// only get the basic sanity check (exists, non-empty). Runs on
 /// _queue; completion runs on the main queue.

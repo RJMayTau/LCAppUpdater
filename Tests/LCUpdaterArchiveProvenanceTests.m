@@ -358,12 +358,44 @@ int main(void) {
     failures += LCCheck([store lookupReusableArchiveForIdentity:identityA
                                                   expectedSize:@(dataA.length + 1)
                                                 expectedSHA256:nil].status ==
-                            LCUpdaterArchiveStoreLookupContentConflict &&
+                            LCUpdaterArchiveStoreLookupReusable &&
                         [store lookupReusableArchiveForIdentity:identityA
                                                   expectedSize:nil
                                                 expectedSHA256:@"0000000000000000000000000000000000000000000000000000000000000000"].status ==
                             LCUpdaterArchiveStoreLookupContentConflict,
-                        @"conflicting current size or trusted digest rejects reuse without deleting");
+                        @"declared size mismatch alone reuses (warns at confirm); trusted digest conflict rejects reuse without deleting");
+    // Commit with a wrong declared size succeeds and reuses;
+    // declared SHA-256 remains a hard rejection.
+    LCUpdaterArchiveIdentity *identitySizeWarn =
+        LCIdentity(@"SizeWarn", @"com.example.sizewarn", @"1.0",
+                   @"https://sizewarn.example/apps.json",
+                   @"https://cdn.example/sizewarn.ipa", @"https");
+    NSString *stagedSizeWarn =
+        [archiveDir stringByAppendingPathComponent:@"sizewarn.part"];
+    LCWriteData(stagedSizeWarn, @"SIZE_WARN_DATA");
+    NSURL *finalSizeWarn = nil;
+    failures += LCCheck([store commitStagedFileAtPath:stagedSizeWarn
+                                             identity:identitySizeWarn
+                                         declaredSize:@999999
+                                       declaredSHA256:nil
+                                             finalURL:&finalSizeWarn
+                                                error:nil] &&
+                        finalSizeWarn &&
+                        [store lookupReusableArchiveForIdentity:identitySizeWarn
+                                                   expectedSize:@999999
+                                                 expectedSHA256:nil].status ==
+                            LCUpdaterArchiveStoreLookupReusable,
+                        @"wrong declared size commits and reuses (warn-only)");
+    NSString *stagedBadSHA =
+        [archiveDir stringByAppendingPathComponent:@"badsha.part"];
+    LCWriteData(stagedBadSHA, @"BAD_SHA_DATA");
+    failures += LCCheck(![store commitStagedFileAtPath:stagedBadSHA
+                                              identity:identitySizeWarn
+                                          declaredSize:nil
+                                        declaredSHA256:@"0000000000000000000000000000000000000000000000000000000000000000"
+                                              finalURL:nil
+                                                 error:nil],
+                        @"declared SHA-256 mismatch still rejects commit");
 
     LCUpdaterArchiveIdentity *identityB =
         LCIdentity(@"Community", @"com.example.community", @"1.0",

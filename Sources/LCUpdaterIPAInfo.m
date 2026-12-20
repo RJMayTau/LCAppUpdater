@@ -125,6 +125,19 @@ static NSString *LCTrimmedOrNil(NSString *value) {
     return trimmed.length ? trimmed : nil;
 }
 
+BOOL LCUpdaterDeclaredSizeMismatch(NSNumber *declaredSize,
+                                   int64_t actualSize) {
+    if (![declaredSize isKindOfClass:[NSNumber class]] ||
+        actualSize <= 0) {
+        return NO;
+    }
+    double declared = declaredSize.doubleValue;
+    if (!(declared > 0) || declared != (double)(int64_t)declared) {
+        return NO; // invalid declaration is advisory noise
+    }
+    return (int64_t)declared != actualSize;
+}
+
 LCUpdaterIPAIdentityVerdict LCUpdaterIPAIdentityCheck(
     LCUpdaterIPAInfo *info,
     NSString *expectedBundleIdentifier,
@@ -174,7 +187,13 @@ LCUpdaterIPAIdentityVerdict LCUpdaterIPAIdentityCheck(
         }
         if ([actualBundle caseInsensitiveCompare:expectedBundle] !=
             NSOrderedSame) {
-            return LCUpdaterIPAIdentityBlocked;
+            // Ordinary install: warn-and-allow via the confirm
+            // card, which shows the actual bundle ID. Encrypted
+            // sources declare synthetic bundle IDs, so a mismatch
+            // alone must not block, delete, or fall back. Strict
+            // (rollback/backup-guarded) still blocks.
+            return strictVersion ? LCUpdaterIPAIdentityBlocked
+                                 : LCUpdaterIPAIdentityWarning;
         }
     }
     NSString *actualVersion = LCTrimmedOrNil(info.version);
