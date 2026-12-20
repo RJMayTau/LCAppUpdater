@@ -1064,17 +1064,17 @@ int main(void) {
         failures += LCExpect(
             LCUpdaterShouldRetainExpiredHandoff(
                 t0, @"app.keep0", t45, 30 * 60, 30 * 60,
-                0, NO, NO, NO, NO, NO) &&
+                0, NO, NO, NO, NO, NO, NO) &&
             !LCUpdaterShouldRetainExpiredHandoff(
                 t0, @"app.keep0",
                 [t0 dateByAddingTimeInterval:61 * 60],
-                30 * 60, 30 * 60, 0, NO, NO, NO, NO, NO) &&
+                30 * 60, 30 * 60, 0, NO, NO, NO, NO, NO, NO) &&
             !LCUpdaterShouldRetainExpiredHandoff(
                 t0, nil, t45, 30 * 60, 30 * 60,
-                0, NO, NO, NO, NO, NO) &&
+                0, NO, NO, NO, NO, NO, NO) &&
             !LCUpdaterShouldRetainExpiredHandoff(
                 t0, @"app.keep0", t45, 30 * 60, 30 * 60,
-                2, NO, NO, NO, NO, NO),
+                2, NO, NO, NO, NO, NO, NO),
             @"identified keep-0 handoff retained through grace only");
         NSSet<NSString *> *succeeded =
             LCUpdaterAutoDeleteHandoffPaths(@[update], @[marker]);
@@ -1119,7 +1119,7 @@ int main(void) {
             LCUpdaterShouldRetainExpiredHandoff(
                 t0, @"app.keep0",
                 [t0 dateByAddingTimeInterval:3601],
-                30 * 60, 30 * 60, 2, NO, NO, NO, NO, YES),
+                30 * 60, 30 * 60, 2, NO, NO, NO, NO, YES, NO),
             @"alias-eligible retained until final boundary scan");
         // Marker version falls back to build without a short
         // version, matching the IPA-recorded target.
@@ -1202,6 +1202,251 @@ int main(void) {
             !LCUpdaterPersistedBoolIsTrue(@"yes") &&
             !LCUpdaterPersistedBoolIsTrue(nil),
             @"persisted bool accepts only genuine true");
+    }
+
+    // --- Marker-after blocker + ambiguous keep-0 retry +
+    // commit-destination protection. ---
+    {
+        NSDate *t0 = [NSDate dateWithTimeIntervalSince1970:7000000];
+        NSDate *markerDate = [t0 dateByAddingTimeInterval:600];
+        LCUpdaterPendingHandoffSummary *update =
+            [LCUpdaterPendingHandoffSummary
+                summaryWithPath:@"/a/update.ipa"
+               bundleIdentifier:@"app.deadlock"
+                    handoffDate:t0];
+        update.targetVersion = @"2.0";
+        update.targetBuild = @"20";
+        LCUpdaterInstalledAppMarker *marker =
+            [LCUpdaterInstalledAppMarker
+                markerWithBundleIdentifier:@"app.deadlock"
+                         installationDate:markerDate
+                               bundlePath:nil
+                    installationSucceeded:YES];
+        marker.installedVersion = @"2.0";
+        marker.installedBuild = @"20";
+        // Blocker handed off after the proving marker (e.g. a
+        // later backup-linked reinstall retained past decay)
+        // cannot have produced it: no deadlock.
+        LCUpdaterPendingHandoffSummary *lateBlocker =
+            [LCUpdaterPendingHandoffSummary
+                summaryWithPath:@"/a/reinstall.ipa"
+               bundleIdentifier:@"APP.DEADLOCK"
+                    handoffDate:[markerDate
+                        dateByAddingTimeInterval:60]];
+        lateBlocker.targetVersion = @"2.0";
+        lateBlocker.targetBuild = @"20";
+        LCUpdaterPendingHandoffSummary *lateUnidentified =
+            [LCUpdaterPendingHandoffSummary
+                summaryWithPath:@"/a/unknown.ipa"
+               bundleIdentifier:nil
+                    handoffDate:[markerDate
+                        dateByAddingTimeInterval:60]];
+        failures += LCExpect(
+            [LCUpdaterAutoDeleteHandoffPaths(
+                 @[update, lateBlocker], @[marker])
+                containsObject:@"/a/update.ipa"] &&
+            [LCUpdaterAutoDeleteHandoffPaths(
+                 @[update, lateUnidentified], @[marker])
+                containsObject:@"/a/update.ipa"],
+            @"blocker handed after marker does not block auto-delete");
+        // Blocker at or before the marker still blocks.
+        LCUpdaterPendingHandoffSummary *earlyBlocker =
+            [LCUpdaterPendingHandoffSummary
+                summaryWithPath:@"/a/other.ipa"
+               bundleIdentifier:@"app.deadlock"
+                    handoffDate:markerDate];
+        earlyBlocker.targetVersion = @"2.0";
+        LCUpdaterPendingHandoffSummary *earlyUnidentified =
+            [LCUpdaterPendingHandoffSummary
+                summaryWithPath:@"/a/unknown2.ipa"
+               bundleIdentifier:nil
+                    handoffDate:t0];
+        failures += LCExpect(
+            ![LCUpdaterAutoDeleteHandoffPaths(
+                  @[update, earlyBlocker], @[marker])
+                 containsObject:@"/a/update.ipa"] &&
+            ![LCUpdaterAutoDeleteHandoffPaths(
+                  @[update, earlyUnidentified], @[marker])
+                 containsObject:@"/a/update.ipa"],
+            @"blocker at/before marker still blocks auto-delete");
+        // Co-proven retained pair: both finished+proven by the
+        // same marker, neither blocks the other past grace.
+        LCUpdaterPendingHandoffSummary *coProven =
+            [LCUpdaterPendingHandoffSummary
+                summaryWithPath:@"/a/copy.ipa"
+               bundleIdentifier:@"app.deadlock"
+                    handoffDate:t0];
+        coProven.targetVersion = @"2.0";
+        coProven.targetBuild = @"20";
+        coProven.ambiguousFinished = YES;
+        update.ambiguousFinished = YES;
+        NSSet<NSString *> *coProvenPaths =
+            LCUpdaterAutoDeleteHandoffPaths(
+                @[update, coProven], @[marker]);
+        failures += LCExpect(
+            [coProvenPaths containsObject:@"/a/update.ipa"] &&
+            [coProvenPaths containsObject:@"/a/copy.ipa"],
+            @"co-proven ambiguous pair both auto-delete");
+        // A retained blocker whose target does not match the
+        // proving marker, or an unidentified retained blocker,
+        // still blocks.
+        coProven.targetVersion = @"3.0";
+        failures += LCExpect(
+            ![LCUpdaterAutoDeleteHandoffPaths(
+                  @[update, coProven], @[marker])
+                 containsObject:@"/a/update.ipa"],
+            @"retained different-target blocker still blocks");
+        coProven.targetVersion = @"2.0";
+        earlyUnidentified.ambiguousFinished = YES;
+        failures += LCExpect(
+            ![LCUpdaterAutoDeleteHandoffPaths(
+                  @[update, earlyUnidentified], @[marker])
+                 containsObject:@"/a/update.ipa"],
+            @"retained unidentified blocker still blocks");
+        update.ambiguousFinished = NO;
+        earlyUnidentified.ambiguousFinished = NO;
+        // Earliest proven marker date is the ambiguity instant.
+        LCUpdaterInstalledAppMarker *laterMarker =
+            [LCUpdaterInstalledAppMarker
+                markerWithBundleIdentifier:@"app.deadlock"
+                         installationDate:
+                             [markerDate
+                                 dateByAddingTimeInterval:3600]
+                               bundlePath:nil
+                    installationSucceeded:YES];
+        laterMarker.installedVersion = @"2.0";
+        laterMarker.installedBuild = @"20";
+        failures += LCExpect(
+            [LCUpdaterEarliestProvenMarkerDate(
+                 @"app.deadlock", @"2.0", @"20", t0,
+                 @[laterMarker, marker])
+                isEqualToDate:markerDate] &&
+            LCUpdaterEarliestProvenMarkerDate(
+                @"app.deadlock", @"3.0", @"30", t0,
+                @[marker]) == nil &&
+            LCUpdaterEarliestProvenMarkerDate(
+                @"app.deadlock", @"2.0", @"20",
+                [markerDate dateByAddingTimeInterval:1],
+                @[marker]) == nil,
+            @"earliest proven marker date");
+        // Backup ambiguity predicate: marker-after blocker and
+        // the linked flow never block; pre-marker same/unknown
+        // target does; different target does not; unidentified
+        // blocks unless itself backup-linked; a nil proof date
+        // stays conservative.
+        failures += LCExpect(
+            !LCUpdaterHandoffCreatesBackupAmbiguity(
+                 lateBlocker, @"app.deadlock", @"2.0", @"20",
+                 YES, markerDate, NO, NO) &&
+            LCUpdaterHandoffCreatesBackupAmbiguity(
+                 earlyBlocker, @"app.deadlock", @"2.0", @"20",
+                 YES, markerDate, NO, NO) &&
+            !LCUpdaterHandoffCreatesBackupAmbiguity(
+                 earlyBlocker, @"app.deadlock", @"2.0", @"20",
+                 YES, markerDate, YES, NO) &&
+            LCUpdaterHandoffCreatesBackupAmbiguity(
+                 lateBlocker, @"app.deadlock", @"2.0", @"20",
+                 YES, nil, NO, NO),
+            @"backup ambiguity is marker-relative");
+        LCUpdaterPendingHandoffSummary *differentTarget =
+            [LCUpdaterPendingHandoffSummary
+                summaryWithPath:@"/a/v3.ipa"
+               bundleIdentifier:@"app.deadlock"
+                    handoffDate:t0];
+        differentTarget.targetVersion = @"3.0";
+        LCUpdaterPendingHandoffSummary *unknownTarget =
+            [LCUpdaterPendingHandoffSummary
+                summaryWithPath:@"/a/vx.ipa"
+               bundleIdentifier:@"app.deadlock"
+                    handoffDate:t0];
+        failures += LCExpect(
+            !LCUpdaterHandoffCreatesBackupAmbiguity(
+                 differentTarget, @"app.deadlock", @"2.0",
+                 @"20", YES, markerDate, NO, NO) &&
+            LCUpdaterHandoffCreatesBackupAmbiguity(
+                 unknownTarget, @"app.deadlock", @"2.0", @"20",
+                 YES, markerDate, NO, NO) &&
+            LCUpdaterHandoffCreatesBackupAmbiguity(
+                 differentTarget, @"app.deadlock", @"2.0",
+                 @"20", NO, markerDate, NO, NO) &&
+            LCUpdaterHandoffCreatesBackupAmbiguity(
+                 earlyUnidentified, @"app.deadlock", @"2.0",
+                 @"20", YES, markerDate, NO, NO) &&
+            !LCUpdaterHandoffCreatesBackupAmbiguity(
+                 earlyUnidentified, @"app.deadlock", @"2.0",
+                 @"20", YES, markerDate, NO, YES) &&
+            !LCUpdaterHandoffCreatesBackupAmbiguity(
+                 lateUnidentified, @"app.deadlock", @"2.0",
+                 @"20", YES, markerDate, NO, NO),
+            @"backup ambiguity target/unidentified rules");
+        // Ambiguous finished keep-0 retention: inside grace, or
+        // while a blocker still counts past grace; never for
+        // keep > 0, signing-failed, or already-eligible.
+        NSDate *t45 = [t0 dateByAddingTimeInterval:45 * 60];
+        NSDate *t90 = [t0 dateByAddingTimeInterval:90 * 60];
+        failures += LCExpect(
+            LCUpdaterShouldRetainAmbiguousFinishedHandoff(
+                0, YES, YES, NO, t0, @"app.deadlock", t45,
+                30 * 60, 30 * 60, NO) &&
+            LCUpdaterShouldRetainAmbiguousFinishedHandoff(
+                0, YES, YES, NO, t0, @"app.deadlock", t90,
+                30 * 60, 30 * 60, YES) &&
+            !LCUpdaterShouldRetainAmbiguousFinishedHandoff(
+                0, YES, YES, NO, t0, @"app.deadlock", t90,
+                30 * 60, 30 * 60, NO) &&
+            !LCUpdaterShouldRetainAmbiguousFinishedHandoff(
+                2, YES, YES, NO, t0, @"app.deadlock", t45,
+                30 * 60, 30 * 60, YES) &&
+            !LCUpdaterShouldRetainAmbiguousFinishedHandoff(
+                0, YES, NO, NO, t0, @"app.deadlock", t45,
+                30 * 60, 30 * 60, YES) &&
+            !LCUpdaterShouldRetainAmbiguousFinishedHandoff(
+                0, YES, YES, YES, t0, @"app.deadlock", t45,
+                30 * 60, 30 * 60, YES) &&
+            !LCUpdaterShouldRetainAmbiguousFinishedHandoff(
+                0, NO, YES, NO, t0, @"app.deadlock", t45,
+                30 * 60, 30 * 60, YES) &&
+            !LCUpdaterShouldRetainAmbiguousFinishedHandoff(
+                0, YES, YES, NO, t0, nil, t45,
+                30 * 60, 30 * 60, YES),
+            @"ambiguous finished keep-0 retained for retry");
+        // Proven-but-ambiguous expired record retained despite
+        // provenInstalled; proven without pending retry drops.
+        failures += LCExpect(
+            LCUpdaterShouldRetainExpiredHandoff(
+                t0, @"app.deadlock", t90, 30 * 60, 30 * 60,
+                0, NO, NO, NO, YES, NO, YES) &&
+            !LCUpdaterShouldRetainExpiredHandoff(
+                t0, @"app.deadlock", t90, 30 * 60, 30 * 60,
+                0, NO, NO, NO, YES, NO, NO),
+            @"proven ambiguous expired handoff retained");
+        // Commit-destination protection: completed / grace /
+        // backup-linked / final-scan / ambiguous-finished all
+        // protect past protection expiry; a decayed plain
+        // record does not; unidentified grace does not extend.
+        failures += LCExpect(
+            LCUpdaterHandoffProtectsCommitDestination(
+                t0, @"app.deadlock", t45, 30 * 60, 30 * 60,
+                NO, NO, NO, NO) &&
+            !LCUpdaterHandoffProtectsCommitDestination(
+                t0, @"app.deadlock", t90, 30 * 60, 30 * 60,
+                NO, NO, NO, NO) &&
+            LCUpdaterHandoffProtectsCommitDestination(
+                t0, @"app.deadlock", t90, 30 * 60, 30 * 60,
+                YES, NO, NO, NO) &&
+            LCUpdaterHandoffProtectsCommitDestination(
+                t0, @"app.deadlock", t90, 30 * 60, 30 * 60,
+                NO, YES, NO, NO) &&
+            LCUpdaterHandoffProtectsCommitDestination(
+                t0, @"app.deadlock", t90, 30 * 60, 30 * 60,
+                NO, NO, YES, NO) &&
+            LCUpdaterHandoffProtectsCommitDestination(
+                t0, @"app.deadlock", t90, 30 * 60, 30 * 60,
+                NO, NO, NO, YES) &&
+            !LCUpdaterHandoffProtectsCommitDestination(
+                t0, nil, t45, 30 * 60, 30 * 60,
+                NO, NO, NO, NO),
+            @"commit destination protection past expiry");
     }
 
     [fm removeItemAtPath:tempRoot error:nil];

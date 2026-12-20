@@ -1,4 +1,5 @@
 #import "LCUpdaterIPAInfo.h"
+#import "LCUpdaterVersionOrder.h"
 #import <zlib.h>
 #include <string.h>
 
@@ -138,41 +139,108 @@ BOOL LCUpdaterDeclaredSizeMismatch(NSNumber *declaredSize,
     return (int64_t)declared != actualSize;
 }
 
-LCUpdaterIPAIdentityVerdict LCUpdaterIPAIdentityCheck(
-    LCUpdaterIPAInfo *info,
-    NSString *expectedBundleIdentifier,
-    NSString *declaredVersion,
-    NSString *declaredBuild,
-    BOOL strictVersion) {
-    NSString *expectedBundle = LCTrimmedOrNil(expectedBundleIdentifier);
-    // Split a declared "1.2.3 (45)" into clean + build.
-    NSString *declaredClean = LCTrimmedOrNil(declaredVersion);
+/// Split a "1.2.3 (45)" / "v1.2.3" spelling into clean version
+/// plus the parenthesized build, when present.
+static void LCSplitVersionBuild(NSString *value,
+                                NSString **outClean,
+                                NSString **outBuild) {
+    NSString *clean = LCTrimmedOrNil(value);
     NSString *suffixBuild = nil;
-    if ([declaredClean hasSuffix:@")"]) {
-        NSRange open = [declaredClean rangeOfString:@" ("
-                                           options:NSBackwardsSearch];
+    if ([clean hasSuffix:@")"]) {
+        NSRange open = [clean rangeOfString:@" ("
+                                    options:NSBackwardsSearch];
         if (open.location != NSNotFound && open.location > 0) {
-            NSString *inner = [declaredClean substringWithRange:
+            NSString *inner = [clean substringWithRange:
                 NSMakeRange(open.location + 2,
-                            declaredClean.length - open.location - 3)];
+                            clean.length - open.location - 3)];
             if (inner.length &&
                 [inner rangeOfCharacterFromSet:
                     [NSCharacterSet characterSetWithCharactersInString:
                         @"() \t"]].location == NSNotFound) {
                 suffixBuild = inner;
-                declaredClean =
-                    [declaredClean substringToIndex:open.location];
+                clean = [clean substringToIndex:open.location];
             }
         }
     }
-    if (([declaredClean hasPrefix:@"v"] ||
-         [declaredClean hasPrefix:@"V"]) &&
-        declaredClean.length > 1) {
-        unichar next = [declaredClean characterAtIndex:1];
+    if (([clean hasPrefix:@"v"] || [clean hasPrefix:@"V"]) &&
+        clean.length > 1) {
+        unichar next = [clean characterAtIndex:1];
         if (next >= '0' && next <= '9') {
-            declaredClean = [declaredClean substringFromIndex:1];
+            clean = [clean substringFromIndex:1];
         }
     }
+    if (outClean) { *outClean = clean; }
+    if (outBuild) { *outBuild = suffixBuild; }
+}
+
+/// Verdict for a declared-vs-actual version/build mismatch:
+/// warn-and-allow, except a strict install whose actual
+/// direction against the installed version inverts the
+/// declared direction. A rollback to an older actual and an
+/// update to a newer actual under a mismatched tag both warn;
+/// an "update" that actually downgrades and a "rollback" that
+/// actually upgrades block. Unknown/incomparable installed
+/// versions cannot prove inversion and only warn.
+static LCUpdaterIPAIdentityVerdict LCVersionMismatchVerdict(
+    BOOL strictVersion,
+    NSString *declaredClean, NSString *wantedBuild,
+    NSString *actualVersion, NSString *actualBuild,
+    NSString *installedVersion, NSString *installedBuild) {
+    if (!strictVersion) {
+        return LCUpdaterIPAIdentityWarning;
+    }
+    NSString *installedClean = nil;
+    NSString *installedSuffixBuild = nil;
+    LCSplitVersionBuild(installedVersion, &installedClean,
+                        &installedSuffixBuild);
+    NSString *installedWantedBuild =
+        LCTrimmedOrNil(installedBuild) ?: installedSuffixBuild;
+    if (!installedClean.length ||
+        !LCUpdaterVersionsAreComparable(declaredClean,
+                                        installedClean) ||
+        !LCUpdaterVersionsAreComparable(actualVersion,
+                                        installedClean)) {
+        return LCUpdaterIPAIdentityWarning;
+    }
+    // An IPA without a short version reports its build as the
+    // version ("45" against an installed "2.0"): a bare
+    // single-component actual/declared against a dotted
+    // installed version is not a trustworthy direction.
+    if ([installedClean containsString:@"."] &&
+        (![declaredClean containsString:@"."] ||
+         ![actualVersion containsString:@"."])) {
+        return LCUpdaterIPAIdentityWarning;
+    }
+    NSComparisonResult declaredVsInstalled =
+        LCUpdaterVersionCompare(declaredClean, wantedBuild,
+                                installedClean,
+                                installedWantedBuild);
+    NSComparisonResult actualVsInstalled =
+        LCUpdaterVersionCompare(actualVersion, actualBuild,
+                                installedClean,
+                                installedWantedBuild);
+    BOOL inverted =
+        (declaredVsInstalled == NSOrderedDescending &&
+         actualVsInstalled == NSOrderedAscending) ||
+        (declaredVsInstalled == NSOrderedAscending &&
+         actualVsInstalled == NSOrderedDescending);
+    return inverted ? LCUpdaterIPAIdentityBlocked
+                    : LCUpdaterIPAIdentityWarning;
+}
+
+LCUpdaterIPAIdentityVerdict LCUpdaterIPAIdentityCheckWithInstalled(
+    LCUpdaterIPAInfo *info,
+    NSString *expectedBundleIdentifier,
+    NSString *declaredVersion,
+    NSString *declaredBuild,
+    BOOL strictVersion,
+    NSString *installedVersion,
+    NSString *installedBuild) {
+    NSString *expectedBundle = LCTrimmedOrNil(expectedBundleIdentifier);
+    NSString *declaredClean = nil;
+    NSString *suffixBuild = nil;
+    LCSplitVersionBuild(declaredVersion, &declaredClean,
+                        &suffixBuild);
     NSString *wantedBuild = LCTrimmedOrNil(declaredBuild) ?: suffixBuild;
 
     if (!info) {
@@ -191,7 +259,8 @@ LCUpdaterIPAIdentityVerdict LCUpdaterIPAIdentityCheck(
             // card, which shows the actual bundle ID. Encrypted
             // sources declare synthetic bundle IDs, so a mismatch
             // alone must not block, delete, or fall back. Strict
-            // (rollback/backup-guarded) still blocks.
+            // (rollback/backup-guarded) still blocks: installing
+            // a different app defeats the rollback itself.
             return strictVersion ? LCUpdaterIPAIdentityBlocked
                                  : LCUpdaterIPAIdentityWarning;
         }
@@ -200,6 +269,8 @@ LCUpdaterIPAIdentityVerdict LCUpdaterIPAIdentityCheck(
     NSString *actualBuild = LCTrimmedOrNil(info.buildVersion);
     if (declaredClean.length) {
         if (!actualVersion.length) {
+            // No actual version to verify or warn about: strict
+            // installs fail closed, ordinary installs warn.
             return strictVersion ? LCUpdaterIPAIdentityBlocked
                                  : LCUpdaterIPAIdentityWarning;
         }
@@ -211,13 +282,21 @@ LCUpdaterIPAIdentityVerdict LCUpdaterIPAIdentityCheck(
              [actualBuild caseInsensitiveCompare:declaredClean] ==
                  NSOrderedSame && !wantedBuild.length);
         if (!versionMatches) {
-            return strictVersion ? LCUpdaterIPAIdentityBlocked
-                                 : LCUpdaterIPAIdentityWarning;
+            // Tag != actual only warns, even with a backup or
+            // on rollback: the confirm card shows the actual
+            // version and the backup still guards the installed
+            // app. Only a direction inversion blocks (strict).
+            return LCVersionMismatchVerdict(
+                strictVersion, declaredClean, wantedBuild,
+                actualVersion, actualBuild,
+                installedVersion, installedBuild);
         }
         if (wantedBuild.length && actualBuild.length &&
             ![actualBuild isEqualToString:wantedBuild]) {
-            return strictVersion ? LCUpdaterIPAIdentityBlocked
-                                 : LCUpdaterIPAIdentityWarning;
+            return LCVersionMismatchVerdict(
+                strictVersion, declaredClean, wantedBuild,
+                actualVersion, actualBuild,
+                installedVersion, installedBuild);
         }
         if (wantedBuild.length && !actualBuild.length &&
             strictVersion) {
@@ -226,4 +305,15 @@ LCUpdaterIPAIdentityVerdict LCUpdaterIPAIdentityCheck(
         }
     }
     return LCUpdaterIPAIdentityOK;
+}
+
+LCUpdaterIPAIdentityVerdict LCUpdaterIPAIdentityCheck(
+    LCUpdaterIPAInfo *info,
+    NSString *expectedBundleIdentifier,
+    NSString *declaredVersion,
+    NSString *declaredBuild,
+    BOOL strictVersion) {
+    return LCUpdaterIPAIdentityCheckWithInstalled(
+        info, expectedBundleIdentifier, declaredVersion,
+        declaredBuild, strictVersion, nil, nil);
 }

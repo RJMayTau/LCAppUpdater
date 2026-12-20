@@ -467,6 +467,13 @@ static NSArray<LCUpdaterInstalledAppMarker *> *LCUpdaterInstalledAppMarkers(
 @property (nonatomic, copy, nullable) NSString *backupFile;
 @property (nonatomic, copy, nullable) NSString *backupDesignation;
 @property (nonatomic, assign) BOOL completed;
+/// Finished + proven succeeded but keep-0 auto-delete still
+/// blocked by attribution ambiguity: retained for retry until
+/// the blocker decays. Persisted (genuine bool only) so a
+/// throttled marker scan or relaunch cannot drop the record
+/// past its grace window before the retry is re-evaluated;
+/// deletion itself always requires fresh marker eligibility.
+@property (nonatomic, assign) BOOL ambiguousFinished;
 /// In-memory retry gate for automatic deletion; not persisted.
 @property (nonatomic, strong, nullable) NSDate *lastDeleteAttempt;
 - (NSDate *)protectionExpiry;
@@ -488,6 +495,7 @@ static NSArray<LCUpdaterInstalledAppMarker *> *LCUpdaterInstalledAppMarkers(
     if (self.sourceKey.length) { dict[@"sourceKey"] = self.sourceKey; }
     if (self.assetKey.length) { dict[@"assetKey"] = self.assetKey; }
     if (self.aliasRecorded) { dict[@"aliasRecorded"] = @YES; }
+    if (self.ambiguousFinished) { dict[@"ambiguousFinished"] = @YES; }
     if (self.backupFile.length) { dict[@"backupFile"] = self.backupFile; }
     if (self.backupDesignation.length) { dict[@"backupDesignation"] = self.backupDesignation; }
     dict[@"handoffDate"] = @([self.handoffDate timeIntervalSince1970]);
@@ -753,18 +761,81 @@ static NSError *LCUpdaterDownloadCancelledError(void); // defined with the deleg
                 return NO;
             }
             NSString *key = LCUpdaterArchivePathKey(destinationPath);
-            LCUpdaterInstallHandoff *handoff = manager->_handoffs[key];
-            if (handoff &&
-                [handoff.protectionExpiry timeIntervalSinceNow] > 0) {
-                return YES;
-            }
+            NSString *fileName = key.lastPathComponent;
             // A designated pre-update backup is never overwritten by
             // a re-download of the same slot while its install is
             // pending; commit would also drop the index flag.
             NSDictionary *entry = [manager->_archiveStore
-                indexEntryForFileName:key.lastPathComponent];
-            return LCUpdaterPreUpdateBackupProtectionFromIndexEntry(
-                entry, NULL, NULL, NULL, NULL);
+                indexEntryForFileName:fileName];
+            if (LCUpdaterPreUpdateBackupProtectionFromIndexEntry(
+                    entry, NULL, NULL, NULL, NULL)) {
+                return YES;
+            }
+            LCUpdaterInstallHandoff *handoff = manager->_handoffs[key];
+            // Backup-linked: this file is the update archive a
+            // flagged backup's designation points at, or the
+            // handoff's own backup is still flagged. Either way
+            // confirmation reads this exact content, so a
+            // same-slot re-download must not replace it while
+            // the designation stands — even after the handoff
+            // record itself has decayed or been dropped.
+            BOOL backupLinked = NO;
+            for (id item in [manager->_archiveStore indexEntries]) {
+                NSDictionary *candidate = LCSafeDictionary(item);
+                if (!candidate ||
+                    !LCUpdaterPreUpdateBackupProtectionFromIndexEntry(
+                        candidate, NULL, NULL, NULL, NULL)) {
+                    continue;
+                }
+                if (handoff.backupFile.length &&
+                    [LCSafeString(candidate[@"file"])
+                        isEqualToString:handoff.backupFile]) {
+                    backupLinked = YES;
+                    break;
+                }
+                for (LCUpdaterBackupDesignation *record in
+                     LCUpdaterBackupDesignationsFromIndexEntryIncludingLegacy(
+                         candidate)) {
+                    if ([record.updateFile
+                            isEqualToString:fileName]) {
+                        backupLinked = YES;
+                        break;
+                    }
+                }
+                if (backupLinked) {
+                    break;
+                }
+            }
+            if (!handoff) {
+                return backupLinked;
+            }
+            // A retained record still acts on this path past
+            // protection expiry — completed (deferred keep-0
+            // delete), grace-window, backup-linked, final-scan
+            // or ambiguous-finished retry — so the destination
+            // stays protected until the record drops/decays,
+            // not just while it is unexpired. Otherwise the old
+            // record would delete or misattribute the new bytes.
+            NSDate *now = [NSDate date];
+            BOOL finalScanPending = !handoff.completed &&
+                LCUpdaterHandoffFinalMarkerScanPending(
+                    handoff.handoffDate, handoff.bundleIdentifier,
+                    now, manager->_lastMarkerScanDate,
+                    LCUpdaterAliasAttributionWindow,
+                    LCUpdaterAppArchiveKeepCount() == 0 ||
+                        (!handoff.aliasRecorded &&
+                         LCUpdaterReleaseAliasKey(
+                             handoff.bundleIdentifier,
+                             handoff.sourceKey,
+                             handoff.declaredVersion,
+                             handoff.declaredBuild,
+                             handoff.assetKey).length > 0));
+            return LCUpdaterHandoffProtectsCommitDestination(
+                handoff.handoffDate, handoff.bundleIdentifier, now,
+                LCUpdaterPruneProtectionInterval,
+                LCUpdaterHandoffAmbiguityGraceInterval,
+                handoff.completed, backupLinked, finalScanPending,
+                handoff.ambiguousFinished);
         };
         NSURLSessionConfiguration *config = [NSURLSessionConfiguration ephemeralSessionConfiguration];
         // 1.5.17: 60s — the plugin's 30s default is too short for IPAs,
@@ -1490,6 +1561,10 @@ willPerformHTTPRedirection:(NSHTTPURLResponse *)response
             [item isKindOfClass:[NSDictionary class]] &&
             LCUpdaterPersistedBoolIsTrue(
                 ((NSDictionary *)item)[@"aliasRecorded"]);
+        handoff.ambiguousFinished =
+            [item isKindOfClass:[NSDictionary class]] &&
+            LCUpdaterPersistedBoolIsTrue(
+                ((NSDictionary *)item)[@"ambiguousFinished"]);
         handoff.backupFile = backupFile;
         handoff.backupDesignation = backupDesignation;
         // Migrate pre-actual-target records: their targetVersion
@@ -1793,7 +1868,10 @@ willPerformHTTPRedirection:(NSHTTPURLResponse *)response
     // records decay: identified ones count only through the
     // grace window, unidentified ones only through the
     // protection window, completed ones not at all. A backup's
-    // own handoff always counts for its own confirmation.
+    // own handoff always counts for its own confirmation, as
+    // does an ambiguous-finished keep-0 record retained for
+    // retry (marker-relative and co-proven rules in the policy
+    // keep it from deadlocking confirmations).
     NSMutableArray<LCUpdaterPendingHandoffSummary *> *ambiguityHandoffs =
         [NSMutableArray array];
     NSMutableSet<NSString *> *backupLinkedPaths = [NSMutableSet set];
@@ -1813,6 +1891,7 @@ willPerformHTTPRedirection:(NSHTTPURLResponse *)response
         summary.targetBuild = handoff.targetBuild;
         summary.backupFile = handoff.backupFile;
         summary.backupDesignation = handoff.backupDesignation;
+        summary.ambiguousFinished = handoff.ambiguousFinished;
         if (!handoff.aliasRecorded) {
             summary.aliasKey = LCUpdaterReleaseAliasKey(
                 handoff.bundleIdentifier, handoff.sourceKey,
@@ -1838,6 +1917,11 @@ willPerformHTTPRedirection:(NSHTTPURLResponse *)response
         }
         if (!handoff.completed &&
             (backupLinked || finalScanPending ||
+             // Ambiguous-finished retry: stays in the pending
+             // set past grace so it can become eligible when
+             // its blocker decays (co-proven blockers do not
+             // block each other in the auto-delete policy).
+             handoff.ambiguousFinished ||
              LCUpdaterHandoffCountsForAmbiguity(
                  handoff.handoffDate, handoff.bundleIdentifier, now,
                  LCUpdaterPruneProtectionInterval,
@@ -2097,6 +2181,58 @@ willPerformHTTPRedirection:(NSHTTPURLResponse *)response
             LCUpdaterLog(@"Install handoff dropped (archive missing or unsafe): %@", path.lastPathComponent);
             continue;
         }
+        // Ambiguous finished keep-0 retry: proven succeeded but
+        // attribution still blocked. Retain the record (instead
+        // of discarding it at finish) until the blocker decays,
+        // then it becomes auto-delete eligible below. The flag
+        // bridges throttled scans (markers nil) and relaunches
+        // past the grace window; it only ever retains, deletion
+        // still requires fresh marker eligibility.
+        BOOL blockerStillCounts = NO;
+        for (LCUpdaterPendingHandoffSummary *summary in
+             ambiguityHandoffs) {
+            if ([summary.path isEqualToString:path]) {
+                continue;
+            }
+            if (summary.bundleIdentifier.length == 0 ||
+                (handoff.bundleIdentifier.length &&
+                 [summary.bundleIdentifier
+                     caseInsensitiveCompare:
+                         handoff.bundleIdentifier] ==
+                     NSOrderedSame)) {
+                blockerStillCounts = YES;
+                break;
+            }
+        }
+        if (markers) {
+            BOOL ambiguousNow = keep == 0 &&
+                !handoff.completed &&
+                [finishedPaths containsObject:path] &&
+                [provenPaths containsObject:path] &&
+                ![autoDeletePaths containsObject:path];
+            if (ambiguousNow != handoff.ambiguousFinished) {
+                handoff.ambiguousFinished = ambiguousNow;
+                changed = YES;
+                if (ambiguousNow) {
+                    LCUpdaterLog(@"Install finished but attribution "
+                                 @"ambiguous; retaining handoff for "
+                                 @"keep-0 retry: %@",
+                                 path.lastPathComponent);
+                }
+            }
+        }
+        BOOL ambiguousRetain =
+            LCUpdaterShouldRetainAmbiguousFinishedHandoff(
+                keep,
+                markers ? [finishedPaths containsObject:path]
+                        : handoff.ambiguousFinished,
+                markers ? [provenPaths containsObject:path]
+                        : handoff.ambiguousFinished,
+                [autoDeletePaths containsObject:path],
+                handoff.handoffDate, handoff.bundleIdentifier, now,
+                LCUpdaterPruneProtectionInterval,
+                LCUpdaterHandoffAmbiguityGraceInterval,
+                blockerStillCounts);
         if (expired &&
             !LCUpdaterExpiredHandoffFallsThrough(
                 keep, handoff.completed,
@@ -2112,7 +2248,10 @@ willPerformHTTPRedirection:(NSHTTPURLResponse *)response
             // window still creates backup ambiguity.
             // Unidentified records are never retained past the
             // protection window, and a record whose target the
-            // marker proves installed is dropped outright.
+            // marker proves installed is dropped outright —
+            // unless its keep-0 auto-delete is still blocked by
+            // ambiguity, in which case it is retained for the
+            // retry until the blocker decays.
             // Protection itself has expired. A completed handoff
             // (deferred busy delete) and a keep-0 handoff
             // confirmed after expiry fall through below instead
@@ -2137,7 +2276,8 @@ willPerformHTTPRedirection:(NSHTTPURLResponse *)response
                 [backupLinkedPaths containsObject:path],
                 sameBundleBackup,
                 [provenPaths containsObject:path],
-                finalScanPending);
+                finalScanPending,
+                ambiguousRetain);
             if (!retain) {
                 [_handoffs removeObjectForKey:path];
                 changed = YES;
@@ -2152,13 +2292,21 @@ willPerformHTTPRedirection:(NSHTTPURLResponse *)response
             }
             if (keep == 0 && [autoDeletePaths containsObject:path]) {
                 handoff.completed = YES;
+                handoff.ambiguousFinished = NO;
                 changed = YES;
                 LCUpdaterLog(@"Install handoff confirmed: %@", path.lastPathComponent);
+            } else if (ambiguousRetain) {
+                // Proven succeeded but attribution is still
+                // ambiguous: keep the record for retry instead of
+                // discarding it now and stranding the archive at
+                // keep 0. It auto-deletes once the blocker decays
+                // (or drops past grace with no blocker counting).
+                continue;
             } else {
                 // LiveContainer wrote installationDate, so it is no longer
                 // reading the IPA. Release manual protection, but retain the
-                // archive when signing failed, the keep count is non-zero, or
-                // overlapping handoffs make attribution ambiguous.
+                // archive when signing failed or the keep count is
+                // non-zero.
                 [_handoffs removeObjectForKey:path];
                 changed = YES;
                 LCUpdaterLog(@"Install finished; releasing protection and retaining archive: %@",
@@ -2300,44 +2448,52 @@ willPerformHTTPRedirection:(NSHTTPURLResponse *)response
                         item.bundleIdentifier, record.handoffDate,
                         record.forVersion, record.forBuild,
                         record.actualTarget);
+                // The earliest marker proving this record's
+                // install: the linked flow's actual target when
+                // linked, else the record's recorded actual
+                // target. Ambiguity is judged against this
+                // instant — a blocker handed off after it cannot
+                // have produced the marker, so a backup-linked
+                // handoff retained past decay no longer deadlocks
+                // a confirmation that predates it.
+                NSString *proofTargetVersion = nil;
+                NSString *proofTargetBuild = nil;
+                if (linkedMatches &&
+                    linkedSummary.targetVersion.length) {
+                    proofTargetVersion =
+                        linkedSummary.targetVersion;
+                    proofTargetBuild = linkedSummary.targetBuild;
+                } else if (record.actualTarget) {
+                    proofTargetVersion = record.forVersion;
+                    proofTargetBuild = record.forBuild;
+                }
+                NSDate *proofMarkerDate =
+                    proofTargetVersion.length
+                        ? LCUpdaterEarliestProvenMarkerDate(
+                              item.bundleIdentifier,
+                              proofTargetVersion, proofTargetBuild,
+                              record.handoffDate, markers)
+                        : nil;
                 // Ambiguity for this record: another still-counted
                 // handoff for the bundle that could have produced
                 // the same marker (same or unknown target), or an
                 // unidentified one. A sibling flow to a different
-                // target version/build does not block this record.
+                // target version/build does not block this record,
+                // and neither does a blocker handed off after the
+                // proving marker.
                 BOOL ambiguous = NO;
                 for (LCUpdaterPendingHandoffSummary *summary in
                      ambiguityHandoffs) {
-                    if (linkedMatches && summary == linkedSummary) {
-                        continue;
-                    }
-                    if (!summary.bundleIdentifier.length) {
-                        if (![backupLinkedPaths
-                                containsObject:summary.path]) {
-                            ambiguous = YES;
-                        }
-                        continue;
-                    }
-                    if ([summary.bundleIdentifier
-                            caseInsensitiveCompare:
-                                item.bundleIdentifier] !=
-                        NSOrderedSame) {
-                        continue;
-                    }
-                    BOOL sameTarget =
-                        !record.actualTarget ||
-                        !summary.targetVersion.length ||
-                        !record.forVersion.length ||
-                        ([summary.targetVersion
-                             caseInsensitiveCompare:
-                                 record.forVersion] ==
-                             NSOrderedSame &&
-                         (!summary.targetBuild.length ||
-                          !record.forBuild.length ||
-                          [summary.targetBuild
-                              isEqualToString:record.forBuild]));
-                    if (sameTarget) {
+                    if (LCUpdaterHandoffCreatesBackupAmbiguity(
+                            summary, item.bundleIdentifier,
+                            record.forVersion, record.forBuild,
+                            record.actualTarget, proofMarkerDate,
+                            linkedMatches &&
+                                summary == linkedSummary,
+                            [backupLinkedPaths
+                                containsObject:summary.path])) {
                         ambiguous = YES;
+                        break;
                     }
                 }
                 BOOL confirmed = linkedMatches &&
@@ -2353,27 +2509,9 @@ willPerformHTTPRedirection:(NSHTTPURLResponse *)response
                     // recorded actual target there is no direct
                     // proof (fail closed).
                     if (record.actualTarget &&
-                        record.forVersion.length) {
-                        for (LCUpdaterInstalledAppMarker *marker in
-                             markers) {
-                            if (marker.installationSucceeded &&
-                                marker.installationDate &&
-                                [marker.installationDate
-                                    compare:record.handoffDate] !=
-                                    NSOrderedAscending &&
-                                [marker.bundleIdentifier
-                                    caseInsensitiveCompare:
-                                        item.bundleIdentifier] ==
-                                    NSOrderedSame &&
-                                LCUpdaterMarkerMatchesTargetVersion(
-                                    record.forVersion,
-                                    record.forBuild,
-                                    marker.installedVersion,
-                                    marker.installedBuild)) {
-                                confirmed = YES;
-                                break;
-                            }
-                        }
+                        record.forVersion.length &&
+                        proofMarkerDate) {
+                        confirmed = YES;
                     }
                 }
                 if (!superseded && (!confirmed || ambiguous)) {
@@ -2483,6 +2621,9 @@ willPerformHTTPRedirection:(NSHTTPURLResponse *)response
         NSTimeInterval age =
             [now timeIntervalSinceDate:handoff.handoffDate];
         if ([handoff.protectionExpiry timeIntervalSinceDate:now] > 0 ||
+            // Ambiguous finished keep-0 retry: keep reconciling
+            // until the blocker decays and it auto-deletes.
+            (keep == 0 && handoff.ambiguousFinished) ||
             // Retained past expiry: alias recording, keep-0
             // auto-delete through the grace window, or the
             // final boundary marker scan still owed.

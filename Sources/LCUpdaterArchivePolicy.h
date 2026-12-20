@@ -185,6 +185,12 @@ FOUNDATION_EXPORT BOOL LCUpdaterInstalledBundleIsUsable(
 /// handoff stamped, when it designated a backup.
 @property (nonatomic, copy, nullable) NSString *backupFile;
 @property (nonatomic, copy, nullable) NSString *backupDesignation;
+/// Finished + proven succeeded but keep-0 auto-delete was
+/// blocked by ambiguity on a previous reconcile; retained for
+/// retry. A co-proven blocker (same bundle, target matching
+/// the same proving marker) does not block auto-deletion:
+/// both archives are copies of the proven installed version.
+@property (nonatomic, assign) BOOL ambiguousFinished;
 + (instancetype)summaryWithPath:(NSString *)path
                bundleIdentifier:(nullable NSString *)bundleIdentifier
                     handoffDate:(NSDate *)handoffDate;
@@ -249,10 +255,54 @@ FOUNDATION_EXPORT NSSet<NSString *> *LCUpdaterFinishedHandoffPaths(
 /// A pending handoff without a bundle identifier cannot be matched to an app
 /// and could belong to any bundle, so it suppresses auto-deletion for every
 /// identified handoff until that ambiguity is gone.
+/// Ambiguity is marker-relative: a blocker handed off AFTER the
+/// proving marker's installationDate cannot have produced that
+/// marker, so it does not suppress auto-deletion (a backup-linked
+/// blocker retained past its decay window must not deadlock a
+/// confirmation that predates it). A blocker handed off at or
+/// before the marker still blocks, unless it is itself a
+/// retained ambiguous-finished handoff co-proven by the same
+/// marker (same bundle, target matching): two proven copies of
+/// the installed version must not block each other forever.
+/// Any one unblocked proving marker makes the handoff eligible.
 /// For a unique handoff, both completion and verified usability are required.
 FOUNDATION_EXPORT NSSet<NSString *> *LCUpdaterAutoDeleteHandoffPaths(
     NSArray<LCUpdaterPendingHandoffSummary *> *pending,
     NSArray<LCUpdaterInstalledAppMarker *> *markers);
+
+/// Earliest installationDate of a succeeded marker for the bundle
+/// matching the recorded actual target, at or after `notBefore`
+/// (any date when nil). Nil when no marker proves the target.
+/// This is the proof instant ambiguity is judged against: a
+/// blocker handed off after it cannot have produced the proof.
+FOUNDATION_EXPORT NSDate * _Nullable
+LCUpdaterEarliestProvenMarkerDate(
+    NSString * _Nullable bundleIdentifier,
+    NSString * _Nullable targetVersion,
+    NSString * _Nullable targetBuild,
+    NSDate * _Nullable notBefore,
+    NSArray<LCUpdaterInstalledAppMarker *> *markers);
+
+/// YES when `summary` makes a backup designation record's
+/// confirmation ambiguous: another still-counted handoff for the
+/// bundle that could have produced the same marker (same or
+/// unknown target; any target while the record's target is only
+/// the declared tag), or an unidentified one that is not itself
+/// backup-linked. The record's own linked flow never blocks, and
+/// neither does a blocker handed off after `proofMarkerDate`
+/// (the earliest marker proving this record's install): it
+/// cannot have produced that marker, however long its own
+/// retention lasts. A nil proof date keeps the conservative
+/// time-blind behaviour.
+FOUNDATION_EXPORT BOOL LCUpdaterHandoffCreatesBackupAmbiguity(
+    LCUpdaterPendingHandoffSummary * _Nullable summary,
+    NSString * _Nullable backupBundleIdentifier,
+    NSString * _Nullable recordTargetVersion,
+    NSString * _Nullable recordTargetBuild,
+    BOOL targetIsActual,
+    NSDate * _Nullable proofMarkerDate,
+    BOOL summaryIsLinkedFlow,
+    BOOL summaryBackupLinked);
 
 /// Automatic post-install deletion is only allowed for keep count 0 after a
 /// confirmed successful install, and only when the file is not currently
@@ -353,6 +403,53 @@ FOUNDATION_EXPORT BOOL LCUpdaterExpiredHandoffFallsThrough(
     BOOL completed,
     BOOL autoDeleteEligible);
 
+/// YES when a finished keep-0 handoff whose success is proven
+/// (`provenSucceeded`: a succeeded marker matches its recorded
+/// actual target) but not yet uniquely attributable
+/// (`autoDeleteEligible` NO) is retained for retry instead of
+/// being discarded at finish: while it is inside its protection
+/// + grace window, or while a blocker still counts toward its
+/// ambiguity (`blockerStillCounts`, decay-filtered by the
+/// caller). When the blocker decays the handoff becomes
+/// eligible and auto-deletes; when neither holds the record is
+/// dropped and the archive retained for manual deletion.
+/// Signing-failed finishes (`provenSucceeded` NO) and keep
+/// counts above 0 are never retained this way.
+FOUNDATION_EXPORT BOOL
+LCUpdaterShouldRetainAmbiguousFinishedHandoff(
+    NSUInteger keepCount,
+    BOOL finished,
+    BOOL provenSucceeded,
+    BOOL autoDeleteEligible,
+    NSDate * _Nullable handoffDate,
+    NSString * _Nullable bundleIdentifier,
+    NSDate *now,
+    NSTimeInterval protectionInterval,
+    NSTimeInterval graceInterval,
+    BOOL blockerStillCounts);
+
+/// YES when a handoff record still protects its archive file
+/// from a same-slot re-download commit overwriting it: the
+/// record is completed (keep-0 delete deferred/pending, so the
+/// old record would delete the new bytes), backup-linked (its
+/// content is the update a flagged backup's confirmation reads),
+/// owed a final boundary marker scan, retained as an ambiguous
+/// finished keep-0 handoff awaiting blocker decay, or still
+/// inside its ambiguity window (protection, plus grace when
+/// identified). Protection ends only when the record itself is
+/// dropped or decays past every one of these.
+FOUNDATION_EXPORT BOOL
+LCUpdaterHandoffProtectsCommitDestination(
+    NSDate * _Nullable handoffDate,
+    NSString * _Nullable bundleIdentifier,
+    NSDate *now,
+    NSTimeInterval protectionInterval,
+    NSTimeInterval graceInterval,
+    BOOL completed,
+    BOOL backupLinked,
+    BOOL finalScanPending,
+    BOOL ambiguousFinished);
+
 /// YES when an expired handoff record is retained past its
 /// protection window: it is not proven installed, and either an
 /// alias recording is still pending, it is a flagged backup's
@@ -361,7 +458,12 @@ FOUNDATION_EXPORT BOOL LCUpdaterExpiredHandoffFallsThrough(
 /// auto-delete; protection itself stays expired), an identified
 /// handoff inside the grace window shares a bundle with a
 /// flagged backup, or a final marker scan after the window
-/// boundary is still owed (`finalScanPending`).
+/// boundary is still owed (`finalScanPending`). A proven
+/// keep-0 handoff whose auto-delete is still blocked by
+/// ambiguity (`ambiguousAutoDeletePending`, bounded by
+/// LCUpdaterShouldRetainAmbiguousFinishedHandoff) is retained
+/// despite being proven: dropping it would strand the archive
+/// the retry is meant to delete.
 FOUNDATION_EXPORT BOOL LCUpdaterShouldRetainExpiredHandoff(
     NSDate * _Nullable handoffDate,
     NSString * _Nullable bundleIdentifier,
@@ -373,7 +475,8 @@ FOUNDATION_EXPORT BOOL LCUpdaterShouldRetainExpiredHandoff(
     BOOL backupLinked,
     BOOL sameBundleBackup,
     BOOL provenInstalled,
-    BOOL finalScanPending);
+    BOOL finalScanPending,
+    BOOL ambiguousAutoDeletePending);
 
 /// YES when a handoff is owed one final marker scan: it was
 /// eligible for alias recording and/or keep-0 auto-delete

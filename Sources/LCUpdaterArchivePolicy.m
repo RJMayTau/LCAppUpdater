@@ -995,6 +995,16 @@ LCUpdaterPendingHandoffsByBundle(NSArray<LCUpdaterPendingHandoffSummary *> *pend
     return groups;
 }
 
+static BOOL LCUpdaterMarkerBundleMatches(
+    LCUpdaterInstalledAppMarker *marker, NSString *bundleIdentifier) {
+    NSString *expected = LCUpdaterTrimmedBundleID(bundleIdentifier);
+    NSString *observed =
+        LCUpdaterTrimmedBundleID(marker.bundleIdentifier);
+    return expected.length > 0 && observed.length > 0 &&
+        [observed caseInsensitiveCompare:expected] ==
+            NSOrderedSame;
+}
+
 NSSet<NSString *> *LCUpdaterFinishedHandoffPaths(
     NSArray<LCUpdaterPendingHandoffSummary *> *pending,
     NSArray<LCUpdaterInstalledAppMarker *> *markers) {
@@ -1015,26 +1025,154 @@ NSSet<NSString *> *LCUpdaterAutoDeleteHandoffPaths(
     NSArray<LCUpdaterPendingHandoffSummary *> *pending,
     NSArray<LCUpdaterInstalledAppMarker *> *markers) {
     NSMutableSet<NSString *> *paths = [NSMutableSet set];
-    for (LCUpdaterPendingHandoffSummary *summary in pending) {
-        if (summary.path.length > 0 && summary.bundleIdentifier.length == 0 && summary.handoffDate) {
-            // A bundle-less pending handoff cannot be attributed to an app.
-            // Until it expires or finishes, every identified handoff is
-            // ambiguous and must be retained for manual deletion/retry.
-            return [paths copy];
-        }
-    }
-    NSDictionary<NSString *, NSArray<LCUpdaterPendingHandoffSummary *> *> *groups =
-        LCUpdaterPendingHandoffsByBundle(pending);
-    for (NSArray<LCUpdaterPendingHandoffSummary *> *group in groups.allValues) {
-        if (group.count != 1) {
+    for (LCUpdaterPendingHandoffSummary *summary in pending ?: @[]) {
+        if (summary.path.length == 0 ||
+            summary.bundleIdentifier.length == 0 ||
+            !summary.handoffDate) {
             continue;
         }
-        LCUpdaterPendingHandoffSummary *summary = group.firstObject;
-        if (LCUpdaterInstallHandoffMatches(summary.bundleIdentifier, summary.handoffDate, markers, YES, summary.targetVersion, summary.targetBuild, YES)) {
-            [paths addObject:summary.path];
+        // Every marker that proves this handoff: succeeded,
+        // exact actual target, installed at or after the
+        // handoff. Any ONE proof no blocker could have produced
+        // makes the handoff eligible. A blocker is another
+        // same-bundle (case-insensitive) handoff, or a
+        // bundle-less one that could belong to any bundle,
+        // handed off at or before that marker: a blocker handed
+        // off after the marker cannot have produced it, so a
+        // later (e.g. backup-linked, undecayed) handoff never
+        // deadlocks a confirmation that predates it.
+        for (LCUpdaterInstalledAppMarker *proof in markers ?: @[]) {
+            if (!proof.installationSucceeded ||
+                !proof.installationDate ||
+                [proof.installationDate
+                    compare:summary.handoffDate] ==
+                    NSOrderedAscending ||
+                !LCUpdaterMarkerBundleMatches(
+                    proof, summary.bundleIdentifier) ||
+                !LCUpdaterMarkerMatchesTargetVersion(
+                    summary.targetVersion, summary.targetBuild,
+                    proof.installedVersion,
+                    proof.installedBuild)) {
+                continue;
+            }
+            BOOL blocked = NO;
+            for (LCUpdaterPendingHandoffSummary *other in pending) {
+                if (other == summary ||
+                    other.path.length == 0 ||
+                    !other.handoffDate ||
+                    [other.handoffDate
+                        compare:proof.installationDate] ==
+                        NSOrderedDescending) {
+                    continue;
+                }
+                if (other.bundleIdentifier.length == 0 ||
+                    [other.bundleIdentifier
+                        caseInsensitiveCompare:
+                            summary.bundleIdentifier] ==
+                        NSOrderedSame) {
+                    // Co-proven retained blocker: itself finished
+                    // and proven by this same marker, so both
+                    // archives are copies of the installed
+                    // version and keep 0 deletes both instead of
+                    // each blocking the other past grace.
+                    if (other.ambiguousFinished &&
+                        LCUpdaterMarkerBundleMatches(
+                            proof, other.bundleIdentifier) &&
+                        LCUpdaterMarkerMatchesTargetVersion(
+                            other.targetVersion, other.targetBuild,
+                            proof.installedVersion,
+                            proof.installedBuild)) {
+                        continue;
+                    }
+                    blocked = YES;
+                    break;
+                }
+            }
+            if (!blocked) {
+                [paths addObject:summary.path];
+                break;
+            }
         }
     }
     return [paths copy];
+}
+
+NSDate *LCUpdaterEarliestProvenMarkerDate(
+    NSString *bundleIdentifier,
+    NSString *targetVersion,
+    NSString *targetBuild,
+    NSDate *notBefore,
+    NSArray<LCUpdaterInstalledAppMarker *> *markers) {
+    NSDate *earliest = nil;
+    for (LCUpdaterInstalledAppMarker *marker in markers ?: @[]) {
+        if (!marker.installationSucceeded ||
+            !marker.installationDate ||
+            (notBefore &&
+             [marker.installationDate compare:notBefore] ==
+                 NSOrderedAscending) ||
+            !LCUpdaterMarkerBundleMatches(
+                marker, bundleIdentifier) ||
+            !LCUpdaterMarkerMatchesTargetVersion(
+                targetVersion, targetBuild,
+                marker.installedVersion, marker.installedBuild)) {
+            continue;
+        }
+        if (!earliest ||
+            [marker.installationDate compare:earliest] ==
+                NSOrderedAscending) {
+            earliest = marker.installationDate;
+        }
+    }
+    return earliest;
+}
+
+BOOL LCUpdaterHandoffCreatesBackupAmbiguity(
+    LCUpdaterPendingHandoffSummary *summary,
+    NSString *backupBundleIdentifier,
+    NSString *recordTargetVersion,
+    NSString *recordTargetBuild,
+    BOOL targetIsActual,
+    NSDate *proofMarkerDate,
+    BOOL summaryIsLinkedFlow,
+    BOOL summaryBackupLinked) {
+    if (!summary || !summary.handoffDate || summaryIsLinkedFlow) {
+        return NO;
+    }
+    if (proofMarkerDate &&
+        [summary.handoffDate compare:proofMarkerDate] ==
+            NSOrderedDescending) {
+        // Handed off after the marker that proves this record's
+        // install: it cannot have produced that marker, however
+        // long its own (backup-linked) retention lasts.
+        return NO;
+    }
+    if (summary.bundleIdentifier.length == 0) {
+        // Unidentified: could belong to any bundle, unless it is
+        // itself a flagged backup's handoff.
+        return !summaryBackupLinked;
+    }
+    NSString *backupBundle =
+        LCUpdaterTrimmedBundleID(backupBundleIdentifier);
+    if (backupBundle.length == 0 ||
+        [summary.bundleIdentifier
+            caseInsensitiveCompare:backupBundle] !=
+            NSOrderedSame) {
+        return NO;
+    }
+    // A sibling flow to a different target version/build does
+    // not block this record; an unknown target on either side,
+    // or a record target that is only the declared tag, could
+    // still be this install.
+    return !targetIsActual ||
+        summary.targetVersion.length == 0 ||
+        recordTargetVersion.length == 0 ||
+        ([summary.targetVersion
+             caseInsensitiveCompare:recordTargetVersion] ==
+             NSOrderedSame &&
+         (summary.targetBuild.length == 0 ||
+          recordTargetBuild.length == 0 ||
+          [summary.targetBuild
+              isEqualToString:recordTargetBuild]));
 }
 
 BOOL LCUpdaterHandoffCountsForAmbiguity(
@@ -1076,16 +1214,6 @@ NSSet<NSString *> *LCUpdaterHandoffPathsProvenInstalledByMarkers(
         }
     }
     return [paths copy];
-}
-
-static BOOL LCUpdaterMarkerBundleMatches(
-    LCUpdaterInstalledAppMarker *marker, NSString *bundleIdentifier) {
-    NSString *expected = LCUpdaterTrimmedBundleID(bundleIdentifier);
-    NSString *observed =
-        LCUpdaterTrimmedBundleID(marker.bundleIdentifier);
-    return expected.length > 0 && observed.length > 0 &&
-        [observed caseInsensitiveCompare:expected] ==
-            NSOrderedSame;
 }
 
 NSSet<NSString *> *LCUpdaterUniquelyProvenHandoffPaths(
@@ -1293,6 +1421,59 @@ BOOL LCUpdaterHandoffFinalMarkerScanPending(
             NSOrderedAscending;
 }
 
+BOOL LCUpdaterShouldRetainAmbiguousFinishedHandoff(
+    NSUInteger keepCount,
+    BOOL finished,
+    BOOL provenSucceeded,
+    BOOL autoDeleteEligible,
+    NSDate *handoffDate,
+    NSString *bundleIdentifier,
+    NSDate *now,
+    NSTimeInterval protectionInterval,
+    NSTimeInterval graceInterval,
+    BOOL blockerStillCounts) {
+    if (keepCount != 0 || !finished || !provenSucceeded ||
+        autoDeleteEligible || !handoffDate || !now ||
+        LCUpdaterTrimmedBundleID(bundleIdentifier).length == 0) {
+        return NO;
+    }
+    // Retry while the blocker could still decay: inside this
+    // handoff's own protection + grace window, or for as long
+    // as a decay-filtered blocker still counts (a backup-linked
+    // blocker handed off before the marker resolves only with
+    // its backup). Past both, the record drops and the archive
+    // is retained for manual deletion.
+    return blockerStillCounts ||
+        LCUpdaterHandoffCountsForAmbiguity(
+            handoffDate, bundleIdentifier, now,
+            protectionInterval, graceInterval);
+}
+
+BOOL LCUpdaterHandoffProtectsCommitDestination(
+    NSDate *handoffDate,
+    NSString *bundleIdentifier,
+    NSDate *now,
+    NSTimeInterval protectionInterval,
+    NSTimeInterval graceInterval,
+    BOOL completed,
+    BOOL backupLinked,
+    BOOL finalScanPending,
+    BOOL ambiguousFinished) {
+    if (completed || backupLinked || finalScanPending ||
+        ambiguousFinished) {
+        // A retained record still acts on this exact path: a
+        // completed record's deferred keep-0 delete, a
+        // backup-linked record's confirmation reading the update
+        // archive, a final boundary scan, or an ambiguous
+        // finished record's retry delete would all hit the new
+        // bytes a same-slot re-download committed over it.
+        return YES;
+    }
+    return LCUpdaterHandoffCountsForAmbiguity(
+        handoffDate, bundleIdentifier, now,
+        protectionInterval, graceInterval);
+}
+
 BOOL LCUpdaterShouldRetainExpiredHandoff(
     NSDate *handoffDate,
     NSString *bundleIdentifier,
@@ -1304,7 +1485,15 @@ BOOL LCUpdaterShouldRetainExpiredHandoff(
     BOOL backupLinked,
     BOOL sameBundleBackup,
     BOOL provenInstalled,
-    BOOL finalScanPending) {
+    BOOL finalScanPending,
+    BOOL ambiguousAutoDeletePending) {
+    if (ambiguousAutoDeletePending) {
+        // Proven installed but keep-0 auto-delete still blocked
+        // by ambiguity: retain for the retry (bounded by
+        // LCUpdaterShouldRetainAmbiguousFinishedHandoff) instead
+        // of stranding the archive.
+        return YES;
+    }
     if (provenInstalled) {
         // The marker proves the target installed; the record no
         // longer creates ambiguity and is dropped outright.

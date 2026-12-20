@@ -63,11 +63,43 @@ int main(void){@autoreleasepool{
  CHECK(LCUpdaterDeclaredSizeMismatch(@0,179000000)==NO);
  CHECK(LCUpdaterDeclaredSizeMismatch(@171.5,179000000)==NO);
  CHECK(LCUpdaterDeclaredSizeMismatch(@171000000,0)==NO);
+ // Tag != actual version/build warns and may proceed even
+ // strict (backup/rollback); bundle mismatch/unreadable block.
  CHECK(LCUpdaterIPAIdentityCheck(ident,@"com.example.app",@"1.2.4",nil,NO)==LCUpdaterIPAIdentityWarning);
- CHECK(LCUpdaterIPAIdentityCheck(ident,@"com.example.app",@"1.2.4",nil,YES)==LCUpdaterIPAIdentityBlocked);
- CHECK(LCUpdaterIPAIdentityCheck(ident,@"com.example.app",@"1.2.3",@"46",YES)==LCUpdaterIPAIdentityBlocked);
+ CHECK(LCUpdaterIPAIdentityCheck(ident,@"com.example.app",@"1.2.4",nil,YES)==LCUpdaterIPAIdentityWarning);
+ CHECK(LCUpdaterIPAIdentityCheck(ident,@"com.example.app",@"1.2.3",@"46",YES)==LCUpdaterIPAIdentityWarning);
  CHECK(LCUpdaterIPAIdentityCheck(nil,@"com.example.app",@"1.2.3",nil,NO)==LCUpdaterIPAIdentityWarning);
  CHECK(LCUpdaterIPAIdentityCheck(nil,@"com.example.app",@"1.2.3",nil,YES)==LCUpdaterIPAIdentityBlocked);
+ LCUpdaterIPAInfo *noBundle=[[LCUpdaterIPAInfo alloc]init];
+ noBundle.version=@"1.2.3"; noBundle.buildVersion=@"45";
+ CHECK(LCUpdaterIPAIdentityCheck(noBundle,@"com.example.app",@"1.2.3",nil,YES)==LCUpdaterIPAIdentityBlocked);
+ CHECK(LCUpdaterIPAIdentityCheck(noBundle,@"com.example.app",@"1.2.3",nil,NO)==LCUpdaterIPAIdentityWarning);
+ // Direction safety (strict, installed 1.2.2): update to a
+ // newer actual under a mismatched tag warns; an "update"
+ // whose actual downgrades below installed blocks; rollback
+ // to an older actual warns; a "rollback" whose actual is
+ // newer than installed blocks; same-version reinstall and
+ // unknown installed only warn; ordinary never blocks.
+ LCUpdaterIPAInfo *actualNewer=[[LCUpdaterIPAInfo alloc]init];
+ actualNewer.bundleIdentifier=@"com.example.app"; actualNewer.version=@"1.2.5"; actualNewer.buildVersion=@"50";
+ CHECK(LCUpdaterIPAIdentityCheckWithInstalled(actualNewer,@"com.example.app",@"1.2.4",nil,YES,@"1.2.2",@"40")==LCUpdaterIPAIdentityWarning);
+ LCUpdaterIPAInfo *actualOlder=[[LCUpdaterIPAInfo alloc]init];
+ actualOlder.bundleIdentifier=@"com.example.app"; actualOlder.version=@"1.2.1"; actualOlder.buildVersion=@"39";
+ CHECK(LCUpdaterIPAIdentityCheckWithInstalled(actualOlder,@"com.example.app",@"1.2.4",nil,YES,@"1.2.2",@"40")==LCUpdaterIPAIdentityBlocked);
+ CHECK(LCUpdaterIPAIdentityCheckWithInstalled(actualOlder,@"com.example.app",@"1.2.4",nil,NO,@"1.2.2",@"40")==LCUpdaterIPAIdentityWarning);
+ CHECK(LCUpdaterIPAIdentityCheckWithInstalled(actualOlder,@"com.example.app",@"1.2.0",nil,YES,@"1.2.2",@"40")==LCUpdaterIPAIdentityWarning);
+ CHECK(LCUpdaterIPAIdentityCheckWithInstalled(actualNewer,@"com.example.app",@"1.2.0",nil,YES,@"1.2.2",@"40")==LCUpdaterIPAIdentityBlocked);
+ CHECK(LCUpdaterIPAIdentityCheckWithInstalled(ident,@"com.example.app",@"1.2.4",nil,YES,@"1.2.3",@"45")==LCUpdaterIPAIdentityWarning);
+ CHECK(LCUpdaterIPAIdentityCheckWithInstalled(actualOlder,@"com.example.app",@"1.2.4",nil,YES,nil,nil)==LCUpdaterIPAIdentityWarning);
+ CHECK(LCUpdaterIPAIdentityCheckWithInstalled(actualOlder,@"com.example.app",@"1.2.4",nil,YES,@"1.2.2 (40)",nil)==LCUpdaterIPAIdentityBlocked);
+ // Build-only direction: declared build newer than installed,
+ // actual build older, blocks; actual build newer warns.
+ LCUpdaterIPAInfo *buildOlder=[[LCUpdaterIPAInfo alloc]init];
+ buildOlder.bundleIdentifier=@"com.example.app"; buildOlder.version=@"1.2.3"; buildOlder.buildVersion=@"44";
+ CHECK(LCUpdaterIPAIdentityCheckWithInstalled(buildOlder,@"com.example.app",@"1.2.3",@"46",YES,@"1.2.3",@"45")==LCUpdaterIPAIdentityBlocked);
+ LCUpdaterIPAInfo *buildNewer=[[LCUpdaterIPAInfo alloc]init];
+ buildNewer.bundleIdentifier=@"com.example.app"; buildNewer.version=@"1.2.3"; buildNewer.buildVersion=@"47";
+ CHECK(LCUpdaterIPAIdentityCheckWithInstalled(buildNewer,@"com.example.app",@"1.2.3",@"46",YES,@"1.2.3",@"45")==LCUpdaterIPAIdentityWarning);
  if(fails){NSLog(@"%d failures",fails);return 1;}
  NSLog(@"speed/ipa tests passed");return 0;
 }}

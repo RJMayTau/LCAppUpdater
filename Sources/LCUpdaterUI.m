@@ -3708,6 +3708,7 @@ static void LCUpdaterConfirmInstallQueued(UIViewController *host, BOOL queued,
                                     NSString * _Nullable declaredBuild,
                                     NSNumber * _Nullable declaredSize,
                                     BOOL strictIdentity,
+                                    NSString * _Nullable installedBuild,
                                     void (^onConfirm)(NSString * _Nullable actualBundleIdentifier),
                                     void (^ _Nullable onCancel)(void)) {
     NSMutableArray<NSString *> *meta = [NSMutableArray array];
@@ -3761,16 +3762,19 @@ static void LCUpdaterConfirmInstallQueued(UIViewController *host, BOOL queued,
                 NSMutableArray<NSString *> *lines = [NSMutableArray array];
                 // Clean version/build compared separately: a
                 // build-carrying install no longer false-warns.
-                // Bundle/version/build mismatch blocks only
-                // rollback and backup-guarded installs; an
-                // ordinary install warns here (declared vs
-                // actual) and proceeds on confirm.
+                // A version/build mismatch against the declared
+                // tag warns here (declared vs actual) and
+                // proceeds on confirm, even rollback/backup-
+                // guarded; strict blocks only a bundle mismatch,
+                // an unreadable IPA, or a direction inversion
+                // against the installed version.
                 LCUpdaterIPAIdentityVerdict verdict =
-                    LCUpdaterIPAIdentityCheck(
+                    LCUpdaterIPAIdentityCheckWithInstalled(
                         info, expectedBundleIdentifier,
                         declaredVersion.length ? declaredVersion
                                                : toVersion,
-                        declaredBuild, strictIdentity);
+                        declaredBuild, strictIdentity,
+                        fromVersion, installedBuild);
                 actualBundleIdentifier =
                     info.bundleIdentifier.length
                         ? info.bundleIdentifier : nil;
@@ -3853,13 +3857,14 @@ static void LCUpdaterConfirmInstall(UIViewController *host,
                                     NSString * _Nullable declaredBuild,
                                     NSNumber * _Nullable declaredSize,
                                     BOOL strictIdentity,
+                                    NSString * _Nullable installedBuild,
                                     void (^onConfirm)(NSString * _Nullable actualBundleIdentifier),
                                     void (^ _Nullable onCancel)(void)) {
     LCUpdaterConfirmInstallQueued(host, NO, appName, fromVersion, toVersion,
         version, sourceIdentity, confirmTitle, iconURL, iconImage, ipaPath,
         expectedBundleIdentifier, backupStatus, backupStatusWarning,
         declaredVersion, declaredBuild, declaredSize, strictIdentity,
-        onConfirm, onCancel);
+        installedBuild, onConfirm, onCancel);
 }
 
 static void LCUpdaterDownloadThenInstall(UIViewController *host,
@@ -5175,7 +5180,7 @@ static void LCUpdaterPresentPersistedPendingOutcome(
         LCUpdaterConfirmInstallQueued(host, YES, appName, nil,
             version, nil, nil,
             LCLocalized(@"Install"), nil, nil, archivePath,
-            bundleIdentifier, nil, NO, version, nil, nil, NO,
+            bundleIdentifier, nil, NO, version, nil, nil, NO, nil,
             ^(NSString *actualBundleIdentifier) {
                 NSString *handoffBundle =
                     actualBundleIdentifier.length
@@ -5458,9 +5463,13 @@ static void LCUpdaterDownloadThenInstallAttempt(
         }, nil);
     };
     // Strict identity when a backup guards this install or the
-    // download itself is a rollback: a version/build mismatch
-    // blocks instead of warning, on both the confirm sheet and
-    // the no-confirmation check, fresh and archived alike.
+    // download itself is a rollback: a bundle mismatch or an
+    // unreadable IPA blocks, on both the confirm sheet and the
+    // no-confirmation check, fresh and archived alike. A
+    // version/build mismatch against the declared tag only
+    // warns (direction inversion against the installed version
+    // aside), so a mis-tagged release can still install or
+    // roll back after the user confirms the actual version.
     BOOL (^strictIdentity)(void) = ^BOOL {
         return state.backupPath.length > 0 ||
             state.isRollbackDownload;
@@ -5652,6 +5661,7 @@ static void LCUpdaterDownloadThenInstallAttempt(
                                             confirmTitle, iconURL, iconImage, fileURL.path, bundleIdentifier,
                                             state.backupStatus, state.backupStatusWarning,
                                             version.version, version.buildVersion, version.size, strictIdentity(),
+                                    state.fromBuildVersion,
                                             ^(NSString *actualBundleIdentifier) {
                                                 handoff(actualBundleIdentifier);
                                             }, ^{
@@ -5669,11 +5679,13 @@ static void LCUpdaterDownloadThenInstallAttempt(
                                 return;
                             }
                             LCUpdaterIPAIdentityVerdict verdict =
-                                LCUpdaterIPAIdentityCheck(
+                                LCUpdaterIPAIdentityCheckWithInstalled(
                                     info, bundleIdentifier,
                                     version.version,
                                     version.buildVersion,
-                                    strictIdentity());
+                                    strictIdentity(),
+                                    fromVersion,
+                                    state.fromBuildVersion);
                             BOOL sizeMismatch = info &&
                                 LCUpdaterDeclaredSizeMismatch(
                                     LCUpdaterNormalizedDeclaredSize(version.size),
@@ -5799,6 +5811,7 @@ static void LCUpdaterDownloadThenInstallAttempt(
                                     confirmTitle, iconURL, iconImage, archived.path, bundleIdentifier,
                                     state.backupStatus, state.backupStatusWarning,
                                     version.version, version.buildVersion, version.size, strictIdentity(),
+                                    state.fromBuildVersion,
                                     ^(NSString *actualBundleIdentifier) {
                                         installArchived(actualBundleIdentifier);
                                     }, ^{
@@ -5860,11 +5873,13 @@ static void LCUpdaterDownloadThenInstallAttempt(
                                 return;
                             }
                             LCUpdaterIPAIdentityVerdict verdict =
-                                LCUpdaterIPAIdentityCheck(
+                                LCUpdaterIPAIdentityCheckWithInstalled(
                                     info, bundleIdentifier,
                                     version.version,
                                     version.buildVersion,
-                                    strictIdentity());
+                                    strictIdentity(),
+                                    fromVersion,
+                                    state.fromBuildVersion);
                             BOOL sizeMismatch = info &&
                                 LCUpdaterDeclaredSizeMismatch(
                                     LCUpdaterNormalizedDeclaredSize(version.size),
@@ -11283,8 +11298,10 @@ static void LCUpdaterInstallArchivedIPA(
     // Ordinary Downloads install warns on bundle/version/size
     // mismatch (declared vs actual on the card) and hands off
     // with the actual bundle ID; rollback/backup-guarded stays
-    // strict. Recorded actual size/SHA verification below is
-    // integrity and stays strict.
+    // strict for bundle/unreadable/direction inversion, while
+    // a version tag mismatch only warns. Recorded actual
+    // size/SHA verification below is integrity and stays
+    // strict.
     LCUpdaterConfirmInstall(host, archived.appName, installedVersion,
         archived.version, nil, nil,
         rollback ? LCLocalized(@"Roll Back") : LCLocalized(@"Install"),
@@ -11292,7 +11309,7 @@ static void LCUpdaterInstallArchivedIPA(
         backupStatus, backupWarning,
         archivedCleanVersion ?: archived.version, archived.buildVersion,
         LCSafeNumber(archiveEntry[@"declaredSize"]),
-        rollback || backupPath.length > 0,
+        rollback || backupPath.length > 0, installedBuild,
         ^(NSString *actualBundleIdentifier) {
         UIViewController *controller = weakHost;
         if (!controller) {
