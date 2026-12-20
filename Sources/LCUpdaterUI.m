@@ -4801,6 +4801,17 @@ static NSString *LCUpdaterFallbackDownloadKeyForVersion(
         ?: url.absoluteString ?: @"";
 }
 
+/// Asset identity for release-alias recording: the canonical
+/// download URL only (credential/query text hashed by the
+/// canonical form). Nil when the URL cannot be canonicalized —
+/// alias recording then fails closed instead of persisting a
+/// raw, possibly signed, URL.
+static NSString *LCUpdaterAliasAssetKeyForVersion(
+    LCSourceVersion *version, LCUpdaterDownloadURLPolicyResult *policy) {
+    NSURL *url = policy.resolvedURL ?: version.downloadURL;
+    return LCUpdaterCanonicalArchiveURLString(url);
+}
+
 /// Next fallback listing for a failed download, or nil. Candidates
 /// come from the CURRENT snapshot's library at failure time (not
 /// captured when the download started), so a source disabled, or
@@ -5146,7 +5157,15 @@ static void LCUpdaterSweepExpiredPendingOutcomes(void) {
 static void LCUpdaterPresentPersistedPendingOutcome(
     NSDictionary *record) {
     NSString *appName = record[@"appName"];
+    // Display version (absoluteVersion/asset suffix) for the
+    // card only; the handoff's declared version is the true
+    // source-declared one persisted in the record. Legacy
+    // records without it hand off with no declared version
+    // (alias recording fails closed) instead of recording the
+    // display string as declared.
     NSString *version = record[@"version"];
+    NSString *declaredVersion =
+        LCUpdaterPendingOutcomeDeclaredVersion(record);
     NSString *bundleIdentifier = record[@"bundleIdentifier"];
     NSString *archivePath = record[@"archivePath"];
     BOOL success = [record[@"success"] boolValue];
@@ -5164,9 +5183,13 @@ static void LCUpdaterPresentPersistedPendingOutcome(
                 [[LCUpdaterAppDownloadManager sharedManager]
                     beginInstallHandoffForPath:archivePath
                               bundleIdentifier:handoffBundle
-                                 targetVersion:version
-                                   targetBuild:record[@"declaredBuild"]
-                                     sourceKey:record[@"sourceKey"]
+                                 targetVersion:declaredVersion
+                                   targetBuild:
+                                       LCUpdaterPendingOutcomeDeclaredBuild(record)
+                                     sourceKey:
+                                       LCUpdaterPendingOutcomeSourceKey(record)
+                                      assetKey:
+                                       LCUpdaterPendingOutcomeAssetKey(record)
                                     backupPath:record[@"backupPath"]
                              backupDesignation:
                                  record[@"backupDesignation"]];
@@ -5291,15 +5314,10 @@ static void LCUpdaterGateDownloadOutcome(
     NSTimeInterval created = [NSDate date].timeIntervalSince1970;
     pending[identifier] = @[present ?: ^{}, discard ?: ^{}, token,
                             @(created)];
-    NSMutableDictionary *fullRecord =
-        [NSMutableDictionary dictionaryWithDictionary:record ?: @{}];
-    fullRecord[@"appName"] = appName ?: @"";
-    fullRecord[@"version"] = version ?: @"";
-    fullRecord[@"bundleIdentifier"] = bundleIdentifier ?: @"";
-    fullRecord[@"success"] = @(success);
-    fullRecord[@"message"] = message ?: @"";
-    fullRecord[@"createdAt"] = @(created);
-    fullRecord[@"token"] = token;
+    NSDictionary *fullRecord =
+        LCUpdaterPendingDownloadOutcomeRecord(
+            record, appName, version, bundleIdentifier, success,
+            message, created, token);
     NSMutableDictionary *records = LCUpdaterPersistedPendingOutcomes();
     records[identifier] = fullRecord;
     LCUpdaterSavePersistedPendingOutcomes(records);
@@ -5609,6 +5627,7 @@ static void LCUpdaterDownloadThenInstallAttempt(
                                           targetVersion:version.version
                                             targetBuild:version.buildVersion
                                               sourceKey:LCUpdaterFallbackSourceKeyForVersion(version)
+                                               assetKey:LCUpdaterAliasAssetKeyForVersion(version, policy)
                                              backupPath:state.backupPath
                                       backupDesignation:state.backupDesignation];
                     LCUpdaterLog(@"Install handoff (downloaded): %@ %@ -> %@", finished.appName, finished.version, fileURL.lastPathComponent);
@@ -5703,8 +5722,12 @@ static void LCUpdaterDownloadThenInstallAttempt(
                                       state.backupDesignation ?: @"",
                                   @"sourceKey":
                                       LCUpdaterFallbackSourceKeyForVersion(version),
+                                  @"declaredVersion":
+                                      version.version ?: @"",
                                   @"declaredBuild":
-                                      version.buildVersion ?: @""},
+                                      version.buildVersion ?: @"",
+                                  @"assetKey":
+                                      LCUpdaterAliasAssetKeyForVersion(version, policy) ?: @""},
                                 presentConfirm, ^{
                                 LCUpdaterReleaseFlowBackup(state);
                             });
@@ -5757,6 +5780,7 @@ static void LCUpdaterDownloadThenInstallAttempt(
                                   targetVersion:version.version
                                     targetBuild:version.buildVersion
                                       sourceKey:LCUpdaterFallbackSourceKeyForVersion(version)
+                                       assetKey:LCUpdaterAliasAssetKeyForVersion(version, policy)
                                      backupPath:state.backupPath
                               backupDesignation:state.backupDesignation];
             LCUpdaterLog(@"Install handoff (archived): %@ %@ -> %@", appName, toVersion, archived.lastPathComponent);
@@ -5824,8 +5848,12 @@ static void LCUpdaterDownloadThenInstallAttempt(
                                               ?: @"",
                                       @"sourceKey":
                                           LCUpdaterFallbackSourceKeyForVersion(version),
+                                      @"declaredVersion":
+                                          version.version ?: @"",
                                       @"declaredBuild":
-                                          version.buildVersion ?: @""},
+                                          version.buildVersion ?: @"",
+                                      @"assetKey":
+                                          LCUpdaterAliasAssetKeyForVersion(version, policy) ?: @""},
                                     presentArchivedConfirm, ^{
                                     LCUpdaterReleaseFlowBackup(state);
                                 });
@@ -5857,8 +5885,12 @@ static void LCUpdaterDownloadThenInstallAttempt(
                                       state.backupDesignation ?: @"",
                                   @"sourceKey":
                                       LCUpdaterFallbackSourceKeyForVersion(version),
+                                  @"declaredVersion":
+                                      version.version ?: @"",
                                   @"declaredBuild":
-                                      version.buildVersion ?: @""},
+                                      version.buildVersion ?: @"",
+                                  @"assetKey":
+                                      LCUpdaterAliasAssetKeyForVersion(version, policy) ?: @""},
                                 presentArchivedConfirm, ^{
                                 LCUpdaterReleaseFlowBackup(state);
                             });
@@ -11287,12 +11319,35 @@ static void LCUpdaterInstallArchivedIPA(
                 return;
             }
             if (valid) {
+                // Alias facts from the archive index: source
+                // key + declared version/build + asset identity
+                // persisted at commit. Archives committed before
+                // that derive the source key from the canonical
+                // source URL and the asset from the canonical
+                // download URL, so a Downloads reinstall still
+                // records the alias.
+                NSString *entryDeclaredVersion =
+                    LCSafeString(entry[@"declaredVersion"]);
+                NSString *entryDeclaredBuild =
+                    LCSafeString(entry[@"declaredBuild"]);
                 [manager beginInstallHandoffForPath:archived.filePath
                                    bundleIdentifier:handoffBundle
-                                      targetVersion:archivedCleanVersion
-                                          ?: archived.version
-                                        targetBuild:archived.buildVersion
-                                          sourceKey:LCSafeString(entry[@"sourceKey"])
+                                      targetVersion:
+                                          entryDeclaredVersion.length
+                                              ? entryDeclaredVersion
+                                              : (archivedCleanVersion
+                                                     ?: archived.version)
+                                        targetBuild:
+                                          entryDeclaredBuild.length
+                                              ? entryDeclaredBuild
+                                              : archived.buildVersion
+                                          sourceKey:
+                                              LCSafeString(entry[@"sourceKey"])
+                                                  ?: LCUpdaterSourceKeyFromCanonicalSourceURL(
+                                                         LCSafeString(entry[@"canonicalSourceURL"]))
+                                           assetKey:
+                                              LCSafeString(entry[@"assetKey"])
+                                                  ?: LCSafeString(entry[@"canonicalDownloadURL"])
                                          backupPath:backupPath
                                   backupDesignation:backupDesignation];
                 LCUpdaterLog(@"Install handoff (archived%@): %@ %@ -> %@",

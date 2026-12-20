@@ -559,6 +559,97 @@ int main(void) {
                 @[provenSummary], @[provenMarker]).count == 0,
             @"marker with different build does not prove handoff");
 
+        // --- Legacy synthetic record: persistable, migrate once. ---
+        NSDictionary *legacyFlagEntry = @{
+            LCUpdaterPreUpdateBackupIndexKey: @YES,
+            LCUpdaterPreUpdateBackupSinceIndexKey: @1000,
+            LCUpdaterPreUpdateBackupHandoffDateIndexKey: @2000,
+            LCUpdaterPreUpdateBackupUpdateFileIndexKey:
+                @"update.ipa",
+            LCUpdaterPreUpdateBackupForVersionIndexKey: @"2.0",
+        };
+        NSArray<LCUpdaterBackupDesignation *> *synthetic =
+            LCUpdaterBackupDesignationsFromIndexEntryIncludingLegacy(
+                legacyFlagEntry);
+        failures += LCExpect(
+            synthetic.count == 1 &&
+            [synthetic[0].token isEqualToString:
+                LCUpdaterLegacyBackupDesignationToken] &&
+            synthetic[0].handoffDate != nil &&
+            [synthetic[0].forVersion isEqualToString:@"2.0"] &&
+            !synthetic[0].actualTarget,
+            @"legacy flag synthesizes persistable record");
+        // Missing/unreadable update archive: migration burns
+        // nothing, declared target kept for a later retry.
+        failures += LCExpect(
+            !LCUpdaterBackupDesignationMigrateLegacyTarget(
+                synthetic[0], nil, nil) &&
+            [synthetic[0].forVersion isEqualToString:@"2.0"] &&
+            !synthetic[0].actualTarget,
+            @"legacy migration with missing archive burns nothing");
+        // Readable archive migrates once to the actual identity;
+        // a second migration never overwrites it.
+        failures += LCExpect(
+            LCUpdaterBackupDesignationMigrateLegacyTarget(
+                synthetic[0], @"1.9.0", @"19") &&
+            [synthetic[0].forVersion isEqualToString:@"1.9.0"] &&
+            synthetic[0].actualTarget &&
+            !LCUpdaterBackupDesignationMigrateLegacyTarget(
+                synthetic[0], @"9.9.9", @"99") &&
+            [synthetic[0].forVersion isEqualToString:@"1.9.0"],
+            @"legacy migration happens exactly once");
+        // Written back, the synthetic record re-parses as itself
+        // (token + actualTarget preserved), not re-synthesized.
+        NSDictionary *persistedFields =
+            LCUpdaterBackupIndexFieldsForDesignations(synthetic);
+        NSMutableDictionary *persistedEntry =
+            [persistedFields mutableCopy];
+        NSArray<LCUpdaterBackupDesignation *> *reparsed =
+            LCUpdaterBackupDesignationsFromIndexEntryIncludingLegacy(
+                persistedEntry);
+        failures += LCExpect(
+            reparsed.count == 1 &&
+            [reparsed[0].token isEqualToString:
+                LCUpdaterLegacyBackupDesignationToken] &&
+            reparsed[0].actualTarget &&
+            [reparsed[0].forVersion isEqualToString:@"1.9.0"] &&
+            reparsed[0].handoffDate != nil,
+            @"migrated legacy record persists and re-parses");
+        // actualTarget type-check: only genuine @YES counts.
+        LCUpdaterBackupDesignation *boolRecord =
+            [LCUpdaterBackupDesignation
+                designationWithToken:@"TOKEN-BOOL"
+                     designatedSince:t0
+                          forVersion:@"2.0" forBuild:nil];
+        NSMutableDictionary *boolDict =
+            [[boolRecord dictionaryValue] mutableCopy];
+        boolDict[@"actualTarget"] = @"yes";
+        NSArray<LCUpdaterBackupDesignation *> *boolParsed =
+            LCUpdaterBackupDesignationsFromIndexEntry(@{
+                LCUpdaterPreUpdateBackupIndexKey: @YES,
+                LCUpdaterPreUpdateBackupDesignationsIndexKey:
+                    @[boolDict],
+            });
+        boolDict[@"actualTarget"] = @2;
+        NSArray<LCUpdaterBackupDesignation *> *boolParsed2 =
+            LCUpdaterBackupDesignationsFromIndexEntry(@{
+                LCUpdaterPreUpdateBackupIndexKey: @YES,
+                LCUpdaterPreUpdateBackupDesignationsIndexKey:
+                    @[boolDict],
+            });
+        boolRecord.actualTarget = YES;
+        NSArray<LCUpdaterBackupDesignation *> *boolParsed3 =
+            LCUpdaterBackupDesignationsFromIndexEntry(@{
+                LCUpdaterPreUpdateBackupIndexKey: @YES,
+                LCUpdaterPreUpdateBackupDesignationsIndexKey:
+                    @[[boolRecord dictionaryValue]],
+            });
+        failures += LCExpect(
+            boolParsed.count == 1 && !boolParsed[0].actualTarget &&
+            boolParsed2.count == 1 && !boolParsed2[0].actualTarget &&
+            boolParsed3.count == 1 && boolParsed3[0].actualTarget,
+            @"actualTarget accepts only genuine persisted true");
+
         if (failures) {
             fprintf(stderr, "%d rollback policy test(s) failed\n",
                     failures);

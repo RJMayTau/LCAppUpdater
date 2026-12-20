@@ -43,19 +43,28 @@ static NSString *LCUpdaterAliasCleanSourceKey(NSString *sourceKey) {
 NSString *LCUpdaterReleaseAliasKey(NSString *installedBundleIdentifier,
                                    NSString *sourceKey,
                                    NSString *declaredVersion,
-                                   NSString *declaredBuild) {
+                                   NSString *declaredBuild,
+                                   NSString *assetKey) {
     NSString *bundle = LCUpdaterAliasCleanField(installedBundleIdentifier);
     NSString *source = LCUpdaterAliasCleanSourceKey(sourceKey);
     NSString *declared = LCUpdaterAliasCleanVersion(declaredVersion);
-    if (!bundle.length || !source.length || !declared.length) return nil;
+    // Asset identity is required: without it two variants of one
+    // release (same tag, different assets) would suppress each
+    // other, and a legacy record keyed without it must never
+    // match (fail closed).
+    NSString *asset = LCUpdaterAliasCleanField(assetKey);
+    if (!bundle.length || !source.length || !declared.length ||
+        !asset.length) return nil;
     NSString *build = LCUpdaterAliasCleanField(declaredBuild) ?: @"";
     // Length-prefixed fields: no separator collision between parts.
-    return [NSString stringWithFormat:@"%lu:%@|%lu:%@|%lu:%@|%lu:%@",
+    return [NSString stringWithFormat:
+        @"%lu:%@|%lu:%@|%lu:%@|%lu:%@|%lu:%@",
         (unsigned long)bundle.lowercaseString.length,
         bundle.lowercaseString,
         (unsigned long)source.length, source,
         (unsigned long)declared.length, declared,
-        (unsigned long)build.length, build];
+        (unsigned long)build.length, build,
+        (unsigned long)asset.length, asset];
 }
 static BOOL LCUpdaterAliasRecordExpired(id record, NSTimeInterval now) {
     if (![record isKindOfClass:[NSDictionary class]]) return YES;
@@ -70,12 +79,13 @@ NSDictionary *LCUpdaterReleaseAliasDictionaryRecording(
     NSString *sourceKey,
     NSString *declaredVersion,
     NSString *declaredBuild,
+    NSString *assetKey,
     NSString *actualVersion,
     NSString *actualBuild,
     NSTimeInterval now) {
     NSString *key = LCUpdaterReleaseAliasKey(
         installedBundleIdentifier, sourceKey,
-        declaredVersion, declaredBuild);
+        declaredVersion, declaredBuild, assetKey);
     NSString *actual = LCUpdaterAliasCleanVersion(actualVersion);
     NSString *declared = LCUpdaterAliasCleanVersion(declaredVersion);
     if (!key.length || !actual.length || !declared.length) {
@@ -100,9 +110,11 @@ NSDictionary *LCUpdaterReleaseAliasDictionaryRecording(
         [result removeObjectForKey:key];
         return [result copy];
     }
-    if (result[key]) {
-        return [result copy]; // record once; never overwrite live
-    }
+    // A proven install overwrites any live record for this exact
+    // asset and extends the expiry: a same-tag repack's new
+    // actual version/build replaces the first one seen, so the
+    // repack does not re-report as an update forever. (Callers
+    // only record uniquely attributed proven installs.)
     NSMutableDictionary *record = [NSMutableDictionary dictionary];
     record[@"actualVersion"] = actual;
     if (actualBuildClean.length) {
@@ -112,7 +124,24 @@ NSDictionary *LCUpdaterReleaseAliasDictionaryRecording(
     record[@"expiresAt"] = @(now + LCUpdaterReleaseAliasLifetime);
     result[key] = [record copy];
     while (result.count > 200) {
-        [result removeObjectForKey:result.allKeys.firstObject];
+        // Evict the oldest other record, never the one just
+        // written (allKeys order is arbitrary).
+        NSString *oldestKey = nil;
+        NSTimeInterval oldestAt = 0;
+        for (NSString *existing in result.allKeys) {
+            if ([existing isEqualToString:key]) continue;
+            id value = ((NSDictionary *)result[existing])[
+                @"recordedAt"];
+            NSTimeInterval recordedAt =
+                [value isKindOfClass:[NSNumber class]]
+                    ? [(NSNumber *)value doubleValue] : 0;
+            if (!oldestKey || recordedAt < oldestAt) {
+                oldestKey = existing;
+                oldestAt = recordedAt;
+            }
+        }
+        if (!oldestKey) break;
+        [result removeObjectForKey:oldestKey];
     }
     return [result copy];
 }
@@ -122,12 +151,13 @@ BOOL LCUpdaterReleaseAliasDictionaryMatches(
     NSString *sourceKey,
     NSString *declaredVersion,
     NSString *declaredBuild,
+    NSString *assetKey,
     NSString *installedVersion,
     NSString *installedBuild,
     NSTimeInterval now) {
     NSString *key = LCUpdaterReleaseAliasKey(
         installedBundleIdentifier, sourceKey,
-        declaredVersion, declaredBuild);
+        declaredVersion, declaredBuild, assetKey);
     if (!key.length || ![aliases isKindOfClass:[NSDictionary class]]) {
         return NO;
     }
@@ -153,6 +183,7 @@ void LCUpdaterRecordInstalledReleaseAlias(
     NSString *sourceKey,
     NSString *declaredVersion,
     NSString *declaredBuild,
+    NSString *assetKey,
     NSString *actualVersion,
     NSString *actualBuild) {
     NSUserDefaults *defaults = [NSUserDefaults standardUserDefaults];
@@ -160,7 +191,7 @@ void LCUpdaterRecordInstalledReleaseAlias(
     NSDictionary *updated = LCUpdaterReleaseAliasDictionaryRecording(
         [stored isKindOfClass:[NSDictionary class]] ? stored : nil,
         installedBundleIdentifier, sourceKey,
-        declaredVersion, declaredBuild,
+        declaredVersion, declaredBuild, assetKey,
         actualVersion, actualBuild,
         [NSDate date].timeIntervalSince1970);
     if (updated.count) {
@@ -175,6 +206,7 @@ BOOL LCUpdaterInstalledReleaseAliasMatches(
     NSString *sourceKey,
     NSString *declaredVersion,
     NSString *declaredBuild,
+    NSString *assetKey,
     NSString *installedVersion,
     NSString *installedBuild) {
     id stored = [[NSUserDefaults standardUserDefaults]
@@ -182,7 +214,7 @@ BOOL LCUpdaterInstalledReleaseAliasMatches(
     return LCUpdaterReleaseAliasDictionaryMatches(
         [stored isKindOfClass:[NSDictionary class]] ? stored : nil,
         installedBundleIdentifier, sourceKey,
-        declaredVersion, declaredBuild,
+        declaredVersion, declaredBuild, assetKey,
         installedVersion, installedBuild,
         [NSDate date].timeIntervalSince1970);
 }

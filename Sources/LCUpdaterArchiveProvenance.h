@@ -20,6 +20,14 @@ LCUpdaterCanonicalArchiveURLStringFromString(NSString * _Nullable string);
 /// lowercase `gh:owner/repo`; JSON keys are canonical URL strings.
 FOUNDATION_EXPORT NSString * _Nullable LCUpdaterGitHubSourceKey(NSString * _Nullable fullName);
 FOUNDATION_EXPORT NSString * _Nullable LCUpdaterNormalizedSourceKey(NSString * _Nullable sourceKey);
+/// Source key derived from an archive record's canonical source
+/// URL, for archives committed before the index persisted
+/// sourceKey: a github.com/owner/repo source URL is the GitHub
+/// key gh:owner/repo, any other canonical source URL already is
+/// the JSON source key. Nil when nothing usable is recorded.
+FOUNDATION_EXPORT NSString * _Nullable
+LCUpdaterSourceKeyFromCanonicalSourceURL(
+    NSString * _Nullable canonicalSourceURL);
 /// Declared metadata is advisory. Only a positive integral size and a valid
 /// 64-hex SHA-256 survive normalization; anything else is dropped.
 FOUNDATION_EXPORT NSNumber * _Nullable LCUpdaterNormalizedDeclaredSize(id _Nullable value);
@@ -81,6 +89,15 @@ typedef NS_ENUM(NSInteger, LCUpdaterArchiveProvenanceMatch) {
 @property (nonatomic, copy) NSString *canonicalDownloadURL;
 /// Archive download scheme decision ("http", "https", or "file").
 @property (nonatomic, copy) NSString *downloadScheme;
+/// Alias-recording metadata carried into the index record at
+/// commit (source key, source-declared version/build, asset
+/// identity = canonical download URL). Deliberately NOT part of
+/// the provenance digest/slot or record comparison: adding it
+/// must never orphan archives committed without it.
+@property (nonatomic, copy, nullable) NSString *sourceKey;
+@property (nonatomic, copy, nullable) NSString *declaredVersion;
+@property (nonatomic, copy, nullable) NSString *declaredBuild;
+@property (nonatomic, copy, nullable) NSString *assetKey;
 @property (nonatomic, readonly) BOOL isValid;
 + (nullable instancetype)identityWithAppName:(NSString *)appName
                             bundleIdentifier:(nullable NSString *)bundleIdentifier
@@ -107,6 +124,13 @@ typedef NS_ENUM(NSInteger, LCUpdaterArchiveProvenanceMatch) {
 @property (nonatomic, copy, nullable) NSString *declaredSHA256;
 @property (nonatomic, strong, nullable) NSNumber *actualSize;
 @property (nonatomic, copy, nullable) NSString *actualSHA256;
+/// Alias-recording metadata (see identity): persisted so a
+/// Downloads reinstall can record the release alias. Optional
+/// in the index; legacy records without it still parse/reuse.
+@property (nonatomic, copy, nullable) NSString *sourceKey;
+@property (nonatomic, copy, nullable) NSString *declaredVersion;
+@property (nonatomic, copy, nullable) NSString *declaredBuild;
+@property (nonatomic, copy, nullable) NSString *assetKey;
 - (NSDictionary *)dictionaryValue;
 @end
 

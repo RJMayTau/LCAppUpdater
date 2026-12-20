@@ -33,4 +33,34 @@ BOOL LCUpdaterDownloadNotificationTappable(BOOL authorized,
 extern const NSTimeInterval LCUpdaterPendingDownloadOutcomeLifetime;
 BOOL LCUpdaterPendingDownloadOutcomeExpired(NSTimeInterval createdAt,
                                             NSTimeInterval now);
+/// Persisted pending-outcome record for post-relaunch
+/// reconstruction. `displayVersion` is presentation text only
+/// (absoluteVersion / asset name / pre-release suffix) and is
+/// stored under @"version"; the source-DECLARED version/build,
+/// source key and asset identity ride in `facts`
+/// (declaredVersion/declaredBuild/sourceKey/assetKey) and are
+/// preserved verbatim when well-formed, so reconstruction hands
+/// off the true declared version — never the display string —
+/// for release-alias recording.
+NSDictionary *LCUpdaterPendingDownloadOutcomeRecord(
+    NSDictionary * _Nullable facts,
+    NSString * _Nullable appName,
+    NSString * _Nullable displayVersion,
+    NSString * _Nullable bundleIdentifier,
+    BOOL success,
+    NSString * _Nullable message,
+    NSTimeInterval createdAt,
+    NSString * _Nullable token);
+/// Declared facts from a persisted record, type-checked. The
+/// declared version is nil for legacy records that only carry
+/// the display @"version" (alias recording then fails closed
+/// instead of recording the display string as declared).
+NSString * _Nullable LCUpdaterPendingOutcomeDeclaredVersion(
+    NSDictionary * _Nullable record);
+NSString * _Nullable LCUpdaterPendingOutcomeDeclaredBuild(
+    NSDictionary * _Nullable record);
+NSString * _Nullable LCUpdaterPendingOutcomeSourceKey(
+    NSDictionary * _Nullable record);
+NSString * _Nullable LCUpdaterPendingOutcomeAssetKey(
+    NSDictionary * _Nullable record);
 NS_ASSUME_NONNULL_END

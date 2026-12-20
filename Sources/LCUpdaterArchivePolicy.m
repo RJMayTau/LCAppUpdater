@@ -34,6 +34,13 @@ BOOL LCUpdaterConfigNumberIsValid(id stored) {
     return isfinite([(NSNumber *)stored doubleValue]);
 }
 
+BOOL LCUpdaterPersistedBoolIsTrue(id value) {
+    return [value isKindOfClass:[NSNumber class]] &&
+        CFGetTypeID((__bridge CFTypeRef)value) ==
+            CFBooleanGetTypeID() &&
+        [(NSNumber *)value boolValue];
+}
+
 NSUInteger LCUpdaterNormalizeAppArchiveKeepCount(id stored) {
     if (!LCUpdaterConfigNumberIsValid(stored)) {
         return LCUpdaterDefaultAppArchiveKeepCount;
@@ -817,13 +824,15 @@ BOOL LCUpdaterParseInstallHandoffRecordEx2(
     NSString **outBackupDesignation,
     NSString **outDeclaredVersion,
     NSString **outDeclaredBuild,
-    NSString **outSourceKey) {
+    NSString **outSourceKey,
+    NSString **outAssetKey) {
     if (outPath) {
         *outPath = nil;
     }
     if (outDeclaredVersion) { *outDeclaredVersion = nil; }
     if (outDeclaredBuild) { *outDeclaredBuild = nil; }
     if (outSourceKey) { *outSourceKey = nil; }
+    if (outAssetKey) { *outAssetKey = nil; }
     if (outBundleIdentifier) {
         *outBundleIdentifier = nil;
     }
@@ -889,14 +898,21 @@ BOOL LCUpdaterParseInstallHandoffRecordEx2(
     NSString *optionalKeys[] = {
         @"targetVersion", @"targetBuild", @"backupFile",
         @"backupDesignation", @"declaredVersion", @"declaredBuild",
-        @"sourceKey",
+        @"sourceKey", @"assetKey",
     };
     NSString *__autoreleasing *optionalOuts[] = {
         outTargetVersion, outTargetBuild, outBackupFile,
         outBackupDesignation, outDeclaredVersion, outDeclaredBuild,
-        outSourceKey,
+        outSourceKey, outAssetKey,
     };
-    BOOL optionalFileNameOnly[] = { NO, NO, YES, NO, NO, NO, NO };
+    BOOL optionalFileNameOnly[] = {
+        NO, NO, YES, NO, NO, NO, NO, NO
+    };
+    // Source/asset keys are canonical URLs and can run long;
+    // the short fields keep the tighter bound.
+    NSUInteger optionalMaxLength[] = {
+        512, 512, 512, 512, 512, 512, 2048, 2048
+    };
     for (NSUInteger i = 0;
          i < sizeof(optionalKeys) / sizeof(optionalKeys[0]); i++) {
         if (!optionalOuts[i]) {
@@ -905,7 +921,7 @@ BOOL LCUpdaterParseInstallHandoffRecordEx2(
         id value = dict[optionalKeys[i]];
         if ([value isKindOfClass:[NSString class]] &&
             [(NSString *)value length] > 0 &&
-            [(NSString *)value length] <= 512 &&
+            [(NSString *)value length] <= optionalMaxLength[i] &&
             (!optionalFileNameOnly[i] ||
              [(NSString *)value rangeOfString:@"/"].location ==
                  NSNotFound)) {
@@ -928,7 +944,8 @@ BOOL LCUpdaterParseInstallHandoffRecordEx(
     return LCUpdaterParseInstallHandoffRecordEx2(
         record, archiveDirectory, outPath, outBundleIdentifier,
         outHandoffDate, outTargetVersion, outTargetBuild,
-        outBackupFile, outBackupDesignation, NULL, NULL, NULL);
+        outBackupFile, outBackupDesignation, NULL, NULL, NULL,
+        NULL);
 }
 
 BOOL LCUpdaterParseInstallHandoffRecord(
@@ -1041,6 +1058,211 @@ NSSet<NSString *> *LCUpdaterHandoffPathsProvenInstalledByMarkers(
         }
     }
     return [paths copy];
+}
+
+static BOOL LCUpdaterMarkerBundleMatches(
+    LCUpdaterInstalledAppMarker *marker, NSString *bundleIdentifier) {
+    NSString *expected = LCUpdaterTrimmedBundleID(bundleIdentifier);
+    NSString *observed =
+        LCUpdaterTrimmedBundleID(marker.bundleIdentifier);
+    return expected.length > 0 && observed.length > 0 &&
+        [observed caseInsensitiveCompare:expected] ==
+            NSOrderedSame;
+}
+
+NSSet<NSString *> *LCUpdaterUniquelyProvenHandoffPaths(
+    NSArray<LCUpdaterPendingHandoffSummary *> *pending,
+    NSArray<LCUpdaterInstalledAppMarker *> *markers,
+    NSTimeInterval maxInstallDelay) {
+    NSMutableSet<NSString *> *eligible = [NSMutableSet set];
+    if (maxInstallDelay < 0) {
+        return [eligible copy];
+    }
+    for (LCUpdaterPendingHandoffSummary *summary in pending ?: @[]) {
+        if (summary.path.length == 0 ||
+            summary.bundleIdentifier.length == 0 ||
+            !summary.handoffDate ||
+            summary.targetVersion.length == 0 ||
+            summary.aliasKey.length == 0) {
+            continue;
+        }
+        // The marker that proves this handoff: succeeded, exact
+        // actual target, installed inside the attribution window.
+        LCUpdaterInstalledAppMarker *proof = nil;
+        for (LCUpdaterInstalledAppMarker *marker in markers ?: @[]) {
+            if (!marker.installationSucceeded ||
+                !marker.installationDate ||
+                !LCUpdaterMarkerBundleMatches(
+                    marker, summary.bundleIdentifier)) {
+                continue;
+            }
+            NSTimeInterval delay =
+                [marker.installationDate
+                    timeIntervalSinceDate:summary.handoffDate];
+            if (delay < 0 || delay > maxInstallDelay) {
+                continue;
+            }
+            if (LCUpdaterMarkerMatchesTargetVersion(
+                    summary.targetVersion, summary.targetBuild,
+                    marker.installedVersion,
+                    marker.installedBuild)) {
+                proof = marker;
+                break;
+            }
+        }
+        if (!proof) {
+            continue;
+        }
+        // Uniqueness: any other handoff that could have produced
+        // this marker blocks recording unless it attributes to
+        // the identical alias key.
+        BOOL ambiguous = NO;
+        for (LCUpdaterPendingHandoffSummary *other in pending) {
+            if (other == summary || !other.handoffDate) {
+                continue;
+            }
+            NSTimeInterval delay =
+                [proof.installationDate
+                    timeIntervalSinceDate:other.handoffDate];
+            if (delay < 0 || delay > maxInstallDelay) {
+                continue;
+            }
+            if (other.bundleIdentifier.length > 0 &&
+                !LCUpdaterMarkerBundleMatches(
+                    proof, other.bundleIdentifier)) {
+                continue;
+            }
+            BOOL couldProduce =
+                other.targetVersion.length == 0 ||
+                LCUpdaterMarkerMatchesTargetVersion(
+                    other.targetVersion, other.targetBuild,
+                    proof.installedVersion, proof.installedBuild);
+            if (!couldProduce) {
+                continue;
+            }
+            if (![other.aliasKey isEqualToString:summary.aliasKey]) {
+                ambiguous = YES;
+                break;
+            }
+        }
+        if (!ambiguous) {
+            [eligible addObject:summary.path];
+        }
+    }
+    return [eligible copy];
+}
+
+BOOL LCUpdaterHandedInstallSupersededByMarkers(
+    NSString *bundleIdentifier,
+    NSDate *handoffDate,
+    NSString *targetVersion,
+    NSString *targetBuild,
+    BOOL targetIsActual,
+    NSArray<LCUpdaterInstalledAppMarker *> *markers,
+    NSArray<LCUpdaterPendingHandoffSummary *> *newerEvidence) {
+    if (!handoffDate ||
+        LCUpdaterTrimmedBundleID(bundleIdentifier).length == 0) {
+        return NO;
+    }
+    for (LCUpdaterInstalledAppMarker *marker in markers ?: @[]) {
+        if (!marker.installationSucceeded ||
+            !marker.installationDate ||
+            !LCUpdaterMarkerBundleMatches(marker, bundleIdentifier) ||
+            [marker.installationDate compare:handoffDate] !=
+                NSOrderedDescending) {
+            continue;
+        }
+        if (targetIsActual && targetVersion.length > 0 &&
+            !LCUpdaterMarkerMatchesTargetVersion(
+                targetVersion, targetBuild,
+                marker.installedVersion, marker.installedBuild)) {
+            return YES;
+        }
+        for (LCUpdaterPendingHandoffSummary *evidence in
+             newerEvidence ?: @[]) {
+            if (!evidence.handoffDate ||
+                evidence.targetVersion.length == 0 ||
+                [evidence.handoffDate compare:handoffDate] !=
+                    NSOrderedDescending ||
+                !LCUpdaterMarkerBundleMatches(
+                    marker, evidence.bundleIdentifier) ||
+                [marker.installationDate
+                    compare:evidence.handoffDate] ==
+                    NSOrderedAscending) {
+                continue;
+            }
+            if (LCUpdaterMarkerMatchesTargetVersion(
+                    evidence.targetVersion, evidence.targetBuild,
+                    marker.installedVersion,
+                    marker.installedBuild)) {
+                return YES;
+            }
+        }
+    }
+    return NO;
+}
+
+BOOL LCUpdaterHandoffSummaryMatchesBackupRecord(
+    LCUpdaterPendingHandoffSummary *summary,
+    NSString *backupFile,
+    NSString *backupDesignation,
+    NSString *bundleIdentifier,
+    NSDate *handoffDate,
+    NSString *targetVersion,
+    NSString *targetBuild,
+    BOOL targetIsActual) {
+    if (!summary || !summary.handoffDate || !handoffDate ||
+        summary.bundleIdentifier.length == 0 ||
+        LCUpdaterTrimmedBundleID(bundleIdentifier).length == 0 ||
+        [LCUpdaterTrimmedBundleID(summary.bundleIdentifier)
+            caseInsensitiveCompare:
+                LCUpdaterTrimmedBundleID(bundleIdentifier)] !=
+            NSOrderedSame) {
+        return NO;
+    }
+    if ([summary.handoffDate timeIntervalSinceDate:handoffDate] <
+        -1.0) {
+        return NO;
+    }
+    if (backupDesignation.length > 0) {
+        if (![summary.backupDesignation
+                isEqualToString:backupDesignation]) {
+            return NO;
+        }
+        if (backupFile.length > 0 &&
+            ![summary.backupFile isEqualToString:backupFile]) {
+            return NO;
+        }
+    } else {
+        // Synthetic legacy record: the shared handoff timestamp
+        // is the linkage (the stamp copies the handoff date).
+        if (fabs([summary.handoffDate
+                     timeIntervalSinceDate:handoffDate]) > 1.0) {
+            return NO;
+        }
+        if (summary.backupFile.length > 0 &&
+            backupFile.length > 0 &&
+            ![summary.backupFile isEqualToString:backupFile]) {
+            return NO;
+        }
+    }
+    if (targetIsActual && targetVersion.length > 0) {
+        if (summary.targetVersion.length == 0 ||
+            [summary.targetVersion
+                caseInsensitiveCompare:targetVersion] !=
+                NSOrderedSame) {
+            return NO;
+        }
+        NSString *wantedBuild = [targetBuild
+            stringByTrimmingCharactersInSet:
+                [NSCharacterSet
+                    whitespaceAndNewlineCharacterSet]];
+        if (wantedBuild.length > 0 &&
+            ![summary.targetBuild isEqualToString:wantedBuild]) {
+            return NO;
+        }
+    }
+    return YES;
 }
 
 BOOL LCUpdaterShouldAutoDeleteAfterInstall(

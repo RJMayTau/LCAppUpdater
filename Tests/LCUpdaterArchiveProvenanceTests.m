@@ -1023,6 +1023,89 @@ int main(void) {
                         @"prune across sources deletes overflow + legacy, keeps protected provenance");
     [[NSFileManager defaultManager] removeItemAtPath:integrationDir error:nil];
 
+    // Archive commit persists alias metadata (source key +
+    // declared version/build + asset identity) in the index, so
+    // a Downloads reinstall can record the release alias. The
+    // metadata is not part of the slot identity: the same
+    // identity without it still reuses the archive.
+    {
+        LCUpdaterArchiveIdentity *aliasIdentity =
+            LCIdentity(@"AliasApp", @"com.example.alias", @"1.2.7 (7)",
+                       @"https://github.com/Owner/Repo",
+                       @"https://github.com/Owner/Repo/releases/download/v1.2.7/App-A.ipa",
+                       @"https");
+        aliasIdentity.sourceKey = @"gh:Owner/Repo";
+        aliasIdentity.declaredVersion = @"1.2.7";
+        aliasIdentity.declaredBuild = @"7";
+        aliasIdentity.assetKey = aliasIdentity.canonicalDownloadURL;
+        NSString *aliasStage =
+            [archiveDir stringByAppendingPathComponent:@"alias.part"];
+        LCWriteData(aliasStage, @"ALIAS_IPA");
+        NSURL *aliasFinal = nil;
+        BOOL aliasCommitted =
+            [store commitStagedFileAtPath:aliasStage
+                                 identity:aliasIdentity
+                             declaredSize:nil declaredSHA256:nil
+                                 finalURL:&aliasFinal error:nil];
+        NSDictionary *aliasEntry =
+            LCPersistedRecord(storage, indexKey,
+                              aliasIdentity.slotFileName);
+        failures += LCCheck(
+            aliasCommitted &&
+            [aliasEntry[@"sourceKey"] isEqualToString:@"gh:owner/repo"] &&
+            [aliasEntry[@"declaredVersion"] isEqualToString:@"1.2.7"] &&
+            [aliasEntry[@"declaredBuild"] isEqualToString:@"7"] &&
+            [aliasEntry[@"assetKey"] isEqualToString:
+                aliasIdentity.canonicalDownloadURL],
+            @"archive commit persists source/declared/asset for alias");
+        LCUpdaterArchiveRecord *aliasRecord =
+            LCUpdaterArchiveRecordFromDictionary(aliasEntry);
+        failures += LCCheck(
+            aliasRecord &&
+            [aliasRecord.sourceKey isEqualToString:@"gh:owner/repo"] &&
+            [aliasRecord.declaredVersion isEqualToString:@"1.2.7"] &&
+            [aliasRecord.assetKey isEqualToString:
+                aliasIdentity.canonicalDownloadURL],
+            @"archive record parses alias metadata");
+        LCUpdaterArchiveIdentity *bareIdentity =
+            LCIdentity(@"AliasApp", @"com.example.alias", @"1.2.7 (7)",
+                       @"https://github.com/Owner/Repo",
+                       @"https://github.com/Owner/Repo/releases/download/v1.2.7/App-A.ipa",
+                       @"https");
+        failures += LCCheck(
+            [bareIdentity.slotFileName
+                isEqualToString:aliasIdentity.slotFileName] &&
+            [store lookupReusableArchiveForIdentity:bareIdentity
+                                       expectedSize:nil
+                                     expectedSHA256:nil].status ==
+                LCUpdaterArchiveStoreLookupReusable,
+            @"alias metadata does not change slot identity or reuse");
+        // Malformed optional alias fields drop, record survives.
+        NSMutableDictionary *malformed =
+            [aliasEntry mutableCopy];
+        malformed[@"sourceKey"] = @42;
+        malformed[@"declaredVersion"] = @42;
+        malformed[@"assetKey"] = @42;
+        LCUpdaterArchiveRecord *malformedRecord =
+            LCUpdaterArchiveRecordFromDictionary(malformed);
+        failures += LCCheck(
+            malformedRecord && !malformedRecord.sourceKey &&
+            !malformedRecord.declaredVersion &&
+            !malformedRecord.assetKey,
+            @"malformed alias metadata drops without invalidating record");
+    }
+    // Legacy archives: source key derives from canonical source.
+    failures += LCCheck(
+        [LCUpdaterSourceKeyFromCanonicalSourceURL(
+             @"https://github.com/Owner/Repo")
+            isEqualToString:@"gh:owner/repo"] &&
+        [LCUpdaterSourceKeyFromCanonicalSourceURL(
+             @"https://example.com/apps.json")
+            isEqualToString:@"https://example.com/apps.json"] &&
+        LCUpdaterSourceKeyFromCanonicalSourceURL(nil) == nil &&
+        LCUpdaterSourceKeyFromCanonicalSourceURL(@"") == nil,
+        @"legacy source key derives from canonical source URL");
+
     [[NSFileManager defaultManager] removeItemAtPath:archiveDir error:nil];
     [[NSFileManager defaultManager] removeItemAtPath:outsidePath error:nil];
     return failures == 0 ? 0 : 1;

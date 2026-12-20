@@ -2,6 +2,7 @@
 // See the header for the protection semantics. Foundation only.
 
 #import "LCUpdaterRollbackPolicy.h"
+#import "LCUpdaterArchivePolicy.h"
 #import "LCUpdaterVersionOrder.h"
 #import <math.h>
 
@@ -18,6 +19,8 @@ NSString * const LCUpdaterPreUpdateBackupDesignationsIndexKey =
     @"preUpdateBackupDesignations";
 NSString * const LCUpdaterPreUpdateBackupForBuildIndexKey =
     @"preUpdateBackupForBuild";
+NSString * const LCUpdaterLegacyBackupDesignationToken =
+    @"legacy-backup";
 
 
 void LCUpdaterSplitArchiveVersion(NSString *version,
@@ -546,6 +549,24 @@ static NSString *LCUpdaterBackupStringFromValue(id value,
 }
 @end
 
+BOOL LCUpdaterBackupDesignationMigrateLegacyTarget(
+    LCUpdaterBackupDesignation *record,
+    NSString *actualVersion,
+    NSString *actualBuild) {
+    if (!record || record.actualTarget ||
+        ![actualVersion isKindOfClass:[NSString class]] ||
+        actualVersion.length == 0) {
+        return NO;
+    }
+    record.forVersion = actualVersion;
+    record.forBuild =
+        [actualBuild isKindOfClass:[NSString class]] &&
+            actualBuild.length > 0
+        ? actualBuild : nil;
+    record.actualTarget = YES;
+    return YES;
+}
+
 NSArray<LCUpdaterBackupDesignation *> *
 LCUpdaterBackupDesignationsFromIndexEntry(NSDictionary *entry) {
     NSString *sharedForVersion = nil;
@@ -584,7 +605,7 @@ LCUpdaterBackupDesignationsFromIndexEntry(NSDictionary *entry) {
                             forBuild:LCUpdaterBackupStringFromValue(
                                          dict[@"forBuild"], NO)];
             record.actualTarget =
-                [dict[@"actualTarget"] boolValue];
+                LCUpdaterPersistedBoolIsTrue(dict[@"actualTarget"]);
             record.handoffDate =
                 LCUpdaterBackupDateFromValue(dict[@"handoff"]);
             record.updateFile =
@@ -623,6 +644,36 @@ LCUpdaterBackupDesignationsFromIndexEntry(NSDictionary *entry) {
         }
     }
     return [records copy];
+}
+
+NSArray<LCUpdaterBackupDesignation *> *
+LCUpdaterBackupDesignationsFromIndexEntryIncludingLegacy(
+    NSDictionary *entry) {
+    NSArray<LCUpdaterBackupDesignation *> *records =
+        LCUpdaterBackupDesignationsFromIndexEntry(entry);
+    if (records.count) {
+        return records;
+    }
+    NSString *forVersion = nil;
+    NSString *forBuild = nil;
+    NSDate *since = nil;
+    NSDate *handoffDate = nil;
+    NSString *updateFile = nil;
+    if (!LCUpdaterPreUpdateBackupProtectionFromIndexEntryEx(
+            entry, &forVersion, &forBuild, &since, &handoffDate,
+            &updateFile, NULL)) {
+        return @[];
+    }
+    LCUpdaterBackupDesignation *legacy =
+        [LCUpdaterBackupDesignation
+            designationWithToken:
+                LCUpdaterLegacyBackupDesignationToken
+                 designatedSince:since
+                      forVersion:forVersion
+                        forBuild:forBuild];
+    legacy.handoffDate = handoffDate;
+    legacy.updateFile = updateFile;
+    return @[legacy];
 }
 
 NSArray<NSString *> *LCUpdaterBackupProtectionIndexKeys(void) {

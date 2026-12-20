@@ -34,6 +34,36 @@ int main(void) {
         CHECK(!LCUpdaterPendingDownloadOutcomeExpired(1000, 1000 + 3600), "fresh pending");
         CHECK(LCUpdaterPendingDownloadOutcomeExpired(1000, 1000 + 25*3600), "expired pending");
         CHECK(LCUpdaterPendingDownloadOutcomeExpired(0, 1000), "no timestamp expired");
+        // Pending record: display version is presentation only;
+        // declared version/build + source + asset persist for
+        // reconstruction handoff (never the display string).
+        NSDictionary *record = LCUpdaterPendingDownloadOutcomeRecord(
+            @{@"archivePath": @"/tmp/App.ipa",
+              @"backupPath": @"/tmp/old.ipa",
+              @"backupDesignation": @"TOKEN",
+              @"declaredVersion": @"177.1",
+              @"declaredBuild": @"42",
+              @"sourceKey": @"gh:owner/repo",
+              @"assetKey": @"https://example.com/App.ipa"},
+            @"App", @"2.2.6 \u00b7 App.ipa \u00b7 Pre-release",
+            @"com.example.app", YES, nil, 1000, @"tok");
+        CHECK([record[@"version"] hasPrefix:@"2.2.6"], "display version stored for card");
+        CHECK([LCUpdaterPendingOutcomeDeclaredVersion(record) isEqualToString:@"177.1"], "declared version persisted, not display");
+        CHECK([LCUpdaterPendingOutcomeDeclaredBuild(record) isEqualToString:@"42"], "declared build persisted");
+        CHECK([LCUpdaterPendingOutcomeSourceKey(record) isEqualToString:@"gh:owner/repo"], "source key persisted");
+        CHECK([LCUpdaterPendingOutcomeAssetKey(record) isEqualToString:@"https://example.com/App.ipa"], "asset key persisted");
+        CHECK([record[@"archivePath"] isEqualToString:@"/tmp/App.ipa"], "archive path preserved");
+        // Legacy record with only the display version: declared
+        // is nil (fail closed), never the display string.
+        NSDictionary *legacy = @{@"version": @"2.2.6 \u00b7 App.ipa"};
+        CHECK(LCUpdaterPendingOutcomeDeclaredVersion(legacy) == nil, "legacy declared nil");
+        // Malformed facts drop individually.
+        NSDictionary *malformed = LCUpdaterPendingDownloadOutcomeRecord(
+            @{@"declaredVersion": @123, @"assetKey": @""},
+            @"App", @"1.0", @"com.example.app", YES, nil, 1000, @"t");
+        CHECK(LCUpdaterPendingOutcomeDeclaredVersion(malformed) == nil &&
+              LCUpdaterPendingOutcomeAssetKey(malformed) == nil, "malformed facts dropped");
+        CHECK(LCUpdaterPendingOutcomeDeclaredVersion(nil) == nil, "nil record declared nil");
         if (failures) { NSLog(@"%d background download test(s) failed", failures); return 1; }
         NSLog(@"background download policy tests passed");
     }

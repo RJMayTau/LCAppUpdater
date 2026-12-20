@@ -290,6 +290,25 @@ NSString *LCUpdaterNormalizedSourceKey(NSString *sourceKey) {
     return trimmed;
 }
 
+NSString *LCUpdaterSourceKeyFromCanonicalSourceURL(
+    NSString *canonicalSourceURL) {
+    if (![canonicalSourceURL isKindOfClass:[NSString class]] ||
+        canonicalSourceURL.length == 0) {
+        return nil;
+    }
+    NSURL *url = [NSURL URLWithString:canonicalSourceURL];
+    if ([url.host.lowercaseString isEqualToString:@"github.com"] &&
+        url.pathComponents.count >= 3) {
+        NSString *key = LCUpdaterGitHubSourceKey(
+            [NSString stringWithFormat:@"%@/%@",
+                url.pathComponents[1], url.pathComponents[2]]);
+        if (key.length) {
+            return key;
+        }
+    }
+    return LCUpdaterNormalizedSourceKey(canonicalSourceURL);
+}
+
 NSNumber *LCUpdaterNormalizedDeclaredSize(id value) {
     if ([value isKindOfClass:[NSNumber class]]) {
         NSNumber *number = (NSNumber *)value;
@@ -663,6 +682,10 @@ static NSString *LCUpdaterArchiveSanitizedComponent(NSString *value) {
     copy.canonicalSourceURL = self.canonicalSourceURL;
     copy.canonicalDownloadURL = self.canonicalDownloadURL;
     copy.downloadScheme = self.downloadScheme;
+    copy.sourceKey = self.sourceKey;
+    copy.declaredVersion = self.declaredVersion;
+    copy.declaredBuild = self.declaredBuild;
+    copy.assetKey = self.assetKey;
     copy.valid = self.valid;
     return copy;
 }
@@ -741,6 +764,37 @@ static NSString *LCUpdaterArchiveSanitizedComponent(NSString *value) {
     if (self.actualSHA256.length) {
         dict[@"actualSHA256"] = self.actualSHA256;
     }
+    NSString *sourceKey =
+        LCUpdaterNormalizedSourceKey(self.sourceKey);
+    if (sourceKey.length) {
+        dict[@"sourceKey"] = sourceKey;
+    }
+    NSString *declaredVersion = [self.declaredVersion
+        isKindOfClass:[NSString class]]
+        ? [self.declaredVersion
+              stringByTrimmingCharactersInSet:
+                  [NSCharacterSet
+                      whitespaceAndNewlineCharacterSet]]
+        : nil;
+    if (declaredVersion.length &&
+        declaredVersion.length <= 512) {
+        dict[@"declaredVersion"] = declaredVersion;
+    }
+    NSString *declaredBuild = [self.declaredBuild
+        isKindOfClass:[NSString class]]
+        ? [self.declaredBuild
+              stringByTrimmingCharactersInSet:
+                  [NSCharacterSet
+                      whitespaceAndNewlineCharacterSet]]
+        : nil;
+    if (declaredBuild.length && declaredBuild.length <= 512) {
+        dict[@"declaredBuild"] = declaredBuild;
+    }
+    NSString *assetKey =
+        LCUpdaterCanonicalArchiveURLStringFromString(self.assetKey);
+    if (assetKey.length) {
+        dict[@"assetKey"] = assetKey;
+    }
     return dict;
 }
 @end
@@ -817,6 +871,24 @@ LCUpdaterArchiveRecord *LCUpdaterArchiveRecordFromDictionary(id value) {
     }
     record.actualSize = actualSize;
     record.actualSHA256 = LCUpdaterRecordString(dict, @"actualSHA256");
+    // Optional alias metadata: malformed values drop
+    // individually, never invalidate the record.
+    record.sourceKey = LCUpdaterNormalizedSourceKey(
+        LCUpdaterRecordString(dict, @"sourceKey"));
+    NSString *declaredVersion =
+        LCUpdaterRecordString(dict, @"declaredVersion");
+    record.declaredVersion =
+        declaredVersion.length > 0 &&
+            declaredVersion.length <= 512
+        ? declaredVersion : nil;
+    NSString *declaredBuild =
+        LCUpdaterRecordString(dict, @"declaredBuild");
+    record.declaredBuild =
+        declaredBuild.length > 0 && declaredBuild.length <= 512
+        ? declaredBuild : nil;
+    record.assetKey =
+        LCUpdaterCanonicalArchiveURLStringFromString(
+            LCUpdaterRecordString(dict, @"assetKey"));
     if (record.file.length == 0 || record.appName.length == 0 || record.version.length == 0 ||
         record.canonicalSourceURL.length == 0 || record.canonicalDownloadURL.length == 0 ||
         record.downloadScheme.length == 0 || !record.actualSize ||

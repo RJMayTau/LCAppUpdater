@@ -306,6 +306,14 @@ LCUpdaterResolveTargets(NSArray<LCUpdaterTargetSource *> *sources,
             installedBundleIdentifier,
             LCUpdaterNormalizedTargetSourceKey(bestSource),
             bestCandidate.version, bestCandidate.buildVersion,
+            // Asset identity: canonical URL of the exact asset
+            // this candidate would download, matching the key
+            // recorded at install. Another variant of the same
+            // release has a different URL and is not suppressed.
+            LCUpdaterCanonicalArchiveURLString(
+                LCUpdaterCandidateDownloadPolicy(bestCandidate,
+                                                 bestSource)
+                    .resolvedURL ?: bestCandidate.downloadURL),
             installedVersion, installedBuildVersion)) {
         // Alias: this declared (tag) version was already installed
         // and its IPA carries a different internal version (#32).

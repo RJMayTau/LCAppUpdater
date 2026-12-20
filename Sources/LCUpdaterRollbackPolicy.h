@@ -50,6 +50,14 @@ FOUNDATION_EXPORT NSString * const LCUpdaterPreUpdateBackupDesignationsIndexKey;
 /// alongside the target version so release/delete attribution can
 /// require an exact version+build match with the installed marker.
 FOUNDATION_EXPORT NSString * const LCUpdaterPreUpdateBackupForBuildIndexKey;
+/// Token of the synthetic record standing in for a legacy flag
+/// that carries no designation tokens. It is a real, persistable
+/// token (never a flow UUID), so a migrated legacy record —
+/// actual target included — is written back once and re-parsed
+/// as itself instead of being re-synthesized from the shared
+/// mirror fields on every reconcile.
+FOUNDATION_EXPORT NSString * const
+    LCUpdaterLegacyBackupDesignationToken;
 
 /// One archived IPA, reduced to what selection needs.
 @interface LCUpdaterRollbackArchiveCandidate : NSObject
@@ -233,10 +241,36 @@ FOUNDATION_EXPORT BOOL LCUpdaterPreUpdateBackupDesignationExpired(
 - (NSDictionary *)dictionaryValue;
 @end
 
+/// Migrate a legacy handed-off record (forVersion was the
+/// declared tag) to the update archive's actual identity.
+/// Migrates at most once and only when the actual version is
+/// readable: a missing/unreadable update archive leaves the
+/// record untouched (declared target kept, actualTarget still
+/// NO) so a later reconcile can retry instead of burning
+/// forVersion=nil + actualTarget=YES and stranding the backup
+/// unconfirmable forever. Returns YES when it migrated.
+FOUNDATION_EXPORT BOOL
+LCUpdaterBackupDesignationMigrateLegacyTarget(
+    LCUpdaterBackupDesignation * _Nullable record,
+    NSString * _Nullable actualVersion,
+    NSString * _Nullable actualBuild);
+
 /// Designation records of a flagged index entry (empty when not
 /// flagged or when the flag carries no tokens).
 FOUNDATION_EXPORT NSArray<LCUpdaterBackupDesignation *> *
 LCUpdaterBackupDesignationsFromIndexEntry(
+    NSDictionary * _Nullable entry);
+
+/// As above, but a flagged entry with no designation tokens
+/// (legacy shared-fields form) yields one synthetic record
+/// carrying LCUpdaterLegacyBackupDesignationToken and the
+/// shared since/for-version/for-build/handoff/update-file
+/// fields, so expiry/confirmation/supersession apply to it and
+/// writing the list back persists it exactly once. Callers
+/// that add or stamp records use this so a legacy handed-off
+/// backup is never silently replaced by a newer flow's record.
+FOUNDATION_EXPORT NSArray<LCUpdaterBackupDesignation *> *
+LCUpdaterBackupDesignationsFromIndexEntryIncludingLegacy(
     NSDictionary * _Nullable entry);
 
 /// Index fields mirroring a designation list: the flag, the

@@ -16,10 +16,18 @@ Chinese, kept in the language they were originally written in.
   IPA versions differ (#23). Attribution is strict: handoffs and
   backups record the IPA's actual internal version/build, aliases
   are keyed by installed bundle + source + declared version/build
-  and expire, and records without an actual target fail closed.
+  + the exact asset, recorded only for uniquely attributed
+  installs (including reinstalls from Downloads and background
+  downloads), refreshed by a proven same-tag repack, and expire;
+  records without an actual target fail closed. A backup whose
+  update was cancelled is released once a later install of the
+  app succeeds, instead of blocking keep-0 cleanup.
 - **1.5.25-beta.1**：修复绑定 GitHub 仓库标签与 IPA 实际版本不一致时
   误报更新循环（#32）；保留 0 份时确认安装后自动删除归档，不再因
-  版本不一致残留在下载管理（#23）。
+  版本不一致残留在下载管理（#23）。别名按已安装 Bundle ID + 源 +
+  声明版本/构建 + 具体资源记录，仅唯一归因的确认安装才记录
+  （含下载管理重装与后台下载），同标签重新打包会刷新；取消更新
+  后又成功安装新版时，旧备份保护自动解除，不再阻塞保留 0 份清理。
 
 ## v1.5.24 — Follow alerts, multi-thread & background downloads / 关注提醒、多线程与后台下载
 

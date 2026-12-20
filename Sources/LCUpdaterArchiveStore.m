@@ -28,7 +28,8 @@ static NSError *LCUpdaterArchiveStoreError(NSString *message) {
 static NSDictionary *LCUpdaterArchiveStoreSanitizedIndexEntry(NSDictionary *entry) {
     NSMutableDictionary *copy = [entry mutableCopy];
     for (NSString *key in @[@"canonicalSourceURL", @"canonicalDownloadURL",
-                            @"sourceURL", @"downloadURL", @"url"]) {
+                            @"sourceURL", @"downloadURL", @"url",
+                            @"assetKey"]) {
         id value = copy[key];
         if ([value isKindOfClass:[NSString class]] && [(NSString *)value length]) {
             NSString *canonical =
@@ -41,12 +42,24 @@ static NSDictionary *LCUpdaterArchiveStoreSanitizedIndexEntry(NSDictionary *entr
         }
     }
     id sourceKey = copy[@"sourceKey"];
-    if ([sourceKey isKindOfClass:[NSString class]]) {
-        NSString *normalized = LCUpdaterNormalizedSourceKey((NSString *)sourceKey);
+    if (sourceKey) {
+        NSString *normalized =
+            [sourceKey isKindOfClass:[NSString class]]
+            ? LCUpdaterNormalizedSourceKey((NSString *)sourceKey)
+            : nil;
         if (normalized.length) {
             copy[@"sourceKey"] = normalized;
         } else {
             [copy removeObjectForKey:@"sourceKey"];
+        }
+    }
+    for (NSString *key in @[@"declaredVersion", @"declaredBuild"]) {
+        id value = copy[key];
+        if (value &&
+            (![value isKindOfClass:[NSString class]] ||
+             [(NSString *)value length] == 0 ||
+             [(NSString *)value length] > 512)) {
+            [copy removeObjectForKey:key];
         }
     }
     NSNumber *declaredSize = LCUpdaterNormalizedDeclaredSize(copy[@"declaredSize"]);
@@ -437,6 +450,14 @@ static NSDictionary *LCUpdaterArchiveStoreSanitizedIndexEntry(NSDictionary *entr
     record.declaredSHA256 = normalizedDeclaredSHA;
     record.actualSize = @(actualSize);
     record.actualSHA256 = actualSHA;
+    // Alias-recording metadata rides into the index so a later
+    // Downloads reinstall of this archive can record the
+    // declared -> actual alias for its source/asset.
+    record.sourceKey = identity.sourceKey;
+    record.declaredVersion = identity.declaredVersion;
+    record.declaredBuild = identity.declaredBuild;
+    record.assetKey = identity.assetKey.length
+        ? identity.assetKey : identity.canonicalDownloadURL;
     [self putIndexEntry:[record dictionaryValue]];
     if (outFinalURL) {
         *outFinalURL = [NSURL fileURLWithPath:destination];

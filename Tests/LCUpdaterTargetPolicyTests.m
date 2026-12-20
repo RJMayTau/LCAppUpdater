@@ -4,6 +4,7 @@
 #import <Foundation/Foundation.h>
 #import "LCUpdaterTargetPolicy.h"
 #import "LCUpdaterVersionOrder.h"
+#import "LCUpdaterReleaseAliasPolicy.h"
 
 static int LCFail(NSString *name) {
     fprintf(stderr, "FAIL: %s\n", name.UTF8String);
@@ -364,6 +365,48 @@ int main(void) {
                         @"equal version, unknown installed build = current");
     failures += LCCheck(!LCUpdaterVersionMatchesInstalled(@"3.0.8", @"45", @"3.0.8", @"44"),
                         @"known different builds differ");
+
+    // Release alias: installed asset variant is current, the
+    // other variant of the same tag still reports an update.
+    {
+        NSString *assetA =
+            @"https://github.com/owner/repo/releases/download/v1.2.7/App-A.ipa";
+        NSString *assetB =
+            @"https://github.com/owner/repo/releases/download/v1.2.7/App-B.ipa";
+        LCUpdaterRecordInstalledReleaseAlias(
+            @"com.example.alias-target", @"gh:owner/repo",
+            @"1.2.7", nil, assetA, @"1.1.5", @"42");
+        LCUpdaterTargetSource *aliasSourceA =
+            LCSource(@"gh:owner/repo",
+                     @"https://github.com/owner/repo",
+                     @[LCCandidate(@"1.2.7", nil, LCDate(1),
+                                   assetA, NO)]);
+        aliasSourceA.isGitHub = YES;
+        aliasSourceA.gitHubFullName = @"owner/repo";
+        LCUpdaterTargetSource *aliasSourceB =
+            LCSource(@"gh:owner/repo",
+                     @"https://github.com/owner/repo",
+                     @[LCCandidate(@"1.2.7", nil, LCDate(1),
+                                   assetB, NO)]);
+        aliasSourceB.isGitHub = YES;
+        aliasSourceB.gitHubFullName = @"owner/repo";
+        failures += LCCheck(
+            LCUpdaterResolveSourceTargetForInstalledBundle(
+                aliasSourceA, @"com.example.alias-target",
+                @"1.1.5", @"42").state ==
+                LCUpdaterTargetStateCurrent,
+            @"alias suppresses installed asset variant");
+        failures += LCCheck(
+            LCUpdaterResolveSourceTargetForInstalledBundle(
+                aliasSourceB, @"com.example.alias-target",
+                @"1.1.5", @"42").state ==
+                LCUpdaterTargetStateUpdate,
+            @"alias does not suppress other asset variant");
+        // Clear the recorded alias again (actual == declared).
+        LCUpdaterRecordInstalledReleaseAlias(
+            @"com.example.alias-target", @"gh:owner/repo",
+            @"1.2.7", nil, assetA, @"1.2.7", nil);
+    }
 
     return failures == 0 ? 0 : 1;
 }

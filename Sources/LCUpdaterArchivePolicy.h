@@ -15,6 +15,12 @@ FOUNDATION_EXPORT NSUInteger LCUpdaterNormalizeAppArchiveKeepCount(id _Nullable 
 /// for numeric configuration values.
 FOUNDATION_EXPORT BOOL LCUpdaterConfigNumberIsValid(id _Nullable value);
 
+/// YES only for a genuine persisted Boolean true (CFBoolean).
+/// NSNumber 1/@2 and NSString @"yes" are malformed for flags we
+/// only ever write as @YES (actualTarget, aliasRecorded) and must
+/// fail closed instead of passing through -boolValue.
+FOUNDATION_EXPORT BOOL LCUpdaterPersistedBoolIsTrue(id _Nullable value);
+
 /// YES when `path` is a strict descendant of `rootDirectory`, every path
 /// component below the canonical root is an existing non-symlink directory,
 /// and the final entry exists without being a symlink. When
@@ -159,6 +165,16 @@ FOUNDATION_EXPORT BOOL LCUpdaterInstalledBundleIsUsable(
 /// Target clean version/build this handoff installs, when known.
 @property (nonatomic, copy, nullable) NSString *targetVersion;
 @property (nonatomic, copy, nullable) NSString *targetBuild;
+/// Opaque release-alias key for this handoff (installed bundle +
+/// source + declared version/build + asset), when the handoff
+/// carries everything alias recording needs. Uniqueness grouping
+/// only; nil means this handoff can never record an alias and
+/// still counts as ambiguity for a sibling that could.
+@property (nonatomic, copy, nullable) NSString *aliasKey;
+/// Pre-update backup file name + flow designation token this
+/// handoff stamped, when it designated a backup.
+@property (nonatomic, copy, nullable) NSString *backupFile;
+@property (nonatomic, copy, nullable) NSString *backupDesignation;
 + (instancetype)summaryWithPath:(NSString *)path
                bundleIdentifier:(nullable NSString *)bundleIdentifier
                     handoffDate:(NSDate *)handoffDate;
@@ -204,7 +220,8 @@ FOUNDATION_EXPORT BOOL LCUpdaterParseInstallHandoffRecordEx2(
     NSString * _Nullable * _Nullable outBackupDesignation,
     NSString * _Nullable * _Nullable outDeclaredVersion,
     NSString * _Nullable * _Nullable outDeclaredBuild,
-    NSString * _Nullable * _Nullable outSourceKey);
+    NSString * _Nullable * _Nullable outSourceKey,
+    NSString * _Nullable * _Nullable outAssetKey);
 
 /// Return the paths whose bundle has a marker installed at or after the
 /// handoff time. LiveContainer has finished reading those IPAs, so their
@@ -261,6 +278,68 @@ FOUNDATION_EXPORT NSSet<NSString *> *
 LCUpdaterHandoffPathsProvenInstalledByMarkers(
     NSArray<LCUpdaterPendingHandoffSummary *> *pending,
     NSArray<LCUpdaterInstalledAppMarker *> *markers);
+
+/// Paths whose install is proven AND uniquely attributable for
+/// release-alias recording. Proven means a succeeded marker for
+/// the bundle matching the recorded actual target, installed at
+/// or after the handoff and within `maxInstallDelay` of it: a
+/// marker written days later (the same version installed from
+/// another route after this handoff was cancelled) must not
+/// record an alias for a source that was never installed.
+/// Unique means no other pending handoff could have produced
+/// that marker: another same-bundle (or unidentified) handoff
+/// inside the same window whose target is unknown or also
+/// matches the marker blocks recording, unless every such
+/// candidate carries the identical aliasKey (the same asset
+/// handed off twice still attributes to that one key). Only
+/// summaries with an aliasKey are returned.
+FOUNDATION_EXPORT NSSet<NSString *> *
+LCUpdaterUniquelyProvenHandoffPaths(
+    NSArray<LCUpdaterPendingHandoffSummary *> *pending,
+    NSArray<LCUpdaterInstalledAppMarker *> *markers,
+    NSTimeInterval maxInstallDelay);
+
+/// YES when a handed-off install was superseded by a later proven
+/// success of the same bundle, so its pre-update backup
+/// protection must not stick forever (cancelled update to v2,
+/// then a successful v3): a succeeded marker installed strictly
+/// after `handoffDate` whose version/build differs from this
+/// record's ACTUAL target, or a marker proving a newer handoff/
+/// designation (`newerEvidence`, same bundle, handed off after
+/// this record, known target matching the marker). A legacy
+/// record whose target is only the declared tag
+/// (`targetIsActual` NO) is never superseded by target difference
+/// alone — the marker may be that very install under its
+/// internal version — only by newer proven evidence. A marker
+/// matching this record's target is confirmation, not
+/// supersession, and a failed signing never supersedes.
+FOUNDATION_EXPORT BOOL LCUpdaterHandedInstallSupersededByMarkers(
+    NSString * _Nullable bundleIdentifier,
+    NSDate * _Nullable handoffDate,
+    NSString * _Nullable targetVersion,
+    NSString * _Nullable targetBuild,
+    BOOL targetIsActual,
+    NSArray<LCUpdaterInstalledAppMarker *> *markers,
+    NSArray<LCUpdaterPendingHandoffSummary *> *newerEvidence);
+
+/// YES when a pending handoff is the very flow that stamped one
+/// backup designation record, so its confirmed-success shortcut
+/// may release that record: same bundle, handed off no earlier
+/// than the record, designation token (and backup file) equal
+/// when a token is given — a nil token is the synthetic legacy
+/// record, matched by the shared handoff timestamp instead —
+/// and, when the record carries an actual target, the handoff's
+/// recorded target equal to it. A later reinstall of the same
+/// archive file under a different flow never matches.
+FOUNDATION_EXPORT BOOL LCUpdaterHandoffSummaryMatchesBackupRecord(
+    LCUpdaterPendingHandoffSummary * _Nullable summary,
+    NSString * _Nullable backupFile,
+    NSString * _Nullable backupDesignation,
+    NSString * _Nullable bundleIdentifier,
+    NSDate * _Nullable handoffDate,
+    NSString * _Nullable targetVersion,
+    NSString * _Nullable targetBuild,
+    BOOL targetIsActual);
 
 typedef NS_ENUM(NSInteger, LCUpdaterArchiveDeleteFailure) {
     LCUpdaterArchiveDeleteFailureNone = 0,

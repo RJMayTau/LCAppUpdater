@@ -268,7 +268,8 @@ typedef NS_ENUM(NSInteger, LCUpdaterAppDownloadState) {
 /// and records those as the attribution target on both the
 /// handoff and the backup, so release/delete require an exact
 /// installed-marker match even when the declared tag differs
-/// (#32). Declared version/build + `sourceKey` ride separately
+/// (#32). Declared version/build + `sourceKey` + `assetKey`
+/// (canonical download URL of the exact asset) ride separately
 /// for release-alias recording only. An unreadable IPA records
 /// no actual target and fails closed (no auto-delete/release).
 - (void)beginInstallHandoffForPath:(NSString *)path
@@ -282,6 +283,14 @@ typedef NS_ENUM(NSInteger, LCUpdaterAppDownloadState) {
                      targetVersion:(nullable NSString *)targetVersion
                        targetBuild:(nullable NSString *)targetBuild
                          sourceKey:(nullable NSString *)sourceKey
+                        backupPath:(nullable NSString *)backupPath
+                 backupDesignation:(nullable NSString *)backupDesignation;
+- (void)beginInstallHandoffForPath:(NSString *)path
+                  bundleIdentifier:(nullable NSString *)bundleIdentifier
+                     targetVersion:(nullable NSString *)targetVersion
+                       targetBuild:(nullable NSString *)targetBuild
+                         sourceKey:(nullable NSString *)sourceKey
+                          assetKey:(nullable NSString *)assetKey
                         backupPath:(nullable NSString *)backupPath
                  backupDesignation:(nullable NSString *)backupDesignation;
 /// Legacy alias with no target/backup attribution.

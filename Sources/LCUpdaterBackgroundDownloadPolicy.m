@@ -59,3 +59,67 @@ NSString *LCUpdaterDownloadNotificationIdentifier(
     return [NSString stringWithFormat:@"LCAppUpdater.download.%@.%016llx",
             clean, (unsigned long long)hash];
 }
+
+static NSString *LCUpdaterPendingOutcomeStringField(
+    NSDictionary *record, NSString *key) {
+    if (![record isKindOfClass:[NSDictionary class]]) {
+        return nil;
+    }
+    id value = record[key];
+    if (![value isKindOfClass:[NSString class]] ||
+        [(NSString *)value length] == 0 ||
+        [(NSString *)value length] > 2048) {
+        return nil;
+    }
+    return value;
+}
+
+NSDictionary *LCUpdaterPendingDownloadOutcomeRecord(
+    NSDictionary *facts,
+    NSString *appName,
+    NSString *displayVersion,
+    NSString *bundleIdentifier,
+    BOOL success,
+    NSString *message,
+    NSTimeInterval createdAt,
+    NSString *token) {
+    NSMutableDictionary *record =
+        [NSMutableDictionary dictionary];
+    for (NSString *key in @[@"archivePath", @"backupPath",
+                            @"backupDesignation",
+                            @"declaredVersion", @"declaredBuild",
+                            @"sourceKey", @"assetKey"]) {
+        NSString *value =
+            LCUpdaterPendingOutcomeStringField(facts, key);
+        if (value.length) {
+            record[key] = value;
+        }
+    }
+    record[@"appName"] = appName ?: @"";
+    record[@"version"] = displayVersion ?: @"";
+    record[@"bundleIdentifier"] = bundleIdentifier ?: @"";
+    record[@"success"] = @(success);
+    record[@"message"] = message ?: @"";
+    record[@"createdAt"] = @(createdAt);
+    record[@"token"] = token ?: @"";
+    return [record copy];
+}
+
+NSString *LCUpdaterPendingOutcomeDeclaredVersion(
+    NSDictionary *record) {
+    return LCUpdaterPendingOutcomeStringField(
+        record, @"declaredVersion");
+}
+NSString *LCUpdaterPendingOutcomeDeclaredBuild(
+    NSDictionary *record) {
+    return LCUpdaterPendingOutcomeStringField(
+        record, @"declaredBuild");
+}
+NSString *LCUpdaterPendingOutcomeSourceKey(
+    NSDictionary *record) {
+    return LCUpdaterPendingOutcomeStringField(record, @"sourceKey");
+}
+NSString *LCUpdaterPendingOutcomeAssetKey(
+    NSDictionary *record) {
+    return LCUpdaterPendingOutcomeStringField(record, @"assetKey");
+}

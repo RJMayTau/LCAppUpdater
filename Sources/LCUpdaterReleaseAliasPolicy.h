@@ -7,18 +7,25 @@ NS_ASSUME_NONNULL_BEGIN
 /// that release must not re-report as an update forever. On a
 /// confirmed install we record declared -> actual, keyed by the
 /// INSTALLED bundle ID + source key + declared version + declared
-/// build, so another source, another declared build, or a different
+/// build + asset identity (the canonical download URL of the exact
+/// asset installed), so another source, another declared build, a
+/// different asset variant of the same release, or a different
 /// installed bundle can never be suppressed by it. Records expire
-/// (30 days) so a same-tag repack eventually re-reports, are written
-/// once (an unexpired record is never overwritten), and are cleared
-/// when a later confirmed install's actual version equals the
-/// declared version. Legacy records without source/expiry metadata
-/// never match (fail closed).
+/// (30 days) so a same-tag repack eventually re-reports; a later
+/// proven install of the same asset overwrites the record and
+/// extends the expiry (a repack's new actual version/build is what
+/// must be suppressed, not the first one seen). A proven install
+/// whose actual version and build equal the declared ones clears
+/// the record; actual == declared with a different build records
+/// that build instead. Legacy records without source/asset/expiry
+/// metadata never match (fail closed): recording or matching
+/// without an asset identity is a no-op.
 FOUNDATION_EXPORT void LCUpdaterRecordInstalledReleaseAlias(
     NSString * _Nullable installedBundleIdentifier,
     NSString * _Nullable sourceKey,
     NSString * _Nullable declaredVersion,
     NSString * _Nullable declaredBuild,
+    NSString * _Nullable assetKey,
     NSString * _Nullable actualVersion,
     NSString * _Nullable actualBuild);
 FOUNDATION_EXPORT BOOL LCUpdaterInstalledReleaseAliasMatches(
@@ -26,6 +33,7 @@ FOUNDATION_EXPORT BOOL LCUpdaterInstalledReleaseAliasMatches(
     NSString * _Nullable sourceKey,
     NSString * _Nullable declaredVersion,
     NSString * _Nullable declaredBuild,
+    NSString * _Nullable assetKey,
     NSString * _Nullable installedVersion,
     NSString * _Nullable installedBuild);
 /// Pure record/match over an alias dictionary (host-testable).
@@ -37,6 +45,7 @@ FOUNDATION_EXPORT NSDictionary *LCUpdaterReleaseAliasDictionaryRecording(
     NSString * _Nullable sourceKey,
     NSString * _Nullable declaredVersion,
     NSString * _Nullable declaredBuild,
+    NSString * _Nullable assetKey,
     NSString * _Nullable actualVersion,
     NSString * _Nullable actualBuild,
     NSTimeInterval now);
@@ -46,6 +55,7 @@ FOUNDATION_EXPORT BOOL LCUpdaterReleaseAliasDictionaryMatches(
     NSString * _Nullable sourceKey,
     NSString * _Nullable declaredVersion,
     NSString * _Nullable declaredBuild,
+    NSString * _Nullable assetKey,
     NSString * _Nullable installedVersion,
     NSString * _Nullable installedBuild,
     NSTimeInterval now);
@@ -53,5 +63,6 @@ FOUNDATION_EXPORT NSString * _Nullable LCUpdaterReleaseAliasKey(
     NSString * _Nullable installedBundleIdentifier,
     NSString * _Nullable sourceKey,
     NSString * _Nullable declaredVersion,
-    NSString * _Nullable declaredBuild);
+    NSString * _Nullable declaredBuild,
+    NSString * _Nullable assetKey);
 NS_ASSUME_NONNULL_END
