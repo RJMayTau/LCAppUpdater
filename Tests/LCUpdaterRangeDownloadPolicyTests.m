@@ -1,0 +1,168 @@
+// LCAppUpdater — multi-threaded Range download policy tests.
+
+#import <Foundation/Foundation.h>
+#import "LCUpdaterRangeDownloadPolicy.h"
+
+static int failures = 0;
+#define CHECK(cond, name) do { \
+    if (!(cond)) { failures++; NSLog(@"FAIL: %s", name); } \
+} while (0)
+
+int main(void) {
+    @autoreleasepool {
+        const int64_t MB = 1024 * 1024;
+
+        // Toggle resolution: default ON, explicit values honoured.
+        CHECK(LCUpdaterMultiThreadEnabledFromStoredValue(nil),
+              "toggle missing = on");
+        CHECK(LCUpdaterMultiThreadEnabledFromStoredValue(@"yes"),
+              "toggle wrong type = on");
+        CHECK(!LCUpdaterMultiThreadEnabledFromStoredValue(@NO),
+              "toggle off honoured");
+        CHECK(LCUpdaterMultiThreadEnabledFromStoredValue(@YES),
+              "toggle on honoured");
+
+        // Probe gate: toggle + declared size at/above threshold.
+        CHECK(!LCUpdaterRangeDownloadShouldProbe(NO, 500 * MB),
+              "no probe when off");
+        CHECK(!LCUpdaterRangeDownloadShouldProbe(YES, 0),
+              "no probe unknown size");
+        CHECK(!LCUpdaterRangeDownloadShouldProbe(
+                  YES, LCUpdaterRangeDownloadMinBytes - 1),
+              "no probe below threshold");
+        CHECK(LCUpdaterRangeDownloadShouldProbe(
+                  YES, LCUpdaterRangeDownloadMinBytes),
+              "probe at threshold");
+
+        // Plan: exact coverage, fixed chunks, short tail.
+        CHECK(LCUpdaterRangeDownloadPlan(0).count == 0, "plan empty 0");
+        CHECK(LCUpdaterRangeDownloadPlan(
+                  LCUpdaterRangeDownloadMinBytes - 1).count == 0,
+              "plan empty small");
+        NSArray<LCUpdaterRangeChunk *> *plan =
+            LCUpdaterRangeDownloadPlan(171 * MB + 12345);
+        int64_t covered = 0;
+        BOOL contiguous = plan.count > 0;
+        for (LCUpdaterRangeChunk *chunk in plan) {
+            if (chunk.offset != covered || chunk.length <= 0 ||
+                chunk.length > LCUpdaterRangeDownloadChunkBytes) {
+                contiguous = NO;
+            }
+            covered += chunk.length;
+        }
+        CHECK(contiguous && covered == 171 * MB + 12345,
+              "plan covers total contiguously");
+        CHECK([plan.firstObject.rangeHeaderValue
+                  isEqualToString:@"bytes=0-8388607"],
+              "first chunk header");
+        NSArray<LCUpdaterRangeChunk *> *exact =
+            LCUpdaterRangeDownloadPlan(16 * MB);
+        CHECK(exact.count == 2 &&
+              exact.lastObject.offset + exact.lastObject.length == 16 * MB,
+              "plan exact multiple");
+
+        // Content-Range parsing.
+        int64_t s = -1, e = -1, t = -1;
+        CHECK(LCUpdaterParseContentRange(@"bytes 0-0/179306496",
+                                         &s, &e, &t) &&
+              s == 0 && e == 0 && t == 179306496, "parse probe range");
+        CHECK(LCUpdaterParseContentRange(@"bytes 8388608-16777215/*",
+                                         &s, &e, &t) && t == -1,
+              "parse star total");
+        CHECK(!LCUpdaterParseContentRange(nil, &s, &e, &t),
+              "parse nil rejected");
+        CHECK(!LCUpdaterParseContentRange(@"bytes */100", &s, &e, &t),
+              "parse unsatisfiable rejected");
+        CHECK(!LCUpdaterParseContentRange(@"bytes 5-4/100", &s, &e, &t),
+              "parse inverted rejected");
+        CHECK(!LCUpdaterParseContentRange(@"bytes 0-100/100", &s, &e, &t),
+              "parse end past total rejected");
+        CHECK(!LCUpdaterParseContentRange(@"items 0-0/100", &s, &e, &t),
+              "parse wrong unit rejected");
+        CHECK(!LCUpdaterParseContentRange(@"bytes 0-0/99999999999999999999",
+                                          &s, &e, &t),
+              "parse overflow rejected");
+        CHECK(!LCUpdaterParseContentRange(@"bytes -1-0/100", &s, &e, &t),
+              "parse negative rejected");
+
+        // Probe decisions.
+        int64_t total = 0;
+        CHECK(LCUpdaterRangeProbeDecide(
+                  206, @"bytes 0-0/179306496", &total) ==
+                  LCUpdaterRangeProbeUseRanges && total == 179306496,
+              "probe 206 uses ranges");
+        CHECK(LCUpdaterRangeProbeDecide(200, nil, &total) ==
+                  LCUpdaterRangeProbeUseSingle,
+              "probe 200 single");
+        CHECK(LCUpdaterRangeProbeDecide(403, nil, &total) ==
+                  LCUpdaterRangeProbeUseSingle,
+              "probe 403 single");
+        CHECK(LCUpdaterRangeProbeDecide(206, @"bytes 0-0/1024", &total) ==
+                  LCUpdaterRangeProbeUseSingle,
+              "probe small total single");
+        CHECK(LCUpdaterRangeProbeDecide(206, @"bytes 0-99/179306496",
+                                        &total) ==
+                  LCUpdaterRangeProbeUseSingle,
+              "probe wrong range single");
+        CHECK(LCUpdaterRangeProbeDecide(206, nil, &total) ==
+                  LCUpdaterRangeProbeUseSingle,
+              "probe missing header single");
+        CHECK(LCUpdaterRangeProbeDecide(206, @"bytes 0-0/*", &total) ==
+                  LCUpdaterRangeProbeUseSingle,
+              "probe star total single");
+
+        // Chunk response validation.
+        LCUpdaterRangeChunk *chunk =
+            [LCUpdaterRangeChunk chunkWithOffset:8 * MB length:8 * MB];
+        CHECK(LCUpdaterRangeChunkResponseValid(
+                  206, @"bytes 8388608-16777215/33554432", chunk, 32 * MB),
+              "chunk response exact");
+        CHECK(!LCUpdaterRangeChunkResponseValid(
+                  200, nil, chunk, 32 * MB),
+              "chunk 200 invalid");
+        CHECK(!LCUpdaterRangeChunkResponseValid(
+                  206, @"bytes 0-8388607/33554432", chunk, 32 * MB),
+              "chunk wrong offset invalid");
+        CHECK(!LCUpdaterRangeChunkResponseValid(
+                  206, @"bytes 8388608-16777215/99999999", chunk, 32 * MB),
+              "chunk wrong total invalid");
+        CHECK(!LCUpdaterRangeChunkResponseValid(
+                  206, @"bytes 8388608-16777215/*", chunk, 32 * MB),
+              "chunk star total invalid");
+
+        // Chunk failure decisions.
+        CHECK(LCUpdaterRangeChunkFailureDecide(200, NO, 1) ==
+                  LCUpdaterRangeChunkFallBackToSingle,
+              "chunk 200 falls back single");
+        CHECK(LCUpdaterRangeChunkFailureDecide(416, NO, 1) ==
+                  LCUpdaterRangeChunkFallBackToSingle,
+              "chunk 416 falls back single");
+        CHECK(LCUpdaterRangeChunkFailureDecide(403, NO, 1) ==
+                  LCUpdaterRangeChunkFallBackToSingle,
+              "chunk 403 falls back single");
+        CHECK(LCUpdaterRangeChunkFailureDecide(206, NO, 1) ==
+                  LCUpdaterRangeChunkFallBackToSingle,
+              "chunk mismatched 206 falls back single");
+        CHECK(LCUpdaterRangeChunkFailureDecide(503, NO, 1) ==
+                  LCUpdaterRangeChunkRetry,
+              "chunk 503 retries");
+        CHECK(LCUpdaterRangeChunkFailureDecide(0, NO, 1) ==
+                  LCUpdaterRangeChunkRetry,
+              "chunk network retries");
+        CHECK(LCUpdaterRangeChunkFailureDecide(
+                  0, NO, LCUpdaterRangeDownloadMaxChunkRetries + 1) ==
+                  LCUpdaterRangeChunkFailDownload,
+              "chunk retries exhausted fails");
+        CHECK(LCUpdaterRangeChunkFailureDecide(
+                  503, NO, LCUpdaterRangeDownloadMaxChunkRetries + 1) ==
+                  LCUpdaterRangeChunkFailDownload,
+              "chunk 503 exhausted fails");
+
+        if (failures) {
+            NSLog(@"%d range download policy test(s) failed", failures);
+            return 1;
+        }
+        NSLog(@"range download policy tests passed");
+        return 0;
+    }
+}

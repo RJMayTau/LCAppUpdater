@@ -1,0 +1,188 @@
+// LCAppUpdater — multi-threaded Range download policy.
+// Copyright (c) 2026 LCAppUpdater contributors. MIT License.
+
+#import "LCUpdaterRangeDownloadPolicy.h"
+
+NSString * const LCUpdaterMultiThreadDownloadDefaultsKey =
+    @"LCAppUpdaterMultiThreadDownload";
+const int64_t LCUpdaterRangeDownloadMinBytes = 16LL * 1024 * 1024;
+const int64_t LCUpdaterRangeDownloadChunkBytes = 8LL * 1024 * 1024;
+const NSUInteger LCUpdaterRangeDownloadMaxConnections = 4;
+const NSUInteger LCUpdaterRangeDownloadMaxChunkRetries = 2;
+
+BOOL LCUpdaterMultiThreadEnabledFromStoredValue(id stored) {
+    if ([stored isKindOfClass:[NSNumber class]]) {
+        return [(NSNumber *)stored boolValue];
+    }
+    return YES;
+}
+
+BOOL LCUpdaterMultiThreadDownloadEnabled(void) {
+    return LCUpdaterMultiThreadEnabledFromStoredValue(
+        [[NSUserDefaults standardUserDefaults]
+            objectForKey:LCUpdaterMultiThreadDownloadDefaultsKey]);
+}
+
+void LCUpdaterSetMultiThreadDownloadEnabled(BOOL enabled) {
+    [[NSUserDefaults standardUserDefaults] setBool:enabled
+                                            forKey:LCUpdaterMultiThreadDownloadDefaultsKey];
+}
+
+@implementation LCUpdaterRangeChunk
++ (instancetype)chunkWithOffset:(int64_t)offset length:(int64_t)length {
+    LCUpdaterRangeChunk *chunk = [[LCUpdaterRangeChunk alloc] init];
+    chunk.offset = offset;
+    chunk.length = length;
+    return chunk;
+}
+- (NSString *)rangeHeaderValue {
+    return [NSString stringWithFormat:@"bytes=%lld-%lld",
+            self.offset, self.offset + self.length - 1];
+}
+@end
+
+BOOL LCUpdaterRangeDownloadShouldProbe(BOOL featureEnabled,
+                                       int64_t declaredBytes) {
+    return featureEnabled &&
+        declaredBytes >= LCUpdaterRangeDownloadMinBytes;
+}
+
+NSArray<LCUpdaterRangeChunk *> *LCUpdaterRangeDownloadPlan(int64_t totalBytes) {
+    if (totalBytes < LCUpdaterRangeDownloadMinBytes) {
+        return @[];
+    }
+    NSMutableArray<LCUpdaterRangeChunk *> *chunks = [NSMutableArray array];
+    int64_t offset = 0;
+    while (offset < totalBytes) {
+        int64_t length = MIN(LCUpdaterRangeDownloadChunkBytes,
+                             totalBytes - offset);
+        [chunks addObject:[LCUpdaterRangeChunk chunkWithOffset:offset
+                                                         length:length]];
+        offset += length;
+    }
+    return chunks;
+}
+
+/// Strict unsigned decimal: digits only, no sign/space/overflow.
+static BOOL LCUpdaterParseRangeNumber(NSString *text, int64_t *out) {
+    if (!text.length || text.length > 19) {
+        return NO;
+    }
+    int64_t value = 0;
+    for (NSUInteger i = 0; i < text.length; i++) {
+        unichar c = [text characterAtIndex:i];
+        if (c < '0' || c > '9') {
+            return NO;
+        }
+        int digit = c - '0';
+        if (value > (INT64_MAX - digit) / 10) {
+            return NO;
+        }
+        value = value * 10 + digit;
+    }
+    if (out) { *out = value; }
+    return YES;
+}
+
+BOOL LCUpdaterParseContentRange(NSString *header,
+                                int64_t *outStart,
+                                int64_t *outEnd,
+                                int64_t *outTotal) {
+    NSString *trimmed = [header stringByTrimmingCharactersInSet:
+        [NSCharacterSet whitespaceCharacterSet]];
+    if (![trimmed.lowercaseString hasPrefix:@"bytes "]) {
+        return NO;
+    }
+    NSString *rest = [[trimmed substringFromIndex:6]
+        stringByTrimmingCharactersInSet:
+            [NSCharacterSet whitespaceCharacterSet]];
+    NSRange slash = [rest rangeOfString:@"/"];
+    if (slash.location == NSNotFound) {
+        return NO;
+    }
+    NSString *rangePart = [rest substringToIndex:slash.location];
+    NSString *totalPart = [[rest substringFromIndex:slash.location + 1]
+        stringByTrimmingCharactersInSet:
+            [NSCharacterSet whitespaceCharacterSet]];
+    NSRange dash = [rangePart rangeOfString:@"-"];
+    if (dash.location == NSNotFound) {
+        return NO;
+    }
+    int64_t start = 0, end = 0, total = -1;
+    if (!LCUpdaterParseRangeNumber(
+            [[rangePart substringToIndex:dash.location]
+                stringByTrimmingCharactersInSet:
+                    [NSCharacterSet whitespaceCharacterSet]], &start) ||
+        !LCUpdaterParseRangeNumber(
+            [[rangePart substringFromIndex:dash.location + 1]
+                stringByTrimmingCharactersInSet:
+                    [NSCharacterSet whitespaceCharacterSet]], &end)) {
+        return NO;
+    }
+    if (![totalPart isEqualToString:@"*"] &&
+        !LCUpdaterParseRangeNumber(totalPart, &total)) {
+        return NO;
+    }
+    if (end < start || (total >= 0 && (total == 0 || end >= total))) {
+        return NO;
+    }
+    if (outStart) { *outStart = start; }
+    if (outEnd) { *outEnd = end; }
+    if (outTotal) { *outTotal = total; }
+    return YES;
+}
+
+LCUpdaterRangeProbeDecision LCUpdaterRangeProbeDecide(
+    NSInteger statusCode,
+    NSString *contentRangeHeader,
+    int64_t *outTotalBytes) {
+    if (outTotalBytes) { *outTotalBytes = 0; }
+    if (statusCode != 206) {
+        return LCUpdaterRangeProbeUseSingle;
+    }
+    int64_t start = -1, end = -1, total = -1;
+    if (!LCUpdaterParseContentRange(contentRangeHeader,
+                                    &start, &end, &total) ||
+        start != 0 || end != 0 ||
+        total < LCUpdaterRangeDownloadMinBytes) {
+        return LCUpdaterRangeProbeUseSingle;
+    }
+    if (outTotalBytes) { *outTotalBytes = total; }
+    return LCUpdaterRangeProbeUseRanges;
+}
+
+BOOL LCUpdaterRangeChunkResponseValid(NSInteger statusCode,
+                                      NSString *contentRangeHeader,
+                                      LCUpdaterRangeChunk *chunk,
+                                      int64_t totalBytes) {
+    if (statusCode != 206 || !chunk || chunk.length <= 0 ||
+        totalBytes <= 0) {
+        return NO;
+    }
+    int64_t start = -1, end = -1, total = -1;
+    if (!LCUpdaterParseContentRange(contentRangeHeader,
+                                    &start, &end, &total)) {
+        return NO;
+    }
+    return start == chunk.offset &&
+        end == chunk.offset + chunk.length - 1 &&
+        total == totalBytes;
+}
+
+LCUpdaterRangeChunkFailureAction LCUpdaterRangeChunkFailureDecide(
+    NSInteger statusCode,
+    BOOL responseValid,
+    NSUInteger attemptsSoFar) {
+    // A response that is not the requested range means this server
+    // (or this signed URL) will not serve ranges — retrying the
+    // same request cannot fix that, but the single-connection
+    // path very likely can. 5xx is the exception: transient.
+    if (statusCode != 0 && !responseValid &&
+        !(statusCode >= 500 && statusCode < 600)) {
+        return LCUpdaterRangeChunkFallBackToSingle;
+    }
+    if (attemptsSoFar <= LCUpdaterRangeDownloadMaxChunkRetries) {
+        return LCUpdaterRangeChunkRetry;
+    }
+    return LCUpdaterRangeChunkFailDownload;
+}

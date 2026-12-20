@@ -29,6 +29,7 @@
 
 #import "LCUpdaterAppDownloads.h"
 #import "LCUpdaterDownloadSpeedPolicy.h"
+#import "LCUpdaterRangeDownloadPolicy.h"
 #import "LCUpdaterArchivePolicy.h"
 #import "LCUpdaterArchiveProvenance.h"
 #import "LCUpdaterArchiveStore.h"
@@ -464,6 +465,34 @@ static NSArray<LCUpdaterInstalledAppMarker *> *LCUpdaterInstalledAppMarkers(
 
 static NSError *LCUpdaterDownloadCancelledError(void); // defined with the delegate, used by cancelDownload:
 
+/// One in-flight (or planned) range chunk / the range probe.
+/// Queue-only state; the data-task delegate hops to _queue before
+/// touching it.
+@interface LCUpdaterRangeTaskContext : NSObject
+@property (nonatomic, strong) LCUpdaterAppDownload *download;
+/// YES for the 1-byte probe, NO for a chunk.
+@property (nonatomic, assign) BOOL isProbe;
+@property (nonatomic, assign) NSUInteger generation;
+@property (nonatomic, strong, nullable) LCUpdaterRangeChunk *chunk;
+@property (nonatomic, assign) NSUInteger chunkIndex;
+@property (nonatomic, assign) NSUInteger attempts;
+@property (nonatomic, assign) int64_t receivedInAttempt;
+@property (nonatomic, assign) NSInteger statusCode;
+@property (nonatomic, assign) BOOL responseValid;
+@property (nonatomic, assign) BOOL overflow;
+/// Probe outcome, recorded at response time.
+@property (nonatomic, assign) LCUpdaterRangeProbeDecision probeDecision;
+@property (nonatomic, assign) int64_t probeTotalBytes;
+@property (nonatomic, copy, nullable) NSString *probeETag;
+@property (nonatomic, copy, nullable) NSString *probeLastModified;
+/// Final URL after redirects (e.g. signed asset URL): chunks go
+/// straight there instead of re-hitting the redirector/API per
+/// chunk. Never persisted (may carry a signature).
+@property (nonatomic, strong, nullable) NSURL *probeFinalURL;
+@end
+@implementation LCUpdaterRangeTaskContext
+@end
+
 @interface LCUpdaterAppDownload ()
 /// Live task, or nil when paused/finished/failed.
 @property (nonatomic, strong, nullable) NSURLSessionDownloadTask *task;
@@ -491,6 +520,26 @@ static NSError *LCUpdaterDownloadCancelledError(void); // defined with the deleg
 @property (nonatomic, assign) BOOL pausing;
 @property (nonatomic, assign) NSTimeInterval lastSpeedSampleTime;
 @property (nonatomic, assign) int64_t lastSpeedSampleBytes;
+/// Multi-thread range state (LCUpdaterRangeDownloadPolicy).
+/// multiTotalBytes > 0 means a partial assembled file exists (or
+/// is being built) at multiPartialPath in the resume directory;
+/// completed chunk indices survive pause/relaunch via the resume
+/// map. generation invalidates stale data-task callbacks after
+/// pause/cancel/fallback-to-single.
+@property (nonatomic, strong, nullable) NSURLSessionDataTask *probeTask;
+@property (nonatomic, assign) NSUInteger multiGeneration;
+@property (nonatomic, assign) int64_t multiTotalBytes;
+@property (nonatomic, copy, nullable) NSString *multiPartialPath;
+@property (nonatomic, copy, nullable) NSString *multiETag;
+@property (nonatomic, copy, nullable) NSString *multiLastModified;
+@property (nonatomic, strong, nullable) NSArray<LCUpdaterRangeChunk *> *multiChunks;
+@property (nonatomic, strong, nullable) NSMutableSet<NSNumber *> *multiCompletedChunks;
+@property (nonatomic, strong, nullable) NSMutableDictionary<NSNumber *, LCUpdaterRangeTaskContext *> *multiActiveChunks;
+@property (nonatomic, strong, nullable) NSFileHandle *multiHandle;
+@property (nonatomic, strong, nullable) NSURL *multiResolvedURL;
+/// Chunk indices waiting out a retry delay: worker launch must
+/// not immediately relaunch them with attempts reset.
+@property (nonatomic, strong, nullable) NSMutableSet<NSNumber *> *multiRetryPendingChunks;
 @end
 
 @implementation LCUpdaterArchivedIPA
@@ -579,7 +628,7 @@ static NSError *LCUpdaterDownloadCancelledError(void); // defined with the deleg
 
 #pragma mark - Manager
 
-@interface LCUpdaterAppDownloadManager () <NSURLSessionDownloadDelegate>
+@interface LCUpdaterAppDownloadManager () <NSURLSessionDownloadDelegate, NSURLSessionDataDelegate>
 @property (nonatomic, strong) NSURLSession *session;
 @property (nonatomic, strong) dispatch_queue_t queue;
 /// Tracked downloads, newest first.
@@ -588,6 +637,8 @@ static NSError *LCUpdaterDownloadCancelledError(void); // defined with the deleg
 @property (nonatomic, strong) NSMutableDictionary<NSString *, LCUpdaterAppDownload *> *byURL;
 /// Live task -> download.
 @property (nonatomic, strong) NSMutableDictionary<NSURLSessionDownloadTask *, LCUpdaterAppDownload *> *byTask;
+/// Live probe/chunk data task -> its context.
+@property (nonatomic, strong) NSMutableDictionary<NSURLSessionDataTask *, LCUpdaterRangeTaskContext *> *byDataTask;
 /// Remote URL string -> waiters attached while in flight.
 @property (nonatomic, strong) NSMutableDictionary<NSString *, NSMutableArray<void (^)(LCUpdaterAppDownload *, NSURL * _Nullable, NSError * _Nullable)> *> *waitersByURL;
 /// standardized path -> install handoff state (queue-only).
@@ -636,6 +687,7 @@ static NSError *LCUpdaterDownloadCancelledError(void); // defined with the deleg
         _downloads = [NSMutableArray array];
         _byURL = [NSMutableDictionary dictionary];
         _byTask = [NSMutableDictionary dictionary];
+        _byDataTask = [NSMutableDictionary dictionary];
         _waitersByURL = [NSMutableDictionary dictionary];
         _handoffs = [NSMutableDictionary dictionary];
         LCUpdaterUserDefaultsStorage *storage =
@@ -789,6 +841,25 @@ static NSError *LCUpdaterDownloadCancelledError(void); // defined with the deleg
     return request;
 }
 
+/// Range request: same token rule as requestForURL:, plus the
+/// Range header and identity encoding (a gzip-encoded range body
+/// would not line up with byte offsets). If-Range pins the
+/// resource version the probe measured: if it changed, the server
+/// answers 200 and the chunk validation falls back to single.
+- (NSMutableURLRequest *)rangeRequestForDownload:(LCUpdaterAppDownload *)download
+                                     rangeHeader:(NSString *)rangeHeader {
+    NSMutableURLRequest *request =
+        [self requestForURL:download.multiResolvedURL ?: download.remoteURL];
+    [request setValue:rangeHeader forHTTPHeaderField:@"Range"];
+    [request setValue:@"identity" forHTTPHeaderField:@"Accept-Encoding"];
+    NSString *validator = download.multiETag.length
+        ? download.multiETag : download.multiLastModified;
+    if (validator.length) {
+        [request setValue:validator forHTTPHeaderField:@"If-Range"];
+    }
+    return request;
+}
+
 - (void)URLSession:(__unused NSURLSession *)session
               task:(NSURLSessionTask *)task
 willPerformHTTPRedirection:(NSHTTPURLResponse *)response
@@ -797,6 +868,9 @@ willPerformHTTPRedirection:(NSHTTPURLResponse *)response
     __block LCUpdaterAppDownload *download = nil;
     dispatch_sync(_queue, ^{
         download = self->_byTask[(NSURLSessionDownloadTask *)task];
+        if (!download && [task isKindOfClass:[NSURLSessionDataTask class]]) {
+            download = self->_byDataTask[(NSURLSessionDataTask *)task].download;
+        }
     });
     if (download) {
         LCUpdaterDownloadURLPolicyResult *policy =
@@ -2256,6 +2330,32 @@ willPerformHTTPRedirection:(NSHTTPURLResponse *)response
                          error:LCUpdaterDownloadErrorWithKey(@"The download link is no longer usable. Start the download again from its source.", nil)];
         return;
     }
+    if (!resumeData.length && download.multiTotalBytes > 0 &&
+        download.multiPartialPath.length) {
+        // Paused multi-thread download: resume the missing chunks.
+        [self startChunkWorkersForDownload:download];
+        return;
+    }
+    if (!resumeData.length &&
+        LCUpdaterRangeDownloadShouldProbe(
+            LCUpdaterMultiThreadDownloadEnabled(),
+            download.expectedSize.longLongValue)) {
+        [self startRangeProbeForDownload:download];
+        return;
+    }
+    [self startSingleTaskForDownload:download
+                          resumeData:resumeData
+                       provenanceKey:provenanceKey
+                         redactedURL:redactedURL];
+}
+
+/// Single-connection path (the original download task). Must be
+/// called on _queue.
+- (void)startSingleTaskForDownload:(LCUpdaterAppDownload *)download
+                        resumeData:(nullable NSData *)resumeData
+                     provenanceKey:(NSString *)provenanceKey
+                       redactedURL:(BOOL)redactedURL {
+    NSURLSessionDownloadTask *task = nil;
     if (resumeData.length) {
         @try {
             task = [_session downloadTaskWithResumeData:resumeData];
@@ -2282,6 +2382,488 @@ willPerformHTTPRedirection:(NSHTTPURLResponse *)response
     [task resume];
 }
 
+#pragma mark - Multi-thread range download
+
+/// 1-byte Range probe. Any outcome other than a proven 206 falls
+/// back to the single-connection task, which surfaces real HTTP
+/// errors itself. Must be called on _queue.
+- (void)startRangeProbeForDownload:(LCUpdaterAppDownload *)download {
+    LCUpdaterRangeTaskContext *context = [[LCUpdaterRangeTaskContext alloc] init];
+    context.download = download;
+    context.isProbe = YES;
+    context.generation = ++download.multiGeneration;
+    context.probeDecision = LCUpdaterRangeProbeUseSingle;
+    NSMutableURLRequest *request =
+        [self rangeRequestForDownload:download rangeHeader:@"bytes=0-0"];
+    NSURLSessionDataTask *task = [_session dataTaskWithRequest:request];
+    download.probeTask = task;
+    _byDataTask[task] = context;
+    LCUpdaterLog(@"Download range probe: %@ %@", download.appName, download.version);
+    [task resume];
+}
+
+/// Set up the partial file + chunk plan after a successful probe,
+/// then launch workers. Must be called on _queue.
+- (void)beginMultiDownload:(LCUpdaterAppDownload *)download
+                totalBytes:(int64_t)totalBytes
+                      eTag:(nullable NSString *)eTag
+              lastModified:(nullable NSString *)lastModified
+               resolvedURL:(nullable NSURL *)resolvedURL {
+    NSArray<LCUpdaterRangeChunk *> *chunks = LCUpdaterRangeDownloadPlan(totalBytes);
+    NSString *dir = [self resumeDataDirectory];
+    NSFileManager *fm = [NSFileManager defaultManager];
+    [fm createDirectoryAtPath:dir withIntermediateDirectories:YES
+                   attributes:nil error:nil];
+    NSString *fileName = [[NSUUID UUID].UUIDString
+        stringByAppendingString:@".multipart"];
+    NSString *path = [dir stringByAppendingPathComponent:fileName];
+    if (!chunks.count || ![fm createFileAtPath:path contents:nil attributes:nil]) {
+        [self startSingleTaskForDownload:download resumeData:nil
+                           provenanceKey:[self provenanceKeyForIdentity:
+                                              [self identityForDownload:download]]
+                             redactedURL:NO];
+        return;
+    }
+    NSFileHandle *handle = [NSFileHandle fileHandleForWritingAtPath:path];
+    @try {
+        [handle truncateFileAtOffset:(unsigned long long)totalBytes];
+    } @catch (NSException *exception) {
+        LCUpdaterLog(@"Download range preallocate failed: %@ (%@)",
+                     download.appName, exception.reason ?: @"");
+        [handle closeFile];
+        [fm removeItemAtPath:path error:nil];
+        [self startSingleTaskForDownload:download resumeData:nil
+                           provenanceKey:[self provenanceKeyForIdentity:
+                                              [self identityForDownload:download]]
+                             redactedURL:NO];
+        return;
+    }
+    download.multiTotalBytes = totalBytes;
+    download.multiPartialPath = path;
+    download.resumeFileName = fileName;
+    download.multiETag = eTag;
+    download.multiLastModified = lastModified;
+    download.multiResolvedURL = resolvedURL;
+    download.multiRetryPendingChunks = [NSMutableSet set];
+    download.multiChunks = chunks;
+    download.multiCompletedChunks = [NSMutableSet set];
+    download.multiActiveChunks = [NSMutableDictionary dictionary];
+    download.multiHandle = handle;
+    download.receivedBytes = 0;
+    download.expectedBytes = totalBytes;
+    download.lastSpeedSampleTime = 0;
+    download.lastSpeedSampleBytes = 0;
+    LCUpdaterLog(@"Download multi-thread: %@ %@ (%lld bytes, %lu chunks)",
+                 download.appName, download.version, totalBytes,
+                 (unsigned long)chunks.count);
+    [self startChunkWorkersForDownload:download];
+}
+
+/// Launch chunk workers up to the connection cap. Also the resume
+/// entry: completed chunks are skipped, in-flight state rebuilt.
+/// Must be called on _queue.
+- (void)startChunkWorkersForDownload:(LCUpdaterAppDownload *)download {
+    if (!download.multiChunks.count) {
+        download.multiChunks =
+            LCUpdaterRangeDownloadPlan(download.multiTotalBytes);
+    }
+    if (!download.multiCompletedChunks) {
+        download.multiCompletedChunks = [NSMutableSet set];
+    }
+    if (!download.multiActiveChunks) {
+        download.multiActiveChunks = [NSMutableDictionary dictionary];
+    }
+    if (!download.multiRetryPendingChunks) {
+        download.multiRetryPendingChunks = [NSMutableSet set];
+    }
+    if (!download.multiHandle && download.multiPartialPath.length) {
+        download.multiHandle =
+            [NSFileHandle fileHandleForWritingAtPath:download.multiPartialPath];
+    }
+    if (!download.multiChunks.count || !download.multiHandle) {
+        [self failMultiDownload:download
+                          error:LCUpdaterDownloadErrorWithKey(
+                              @"Could not save the downloaded IPA file.", nil)];
+        return;
+    }
+    download.expectedBytes = download.multiTotalBytes;
+    [self updateMultiReceivedBytes:download];
+    if (download.multiCompletedChunks.count >= download.multiChunks.count) {
+        [self finishMultiDownload:download];
+        return;
+    }
+    NSUInteger generation = download.multiGeneration;
+    for (NSUInteger i = 0; i < download.multiChunks.count &&
+         download.multiActiveChunks.count <
+             LCUpdaterRangeDownloadMaxConnections; i++) {
+        if ([download.multiCompletedChunks containsObject:@(i)] ||
+            download.multiActiveChunks[@(i)] ||
+            [download.multiRetryPendingChunks containsObject:@(i)]) {
+            continue;
+        }
+        [self launchChunk:i forDownload:download
+               generation:generation attempts:0];
+    }
+    [self postChangeNotification];
+}
+
+- (void)launchChunk:(NSUInteger)index
+        forDownload:(LCUpdaterAppDownload *)download
+         generation:(NSUInteger)generation
+           attempts:(NSUInteger)attempts {
+    LCUpdaterRangeChunk *chunk = download.multiChunks[index];
+    LCUpdaterRangeTaskContext *context = [[LCUpdaterRangeTaskContext alloc] init];
+    context.download = download;
+    context.generation = generation;
+    context.chunk = chunk;
+    context.chunkIndex = index;
+    context.attempts = attempts;
+    NSMutableURLRequest *request =
+        [self rangeRequestForDownload:download
+                          rangeHeader:chunk.rangeHeaderValue];
+    NSURLSessionDataTask *task = [_session dataTaskWithRequest:request];
+    download.multiActiveChunks[@(index)] = context;
+    _byDataTask[task] = context;
+    [task resume];
+}
+
+/// receivedBytes = completed chunks + in-flight attempt bytes.
+- (void)updateMultiReceivedBytes:(LCUpdaterAppDownload *)download {
+    int64_t received = 0;
+    for (NSNumber *index in download.multiCompletedChunks) {
+        if (index.unsignedIntegerValue < download.multiChunks.count) {
+            received += download.multiChunks[index.unsignedIntegerValue].length;
+        }
+    }
+    for (LCUpdaterRangeTaskContext *context in
+         download.multiActiveChunks.allValues) {
+        received += MIN(context.receivedInAttempt, context.chunk.length);
+    }
+    download.receivedBytes = received;
+    NSTimeInterval now = [NSDate timeIntervalSinceReferenceDate];
+    if (download.lastSpeedSampleTime > 0 &&
+        now > download.lastSpeedSampleTime &&
+        received >= download.lastSpeedSampleBytes) {
+        double dt = now - download.lastSpeedSampleTime;
+        if (dt >= 0.25) {
+            double sample = (double)(received - download.lastSpeedSampleBytes) / dt;
+            download.speedBytesPerSecond =
+                LCUpdaterSmoothedSpeed(download.speedBytesPerSecond, sample);
+            download.lastSpeedSampleTime = now;
+            download.lastSpeedSampleBytes = received;
+        }
+    } else if (download.lastSpeedSampleTime == 0) {
+        download.lastSpeedSampleTime = now;
+        download.lastSpeedSampleBytes = received;
+    }
+}
+
+/// Cancel probe/chunk tasks and close the partial handle without
+/// touching the partial file or resume record. Must be on _queue.
+- (void)stopMultiTasksForDownload:(LCUpdaterAppDownload *)download {
+    download.multiGeneration++;
+    if (download.probeTask) {
+        [_byDataTask removeObjectForKey:download.probeTask];
+        [download.probeTask cancel];
+        download.probeTask = nil;
+    }
+    for (LCUpdaterRangeTaskContext *context in
+         download.multiActiveChunks.allValues) {
+        // The task itself is the _byDataTask key; find and cancel.
+        for (NSURLSessionDataTask *task in [_byDataTask.allKeys copy]) {
+            if (_byDataTask[task] == context) {
+                [_byDataTask removeObjectForKey:task];
+                [task cancel];
+            }
+        }
+    }
+    [download.multiActiveChunks removeAllObjects];
+    // A retry-delayed chunk must be launchable again on resume;
+    // its scheduled block only removes the marker and checks the
+    // (now stale) generation.
+    [download.multiRetryPendingChunks removeAllObjects];
+    [download.multiHandle closeFile];
+    download.multiHandle = nil;
+}
+
+/// Drop all multi state and the partial file + resume record.
+/// Must be called on _queue.
+- (void)discardMultiDownload:(LCUpdaterAppDownload *)download {
+    [self stopMultiTasksForDownload:download];
+    if (download.multiPartialPath.length) {
+        [[NSFileManager defaultManager]
+            removeItemAtPath:download.multiPartialPath error:nil];
+    }
+    download.multiPartialPath = nil;
+    download.multiTotalBytes = 0;
+    download.multiChunks = nil;
+    download.multiCompletedChunks = nil;
+    download.multiActiveChunks = nil;
+    download.multiETag = nil;
+    download.multiLastModified = nil;
+    download.multiResolvedURL = nil;
+    download.multiRetryPendingChunks = nil;
+    [self clearResumeDataForDownload:download];
+    download.resumeFileName = nil;
+}
+
+/// Ranges stopped working mid-download: restart single-connection.
+/// This is never a download failure by itself. On _queue.
+- (void)fallBackToSingleForDownload:(LCUpdaterAppDownload *)download {
+    LCUpdaterLog(@"Download ranges rejected, single connection: %@ %@",
+                 download.appName, download.version);
+    [self discardMultiDownload:download];
+    download.receivedBytes = 0;
+    download.expectedBytes = download.expectedSize.longLongValue;
+    download.speedBytesPerSecond = 0;
+    download.lastSpeedSampleTime = 0;
+    download.lastSpeedSampleBytes = 0;
+    [self startSingleTaskForDownload:download resumeData:nil
+                       provenanceKey:[self provenanceKeyForIdentity:
+                                          [self identityForDownload:download]]
+                         redactedURL:NO];
+    [self postChangeNotification];
+}
+
+- (void)failMultiDownload:(LCUpdaterAppDownload *)download
+                    error:(NSError *)error {
+    [self discardMultiDownload:download];
+    [self completeDownload:download archivedFileURL:nil error:error];
+}
+
+/// All chunks in: stage the assembled file exactly like a finished
+/// single download (ZIP magic, declared-size advisory, SHA-256 at
+/// commit, archive handoff). Must be called on _queue.
+- (void)finishMultiDownload:(LCUpdaterAppDownload *)download {
+    [download.multiHandle closeFile];
+    download.multiHandle = nil;
+    NSString *partial = download.multiPartialPath;
+    NSDictionary *attrs = [[NSFileManager defaultManager]
+        attributesOfItemAtPath:partial error:nil];
+    int64_t size = [(NSNumber *)attrs[NSFileSize] longLongValue];
+    if (!partial.length || size != download.multiTotalBytes) {
+        [self failMultiDownload:download
+                          error:LCUpdaterDownloadErrorWithKey(
+                              @"The download finished but no file was received.", nil)];
+        return;
+    }
+    download.receivedBytes = size;
+    download.expectedBytes = size;
+    // The partial becomes the staging file; only the resume-map
+    // entry goes away (clearResumeData would delete the file).
+    download.multiPartialPath = nil;
+    download.multiTotalBytes = 0;
+    download.multiChunks = nil;
+    download.multiCompletedChunks = nil;
+    download.multiActiveChunks = nil;
+    [self clearResumeMapEntryForDownload:download];
+    download.resumeFileName = nil;
+    if (![self stageFinishedFileAtPath:partial download:download]) {
+        [[NSFileManager defaultManager] removeItemAtPath:partial error:nil];
+        [self completeDownload:download archivedFileURL:nil
+                         error:download.finishError ?:
+                             LCUpdaterDownloadErrorWithKey(
+                                 @"The download finished but no file was received.", nil)];
+    }
+}
+
+#pragma mark - Data-task delegate (probe + chunks)
+
+- (void)URLSession:(__unused NSURLSession *)session
+          dataTask:(NSURLSessionDataTask *)dataTask
+didReceiveResponse:(NSURLResponse *)response
+ completionHandler:(void (^)(NSURLSessionResponseDisposition))completionHandler {
+    NSHTTPURLResponse *http =
+        [response isKindOfClass:[NSHTTPURLResponse class]]
+            ? (NSHTTPURLResponse *)response : nil;
+    dispatch_sync(_queue, ^{
+        LCUpdaterRangeTaskContext *context = _byDataTask[dataTask];
+        if (!context) {
+            completionHandler(NSURLSessionResponseCancel);
+            return;
+        }
+        context.statusCode = http ? http.statusCode : 0;
+        NSString *contentRange =
+            http.allHeaderFields[@"Content-Range"] ?:
+            http.allHeaderFields[@"content-range"];
+        if (context.isProbe) {
+            int64_t total = 0;
+            context.probeDecision = LCUpdaterRangeProbeDecide(
+                context.statusCode, contentRange, &total);
+            context.probeTotalBytes = total;
+            context.probeETag = http.allHeaderFields[@"ETag"] ?:
+                http.allHeaderFields[@"etag"];
+            context.probeLastModified =
+                http.allHeaderFields[@"Last-Modified"] ?:
+                http.allHeaderFields[@"last-modified"];
+            context.probeFinalURL = response.URL;
+            // The 1-byte body is never needed.
+            completionHandler(NSURLSessionResponseCancel);
+            return;
+        }
+        context.responseValid = LCUpdaterRangeChunkResponseValid(
+            context.statusCode, contentRange, context.chunk,
+            context.download.multiTotalBytes);
+        completionHandler(context.responseValid
+            ? NSURLSessionResponseAllow : NSURLSessionResponseCancel);
+    });
+}
+
+- (void)URLSession:(__unused NSURLSession *)session
+          dataTask:(NSURLSessionDataTask *)dataTask
+    didReceiveData:(NSData *)data {
+    dispatch_sync(_queue, ^{
+        LCUpdaterRangeTaskContext *context = _byDataTask[dataTask];
+        LCUpdaterAppDownload *download = context.download;
+        if (!context || context.isProbe || !context.responseValid ||
+            context.generation != download.multiGeneration ||
+            download.state != LCUpdaterAppDownloadStateDownloading) {
+            return;
+        }
+        if (context.receivedInAttempt + (int64_t)data.length >
+            context.chunk.length) {
+            // More bytes than the range promised: never write past
+            // the chunk boundary into the next chunk's territory.
+            context.overflow = YES;
+            context.responseValid = NO;
+            [dataTask cancel];
+            return;
+        }
+        @try {
+            [download.multiHandle
+                seekToFileOffset:(unsigned long long)
+                    (context.chunk.offset + context.receivedInAttempt)];
+            [download.multiHandle writeData:data];
+        } @catch (NSException *exception) {
+            LCUpdaterLog(@"Download range write failed: %@ (%@)",
+                         download.appName, exception.reason ?: @"");
+            download.finishError = LCUpdaterDownloadErrorWithKey(
+                @"Could not save the downloaded IPA file.", nil);
+            [dataTask cancel];
+            return;
+        }
+        context.receivedInAttempt += (int64_t)data.length;
+        [self updateMultiReceivedBytes:download];
+        [self postProgressNotificationForDownload:download];
+    });
+}
+
+- (void)handleRangeTaskCompletion:(LCUpdaterRangeTaskContext *)context
+                             task:(NSURLSessionDataTask *)task
+                            error:(nullable NSError *)error {
+    // Called on _queue from didCompleteWithError:.
+    [_byDataTask removeObjectForKey:task];
+    LCUpdaterAppDownload *download = context.download;
+    if (context.isProbe) {
+        if (download.probeTask == task) {
+            download.probeTask = nil;
+        }
+        if (context.generation != download.multiGeneration ||
+            download.state != LCUpdaterAppDownloadStateDownloading) {
+            return; // paused/cancelled while probing
+        }
+        if (download.finishError) {
+            // Redirect policy rejected the URL: a real failure,
+            // not a range fallback.
+            NSError *failure = download.finishError;
+            download.finishError = nil;
+            [self completeDownload:download archivedFileURL:nil error:failure];
+            return;
+        }
+        if (context.probeDecision == LCUpdaterRangeProbeUseRanges) {
+            [self beginMultiDownload:download
+                          totalBytes:context.probeTotalBytes
+                                eTag:context.probeETag
+                        lastModified:context.probeLastModified
+                         resolvedURL:context.probeFinalURL];
+        } else {
+            [self startSingleTaskForDownload:download resumeData:nil
+                               provenanceKey:[self provenanceKeyForIdentity:
+                                                  [self identityForDownload:download]]
+                                 redactedURL:NO];
+        }
+        [self postChangeNotification];
+        return;
+    }
+    [download.multiActiveChunks removeObjectForKey:@(context.chunkIndex)];
+    if (context.generation != download.multiGeneration ||
+        download.state != LCUpdaterAppDownloadStateDownloading) {
+        return; // paused/cancelled/fell back meanwhile
+    }
+    if (download.finishError) {
+        NSError *failure = download.finishError;
+        download.finishError = nil;
+        [self failMultiDownload:download error:failure];
+        return;
+    }
+    BOOL chunkComplete = !error && context.responseValid &&
+        context.receivedInAttempt == context.chunk.length;
+    if (chunkComplete) {
+        [download.multiCompletedChunks addObject:@(context.chunkIndex)];
+        [self updateMultiReceivedBytes:download];
+        if (download.multiCompletedChunks.count >=
+            download.multiChunks.count) {
+            [self finishMultiDownload:download];
+        } else {
+            [self startChunkWorkersForDownload:download];
+        }
+        [self postChangeNotification];
+        return;
+    }
+    // Failure: classify. A response we cancelled for being invalid
+    // arrives as NSURLErrorCancelled — the recorded status/validity
+    // decides, not the cancellation.
+    NSUInteger attempts = context.attempts + 1;
+    LCUpdaterRangeChunkFailureAction action =
+        LCUpdaterRangeChunkFailureDecide(context.statusCode,
+                                         context.responseValid,
+                                         attempts);
+    if (context.overflow) {
+        action = LCUpdaterRangeChunkFallBackToSingle;
+    }
+    switch (action) {
+        case LCUpdaterRangeChunkFallBackToSingle:
+            [self fallBackToSingleForDownload:download];
+            return;
+        case LCUpdaterRangeChunkRetry: {
+            NSUInteger generation = download.multiGeneration;
+            NSUInteger index = context.chunkIndex;
+            [download.multiRetryPendingChunks addObject:@(index)];
+            [self updateMultiReceivedBytes:download];
+            [self startChunkWorkersForDownload:download];
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW,
+                                         (int64_t)(1.0 * NSEC_PER_SEC)),
+                           _queue, ^{
+                [download.multiRetryPendingChunks removeObject:@(index)];
+                if (generation == download.multiGeneration &&
+                    download.state == LCUpdaterAppDownloadStateDownloading &&
+                    ![download.multiCompletedChunks containsObject:@(index)] &&
+                    !download.multiActiveChunks[@(index)]) {
+                    [self launchChunk:index forDownload:download
+                           generation:generation attempts:attempts];
+                }
+            });
+            return;
+        }
+        case LCUpdaterRangeChunkFailDownload: {
+            NSError *failure;
+            if (context.statusCode >= 400) {
+                failure = LCUpdaterDownloadErrorWithKey(
+                    @"Download failed (HTTP %ld).", @[@(context.statusCode)]);
+            } else if (error &&
+                       !(error.code == NSURLErrorCancelled &&
+                         [error.domain isEqualToString:NSURLErrorDomain])) {
+                failure = error;
+            } else {
+                failure = LCUpdaterDownloadErrorWithKey(
+                    @"The download finished but no file was received.", nil);
+            }
+            [self failMultiDownload:download error:failure];
+            return;
+        }
+    }
+}
+
 - (void)pauseDownload:(LCUpdaterAppDownload *)download {
     if (!download) {
         return;
@@ -2293,7 +2875,26 @@ willPerformHTTPRedirection:(NSHTTPURLResponse *)response
             LCUpdaterLog(@"Download pause ignored during verification: %@ %@", download.appName, download.version);
             return;
         }
-        if (download.state != LCUpdaterAppDownloadStateDownloading || !download.task) {
+        if (download.state != LCUpdaterAppDownloadStateDownloading) {
+            return;
+        }
+        if (download.probeTask || download.multiTotalBytes > 0) {
+            // Probe pause: nothing downloaded yet, resume re-probes.
+            // Chunk pause: partial file + completed indices persist.
+            BOOL hadChunks = download.multiTotalBytes > 0;
+            [self stopMultiTasksForDownload:download];
+            download.state = LCUpdaterAppDownloadStatePaused;
+            download.speedBytesPerSecond = 0;
+            download.lastSpeedSampleTime = 0;
+            if (hadChunks) {
+                [self updateMultiReceivedBytes:download];
+                [self storeMultiResumeStateForDownload:download];
+            }
+            LCUpdaterLog(@"Download paused: %@ %@", download.appName, download.version);
+            [self postChangeNotification];
+            return;
+        }
+        if (!download.task) {
             return;
         }
         NSURLSessionDownloadTask *task = download.task;
@@ -2352,7 +2953,7 @@ willPerformHTTPRedirection:(NSHTTPURLResponse *)response
         // resumes when resume data survived, else also restarts.
         BOOL restart = download.state == LCUpdaterAppDownloadStateFailed;
         NSData *resumeData = nil;
-        if (!restart) {
+        if (!restart && download.multiTotalBytes == 0) {
             resumeData = [self resumeDataForDownload:download];
         }
         download.state = LCUpdaterAppDownloadStateDownloading;
@@ -2375,10 +2976,14 @@ willPerformHTTPRedirection:(NSHTTPURLResponse *)response
         if (restart) {
             download.receivedBytes = 0;
             download.expectedBytes = download.expectedSize.longLongValue;
-            [self clearResumeDataForDownload:download];
-            download.resumeFileName = nil;
+            if (download.multiTotalBytes > 0 || download.probeTask) {
+                [self discardMultiDownload:download];
+            } else {
+                [self clearResumeDataForDownload:download];
+                download.resumeFileName = nil;
+            }
         }
-        if (!resumeData.length) {
+        if (!resumeData.length && download.multiTotalBytes == 0) {
             download.receivedBytes = 0;
         }
         LCUpdaterLog(@"Download %@ : %@ %@", restart ? @"restarted" : @"resumed", download.appName, download.version);
@@ -2404,6 +3009,12 @@ willPerformHTTPRedirection:(NSHTTPURLResponse *)response
             return;
         }
         LCUpdaterLog(@"Download cancelled: %@ %@", download.appName, download.version);
+        if (download.probeTask || download.multiTotalBytes > 0) {
+            [self discardMultiDownload:download];
+            [self completeDownload:download archivedFileURL:nil
+                             error:LCUpdaterDownloadCancelledError()];
+            return;
+        }
         [self clearResumeDataForDownload:download];
         download.resumeFileName = nil;
         NSURLSessionDownloadTask *task = download.task;
@@ -2474,16 +3085,62 @@ willPerformHTTPRedirection:(NSHTTPURLResponse *)response
     return [NSData dataWithContentsOfFile:[self resumeFilePathForFileName:download.resumeFileName]];
 }
 
-- (void)clearResumeDataForDownload:(LCUpdaterAppDownload *)download {
-    if (download.resumeFileName.length) {
-        [[NSFileManager defaultManager] removeItemAtPath:[self resumeFilePathForFileName:download.resumeFileName] error:nil];
-    }
+- (void)clearResumeMapEntryForDownload:(LCUpdaterAppDownload *)download {
     NSString *key = [self provenanceKeyForIdentity:[self identityForDownload:download]];
     if (key.length == 0) {
         return;
     }
     NSMutableDictionary *map = [[[NSUserDefaults standardUserDefaults] dictionaryForKey:LCUpdaterAppDownloadResumeMapDefaultsKey] ?: @{} mutableCopy];
     [map removeObjectForKey:key];
+    [[NSUserDefaults standardUserDefaults] setObject:map forKey:LCUpdaterAppDownloadResumeMapDefaultsKey];
+}
+
+- (void)clearResumeDataForDownload:(LCUpdaterAppDownload *)download {
+    if (download.resumeFileName.length) {
+        [[NSFileManager defaultManager] removeItemAtPath:[self resumeFilePathForFileName:download.resumeFileName] error:nil];
+    }
+    [self clearResumeMapEntryForDownload:download];
+}
+
+/// Persist a paused multi-thread download: the partial assembled
+/// file stays in the resume directory, the map record carries the
+/// proven total and completed chunk indices so a relaunch can
+/// resume only the missing ranges. No credentials: the record
+/// holds the same canonical (redacted) URLs as single resume.
+- (void)storeMultiResumeStateForDownload:(LCUpdaterAppDownload *)download {
+    LCUpdaterArchiveIdentity *identity = [self identityForDownload:download];
+    NSString *key = [self provenanceKeyForIdentity:identity];
+    if (key.length == 0 || !download.resumeFileName.length) {
+        return;
+    }
+    NSMutableDictionary *map = [[[NSUserDefaults standardUserDefaults] dictionaryForKey:LCUpdaterAppDownloadResumeMapDefaultsKey] ?: @{} mutableCopy];
+    NSMutableArray<NSNumber *> *completed =
+        [download.multiCompletedChunks.allObjects mutableCopy] ?: [NSMutableArray array];
+    [completed sortUsingSelector:@selector(compare:)];
+    map[key] = @{
+        @"file": download.resumeFileName,
+        @"appName": download.appName ?: @"",
+        @"version": download.version ?: @"",
+        @"bundleIdentifier": download.bundleIdentifier ?: @"",
+        @"sourceURL": identity.canonicalSourceURL,
+        @"canonicalSourceURL": identity.canonicalSourceURL,
+        @"canonicalDownloadURL": identity.canonicalDownloadURL,
+        @"downloadScheme": identity.downloadScheme,
+        @"sourceIsGitHub": @(download.sourceIsGitHub),
+        @"sourceName": download.sourceName ?: @"",
+        @"sourceKey": LCUpdaterNormalizedSourceKey(download.sourceKey) ?: @"",
+        @"provenanceVersion": @(LCUpdaterArchiveProvenanceSchemaVersion),
+        @"size": LCUpdaterNormalizedDeclaredSize(download.expectedSize) ?: [NSNull null],
+        @"sha256": LCUpdaterNormalizedDeclaredSHA256(download.expectedSHA256) ?: @"",
+        @"received": @(download.receivedBytes),
+        @"multi": @{
+            @"total": @(download.multiTotalBytes),
+            @"chunkBytes": @(LCUpdaterRangeDownloadChunkBytes),
+            @"completed": completed,
+            @"etag": download.multiETag ?: @"",
+            @"lastModified": download.multiLastModified ?: @"",
+        },
+    };
     [[NSUserDefaults standardUserDefaults] setObject:map forKey:LCUpdaterAppDownloadResumeMapDefaultsKey];
 }
 
@@ -2551,9 +3208,70 @@ willPerformHTTPRedirection:(NSHTTPURLResponse *)response
             changed = YES;
             continue;
         }
+        // Multi-thread record: validate the partial file and the
+        // completed-chunk list before trusting either. Anything
+        // malformed drops the record (and partial) like other
+        // corrupt resume state; the download restarts cleanly.
+        NSDictionary *multi = LCSafeDictionary(d[@"multi"]);
+        NSDictionary *sanitizedMulti = nil;
+        if (multi) {
+            int64_t total = [LCSafeNumber(multi[@"total"]) longLongValue];
+            int64_t chunkBytes = [LCSafeNumber(multi[@"chunkBytes"]) longLongValue];
+            NSArray *completedRaw = [multi[@"completed"] isKindOfClass:[NSArray class]]
+                ? multi[@"completed"] : nil;
+            NSArray<LCUpdaterRangeChunk *> *plan =
+                LCUpdaterRangeDownloadPlan(total);
+            NSString *partialPath = [self resumeFilePathForFileName:fileName];
+            NSDictionary *attrs = [fm attributesOfItemAtPath:partialPath error:nil];
+            NSMutableSet<NSNumber *> *completed = [NSMutableSet set];
+            BOOL multiValid = plan.count > 0 &&
+                chunkBytes == LCUpdaterRangeDownloadChunkBytes &&
+                completedRaw != nil &&
+                [(NSNumber *)attrs[NSFileSize] longLongValue] == total;
+            if (multiValid) {
+                for (id entry in completedRaw) {
+                    NSNumber *index = LCSafeNumber(entry);
+                    if (!index || index.longLongValue < 0 ||
+                        index.unsignedIntegerValue >= plan.count ||
+                        [completed containsObject:index]) {
+                        multiValid = NO;
+                        break;
+                    }
+                    [completed addObject:index];
+                }
+            }
+            if (!multiValid) {
+                [fm removeItemAtPath:partialPath error:nil];
+                changed = YES;
+                continue;
+            }
+            download.multiTotalBytes = total;
+            download.multiPartialPath = partialPath;
+            download.multiChunks = plan;
+            download.multiCompletedChunks = completed;
+            download.multiActiveChunks = [NSMutableDictionary dictionary];
+            download.multiETag = LCSafeString(multi[@"etag"]);
+            download.multiLastModified = LCSafeString(multi[@"lastModified"]);
+            download.expectedBytes = total;
+            int64_t received = 0;
+            for (NSNumber *index in completed) {
+                received += plan[index.unsignedIntegerValue].length;
+            }
+            download.receivedBytes = received;
+            NSMutableArray<NSNumber *> *completedSorted =
+                [completed.allObjects mutableCopy];
+            [completedSorted sortUsingSelector:@selector(compare:)];
+            sanitizedMulti = @{
+                @"total": @(total),
+                @"chunkBytes": @(chunkBytes),
+                @"completed": completedSorted,
+                @"etag": download.multiETag ?: @"",
+                @"lastModified": download.multiLastModified ?: @"",
+            };
+        }
         [_downloads addObject:download];
         _byURL[mapKey] = download;
-        NSDictionary *sanitized = @{
+        NSMutableDictionary *sanitized = [@{
             @"file": fileName,
             @"appName": download.appName ?: @"",
             @"version": download.version ?: @"",
@@ -2569,7 +3287,10 @@ willPerformHTTPRedirection:(NSHTTPURLResponse *)response
             @"size": download.expectedSize ?: [NSNull null],
             @"sha256": download.expectedSHA256 ?: @"",
             @"received": @(download.receivedBytes)
-        };
+        } mutableCopy];
+        if (sanitizedMulti) {
+            sanitized[@"multi"] = sanitizedMulti;
+        }
         cleaned[mapKey] = sanitized;
         if (![sanitized isEqualToDictionary:d]) {
             changed = YES;
@@ -2632,7 +3353,6 @@ didFinishDownloadingToURL:(NSURL *)location {
         if (!download) {
             return;
         }
-        NSFileManager *fm = [NSFileManager defaultManager];
         // An HTTP error body (e.g. a JSON error page) still arrives
         // here — never archive it as an IPA.
         NSHTTPURLResponse *http = [downloadTask.response isKindOfClass:[NSHTTPURLResponse class]] ? (NSHTTPURLResponse *)downloadTask.response : nil;
@@ -2640,70 +3360,83 @@ didFinishDownloadingToURL:(NSURL *)location {
             download.finishError = LCUpdaterDownloadErrorWithKey(@"Download failed (HTTP %ld).", @[@(http.statusCode)]);
             return;
         }
-        NSDictionary *attrs = [fm attributesOfItemAtPath:location.path error:nil];
-        int64_t size = [(NSNumber *)attrs[NSFileSize] longLongValue];
-        if (size <= 0) {
-            download.finishError = LCUpdaterDownloadErrorWithKey(@"The download finished but no file was received.", nil);
-            return;
-        }
-        // ZIP magic: an IPA is a ZIP. This catches HTML error pages
-        // that slipped past the status check (e.g. a 200 login page).
-        NSFileHandle *handle = [NSFileHandle fileHandleForReadingAtPath:location.path];
-        NSData *magic = [handle readDataOfLength:4];
-        [handle closeFile];
-        if (magic.length < 2 || ((const char *)magic.bytes)[0] != 'P' || ((const char *)magic.bytes)[1] != 'K') {
-            download.finishError = LCUpdaterDownloadErrorWithKey(@"The download is not a valid IPA file (it may be a login or error page). Not saved.", nil);
-            return;
-        }
-        NSNumber *declaredSize = LCUpdaterNormalizedDeclaredSize(download.expectedSize);
-        if (declaredSize && size != declaredSize.longLongValue) {
-            // Advisory only: encrypted sources may declare a
-            // rounded size. Keep the file; the confirm sheet
-            // warns with declared vs actual. SHA-256 (when
-            // declared) is still enforced at commit.
-            LCUpdaterLog(@"Download size differs from declared (%lld != %lld), keeping: %@ %@",
-                         size, declaredSize.longLongValue,
-                         download.appName ?: @"", download.version ?: @"");
-        }
-        NSString *dir = [self archiveDirectory];
-        if (![fm createDirectoryAtPath:dir withIntermediateDirectories:YES attributes:nil error:nil]) {
-            download.finishError = LCUpdaterDownloadErrorWithKey(@"Could not create the download directory.", nil);
-            return;
-        }
-        LCUpdaterArchiveIdentity *identity = [self identityForDownload:download];
-        NSString *fileName = identity.isValid ? [identity slotFileName] : nil;
-        if (fileName.length == 0) {
-            download.finishError = LCUpdaterDownloadErrorWithKey(@"Download unavailable", nil);
-            return;
-        }
-        NSString *staged = [[dir stringByAppendingPathComponent:fileName] stringByAppendingString:@".part"];
-        // Same version re-downloaded (e.g. re-tagged): the old staging
-        // file, if any, is replaced.
-        if (LCUpdaterPathIsContainedInDirectory(staged, dir, YES)) {
-            LCUpdaterRemoveContainedRegularFile(staged, dir, nil);
-        }
-        if (![fm moveItemAtPath:location.path toPath:staged error:nil]) {
-            download.finishError = LCUpdaterDownloadErrorWithKey(@"Could not save the downloaded IPA file.", nil);
-            return;
-        }
-        download.stagedPath = staged;
-        download.receivedBytes = size;
-        download.expectedBytes = size;
-        // The verification pass below is enqueued before
-        // didCompleteWithError:'s block (the session calls it after
-        // this returns), so it always runs first on the serial queue —
-        // and it owns the completion. The ".part" file is invisible to
-        // the archive scan and is cleaned up at launch if a crash
-        // leaves it behind.
-        download.verifying = YES;
-        __weak typeof(self) weakSelf = self;
-        dispatch_async(self->_queue, ^{
-            LCUpdaterAppDownloadManager *strongSelf = weakSelf;
-            if (strongSelf) {
-                [strongSelf verifyStagedDownload:download];
-            }
-        });
+        [self stageFinishedFileAtPath:location.path download:download];
     });
+}
+
+/// Stage a finished download file (single task temp file or the
+/// assembled multi-thread partial): ZIP-magic check, move next to
+/// the archive as ".part", async SHA/prune verification owns the
+/// completion. Returns NO with finishError set on failure; the
+/// single path lets didCompleteWithError: complete from it, the
+/// multi path completes itself. Must be called on _queue.
+- (BOOL)stageFinishedFileAtPath:(NSString *)path
+                       download:(LCUpdaterAppDownload *)download {
+    NSFileManager *fm = [NSFileManager defaultManager];
+    NSDictionary *attrs = [fm attributesOfItemAtPath:path error:nil];
+    int64_t size = [(NSNumber *)attrs[NSFileSize] longLongValue];
+    if (size <= 0) {
+        download.finishError = LCUpdaterDownloadErrorWithKey(@"The download finished but no file was received.", nil);
+        return NO;
+    }
+    // ZIP magic: an IPA is a ZIP. This catches HTML error pages
+    // that slipped past the status check (e.g. a 200 login page).
+    NSFileHandle *handle = [NSFileHandle fileHandleForReadingAtPath:path];
+    NSData *magic = [handle readDataOfLength:4];
+    [handle closeFile];
+    if (magic.length < 2 || ((const char *)magic.bytes)[0] != 'P' || ((const char *)magic.bytes)[1] != 'K') {
+        download.finishError = LCUpdaterDownloadErrorWithKey(@"The download is not a valid IPA file (it may be a login or error page). Not saved.", nil);
+        return NO;
+    }
+    NSNumber *declaredSize = LCUpdaterNormalizedDeclaredSize(download.expectedSize);
+    if (declaredSize && size != declaredSize.longLongValue) {
+        // Advisory only: encrypted sources may declare a
+        // rounded size. Keep the file; the confirm sheet
+        // warns with declared vs actual. SHA-256 (when
+        // declared) is still enforced at commit.
+        LCUpdaterLog(@"Download size differs from declared (%lld != %lld), keeping: %@ %@",
+                     size, declaredSize.longLongValue,
+                     download.appName ?: @"", download.version ?: @"");
+    }
+    NSString *dir = [self archiveDirectory];
+    if (![fm createDirectoryAtPath:dir withIntermediateDirectories:YES attributes:nil error:nil]) {
+        download.finishError = LCUpdaterDownloadErrorWithKey(@"Could not create the download directory.", nil);
+        return NO;
+    }
+    LCUpdaterArchiveIdentity *identity = [self identityForDownload:download];
+    NSString *fileName = identity.isValid ? [identity slotFileName] : nil;
+    if (fileName.length == 0) {
+        download.finishError = LCUpdaterDownloadErrorWithKey(@"Download unavailable", nil);
+        return NO;
+    }
+    NSString *staged = [[dir stringByAppendingPathComponent:fileName] stringByAppendingString:@".part"];
+    // Same version re-downloaded (e.g. re-tagged): the old staging
+    // file, if any, is replaced.
+    if (LCUpdaterPathIsContainedInDirectory(staged, dir, YES)) {
+        LCUpdaterRemoveContainedRegularFile(staged, dir, nil);
+    }
+    if (![fm moveItemAtPath:path toPath:staged error:nil]) {
+        download.finishError = LCUpdaterDownloadErrorWithKey(@"Could not save the downloaded IPA file.", nil);
+        return NO;
+    }
+    download.stagedPath = staged;
+    download.receivedBytes = size;
+    download.expectedBytes = size;
+    // The verification pass below is enqueued before
+    // didCompleteWithError:'s block (the session calls it after
+    // this returns), so it always runs first on the serial queue —
+    // and it owns the completion. The ".part" file is invisible to
+    // the archive scan and is cleaned up at launch if a crash
+    // leaves it behind.
+    download.verifying = YES;
+    __weak typeof(self) weakSelf = self;
+    dispatch_async(self->_queue, ^{
+        LCUpdaterAppDownloadManager *strongSelf = weakSelf;
+        if (strongSelf) {
+            [strongSelf verifyStagedDownload:download];
+        }
+    });
+    return YES;
 }
 
 /// SHA-256 check, move to the archive, index, prune, complete. Must be
@@ -2763,6 +3496,16 @@ didFinishDownloadingToURL:(NSURL *)location {
               task:(NSURLSessionTask *)task
 didCompleteWithError:(nullable NSError *)error {
     dispatch_async(_queue, ^{
+        if ([task isKindOfClass:[NSURLSessionDataTask class]]) {
+            LCUpdaterRangeTaskContext *context =
+                self->_byDataTask[(NSURLSessionDataTask *)task];
+            if (context) {
+                [self handleRangeTaskCompletion:context
+                                           task:(NSURLSessionDataTask *)task
+                                          error:error];
+            }
+            return;
+        }
         LCUpdaterAppDownload *download = self->_byTask[(NSURLSessionDownloadTask *)task];
         if (!download) {
             return; // already handled (the pause path owns its transition)

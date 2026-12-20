@@ -17,6 +17,7 @@
 #import "LCUpdaterDiagnosticsPolicy.h"
 #import "LCUpdaterDownloadSpeedPolicy.h"
 #import "LCUpdaterFallbackPolicy.h"
+#import "LCUpdaterRangeDownloadPolicy.h"
 #import "LCUpdaterBadgePolicy.h"
 #import "LCUpdaterFollowPolicy.h"
 #import "LCUpdaterIPAInfo.h"
@@ -17349,6 +17350,8 @@ static NSDictionary<NSString *, Class> *LCConfigBackupWhitelist(void) {
             LCUpdaterBetaChannelDefaultsKey: [NSNumber class],
             // Fallback-source toggle (default on).
             LCUpdaterFallbackSourceDefaultsKey: [NSNumber class],
+            // Multi-thread download toggle (default on).
+            LCUpdaterMultiThreadDownloadDefaultsKey: [NSNumber class],
             // Update-notification toggle (default off). Its dedupe
             // fingerprint is transient state and stays out, as does
             // the GitHub token above.
@@ -18125,7 +18128,7 @@ static NSArray<NSString *> *LCUpdaterDiagnosticsExactSecrets(void) {
     switch (section) {
         case 0: return 4;
         case 1: return 5;
-        case 2: return 2;
+        case 2: return 3;
         case 3: return 3;
         case 4: {
             LCUpdaterSelfUpdateInfo *info = [LCUpdaterSelfUpdate sharedUpdater].latestInfo;
@@ -18409,6 +18412,26 @@ static NSArray<NSString *> *LCUpdaterDiagnosticsExactSecrets(void) {
             cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
             return cell;
         }
+        if (indexPath.row == 2) {
+            // Multi-thread range download for large IPAs (default
+            // ON; servers that reject ranges fall back to the
+            // single connection automatically).
+            UITableViewCell *cell = [tableView dequeueReusableCellWithIdentifier:@"multithread"];
+            if (!cell) {
+                cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleSubtitle reuseIdentifier:@"multithread"];
+            }
+            [self styleSettingsCell:cell];
+            [self setSettingsRowIcon:cell symbol:@"arrow.triangle.branch" tint:[UIColor systemBlueColor]];
+            cell.textLabel.text = LCLocalized(@"Multi-Thread Download");
+            UISwitch *toggle = [[UISwitch alloc] init];
+            toggle.on = LCUpdaterMultiThreadDownloadEnabled();
+            toggle.accessibilityLabel = LCLocalized(@"Multi-Thread Download");
+            [toggle addTarget:self action:@selector(multiThreadDownloadToggled:)
+             forControlEvents:UIControlEventValueChanged];
+            cell.accessoryView = toggle;
+            cell.selectionStyle = UITableViewCellSelectionStyleNone;
+            return cell;
+        }
         UITableViewCell *cell = [tableView dequeueReusableCellWithIdentifier:@"archivekeep"];
         if (!cell) {
             cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleValue1 reuseIdentifier:@"archivekeep"];
@@ -18610,6 +18633,10 @@ static NSArray<NSString *> *LCUpdaterDiagnosticsExactSecrets(void) {
     }
     if (indexPath.section == 3 && indexPath.row == 1) {
         [self pickArchiveKeepCount];
+        return;
+    }
+    if (indexPath.section == 3 && indexPath.row == 2) {
+        // Multi-thread toggle row: the switch handles it.
         return;
     }
     if (indexPath.section == 4 && indexPath.row == 0) {
@@ -18956,6 +18983,10 @@ static NSArray<NSString *> *LCUpdaterDiagnosticsExactSecrets(void) {
     LCUpdaterSetFallbackSourceEnabled(toggle.on);
     LCUpdaterLightHaptic();
 }
+- (void)multiThreadDownloadToggled:(UISwitch *)toggle {
+    LCUpdaterSetMultiThreadDownloadEnabled(toggle.on);
+    LCUpdaterLightHaptic();
+}
 - (void)betaChannelToggled:(UISwitch *)toggle {
     [[NSUserDefaults standardUserDefaults] setBool:toggle.on
                                             forKey:LCUpdaterBetaChannelDefaultsKey];
@@ -19287,6 +19318,7 @@ static NSArray<NSString *> *LCUpdaterDiagnosticsExactSecrets(void) {
             if (!LCUpdaterConfigNumberIsValid(value)) { continue; }
             if ([key isEqualToString:LCUpdaterBetaChannelDefaultsKey] ||
                 [key isEqualToString:LCUpdaterFallbackSourceDefaultsKey] ||
+                [key isEqualToString:LCUpdaterMultiThreadDownloadDefaultsKey] ||
                 [key isEqualToString:LCUpdaterNotifyUpdatesDefaultsKey]) {
                 // Bool toggles normalize to a real BOOL. Restoring
                 // notify=ON never requests permission here; the

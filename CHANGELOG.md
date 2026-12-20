@@ -20,7 +20,22 @@ Chinese, kept in the language they were originally written in.
   方向起弧。圆弧改用平头线帽（圆头线帽会越过起点半个线宽，
   尾巴逆时针探出顶部，看起来不像从 0 开始）；前端的圆头改
   为居中于弧端的圆点，不确定态旋转时一起转。0% 为空环，
-  进度从顶部顺时针扫。
+  进度从顶部顺时针扫。Also: multi-threaded Range download for
+  large IPAs (declared size at least 16 MB): a 1-byte probe
+  proves the server honours ranges, then 8 MB chunks download
+  over 4 parallel connections into one assembled file, with the
+  same progress/speed/ETA, pause/resume (completed chunks
+  survive relaunch), cancel, fallback-source, size/SHA-256
+  validation and archive handoff as single downloads. Servers
+  that reject ranges fall back to the single connection
+  automatically; Settings > Downloads has the toggle (default
+  on). Idea borrowed from LC-SanHeYi, independently implemented.
+  中文：大 IPA（声明大小至少 16 MB）多线程 Range 下载：先用
+  1 字节探针确认服务器支持 Range，再以 8 MB 分片、4 条并行
+  连接下载组装；进度/速度/ETA、暂停恢复（已完成分片跨重启
+  保留）、取消、备用源切换、大小/SHA-256 校验与归档交接与
+  单连接一致。不支持 Range 的服务器自动回退单连接；设置 >
+  下载里有开关（默认开）。思路借鉴 LC-SanHeYi，独立实现。
 - **1.5.24-beta.6** — EN: Encrypted-source installs no longer
   fail with "The downloaded content does not match its source"
   when the source declares a synthetic bundle ID or a rounded

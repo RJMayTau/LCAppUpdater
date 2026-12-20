@@ -298,3 +298,10 @@ xcrun clang -fobjc-arc -framework Foundation -I "$ROOT/Sources" \
   -o "$RING_POLICY_OUT"
 "$RING_POLICY_OUT"
 "$FOLLOW_POLICY_OUT"
+
+RANGE_DOWNLOAD_OUT="${TMPDIR:-/tmp}/lcappupdater-range-download-policy-tests"
+xcrun clang -fobjc-arc -framework Foundation -I "$ROOT/Sources" \
+  "$ROOT/Sources/LCUpdaterRangeDownloadPolicy.m" \
+  "$ROOT/Tests/LCUpdaterRangeDownloadPolicyTests.m" \
+  -o "$RANGE_DOWNLOAD_OUT"
+"$RANGE_DOWNLOAD_OUT"

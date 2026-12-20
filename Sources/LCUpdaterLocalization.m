@@ -757,6 +757,7 @@ static NSDictionary<NSString *, NSString *> *LCUpdaterChineseStrings(void) {
             @"Settings": @"设置",
             @"%lu detected · %lu new · %lu duplicate · %lu invalid": @"检测 %lu · 新增 %lu · 重复 %lu · 无效 %lu",
             @"Keep IPAs": @"保留 IPA",
+            @"Multi-Thread Download": @"多线程下载",
             @"Floating Button": @"悬浮按钮",
             @"Sources Only": @"仅软件源",
             @"Apps Only": @"仅应用",
