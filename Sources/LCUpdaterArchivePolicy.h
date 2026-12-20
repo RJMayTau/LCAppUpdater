@@ -33,6 +33,21 @@ FOUNDATION_EXPORT BOOL LCUpdaterRemoveContainedRegularFile(
     NSString * _Nullable rootDirectory,
     NSError * _Nullable * _Nullable error);
 
+/// As above, but only when the file still is the snapshot the
+/// caller enumerated: same inode, size and mtime (sec+nsec). A
+/// file replaced or rewritten since the snapshot is kept (error
+/// EPERM). `rootDirectory` may be the file itself (single-file
+/// cache roots); its parent then acts as the containment root.
+/// A zero inode fails closed.
+FOUNDATION_EXPORT BOOL LCUpdaterRemoveContainedRegularFileIfUnchanged(
+    NSString * _Nullable path,
+    NSString * _Nullable rootDirectory,
+    uint64_t expectedInode,
+    int64_t expectedSize,
+    int64_t expectedMtimeSec,
+    int64_t expectedMtimeNsec,
+    NSError * _Nullable * _Nullable error);
+
 /// Split an archive file name into lossy display app/version strings.
 /// Recognizes origin slots (`origin_<app>_<version>_<32 hex>.ipa`), the
 /// legacy `<name>_<8 hex>_<version>.ipa` / `_unknown_` forms, and plain
@@ -73,11 +88,29 @@ FOUNDATION_EXPORT NSArray<LCUpdaterArchivePlanEntry *> *LCUpdaterPlanArchivePrun
 /// signed arm64 MH_EXECUTE accepted by the kernel. App-bundle `dontSign` and
 /// `is32bit` metadata are untrusted and never prove success.
 @property (nonatomic, assign) BOOL installationSucceeded;
+/// Installed clean version / build from the bundle Info.plist
+/// (CFBundleShortVersionString / CFBundleVersion), when readable.
+/// Release/delete attribution requires these to match the
+/// handoff's recorded target; unknown never matches a known target.
+@property (nonatomic, copy, nullable) NSString *installedVersion;
+@property (nonatomic, copy, nullable) NSString *installedBuild;
 + (instancetype)markerWithBundleIdentifier:(NSString *)bundleIdentifier
                           installationDate:(nullable NSDate *)installationDate
                                 bundlePath:(nullable NSString *)bundlePath
                      installationSucceeded:(BOOL)installationSucceeded;
 @end
+
+/// YES when an installed marker's version/build is the handoff
+/// target: clean versions equal (a " (build)" suffix on the target
+/// splits off), and builds equal whenever the target build is
+/// known (an unknown installed build never matches a known target
+/// build). A nil/empty target version matches anything (legacy
+/// handoffs recorded no target; bundle+date attribution only).
+FOUNDATION_EXPORT BOOL LCUpdaterMarkerMatchesTargetVersion(
+    NSString * _Nullable targetVersion,
+    NSString * _Nullable targetBuild,
+    NSString * _Nullable installedVersion,
+    NSString * _Nullable installedBuild);
 
 /// Resolve the observed identity of an installed bundle from its
 /// `Info.plist` only. Post-install `LCAppInfo.plist` override fields
@@ -120,6 +153,9 @@ FOUNDATION_EXPORT BOOL LCUpdaterInstalledBundleIsUsable(
 @property (nonatomic, copy) NSString *path;
 @property (nonatomic, copy, nullable) NSString *bundleIdentifier;
 @property (nonatomic, strong) NSDate *handoffDate;
+/// Target clean version/build this handoff installs, when known.
+@property (nonatomic, copy, nullable) NSString *targetVersion;
+@property (nonatomic, copy, nullable) NSString *targetBuild;
 + (instancetype)summaryWithPath:(NSString *)path
                bundleIdentifier:(nullable NSString *)bundleIdentifier
                     handoffDate:(NSDate *)handoffDate;
@@ -137,6 +173,18 @@ FOUNDATION_EXPORT BOOL LCUpdaterParseInstallHandoffRecord(
     NSString * _Nullable * _Nullable outPath,
     NSString * _Nullable * _Nullable outBundleIdentifier,
     NSDate * _Nullable * _Nullable outHandoffDate);
+/// Extended parse: also target version/build, the pre-update
+/// backup file name and its flow designation token, when recorded.
+FOUNDATION_EXPORT BOOL LCUpdaterParseInstallHandoffRecordEx(
+    id _Nullable record,
+    NSString * _Nullable archiveDirectory,
+    NSString * _Nullable * _Nullable outPath,
+    NSString * _Nullable * _Nullable outBundleIdentifier,
+    NSDate * _Nullable * _Nullable outHandoffDate,
+    NSString * _Nullable * _Nullable outTargetVersion,
+    NSString * _Nullable * _Nullable outTargetBuild,
+    NSString * _Nullable * _Nullable outBackupFile,
+    NSString * _Nullable * _Nullable outBackupDesignation);
 
 /// Return the paths whose bundle has a marker installed at or after the
 /// handoff time. LiveContainer has finished reading those IPAs, so their
@@ -167,6 +215,32 @@ FOUNDATION_EXPORT BOOL LCUpdaterShouldAutoDeleteAfterInstall(
     NSUInteger keepCount,
     BOOL installSucceeded,
     BOOL fileBusy);
+
+/// Ambiguity decay for retained handoffs. An expired handoff
+/// record kept for backup attribution must not make every later
+/// install ambiguous forever: an identified handoff counts
+/// toward ambiguity only inside its protection window plus
+/// `graceInterval`, and an unidentified handoff (which could
+/// belong to any bundle) only inside the protection window
+/// itself. The backup's own handoff is exempted by the caller,
+/// which knows the linkage.
+FOUNDATION_EXPORT BOOL LCUpdaterHandoffCountsForAmbiguity(
+    NSDate * _Nullable handoffDate,
+    NSString * _Nullable bundleIdentifier,
+    NSDate *now,
+    NSTimeInterval protectionInterval,
+    NSTimeInterval graceInterval);
+
+/// Paths whose recorded target the marker proves installed:
+/// identified bundle, known target version/build matching the
+/// marker, installation succeeded, at or after the handoff.
+/// Such a retained record no longer creates ambiguity and can
+/// be dropped even when several handoffs overlapped. A handoff
+/// without a recorded target is never proven this way.
+FOUNDATION_EXPORT NSSet<NSString *> *
+LCUpdaterHandoffPathsProvenInstalledByMarkers(
+    NSArray<LCUpdaterPendingHandoffSummary *> *pending,
+    NSArray<LCUpdaterInstalledAppMarker *> *markers);
 
 typedef NS_ENUM(NSInteger, LCUpdaterArchiveDeleteFailure) {
     LCUpdaterArchiveDeleteFailureNone = 0,

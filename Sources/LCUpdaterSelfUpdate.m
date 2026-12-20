@@ -276,13 +276,21 @@ static NSString *LCStripTag(NSString *tag) {
     LCUpdaterLog(@"GitHub rate limit noted; GitHub checks paused 15 min");
 }
 
-+ (NSString *)gitHubRateLimitMessage {
++ (NSInteger)gitHubRateLimitMinutes {
     NSDate *until = [self gitHubRateLimitedUntil];
-    NSInteger minutes = 15;
-    if (until) {
-        minutes = MAX(1, (NSInteger)ceil([until timeIntervalSinceNow] / 60.0));
+    if (!until) {
+        return 15;
     }
-    return LCLocalizedFormat(@"GitHub API rate-limited. Minutes until retry: %ld.", (long)minutes);
+    return MAX(1, (NSInteger)ceil([until timeIntervalSinceNow] / 60.0));
+}
++ (NSString *)gitHubRateLimitMessage {
+    return LCLocalizedFormat(@"GitHub API rate-limited. Minutes until retry: %ld.", (long)[self gitHubRateLimitMinutes]);
+}
++ (NSError *)gitHubRateLimitError {
+    return LCUpdaterStructuredError(
+        @"LCAppUpdater.SelfUpdate", 429,
+        @"GitHub API rate-limited. Minutes until retry: %ld.",
+        @[@([self gitHubRateLimitMinutes])]);
 }
 
 + (BOOL)responseIndicatesGitHubRateLimit:(NSHTTPURLResponse *)response data:(NSData *)data {
@@ -682,7 +690,7 @@ static NSArray<NSDictionary *> *LCUpdaterDylibAssetsInReleaseJSON(NSDictionary *
                     LCUpdaterLog(@"Plugin update check (beta): %@",
                                  info.isNewer ? [NSString stringWithFormat:@"newer version %@", info.version] : @"up to date");
                 } else if (err) {
-                    LCUpdaterLog(@"Plugin update check (beta) failed: %@", err.localizedDescription);
+                    LCUpdaterLog(@"Plugin update check (beta) failed: %@", LCUpdaterLocalizedErrorMessage(err));
                 }
                 [self finishCheckWithInfo:info error:err channelAtStart:channelAtStart];
             }];
@@ -694,7 +702,7 @@ static NSArray<NSDictionary *> *LCUpdaterDylibAssetsInReleaseJSON(NSDictionary *
                 if (info) {
                     LCUpdaterLog(@"Plugin update check: %@", info.isNewer ? [NSString stringWithFormat:@"newer version %@", info.version] : @"up to date");
                 } else if (err) {
-                    LCUpdaterLog(@"Plugin update check failed: %@", err.localizedDescription);
+                    LCUpdaterLog(@"Plugin update check failed: %@", LCUpdaterLocalizedErrorMessage(err));
                 }
                 [self finishCheckWithInfo:info error:err channelAtStart:channelAtStart];
             };
@@ -948,7 +956,10 @@ static NSArray<NSDictionary *> *LCUpdaterDylibAssetsInReleaseJSON(NSDictionary *
         }
         [accumulated addObjectsFromArray:items ?: @[]];
         NSArray<NSDictionary *> *snapshot = [accumulated copy];
-        BOOL finished = snapshot.count < LCUpdaterReleasePageSize ||
+        // A short PAGE means the history is exhausted. (The
+        // accumulated count is never short after a full first
+        // page, so testing it paged to the cap every time.)
+        BOOL finished = (items ?: @[]).count < LCUpdaterReleasePageSize ||
                         page >= LCUpdaterReleaseMaxPages ||
                         (decision && decision(snapshot));
         if (finished) {
@@ -1091,12 +1102,18 @@ static NSArray<NSDictionary *> *LCUpdaterDylibAssetsInReleaseJSON(NSDictionary *
         });
     };
     __weak typeof(self) weakSelf = self;
+    // An explicit .deb asset (unified import, Issue #30) selects
+    // that .deb by exact name; every other caller keeps the
+    // .dylib resolution below, single-asset fallback included.
+    BOOL debAsset = [assetName.lowercaseString hasSuffix:@".deb"];
     BOOL (^stopWhenStableMatch)(NSArray<NSDictionary *> *) = ^BOOL(NSArray<NSDictionary *> *releases) {
         // Do not let the single-asset fallback stop pagination: a page may
         // contain only one distinct .dylib while the tweak's preferred name
         // appears in an older Release on a later page.
-        LCUpdaterReleaseSelection *selection = LCUpdaterSelectReleaseForDylib(
-            releases, assetName, preferredAssetName, NO);
+        LCUpdaterReleaseSelection *selection = debAsset
+            ? LCUpdaterSelectReleaseForTweakAsset(releases, assetName)
+            : LCUpdaterSelectReleaseForDylib(
+                  releases, assetName, preferredAssetName, NO);
         return selection != nil && !selection.isPrerelease;
     };
     if ([LCUpdaterSelfUpdate isGitHubRateLimited]) {
@@ -1113,13 +1130,19 @@ static NSArray<NSDictionary *> *LCUpdaterDylibAssetsInReleaseJSON(NSDictionary *
             finishOnMain(nil, error);
             return;
         }
-        LCUpdaterReleaseSelection *selection = LCUpdaterSelectReleaseForDylib(
-            releases ?: @[], assetName, preferredAssetName, YES);
+        LCUpdaterReleaseSelection *selection = debAsset
+            ? LCUpdaterSelectReleaseForTweakAsset(releases ?: @[], assetName)
+            : LCUpdaterSelectReleaseForDylib(
+                  releases ?: @[], assetName, preferredAssetName, YES);
         if (!selection) {
-            NSArray<NSString *> *names = LCUpdaterDylibAssetNamesInReleases(releases ?: @[]);
+            NSArray<NSString *> *names = debAsset
+                ? LCUpdaterTweakAssetNamesInReleases(releases ?: @[])
+                : LCUpdaterDylibAssetNamesInReleases(releases ?: @[]);
             NSString *message = nil;
             if (names.count == 0) {
-                message = LCLocalized(@"The Release history has no .dylib asset.");
+                message = debAsset
+                    ? LCLocalized(@"No .dylib or .deb file was found in its recent releases.")
+                    : LCLocalized(@"No .dylib file was found in its recent releases.");
             } else if (assetName.length) {
                 message = LCLocalizedFormat(
                     @"Recent Releases checked: %lu. Asset %@ not found. Check the asset name or repository.",
@@ -1138,33 +1161,56 @@ static NSArray<NSDictionary *> *LCUpdaterDylibAssetsInReleaseJSON(NSDictionary *
         LCUpdaterSelfUpdateInfo *info = [strongSelf infoFromSelection:selection
                                                     installedVersion:installedVersion];
         if (!info) {
-            finishOnMain(nil, LCUpdateError(LCLocalized(@"No usable .dylib Release was found.")));
+            finishOnMain(nil, LCUpdateError(debAsset
+                ? LCLocalized(@"No usable tweak Release was found.")
+                : LCLocalized(@"No usable .dylib Release was found.")));
             return;
         }
         finishOnMain(info, nil);
     }];
 }
 
-- (void)fetchDylibAssetNamesForRepo:(NSString *)repo
-                         completion:(void (^)(NSArray<NSString *> *, NSError *))completion {
+- (void)fetchTweakAssetNamesForRepo:(NSString *)repo
+                         completion:(void (^)(NSArray<NSString *> *,
+                                              LCUpdaterRepoAssetOptions,
+                                              NSError *))completion {
     NSString *normalized = LCNormalizeRepo(repo);
-    void (^finishOnMain)(NSArray<NSString *> *, NSError *) = ^(NSArray<NSString *> *names, NSError *err) {
-        dispatch_async(dispatch_get_main_queue(), ^{
-            if (completion) {
-                completion(names, err);
-            }
-        });
-    };
+    void (^finishOnMain)(NSArray<NSString *> *,
+                         LCUpdaterRepoAssetOptions, NSError *) =
+        ^(NSArray<NSString *> *names,
+          LCUpdaterRepoAssetOptions assets, NSError *err) {
+            dispatch_async(dispatch_get_main_queue(), ^{
+                if (completion) {
+                    completion(names, assets, err);
+                }
+            });
+        };
     if ([LCUpdaterSelfUpdate isGitHubRateLimited]) {
-        finishOnMain(nil, LCUpdateError([LCUpdaterSelfUpdate gitHubRateLimitMessage]));
+        finishOnMain(nil, LCUpdaterRepoAssetNone,
+                     LCUpdateError([LCUpdaterSelfUpdate gitHubRateLimitMessage]));
         return;
     }
-    [self fetchReleasesForRepo:normalized decision:nil completion:^(NSArray<NSDictionary *> *releases, NSError *error) {
+    // Same bounded window as the Add Source entry: stop at the
+    // newest 100 Releases, or as soon as both kinds are seen.
+    // (Update checks for a bound tweak keep the deeper scan;
+    // only import detection/routing is windowed, so ancient
+    // assets cannot pollute the verdict or burn quota.)
+    BOOL (^stopAtWindow)(NSArray<NSDictionary *> *) =
+        ^BOOL(NSArray<NSDictionary *> *releases) {
+            return LCUpdaterRepoImportScanShouldStop(
+                LCUpdaterRepoAssetsInReleases(releases),
+                releases.count,
+                MIN(releases.count, LCUpdaterReleasePageSize),
+                LCUpdaterReleasePageSize);
+        };
+    [self fetchReleasesForRepo:normalized decision:stopAtWindow completion:^(NSArray<NSDictionary *> *releases, NSError *error) {
         if (error) {
-            finishOnMain(nil, error);
+            finishOnMain(nil, LCUpdaterRepoAssetNone, error);
             return;
         }
-        finishOnMain(LCUpdaterDylibAssetNamesInReleases(releases ?: @[]), nil);
+        finishOnMain(LCUpdaterTweakAssetNamesInReleases(releases ?: @[]),
+                     LCUpdaterRepoAssetsInReleases(releases ?: @[]),
+                     nil);
     }];
 }
 
@@ -1238,7 +1284,7 @@ static NSArray<NSDictionary *> *LCUpdaterDylibAssetsInReleaseJSON(NSDictionary *
         strongSelf->_installSession = nil;
         if (error || http.statusCode >= 400 || data.length == 0) {
             BOOL token = [[LCUpdaterService sharedService] gitHubToken].length > 0;
-            NSString *message = error.localizedDescription ?: [strongSelf messageForStatus:http.statusCode tokenPresent:token];
+            NSString *message = LCUpdaterLocalizedErrorMessage(error) ?: [strongSelf messageForStatus:http.statusCode tokenPresent:token];
             done(NO, message, NO);
             return;
         }
@@ -1348,6 +1394,22 @@ static NSArray<NSDictionary *> *LCUpdaterDylibAssetsInReleaseJSON(NSDictionary *
         successMessage:(NSString *)successMessage
           needsRestart:(BOOL)needsRestart
             completion:(void (^)(BOOL, NSString *, BOOL))completion {
+    // The tweak's backups stay protected from storage cleanup for
+    // the whole replace/sign duration, not just backup creation.
+    [[LCUpdaterTweakManager sharedManager]
+        beginBackupUseForDestination:destination];
+    void (^rawCompletion)(BOOL, NSString *, BOOL) = completion;
+    __block BOOL backupUseEnded = NO;
+    completion = ^(BOOL ok, NSString *message, BOOL restart) {
+        if (!backupUseEnded) {
+            backupUseEnded = YES;
+            [[LCUpdaterTweakManager sharedManager]
+                endBackupUseForDestination:destination];
+        }
+        if (rawCompletion) {
+            rawCompletion(ok, message, restart);
+        }
+    };
     NSFileManager *fm = [NSFileManager defaultManager];
     // 1.5.16: keep a persistent backup (last 3 per tweak) before replacing,
     // so a bad update can be rolled back from the Manage page. Best-effort:
@@ -1358,13 +1420,13 @@ static NSArray<NSDictionary *> *LCUpdaterDylibAssetsInReleaseJSON(NSDictionary *
     NSString *temporary = [destination stringByAppendingFormat:@".%@.tmp", NSUUID.UUID.UUIDString];
     NSError *ioError = nil;
     if (![fm copyItemAtPath:destination toPath:backup error:&ioError]) {
-        completion(NO, ioError.localizedDescription ?: LCLocalized(@"Unable to back up the current tweak. Update cancelled."), NO);
+        completion(NO, LCUpdaterLocalizedErrorMessage(ioError) ?: LCLocalized(@"Unable to back up the current tweak. Update cancelled."), NO);
         return;
     }
     if (![binary writeToFile:temporary options:NSDataWritingAtomic error:&ioError]) {
         [fm removeItemAtPath:backup error:nil];
         [fm removeItemAtPath:temporary error:nil];
-        completion(NO, ioError.localizedDescription ?: LCLocalized(@"Unable to write the temporary file."), NO);
+        completion(NO, LCUpdaterLocalizedErrorMessage(ioError) ?: LCLocalized(@"Unable to write the temporary file."), NO);
         return;
     }
     struct stat info;
@@ -1401,7 +1463,7 @@ static NSArray<NSDictionary *> *LCUpdaterDylibAssetsInReleaseJSON(NSDictionary *
                 return;
             }
             [fm removeItemAtPath:backup error:nil];
-            completion(NO, LCLocalizedFormat(@"Automatic signing failed. The old plugin was restored. %@", signError.localizedDescription ?: LCLocalized(@"Check LiveContainer's signing certificate.")), NO);
+            completion(NO, LCLocalizedFormat(@"Automatic signing failed. The old plugin was restored. %@", LCUpdaterLocalizedErrorMessage(signError) ?: LCLocalized(@"Check LiveContainer's signing certificate.")), NO);
         });
     };
     @try {

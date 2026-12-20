@@ -25,7 +25,7 @@ updates, browse app sources, manage JSON sources and GitHub repository
 sources, manage tweaks, and hand installs off to LiveContainer's native
 install flow.
 
-- Latest stable: **1.5.23**
+- Latest stable: **1.5.24**
 - Requires: iOS 15+, arm64 · License: MIT
 - Four tabs: **Installed / Sources / Tweaks / Settings**. There is no separate
   Update tab and no "Update All" — updatable apps are filtered and updated one
@@ -48,6 +48,14 @@ install flow.
 - Ignoring is per-app, not per-version: all updates for the app leave the
   badge and the Updates filter (still shown in All with an Ignored badge)
   until you stop ignoring it.
+- **Follow** an app (detail page ⋯ menu, or its Manage page) for a
+  priority update alert naming the app and version — independent of the
+  Update Alerts toggle, and it wins over Ignore for notifications (the
+  badge is unchanged). Unmatched installed apps can be followed by
+  bundle ID and alert when a source later matches them; a source app
+  followed before install alerts on new source versions. Manage the
+  list in Settings → Followed Apps. Source apps without a bundle ID
+  cannot be followed (no stable identity to match).
 - Unmatched apps can be linked to a source app or GitHub repository,
   batch-linked by exact bundle ID (**Auto-Link**), or matched via
   **Search GitHub** by bundle ID / name (candidates confirmed first).
@@ -72,7 +80,10 @@ install flow.
 - Encrypted sources (appstore XOR / ysign-wrapped) decode automatically;
   locked (paid) apps show **Unlock** instead of Install — enter your UDID
   and unlock code to redeem, then the source refreshes and the download
-  starts.
+  starts. Already unlocked for this UDID (for example a code redeemed
+  earlier)? Leave the code blank and tap **Unlock** to check without
+  consuming a code; the UDID and code only ever travel over HTTPS
+  (an http-configured source is fetched via its https variant).
 
 ### Downloads & installs
 
@@ -84,6 +95,17 @@ install flow.
   source listing) before handing the local file to LiveContainer.
 - Cancelling keeps the download in the archive, so reinstalling or rolling
   back to a downloaded version needs no re-download.
+- **Fallback Source** (Settings → Sources, on by default) — if a download
+  fails, the same bundle ID and version is retried from up to two other
+  configured sources (never a disabled source, a locked entry, or an
+  ignored app; pause/cancel does not trigger it), ending at the same
+  confirmation sheet.
+- **Pre-update backup & rollback** — before an update, the archived copy of
+  the installed version (when Downloads has one) is protected from cleanup
+  until the install is confirmed; the confirmation sheet says whether a
+  backup is kept. Archived older versions install as **Roll Back** from
+  Download Manager, and an app's Manage page offers **Roll Back to Previous
+  Version** when a previous version is archived.
 - **Download Manager** (Settings) shows archived IPAs (per-app retention
   0/1/2/3, default 2; 2 GB total cap), with install, share, and
   swipe-to-delete. Retention 0 auto-deletes only after a confirmed
@@ -105,12 +127,31 @@ install flow.
 
 - Settings are grouped as Update Checks (auto-check interval
   1/3/6/12/24 h or manual; Update Alerts notifications, off by default,
-  permission requested only when enabled, the same update set is not
-  renotified), Sources, Downloads, Interface (language, translation,
+  permission requested only when enabled or when following an app, the
+  same update set is not renotified; Followed Apps and Ignored Apps
+  lists), Sources, Downloads, Interface (language, translation,
   floating-button pages), LCAppUpdater (Check Updates, Beta toggle),
-  GitHub Access, and Data (ignored apps, config backup/restore — sources,
-  tweak update sources, links, ignored apps, and settings; the GitHub
-  token and translation keys are never exported — and diagnostic logs).
+  GitHub Access, and Data (config backup/restore — sources,
+  tweak update sources, links, ignored apps, followed apps, and
+  settings; the GitHub
+  token and translation keys are never exported — diagnostic logs,
+  **Export Diagnostics**, and **Storage**).
+- **Export Diagnostics** (Settings → Data) shows a preview of what is
+  included, then shares a redacted `.txt` bundle (versions, counts, source
+  hosts only, whitelisted settings, recent log) for issue reports; tokens,
+  API keys, UDID, and unlock codes are never included. Sharing from
+  **View Log** likewise exports a redacted copy, never the raw log file
+  (viewing the log on device stays raw). **Storage** (Settings → Data)
+  shows usage by category (downloaded IPAs, duplicate IPAs — same bundle,
+  version and size, with a matching recorded actual SHA-256 on both
+  copies — tweak backups,
+  and source/icon/translation/other caches) with one-tap cleaning that
+  always keeps protected files (pending installs, pre-update backups,
+  in-use resume data, and tweak backups of a tweak being updated or
+  rolled back).
+- Release-note keywords (**breaking change**, **security**, **fix**,
+  重要 / 警告 / 修复 …) are highlighted in version rows, the confirmation
+  sheet, and full release notes, original and translated alike.
 - **Floating button** — a compact icon button on LiveContainer's Apps page
   (optionally the Sources page, or both), draggable and edge-snapping, with
   a combined update-count badge. It cannot be hidden; long-press it for a
@@ -195,6 +236,13 @@ and list (duplicates and invalid lines counted separately), and **Add** is
 enabled when at least one new valid source is detected. Recommended
 sources can be added individually or all at once from the same sheet.
 
+GitHub repositories use one unified import entry: add a single
+`owner/repo` here (or use **Tweaks → + → Import from GitHub Repo**) and
+the Release assets decide where it goes — `.ipa` releases become an app
+source, `.dylib` / `.deb` releases are imported as a tweak, a repo with
+both asks which you want, and a repo with neither can still be added
+for later.
+
 ### 4. Link an update source
 
 If an installed app has no matching source, link it to a source app or a
@@ -259,15 +307,19 @@ Two kinds of app sources are supported:
 - **GitHub repository sources** — add `owner/repo`,
   `https://github.com/owner/repo`, or its `/releases` URL. Releases with
   `.ipa` / `.tipa` assets become installable versions; a release with several
-  IPAs lists each one separately. Managed by this plugin only.
+  IPAs lists each one separately. Managed by this plugin only. The same
+  entry auto-detects tweak repositories: a repo whose Releases carry only
+  `.dylib` / `.deb` assets is offered as a tweak import instead of failing
+  as an app source, and one carrying both asks which you want.
 
 Tweak update sources (per tweak, in the Tweaks tab) accept a GitHub
-repository (optional asset name), a direct `.dylib` link, or a `.deb` link.
+repository (optional `.dylib` / `.deb` asset name), a direct `.dylib`
+link, or a `.deb` link.
 
 ## Beta channel
 
 Settings → LCAppUpdater → **Beta** (off by default). When enabled,
-self-update also offers GitHub prerelease builds (e.g. `1.5.24-beta.1`);
+self-update also offers GitHub prerelease builds (e.g. `1.5.25-beta.1`);
 when disabled, only stable releases are offered. Beta builds are for
 testing and may be less stable.
 

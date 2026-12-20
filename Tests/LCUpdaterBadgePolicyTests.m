@@ -116,6 +116,233 @@ int main(void) {
             !LCUpdaterAppMatchIsSelfPlugin(nil,
                 @"https://github.com/RainHuih/LCAppUpdater2/releases"),
             @"similar repo name counts");
+        // Mirror/port/encoding spellings of the plugin's own
+        // repo cannot bypass the exclusion.
+        for (NSString *url in @[
+                 @"https://raw.githubusercontent.com/RainHuih/LCAppUpdater/main/source.json",
+                 @"https://cdn.jsdelivr.net/gh/RainHuih/LCAppUpdater@main/source.json",
+                 @"https://fastly.jsdelivr.net/gh/rainhuih/lcappupdater/source.json",
+                 @"https://github.com:443/RainHuih/LCAppUpdater/releases",
+                 @"https://api.github.com/repos/RainHuih/LCAppUpdater/releases",
+                 @"https://github.com/%52ainHuih/LCApp%55pdater/releases",
+                 @"github.com/RainHuih/LCAppUpdater",
+                 @"https://www.github.com/RainHuih/LCAppUpdater.git",
+                 // Trailing-dot hosts are the same DNS name.
+                 @"https://github.com./RainHuih/LCAppUpdater/releases",
+                 @"https://raw.githubusercontent.com./RainHuih/LCAppUpdater/main/source.json",
+                 @"https://cdn.jsdelivr.net./gh/RainHuih/LCAppUpdater@main/source.json",
+                 @"https://api.github.com./repos/RainHuih/LCAppUpdater/releases",
+                 @"https://fastly.jsdelivr.net./gh/RainHuih/LCAppUpdater/source.json",
+                 // Dot segments, plain and %2e spellings.
+                 @"https://github.com/./RainHuih/LCAppUpdater/releases",
+                 @"https://github.com/foo/../RainHuih/LCAppUpdater/releases",
+                 @"https://github.com/%2e/RainHuih/LCAppUpdater/releases",
+                 @"https://github.com/foo/%2e%2e/RainHuih/LCAppUpdater/releases",
+                 @"https://github.com/foo/.%2e/RainHuih/LCAppUpdater/releases",
+                 @"https://github.com/foo/%2E./RainHuih/LCAppUpdater/releases",
+                 @"https://github.com/../RainHuih/LCAppUpdater/releases",
+                 @"https://raw.githubusercontent.com/./RainHuih/LCAppUpdater/main/source.json",
+                 @"https://api.github.com/repos/foo/../RainHuih/LCAppUpdater/releases",
+                 @"https://cdn.jsdelivr.net/gh/./RainHuih/LCAppUpdater@main/source.json",
+                 @"https://cdn.jsdelivr.net/gh/foo/../RainHuih/LCAppUpdater@main/source.json",
+                 // Proxy-prefixed: embedded http(s) URL in path.
+                 @"https://gh-proxy.example/https://github.com/RainHuih/LCAppUpdater/releases",
+                 @"https://gh-proxy.example/http://raw.githubusercontent.com/RainHuih/LCAppUpdater/main/source.json",
+                 @"https://gh-proxy.example/https%3A%2F%2Fgithub.com%2FRainHuih%2FLCAppUpdater%2Freleases",
+                 @"https://gh-proxy.example/https:/github.com/RainHuih/LCAppUpdater/releases",
+                 @"https://gh-proxy.example/https://github.com/./RainHuih/LCAppUpdater/releases",
+                 @"https://a.example/https://b.example/https://github.com/RainHuih/LCAppUpdater/releases",
+                 @"https://gh-proxy.example/https://cdn.jsdelivr.net/gh/RainHuih/LCAppUpdater@main/source.json",
+                 @"https://gh-proxy.example/HTTPS://GITHUB.COM./RainHuih/LCAppUpdater/releases",
+                 // One leading www. label on any mirror host.
+                 @"https://www.raw.githubusercontent.com/RainHuih/LCAppUpdater/main/source.json",
+                 @"https://www.api.github.com/repos/RainHuih/LCAppUpdater/releases",
+                 @"https://www.raw.github.com/RainHuih/LCAppUpdater/main/source.json",
+                 @"https://www.codeload.github.com/RainHuih/LCAppUpdater/zip/main",
+                 @"https://www.cdn.jsdelivr.net/gh/RainHuih/LCAppUpdater@main/source.json",
+                 // GitHub Pages project site, bare and with path.
+                 @"https://rainhuih.github.io/LCAppUpdater",
+                 @"https://rainhuih.github.io/LCAppUpdater/",
+                 @"https://rainhuih.github.io/LCAppUpdater/source.json",
+                 @"https://www.rainhuih.github.io/LCAppUpdater/source.json",
+                 @"https://rainhuih.github.io./lcappupdater/source.json",
+                 // statically /gh/ and githack mirrors.
+                 @"https://cdn.statically.io/gh/RainHuih/LCAppUpdater/main/source.json",
+                 @"https://cdn.statically.io/gh/RainHuih/LCAppUpdater@main/source.json",
+                 @"https://www.cdn.statically.io/gh/RainHuih/LCAppUpdater/main/source.json",
+                 @"https://raw.githack.com/RainHuih/LCAppUpdater/main/source.json",
+                 @"https://rawcdn.githack.com/RainHuih/LCAppUpdater/main/source.json",
+                 @"https://www.raw.githack.com/RainHuih/LCAppUpdater/main/source.json",
+                 @"https://www.rawcdn.githack.com/RainHuih/LCAppUpdater/main/source.json",
+                 // Query-embedded CORS proxies: allorigins
+                 // ?url= / codetabs ?quest= fetch the embedded
+                 // (encoded or plain) raw URL server-side.
+                 @"https://api.allorigins.win/raw?url=https%3A%2F%2Fraw.githubusercontent.com%2FRainHuih%2FLCAppUpdater%2Fmain%2Fsource.json",
+                 @"https://api.allorigins.win/get?url=https%3A%2F%2Fgithub.com%2FRainHuih%2FLCAppUpdater%2Freleases",
+                 @"https://allorigins.win/raw?url=https%3A%2F%2Fcdn.jsdelivr.net%2Fgh%2FRainHuih%2FLCAppUpdater%40main%2Fsource.json",
+                 @"https://api.codetabs.com/v1/proxy?quest=https://raw.githubusercontent.com/RainHuih/LCAppUpdater/main/source.json",
+                 @"https://api.codetabs.com/v1/proxy?quest=https%3A%2F%2Fraw.githubusercontent.com%2FRainHuih%2FLCAppUpdater%2Fmain%2Fsource.json",
+                 @"https://api.codetabs.com/v1/proxy?quest=https://github.com/RainHuih/LCAppUpdater/releases",
+                 // Host normalization applies to the proxy
+                 // host too (www. / trailing dot).
+                 @"https://www.api.allorigins.win/raw?url=https%3A%2F%2Fgithub.com%2FRainHuih%2FLCAppUpdater",
+                 @"https://api.codetabs.com./v1/proxy?quest=https://github.com/RainHuih/LCAppUpdater",
+                 // Proxy nested in a proxy: the embedded
+                 // value is itself a query-embedded spelling.
+                 @"https://api.allorigins.win/raw?url=https%3A%2F%2Fapi.codetabs.com%2Fv1%2Fproxy%3Fquest%3Dhttps%253A%252F%252Fraw.githubusercontent.com%252FRainHuih%252FLCAppUpdater%252Fmain%252Fsource.json",
+                 @"https://api.codetabs.com/v1/proxy?quest=https://api.allorigins.win/raw?url=https%3A%2F%2Fgithub.com%2FRainHuih%2FLCAppUpdater",
+                 // Extra query items beside the embedded URL.
+                 @"https://api.allorigins.win/raw?charset=utf-8&url=https%3A%2F%2Fgithub.com%2FRainHuih%2FLCAppUpdater",
+                 // WHATWG spellings of the embedded URL: the
+                 // proxy's URL parser strips TAB/CR/LF
+                 // anywhere and reads a backslash as a slash
+                 // for http(s), so these fetch the self repo
+                 // exactly like the plain spelling. Encoded
+                 // (%5C/%09/%0A/%0D, decoded once by the
+                 // proxy) and plain backslash forms alike.
+                 @"https://api.allorigins.win/raw?url=https%3A%5C%5Cgithub.com%5CRainHuih%5CLCAppUpdater%5Creleases",
+                 @"https://api.codetabs.com/v1/proxy?quest=https%3A%5C%5Craw.githubusercontent.com%5CRainHuih%5CLCAppUpdater%5Cmain%5Csource.json",
+                 @"https://api.codetabs.com/v1/proxy?quest=https:\\\\github.com\\RainHuih\\LCAppUpdater",
+                 @"https://api.codetabs.com/v1/proxy?quest=https://github.com\\RainHuih\\LCAppUpdater",
+                 @"https://api.allorigins.win/raw?url=https%3A%2F%2Fgit%09hub.com%2FRainHuih%2FLCAppUpdater",
+                 @"https://api.allorigins.win/raw?url=ht%09tps%3A%2F%2Fgithub.com%2FRainHuih%2FLCAppUpdater",
+                 @"https://api.allorigins.win/raw?url=https%3A%2F%2Fgithub.com%2FRain%0AHuih%2FLCAppUpdater",
+                 @"https://api.codetabs.com/v1/proxy?quest=https%3A%2F%2Fgithub.com%2FRainHuih%2FLCApp%0DUpdater",
+                 // WHATWG special-scheme spellings: after
+                 // TAB/CR/LF and backslash normalization,
+                 // leading/trailing C0-or-space strips and
+                 // https:/http: plus any run of slashes
+                 // (including none) canonicalizes to
+                 // scheme://, so a triple slash, a zero-slash
+                 // scheme, a triple backslash and a %01
+                 // prefix all fetch the self repo.
+                 @"https://api.allorigins.win/raw?url=https%3A%2F%2F%2Fgithub.com%2FRainHuih%2FLCAppUpdater",
+                 @"https://api.codetabs.com/v1/proxy?quest=https:///github.com/RainHuih/LCAppUpdater",
+                 @"https://api.codetabs.com/v1/proxy?quest=http:///raw.githubusercontent.com/RainHuih/LCAppUpdater/main/source.json",
+                 @"https://api.allorigins.win/raw?url=https%3Agithub.com%2FRainHuih%2FLCAppUpdater",
+                 @"https://api.codetabs.com/v1/proxy?quest=https:github.com/RainHuih/LCAppUpdater",
+                 @"https://api.codetabs.com/v1/proxy?quest=http:raw.githubusercontent.com/RainHuih/LCAppUpdater/main/source.json",
+                 @"https://api.codetabs.com/v1/proxy?quest=HTTPS:github.com/RainHuih/LCAppUpdater",
+                 @"https://api.allorigins.win/raw?url=https%3A%5C%5C%5Cgithub.com%5CRainHuih%5CLCAppUpdater",
+                 @"https://api.codetabs.com/v1/proxy?quest=https:\\\\\\github.com\\RainHuih\\LCAppUpdater",
+                 @"https://api.allorigins.win/raw?url=%01https%3A%2F%2Fgithub.com%2FRainHuih%2FLCAppUpdater",
+                 @"https://api.allorigins.win/raw?url=%01%20https%3Agithub.com%2FRainHuih%2FLCAppUpdater%20%01",
+                 @"https://api.codetabs.com/v1/proxy?quest=%01https:///github.com/RainHuih/LCAppUpdater",
+                 // Duplicate proxy parameters: every value
+                 // is scanned, so an innocuous first value
+                 // cannot shield a self second one (proxy
+                 // stacks disagree on first- vs last-wins),
+                 // and a self first value still flags when
+                 // a later duplicate is innocuous.
+                 @"https://api.allorigins.win/raw?url=https%3A%2F%2Fexample.com%2Fsource.json&url=https%3A%2F%2Fgithub.com%2FRainHuih%2FLCAppUpdater",
+                 @"https://api.allorigins.win/raw?url=https%3A%2F%2Fgithub.com%2FRainHuih%2FLCAppUpdater&url=https%3A%2F%2Fexample.com%2Fsource.json",
+                 @"https://api.codetabs.com/v1/proxy?quest=https://example.com/source.json&quest=https://github.com/RainHuih/LCAppUpdater",
+                 @"https://api.codetabs.com/v1/proxy?quest=https://github.com/someone/LCAppUpdater&quest=https://raw.githubusercontent.com/RainHuih/LCAppUpdater/main/source.json",
+             ]) {
+            failures += LCExpect(
+                LCUpdaterAppMatchIsSelfPlugin(nil, url),
+                [NSString stringWithFormat:
+                    @"self repo spelling excluded: %@", url]);
+        }
+        for (NSString *url in @[
+                 @"https://raw.githubusercontent.com/RainHuih/LCAppUpdater2/main/source.json",
+                 @"https://cdn.jsdelivr.net/gh/someone/LCAppUpdater@main/source.json",
+                 @"https://cdn.jsdelivr.net/npm/lcappupdater/source.json",
+                 @"https://github.com.evil.example/RainHuih/LCAppUpdater",
+                 @"https://example.com/RainHuih/LCAppUpdater",
+                 @"https://api.github.com/users/RainHuih/LCAppUpdater",
+                 @"https://raw.githubusercontent.com.evil.example/RainHuih/LCAppUpdater/main/source.json",
+                 @"https://github.com../RainHuih/LCAppUpdater2/releases",
+                 // Dot segments resolving away from the repo.
+                 @"https://github.com/foo/../someone/LCAppUpdater/releases",
+                 @"https://github.com/./RainHuih/LCAppUpdater2/releases",
+                 @"https://github.com/RainHuih/../someone/LCAppUpdater/releases",
+                 // Proxy-embedded non-self repos still count.
+                 @"https://gh-proxy.example/https://github.com/someone/LCAppUpdater/releases",
+                 @"https://gh-proxy.example/https://github.com/RainHuih/LCAppUpdater2/releases",
+                 @"https://gh-proxy.example/https%3A%2F%2Fgithub.com%2Fsomeone%2FLCAppUpdater",
+                 // Evil/lookalike hosts of the new mirrors.
+                 @"https://raw.githack.com.evil.example/RainHuih/LCAppUpdater/main/source.json",
+                 @"https://rawcdn.githack.com.evil.example/RainHuih/LCAppUpdater/main/source.json",
+                 @"https://cdn.statically.io.evil.example/gh/RainHuih/LCAppUpdater/main/source.json",
+                 @"https://rainhuih.github.io.evil.example/LCAppUpdater/source.json",
+                 @"https://evilrainhuih.github.io/LCAppUpdater/source.json",
+                 // Pages: another owner, another project, no project.
+                 @"https://someone.github.io/LCAppUpdater/source.json",
+                 @"https://rainhuih.github.io/LCAppUpdater2/source.json",
+                 @"https://rainhuih.github.io/other/source.json",
+                 @"https://rainhuih.github.io/",
+                 // statically non-GitHub registries.
+                 @"https://cdn.statically.io/gl/RainHuih/LCAppUpdater/main/source.json",
+                 @"https://cdn.statically.io/npm/lcappupdater/source.json",
+                 @"https://cdn.statically.io/gh/someone/LCAppUpdater/main/source.json",
+                 @"https://cdn.statically.io/gh/RainHuih/LCAppUpdater2/main/source.json",
+                 @"https://raw.githack.com/someone/LCAppUpdater/main/source.json",
+                 @"https://rawcdn.githack.com/RainHuih/LCAppUpdater2/main/source.json",
+                 // Only ONE www. label strips.
+                 @"https://www.www.github.com/RainHuih/LCAppUpdater/releases",
+                 @"https://www.www.raw.githubusercontent.com/RainHuih/LCAppUpdater/main/source.json",
+                 @"https://www.www.rainhuih.github.io/LCAppUpdater/source.json",
+                 // Query-embedded proxies of a NON-self repo
+                 // still count.
+                 @"https://api.allorigins.win/raw?url=https%3A%2F%2Fraw.githubusercontent.com%2Fsomeone%2FLCAppUpdater%2Fmain%2Fsource.json",
+                 @"https://api.allorigins.win/raw?url=https%3A%2F%2Fgithub.com%2FRainHuih%2FLCAppUpdater2",
+                 @"https://api.codetabs.com/v1/proxy?quest=https://github.com/someone/LCAppUpdater",
+                 // ?url=/?quest= on a non-proxy host proves
+                 // nothing (tracker / source parameter), and
+                 // lookalike proxy hosts are not the proxy.
+                 @"https://example.com/source.json?url=https%3A%2F%2Fgithub.com%2FRainHuih%2FLCAppUpdater",
+                 @"https://example.com/source.json?quest=https://github.com/RainHuih/LCAppUpdater",
+                 @"https://api.allorigins.win.evil.example/raw?url=https%3A%2F%2Fgithub.com%2FRainHuih%2FLCAppUpdater",
+                 @"https://evilapi.allorigins.win/raw?url=https%3A%2F%2Fgithub.com%2FRainHuih%2FLCAppUpdater",
+                 @"https://api.codetabs.com.evil.example/v1/proxy?quest=https://github.com/RainHuih/LCAppUpdater",
+                 // Wrong parameter name on the proxy host,
+                 // and a fragment (never sent to the server).
+                 @"https://api.allorigins.win/raw?quest=https%3A%2F%2Fgithub.com%2FRainHuih%2FLCAppUpdater",
+                 @"https://api.codetabs.com/v1/proxy?url=https://github.com/RainHuih/LCAppUpdater",
+                 @"https://api.allorigins.win/raw#https://github.com/RainHuih/LCAppUpdater",
+                 // Embedded value that is not a self URL:
+                 // bare repo name, empty, double-encoded
+                 // (the proxy decodes once and cannot fetch
+                 // the still-encoded string as the repo).
+                 @"https://api.allorigins.win/raw?url=RainHuih%2FLCAppUpdater",
+                 @"https://api.allorigins.win/raw?url=",
+                 @"https://api.allorigins.win/raw?url=https%253A%252F%252Fgithub.com%252FRainHuih%252FLCAppUpdater",
+                 // WHATWG normalization and duplicate
+                 // scanning do not over-flag: backslash/tab
+                 // spellings of a non-self repo, and
+                 // duplicates that are all non-self, count.
+                 @"https://api.allorigins.win/raw?url=https%3A%5C%5Cgithub.com%5Csomeone%5CLCAppUpdater",
+                 @"https://api.allorigins.win/raw?url=https%3A%2F%2Fgit%09hub.com%2FRainHuih%2FLCAppUpdater2",
+                 @"https://api.allorigins.win/raw?url=https%3A%2F%2Fexample.com%2Fsource.json&url=https%3A%2F%2Fgithub.com%2Fsomeone%2FLCAppUpdater",
+                 @"https://api.codetabs.com/v1/proxy?quest=https://example.com/source.json&quest=https://github.com/RainHuih/LCAppUpdater2",
+                 // The special-scheme/C0 canonicalization
+                 // does not over-flag: the same triple-slash,
+                 // zero-slash, triple-backslash and %01
+                 // spellings of a non-self repo count, a
+                 // lookalike authority stays lookalike, and
+                 // a C0 inside the scheme (only the ends
+                 // strip) is not the self URL.
+                 @"https://api.allorigins.win/raw?url=https%3A%2F%2F%2Fgithub.com%2Fsomeone%2FLCAppUpdater",
+                 @"https://api.codetabs.com/v1/proxy?quest=https:///github.com/RainHuih/LCAppUpdater2",
+                 @"https://api.allorigins.win/raw?url=https%3Agithub.com%2Fsomeone%2FLCAppUpdater",
+                 @"https://api.codetabs.com/v1/proxy?quest=https:github.com/RainHuih/LCAppUpdater2",
+                 @"https://api.codetabs.com/v1/proxy?quest=https:github.com.evil.example/RainHuih/LCAppUpdater",
+                 @"https://api.codetabs.com/v1/proxy?quest=https:///github.com@evil.example/RainHuih/LCAppUpdater",
+                 @"https://api.allorigins.win/raw?url=https%3A%5C%5C%5Cgithub.com%5Csomeone%5CLCAppUpdater",
+                 @"https://api.allorigins.win/raw?url=%01https%3A%2F%2Fgithub.com%2Fsomeone%2FLCAppUpdater",
+                 @"https://api.allorigins.win/raw?url=%01https%3Agithub.com%2FRainHuih%2FLCAppUpdater2",
+                 @"https://api.allorigins.win/raw?url=ht%01tps%3A%2F%2Fgithub.com%2FRainHuih%2FLCAppUpdater",
+                 @"https://api.codetabs.com/v1/proxy?quest=httpsx:github.com/RainHuih/LCAppUpdater",
+                 // Self URL only in the query of a non-self
+                 // GitHub repo: the path identity decides.
+                 @"https://github.com/someone/Other?url=https%3A%2F%2Fgithub.com%2FRainHuih%2FLCAppUpdater",
+             ]) {
+            failures += LCExpect(
+                !LCUpdaterAppMatchIsSelfPlugin(nil, url),
+                [NSString stringWithFormat:
+                    @"non-self spelling counts: %@", url]);
+        }
 
         // Aggregation across a mixed cache.
         failures += LCExpect(
@@ -181,6 +408,64 @@ int main(void) {
             [LCUpdaterTweakPathByStrippingDisabled(@"Dir/Foo.dylib.DISABLED")
                 isEqualToString:@"Dir/Foo.dylib"],
             @"strip .disabled case-insensitively");
+
+        // Aggregate self-plugin: ANY matched/target source being
+        // the plugin's repo flags it, even when the metadata
+        // (first) source is a mirror.
+        failures += LCExpect(
+            LCUpdaterAnySourceIdentityIsSelfPlugin(@[
+                [LCUpdaterSourceIdentity
+                    identityWithGitHubFullName:@"mirror/apps"
+                             sourceURLString:@"https://example.com/s.json"],
+                [LCUpdaterSourceIdentity
+                    identityWithGitHubFullName:@"RainHuih/LCAppUpdater"
+                             sourceURLString:nil],
+            ]),
+            @"aggregate target self repo flags self plugin");
+        failures += LCExpect(
+            LCUpdaterAnySourceIdentityIsSelfPlugin(@[
+                [LCUpdaterSourceIdentity
+                    identityWithGitHubFullName:nil
+                             sourceURLString:@"https://example.com/s.json"],
+                [LCUpdaterSourceIdentity
+                    identityWithGitHubFullName:nil
+                             sourceURLString:@"https://github.com/RainHuih/LCAppUpdater/releases"],
+            ]),
+            @"aggregate version source self repo flags self plugin");
+        failures += LCExpect(
+            !LCUpdaterAnySourceIdentityIsSelfPlugin(@[
+                [LCUpdaterSourceIdentity
+                    identityWithGitHubFullName:@"mirror/apps"
+                             sourceURLString:@"https://example.com/s.json"],
+                [LCUpdaterSourceIdentity
+                    identityWithGitHubFullName:@"someone/LCAppUpdater"
+                             sourceURLString:nil],
+            ]),
+            @"aggregate mirrors only do not flag self plugin");
+        failures += LCExpect(
+            !LCUpdaterAnySourceIdentityIsSelfPlugin(@[]),
+            @"no sources do not flag self plugin");
+        failures += LCExpect(
+            !LCUpdaterAnySourceIdentityIsSelfPlugin(nil),
+            @"nil sources do not flag self plugin");
+
+        // Crafted tweak identity components cannot collide or
+        // split storage: '|' and newline are escaped, and a
+        // literal "%7C" stays distinct from an escaped '|'.
+        failures += LCExpect(
+            ![LCUpdaterTweakUpdateIdentifier(@"A|1.0", @"2", @"aa")
+                isEqualToString:
+                    LCUpdaterTweakUpdateIdentifier(@"A", @"1.0|2", @"aa")],
+            @"crafted tweak path/version do not collide");
+        failures += LCExpect(
+            [LCUpdaterTweakUpdateIdentifier(@"A.dylib", @"1\n2", @"aa")
+                rangeOfString:@"\n"].location == NSNotFound,
+            @"crafted tweak version carries no newline");
+        failures += LCExpect(
+            ![LCUpdaterTweakUpdateIdentifier(@"A.dylib", @"1|2", @"aa")
+                isEqualToString:
+                    LCUpdaterTweakUpdateIdentifier(@"A.dylib", @"1%7C2", @"aa")],
+            @"escaped pipe distinct from literal percent spelling");
 
         if (failures) {
             fprintf(stderr, "badge policy tests failed: %d\n", failures);

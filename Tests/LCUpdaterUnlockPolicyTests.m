@@ -103,6 +103,348 @@ int main(void) {
             [NSURL URLWithString:@"https://user:pass@example.com/appstore"]) == nil,
             @"userinfo refused in authorization identity");
 
+        // Http-configured locked source: authorization binds to
+        // the https variant and the ?udid= fetch upgrades scheme,
+        // instead of authorizing nothing and consuming the code.
+        Check([LCUpdaterUnlockAuthorizationKeyForSourceURL(
+                   [NSURL URLWithString:@"http://example.com/appstore"])
+                  isEqualToString:exact],
+              @"http source authorizes via https variant key");
+        Check([LCUpdaterUnlockAuthorizationKeyForSourceURL(
+                   [NSURL URLWithString:@"http://example.com:80/appstore"])
+                  isEqualToString:exact],
+              @"http default port drops in https variant key");
+        Check([LCUpdaterUnlockHTTPSVariantURL(
+                   [NSURL URLWithString:@"http://example.com:8080/appstore?a=b"])
+                  .absoluteString
+                  isEqualToString:@"https://example.com:8080/appstore?a=b"],
+              @"https variant keeps non-default port and query");
+        Check([LCUpdaterUnlockFetchURL(
+                   [NSURL URLWithString:@"http://example.com/appstore"],
+                   @"UDID1").absoluteString
+                  isEqualToString:@"https://example.com/appstore?udid=UDID1"],
+              @"unlock fetch upgrades http and appends udid");
+        Check(LCUpdaterUnlockAuthorizationKeyForSourceURL(
+                  [NSURL URLWithString:@"https://user:pass@example.com/appstore"]) == nil,
+              @"userinfo source cannot be authorized (redeem refused first)");
+        Check(LCUpdaterUnlockFetchURL(
+                  [NSURL URLWithString:@"ftp://example.com/appstore"],
+                  @"UDID1") == nil,
+              @"non-http(s) source has no unlock fetch URL");
+        Check(LCUpdaterUnlockFetchURL(
+                  [NSURL URLWithString:@"https://example.com/appstore"],
+                  @" ") == nil,
+              @"blank udid has no unlock fetch URL");
+
+        // U1: a ysign refetch derived from an http-configured
+        // source (signature already stripped, other query kept)
+        // is rebuilt as an unlock fetch: https variant + udid,
+        // never http without the UDID (locked payload poisoning
+        // the unlocked cache).
+        Check([LCUpdaterUnlockFetchURL(
+                   [NSURL URLWithString:
+                       @"http://example.com/appstore?channel=paid"],
+                   @"UDID1").absoluteString
+                  isEqualToString:
+                      @"https://example.com/appstore?channel=paid&udid=UDID1"],
+              @"ysign refetch upgrades http and carries udid");
+        // A relative unlockURL resolves against the https
+        // variant of an http-configured source, not http.
+        NSURL *relativeUnlock = [NSURL
+            URLWithString:@"/unlock.php?udid="
+            relativeToURL:LCUpdaterUnlockHTTPSVariantURL(
+                [NSURL URLWithString:
+                    @"http://example.com/appstore"])].absoluteURL;
+        Check([relativeUnlock.absoluteString
+                  isEqualToString:
+                      @"https://example.com/unlock.php?udid="],
+              @"relative unlockURL resolves against https variant");
+
+        // UDID-only recovery decision: target downloadable is
+        // the proof; another locked app downloadable only
+        // proves it when the target is absent.
+        Check(LCUpdaterUnlockRecoveryShouldMark(YES, YES, NO),
+              @"recovery marks when target app downloadable");
+        Check(LCUpdaterUnlockRecoveryShouldMark(NO, NO, YES),
+              @"recovery marks on locked app when target absent");
+        Check(!LCUpdaterUnlockRecoveryShouldMark(YES, NO, YES),
+              @"present locked target not marked on other app");
+        Check(!LCUpdaterUnlockRecoveryShouldMark(YES, NO, NO),
+              @"recovery marks nothing while still locked");
+        Check(!LCUpdaterUnlockRecoveryShouldMark(NO, NO, NO),
+              @"recovery marks nothing on empty payload");
+        // Payload-level target identity: an exact bundle-ID
+        // listing is the target; a name match only stands in
+        // when no exact-bundle app is present, and only on a
+        // blank-bundle listing.
+        BOOL factsTargetPresent = NO;
+        BOOL factsAnyLockedPresent = NO;
+        Check(LCUpdaterUnlockRecoveryShouldMarkForAppFacts(
+                  @[@{@"bundleIdentifier": @"Com.Example.App",
+                      @"name": @"Other",
+                      @"locked": @YES, @"downloadable": @YES}],
+                  @"com.example.app", @"Example",
+                  NO, &factsTargetPresent, &factsAnyLockedPresent) &&
+                  factsTargetPresent && factsAnyLockedPresent,
+              @"exact bundle downloadable marks recovery");
+        // Two same-name apps: the exact-bundle target still
+        // locked beside a downloadable same-named neighbour
+        // (different bundle, and blank-bundle variant) must
+        // not prove recovery — that false recovery gated
+        // the redeem that would unlock the target.
+        Check(!LCUpdaterUnlockRecoveryShouldMarkForAppFacts(
+                  @[@{@"bundleIdentifier": @"com.example.app",
+                      @"name": @"Example",
+                      @"locked": @YES, @"downloadable": @NO},
+                    @{@"bundleIdentifier": @"com.other.app",
+                      @"name": @"Example",
+                      @"locked": @NO, @"downloadable": @YES}],
+                  @"com.example.app", @"Example",
+                  NO, &factsTargetPresent, &factsAnyLockedPresent) &&
+                  factsTargetPresent && factsAnyLockedPresent,
+              @"same-name downloadable neighbour does not mark");
+        Check(!LCUpdaterUnlockRecoveryShouldMarkForAppFacts(
+                  @[@{@"name": @"Example",
+                      @"locked": @NO, @"downloadable": @YES},
+                    @{@"bundleIdentifier": @"com.example.app",
+                      @"name": @"Example",
+                      @"locked": @YES, @"downloadable": @NO}],
+                  @"com.example.app", @"Example",
+                  NO, &factsTargetPresent, &factsAnyLockedPresent) &&
+                  factsTargetPresent,
+              @"blank-bundle same-name does not outrank exact");
+        // No exact-bundle app: a blank-bundle same-name
+        // listing is the target stand-in.
+        Check(LCUpdaterUnlockRecoveryShouldMarkForAppFacts(
+                  @[@{@"name": @" example ",
+                      @"locked": @YES, @"downloadable": @YES}],
+                  @"com.example.app", @"Example",
+                  NO, &factsTargetPresent, &factsAnyLockedPresent) &&
+                  factsTargetPresent && factsAnyLockedPresent,
+              @"blank-bundle name match marks without exact");
+        Check(!LCUpdaterUnlockRecoveryShouldMarkForAppFacts(
+                  @[@{@"name": @"Example",
+                      @"locked": @YES, @"downloadable": @NO}],
+                  @"com.example.app", @"Example",
+                  NO, &factsTargetPresent, &factsAnyLockedPresent) &&
+                  factsTargetPresent && factsAnyLockedPresent,
+              @"blank-bundle name match still locked");
+        // Blank-bundle name twins: the locked, still-
+        // undownloadable listing beside a free downloadable
+        // same-name twin is the still-locked target beside
+        // its free twin — the free twin must not mark
+        // recovery (either order, and with a blank target
+        // bundle ID too).
+        Check(!LCUpdaterUnlockRecoveryShouldMarkForAppFacts(
+                  @[@{@"name": @"Example",
+                      @"locked": @YES, @"downloadable": @NO},
+                    @{@"name": @"Example",
+                      @"locked": @NO, @"downloadable": @YES}],
+                  @"com.example.app", @"Example",
+                  NO, &factsTargetPresent, &factsAnyLockedPresent) &&
+                  factsTargetPresent && factsAnyLockedPresent,
+              @"blank twins: free twin does not mark recovery");
+        Check(!LCUpdaterUnlockRecoveryShouldMarkForAppFacts(
+                  @[@{@"name": @"Example",
+                      @"locked": @NO, @"downloadable": @YES},
+                    @{@"name": @"Example",
+                      @"locked": @YES, @"downloadable": @NO}],
+                  nil, @"Example",
+                  NO, &factsTargetPresent, &factsAnyLockedPresent) &&
+                  factsTargetPresent && factsAnyLockedPresent,
+              @"blank twins, blank target bundle: no recovery");
+        // A free downloadable blank-bundle name listing
+        // alone, WITHOUT the known pre-state, proves
+        // nothing: it was downloadable before any unlock.
+        Check(!LCUpdaterUnlockRecoveryShouldMarkForAppFacts(
+                  @[@{@"name": @"Example",
+                      @"locked": @NO, @"downloadable": @YES}],
+                  @"com.example.app", @"Example",
+                  NO, &factsTargetPresent, &factsAnyLockedPresent) &&
+                  factsTargetPresent && !factsAnyLockedPresent,
+              @"free blank-bundle name match alone marks nothing");
+        // With the pre-state (Unlock is only offered for a
+        // locked, undownloadable target), the same listing
+        // is a server that dropped lock:"1" on unlock and
+        // filled downloadURL: it proves recovery, so the
+        // authorization persists instead of re-locking.
+        // Blank target bundle ID too.
+        Check(LCUpdaterUnlockRecoveryShouldMarkForAppFacts(
+                  @[@{@"name": @"Example",
+                      @"locked": @NO, @"downloadable": @YES}],
+                  @"com.example.app", @"Example",
+                  YES, &factsTargetPresent, &factsAnyLockedPresent) &&
+                  factsTargetPresent && !factsAnyLockedPresent,
+              @"free blank-bundle marks with locked pre-state");
+        Check(LCUpdaterUnlockRecoveryShouldMarkForAppFacts(
+                  @[@{@"name": @"Example",
+                      @"locked": @NO, @"downloadable": @YES}],
+                  nil, @"Example",
+                  YES, &factsTargetPresent, &factsAnyLockedPresent) &&
+                  factsTargetPresent && !factsAnyLockedPresent,
+              @"free blank-bundle, blank target bundle, pre-state");
+        // The pre-state does not weaken the twin guard: a
+        // locked undownloadable same-name twin beside the
+        // free downloadable one is still the still-locked
+        // target beside its free twin (either order).
+        Check(!LCUpdaterUnlockRecoveryShouldMarkForAppFacts(
+                  @[@{@"name": @"Example",
+                      @"locked": @YES, @"downloadable": @NO},
+                    @{@"name": @"Example",
+                      @"locked": @NO, @"downloadable": @YES}],
+                  @"com.example.app", @"Example",
+                  YES, &factsTargetPresent, &factsAnyLockedPresent) &&
+                  factsTargetPresent && factsAnyLockedPresent,
+              @"pre-state: locked twin still blocks free twin");
+        Check(!LCUpdaterUnlockRecoveryShouldMarkForAppFacts(
+                  @[@{@"name": @"Example",
+                      @"locked": @NO, @"downloadable": @YES},
+                    @{@"name": @"Example",
+                      @"locked": @YES, @"downloadable": @NO}],
+                  nil, @"Example",
+                  YES, &factsTargetPresent, &factsAnyLockedPresent) &&
+                  factsTargetPresent && factsAnyLockedPresent,
+              @"pre-state: locked twin blocks, blank bundle");
+        // Nor does it outrank an exact-bundle still-locked
+        // target beside a free blank-bundle neighbour.
+        Check(!LCUpdaterUnlockRecoveryShouldMarkForAppFacts(
+                  @[@{@"name": @"Example",
+                      @"locked": @NO, @"downloadable": @YES},
+                    @{@"bundleIdentifier": @"com.example.app",
+                      @"name": @"Example",
+                      @"locked": @YES, @"downloadable": @NO}],
+                  @"com.example.app", @"Example",
+                  YES, &factsTargetPresent, &factsAnyLockedPresent) &&
+                  factsTargetPresent && factsAnyLockedPresent,
+              @"pre-state: exact still-locked outranks free name");
+        // A free listing that is not downloadable proves
+        // nothing even with the pre-state.
+        Check(!LCUpdaterUnlockRecoveryShouldMarkForAppFacts(
+                  @[@{@"name": @"Example",
+                      @"locked": @NO, @"downloadable": @NO}],
+                  @"com.example.app", @"Example",
+                  YES, &factsTargetPresent, &factsAnyLockedPresent) &&
+                  factsTargetPresent && !factsAnyLockedPresent,
+              @"pre-state: free undownloadable marks nothing");
+        // Locked downloadable twin beside the locked
+        // undownloadable one: the locked downloadable
+        // listing is the proof.
+        Check(LCUpdaterUnlockRecoveryShouldMarkForAppFacts(
+                  @[@{@"name": @"Example",
+                      @"locked": @YES, @"downloadable": @NO},
+                    @{@"name": @"Example",
+                      @"locked": @YES, @"downloadable": @YES}],
+                  @"com.example.app", @"Example",
+                  NO, &factsTargetPresent, &factsAnyLockedPresent) &&
+                  factsTargetPresent && factsAnyLockedPresent,
+              @"blank twins: locked downloadable marks recovery");
+        // A different-bundle same-name app alone is not the
+        // target: absent, so only a locked downloadable app
+        // could mark — this free one cannot.
+        Check(!LCUpdaterUnlockRecoveryShouldMarkForAppFacts(
+                  @[@{@"bundleIdentifier": @"com.other.app",
+                      @"name": @"Example",
+                      @"locked": @NO, @"downloadable": @YES}],
+                  @"com.example.app", @"Example",
+                  NO, &factsTargetPresent, &factsAnyLockedPresent) &&
+                  !factsTargetPresent && !factsAnyLockedPresent,
+              @"different-bundle same-name is not target");
+        // Target absent entirely: another locked app
+        // downloadable still proves the source unlocked.
+        Check(LCUpdaterUnlockRecoveryShouldMarkForAppFacts(
+                  @[@{@"bundleIdentifier": @"com.other.app",
+                      @"name": @"Other",
+                      @"locked": @YES, @"downloadable": @YES}],
+                  @"com.example.app", @"Example",
+                  NO, &factsTargetPresent, &factsAnyLockedPresent) &&
+                  !factsTargetPresent && factsAnyLockedPresent,
+              @"locked downloadable marks when target absent");
+        Check(!LCUpdaterUnlockRecoveryShouldMarkForAppFacts(
+                  nil, nil, nil,
+                  NO, &factsTargetPresent, &factsAnyLockedPresent) &&
+                  !factsTargetPresent && !factsAnyLockedPresent,
+              @"blank target and empty payload mark nothing");
+
+        // Post-unlock rebind: name-only (blank bundle ID)
+        // must prefer the locked-flagged candidate over a
+        // free downloadable twin, and refuse ambiguity
+        // instead of installing a twin.
+        Check(LCUpdaterUnlockRebindCandidateIndex(@[
+                  @{@"locked": @NO, @"exactSource": @YES,
+                    @"usable": @YES},
+                  @{@"locked": @YES, @"exactSource": @YES,
+                    @"usable": @YES},
+              ], YES) == 1,
+              @"rebind name-only prefers locked over free twin");
+        Check(LCUpdaterUnlockRebindCandidateIndex(@[
+                  @{@"locked": @YES, @"exactSource": @YES,
+                    @"usable": @YES},
+                  @{@"locked": @NO, @"exactSource": @YES,
+                    @"usable": @YES},
+              ], YES) == 0,
+              @"rebind name-only locked first stays chosen");
+        // Locked target still undownloadable + free twin
+        // usable: the twin is not installed in its place.
+        Check(LCUpdaterUnlockRebindCandidateIndex(@[
+                  @{@"locked": @YES, @"exactSource": @YES,
+                    @"usable": @NO},
+                  @{@"locked": @NO, @"exactSource": @YES,
+                    @"usable": @YES},
+              ], YES) == -1,
+              @"rebind name-only free twin of locked refused");
+        Check(LCUpdaterUnlockRebindCandidateIndex(@[
+                  @{@"locked": @NO, @"exactSource": @YES,
+                    @"usable": @YES},
+                  @{@"locked": @NO, @"exactSource": @YES,
+                    @"usable": @YES},
+              ], YES) == -1,
+              @"rebind name-only ambiguous free twins refused");
+        Check(LCUpdaterUnlockRebindCandidateIndex(@[
+                  @{@"locked": @YES, @"exactSource": @YES,
+                    @"usable": @YES},
+                  @{@"locked": @YES, @"exactSource": @YES,
+                    @"usable": @YES},
+              ], YES) == -1,
+              @"rebind name-only two locked twins refused");
+        Check(LCUpdaterUnlockRebindCandidateIndex(@[
+                  @{@"locked": @YES, @"exactSource": @NO,
+                    @"usable": @YES},
+                  @{@"locked": @YES, @"exactSource": @YES,
+                    @"usable": @YES},
+              ], YES) == 1,
+              @"rebind name-only exact source disambiguates");
+        // Lock flag dropped on unlock: a single usable
+        // name candidate is the target.
+        Check(LCUpdaterUnlockRebindCandidateIndex(@[
+                  @{@"locked": @NO, @"exactSource": @YES,
+                    @"usable": @YES},
+              ], YES) == 0,
+              @"rebind name-only single usable chosen");
+        Check(LCUpdaterUnlockRebindCandidateIndex(@[
+                  @{@"locked": @YES, @"exactSource": @YES,
+                    @"usable": @NO},
+              ], YES) == -1,
+              @"rebind nothing usable installs nothing");
+        Check(LCUpdaterUnlockRebindCandidateIndex(nil, YES) == -1,
+              @"rebind no candidates installs nothing");
+        // Bundle-ID match: identity exact, first usable
+        // wins with exact-source preference; a free
+        // candidate is fine (same app, lock flag dropped).
+        Check(LCUpdaterUnlockRebindCandidateIndex(@[
+                  @{@"locked": @NO, @"exactSource": @NO,
+                    @"usable": @YES},
+                  @{@"locked": @YES, @"exactSource": @YES,
+                    @"usable": @YES},
+              ], NO) == 1,
+              @"rebind bundle match prefers exact source");
+        Check(LCUpdaterUnlockRebindCandidateIndex(@[
+                  @{@"locked": @NO, @"exactSource": @YES,
+                    @"usable": @YES},
+                  @{@"locked": @NO, @"exactSource": @YES,
+                    @"usable": @YES},
+              ], NO) == 0,
+              @"rebind bundle match first usable wins");
+
         Check(LCUpdaterPayURLIsAllowed(
             [NSURL URLWithString:@"https://pay.example.com/buy"]), @"https pay allowed");
         Check(!LCUpdaterPayURLIsAllowed(
@@ -188,6 +530,145 @@ int main(void) {
         Check(!LCUpdaterParseUnlockResponse(
             JSON(@"{\"msg\":\"successful-ish\"}"), &message),
             @"near-success fails");
+
+
+        // Configured http URL embedding ?udid=/?code=: never
+        // fetched verbatim in cleartext. Https upgrade keeps
+        // the query; no https variant strips the items.
+        Check([LCUpdaterSafeFetchURLForConfiguredSourceURL(
+                   [NSURL URLWithString:
+                       @"http://example.com/appstore?udid=ABC"])
+                  .absoluteString
+                  isEqualToString:
+                      @"https://example.com/appstore?udid=ABC"],
+              @"http embedded udid upgrades to https");
+        Check([LCUpdaterSafeFetchURLForConfiguredSourceURL(
+                   [NSURL URLWithString:
+                       @"http://example.com:80/appstore?x=1&code=XYZ"])
+                  .absoluteString
+                  isEqualToString:
+                      @"https://example.com/appstore?x=1&code=XYZ"],
+              @"http embedded code upgrades, port 80 dropped");
+        Check([LCUpdaterSafeFetchURLForConfiguredSourceURL(
+                   [NSURL URLWithString:
+                       @"http://user@example.com/appstore?udid=ABC&x=1"])
+                  .absoluteString
+                  isEqualToString:
+                      @"http://user@example.com/appstore?x=1"],
+              @"no https variant: udid stripped, rest kept");
+        Check([LCUpdaterSafeFetchURLForConfiguredSourceURL(
+                   [NSURL URLWithString:
+                       @"http://example.com/appstore?UDID=ABC"])
+                  .scheme isEqualToString:@"https"],
+              @"embedded item name matches case-insensitively");
+        Check([LCUpdaterSafeFetchURLForConfiguredSourceURL(
+                   [NSURL URLWithString:
+                       @"http://example.com/appstore?x=1"])
+                  .absoluteString
+                  isEqualToString:
+                      @"http://example.com/appstore?x=1"],
+              @"plain http source passes through verbatim");
+        Check([LCUpdaterSafeFetchURLForConfiguredSourceURL(
+                   [NSURL URLWithString:
+                       @"https://example.com/appstore?udid=ABC"])
+                  .absoluteString
+                  isEqualToString:
+                      @"https://example.com/appstore?udid=ABC"],
+              @"https embedded udid passes through verbatim");
+
+        // Cached-status reuse guard: unlock state and UDID
+        // hash must both match the fetch as it would run now.
+        Check(LCUpdaterCachedStatusUsableForFetch(
+                  NO, nil, NO, nil),
+              @"locked status reusable for locked fetch");
+        Check(!LCUpdaterCachedStatusUsableForFetch(
+                  NO, nil, YES, @"hash-a"),
+              @"locked status not reusable after redeem");
+        Check(!LCUpdaterCachedStatusUsableForFetch(
+                  YES, @"hash-a", NO, nil),
+              @"unlocked status not reusable after auth removal");
+        Check(LCUpdaterCachedStatusUsableForFetch(
+                  YES, @"hash-a", YES, @"hash-a"),
+              @"unlocked status reusable for same UDID");
+        Check(!LCUpdaterCachedStatusUsableForFetch(
+                  YES, @"hash-a", YES, @"hash-b"),
+              @"old UDID payload not reusable after UDID change");
+        Check(!LCUpdaterCachedStatusUsableForFetch(
+                  YES, nil, YES, @"hash-a"),
+              @"unlocked status without hash not reusable");
+
+        // Redeem preflight, every scheme: never spend the
+        // code before the https-variant fetch proves the
+        // payload, and never spend a second code when this
+        // UDID is already authorized (https sources included
+        // — re-entering a code after a successful redeem
+        // whose refresh was cancelled must recover, not
+        // redeem again).
+        Check(LCUpdaterUnlockPreflightDecide(NO, NO, NO) ==
+                  LCUpdaterUnlockPreflightRefuseCodeUntouched,
+              @"unfetchable payload refuses, code untouched");
+        Check(LCUpdaterUnlockPreflightDecide(NO, YES, YES) ==
+                  LCUpdaterUnlockPreflightRefuseCodeUntouched,
+              @"unfetchable payload never recovers");
+        Check(LCUpdaterUnlockPreflightDecide(YES, YES, YES) ==
+                  LCUpdaterUnlockPreflightRecoveredWithoutCode,
+              @"already authorized recovers without code");
+        Check(LCUpdaterUnlockPreflightDecide(YES, YES, NO) ==
+                  LCUpdaterUnlockPreflightProceedToRedeem,
+              @"fetchable still-locked proceeds to redeem");
+        // Fetchable is not enough: {}, apps: [] and error
+        // objects parse as a successful fetch with zero
+        // apps, and a wrong variant can list only unrelated
+        // free apps. Neither is this source, so neither may
+        // proceed to redeem.
+        Check(LCUpdaterUnlockPreflightDecide(YES, NO, NO) ==
+                  LCUpdaterUnlockPreflightRefuseCodeUntouched,
+              @"empty/error payload refuses, code untouched");
+
+        // Is-this-source gate: non-empty apps AND (target
+        // present OR a locked app present).
+        Check(!LCUpdaterUnlockPreflightPayloadIsSource(
+                  0, NO, NO),
+              @"empty payload is not this source");
+        Check(!LCUpdaterUnlockPreflightPayloadIsSource(
+                  0, YES, YES),
+              @"zero apps is not this source despite flags");
+        Check(!LCUpdaterUnlockPreflightPayloadIsSource(
+                  5, NO, NO),
+              @"unrelated free apps are not this source");
+        Check(LCUpdaterUnlockPreflightPayloadIsSource(
+                  5, YES, NO),
+              @"target present is this source");
+        Check(LCUpdaterUnlockPreflightPayloadIsSource(
+                  5, NO, YES),
+              @"locked app present is this source");
+        Check(LCUpdaterUnlockPreflightPayloadIsSource(
+                  1, YES, YES),
+              @"locked target alone is this source");
+
+        // UDID format: 40 hex or 8-16 hex, either case.
+        Check(LCUpdaterUDIDIsValid(
+                  @"0123456789abcdef0123456789abcdef01234567"),
+              @"40-hex UDID valid");
+        Check(LCUpdaterUDIDIsValid(
+                  @"01234567-89ABCDEF01234567"),
+              @"dashed UDID valid");
+        Check(LCUpdaterUDIDIsValid(
+                  @" 01234567-89abcdef01234567 "),
+              @"UDID whitespace trimmed");
+        Check(!LCUpdaterUDIDIsValid(@"0123456789abcdef"),
+              @"short UDID refused");
+        Check(!LCUpdaterUDIDIsValid(
+                  @"0123456789abcdef0123456789abcdef0123456g"),
+              @"non-hex UDID refused");
+        Check(!LCUpdaterUDIDIsValid(
+                  @"0123456789abcdef-1234567"),
+              @"misplaced dash refused");
+        Check(!LCUpdaterUDIDIsValid(@"unlock-code-1234"),
+              @"pasted unlock code refused as UDID");
+        Check(!LCUpdaterUDIDIsValid(@"") &&
+              !LCUpdaterUDIDIsValid(nil),
+              @"empty UDID refused");
 
         if (failures) {
             NSLog(@"%d unlock policy test(s) failed", failures);

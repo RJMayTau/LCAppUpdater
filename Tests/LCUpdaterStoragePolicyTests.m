@@ -1,0 +1,387 @@
+// LCAppUpdater — macOS tests for storage cleanup eligibility.
+//
+// Pins the bulk-clean safety rules: protected archives (pending
+// install handoff, pre-update backup, in-progress download) are
+// never eligible, duplicate cleanup keeps the newest copy — or a
+// protected copy when one exists — and category totals split
+// eligible/protected without double-counting duplicates.
+
+#import <Foundation/Foundation.h>
+#import "LCUpdaterStoragePolicy.h"
+
+static int failures = 0;
+#define CHECK(cond, name) do { \
+    if (!(cond)) { \
+        fprintf(stderr, "FAIL: %s\n", name); \
+        failures++; \
+    } else { \
+        printf("PASS: %s\n", name); \
+    } \
+} while (0)
+
+static LCUpdaterStorageItem *Item(NSString *path, int64_t size,
+                                  NSTimeInterval modified,
+                                  NSString *bundle, NSString *version,
+                                  LCUpdaterStorageProtection protection) {
+    LCUpdaterStorageItem *item = [LCUpdaterStorageItem
+        itemWithPath:path
+                size:size
+        modifiedDate:[NSDate dateWithTimeIntervalSince1970:modified]
+    bundleIdentifier:bundle
+             version:version
+          protection:protection];
+    item.buildVersion = @"10";
+    // A real 64-hex actual SHA-256: duplicates are proven by
+    // hash alone, so fixtures carry one unless a case clears it.
+    item.sha256 = @"e3b0c44298fc1c149afbf4c8996fb924"
+                  @"27ae41e4649b934ca495991b7852b855";
+    return item;
+}
+
+static NSSet<NSString *> *Paths(NSArray<LCUpdaterStorageItem *> *items) {
+    NSMutableSet<NSString *> *paths = [NSMutableSet set];
+    for (LCUpdaterStorageItem *item in items) {
+        [paths addObject:item.path];
+    }
+    return paths;
+}
+
+int main(void) {
+    @autoreleasepool {
+        NSDate *now = [NSDate dateWithTimeIntervalSince1970:1000000];
+
+        // --- Protection mask from live archive state.
+        CHECK(LCUpdaterStorageArchiveProtection(NO, nil, now, NO) ==
+                  LCUpdaterStorageProtectionNone,
+              "plain archive unprotected");
+        CHECK(LCUpdaterStorageArchiveProtection(
+                  NO, [now dateByAddingTimeInterval:600], now, NO) ==
+                  LCUpdaterStorageProtectionInstallHandoff,
+              "pending handoff inside window protects");
+        CHECK(LCUpdaterStorageArchiveProtection(
+                  NO, [now dateByAddingTimeInterval:-1], now, NO) ==
+                  LCUpdaterStorageProtectionNone,
+              "expired handoff no longer protects");
+        CHECK(LCUpdaterStorageArchiveProtection(
+                  NO, [now dateByAddingTimeInterval:600], nil, NO) ==
+                  LCUpdaterStorageProtectionInstallHandoff,
+              "unknown now fails closed for handoff");
+        CHECK(LCUpdaterStorageArchiveProtection(YES, nil, now, NO) ==
+                  LCUpdaterStorageProtectionPreUpdateBackup,
+              "pre-update backup flag protects");
+        CHECK(LCUpdaterStorageArchiveProtection(NO, nil, now, YES) ==
+                  LCUpdaterStorageProtectionInUse,
+              "active download match protects");
+        LCUpdaterStorageProtection all = LCUpdaterStorageArchiveProtection(
+            YES, [now dateByAddingTimeInterval:60], now, YES);
+        CHECK((all & LCUpdaterStorageProtectionPreUpdateBackup) &&
+                  (all & LCUpdaterStorageProtectionInstallHandoff) &&
+                  (all & LCUpdaterStorageProtectionInUse),
+              "protections combine");
+
+        // --- Category summary: protected excluded from eligible.
+        NSArray<LCUpdaterStorageItem *> *archives = @[
+            Item(@"/a/one.ipa", 100, 10, @"com.a", @"1.0",
+                 LCUpdaterStorageProtectionNone),
+            Item(@"/a/two.ipa", 200, 20, @"com.b", @"2.0",
+                 LCUpdaterStorageProtectionPreUpdateBackup),
+            Item(@"/a/three.ipa", 300, 30, @"com.c", @"3.0",
+                 LCUpdaterStorageProtectionInstallHandoff),
+            Item(@"/a/four.ipa", 400, 40, @"com.d", @"4.0",
+                 LCUpdaterStorageProtectionInUse),
+        ];
+        LCUpdaterStorageSummary *summary =
+            LCUpdaterStorageCategorySummary(archives);
+        CHECK(summary.totalCount == 4 && summary.totalBytes == 1000,
+              "archive total counts everything");
+        CHECK(summary.eligibleCount == 1 && summary.eligibleBytes == 100,
+              "only the unprotected archive is eligible");
+        CHECK(summary.protectedCount == 3 && summary.protectedBytes == 900,
+              "protected split reported");
+        CHECK([Paths(LCUpdaterStorageEligibleItems(archives))
+                  isEqualToSet:[NSSet setWithObject:@"/a/one.ipa"]],
+              "eligible set excludes every protection kind");
+
+        // Duplicate paths and junk entries never double-count.
+        LCUpdaterStorageSummary *deduped = LCUpdaterStorageCategorySummary(@[
+            Item(@"/a/one.ipa", 100, 10, nil, nil,
+                 LCUpdaterStorageProtectionNone),
+            Item(@"/a/one.ipa", 100, 10, nil, nil,
+                 LCUpdaterStorageProtectionNone),
+            Item(@"", 999, 10, nil, nil, LCUpdaterStorageProtectionNone),
+            Item(@"/a/neg.ipa", -50, 10, nil, nil,
+                 LCUpdaterStorageProtectionNone),
+        ]);
+        CHECK(deduped.totalCount == 2 && deduped.totalBytes == 100,
+              "duplicate paths once, empty path ignored, size clamped");
+        CHECK(LCUpdaterStorageCategorySummary(nil).totalCount == 0,
+              "nil items summarize to zero");
+
+        // --- Duplicate grouping key normalization.
+        CHECK([LCUpdaterStorageDuplicateGroupKey(@" Com.A ", @"v1.2")
+                  isEqualToString:
+                      LCUpdaterStorageDuplicateGroupKey(@"com.a", @"1.2")],
+              "bundle case/space and leading v normalize");
+        CHECK(LCUpdaterStorageDuplicateGroupKey(nil, @"1.2") == nil &&
+                  LCUpdaterStorageDuplicateGroupKey(@"com.a", @"") == nil &&
+                  LCUpdaterStorageDuplicateGroupKey(@"  ", @"1.2") == nil,
+              "missing bundle or version is never a duplicate");
+        CHECK(![LCUpdaterStorageDuplicateGroupKey(@"com.a", @"1.2")
+                   isEqualToString:
+                       LCUpdaterStorageDuplicateGroupKey(@"com.a", @"1.3")],
+              "different versions are different groups");
+
+        // --- Duplicate keeper: newest wins when nothing protected.
+        NSArray<LCUpdaterStorageItem *> *dupes = @[
+            Item(@"/a/old.ipa", 100, 10, @"com.a", @"1.0",
+                 LCUpdaterStorageProtectionNone),
+            Item(@"/a/new.ipa", 100, 30, @"com.a", @"v1.0",
+                 LCUpdaterStorageProtectionNone),
+            Item(@"/a/mid.ipa", 100, 20, @"com.a", @"1.0",
+                 LCUpdaterStorageProtectionNone),
+            Item(@"/a/other.ipa", 500, 40, @"com.a", @"2.0",
+                 LCUpdaterStorageProtectionNone),
+            Item(@"/a/unknown.ipa", 600, 50, nil, @"1.0",
+                 LCUpdaterStorageProtectionNone),
+        ];
+        NSArray<LCUpdaterStorageItem *> *redundant =
+            LCUpdaterStorageDuplicateItems(dupes);
+        CHECK(([Paths(redundant) isEqualToSet:
+                   [NSSet setWithObjects:@"/a/old.ipa", @"/a/mid.ipa", nil]]),
+              "newest copy kept, older copies redundant, singles untouched");
+        LCUpdaterStorageSummary *dupeSummary =
+            LCUpdaterStorageDuplicateSummary(dupes);
+        CHECK(dupeSummary.totalCount == 2 &&
+                  dupeSummary.eligibleBytes == 200 &&
+                  dupeSummary.protectedCount == 0,
+              "duplicate summary totals redundant copies only");
+
+        // --- Protected copy is the keeper, even when a newer
+        // unprotected copy exists; other protected copies stay too.
+        NSArray<LCUpdaterStorageItem *> *protectedDupes = @[
+            Item(@"/a/backup.ipa", 100, 10, @"com.a", @"1.0",
+                 LCUpdaterStorageProtectionPreUpdateBackup),
+            Item(@"/a/newer.ipa", 100, 30, @"com.a", @"1.0",
+                 LCUpdaterStorageProtectionNone),
+            Item(@"/a/handoff.ipa", 100, 20, @"com.a", @"1.0",
+                 LCUpdaterStorageProtectionInstallHandoff),
+        ];
+        NSArray<LCUpdaterStorageItem *> *protectedRedundant =
+            LCUpdaterStorageDuplicateItems(protectedDupes);
+        CHECK(([Paths(protectedRedundant) isEqualToSet:
+                   [NSSet setWithObjects:@"/a/backup.ipa",
+                                         @"/a/newer.ipa", nil]]),
+              "newest protected copy is keeper, rest redundant");
+        CHECK([Paths(LCUpdaterStorageEligibleItems(protectedRedundant))
+                  isEqualToSet:[NSSet setWithObject:@"/a/newer.ipa"]],
+              "protected redundant copy never eligible");
+        LCUpdaterStorageSummary *protectedSummary =
+            LCUpdaterStorageDuplicateSummary(protectedDupes);
+        CHECK(protectedSummary.eligibleCount == 1 &&
+                  protectedSummary.protectedCount == 1 &&
+                  protectedSummary.protectedBytes == 100,
+              "duplicate summary splits eligible and protected");
+
+        // Same-date copies: deterministic keeper by path.
+        NSArray<LCUpdaterStorageItem *> *sameDate = @[
+            Item(@"/a/aaa.ipa", 100, 10, @"com.a", @"1.0",
+                 LCUpdaterStorageProtectionNone),
+            Item(@"/a/bbb.ipa", 100, 10, @"com.a", @"1.0",
+                 LCUpdaterStorageProtectionNone),
+        ];
+        CHECK([Paths(LCUpdaterStorageDuplicateItems(sameDate))
+                  isEqualToSet:[NSSet setWithObject:@"/a/aaa.ipa"]],
+              "same-date keeper is deterministic");
+
+        // --- Grand total excludes the duplicate subset.
+        LCUpdaterStorageSummary *tweakBackups =
+            LCUpdaterStorageCategorySummary(@[
+                Item(@"/b/x.dylib", 50, 10, nil, nil,
+                     LCUpdaterStorageProtectionNone),
+                Item(@"/b/y.dylib", 70, 10, nil, nil,
+                     LCUpdaterStorageProtectionInUse),
+            ]);
+        int64_t grand = LCUpdaterStorageGrandTotalBytes(
+            @[summary, tweakBackups]);
+        CHECK(grand == 1120, "grand total sums category totals");
+        CHECK(LCUpdaterStorageGrandTotalBytes(nil) == 0,
+              "nil summaries total zero");
+
+        // --- D6: duplicates need equal size (and SHA when indexed).
+        NSArray *diffSize = @[
+            Item(@"/a/new.ipa", 200, 30, @"com.a", @"1.0",
+                 LCUpdaterStorageProtectionNone),
+            Item(@"/a/old.ipa", 100, 10, @"com.a", @"1.0",
+                 LCUpdaterStorageProtectionNone),
+        ];
+        CHECK(LCUpdaterStorageDuplicateItems(diffSize).count == 0,
+              "different size is not a duplicate");
+        LCUpdaterStorageItem *shaKeeper =
+            Item(@"/a/new.ipa", 100, 30, @"com.a", @"1.0",
+                 LCUpdaterStorageProtectionNone);
+        shaKeeper.sha256 = @"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+                        @"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+        LCUpdaterStorageItem *shaSame =
+            Item(@"/a/old.ipa", 100, 10, @"com.a", @"1.0",
+                 LCUpdaterStorageProtectionNone);
+        shaSame.sha256 = @"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+                      @"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
+        LCUpdaterStorageItem *shaDiff =
+            Item(@"/a/diff.ipa", 100, 20, @"com.a", @"1.0",
+                 LCUpdaterStorageProtectionNone);
+        shaDiff.sha256 = @"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+                      @"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+        CHECK([Paths(LCUpdaterStorageDuplicateItems(
+                   @[shaKeeper, shaSame, shaDiff]))
+                  isEqualToSet:[NSSet setWithObject:@"/a/old.ipa"]],
+              "duplicate requires matching indexed SHA");
+        // Keeper race: fresh snapshot where the old keeper is gone
+        // makes the requested path the keeper, so it is kept.
+        NSSet *eligible = LCUpdaterStorageDuplicateEligiblePaths(
+            @[shaSame], @[@"/a/old.ipa"]);
+        CHECK(eligible.count == 0,
+              "former duplicate turned keeper is kept on fresh check");
+        eligible = LCUpdaterStorageDuplicateEligiblePaths(
+            @[shaKeeper, shaSame], @[@"/a/old.ipa", @"/a/new.ipa"]);
+        CHECK([eligible isEqualToSet:
+                   [NSSet setWithObject:@"/a/old.ipa"]],
+              "fresh eligibility only redundant copies");
+        // --- D8: atomic temp names excluded.
+        CHECK(LCUpdaterStorageIsAtomicTempFileName(@".hidden") &&
+              LCUpdaterStorageIsAtomicTempFileName(@"x.tmp") &&
+              LCUpdaterStorageIsAtomicTempFileName(@"x.part") &&
+              LCUpdaterStorageIsAtomicTempFileName(@"x.tmp.123") &&
+              LCUpdaterStorageIsAtomicTempFileName(@"x~") &&
+              !LCUpdaterStorageIsAtomicTempFileName(@"20261219-120000.dylib"),
+              "atomic temp file names recognized");
+
+        // --- Duplicate proof includes build; SHA required when
+        // build unknown or differing.
+        LCUpdaterStorageItem *unknownA =
+            Item(@"/a/ua.ipa", 100, 30, @"com.a", @"1.0",
+                 LCUpdaterStorageProtectionNone);
+        unknownA.buildVersion = nil;
+        LCUpdaterStorageItem *unknownB =
+            Item(@"/a/ub.ipa", 100, 10, @"com.a", @"1.0",
+                 LCUpdaterStorageProtectionNone);
+        unknownB.buildVersion = nil;
+        unknownA.sha256 = nil;
+        unknownB.sha256 = nil;
+        CHECK(LCUpdaterStorageDuplicateItems(
+                  @[unknownA, unknownB]).count == 0,
+              "unknown build without SHA is not a proven duplicate");
+        unknownA.sha256 = @"cccccccccccccccccccccccccccccccc"
+                       @"cccccccccccccccccccccccccccccccc";
+        unknownB.sha256 = @"cccccccccccccccccccccccccccccccc"
+                       @"cccccccccccccccccccccccccccccccc";
+        CHECK([Paths(LCUpdaterStorageDuplicateItems(
+                   @[unknownA, unknownB]))
+                  isEqualToSet:[NSSet setWithObject:@"/a/ub.ipa"]],
+              "unknown build with equal SHA is a duplicate");
+        LCUpdaterStorageItem *buildA =
+            Item(@"/a/ba.ipa", 100, 30, @"com.a", @"1.0",
+                 LCUpdaterStorageProtectionNone);
+        LCUpdaterStorageItem *buildB =
+            Item(@"/a/bb.ipa", 100, 10, @"com.a", @"1.0",
+                 LCUpdaterStorageProtectionNone);
+        buildB.buildVersion = @"11";
+        buildA.sha256 = nil;
+        buildB.sha256 = nil;
+        CHECK(LCUpdaterStorageDuplicateItems(
+                  @[buildA, buildB]).count == 0,
+              "differing builds without SHA are not duplicates");
+        buildA.sha256 = @"dddddddddddddddddddddddddddddddd"
+                     @"dddddddddddddddddddddddddddddddd";
+        buildB.sha256 = @"dddddddddddddddddddddddddddddddd"
+                     @"dddddddddddddddddddddddddddddddd";
+        CHECK([Paths(LCUpdaterStorageDuplicateItems(@[buildA, buildB]))
+                  isEqualToSet:[NSSet setWithObject:@"/a/bb.ipa"]],
+              "differing builds with equal SHA are duplicates");
+        buildB.sha256 = @"eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
+                     @"eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee";
+        CHECK(LCUpdaterStorageDuplicateItems(
+                  @[buildA, buildB]).count == 0,
+              "differing builds with differing SHA are not duplicates");
+        LCUpdaterStorageItem *sameBuildDiffSHA =
+            Item(@"/a/sb.ipa", 100, 10, @"com.a", @"1.0",
+                 LCUpdaterStorageProtectionNone);
+        sameBuildDiffSHA.sha256 =
+            @"ffffffffffffffffffffffffffffffff"
+            @"ffffffffffffffffffffffffffffffff";
+        CHECK(LCUpdaterStorageDuplicateItems(
+                  @[buildA, sameBuildDiffSHA]).count == 0,
+              "same build with differing SHA is not a duplicate");
+        // Different-build subgroup: copies among themselves can
+        // still be redundant behind another build's keeper.
+        LCUpdaterStorageItem *subKeeper =
+            Item(@"/a/sub-new.ipa", 100, 40, @"com.a", @"1.0",
+                 LCUpdaterStorageProtectionNone);
+        LCUpdaterStorageItem *subOld1 =
+            Item(@"/a/sub-old1.ipa", 100, 20, @"com.a", @"1.0",
+                 LCUpdaterStorageProtectionNone);
+        subOld1.buildVersion = @"11";
+        LCUpdaterStorageItem *subOld2 =
+            Item(@"/a/sub-old2.ipa", 100, 10, @"com.a", @"1.0",
+                 LCUpdaterStorageProtectionNone);
+        subOld2.buildVersion = @"11";
+        // The build-11 copies are byte-identical to each other
+        // but not to the keeper: their own subgroup keeper stays.
+        NSString *subSHA = @"11111111111111111111111111111111"
+                           @"11111111111111111111111111111111";
+        subOld1.sha256 = subSHA;
+        subOld2.sha256 = subSHA;
+        CHECK([Paths(LCUpdaterStorageDuplicateItems(
+                   @[subKeeper, subOld1, subOld2]))
+                  isEqualToSet:[NSSet setWithObject:@"/a/sub-old2.ipa"]],
+              "different-build subgroup keeps its own keeper");
+
+        // --- Proof strength: build alone, one-sided, short, and
+        // non-hex SHA values never prove a duplicate.
+        LCUpdaterStorageItem *buildOnlyA =
+            Item(@"/a/boa.ipa", 100, 30, @"com.a", @"1.0",
+                 LCUpdaterStorageProtectionNone);
+        LCUpdaterStorageItem *buildOnlyB =
+            Item(@"/a/bob.ipa", 100, 10, @"com.a", @"1.0",
+                 LCUpdaterStorageProtectionNone);
+        buildOnlyA.sha256 = nil;
+        buildOnlyB.sha256 = nil;
+        CHECK(LCUpdaterStorageDuplicateItems(
+                  @[buildOnlyA, buildOnlyB]).count == 0,
+              "same bundle/version/size/build without SHA is not a duplicate");
+        buildOnlyA.sha256 = @"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+                            @"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+        CHECK(LCUpdaterStorageDuplicateItems(
+                  @[buildOnlyA, buildOnlyB]).count == 0,
+              "one-sided SHA is not a duplicate");
+        buildOnlyB.sha256 = @"aaaa";
+        buildOnlyA.sha256 = @"aaaa";
+        CHECK(LCUpdaterStorageDuplicateItems(
+                  @[buildOnlyA, buildOnlyB]).count == 0,
+              "short equal SHA strings are not proof");
+        buildOnlyA.sha256 = @"gggggggggggggggggggggggggggggggg"
+                            @"gggggggggggggggggggggggggggggggg";
+        buildOnlyB.sha256 = buildOnlyA.sha256;
+        CHECK(LCUpdaterStorageDuplicateItems(
+                  @[buildOnlyA, buildOnlyB]).count == 0,
+              "64-char non-hex SHA strings are not proof");
+        buildOnlyA.sha256 = @"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+                            @"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+        buildOnlyB.sha256 = buildOnlyA.sha256;
+        CHECK(LCUpdaterStorageDuplicateItems(
+                  @[buildOnlyA, buildOnlyB]).count == 0,
+              "63-hex SHA strings are not proof");
+        buildOnlyA.sha256 = @"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+                            @"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+        buildOnlyB.sha256 = buildOnlyA.sha256;
+        CHECK(LCUpdaterStorageDuplicateItems(
+                  @[buildOnlyA, buildOnlyB]).count == 0,
+              "65-hex SHA strings are not proof");
+
+        if (failures) {
+            fprintf(stderr, "%d storage policy test(s) failed\n", failures);
+            return 1;
+        }
+        printf("Storage policy tests passed\n");
+    }
+    return 0;
+}

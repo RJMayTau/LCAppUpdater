@@ -152,6 +152,40 @@ static NSDictionary *LCUpdaterArchiveStoreSanitizedIndexEntry(NSDictionary *entr
     }
 }
 
+- (BOOL)updateIndexEntryForFileName:(NSString *)fileName
+                             fields:(NSDictionary *)fields
+                       removingKeys:(NSArray<NSString *> *)removingKeys {
+    if (fileName.length == 0) {
+        return NO;
+    }
+    NSMutableArray<NSDictionary *> *next = [NSMutableArray array];
+    BOOL found = NO;
+    for (NSDictionary *old in [self indexEntries]) {
+        id oldFile = old[@"file"];
+        if (!found && [oldFile isKindOfClass:[NSString class]] &&
+            [(NSString *)oldFile isEqualToString:fileName]) {
+            NSMutableDictionary *merged = [old mutableCopy];
+            for (NSString *key in removingKeys ?: @[]) {
+                [merged removeObjectForKey:key];
+            }
+            for (NSString *key in fields ?: @{}) {
+                merged[key] = fields[key];
+            }
+            // The file identity itself is not updatable through here.
+            merged[@"file"] = fileName;
+            [next addObject:merged];
+            found = YES;
+        } else {
+            [next addObject:old];
+        }
+    }
+    if (!found) {
+        return NO;
+    }
+    [self setIndexEntries:next];
+    return YES;
+}
+
 - (void)putIndexEntry:(NSDictionary *)entry {
     NSString *file = entry[@"file"];
     NSMutableArray *next = [NSMutableArray array];
@@ -244,26 +278,21 @@ static NSDictionary *LCUpdaterArchiveStoreSanitizedIndexEntry(NSDictionary *entr
         result.status = LCUpdaterArchiveStoreLookupContentConflict;
         return result;
     }
-    if (record.declaredSize && record.actualSize.longLongValue != record.declaredSize.longLongValue) {
-        result.status = LCUpdaterArchiveStoreLookupContentConflict;
-        return result;
-    }
+    // Declared size is advisory only (may be rounded/approximate):
+    // a declared-vs-actual size difference never conflicts reuse;
+    // the confirm sheet warns. Recorded actual size vs the file
+    // above, and SHA-256 below, stay strict integrity checks.
     if (record.declaredSHA256.length &&
         [record.declaredSHA256 caseInsensitiveCompare:record.actualSHA256] != NSOrderedSame) {
         result.status = LCUpdaterArchiveStoreLookupContentConflict;
         return result;
     }
-    // A current size/changed trusted digest declaration conflicts with the
-    // recorded facts. With neither supplied, URL-bound reuse remains
-    // allowed. Invalid declarations (0, float, bad hex) are advisory noise
-    // and are dropped rather than conflicting forever.
-    NSNumber *normalizedExpectedSize = LCUpdaterNormalizedDeclaredSize(expectedSize);
+    // A changed trusted digest declaration conflicts with the
+    // recorded facts; a changed declared size does not (advisory,
+    // warned at confirm). Invalid declarations (0, float, bad
+    // hex) are advisory noise and are dropped.
+    (void)expectedSize;
     NSString *normalizedExpectedSHA = LCUpdaterNormalizedDeclaredSHA256(expectedSHA256);
-    if (normalizedExpectedSize &&
-        normalizedExpectedSize.longLongValue != record.actualSize.longLongValue) {
-        result.status = LCUpdaterArchiveStoreLookupContentConflict;
-        return result;
-    }
     if (normalizedExpectedSHA.length &&
         [normalizedExpectedSHA caseInsensitiveCompare:record.actualSHA256] != NSOrderedSame) {
         result.status = LCUpdaterArchiveStoreLookupContentConflict;
@@ -344,13 +373,9 @@ static NSDictionary *LCUpdaterArchiveStoreSanitizedIndexEntry(NSDictionary *entr
     int64_t actualSize = (int64_t)info.st_size;
     NSNumber *normalizedDeclaredSize = LCUpdaterNormalizedDeclaredSize(declaredSize);
     NSString *normalizedDeclaredSHA = LCUpdaterNormalizedDeclaredSHA256(declaredSHA256);
-    if (normalizedDeclaredSize &&
-        normalizedDeclaredSize.longLongValue != actualSize) {
-        if (error) {
-            *error = LCUpdaterArchiveStoreError(@"archive size does not match the declared size");
-        }
-        return NO;
-    }
+    // Declared size mismatch alone never rejects the archive; it
+    // is recorded as declared and warned about at confirm.
+    // Declared SHA-256 below stays a hard integrity check.
     NSString *actualSHA = [self SHA256OfContainedFileAtPath:stagedPath];
     if (actualSHA.length == 0) {
         if (error) {
@@ -439,6 +464,9 @@ static NSDictionary *LCUpdaterArchiveStoreSanitizedIndexEntry(NSDictionary *entr
         }
         return NO;
     }
+    // Explicit-archive verification compares against the recorded
+    // actual size/digest (Downloads install integrity), not a
+    // source declaration, so both stay strict here.
     NSNumber *normalizedExpectedSize = LCUpdaterNormalizedDeclaredSize(expectedSize);
     NSString *normalizedExpectedSHA = LCUpdaterNormalizedDeclaredSHA256(expectedSHA256);
     if (normalizedExpectedSize &&

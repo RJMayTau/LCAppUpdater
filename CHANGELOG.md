@@ -6,9 +6,317 @@ Chinese, kept in the language they were originally written in.
 
 [English README](README.md) · [简体中文 README](README.zh-CN.md)
 
-## Unreleased (development) / 未发布（开发版）
+## v1.5.24 — Follow alerts, multi-thread & background downloads / 关注提醒、多线程与后台下载
 
-- Latest stable release: 1.5.23.
+> Formal release consolidating 1.5.24-beta.1 to beta.10: language
+> consistency fixes and a unified GitHub import entry (IPA source or
+> tweak repo auto-detected); Tweaks Select floating action bar;
+> fallback-source retry on download failure, pre-update backup with
+> one-tap rollback, changelog keyword highlighting, redacted
+> diagnostics export and a storage cleanup page; Follow app with
+> priority update alerts; encrypted-source Unlock hardening with
+> UDID-only recovery and persistence; app detail file size, download
+> ring starting exactly at 12 o'clock, per-source search/sort;
+> synthetic bundle-ID/size mismatch warn-and-allow for encrypted
+> sources; multi-threaded Range downloads with automatic fallback;
+> background downloads with completion notifications (tap to
+> confirm); tweak download ring and conflict precheck; swipe
+> left/right on Sources/Installed to switch source/filter.
+
+正式版变更（经 1.5.24-beta.1 至 beta.10 迭代，最新在前）：
+
+- **1.5.24-beta.10** — EN: Swipe left/right on the Sources
+  and Installed lists to switch pills (All + each source /
+  status filters), wrapping at both ends; the pill bar
+  scrolls to the selection; a quick flick switches, Installed
+  row swipe actions remain on drag-and-hold. 中文：源/已安装
+  页面左右滑切换胶囊（全部+各源 / 状态筛选），两端循环，
+  胶囊栏自动滚到选中项；快速滑动切换，已安装行滑动操作
+  改为拖住触发。
+- **1.5.24-beta.9** — EN: Tweak downloads and updates now use
+  the same progress ring as app downloads (indeterminate
+  quarter arc starting at 12 o'clock) instead of a spinner;
+  tweak imports too. Enabling a tweak now warns first when it
+  conflicts with an already-enabled tweak in an overlapping
+  scope — same name (would inject twice) or same update
+  source — with Enable Anyway / Cancel; batch enable shows
+  one aggregated card. 中文：插件下载/更新改用与应用下载相同
+  的进度圆圈（不确定态四分之一弧、从 12 点起弧），不再是转
+  圈等待卡；插件导入同样。启用插件前新增冲突预检：与重叠
+  范围内已启用的插件同名（会重复注入）或更新源相同时先
+  弹窗警告，可选「仍要启用」/「取消」；批量启用合并为一
+  张卡。Also: a backgrounded download's install-confirm /
+  error card now presents on notification tap (foreground
+  banner tap included), built fresh against the current host
+  instead of auto-popping on return bound to the pre-
+  background page — tapping Install on that stale card did
+  nothing when the page was gone. No notification permission
+  falls back to presenting in-app. 中文：后台下载完成后的
+  安装确认/错误卡改为点通知（前台横幅同样）才弹出，并按
+  当前页面新建，不再回到前台自动弹出且绑定后台前的旧页
+  面——旧页面已消失时点「安装」毫无反应。无通知权限时回
+  退为应用内直接弹出。
+- **1.5.24-beta.8** — EN: Background downloads. The download
+  dialog gains a Download in Background button: the card
+  dismisses, the download keeps running (progress, pause and
+  cancel stay in Settings > Download Manager), and completion
+  or failure posts a notification; tapping it returns to the
+  install confirmation. Permission is requested only on the
+  first background tap. 中文：后台下载。下载弹窗新增「后台下载」
+  按钮：弹窗关闭、下载继续（进度/暂停/取消在设置 > 下载管理），
+  完成或失败发通知，点通知回到安装确认。通知权限只在首次点
+  后台下载时请求。
+- **1.5.24-beta.7** — EN: The download progress ring now
+  starts exactly at 12 o'clock. The arc uses a butt line cap
+  (a round cap extends half the line width before the start
+  point, so the tail poked counterclockwise past the top and
+  the ring never read as starting at zero); roundness at the
+  leading end is a dot centred on the arc end, spinning with
+  the indeterminate arc. 0% is an empty ring, progress sweeps
+  clockwise from the top. 中文：下载进度圆圈现在严格从 12 点
+  方向起弧。圆弧改用平头线帽（圆头线帽会越过起点半个线宽，
+  尾巴逆时针探出顶部，看起来不像从 0 开始）；前端的圆头改
+  为居中于弧端的圆点，不确定态旋转时一起转。0% 为空环，
+  进度从顶部顺时针扫。Also: multi-threaded Range download for
+  large IPAs (declared size at least 16 MB): a 1-byte probe
+  proves the server honours ranges, then 8 MB chunks download
+  over 4 parallel connections into one assembled file, with the
+  same progress/speed/ETA, pause/resume (completed chunks
+  survive relaunch), cancel, fallback-source, size/SHA-256
+  validation and archive handoff as single downloads. Servers
+  that reject ranges fall back to the single connection
+  automatically; Settings > Downloads has the toggle (default
+  on). Idea borrowed from LC-SanHeYi, independently implemented.
+  中文：大 IPA（声明大小至少 16 MB）多线程 Range 下载：先用
+  1 字节探针确认服务器支持 Range，再以 8 MB 分片、4 条并行
+  连接下载组装；进度/速度/ETA、暂停恢复（已完成分片跨重启
+  保留）、取消、备用源切换、大小/SHA-256 校验与归档交接与
+  单连接一致。不支持 Range 的服务器自动回退单连接；设置 >
+  下载里有开关（默认开）。思路借鉴 LC-SanHeYi，独立实现。
+- **1.5.24-beta.6** — EN: Encrypted-source installs no longer
+  fail with "The downloaded content does not match its source"
+  when the source declares a synthetic bundle ID or a rounded
+  size: an ordinary install now warns on the confirm card
+  (declared vs actual bundle ID/version/size, with the actual
+  bundle ID shown and used for the handoff) and proceeds on
+  confirm, keeping the archive instead of deleting it and
+  looping through fallback sources. A declared-size mismatch
+  alone never rejects a download or archive reuse. Rollback
+  and backup-guarded installs keep strict identity, declared
+  SHA-256 stays a hard integrity check, and corrupt/non-IPA
+  content, self-update and tweak identity checks are unchanged.
+  中文：加密源声明合成 Bundle ID 或取整大小时，普通安装不再以
+  「下载内容与记录的来源不一致」失败：确认卡会警告并对照显示
+  声明与实际的 Bundle ID/版本/大小（实际 Bundle ID 会显示并
+  用于交接），确认后继续安装，归档保留、不再删除并循环尝试
+  备用源。仅大小不一致不再拒绝下载或归档复用。回滚与有备份
+  保护的安装仍严格校验身份，声明的 SHA-256 仍为硬性完整性
+  校验，损坏/非 IPA 内容、自更新与插件身份校验不变。
+- **1.5.24-beta.5** — EN: App detail pages (Installed and
+  Sources) and the Manage page now show a labeled **File Size**
+  for the target/latest downloadable version (falling back to
+  the latest version when nothing is downloadable), and version
+  rows show a size whenever one is known: the source-declared
+  size (only positive integral values are accepted; the
+  canonical `size` also verifies the download, while the
+  alternate `fileSize` / `downloadSize` spellings and app-level
+  sizes beside `versions` are display-only),
+  else the actual size of an archived IPA matching the same
+  bundle ID and version/build. Unknown sizes stay hidden. The
+  download progress ring now starts exactly at 12 o'clock and
+  sweeps clockwise: 0% is an empty ring (no round-cap dot), the
+  first progress value lands without sweeping in from a full
+  ring, and the indeterminate arc also starts at the top.
+  Encrypted/locked sources: the UDID entered in the Unlock
+  dialog is now kept as soon as Unlock is tapped, even when
+  the code fails or the blank-code check cannot confirm the
+  unlock, so it no longer has to be retyped (a different UDID
+  is only prefilled, never sent to already-unlocked sources,
+  until an unlock actually succeeds; a malformed UDID is
+  refused before anything is stored or sent); and blank-code
+  recovery now also recognizes servers that drop the lock
+  flag once unlocked (download URL filled, lock cleared) for
+  listings without a bundle ID, so the unlocked state is
+  saved instead of the source re-locking on every refresh.
+  Settings → source management: tapping into a source now
+  offers search and sorting (Default Order / Recently
+  Updated / Name A–Z, same as Sources) for its app list, and
+  the status dot and JSON/GitHub badge on source rows are
+  vertically centered with the full row.
+  - 文件大小：已安装 / 软件源详情页和管理页显示带标签的
+    「文件大小」（目标 / 最新可下载版本，无可下载版本时为
+    最新版本），版本行在已知大小时也显示。大小来源：软件源
+    声明的大小（仅接受正整数；规范的 `size` 同时用于下载
+    校验，`fileSize` / `downloadSize` 写法与 `versions` 旁的
+    应用级大小仅用于显示），无声明时用同 Bundle ID、同版本 / 构建号的已归档
+    IPA 实际大小；未知时不显示，不估算。下载进度环从
+    12 点方向开始顺时针扫过：0% 为空环（无圆头端点圆点），
+    首个进度值直接落位、不再从满环扫入，不确定进度弧同样
+    从顶部开始。加密源：解锁对话框输入的 UDID 在点「解锁」
+    时即保留，解锁码失败或留空检查未能确认时也不丢失，不再
+    需要反复重输（与已存不同的 UDID 在解锁成功前仅用于预填，
+    不会发送给已解锁的软件源；格式不正确的 UDID 会在保存或
+    发送前被拒绝）；留空恢复检查现在也能识别解锁后去掉锁定
+    标记的服务器（已填下载地址、lock 清除）对无 Bundle ID
+    条目的解锁状态，解密状态会被保存，不再每次刷新重新
+    锁定。设置 → 软件源管理：点进每个软件源后，其应用列表
+    支持搜索和排序（默认排序 / 最近更新 / 名称 A–Z，与软件
+    源页一致）；软件源行左侧状态点和右侧 JSON/GitHub 标签
+    改为与整行内容垂直居中。
+- **1.5.24-beta.4** — EN: Follow / priority alerts. Follow an app
+  from its Installed or Sources detail page (or Manage page) to get
+  exactly one priority notification naming the app and version when
+  it updates, independent of the ordinary Update Alerts toggle and
+  never double-counted in the ordinary notification. Follow wins
+  over Ignore for notifications (badge unchanged); unmatched
+  installed apps follow by bundle ID; source apps followed before
+  install alert only on versions strictly newer than the follow
+  baseline (respellings/downgrades do not alert), and a locked or
+  otherwise undownloadable newest source version alerts once it
+  becomes downloadable. Settings → Followed Apps
+  manages the list; follows are in the config backup. Locked-source
+  unlock recovery: leave the code blank in the Unlock dialog to
+  check an already-authorized UDID without consuming a code;
+  http-configured locked sources authorize/fetch via their https
+  variant, and a code is never redeemed when no authorization
+  could be persisted. Blank-code recovery also works when the
+  source provides no (or only an http) unlock address, the
+  Unlock dialog names both hosts that receive the UDID, and
+  unlocked source caches are keyed to the UDID they were
+  fetched for, and a configured http URL embedding ?udid=
+  is fetched over https (never cleartext). Follows recorded
+  under both identities of a bound app unfollow together and
+  share one baseline; restoring a config backup reconciles
+  follows and baselines as a pair (orphan baselines dropped,
+  missing baselines seeded so the current version does not
+  alert immediately). The Sources error row gains a compact
+  **Retry** pill (44pt hit region) for the selected source.
+  - 关注提醒：在已安装 / 软件源详情页（或管理页）关注应用，更新时发
+    一条注明应用与版本的优先通知，独立于普通「更新提醒」开关，也不会
+    在普通通知里重复计数。通知上关注优先于忽略（角标行为不变）；
+    未匹配的已安装应用可按 Bundle ID 关注，之后有软件源匹配时提醒；
+    未安装的软件源应用关注后以关注时版本为基线，只有严格新于基线的
+    版本/构建号才提醒（改写拼法如 v2.0、降级不提醒），提醒后基线随之
+    前进；最新源版本被锁定或暂不可下载时不提醒、也不占用去重，解锁
+    可下载后同一版本再提醒。
+    无 Bundle ID 的应用不提供关注入口（无稳定标识可匹配），
+    LCAppUpdater 本身由插件更新检查提醒，同样不提供（聚合匹配中任一
+    来源为其自身仓库即排除，镜像源不能绕过）。关注时才请求
+    通知权限（后台检查永不弹窗）；权限被拒时关注仍保存，并弹卡片说明
+    需在系统设置允许通知（可直接打开设置）。同一版本取消关注再关注
+    不重复提醒，新版本/新构建号再次提醒；关注/取消关注不会让普通
+    通知重复触发。设置 → 已关注应用可查看、左滑取消关注、全部取消
+    关注（确认卡片）。关注列表与基线进配置备份，导入时校验去重
+    （Bundle ID 大小写不敏感，畸形条目丢弃）；优先提醒去重记录不进
+    备份，恢复备份不会吞掉本机从未提醒过的更新。锁定源解锁恢复：
+    解锁弹窗中解锁码留空即可检查已授权的 UDID，不消耗解锁码；
+    http 配置的锁定源改走 https 变体授权/拉取，无法保存授权时
+    不会先兑换消耗解锁码；软件源没有提供解锁地址（或只有 http
+    地址）时也能留空解锁码做 UDID 恢复检查，解锁弹窗会写明接收
+    UDID 的两个主机，已解锁的软件源缓存按拉取所用 UDID 隔离；
+    配置的 http 地址内嵌 ?udid= 时改走 https 拉取，绝不明文发送。
+    同一绑定应用在两个标识下关注时，取消关注会一并移除、基线共用
+    一份；恢复配置备份时关注与基线成对校准（孤儿基线丢弃、
+    缺失基线以当前版本播种，不会恢复后立刻提醒当前版本）。
+    软件源页选中源加载失败时，错误行右侧
+    有紧凑的「重试」胶囊按钮（触控区扩展到 44pt）。
+- **1.5.24-beta.3** — EN: fallback-source retry for failed app
+  downloads (same bundle ID + version, up to two other configured
+  sources), pre-update backup protection with one-tap rollback,
+  changelog keyword highlighting, redacted diagnostics export, and
+  a storage cleanup page that never deletes protected files.
+  - 备用源自动切换（设置 > 软件源，默认开启）：应用
+    下载失败（下载错误、下载内容与源声明不符、下载的 IPA 包名与
+    源声明不一致、下载链接不受支持）时，
+    自动改从其他已配置软件源重试同一 Bundle ID、同一版本，最多尝试
+    2 个备用源，同一软件源与同一下载链接不重复尝试；备用下载走相同
+    的下载后确认流程，确认页显示备用源的版本/构建号与来源。禁用源、
+    锁定（付费）条目与已忽略应用不参与自动切换，用户主动暂停/取消
+    也不触发。全部尝试失败后只显示一次错误，并注明已尝试备用源。
+    软件源加载失败时，匹配与角标原本即会使用其他已启用源中的同一
+    应用条目（聚合匹配），本次不改动该行为。
+  - 更新前自动备份 + 一键回退。更新（或回退）前，
+    若下载管理中已有当前已安装版本的 IPA，该份会被标记为更新前备份，
+    在安装确认成功前不受保留份数、2 GB 上限与「清空全部下载」的自动
+    清理影响（仍可单独手动删除）；确认成功后恢复普通保留规则，保留
+    0 份时与已安装 IPA 一样自动删除。已安装应用无法提取为 IPA：没有
+    当前版本归档时确认页会如实显示无备份，不虚构。应用更新确认页新增
+    备份状态行，插件/自更新确认页同步显示「更新前会备份当前版本」。
+    下载管理中低于已安装版本的归档按钮改为「回退」，应用管理页在有
+    上一版本归档时新增「回退到上一版本」一行（与插件管理页同名同
+    图标），点按走原有确认流程安装归档的旧版 IPA；回退前当前版本
+    同样先标记备份，可再回退回来。回退不计入更新角标，也不改变
+    应用的忽略状态。
+  - 更新日志关键词高亮。详情页版本行、安装确认页与
+    全文更新日志（原文与译文一致）中，breaking change / security /
+    critical / important / warning / deprecated / fix 等英文关键词
+    （大小写不敏感、整词匹配，prefix 不会误标）与破坏性 / 安全 /
+    修复 / 重要 / 注意 / 警告 / 弃用等中文关键词以粗体加浅橙底色
+    标出，长日志里一眼看到要紧行；链接、代码片段与代码块内的文字
+    不高亮，应用简介不高亮。
+  - 诊断包导出（设置 > 数据 > 导出诊断包）。点按先弹
+    预览卡片列明包含内容，确认后经分享面板导出 .txt：插件/iOS/
+    LiveContainer 版本与设备型号、软件源/应用/插件/下载数量、软件源
+    列表（仅主机名，GitHub 为 owner/repo）、白名单设置（递归脱敏，
+    源地址只留主机名）、最近 300 行日志（导出前再脱敏）。绝不包含
+    GitHub Token、翻译 API Key、UDID 与解锁码：已保存的凭据值按原文
+    剔除，日志中的 Token/UDID/解锁码/带凭据链接等形状一并 scrub，
+    整包导出前再过一遍脱敏。「查看日志」的分享同样导出脱敏副本，
+    不再分享原始日志文件（设备上查看仍为原文）。
+  - 存储清理页（设置 > 数据 > 存储空间）。按类别显示
+    占用：已下载 IPA、重复 IPA（同一 Bundle ID + 版本 + 大小一致，
+    且两份都有归档时记录的实际 SHA-256 并一致才算重复——仅构建号
+    一致或源声明的 SHA-256 不算证明；保留最新一份，受保护副本
+    优先保留）、插件备份、软件源缓存、图标缓存、
+    翻译缓存与其他缓存（孤立的续传数据等），总计不重复计算重复 IPA。
+    每类可一键清理，清理前弹确认卡片显示将删除的数量与大小、受保护
+    保留的数量与大小，清理后显示实际释放空间。待安装归档（安装交接
+    30 分钟保护期内）、标记为更新前备份的归档、正在下载/已暂停的
+    同版本归档与续传数据永不被批量清理删除，删除时还会按最新状态
+    重新判定，确认后变为受保护的文件同样保留。清缓存只删缓存文件，
+    不动设置、软件源健康状态与错误信息，下次刷新自动重建。
+- **1.5.24-beta.2**：修复插件页 Select 多选工具栏被悬浮 tab bar 遮挡
+  （Enable/Disable/Done 在 tab bar 下方、无法退出选择）：改为 tab bar
+  上方的悬浮操作条，显示已选数量，Enable/Disable 无可变更选择时禁用；
+  菜单项改名「选择以启用/禁用…」说明用途。
+  审计修复：Installed/Sources 列表与网格底部留白跟随悬浮 tab bar
+  高度、搜索键盘弹起时同步增高，最后一行不再被遮挡；插件页选择
+  模式细节——刷新后已选数量与 Enable/Disable 状态同步更新、选择中
+  禁用下拉刷新、文件夹长按在选择中不再误入管理页、无可选项时
+  Select 菜单禁用、内置 TweakLoader 不再显示无效选择圈、底部操作
+  条留白按实际高度（大字号下不再遮挡）；切换界面语言后，已有的
+  软件源/下载/插件源错误信息按新语言重新显示，翻译截断提示补齐
+  中文；翻译失败、模型列表加载失败等异步结果在有弹窗打开时排队
+  显示，不再被静默丢弃。统一导入检测统一为最近 100 个 Release
+  的同一窗口（添加软件源此前只看 20 个、插件页最多翻 500 个，
+  会误报「没有 .ipa」并被远古资源带偏路由；检测失败仍走正常
+  添加、不拦截）；含多个 .dylib 的 .deb 导入后一次提示、全部
+  绑定更新源（GitHub 与链接导入一致）；重复导入插件改为下载前
+  提示「已导入」，可直接检查更新/保存更新源/启用禁用副本/替换，
+  不再下载完才报已存在、也不再生成启用+禁用冲突副本，资源选择
+  列表标注已导入；添加软件源重复输入已添加的仓库可直接「导入
+  为插件」；同时有 .ipa 和插件文件的仓库在源详情也显示「导入
+  为插件」，禁用状态下该入口保留。
+  审查修复：重复导入的「替换」改为替换实际匹配到的那份（改名后
+  绑定的插件、禁用副本均保持原文件名与启用状态，不再生成启用
+  副本）；同时有启用+禁用两份时卡片可直接替换启用副本（或删除
+  禁用副本后替换），.deb 从 GitHub/链接/本地文件导入一致——
+  解包后先提示再安装，绝不只更新禁用副本而让启用副本继续加载
+  旧版；多选本地文件严格排队，重复提示未处理完不会导入下一个；
+  替换已绑定插件同步更新登记的版本/SHA/资源名（本地替换更新
+  SHA、不虚构版本），不再出现幽灵更新；下载失败、软件源解码/
+  缓存提示与插件源错误在切换语言后按新语言完整重显（不再变成
+  「未知错误」或丢失细节，插件源警告在语言切换重建界面后保留）；
+  配置备份包含插件仓库标记，插件改名只改大小写时更新源登记
+  跟随新文件名。
+- **1.5.24-beta.1**：修复中英文夹杂——系统错误（NSURLError 等）此前按
+  设备语言显示（如英文界面出现「似乎已断开与互联网的连接」），现按界面
+  语言映射；翻译模块硬编码英文错误、系统 Done/Cancel 按钮、日期格式
+  缓存旧语言一并修复。GitHub 仓库改为统一导入入口「从 GitHub 仓库
+  导入」：添加软件源与插件页 + 共用同一入口，按 Releases 中的资源自动识别
+  ——有 .ipa 添加为软件源，只有 .dylib/.deb 导入为插件（.deb 资源现可
+  直接导入并绑定更新源），两者都有时让用户选，都没有时给出说明但仍可
+  添加；已误加为软件源的插件仓库可在源详情/浏览页一键「导入为插件」（#30）。
 - Beta builds are published as GitHub prereleases and are only offered to
   users who enable the beta channel in Settings (see README).
 

@@ -4,6 +4,7 @@
 #import <Foundation/Foundation.h>
 #import "LCUpdaterGitHubSearchPolicy.h"
 #import "LCUpdaterModel.h"
+#import "LCUpdaterRepoImportPolicy.h"
 
 NS_ASSUME_NONNULL_BEGIN
 
@@ -19,10 +20,29 @@ NSTimeInterval LCUpdaterSourceCacheTTL(void);
 + (instancetype)sharedService;
 
 @property (atomic, strong, nullable, readonly) LCUpdaterSnapshot *latestSnapshot;
+/// Re-render every in-memory snapshot status errorMessage in the
+/// current UI language (call after the language picker writes the
+/// override; the snapshot outlives the rebuilt manager UI).
+- (void)relocalizeSnapshotErrorMessages;
 /// YES while a snapshot build (any refresh mode) is running.
 /// Notification coalescing waits on this leg like the tweak and
 /// plugin legs instead of announcing a partial set.
 @property (atomic, assign, readonly) BOOL refreshInFlight;
+/// Configuration written outside the service (a config
+/// restore replacing sources/bindings/disabled sources, or
+/// the ignored/followed/baseline classification state a
+/// snapshot is classified from): bumps the state
+/// generation so an in-flight build classified from the
+/// old configuration is discarded and rebuilt (and a
+/// single-source merge into the pre-restore snapshot is
+/// refused), and returns the new generation. Snapshots
+/// built from the restored configuration are stamped at
+/// or after it; the pre-restore snapshot is stamped
+/// older. This is a plain bump only: whether evaluation/
+/// seeding must also wait for a refreshed snapshot (the
+/// deferred gate, needed when sources/bindings changed)
+/// is the caller's decision.
+- (NSUInteger)noteRestoredConfiguration;
 
 - (NSArray<LCInstalledApp *> *)scanInstalledApps;
 
@@ -43,6 +63,21 @@ NSTimeInterval LCUpdaterSourceCacheTTL(void);
 
 - (NSArray<LCGitHubRepo *> *)gitHubRepos;
 - (nullable NSError *)addGitHubRepoFromInput:(NSString *)input;
+/// Unified GitHub import detection (Issue #30): ONE bounded
+/// Releases request (the shared newest-100 detection window,
+/// LCUpdaterRepoImportWindowReleases — the same window the
+/// Tweaks entry, the app-source load, and the search-binding
+/// check read, so the verdict cannot
+/// contradict what adding the repo would find) classifying the
+/// repo's assets as .ipa and/or .dylib/.deb. Does not add
+/// anything. On failure assets is LCUpdaterRepoAssetNone and
+/// error is set — callers fall back to their previous behaviour
+/// (Add Source adds normally; the refresh then shows the
+/// guidance error with an Import-as-Tweak action). Completion
+/// runs on the main queue.
+- (void)checkGitHubRepoAssets:(NSString *)repoFullName
+                   completion:(void (^)(LCUpdaterRepoAssetOptions assets,
+                                        NSError * _Nullable error))completion;
 - (void)removeGitHubRepo:(LCGitHubRepo *)repo;
 - (void)saveGitHubRepo:(LCGitHubRepo *)repo;
 
@@ -57,17 +92,73 @@ NSTimeInterval LCUpdaterSourceCacheTTL(void);
 /// exact configured source URL the user unlocked, as ?udid= on
 /// refresh, and to that source's unlockURL).
 - (nullable NSString *)deviceUDID;
+/// UDID to prefill the Unlock dialog (last submitted, else the
+/// stored device UDID). Prefill only, never fetched with.
+- (nullable NSString *)unlockDialogUDID;
 /// Redeem an unlock code: GET unlockURL + udid + &code= (HTTPS
-/// only). On success the UDID is stored and exactly sourceURL is
+/// only). The entered UDID is stored on submit (after
+/// validation), whatever the outcome, so a failed attempt does
+/// not lose it; on success exactly sourceURL is
 /// authorized so its refreshes carry ?udid= (which is what makes
 /// downloadURLs appear); canonical variants (http/www/proxy) are
-/// not authorized, and removing the source revokes it. Completion
-/// on the main queue; message is the server's msg when present.
+/// not authorized, and removing the source revokes it. One
+/// redeem/recovery per source runs at a time (a second attempt
+/// while one is in flight is refused, never queued into a
+/// second code consumption), and the authorization is persisted
+/// only if the source is still configured at that moment. Every
+/// redeem is preflighted first (the blank-code recovery fetch
+/// over the https variant, targeted by bundleIdentifier/
+/// appName), http- and https-configured sources alike:
+/// already-authorized for the entered UDID recovers without
+/// spending the code (a re-entered code after a successful
+/// redeem whose refresh never landed is not consumed again),
+/// and a failed fetch or a payload that is not actually this
+/// source (empty/error/wrong-variant) refuses the redeem with
+/// the code untouched; only a fetchable, still-locked payload
+/// of this source proceeds. A successful preflight is also a
+/// fetched follow seed-pending observation (still-locked
+/// followed apps clear pending without a baseline, persisted
+/// before redeeming), so the post-unlock refresh cannot seed
+/// the unlocked version as the floor and swallow the alert.
+/// Completion on the main queue;
+/// message is the server's msg when present.
 - (void)redeemUnlockCode:(NSString *)code
                     udid:(NSString *)udid
                unlockURL:(NSURL *)unlockURL
                sourceURL:(nullable NSURL *)sourceURL
+        bundleIdentifier:(nullable NSString *)bundleIdentifier
+                 appName:(nullable NSString *)appName
+targetWasLockedUndownloadable:(BOOL)targetWasLockedUndownloadable
               completion:(void (^)(BOOL success, NSString * _Nullable message))completion;
+/// UDID-only unlock recovery (no code): the entered UDID is
+/// likewise stored on submit, confirmed or not. Fetch the configured
+/// source with ?udid= (https variant) and, when the target app
+/// (exact bundle ID; a same-name blank-bundle listing only
+/// when no exact-bundle app is present, so a name collision
+/// beside the still-locked target proves nothing) or, with
+/// the target absent, any locked-flagged app now carries
+/// a downloadURL, persist the authorization exactly as a redeem
+/// would. For a UDID the server already authorized — e.g. a code
+/// was redeemed but the authorization was not applied, so a
+/// second redeem only reports the code as used. Never consumes
+/// a code; a still-locked payload marks no authorization, but
+/// like the redeem preflight it is a fetched follow
+/// seed-pending observation (still-locked followed apps clear
+/// pending without a baseline, persisted synchronously), so a
+/// later unlock alerts instead of seeding the floor.
+/// targetWasLockedUndownloadable is the tapped target's
+/// pre-state (Unlock is only offered then): with it, a
+/// blank-bundle same-name listing the UDID fetch shows
+/// downloadable with its lock flag dropped still proves
+/// recovery, unless a locked undownloadable same-name twin
+/// is present (see LCUpdaterUnlockRecoveryShouldMarkForAppFacts).
+/// Completion on the main queue.
+- (void)recoverUnlockForSourceURL:(nullable NSURL *)sourceURL
+                             udid:(NSString *)udid
+                 bundleIdentifier:(nullable NSString *)bundleIdentifier
+                          appName:(nullable NSString *)appName
+   targetWasLockedUndownloadable:(BOOL)targetWasLockedUndownloadable
+                       completion:(void (^)(BOOL recovered))completion;
 
 /// Manual app bindings (1.5.1): an installed app with no automatic
 /// bundle-ID match can be bound to a source. Stored in NSUserDefaults
@@ -88,6 +179,38 @@ NSTimeInterval LCUpdaterSourceCacheTTL(void);
 - (void)removeIgnoredAppForBundleIdentifier:(NSString *)bundleIdentifier;
 - (void)removeAllIgnoredApps;
 
+/// Followed apps (1.5.24-beta.4), keyed by lowercase bundle ID;
+/// value {appName, sourceRepos?} — sourceRepos records the
+/// GitHub repos listing the bundle when observed, so a follow
+/// whose source bundle was only suggested from the installed
+/// apps survives uninstall (the repo identity remains when
+/// the suggested bundle ID vanishes). Following is a per-app opt-in to priority
+/// update notifications, independent of the ordinary Update
+/// Alerts toggle and of ignore (follow wins for notifications;
+/// the badge is unchanged). An unmatched installed app can be
+/// followed by bundle ID and alerts when a source later matches
+/// it; a source app followed before install alerts on new source
+/// versions. Stored records are sanitized on read
+/// (LCUpdaterFollowPolicy), so a malformed backup import can
+/// never resurrect junk entries.
+- (NSDictionary<NSString *, NSDictionary *> *)followedApps;
+- (nullable NSDictionary *)followedEntryForBundleIdentifier:(NSString *)bundleIdentifier;
+- (void)followAppName:(nullable NSString *)appName
+    forBundleIdentifier:(NSString *)bundleIdentifier;
+- (void)removeFollowedAppForBundleIdentifier:(NSString *)bundleIdentifier;
+/// Unfollow every given identity at once (binding equivalents
+/// of one app), baselines included: a dual follow recorded
+/// under both X and Y is one app, and unfollowing it from any
+/// page must not leave the other identity still following.
+- (void)removeFollowedAppsForBundleIdentifiers:
+    (NSArray<NSString *> *)bundleIdentifiers;
+- (void)removeAllFollowedApps;
+/// Record GitHub repo identities for existing follows from a
+/// snapshot where their bundle ID is still observable (see
+/// sourceRepos above). No-op when nothing is added.
+- (void)recordFollowedSourceIdentitiesFromSnapshot:
+    (nullable LCUpdaterSnapshot *)snapshot;
+
 - (nullable NSDictionary *)appBindingForBundleIdentifier:(NSString *)bundleIdentifier;
 - (void)saveAppBinding:(NSDictionary *)binding forBundleIdentifier:(NSString *)bundleIdentifier;
 - (void)removeAppBindingForBundleIdentifier:(NSString *)bundleIdentifier;
@@ -96,6 +219,28 @@ NSTimeInterval LCUpdaterSourceCacheTTL(void);
 /// binding or the bound source is gone.
 - (nullable LCSourceApp *)boundSourceAppForInstalledApp:(LCInstalledApp *)app
                                               inLibrary:(NSArray<LCSourceApp *> *)library;
+
+/// Follow binding-equivalence pairs for a snapshot: EVERY
+/// stored binding resolved against the snapshot library (not
+/// only bound matches — an uninstalled X bound to source
+/// bundle Y has no match, yet X and Y stay one app from
+/// either identity), filtered by LCUpdaterFollowBindingPairs
+/// (a binding ignored because installed X also bundle-matches
+/// does not merge identities). Nil snapshot yields no pairs.
+/// The one builder Notifications and UI share, so follow
+/// state can never diverge between pages and alerts.
+- (NSArray<NSArray<NSString *> *> *)followBindingPairsForSnapshot:
+    (nullable LCUpdaterSnapshot *)snapshot;
+
+/// Bundle keys naming the same app as `bundleIdentifier`
+/// through manual bindings in this snapshot (transitive
+/// closure, sorted; just its own key when unbound, empty
+/// when it has no key). Symmetric: the source identity Y
+/// resolves to installed/uninstalled X exactly as X
+/// resolves to Y.
+- (NSArray<NSString *> *)followEquivalentBundleKeysForBundleIdentifier:
+    (nullable NSString *)bundleIdentifier
+    inSnapshot:(nullable LCUpdaterSnapshot *)snapshot;
 
 /// Keychain-backed; a legacy UserDefaults token migrates on first
 /// read, with UserDefaults as fallback (see LCUpdaterTokenStore).

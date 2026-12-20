@@ -43,6 +43,31 @@ int main(void){@autoreleasepool{
  CHECK(LCUpdaterReadIPAInfo(path)==nil);
  [@"not a zip" writeToFile:path atomically:YES encoding:NSUTF8StringEncoding error:nil];
  CHECK(LCUpdaterReadIPAInfo(path)==nil);
+ // B4 identity verdicts.
+ LCUpdaterIPAInfo *ident=[[LCUpdaterIPAInfo alloc]init];
+ ident.bundleIdentifier=@"com.example.app"; ident.version=@"1.2.3"; ident.buildVersion=@"45";
+ CHECK(LCUpdaterIPAIdentityCheck(ident,@"com.example.app",@"1.2.3",nil,NO)==LCUpdaterIPAIdentityOK);
+ CHECK(LCUpdaterIPAIdentityCheck(ident,@"com.example.app",@"1.2.3 (45)",nil,YES)==LCUpdaterIPAIdentityOK);
+ CHECK(LCUpdaterIPAIdentityCheck(ident,@"com.example.app",@"1.2.3",@"45",YES)==LCUpdaterIPAIdentityOK);
+ // Ordinary install: bundle mismatch (incl. synthetic encrypted-
+ // source IDs) warns, never blocks; strict rollback/backup blocks.
+ CHECK(LCUpdaterIPAIdentityCheck(ident,@"com.other.app",@"1.2.3",nil,NO)==LCUpdaterIPAIdentityWarning);
+ CHECK(LCUpdaterIPAIdentityCheck(ident,@"com.other.app",@"1.2.3",nil,YES)==LCUpdaterIPAIdentityBlocked);
+ CHECK(LCUpdaterIPAIdentityCheck(ident,@"com.linkstore.app51346.51346",@"25.0.0",nil,NO)==LCUpdaterIPAIdentityWarning);
+ CHECK(LCUpdaterIPAIdentityCheck(ident,@"com.linkstore.app51346.51346",@"25.0.0",nil,YES)==LCUpdaterIPAIdentityBlocked);
+ // Declared size mismatch alone warns (never rejects); invalid
+ // declarations and exact sizes do not warn.
+ CHECK(LCUpdaterDeclaredSizeMismatch(@171000000,179000000)==YES);
+ CHECK(LCUpdaterDeclaredSizeMismatch(@179000000,179000000)==NO);
+ CHECK(LCUpdaterDeclaredSizeMismatch(nil,179000000)==NO);
+ CHECK(LCUpdaterDeclaredSizeMismatch(@0,179000000)==NO);
+ CHECK(LCUpdaterDeclaredSizeMismatch(@171.5,179000000)==NO);
+ CHECK(LCUpdaterDeclaredSizeMismatch(@171000000,0)==NO);
+ CHECK(LCUpdaterIPAIdentityCheck(ident,@"com.example.app",@"1.2.4",nil,NO)==LCUpdaterIPAIdentityWarning);
+ CHECK(LCUpdaterIPAIdentityCheck(ident,@"com.example.app",@"1.2.4",nil,YES)==LCUpdaterIPAIdentityBlocked);
+ CHECK(LCUpdaterIPAIdentityCheck(ident,@"com.example.app",@"1.2.3",@"46",YES)==LCUpdaterIPAIdentityBlocked);
+ CHECK(LCUpdaterIPAIdentityCheck(nil,@"com.example.app",@"1.2.3",nil,NO)==LCUpdaterIPAIdentityWarning);
+ CHECK(LCUpdaterIPAIdentityCheck(nil,@"com.example.app",@"1.2.3",nil,YES)==LCUpdaterIPAIdentityBlocked);
  if(fails){NSLog(@"%d failures",fails);return 1;}
  NSLog(@"speed/ipa tests passed");return 0;
 }}

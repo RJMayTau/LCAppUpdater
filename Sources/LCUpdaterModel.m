@@ -6,11 +6,14 @@
 #import "LCUpdaterVersionOrder.h"
 #import <CommonCrypto/CommonDigest.h>
 
-NSString * const LCUpdaterVersion = @"1.5.23";
+NSString * const LCUpdaterVersion = @"1.5.24";
 NSString * const LCUpdaterJSONSourceDefaultsKey = @"LCAltStoreSourceURLs";
 NSString * const LCUpdaterGitHubReposDefaultsKey = @"LCAppUpdaterGitHubRepos";
 NSString * const LCUpdaterAppBindingsDefaultsKey = @"LCAppUpdaterAppBindings";
 NSString * const LCUpdaterIgnoredAppsDefaultsKey = @"LCAppUpdaterIgnoredApps";
+NSString * const LCUpdaterFollowedAppsDefaultsKey = @"LCAppUpdaterFollowedApps";
+NSString * const LCUpdaterFollowBaselinesDefaultsKey = @"LCAppUpdaterFollowedAppBaselines";
+NSString * const LCUpdaterFollowBaselineSeedPendingDefaultsKey = @"LCAppUpdaterFollowBaselineSeedPending";
 NSString * const LCUpdaterLegacyIgnoredVersionsDefaultsKey = @"LCAppUpdaterIgnoredVersions";
 NSString * const LCUpdaterGitHubTokenDefaultsKey = @"LCAppUpdaterGitHubToken";
 NSString * const LCUpdaterGitHubAccountDefaultsKey = @"LCAppUpdaterGitHubAccount";

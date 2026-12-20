@@ -23,6 +23,22 @@ FOUNDATION_EXPORT NSString * _Nullable LCUpdaterNormalizedSourceKey(NSString * _
 /// Declared metadata is advisory. Only a positive integral size and a valid
 /// 64-hex SHA-256 survive normalization; anything else is dropped.
 FOUNDATION_EXPORT NSNumber * _Nullable LCUpdaterNormalizedDeclaredSize(id _Nullable value);
+/// Declared download size from a source app/version dictionary,
+/// for download verification (the expected size): only the
+/// canonical `size` key, normalized. The alternate spellings
+/// some sources use (`fileSize`, `downloadSize`) have unverified
+/// semantics — installed size, another variant's size — so they
+/// must never reach the strict equality check that rejects a
+/// download; they are display-only (below).
+FOUNDATION_EXPORT NSNumber * _Nullable LCUpdaterDeclaredSizeFromDictionary(
+    NSDictionary * _Nullable dictionary);
+/// Declared size for display only: `size` first, then the
+/// alternate spellings (`fileSize`, `downloadSize`), each
+/// normalized so an invalid value falls through to a valid
+/// alternate. Never feed this into download verification.
+FOUNDATION_EXPORT NSNumber * _Nullable
+LCUpdaterDisplayDeclaredSizeFromDictionary(
+    NSDictionary * _Nullable dictionary);
 FOUNDATION_EXPORT NSString * _Nullable LCUpdaterNormalizedDeclaredSHA256(id _Nullable value);
 /// Pure binding/source identity predicate used by LCUpdaterService.
 FOUNDATION_EXPORT BOOL LCUpdaterBindingMatchesSource(NSDictionary * _Nullable binding,

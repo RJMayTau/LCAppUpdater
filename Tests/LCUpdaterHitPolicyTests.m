@@ -82,6 +82,43 @@ int main(void) {
         failures += LCExpect(!LCUpdaterHitShouldReroute(LCUpdaterHitKindScrollableList),
                              @"list touch never stolen");
 
+
+        // Sources error Retry geometry: pill row 36 tall at
+        // y=0, sort segment 32 centered in it, stack spacing
+        // 3, then the error container. Retry's full expanded
+        // 44 must clear the sort expansion above and stay
+        // inside the container (plain area) below.
+        CGRect sortSegment = CGRectMake(300, 2, 36, 32);
+        CGFloat retryTop = 36 + 3 + LCUpdaterSourcesErrorTopPadding;
+        CGRect retry = CGRectMake(260, retryTop, 64,
+                                  LCUpdaterSourcesErrorRetryHeight);
+        CGFloat containerBottom = CGRectGetMaxY(retry) +
+            LCUpdaterSourcesErrorBottomPadding;
+        CGRect sortGrown = LCUpdaterExpandedHitFrame(sortSegment);
+        CGRect retryGrown = LCUpdaterExpandedHitFrame(retry);
+        failures += LCExpect(
+            CGRectGetHeight(retryGrown) == 44,
+            @"retry expands to 44");
+        failures += LCExpect(
+            CGRectGetMinY(retryGrown) >= CGRectGetMaxY(sortGrown),
+            @"retry expansion clears sort segment expansion");
+        failures += LCExpect(
+            CGRectGetMaxY(retryGrown) <= containerBottom,
+            @"retry expansion stays in container plain area");
+        NSArray<NSValue *> *toolbar = @[
+            LCUpdaterHitValueWithFrame(sortSegment),
+            LCUpdaterHitValueWithFrame(retry)];
+        failures += LCExpect(
+            LCUpdaterExpandedHitTargetIndex(
+                toolbar,
+                CGPointMake(300, CGRectGetMinY(retryGrown))) == 1,
+            @"retry top expansion strip hits retry, not sort");
+        failures += LCExpect(
+            LCUpdaterExpandedHitTargetIndex(
+                toolbar,
+                CGPointMake(300, CGRectGetMaxY(retryGrown) - 0.5)) == 1,
+            @"retry bottom expansion strip hits retry");
+
         if (failures) {
             fprintf(stderr, "hit policy tests failed: %d\n", failures);
             return 1;

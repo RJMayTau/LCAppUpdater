@@ -1,0 +1,570 @@
+// LCAppUpdater — macOS tests for pre-update backup / rollback policy.
+//
+// Covers the rules the update flow relies on: a backup is only an
+// already-archived exact bundle ID + installed-version copy (never
+// fabricated, never guessed from a name), rollback targets the
+// highest archived version below installed, protection parses
+// strictly from the archive index, and protection ends only on a
+// confirmed-successful, unambiguous install — then keep 1-3
+// returns the backup to pruning and keep 0 deletes it. The prune
+// planner is exercised with a protected backup path to prove
+// keep-count and cap pruning skip it while everything else prunes.
+
+#import <Foundation/Foundation.h>
+#import "LCUpdaterArchivePolicy.h"
+#import "LCUpdaterRollbackPolicy.h"
+
+static int LCFail(NSString *name) {
+    fprintf(stderr, "FAIL: %s\n", name.UTF8String);
+    return 1;
+}
+
+static int LCPass(NSString *name) {
+    printf("PASS: %s\n", name.UTF8String);
+    return 0;
+}
+
+static int LCExpect(BOOL condition, NSString *name) {
+    return condition ? LCPass(name) : LCFail(name);
+}
+
+static LCUpdaterRollbackArchiveCandidate *LCArchive(
+    NSString *path, NSString *bundle, NSString *version,
+    NSTimeInterval modified) {
+    return [LCUpdaterRollbackArchiveCandidate
+        candidateWithPath:path
+         bundleIdentifier:bundle
+                  version:version
+             modifiedDate:[NSDate dateWithTimeIntervalSince1970:modified]
+                     size:100];
+}
+
+int main(void) {
+    @autoreleasepool {
+        int failures = 0;
+        NSString *bundle = @"com.example.app";
+
+        // --- Backup eligibility: exact installed version only ---
+        LCUpdaterRollbackArchiveCandidate *current =
+            LCArchive(@"/a/current.ipa", bundle, @"1.2.3", 100);
+        LCUpdaterRollbackArchiveCandidate *older =
+            LCArchive(@"/a/older.ipa", bundle, @"1.2.2", 200);
+        LCUpdaterRollbackArchiveCandidate *newer =
+            LCArchive(@"/a/newer.ipa", bundle, @"1.3.0", 300);
+        NSArray *archives = @[older, newer, current];
+        failures += LCExpect(
+            LCUpdaterSelectPreUpdateBackup(archives, bundle, @"1.2.3",
+                                           nil) == current,
+            @"exact installed-version archive is the backup");
+        failures += LCExpect(
+            LCUpdaterSelectPreUpdateBackup(archives, bundle, @"1.2.4",
+                                           nil) == nil,
+            @"no exact copy means no backup (never fabricated)");
+        failures += LCExpect(
+            LCUpdaterSelectPreUpdateBackup(
+                @[LCArchive(@"/a/x.ipa", nil, @"1.2.3", 100)],
+                bundle, @"1.2.3", nil) == nil,
+            @"unindexed archive (unknown bundle) is never a backup");
+        failures += LCExpect(
+            LCUpdaterSelectPreUpdateBackup(
+                @[LCArchive(@"/a/x.ipa", @"com.other.app", @"1.2.3", 100)],
+                bundle, @"1.2.3", nil) == nil,
+            @"another app's archive is never a backup");
+        failures += LCExpect(
+            LCUpdaterSelectPreUpdateBackup(archives, bundle, @"1.2.3",
+                                           @"/a/current.ipa") == nil,
+            @"the file being installed cannot be its own backup");
+        // Bundle match is trimmed/case-insensitive; version match
+        // ignores a leading v like the rest of the app.
+        failures += LCExpect(
+            LCUpdaterSelectPreUpdateBackup(
+                @[LCArchive(@"/a/x.ipa", @" Com.Example.App ",
+                            @"v1.2.3", 100)],
+                bundle, @"1.2.3", nil) != nil,
+            @"bundle/version matching follows app conventions");
+        // Duplicates of the same version: newest copy wins.
+        LCUpdaterRollbackArchiveCandidate *dupOld =
+            LCArchive(@"/a/dup-old.ipa", bundle, @"1.2.3", 100);
+        LCUpdaterRollbackArchiveCandidate *dupNew =
+            LCArchive(@"/a/dup-new.ipa", bundle, @"1.2.3", 200);
+        failures += LCExpect(
+            LCUpdaterSelectPreUpdateBackup(@[dupOld, dupNew], bundle,
+                                           @"1.2.3", nil) == dupNew,
+            @"newest duplicate copy is the backup");
+        failures += LCExpect(
+            LCUpdaterSelectPreUpdateBackup(
+                @[[LCUpdaterRollbackArchiveCandidate
+                      candidateWithPath:@"/a/empty.ipa"
+                       bundleIdentifier:bundle
+                                version:@"1.2.3"
+                           modifiedDate:nil
+                                   size:0]],
+                bundle, @"1.2.3", nil) == nil,
+            @"empty archive is never a backup");
+
+        // --- Which installs get a backup status at all ---
+        failures += LCExpect(
+            LCUpdaterInstallReplacesInstalledVersion(@"1.2.3", @"1.3.0"),
+            @"update replaces installed version");
+        failures += LCExpect(
+            LCUpdaterInstallReplacesInstalledVersion(@"1.3.0", @"1.2.3"),
+            @"rollback replaces installed version");
+        failures += LCExpect(
+            !LCUpdaterInstallReplacesInstalledVersion(nil, @"1.3.0"),
+            @"fresh install has no backup status");
+        failures += LCExpect(
+            !LCUpdaterInstallReplacesInstalledVersion(@"1.2.3", @"1.2.3"),
+            @"reinstall has no backup status");
+        failures += LCExpect(
+            !LCUpdaterInstallReplacesInstalledVersion(@"1.2.3", nil),
+            @"missing target has no backup status");
+
+        // --- Rollback eligibility: strictly older, highest first ---
+        failures += LCExpect(
+            LCUpdaterArchiveVersionIsRollback(@"1.2.2", @"1.2.3"),
+            @"older version is rollback");
+        failures += LCExpect(
+            !LCUpdaterArchiveVersionIsRollback(@"1.2.3", @"1.2.3"),
+            @"same version is not rollback");
+        failures += LCExpect(
+            !LCUpdaterArchiveVersionIsRollback(@"1.3.0", @"1.2.3"),
+            @"newer version is not rollback");
+        failures += LCExpect(
+            !LCUpdaterArchiveVersionIsRollback(@"beta", @"1.2.3"),
+            @"incomparable version is never labelled rollback");
+        failures += LCExpect(
+            !LCUpdaterArchiveVersionIsRollback(@"1.2.2", nil),
+            @"unknown installed version is never labelled rollback");
+        LCUpdaterRollbackArchiveCandidate *prev =
+            LCArchive(@"/a/prev.ipa", bundle, @"1.2.2", 100);
+        LCUpdaterRollbackArchiveCandidate *ancient =
+            LCArchive(@"/a/ancient.ipa", bundle, @"1.0.0", 999);
+        failures += LCExpect(
+            LCUpdaterSelectRollbackArchive(
+                @[ancient, current, newer, prev], bundle, @"1.2.3") ==
+                prev,
+            @"rollback targets highest version below installed");
+        LCUpdaterRollbackArchiveCandidate *prevNewerCopy =
+            LCArchive(@"/a/prev2.ipa", bundle, @"1.2.2", 200);
+        failures += LCExpect(
+            LCUpdaterSelectRollbackArchive(@[prev, prevNewerCopy],
+                                           bundle, @"1.2.3") ==
+                prevNewerCopy,
+            @"newest copy of the previous version wins");
+        failures += LCExpect(
+            LCUpdaterSelectRollbackArchive(@[current, newer], bundle,
+                                           @"1.2.3") == nil,
+            @"no previous version archived means no rollback row");
+        failures += LCExpect(
+            LCUpdaterSelectRollbackArchive(
+                @[LCArchive(@"/a/x.ipa", nil, @"1.0.0", 100)],
+                bundle, @"1.2.3") == nil,
+            @"unindexed archive is never a rollback target");
+
+        // --- Protection flag parsing from the archive index ---
+        NSString *forVersion = nil;
+        NSDate *since = nil;
+        NSDate *handoff = nil;
+        NSString *updateFile = nil;
+        NSDictionary *entry = @{
+            LCUpdaterPreUpdateBackupIndexKey: @YES,
+            LCUpdaterPreUpdateBackupForVersionIndexKey: @"1.3.0",
+            LCUpdaterPreUpdateBackupSinceIndexKey: @1000,
+            LCUpdaterPreUpdateBackupHandoffDateIndexKey: @2000,
+            LCUpdaterPreUpdateBackupUpdateFileIndexKey: @"new.ipa",
+        };
+        failures += LCExpect(
+            LCUpdaterPreUpdateBackupProtectionFromIndexEntry(
+                entry, &forVersion, &since, &handoff, &updateFile) &&
+            [forVersion isEqualToString:@"1.3.0"] &&
+            since.timeIntervalSince1970 == 1000 &&
+            handoff.timeIntervalSince1970 == 2000 &&
+            [updateFile isEqualToString:@"new.ipa"],
+            @"well-formed protection fields parse");
+        failures += LCExpect(
+            !LCUpdaterPreUpdateBackupProtectionFromIndexEntry(
+                @{}, NULL, NULL, NULL, NULL),
+            @"missing flag means not protected");
+        failures += LCExpect(
+            !LCUpdaterPreUpdateBackupProtectionFromIndexEntry(
+                @{LCUpdaterPreUpdateBackupIndexKey: @NO},
+                NULL, NULL, NULL, NULL),
+            @"false flag means not protected");
+        failures += LCExpect(
+            !LCUpdaterPreUpdateBackupProtectionFromIndexEntry(
+                @{LCUpdaterPreUpdateBackupIndexKey: @"yes"},
+                NULL, NULL, NULL, NULL),
+            @"non-number flag is not trusted");
+        NSDictionary *malformed = @{
+            LCUpdaterPreUpdateBackupIndexKey: @YES,
+            LCUpdaterPreUpdateBackupSinceIndexKey: @"soon",
+            LCUpdaterPreUpdateBackupHandoffDateIndexKey: @-5,
+            LCUpdaterPreUpdateBackupUpdateFileIndexKey: @"../evil.ipa",
+        };
+        since = nil; handoff = nil; updateFile = nil;
+        failures += LCExpect(
+            LCUpdaterPreUpdateBackupProtectionFromIndexEntry(
+                malformed, NULL, &since, &handoff, &updateFile) &&
+            since == nil && handoff == nil && updateFile == nil,
+            @"malformed companion fields are dropped, flag kept");
+
+        // --- Protection lifetime ---
+        NSDate *now = [NSDate dateWithTimeIntervalSince1970:100000];
+        failures += LCExpect(
+            LCUpdaterBackupRetentionActionAfterInstall(2, NO, NO) ==
+                LCUpdaterBackupRetentionKeepProtected,
+            @"unconfirmed install keeps backup protected");
+        failures += LCExpect(
+            LCUpdaterBackupRetentionActionAfterInstall(0, NO, NO) ==
+                LCUpdaterBackupRetentionKeepProtected,
+            @"keep 0 still protects until install confirmed");
+        failures += LCExpect(
+            LCUpdaterBackupRetentionActionAfterInstall(2, YES, YES) ==
+                LCUpdaterBackupRetentionKeepProtected,
+            @"ambiguous attribution keeps backup protected");
+        failures += LCExpect(
+            LCUpdaterBackupRetentionActionAfterInstall(2, YES, NO) ==
+                LCUpdaterBackupRetentionReleaseToPruning,
+            @"confirmed install releases backup to keep-count pruning");
+        failures += LCExpect(
+            LCUpdaterBackupRetentionActionAfterInstall(1, YES, NO) ==
+                LCUpdaterBackupRetentionReleaseToPruning,
+            @"keep 1 releases (then prunes) after confirmation");
+        failures += LCExpect(
+            LCUpdaterBackupRetentionActionAfterInstall(0, YES, NO) ==
+                LCUpdaterBackupRetentionDeleteAfterConfirm,
+            @"keep 0 deletes backup after confirmation");
+        failures += LCExpect(
+            !LCUpdaterPreUpdateBackupDesignationExpired(
+                [now dateByAddingTimeInterval:-3600], nil, now),
+            @"fresh designation does not expire");
+        failures += LCExpect(
+            LCUpdaterPreUpdateBackupDesignationExpired(
+                [now dateByAddingTimeInterval:-25 * 3600], nil, now),
+            @"stale pre-handoff designation expires");
+        failures += LCExpect(
+            !LCUpdaterPreUpdateBackupDesignationExpired(
+                [now dateByAddingTimeInterval:-25 * 3600],
+                [now dateByAddingTimeInterval:-24 * 3600], now),
+            @"handed-off protection never expires by age");
+        failures += LCExpect(
+            LCUpdaterPreUpdateBackupDesignationExpired(nil, nil, now),
+            @"flag without a designation time does not protect forever");
+
+        // --- Prune planner honours the protected backup ---
+        // Newest first: new version, backup (previous), ancient.
+        // Keep 1 would normally prune both older files; the cap
+        // alone would prune oldest first. The protected backup
+        // must survive both, everything else still prunes.
+        NSArray<LCUpdaterArchivePlanEntry *> *planEntries = @[
+            [LCUpdaterArchivePlanEntry entryWithPath:@"/a/new.ipa"
+                                            groupKey:bundle size:100],
+            [LCUpdaterArchivePlanEntry entryWithPath:@"/a/backup.ipa"
+                                            groupKey:bundle size:100],
+            [LCUpdaterArchivePlanEntry entryWithPath:@"/a/ancient.ipa"
+                                            groupKey:bundle size:100],
+        ];
+        NSSet *protected = [NSSet setWithObject:@"/a/backup.ipa"];
+        NSArray<LCUpdaterArchivePlanEntry *> *keepPlan = LCUpdaterPlanArchivePruning(
+            planEntries, 1, INT64_MAX, protected, nil);
+        failures += LCExpect(
+            keepPlan.count == 1 &&
+            [keepPlan.firstObject.path isEqualToString:@"/a/ancient.ipa"],
+            @"keep-count pruning skips protected backup, prunes rest");
+        // The just-archived file is excepted, as in the real prune
+        // after a download commit; the protected backup can keep
+        // the total over cap until its install is confirmed.
+        NSArray<LCUpdaterArchivePlanEntry *> *capPlan = LCUpdaterPlanArchivePruning(
+            planEntries, 3, 150, protected, @"/a/new.ipa");
+        BOOL capPrunesBackup = NO;
+        for (LCUpdaterArchivePlanEntry *entry in capPlan) {
+            if ([entry.path isEqualToString:@"/a/backup.ipa"]) {
+                capPrunesBackup = YES;
+            }
+        }
+        failures += LCExpect(
+            !capPrunesBackup && capPlan.count == 1,
+            @"cap pruning skips protected backup, prunes oldest other");
+        NSArray<LCUpdaterArchivePlanEntry *> *releasedPlan = LCUpdaterPlanArchivePruning(
+            planEntries, 1, INT64_MAX, [NSSet set], nil);
+        failures += LCExpect(
+            releasedPlan.count == 2,
+            @"released backup returns to ordinary keep-count pruning");
+
+        // --- B1: build-suffixed archive versions split clean+build.
+        NSString *clean = nil;
+        NSString *build = nil;
+        LCUpdaterSplitArchiveVersion(@"1.2.3 (45)", &clean, &build);
+        failures += LCExpect(
+            [clean isEqualToString:@"1.2.3"] &&
+            [build isEqualToString:@"45"],
+            @"archive version splits into clean and build");
+        LCUpdaterRollbackArchiveCandidate *suffixed =
+            LCArchive(@"/a/suffixed.ipa", bundle, @"1.2.3 (45)", 400);
+        failures += LCExpect(
+            [suffixed.version isEqualToString:@"1.2.3"] &&
+            [suffixed.buildVersion isEqualToString:@"45"],
+            @"candidate factory splits build suffix");
+        failures += LCExpect(
+            LCUpdaterSelectPreUpdateBackupWithBuild(
+                @[suffixed], bundle, @"1.2.3", @"45", nil) == suffixed,
+            @"build-suffixed archive backs up installed clean version");
+        LCUpdaterRollbackArchiveCandidate *otherBuild =
+            LCArchive(@"/a/other.ipa", bundle, @"1.2.3 (44)", 500);
+        LCUpdaterRollbackArchiveCandidate *unknownBuild =
+            LCArchive(@"/a/unknown.ipa", bundle, @"1.2.3", 600);
+        failures += LCExpect(
+            LCUpdaterSelectPreUpdateBackupWithBuild(
+                @[otherBuild, unknownBuild, suffixed], bundle,
+                @"1.2.3", @"45", nil) == suffixed,
+            @"exact build preferred over unknown and other builds");
+        failures += LCExpect(
+            LCUpdaterSelectPreUpdateBackupWithBuild(
+                @[otherBuild], bundle, @"1.2.3", @"45", nil) == nil,
+            @"known different build is not the backup");
+        failures += LCExpect(
+            LCUpdaterSelectPreUpdateBackupWithBuild(
+                @[otherBuild, unknownBuild], bundle, @"1.2.3",
+                @"45", nil) == unknownBuild,
+            @"build-unknown copy is the fallback backup");
+        failures += LCExpect(
+            LCUpdaterArchiveVersionBuildIsRollback(
+                @"1.2.3", @"44", @"1.2.3", @"45") &&
+            !LCUpdaterArchiveVersionBuildIsRollback(
+                @"1.2.3", @"45", @"1.2.3", @"45") &&
+            !LCUpdaterArchiveVersionBuildIsRollback(
+                @"1.2.3", @"46", @"1.2.3", @"45") &&
+            !LCUpdaterArchiveVersionBuildIsRollback(
+                @"1.2.3", nil, @"1.2.3", @"45") &&
+            LCUpdaterArchiveVersionBuildIsRollback(
+                @"1.2.2", nil, @"1.2.3", @"45"),
+            @"same-version rollback only with strictly older build");
+        failures += LCExpect(
+            LCUpdaterInstallReplacesInstalledVersionBuild(
+                @"1.2.3", @"45", @"1.2.3", @"46") &&
+            !LCUpdaterInstallReplacesInstalledVersionBuild(
+                @"1.2.3", @"45", @"1.2.3", @"45"),
+            @"same version different build replaces installed copy");
+        // Designations parse as a UUID token list (refcount).
+        NSDictionary *designatedEntry = @{
+            LCUpdaterPreUpdateBackupIndexKey: @YES,
+            LCUpdaterPreUpdateBackupForVersionIndexKey: @"1.3.0",
+            LCUpdaterPreUpdateBackupForBuildIndexKey: @"50",
+            LCUpdaterPreUpdateBackupSinceIndexKey: @1000,
+            LCUpdaterPreUpdateBackupDesignationsIndexKey:
+                @[@"UUID-ONE", @"UUID-TWO"],
+        };
+        NSString *targetVersion = nil;
+        NSString *targetBuild = nil;
+        NSArray<NSString *> *designations = nil;
+        failures += LCExpect(
+            LCUpdaterPreUpdateBackupProtectionFromIndexEntryEx(
+                designatedEntry, &targetVersion, &targetBuild,
+                NULL, NULL, NULL, &designations) &&
+            [targetVersion isEqualToString:@"1.3.0"] &&
+            [targetBuild isEqualToString:@"50"] &&
+            designations.count == 2,
+            @"backup entry parses target build and designations");
+
+        // --- Ordered candidates for actual-identity fall-through ---
+        LCUpdaterRollbackArchiveCandidate *exactOld =
+            [LCUpdaterRollbackArchiveCandidate
+                candidateWithPath:@"/a/exact-old.ipa"
+                 bundleIdentifier:bundle version:@"1.2.3"
+                     buildVersion:@"45"
+                     modifiedDate:[NSDate dateWithTimeIntervalSince1970:100]
+                             size:100];
+        LCUpdaterRollbackArchiveCandidate *exactNew =
+            [LCUpdaterRollbackArchiveCandidate
+                candidateWithPath:@"/a/exact-new.ipa"
+                 bundleIdentifier:bundle version:@"1.2.3"
+                     buildVersion:@"45"
+                     modifiedDate:[NSDate dateWithTimeIntervalSince1970:300]
+                             size:100];
+        NSArray<LCUpdaterRollbackArchiveCandidate *> *ordered =
+            LCUpdaterOrderedPreUpdateBackupCandidates(
+                @[unknownBuild, exactOld, otherBuild, exactNew],
+                bundle, @"1.2.3", @"45", nil);
+        failures += LCExpect(
+            ordered.count == 3 && ordered[0] == exactNew &&
+            ordered[1] == exactOld && ordered[2] == unknownBuild,
+            @"backup candidates ordered exact-build newest, then unknown");
+        NSArray<LCUpdaterRollbackArchiveCandidate *> *orderedRollback =
+            LCUpdaterOrderedRollbackCandidates(
+                @[LCArchive(@"/a/r1.ipa", bundle, @"1.2.0", 300),
+                  LCArchive(@"/a/r2.ipa", bundle, @"1.2.2", 100),
+                  LCArchive(@"/a/r3.ipa", bundle, @"1.2.2", 200)],
+                bundle, @"1.2.3", nil);
+        failures += LCExpect(
+            orderedRollback.count == 3 &&
+            [orderedRollback[0].path isEqualToString:@"/a/r3.ipa"] &&
+            [orderedRollback[2].path isEqualToString:@"/a/r1.ipa"],
+            @"rollback candidates ordered highest older, newest duplicate");
+
+        // --- Actual IPA identity verification ---
+        failures += LCExpect(
+            LCUpdaterArchiveActualIdentityMatches(
+                bundle, @"1.2.3", @"45",
+                @"Com.Example.App", @"1.2.3", @"45", YES),
+            @"actual identity exact match");
+        failures += LCExpect(
+            !LCUpdaterArchiveActualIdentityMatches(
+                bundle, @"1.2.3", @"45",
+                @"com.other.app", @"1.2.3", @"45", YES) &&
+            !LCUpdaterArchiveActualIdentityMatches(
+                bundle, @"1.2.3", @"45",
+                bundle, @"1.2.4", @"45", YES) &&
+            !LCUpdaterArchiveActualIdentityMatches(
+                bundle, @"1.2.3", @"45",
+                bundle, @"1.2.3", @"46", YES) &&
+            !LCUpdaterArchiveActualIdentityMatches(
+                bundle, @"1.2.3", @"45",
+                bundle, @"1.2.3", nil, YES) &&
+            !LCUpdaterArchiveActualIdentityMatches(
+                bundle, @"1.2.3", nil,
+                bundle, @"1.2.3", nil, YES) &&
+            !LCUpdaterArchiveActualIdentityMatches(
+                bundle, @"1.2.3", nil, nil, nil, nil, NO),
+            @"actual identity mismatch or unverified build excluded");
+        failures += LCExpect(
+            LCUpdaterArchiveActualIdentityMatches(
+                bundle, @"1.2.3", nil,
+                bundle, @"v1.2.3", @"45", NO),
+            @"actual identity without expected build matches version");
+
+        // --- Token-aware designation records ---
+        NSDate *t0 = [NSDate dateWithTimeIntervalSince1970:1000000];
+        LCUpdaterBackupDesignation *recA =
+            [LCUpdaterBackupDesignation
+                designationWithToken:@"TOKEN-A"
+                     designatedSince:t0
+                          forVersion:@"1.3.0" forBuild:@"50"];
+        recA.handoffDate = [t0 dateByAddingTimeInterval:60];
+        recA.updateFile = @"update-a.ipa";
+        LCUpdaterBackupDesignation *recB =
+            [LCUpdaterBackupDesignation
+                designationWithToken:@"TOKEN-B"
+                     designatedSince:[t0 dateByAddingTimeInterval:120]
+                          forVersion:@"1.3.1" forBuild:@"51"];
+        NSDictionary *recordEntry = @{
+            LCUpdaterPreUpdateBackupIndexKey: @YES,
+            LCUpdaterPreUpdateBackupDesignationsIndexKey:
+                @[[recA dictionaryValue], [recB dictionaryValue]],
+        };
+        NSArray<LCUpdaterBackupDesignation *> *records =
+            LCUpdaterBackupDesignationsFromIndexEntry(recordEntry);
+        failures += LCExpect(
+            records.count == 2 &&
+            records[0].handoffDate != nil &&
+            records[1].handoffDate == nil &&
+            [records[1].forVersion isEqualToString:@"1.3.1"],
+            @"designation records parse with per-flow handoff");
+        // Confirming flow A removes only its record; B keeps the
+        // flag and the shared handoff mirror clears.
+        NSArray<LCUpdaterBackupDesignation *> *afterConfirm =
+            LCUpdaterBackupDesignationsRemovingToken(records,
+                                                     @"TOKEN-A");
+        NSDictionary *mirror =
+            LCUpdaterBackupIndexFieldsForDesignations(afterConfirm);
+        failures += LCExpect(
+            afterConfirm.count == 1 &&
+            [mirror[LCUpdaterPreUpdateBackupIndexKey] boolValue] &&
+            mirror[LCUpdaterPreUpdateBackupHandoffDateIndexKey] == nil &&
+            mirror[LCUpdaterPreUpdateBackupUpdateFileIndexKey] == nil &&
+            [mirror[LCUpdaterPreUpdateBackupForVersionIndexKey]
+                isEqualToString:@"1.3.1"],
+            @"confirmed flow removal keeps other token, clears handoff mirror");
+        // Expiry drops only old unhanded records.
+        LCUpdaterBackupDesignation *stale =
+            [LCUpdaterBackupDesignation
+                designationWithToken:@"TOKEN-STALE"
+                     designatedSince:[t0 dateByAddingTimeInterval:
+                                         -25 * 60 * 60]
+                          forVersion:@"1.3.0" forBuild:nil];
+        NSArray<LCUpdaterBackupDesignation *> *afterExpiry =
+            LCUpdaterBackupDesignationsByExpiring(
+                @[stale, recA, recB], t0);
+        failures += LCExpect(
+            afterExpiry.count == 2 &&
+            LCUpdaterBackupDesignationsPending(afterExpiry, t0) &&
+            !LCUpdaterBackupDesignationsPending(@[stale], t0),
+            @"expiry drops old unhanded token only, recent/handed survive");
+        // Legacy bare tokens: shared handoff attributed to first.
+        NSArray<LCUpdaterBackupDesignation *> *legacyRecords =
+            LCUpdaterBackupDesignationsFromIndexEntry(@{
+                LCUpdaterPreUpdateBackupIndexKey: @YES,
+                LCUpdaterPreUpdateBackupSinceIndexKey: @1000,
+                LCUpdaterPreUpdateBackupHandoffDateIndexKey: @2000,
+                LCUpdaterPreUpdateBackupUpdateFileIndexKey:
+                    @"new.ipa",
+                LCUpdaterPreUpdateBackupDesignationsIndexKey:
+                    @[@"UUID-ONE", @"UUID-TWO"],
+            });
+        failures += LCExpect(
+            legacyRecords.count == 2 &&
+            legacyRecords[0].handoffDate != nil &&
+            legacyRecords[1].handoffDate == nil,
+            @"legacy tokens parse, handoff on first only");
+
+        // --- Ambiguity decay ---
+        NSDate *handoffAt = [NSDate dateWithTimeIntervalSince1970:2000000];
+        failures += LCExpect(
+            LCUpdaterHandoffCountsForAmbiguity(
+                handoffAt, bundle,
+                [handoffAt dateByAddingTimeInterval:29 * 60],
+                30 * 60, 30 * 60) &&
+            LCUpdaterHandoffCountsForAmbiguity(
+                handoffAt, bundle,
+                [handoffAt dateByAddingTimeInterval:59 * 60],
+                30 * 60, 30 * 60) &&
+            !LCUpdaterHandoffCountsForAmbiguity(
+                handoffAt, bundle,
+                [handoffAt dateByAddingTimeInterval:61 * 60],
+                30 * 60, 30 * 60),
+            @"identified handoff ambiguity decays after grace");
+        failures += LCExpect(
+            LCUpdaterHandoffCountsForAmbiguity(
+                handoffAt, nil,
+                [handoffAt dateByAddingTimeInterval:29 * 60],
+                30 * 60, 30 * 60) &&
+            !LCUpdaterHandoffCountsForAmbiguity(
+                handoffAt, nil,
+                [handoffAt dateByAddingTimeInterval:31 * 60],
+                30 * 60, 30 * 60),
+            @"unidentified handoff ambiguity ends with protection window");
+        LCUpdaterPendingHandoffSummary *provenSummary =
+            [LCUpdaterPendingHandoffSummary
+                summaryWithPath:@"/a/update.ipa"
+               bundleIdentifier:bundle
+                    handoffDate:handoffAt];
+        provenSummary.targetVersion = @"1.3.0";
+        provenSummary.targetBuild = @"50";
+        LCUpdaterInstalledAppMarker *provenMarker =
+            [LCUpdaterInstalledAppMarker
+                markerWithBundleIdentifier:bundle
+                         installationDate:
+                             [handoffAt dateByAddingTimeInterval:300]
+                               bundlePath:nil
+                    installationSucceeded:YES];
+        provenMarker.installedVersion = @"1.3.0";
+        provenMarker.installedBuild = @"50";
+        failures += LCExpect(
+            [LCUpdaterHandoffPathsProvenInstalledByMarkers(
+                 @[provenSummary], @[provenMarker])
+                containsObject:@"/a/update.ipa"],
+            @"marker proving target installed drops retained handoff");
+        provenMarker.installedBuild = @"51";
+        failures += LCExpect(
+            LCUpdaterHandoffPathsProvenInstalledByMarkers(
+                @[provenSummary], @[provenMarker]).count == 0,
+            @"marker with different build does not prove handoff");
+
+        if (failures) {
+            fprintf(stderr, "%d rollback policy test(s) failed\n",
+                    failures);
+            return 1;
+        }
+        printf("Rollback policy tests passed\n");
+    }
+    return 0;
+}

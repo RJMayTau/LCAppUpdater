@@ -88,6 +88,14 @@ typedef NS_ENUM(NSInteger, LCUpdaterArchiveStoreLookupStatus) {
 - (void)sanitizePersistedIndexEntries;
 - (nullable NSDictionary *)indexEntryForFileName:(NSString *)fileName;
 - (void)removeIndexEntryForFileName:(NSString *)fileName;
+/// Merge `fields` into the existing index entry for `fileName` and
+/// drop `removingKeys`, preserving every provenance field. Returns
+/// NO when no entry exists — metadata is never synthesized for an
+/// unindexed archive (e.g. a pre-update backup flag can only mark
+/// an archive whose bundle identity the index already carries).
+- (BOOL)updateIndexEntryForFileName:(NSString *)fileName
+                             fields:(NSDictionary *)fields
+                       removingKeys:(NSArray<NSString *> *)removingKeys;
 
 /// Streaming SHA-256 over an existing contained regular file.
 - (nullable NSString *)SHA256OfContainedFileAtPath:(NSString *)path;

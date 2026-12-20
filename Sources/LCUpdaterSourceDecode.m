@@ -1,5 +1,4 @@
 #import "LCUpdaterSourceDecode.h"
-#import "LCUpdaterLocalization.h"
 
 /// XOR-decrypt and return the plaintext only when it is a JSON
 /// object; nil for a too-short keystream or non-JSON plaintext.
@@ -29,25 +28,25 @@ LCUpdaterSourceDecodeResult LCUpdaterDecodeSourceData(NSData *data, NSURL *url, 
     // appstore_v2 is a rejection token only when it is a string; a
     // non-string value is some other field and must not reject the source.
     if (LCUpdaterSourceDataIsAppstoreV2Rejection(data)) {
-        return Fail(outError, LCLocalized(@"This encrypted source rejected the request. It may require a different client or a signed link."));
+        return Fail(outError, @"This encrypted source rejected the request. It may require a different client or a signed link.");
     }
     id enc = dict[@"appstore"];
     if (enc) {
         if (![enc isKindOfClass:[NSString class]] || ![enc length]) {
-            return Fail(outError, LCLocalized(@"Encrypted source data is missing or is not valid base64."));
+            return Fail(outError, @"Encrypted source data is missing or is not valid base64.");
         }
         NSData *cipher = [[NSData alloc] initWithBase64EncodedString:enc options:NSDataBase64DecodingIgnoreUnknownCharacters];
-        if (!cipher.length) return Fail(outError, LCLocalized(@"Encrypted source data is missing or is not valid base64."));
+        if (!cipher.length) return Fail(outError, @"Encrypted source data is missing or is not valid base64.");
         NSData *plain = nil;
         NSString *failure = nil;
         if (!keystream.length) {
-            failure = LCLocalized(@"Encrypted source could not be decoded with the built-in keystream.");
+            failure = @"Encrypted source could not be decoded with the built-in keystream.";
         } else if (cipher.length > keystream.length) {
-            failure = LCLocalized(@"This encrypted source is too large for the built-in keystream.");
+            failure = @"This encrypted source is too large for the built-in keystream.";
         } else {
             plain = LCUpdaterXORDecryptedJSON(cipher, keystream);
             if (!plain) {
-                failure = LCLocalized(@"Decryption failed. The built-in keystream may not match this source.");
+                failure = @"Decryption failed. The built-in keystream may not match this source.";
             }
         }
         if (!plain) return Fail(outError, failure);
@@ -73,7 +72,7 @@ LCUpdaterSourceDecodeResult LCUpdaterDecodeSourceData(NSData *data, NSURL *url, 
         comp.queryItems = items.count ? items : nil;
         NSURL *refetch = comp.URL;
         if (!refetch || [refetch.absoluteString isEqualToString:url.absoluteString]) {
-            return Fail(outError, LCLocalized(@"This wrapped source could not be re-fetched without its signature."));
+            return Fail(outError, @"This wrapped source could not be re-fetched without its signature.");
         }
         if (outRefetchURL) *outRefetchURL = refetch;
         return LCUpdaterSourceDecodeYSignRefetch;

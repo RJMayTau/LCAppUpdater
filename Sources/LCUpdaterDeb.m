@@ -44,7 +44,7 @@ static NSData * _Nullable LCDebDataMember(NSData *debData, NSError **error) {
     if (length < 8 || memcmp(bytes, kArMagic, 8) != 0) {
         if (error) {
             *error = LCDebError(LCUpdaterDebErrorNotAnArchive,
-                                @"Not a .deb file (missing ar header).");
+                                @"Not a valid .deb file.");
         }
         return nil;
     }
@@ -55,7 +55,7 @@ static NSData * _Nullable LCDebDataMember(NSData *debData, NSError **error) {
         if (header[58] != '`' || header[59] != '\n') {
             if (error) {
                 *error = LCDebError(LCUpdaterDebErrorCorruptArchive,
-                                    @"Corrupt .deb file (bad ar member header).");
+                                    @"Corrupt .deb file.");
             }
             return nil;
         }
@@ -69,7 +69,7 @@ static NSData * _Nullable LCDebDataMember(NSData *debData, NSError **error) {
         if (size < 0 || offset + 60 + (NSUInteger)size > length) {
             if (error) {
                 *error = LCDebError(LCUpdaterDebErrorCorruptArchive,
-                                    @"Corrupt .deb file (ar member overruns the file).");
+                                    @"Corrupt .deb file.");
             }
             return nil;
         }
@@ -119,7 +119,7 @@ static NSData * _Nullable LCDebDataMember(NSData *debData, NSError **error) {
     }
     if (error) {
         *error = LCDebError(LCUpdaterDebErrorNoDataMember,
-                            @"The .deb file has no data.tar member.");
+                            @"The .deb file is missing its data archive.");
     }
     return nil;
 }
@@ -137,7 +137,7 @@ static NSData * _Nullable LCDebGunzip(NSData *data, NSError **error) {
     if (inflateInit2(&stream, 15 + 16) != Z_OK) {
         if (error) {
             *error = LCDebError(LCUpdaterDebErrorCorruptArchive,
-                                @"Could not decompress the .deb data (zlib init failed).");
+                                @"Could not decompress the .deb data.");
         }
         return nil;
     }
@@ -154,7 +154,7 @@ static NSData * _Nullable LCDebGunzip(NSData *data, NSError **error) {
             inflateEnd(&stream);
             if (error) {
                 *error = LCDebError(LCUpdaterDebErrorCorruptArchive,
-                                    @"Could not decompress the .deb data (truncated or corrupt gzip stream).");
+                                    @"Could not decompress the .deb data.");
             }
             return nil;
         }
@@ -162,7 +162,7 @@ static NSData * _Nullable LCDebGunzip(NSData *data, NSError **error) {
             inflateEnd(&stream);
             if (error) {
                 *error = LCDebError(LCUpdaterDebErrorCorruptArchive,
-                                    @"Could not decompress the .deb data (corrupt gzip stream).");
+                                    @"Could not decompress the .deb data.");
             }
             return nil;
         }
@@ -223,7 +223,7 @@ static NSArray<NSString *> * _Nullable LCDebExtractTar(NSData *tarData,
         if (size < 0) {
             if (error) {
                 *error = LCDebError(LCUpdaterDebErrorCorruptArchive,
-                                    @"Corrupt .deb file (bad tar size field).");
+                                    @"Corrupt .deb file.");
             }
             return nil;
         }
@@ -231,7 +231,7 @@ static NSArray<NSString *> * _Nullable LCDebExtractTar(NSData *tarData,
         if (dataOffset + (NSUInteger)size > length) {
             if (error) {
                 *error = LCDebError(LCUpdaterDebErrorCorruptArchive,
-                                    @"Corrupt .deb file (tar entry overruns the file).");
+                                    @"Corrupt .deb file.");
             }
             return nil;
         }
@@ -313,7 +313,7 @@ NSArray<NSString *> * _Nullable LCUpdaterDebExtractDylibs(NSData *debData,
     if (!tarData) {
         if (error) {
             *error = dataError ?: LCDebError(LCUpdaterDebErrorNoDataMember,
-                                             @"The .deb file has no data.tar member.");
+                                             @"The .deb file is missing its data archive.");
         }
         return nil;
     }

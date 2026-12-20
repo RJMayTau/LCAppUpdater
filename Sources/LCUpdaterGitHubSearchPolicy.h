@@ -44,6 +44,10 @@ typedef NS_OPTIONS(NSUInteger, LCUpdaterGitHubCandidateReason) {
     LCUpdaterGitHubCandidateReasonArchived = 1 << 9,
     /// Already in the user's GitHub source list.
     LCUpdaterGitHubCandidateReasonAlreadyAdded = 1 << 10,
+    /// A non-draft release carries a .dylib/.deb asset, so the
+    /// repo can be imported as a tweak instead of bound as an
+    /// app source (Issue #30 unified import).
+    LCUpdaterGitHubCandidateReasonHasTweak = 1 << 11,
 };
 
 /// One repository candidate for binding an unmatched app.
@@ -64,6 +68,9 @@ typedef NS_OPTIONS(NSUInteger, LCUpdaterGitHubCandidateReason) {
 /// checked, or the check failed) — never present that as "no IPA".
 @property (nonatomic, assign) BOOL releasesChecked;
 @property (nonatomic, assign) BOOL hasIPAAsset;
+/// A non-draft release carries a .dylib/.deb asset. Only
+/// meaningful when releasesChecked is YES.
+@property (nonatomic, assign) BOOL hasTweakAsset;
 @property (nonatomic, copy, nullable) NSString *latestIPATag;
 @property (nonatomic, strong, nullable) NSDate *latestIPAReleaseDate;
 /// Filled by LCUpdaterScoreGitHubCandidate.

@@ -57,6 +57,27 @@ FOUNDATION_EXPORT NSString * const LCUpdaterTweakUpdatesDidChangeNotification;
 @property (nonatomic, strong, nullable) LCUpdaterSelfUpdateInfo *releaseInfo;
 @end
 
+/// A prepared .deb import: extracted, matched against the target
+/// folder, not yet installed. Lets the UI show the duplicate /
+/// conflict-pair card after extraction (inner names are unknown
+/// before download) and only then install — or discard, which
+/// removes the extraction temp dir. Installing consumes the plan.
+@interface LCUpdaterDebImportPlan : NSObject
+/// Existing copies the install would replace (matched by inner
+/// name or by update-source binding, incl. a renamed bound
+/// tweak), enabled copies preferred in a conflict pair.
+@property (nonatomic, copy, readonly) NSArray<LCUpdaterTweakItem *> *existingItems;
+/// Disabled copies sitting beside an enabled copy this install
+/// replaces: named on the card, left in place unless the user
+/// chooses Delete Disabled Copy and Replace.
+@property (nonatomic, copy, readonly) NSArray<LCUpdaterTweakItem *> *conflictDisabledItems;
+@property (nonatomic, readonly) BOOL hasExistingCopies;
+@property (nonatomic, readonly) BOOL hasConflictPair;
+/// Unique display names of existingItems, for the card message.
+@property (nonatomic, copy, readonly) NSArray<NSString *> *existingDisplayNames;
+- (void)discard;
+@end
+
 @interface LCUpdaterTweakManager : NSObject
 + (instancetype)sharedManager;
 
@@ -67,6 +88,18 @@ FOUNDATION_EXPORT NSString * const LCUpdaterTweakUpdatesDidChangeNotification;
 /// Stable identity of a source (kind + repo/url + asset), used to detect
 /// a cached check result that predates a source change.
 + (NSString *)fingerprintForSource:(nullable LCUpdaterTweakSource *)source;
+
+/// Last update-check failure per tweak, shared by every Tweaks
+/// controller and surviving a UI rebuild (language switch): the
+/// row warning must not vanish because the page was recreated.
+/// Entries carry the source fingerprint they failed against and
+/// prune themselves when the source changes or is removed.
+/// Main queue only, like sharedUpdateResults.
+- (nullable NSError *)sourceErrorForRelativePath:(NSString *)relativePath;
+- (void)recordSourceError:(NSError *)error
+        forRelativePath:(NSString *)relativePath;
+- (void)clearSourceErrorForRelativePath:(NSString *)relativePath;
+- (void)pruneStaleSourceErrors;
 
 /// Pin a check result while a confirm dialog or install holds it, so a
 /// recheck cannot delete its .deb extraction dir mid-flow (#7).
@@ -191,6 +224,12 @@ FOUNDATION_EXPORT NSString * const LCUpdaterTweakUpdatesDidChangeNotification;
 /// is already identical and no new copy is created. NO when the
 /// destination is not under the Tweaks root or the copy fails.
 - (BOOL)backupDylibAtDestination:(NSString *)destination;
+/// Mark/unmark the backups of the tweak at `destination` in use
+/// for the whole replace/sign duration (storage cleanup keeps
+/// them). Must pair; a destination outside the Tweaks root is a
+/// no-op both ways.
+- (void)beginBackupUseForDestination:(NSString *)destination;
+- (void)endBackupUseForDestination:(NSString *)destination;
 /// Reinstalls the newest backup for a tweak through the same sign flow as
 /// an update (which first backs up the current file, so a rollback is
 /// itself reversible). On success the registry's recorded version/SHA and
@@ -233,10 +272,94 @@ FOUNDATION_EXPORT NSString * const LCUpdaterTweakUpdatesDidChangeNotification;
              intoFolder:(nullable NSString *)relativeFolderPath
              completion:(void (^)(LCUpdaterTweakItem * _Nullable item, NSError * _Nullable error))completion;
 
+/// Installs the .dylib(s) extracted from .deb data into a folder
+/// (nil = root). Used by the unified GitHub import for a .deb
+/// Release asset, whose bytes arrive through the token-aware
+/// GitHub download instead of a plain URL fetch.
+- (void)importDebData:(NSData *)data
+           intoFolder:(nullable NSString *)relativeFolderPath
+           completion:(void (^)(NSArray<LCUpdaterTweakItem *> * _Nullable items, NSError * _Nullable error))completion;
+
+/// Prepares a .deb import without installing: extracts and
+/// matches every inner .dylib against the folder (inner name, or
+/// the bound copy for `source` / `targetItem`, incl. a renamed
+/// bound tweak). `source` is the known importing source (GitHub
+/// repo + .deb asset, or a .deb URL; nil for a local file, where
+/// a copy bound to a same-named .deb asset still matches);
+/// `version` / `assetSHA256` are its Release version and .deb
+/// digest when known. Completion on the main queue; on error no
+/// plan is returned and nothing was installed.
+- (void)prepareDebData:(NSData *)data
+            intoFolder:(nullable NSString *)relativeFolderPath
+            targetItem:(nullable LCUpdaterTweakItem *)targetItem
+                source:(nullable LCUpdaterTweakSource *)source
+               version:(nullable NSString *)version
+           assetSHA256:(nullable NSString *)assetSHA256
+             assetName:(nullable NSString *)assetName
+            completion:(void (^)(LCUpdaterDebImportPlan * _Nullable plan, NSError * _Nullable error))completion;
+/// Installs a prepared plan: each matched copy is replaced in
+/// place (filename and enabled/disabled state preserved; a
+/// conflict pair replaces the enabled copy), unmatched dylibs
+/// import as new. Bound copies' registry entries are updated
+/// from the plan's known source (version/SHA/asset), or, for a
+/// local file, their installed SHA is refreshed and the HEAD
+/// baseline cleared — never a fabricated version. Unbound copies
+/// are not auto-bound; the save-source offer still decides.
+/// `deleteDisabledCopies` first deletes the plan's conflict
+/// disabled copies. Consumes the plan either way.
+- (void)installDebPlan:(LCUpdaterDebImportPlan *)plan
+  deleteDisabledCopies:(BOOL)deleteDisabledCopies
+            completion:(void (^)(NSArray<LCUpdaterTweakItem *> * _Nullable items, NSError * _Nullable error))completion;
+
 /// Downloads a .dylib or .deb from a URL and installs it into a folder.
 /// detectedKind is @"direct" or @"deb".
 - (void)importFromURL:(NSURL *)url
            intoFolder:(nullable NSString *)relativeFolderPath
+           completion:(void (^)(NSArray<LCUpdaterTweakItem *> * _Nullable items, NSString * _Nullable detectedKind, NSError * _Nullable error))completion;
+
+/// Replaces an already-imported .dylib (enabled or disabled copy,
+/// state preserved) with new bytes through the backup/sign/
+/// rollback pipeline, instead of failing with "already exists"
+/// or creating an enabled/disabled conflict pair. Falls back to
+/// a plain import when no copy exists.
+- (void)replaceDylibData:(NSData *)data
+                fileName:(NSString *)fileName
+              intoFolder:(nullable NSString *)relativeFolderPath
+              completion:(void (^)(LCUpdaterTweakItem * _Nullable item, NSError * _Nullable error))completion;
+
+/// Replaces the actual matched copy (`targetItem`, e.g. a renamed
+/// tweak bound to this asset) in place: its filename and
+/// enabled/disabled state are preserved, never a twin under the
+/// asset name. `source` is the known importing source (GitHub /
+/// direct URL; nil for a local file): a bound copy's registry
+/// entry is updated to it with `version` / `sha256` when known
+/// (payload SHA otherwise); a local replace refreshes the bound
+/// entry's installed SHA and clears its HEAD baseline, keeping
+/// its version. An unbound copy is not auto-bound.
+- (void)replaceDylibData:(NSData *)data
+              targetItem:(LCUpdaterTweakItem *)targetItem
+    conflictDisabledItem:(nullable LCUpdaterTweakItem *)conflictDisabledItem
+                  source:(nullable LCUpdaterTweakSource *)source
+                 version:(nullable NSString *)version
+                  sha256:(nullable NSString *)sha256
+              completion:(void (^)(LCUpdaterTweakItem * _Nullable item, NSError * _Nullable error))completion;
+
+/// importFromURL with an explicit replace-existing choice for a
+/// direct .dylib whose name is already imported.
+- (void)importFromURL:(NSURL *)url
+           intoFolder:(nullable NSString *)relativeFolderPath
+      replaceExisting:(BOOL)replaceExisting
+           completion:(void (^)(NSArray<LCUpdaterTweakItem *> * _Nullable items, NSString * _Nullable detectedKind, NSError * _Nullable error))completion;
+
+/// importFromURL replacing the actual matched copy (renamed /
+/// disabled / conflict pair) for a direct .dylib; the bound
+/// copy's registry entry is updated to this URL + payload SHA.
+/// A .deb URL installs through a prepared plan with no card —
+/// the UI uses prepareDebData: directly when it must ask first.
+- (void)importFromURL:(NSURL *)url
+           intoFolder:(nullable NSString *)relativeFolderPath
+           targetItem:(nullable LCUpdaterTweakItem *)targetItem
+      replaceExisting:(BOOL)replaceExisting
            completion:(void (^)(NSArray<LCUpdaterTweakItem *> * _Nullable items, NSString * _Nullable detectedKind, NSError * _Nullable error))completion;
 
 /// Imports a local .dylib or .deb file (e.g. from the document picker).

@@ -25,4 +25,23 @@ FOUNDATION_EXPORT BOOL LCUpdaterVersionMatchesInstalled(NSString * _Nullable ver
                                                         NSString * _Nullable installedVersion,
                                                         NSString * _Nullable installedBuild);
 
+/// Canonical spelling of one version/build component, mirroring
+/// the comparator's parse exactly so identity/dedupe and ordering
+/// can never disagree about a respelling: trimmed, a leading "v"
+/// before a digit dropped, numeric components de-zeroed with
+/// trailing zero components dropped (a version keeps at least
+/// two components, a build at least one), and a clean suffix
+/// reduced to its lowercased alpha/numeric tokens joined by "."
+/// with numeric tokens de-zeroed — "2.0:beta", "2.0-Beta" and
+/// "v2.0 beta" are all "2.0-beta"; "2.0-beta.1", "2.0-beta1"
+/// and "2.0-Beta01" are all "2.0-beta.1"; a non-numeric
+/// "Beta01" is "beta.1", matching "beta1". A numeric build's
+/// suffix is dropped entirely ("20a" and "20b" are both "20"),
+/// because the comparator ignores it. A suffix carrying
+/// punctuation outside the comparator's separator set keeps its
+/// exact trimmed spelling (lowercased when non-numeric), so
+/// crafted components neither collide nor change shape.
+FOUNDATION_EXPORT NSString *LCUpdaterVersionCanonicalComponent(
+    NSString * _Nullable value, BOOL isBuild);
+
 NS_ASSUME_NONNULL_END

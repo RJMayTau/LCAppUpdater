@@ -40,4 +40,19 @@ typedef NS_ENUM(NSInteger, LCUpdaterHitKind) {
 /// a touch on a real control or list content is never stolen.
 BOOL LCUpdaterHitShouldReroute(LCUpdaterHitKind kind);
 
+/// Sources error-row Retry geometry. The pill is 36pt tall
+/// visually and expands to the 44pt hit height (±4). Above it
+/// sits the 36pt pill row whose 32pt Sort/Layout segments
+/// expand 4pt below the row's bottom edge, and below it the
+/// scrollable list, whose touches never reroute. The error
+/// container's padding is what makes the full 44pt real:
+/// stack spacing 3 + top padding 5 puts the pill top 8pt
+/// below the pill row, so its expanded top lands exactly
+/// where the sort segment's expansion ends (no stolen strip);
+/// bottom padding 4 keeps the expanded bottom inside the
+/// container's plain area instead of over the list.
+extern const CGFloat LCUpdaterSourcesErrorRetryHeight;    // 36
+extern const CGFloat LCUpdaterSourcesErrorTopPadding;     // 5
+extern const CGFloat LCUpdaterSourcesErrorBottomPadding;  // 4
+
 NS_ASSUME_NONNULL_END

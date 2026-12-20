@@ -188,6 +188,39 @@ int main(void) {
         ? LCPass(@"missing asset yields no selection")
         : LCFail(@"missing asset yields no selection");
 
+    // Named tweak asset (.deb): stable wins over a newer
+    // pre-release, drafts are skipped, exact name required.
+    NSArray<NSDictionary *> *debRepo = @[
+        LCRelease(@"2.0.0-beta.1", YES, NO, @[@"Tweak.deb"]),
+        LCRelease(@"1.9.0", NO, NO, @[@"Tweak.deb", @"Other.dylib"]),
+        LCRelease(@"1.8.0", NO, YES, @[@"Tweak.deb"]),
+    ];
+    LCUpdaterReleaseSelection *debPick =
+        LCUpdaterSelectReleaseForTweakAsset(debRepo, @"Tweak.deb");
+    failures += [debPick.releaseJSON[@"tag_name"] isEqual:@"1.9.0"] &&
+                    [debPick.assetName isEqual:@"Tweak.deb"] &&
+                    !debPick.isPrerelease
+        ? LCPass(@"named deb asset prefers stable release")
+        : LCFail(@"named deb asset prefers stable release");
+    NSArray<NSDictionary *> *debPrereleaseOnly = @[
+        LCRelease(@"2.0.0-beta.1", YES, NO, @[@"Tweak.deb"]),
+    ];
+    failures += LCUpdaterSelectReleaseForTweakAsset(
+                    debPrereleaseOnly, @"Tweak.deb").isPrerelease
+        ? LCPass(@"named deb asset falls back to prerelease")
+        : LCFail(@"named deb asset falls back to prerelease");
+    failures += LCUpdaterSelectReleaseForTweakAsset(debRepo, @"Missing.deb") == nil &&
+                    LCUpdaterSelectReleaseForTweakAsset(debRepo, @"tweak.deb") == nil &&
+                    LCUpdaterSelectReleaseForTweakAsset(debRepo, @"") == nil
+        ? LCPass(@"named tweak asset requires exact name")
+        : LCFail(@"named tweak asset requires exact name");
+    // Preserved behaviour: one .dylib plus a .deb still resolves
+    // the .dylib by the single-asset fallback.
+    failures += LCExpectTag(@"single dylib fallback ignores deb asset",
+                            @[LCRelease(@"1.0.0", NO, NO,
+                                        @[@"Only.dylib", @"Tweak.deb"])],
+                            nil, nil, @"1.0.0");
+
     // Pagination: fail-closed on any page error, even after page 1.
     failures += LCUpdaterReleasePageAction(500, NO, 0, 2, 5) == LCUpdaterPageActionFail
         ? LCPass(@"later page HTTP failure fails scan") : LCFail(@"later page HTTP failure fails scan");

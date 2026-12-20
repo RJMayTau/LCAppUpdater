@@ -13,6 +13,82 @@ static NSString *LCUpdaterVersionSafeString(id value) {
     return nil;
 }
 
+/// De-zeroed numeric run ("007" -> "7", "000" -> "0"), kept as a
+/// string so components past longLong range stay distinct in
+/// canonical identity even where ordering saturates.
+static NSString *LCUpdaterDezeroedRun(NSString *run) {
+    NSUInteger i = 0;
+    while (i + 1 < run.length && [run characterAtIndex:i] == '0') {
+        i++;
+    }
+    return i ? [run substringFromIndex:i] : run;
+}
+
+/// YES when every character is alphanumeric or one of the
+/// comparator's suffix separators. A clean suffix canonicalizes
+/// to alpha/numeric tokens; anything else (crafted punctuation,
+/// identity separators) must keep its exact spelling so two
+/// different components can never collapse into one identity.
+static BOOL LCUpdaterSuffixIsClean(NSString *suffix) {
+    NSCharacterSet *clean = [NSCharacterSet
+        characterSetWithCharactersInString:
+            @"abcdefghijklmnopqrstuvwxyz"
+            @"ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+            @"0123456789.-+_: "];
+    return [suffix rangeOfCharacterFromSet:
+                [clean invertedSet]].location == NSNotFound;
+}
+
+/// Canonical suffix: lowercased alpha/numeric tokens joined by
+/// ".", separators dropped, numeric tokens de-zeroed. This is
+/// the one suffix shape both ordering and identity use, so
+/// "beta.1" / "beta1" / "Beta01" / ":beta" respellings compare
+/// equal AND dedupe equal. A dirty suffix keeps its lowercased
+/// exact spelling (separators trimmed) for ordering.
+static NSString *LCUpdaterCanonicalSuffix(NSString *rest) {
+    NSString *trimmed = [rest stringByTrimmingCharactersInSet:
+        [NSCharacterSet characterSetWithCharactersInString:
+            @".-+_: "]];
+    if (!trimmed.length) {
+        return @"";
+    }
+    if (!LCUpdaterSuffixIsClean(trimmed)) {
+        return trimmed.lowercaseString;
+    }
+    NSMutableArray<NSString *> *tokens = [NSMutableArray array];
+    NSUInteger i = 0;
+    NSUInteger len = trimmed.length;
+    while (i < len) {
+        unichar ch = [trimmed characterAtIndex:i];
+        BOOL digit = ch >= '0' && ch <= '9';
+        BOOL alpha = (ch >= 'a' && ch <= 'z') ||
+                     (ch >= 'A' && ch <= 'Z');
+        if (!digit && !alpha) {
+            i++; // separator between tokens
+            continue;
+        }
+        NSUInteger start = i;
+        while (i < len) {
+            unichar c = [trimmed characterAtIndex:i];
+            BOOL cDigit = c >= '0' && c <= '9';
+            BOOL cAlpha = (c >= 'a' && c <= 'z') ||
+                          (c >= 'A' && c <= 'Z');
+            if (digit ? !cDigit : !cAlpha) {
+                break;
+            }
+            i++;
+        }
+        NSString *token =
+            [trimmed substringWithRange:NSMakeRange(start, i - start)];
+        [tokens addObject:digit ? LCUpdaterDezeroedRun(token)
+                                : token.lowercaseString];
+    }
+    return [tokens componentsJoinedByString:@"."];
+}
+
+/// The one shared parse: numeric dot components plus the
+/// canonical suffix. Ordering, comparability and canonical
+/// identity all read this, never a private re-parse.
 static void LCUpdaterParseVersion(NSString *raw,
                                   NSMutableArray<NSNumber *> **outNums,
                                   NSString **outSuffix) {
@@ -29,7 +105,6 @@ static void LCUpdaterParseVersion(NSString *raw,
             text = [text substringFromIndex:1];
         }
     }
-    NSMutableString *suffix = [NSMutableString string];
     NSUInteger i = 0;
     NSUInteger len = text.length;
     while (i < len) {
@@ -55,13 +130,87 @@ static void LCUpdaterParseVersion(NSString *raw,
         }
     }
     if (i < len) {
-        NSString *rest = [[text substringFromIndex:i] stringByTrimmingCharactersInSet:
-                          [NSCharacterSet characterSetWithCharactersInString:@".-+_ "]];
-        if (rest.length) {
-            [suffix appendString:rest.lowercaseString];
+        *outSuffix = LCUpdaterCanonicalSuffix(
+            [text substringFromIndex:i]);
+    }
+}
+
+NSString *LCUpdaterVersionCanonicalComponent(NSString *value,
+                                             BOOL isBuild) {
+    NSString *text = [LCUpdaterVersionSafeString(value)
+        stringByTrimmingCharactersInSet:
+            [NSCharacterSet whitespaceAndNewlineCharacterSet]];
+    if (!text.length) {
+        return @"";
+    }
+    NSString *body = text;
+    if (body.length > 1 &&
+        ([body characterAtIndex:0] == 'v' ||
+         [body characterAtIndex:0] == 'V')) {
+        unichar next = [body characterAtIndex:1];
+        if (next >= '0' && next <= '9') {
+            body = [body substringFromIndex:1];
         }
     }
-    *outSuffix = [suffix copy];
+    // Numeric dot components, parsed exactly as the comparator
+    // parses them (a dot is consumed even when no digit follows,
+    // leaving the rest to the suffix).
+    NSMutableArray<NSString *> *components = [NSMutableArray array];
+    NSUInteger i = 0;
+    NSUInteger len = body.length;
+    while (i < len) {
+        unichar ch = [body characterAtIndex:i];
+        if (ch < '0' || ch > '9') {
+            break;
+        }
+        NSUInteger start = i;
+        while (i < len) {
+            unichar d = [body characterAtIndex:i];
+            if (d < '0' || d > '9') {
+                break;
+            }
+            i++;
+        }
+        [components addObject:LCUpdaterDezeroedRun(
+            [body substringWithRange:NSMakeRange(start, i - start)])];
+        if (i < len && [body characterAtIndex:i] == '.') {
+            i++;
+            continue;
+        }
+        break;
+    }
+    NSString *rest = i < len ? [body substringFromIndex:i] : @"";
+    if (!components.count) {
+        // Non-numeric component ("Beta01"): the whole text is
+        // the suffix. Clean spellings tokenize like a suffix;
+        // dirty ones keep their lowercased exact spelling.
+        return LCUpdaterSuffixIsClean(body)
+            ? LCUpdaterCanonicalSuffix(body)
+            : text.lowercaseString;
+    }
+    if (isBuild) {
+        // The comparator ignores a numeric build's suffix
+        // entirely ("20a" == "20b" == "20"), so identity must
+        // too, or the respelling re-alerts.
+        rest = @"";
+    } else if (rest.length && !LCUpdaterSuffixIsClean(rest)) {
+        // Crafted punctuation in a version suffix: exact
+        // trimmed spelling, never a collapsed identity.
+        return text;
+    }
+    NSUInteger minimum = isBuild ? 1 : 2;
+    while (components.count > minimum &&
+           [components.lastObject isEqualToString:@"0"]) {
+        [components removeLastObject];
+    }
+    while (components.count < minimum) {
+        [components addObject:@"0"];
+    }
+    NSString *normalized = [components componentsJoinedByString:@"."];
+    NSString *suffix = LCUpdaterCanonicalSuffix(rest);
+    return suffix.length
+        ? [NSString stringWithFormat:@"%@-%@", normalized, suffix]
+        : normalized;
 }
 
 NSComparisonResult LCUpdaterVersionCompare(NSString *a,
@@ -116,8 +265,13 @@ NSComparisonResult LCUpdaterVersionCompare(NSString *a,
                 }
             }
         } else {
-            NSString *ab = LCUpdaterVersionSafeString(aBuild) ?: @"";
-            NSString *bb = LCUpdaterVersionSafeString(bBuild) ?: @"";
+            // Neither build is numeric: compare canonical
+            // spellings, so "Beta01" and "beta1" are the same
+            // build here exactly as they are in dedupe identity.
+            NSString *ab = LCUpdaterVersionCanonicalComponent(
+                aBuild, YES);
+            NSString *bb = LCUpdaterVersionCanonicalComponent(
+                bBuild, YES);
             NSComparisonResult build = [ab compare:bb options:NSNumericSearch];
             if (build != NSOrderedSame) {
                 return build;

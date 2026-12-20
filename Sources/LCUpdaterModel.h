@@ -12,6 +12,9 @@ FOUNDATION_EXPORT NSString * const LCUpdaterJSONSourceDefaultsKey;   // LCAltSto
 FOUNDATION_EXPORT NSString * const LCUpdaterGitHubReposDefaultsKey;  // LCAppUpdaterGitHubRepos
 FOUNDATION_EXPORT NSString * const LCUpdaterAppBindingsDefaultsKey;  // LCAppUpdaterAppBindings
 FOUNDATION_EXPORT NSString * const LCUpdaterIgnoredAppsDefaultsKey; // LCAppUpdaterIgnoredApps
+FOUNDATION_EXPORT NSString * const LCUpdaterFollowedAppsDefaultsKey; // LCAppUpdaterFollowedApps
+FOUNDATION_EXPORT NSString * const LCUpdaterFollowBaselinesDefaultsKey; // LCAppUpdaterFollowedAppBaselines
+FOUNDATION_EXPORT NSString * const LCUpdaterFollowBaselineSeedPendingDefaultsKey; // LCAppUpdaterFollowBaselineSeedPending (transient, not backed up)
 FOUNDATION_EXPORT NSString * const LCUpdaterLegacyIgnoredVersionsDefaultsKey; // LCAppUpdaterIgnoredVersions (pre per-app ignore, migrated on read)
 FOUNDATION_EXPORT NSString * const LCUpdaterGitHubTokenDefaultsKey;  // LCAppUpdaterGitHubToken
 FOUNDATION_EXPORT NSString * const LCUpdaterGitHubAccountDefaultsKey;  // LCAppUpdaterGitHubAccount (1.5.9: optional display name for the token owner)
@@ -94,7 +97,12 @@ BOOL LCVersionsAreComparable(NSString * _Nullable a, NSString * _Nullable b);
 /// rejected. The rejected URL is never displayed or copied; this preserves
 /// the distinction between an unavailable download and a missing link.
 @property (nonatomic, assign) BOOL downloadRejected;
+/// Canonical declared `size`: the download's expected size.
 @property (nonatomic, strong, nullable) NSNumber *size;
+/// Display-only declared size (alternate `fileSize` /
+/// `downloadSize` spellings, or an app-level size beside
+/// `versions`): labels the version, never verifies a download.
+@property (nonatomic, strong, nullable) NSNumber *displaySize;
 /// SHA-256 of the asset (1.5.17): GitHub Release assets carry it in
 /// `digest` ("sha256:<hex>"); JSON sources do not provide one, so this
 /// stays nil there and the download is verified by size only.
@@ -164,7 +172,34 @@ BOOL LCVersionsAreComparable(NSString * _Nullable a, NSString * _Nullable b);
 @property (nonatomic, assign) NSUInteger appCount;
 @property (nonatomic, copy) NSArray<LCSourceApp *> *apps;
 @property (nonatomic, copy, nullable) NSString *errorMessage;
+/// Structured form of errorMessage for re-rendering after a UI
+/// language switch (errorMessage alone is frozen in the language
+/// it was created in). `error` is the underlying failure when one
+/// exists; `errorMessageKey` is the English localization key of a
+/// literal message, a fallback when the error maps to nothing, or
+/// a format key containing %@ for the mapped error text
+/// (@"Using cache. %@"). Both nil with a message present means
+/// unstructured text: relocalization replaces it with a generic
+/// current-language message rather than showing stale language.
+@property (nonatomic, strong, nullable) NSError *error;
+@property (nonatomic, copy, nullable) NSString *errorMessageKey;
+/// Arguments for errorMessageKey when it is a format key with its
+/// own values (not the %@-for-error form): NSString / NSNumber /
+/// NSError, re-rendered with the key after a language switch.
+@property (nonatomic, copy, nullable) NSArray *errorMessageArguments;
 @property (nonatomic, assign) BOOL usedCache;
+/// YES only when this status's payload came from a successful
+/// network fetch in this launch. Disk-cache reads (relaunch
+/// snapshot, TTL cache) and error fallbacks serving cached
+/// bytes are NO — `usedCache` alone cannot tell them apart,
+/// because a plain disk-cache read sets it NO. A URLCache-
+/// served response is likewise not a network fetch:
+/// source-payload fetches bypass URLCache
+/// (LCUpdaterSourcePayloadCachePolicy), so YES never rests
+/// on URLCache bytes. Follow baseline seeding from
+/// seed-pending trusts only a successfully fetched payload
+/// (see LCUpdaterFollowPolicy).
+@property (nonatomic, assign) BOOL payloadSuccessfullyFetched;
 @property (nonatomic, strong, nullable) NSDate *lastRefresh;
 /// Source health: last successful fetch (or cache write) and last
 /// failed fetch, persisted across launches by the service.
@@ -183,6 +218,19 @@ BOOL LCVersionsAreComparable(NSString * _Nullable a, NSString * _Nullable b);
 /// disk cache) with the device UDID after a redeem. A pre-unlock
 /// status must never be reused as a post-unlock refresh result.
 @property (nonatomic, assign) BOOL unlockedFetch;
+/// Hash of the UDID an unlockedFetch status was fetched for
+/// (never the UDID itself). Reuse of a previous/cached status
+/// requires it to match the current fetch UDID, so a UDID
+/// change can never resurrect the old UDID's payload.
+@property (nonatomic, copy, nullable) NSString *unlockedUDIDHash;
+/// GitHub sources only: the fetched Releases (shared newest-100
+/// window) carry a .dylib/.deb asset. The UI offers "Import as
+/// Tweak" on the source detail whether or not the repo also has
+/// an .ipa, instead of leaving a mis-added tweak repo as a dead
+/// end (Issue #30 unified import). Persisted across launches so
+/// a disabled source keeps the marker; a successful Releases
+/// fetch refreshes it.
+@property (nonatomic, assign) BOOL hasTweakReleaseAssets;
 @end
 
 @interface LCGitHubRepo : NSObject
@@ -207,6 +255,13 @@ BOOL LCVersionsAreComparable(NSString * _Nullable a, NSString * _Nullable b);
 @property (nonatomic, copy) NSArray<LCSourceStatus *> *gitHubStatuses;
 @property (nonatomic, strong, nullable) NSDate *refreshedAt;
 @property (nonatomic, assign) NSUInteger updateCount;
+/// Service state generation this snapshot was built from. A
+/// config restore that replaces sources/bindings bumps the
+/// generation, so a snapshot stamped older predates the
+/// restored configuration and must not seed follow baselines
+/// or drive a notification wave until the post-restore
+/// refresh publishes a snapshot stamped at or after it.
+@property (nonatomic, assign) NSUInteger stateGeneration;
 @end
 
 NS_ASSUME_NONNULL_END

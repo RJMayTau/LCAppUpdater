@@ -52,6 +52,15 @@ FOUNDATION_EXPORT BOOL LCUpdaterTweakAutoMatchShouldRecordRemoteSHA(
     NSString * _Nullable installedPayloadSHA,
     NSString * _Nullable remotePayloadSHA);
 
+/// Registry key for a Tweaks-relative path: the exact key when
+/// present, else a case-only variant (the file was renamed with
+/// only letter case changed, on a case-insensitive filesystem),
+/// else nil. Exact wins so a conflict pair's enabled/disabled
+/// keys never collapse into each other. Pure.
+FOUNDATION_EXPORT NSString * _Nullable LCUpdaterRegistryKeyForPath(
+    NSDictionary * _Nullable registry,
+    NSString * _Nullable relativePath);
+
 /// Normalizes a Tweaks-relative path into a backup key. A disabled .dylib
 /// shares the enabled file's backup; folder paths are left unchanged.
 /// Invalid relative paths return an empty string.
@@ -67,6 +76,22 @@ FOUNDATION_EXPORT BOOL LCUpdaterMoveTweakBackups(
     NSString * _Nullable oldRelativePath,
     NSString * _Nullable newRelativePath,
     BOOL isFolder);
+
+/// In-use protection for tweak backups: while an update, rollback,
+/// or backup creation for a tweak is in flight, its backup
+/// directory is marked in use (refcounted) so storage cleanup
+/// keeps those backups. Mark/unmark must pair.
+FOUNDATION_EXPORT void LCUpdaterTweakBackupMarkInUse(
+    NSString * _Nullable backupsRoot,
+    NSString * _Nullable relativePath);
+FOUNDATION_EXPORT void LCUpdaterTweakBackupUnmarkInUse(
+    NSString * _Nullable backupsRoot,
+    NSString * _Nullable relativePath);
+/// Standardized backup directories currently in use.
+FOUNDATION_EXPORT NSSet<NSString *> *LCUpdaterTweakBackupInUseDirectories(void);
+/// YES when `path` is inside an in-use backup directory.
+FOUNDATION_EXPORT BOOL LCUpdaterTweakBackupPathIsInUse(
+    NSString * _Nullable path);
 
 /// Deletes the backup directory for a deleted tweak, or the whole backup tree
 /// for a deleted folder. Returns YES when nothing existed or cleanup succeeded.

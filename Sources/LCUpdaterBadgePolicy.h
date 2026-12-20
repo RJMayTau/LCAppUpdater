@@ -41,9 +41,51 @@ BOOL LCUpdaterBadgeKeyIsSelfPlugin(NSString *relativePath,
 /// repo added/bound as an app source). The self-update check already
 /// announces it separately, so it must not also count as an app update
 /// in notifications. Name alone is not enough (another app could share
-/// it); the repo identity must match.
+/// it); the repo identity must match. URL identity is parsed from
+/// host + percent-decoded, dot-segment-normalized path
+/// (case-insensitive; host trailing dots and one leading
+/// "www." label normalized away), recognizing github.com
+/// (any port, ./.. and %2e segment spellings),
+/// api.github.com/repos/…, raw.githubusercontent.com/…,
+/// raw.githack.com/rawcdn.githack.com/…, jsDelivr and
+/// cdn.statically.io /gh/… mirrors, and the GitHub Pages
+/// site rainhuih.github.io/LCAppUpdater…, and recursing
+/// into an http(s) URL embedded in the path (proxy-prefixed
+/// spellings, including percent-encoded and single-slash
+/// forms) and into the query-embedded URL of the known
+/// CORS proxies (allorigins ?url=, codetabs ?quest=,
+/// encoded or not, proxies nested in proxies included;
+/// every duplicate parameter value is examined and each
+/// embedded value is WHATWG-normalized first — TAB/CR/LF
+/// stripped, backslash read as slash, leading/trailing
+/// C0-or-space stripped, and an https:/http: prefix with
+/// any run of slashes (including none, so
+/// https:github.com/… and https:///github.com/… alike)
+/// canonicalized to scheme://) —
+/// only those documented host + parameter pairs, so a
+/// ?url= on any other host never flags a legitimate
+/// source — so those spellings cannot bypass the exclusion.
 BOOL LCUpdaterAppMatchIsSelfPlugin(NSString *_Nullable gitHubFullName,
                                    NSString *_Nullable sourceURLString);
+
+/// One matched/target source reduced to its repo identity.
+@interface LCUpdaterSourceIdentity : NSObject
+@property (nonatomic, copy, nullable) NSString *gitHubFullName;
+@property (nonatomic, copy, nullable) NSString *sourceURLString;
++ (instancetype)identityWithGitHubFullName:
+                    (NSString *_Nullable)gitHubFullName
+                         sourceURLString:
+                    (NSString *_Nullable)sourceURLString;
+@end
+
+/// YES when ANY of an aggregate match's sources is LCAppUpdater's
+/// own repo. The aggregate display/metadata source is only one of
+/// the matched sources: checking it alone let a mirror source's
+/// metadata defeat the self-plugin exclusion while the plugin's
+/// own repo was also matched/targeted, double-announcing it as
+/// an app update.
+BOOL LCUpdaterAnySourceIdentityIsSelfPlugin(
+    NSArray<LCUpdaterSourceIdentity *> *_Nullable identities);
 
 NSUInteger LCUpdaterBadgeTweakUpdateCount(
     NSArray<LCUpdaterBadgePolicyEntry *> *entries,
@@ -71,6 +113,11 @@ NSString *LCUpdaterTweakPathByStrippingDisabled(NSString *relativePath);
 /// "tweak:<path>|<version>|<sha256>". The SHA is part of it because
 /// version-empty sources (direct/deb) can ship distinct payloads
 /// under the same empty version; without it they dedupe into one.
+/// A component containing '%', '|' or a newline is percent-escaped
+/// (every component), like the follow/ordinary identities, so a
+/// crafted path/version cannot collide with another update or
+/// break newline-joined storage; ordinary components keep the
+/// historical shape.
 NSString *LCUpdaterTweakUpdateIdentifier(NSString *relativePath,
                                          NSString *_Nullable version,
                                          NSString *_Nullable sha256);

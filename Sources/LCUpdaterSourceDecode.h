@@ -15,7 +15,9 @@ NSData *LCUpdaterBundledKeystream(void);
 BOOL LCUpdaterSourceDataIsAppstoreV2Rejection(NSData * _Nullable data);
 /// Decode a source response with the given keystream (callers pass the
 /// built-in keystream). On YSignRefetch, outRefetchURL has signature
-/// params stripped. Errors are localized user-facing messages.
+/// params stripped. Errors are English localization keys (unlocalized): callers
+/// render them with LCLocalized / structured errors so a UI
+/// language switch re-renders instead of freezing the text.
 LCUpdaterSourceDecodeResult LCUpdaterDecodeSourceData(NSData *data, NSURL *url,
     NSData * _Nullable keystream, NSData * _Nullable * _Nullable outData,
     NSURL * _Nullable * _Nullable outRefetchURL, NSString * _Nullable * _Nullable outError);

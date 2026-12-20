@@ -359,6 +359,24 @@ NSNumber *LCUpdaterNormalizedDeclaredSize(id value) {
     return nil;
 }
 
+NSNumber *LCUpdaterDeclaredSizeFromDictionary(NSDictionary *dictionary) {
+    if (![dictionary isKindOfClass:[NSDictionary class]]) {
+        return nil;
+    }
+    // Verification-grade: canonical `size` only (see header).
+    return LCUpdaterNormalizedDeclaredSize(dictionary[@"size"]);
+}
+
+NSNumber *LCUpdaterDisplayDeclaredSizeFromDictionary(
+    NSDictionary *dictionary) {
+    if (![dictionary isKindOfClass:[NSDictionary class]]) {
+        return nil;
+    }
+    return LCUpdaterNormalizedDeclaredSize(dictionary[@"size"]) ?:
+        LCUpdaterNormalizedDeclaredSize(dictionary[@"fileSize"]) ?:
+        LCUpdaterNormalizedDeclaredSize(dictionary[@"downloadSize"]);
+}
+
 NSString *LCUpdaterNormalizedDeclaredSHA256(id value) {
     if (![value isKindOfClass:[NSString class]]) {
         return nil;

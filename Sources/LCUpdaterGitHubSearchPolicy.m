@@ -322,6 +322,7 @@ void LCUpdaterApplyGitHubReleasesToCandidate(
     }
     candidate.releasesChecked = YES;
     candidate.hasIPAAsset = NO;
+    candidate.hasTweakAsset = NO;
     candidate.latestIPATag = nil;
     candidate.latestIPAReleaseDate = nil;
     for (id item in LCGHSearchSafeArray(releases) ?: @[]) {
@@ -341,10 +342,15 @@ void LCUpdaterApplyGitHubReleasesToCandidate(
             if ([assetName hasSuffix:@".ipa"] ||
                 [assetName hasSuffix:@".tipa"]) {
                 hasIPA = YES;
-                break;
+            } else if ([assetName hasSuffix:@".dylib"] ||
+                       [assetName hasSuffix:@".deb"]) {
+                candidate.hasTweakAsset = YES;
             }
         }
-        if (!hasIPA) {
+        if (!hasIPA || candidate.hasIPAAsset) {
+            // Keep scanning past the first IPA release: a tweak
+            // asset in an older release still makes this repo
+            // importable as a tweak (Issue #30).
             continue;
         }
         // Releases arrive newest-first; the first IPA-bearing one is
@@ -355,7 +361,6 @@ void LCUpdaterApplyGitHubReleasesToCandidate(
             ? tag : LCGHSearchSafeString(release[@"name"]);
         candidate.latestIPAReleaseDate =
             LCGHSearchSafeDate(release[@"published_at"]);
-        return;
     }
 }
 
@@ -435,6 +440,12 @@ void LCUpdaterScoreGitHubCandidate(LCUpdaterGitHubCandidate *candidate,
         } else {
             score -= 15;
             reasons |= LCUpdaterGitHubCandidateReasonNoIPA;
+        }
+        if (candidate.hasTweakAsset) {
+            // No score change: a tweak asset does not make the
+            // repo a better app binding, it only offers the
+            // import-as-tweak route in the confirm dialog.
+            reasons |= LCUpdaterGitHubCandidateReasonHasTweak;
         }
     }
 
