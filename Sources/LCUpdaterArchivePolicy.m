@@ -688,7 +688,7 @@ BOOL LCUpdaterMarkerMatchesTargetVersion(NSString *targetVersion,
     NSString *targetClean =
         LCUpdaterCleanVersionString(targetVersion, &suffixBuild);
     if (!targetClean.length) {
-        return YES; // legacy handoff: no recorded target
+        return NO; // no actual target recorded: fail closed
     }
     NSString *installedClean =
         LCUpdaterCleanVersionString(installedVersion, NULL);
@@ -737,13 +737,16 @@ static BOOL LCUpdaterInstallHandoffMatches(
                 caseInsensitiveCompare:expectedBundleIdentifier] != NSOrderedSame) {
             continue;
         }
-        // Version equality is NOT required: a bound release tag
-        // may differ from the IPA's internal version (#32), and
-        // requiring it left keep-0 archives undeleted (#23) and
-        // backups protected forever. Success is the marker's
-        // succeeded flag (valid main executable); signing failure
-        // leaves it unset. Uniqueness is enforced by callers that
-        // delete.
+        // Strict actual-version/build equality is required for
+        // finish/auto-delete/backup attribution: the handoff
+        // target is the IPA's internal version recorded at
+        // handoff time, so a declared-tag mismatch (#32) still
+        // matches its own install, while an unrelated install of
+        // the same bundle (cancelled handoff, other route) can
+        // never delete this archive or release its backup.
+        // Success additionally needs the marker's succeeded flag
+        // (valid main executable); signing failure leaves it
+        // unset. Uniqueness is enforced by callers that delete.
         if ([marker.installationDate compare:handoffDate] != NSOrderedAscending &&
             (!requireSuccess || marker.installationSucceeded) &&
             (!requireVersionMatch ||
@@ -802,7 +805,7 @@ BOOL LCUpdaterInstalledBundleIsUsable(
 }
 @end
 
-BOOL LCUpdaterParseInstallHandoffRecordEx(
+BOOL LCUpdaterParseInstallHandoffRecordEx2(
     id record,
     NSString *archiveDirectory,
     NSString **outPath,
@@ -811,10 +814,16 @@ BOOL LCUpdaterParseInstallHandoffRecordEx(
     NSString **outTargetVersion,
     NSString **outTargetBuild,
     NSString **outBackupFile,
-    NSString **outBackupDesignation) {
+    NSString **outBackupDesignation,
+    NSString **outDeclaredVersion,
+    NSString **outDeclaredBuild,
+    NSString **outSourceKey) {
     if (outPath) {
         *outPath = nil;
     }
+    if (outDeclaredVersion) { *outDeclaredVersion = nil; }
+    if (outDeclaredBuild) { *outDeclaredBuild = nil; }
+    if (outSourceKey) { *outSourceKey = nil; }
     if (outBundleIdentifier) {
         *outBundleIdentifier = nil;
     }
@@ -879,13 +888,15 @@ BOOL LCUpdaterParseInstallHandoffRecordEx(
     // individually, never trusted and never fatal to the record.
     NSString *optionalKeys[] = {
         @"targetVersion", @"targetBuild", @"backupFile",
-        @"backupDesignation",
+        @"backupDesignation", @"declaredVersion", @"declaredBuild",
+        @"sourceKey",
     };
     NSString *__autoreleasing *optionalOuts[] = {
         outTargetVersion, outTargetBuild, outBackupFile,
-        outBackupDesignation,
+        outBackupDesignation, outDeclaredVersion, outDeclaredBuild,
+        outSourceKey,
     };
-    BOOL optionalFileNameOnly[] = { NO, NO, YES, NO };
+    BOOL optionalFileNameOnly[] = { NO, NO, YES, NO, NO, NO, NO };
     for (NSUInteger i = 0;
          i < sizeof(optionalKeys) / sizeof(optionalKeys[0]); i++) {
         if (!optionalOuts[i]) {
@@ -902,6 +913,22 @@ BOOL LCUpdaterParseInstallHandoffRecordEx(
         }
     }
     return YES;
+}
+
+BOOL LCUpdaterParseInstallHandoffRecordEx(
+    id record,
+    NSString *archiveDirectory,
+    NSString **outPath,
+    NSString **outBundleIdentifier,
+    NSDate **outHandoffDate,
+    NSString **outTargetVersion,
+    NSString **outTargetBuild,
+    NSString **outBackupFile,
+    NSString **outBackupDesignation) {
+    return LCUpdaterParseInstallHandoffRecordEx2(
+        record, archiveDirectory, outPath, outBundleIdentifier,
+        outHandoffDate, outTargetVersion, outTargetBuild,
+        outBackupFile, outBackupDesignation, NULL, NULL, NULL);
 }
 
 BOOL LCUpdaterParseInstallHandoffRecord(
@@ -941,7 +968,7 @@ NSSet<NSString *> *LCUpdaterFinishedHandoffPaths(
         LCUpdaterPendingHandoffsByBundle(pending);
     for (NSArray<LCUpdaterPendingHandoffSummary *> *group in groups.allValues) {
         for (LCUpdaterPendingHandoffSummary *summary in group) {
-            if (LCUpdaterInstallHandoffMatches(summary.bundleIdentifier, summary.handoffDate, markers, NO, summary.targetVersion, summary.targetBuild, NO)) {
+            if (LCUpdaterInstallHandoffMatches(summary.bundleIdentifier, summary.handoffDate, markers, NO, summary.targetVersion, summary.targetBuild, YES)) {
                 [paths addObject:summary.path];
             }
         }
@@ -968,7 +995,7 @@ NSSet<NSString *> *LCUpdaterAutoDeleteHandoffPaths(
             continue;
         }
         LCUpdaterPendingHandoffSummary *summary = group.firstObject;
-        if (LCUpdaterInstallHandoffMatches(summary.bundleIdentifier, summary.handoffDate, markers, YES, summary.targetVersion, summary.targetBuild, NO)) {
+        if (LCUpdaterInstallHandoffMatches(summary.bundleIdentifier, summary.handoffDate, markers, YES, summary.targetVersion, summary.targetBuild, YES)) {
             [paths addObject:summary.path];
         }
     }

@@ -971,6 +971,8 @@ int main(void) {
                                                installationDate:[handoffDate dateByAddingTimeInterval:60]
                                                      bundlePath:@"/tmp/Integration.app"
                                           installationSucceeded:YES];
+    summaryA.targetVersion = @"1.0";
+    marker.installedVersion = @"1.0";
     NSSet<NSString *> *autoDelete =
         LCUpdaterAutoDeleteHandoffPaths(@[summaryA], @[marker]);
     failures += LCCheck([autoDelete isEqualToSet:[NSSet setWithObject:integrationFinalA.path]] &&

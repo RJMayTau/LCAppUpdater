@@ -318,6 +318,12 @@ int main(void) {
                                                                                     installationDate:after
                                                                                           bundlePath:nil
                                                                                installationSucceeded:YES];
+    finishedA.installedVersion = @"1.0";
+    finishedB.installedVersion = @"1.0";
+    olderA.targetVersion = @"1.0";
+    newerA.targetVersion = @"1.0";
+    futureA.targetVersion = @"1.0";
+    otherB.targetVersion = @"1.0";
     NSArray<LCUpdaterPendingHandoffSummary *> *overlappingPending = @[olderA, newerA, futureA, otherB, missingBundle];
     NSSet<NSString *> *finishedPaths = LCUpdaterFinishedHandoffPaths(overlappingPending, @[finishedA, finishedB]);
     if (![finishedPaths isEqualToSet:[NSSet setWithArray:@[@"/a/v1.ipa", @"/a/v2.ipa", @"/b/v1.ipa"]]]) {
@@ -579,7 +585,7 @@ int main(void) {
                                              @"1.3.0", nil) &&
         LCUpdaterMarkerMatchesTargetVersion(@"1.3.0", nil,
                                             @"1.3.0", @"49") &&
-        LCUpdaterMarkerMatchesTargetVersion(nil, nil,
+        !LCUpdaterMarkerMatchesTargetVersion(nil, nil,
                                             @"9.9", @"1"),
         @"marker matches target version and build exactly");
     // Finished/auto-delete require target match when recorded.
@@ -602,16 +608,31 @@ int main(void) {
                      installationSucceeded:YES];
         wrongBuild.installedVersion = @"1.3.0";
         wrongBuild.installedBuild = @"49";
-        // #32/#23: tag vs IPA internal version mismatch still
-        // finishes/auto-deletes when installation succeeded.
+        // Strict actual target: a different installed build
+        // (cancelled handoff + other-route install) must not
+        // finish/auto-delete this archive.
         failures += LCExpect(
-            [LCUpdaterFinishedHandoffPaths(@[summary],
-                                          @[wrongBuild])
+            ![LCUpdaterFinishedHandoffPaths(@[summary],
+                                           @[wrongBuild])
                 containsObject:@"/a/update.ipa"] &&
-            [LCUpdaterAutoDeleteHandoffPaths(@[summary],
-                                            @[wrongBuild])
+            ![LCUpdaterAutoDeleteHandoffPaths(@[summary],
+                                             @[wrongBuild])
                 containsObject:@"/a/update.ipa"],
-            @"succeeded marker finishes/deletes despite version mismatch");
+            @"wrong actual build never finishes/deletes");
+        // No actual target recorded: fail closed.
+        summary.targetVersion = nil;
+        summary.targetBuild = nil;
+        wrongBuild.installedBuild = @"50";
+        failures += LCExpect(
+            ![LCUpdaterFinishedHandoffPaths(@[summary],
+                                           @[wrongBuild])
+                containsObject:@"/a/update.ipa"] &&
+            ![LCUpdaterAutoDeleteHandoffPaths(@[summary],
+                                             @[wrongBuild])
+                containsObject:@"/a/update.ipa"],
+            @"legacy no-actual-target fail-closed");
+        summary.targetVersion = @"1.3.0";
+        summary.targetBuild = @"50";
         wrongBuild.installedBuild = @"50";
         failures += LCExpect(
             [LCUpdaterAutoDeleteHandoffPaths(@[summary],

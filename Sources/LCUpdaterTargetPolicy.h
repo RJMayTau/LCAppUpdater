@@ -94,6 +94,21 @@ FOUNDATION_EXPORT LCUpdaterTargetResolution *
 LCUpdaterResolveAggregateTarget(NSArray<LCUpdaterTargetSource *> *sources,
                                 NSString * _Nullable installedVersion,
                                 NSString * _Nullable installedBuildVersion);
+/// As above, but release-alias lookup is keyed by the INSTALLED
+/// bundle ID (the source may declare a synthetic/wrong bundle).
+/// Production callers with an installed app must use these.
+FOUNDATION_EXPORT LCUpdaterTargetResolution *
+LCUpdaterResolveSourceTargetForInstalledBundle(
+    LCUpdaterTargetSource * _Nullable source,
+    NSString * _Nullable installedBundleIdentifier,
+    NSString * _Nullable installedVersion,
+    NSString * _Nullable installedBuildVersion);
+FOUNDATION_EXPORT LCUpdaterTargetResolution *
+LCUpdaterResolveAggregateTargetForInstalledBundle(
+    NSArray<LCUpdaterTargetSource *> *sources,
+    NSString * _Nullable installedBundleIdentifier,
+    NSString * _Nullable installedVersion,
+    NSString * _Nullable installedBuildVersion);
 
 /// Stable opaque value identity for a resolved target: a SHA-256 over the
 /// normalized source key, version/build and canonical download URL. No

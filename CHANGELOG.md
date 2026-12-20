@@ -13,7 +13,10 @@ Chinese, kept in the language they were originally written in.
   installed tag-to-actual version is recorded on confirmed install
   and that release is no longer re-reported. Keep-0 archives are
   now auto-deleted after a confirmed install even when the tag and
-  IPA versions differ (#23).
+  IPA versions differ (#23). Attribution is strict: handoffs and
+  backups record the IPA's actual internal version/build, aliases
+  are keyed by installed bundle + source + declared version/build
+  and expire, and records without an actual target fail closed.
 - **1.5.25-beta.1**：修复绑定 GitHub 仓库标签与 IPA 实际版本不一致时
   误报更新循环（#32）；保留 0 份时确认安装后自动删除归档，不再因
   版本不一致残留在下载管理（#23）。

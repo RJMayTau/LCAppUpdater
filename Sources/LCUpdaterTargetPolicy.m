@@ -257,6 +257,7 @@ NSString *LCUpdaterTargetIdentityForCandidate(LCUpdaterTargetSource *source,
 
 static LCUpdaterTargetResolution *
 LCUpdaterResolveTargets(NSArray<LCUpdaterTargetSource *> *sources,
+                        NSString *installedBundleIdentifier,
                         NSString *installedVersion,
                         NSString *installedBuildVersion) {
     LCUpdaterTargetResolution *resolution = [[LCUpdaterTargetResolution alloc] init];
@@ -301,10 +302,11 @@ LCUpdaterResolveTargets(NSArray<LCUpdaterTargetSource *> *sources,
     resolution.hasAllowedDownload = YES;
     if (LCUpdaterVersionMatchesInstalled(bestCandidate.version, bestCandidate.buildVersion,
                                          installedVersion, installedBuildVersion) ||
-        LCUpdaterInstalledReleaseAliasMatches(bestSource.bundleIdentifier,
-                                              bestCandidate.version,
-                                              installedVersion,
-                                              installedBuildVersion)) {
+        LCUpdaterInstalledReleaseAliasMatches(
+            installedBundleIdentifier,
+            LCUpdaterNormalizedTargetSourceKey(bestSource),
+            bestCandidate.version, bestCandidate.buildVersion,
+            installedVersion, installedBuildVersion)) {
         // Alias: this declared (tag) version was already installed
         // and its IPA carries a different internal version (#32).
         resolution.state = LCUpdaterTargetStateCurrent;
@@ -322,14 +324,42 @@ LCUpdaterTargetResolution *
 LCUpdaterResolveSourceTarget(LCUpdaterTargetSource *source,
                              NSString *installedVersion,
                              NSString *installedBuildVersion) {
-    return LCUpdaterResolveTargets(source ? @[source] : @[], installedVersion, installedBuildVersion);
+    return LCUpdaterResolveTargets(source ? @[source] : @[], nil,
+                                   installedVersion,
+                                   installedBuildVersion);
 }
 
 LCUpdaterTargetResolution *
 LCUpdaterResolveAggregateTarget(NSArray<LCUpdaterTargetSource *> *sources,
                                 NSString *installedVersion,
                                 NSString *installedBuildVersion) {
-    return LCUpdaterResolveTargets(sources ?: @[], installedVersion, installedBuildVersion);
+    return LCUpdaterResolveTargets(sources ?: @[], nil,
+                                   installedVersion,
+                                   installedBuildVersion);
+}
+
+LCUpdaterTargetResolution *
+LCUpdaterResolveSourceTargetForInstalledBundle(
+    LCUpdaterTargetSource *source,
+    NSString *installedBundleIdentifier,
+    NSString *installedVersion,
+    NSString *installedBuildVersion) {
+    return LCUpdaterResolveTargets(source ? @[source] : @[],
+                                   installedBundleIdentifier,
+                                   installedVersion,
+                                   installedBuildVersion);
+}
+
+LCUpdaterTargetResolution *
+LCUpdaterResolveAggregateTargetForInstalledBundle(
+    NSArray<LCUpdaterTargetSource *> *sources,
+    NSString *installedBundleIdentifier,
+    NSString *installedVersion,
+    NSString *installedBuildVersion) {
+    return LCUpdaterResolveTargets(sources ?: @[],
+                                   installedBundleIdentifier,
+                                   installedVersion,
+                                   installedBuildVersion);
 }
 
 @implementation LCUpdaterAggregateDisplay

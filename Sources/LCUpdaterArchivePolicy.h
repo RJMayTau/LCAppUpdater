@@ -104,8 +104,11 @@ FOUNDATION_EXPORT NSArray<LCUpdaterArchivePlanEntry *> *LCUpdaterPlanArchivePrun
 /// target: clean versions equal (a " (build)" suffix on the target
 /// splits off), and builds equal whenever the target build is
 /// known (an unknown installed build never matches a known target
-/// build). A nil/empty target version matches anything (legacy
-/// handoffs recorded no target; bundle+date attribution only).
+/// build). The target is the IPA's ACTUAL internal version/build
+/// recorded at handoff, never the source-declared tag. A
+/// nil/empty target never matches: legacy handoffs without an
+/// actual target fail closed (no finish, no auto-delete, no
+/// backup release) instead of guessing from bundle+date.
 FOUNDATION_EXPORT BOOL LCUpdaterMarkerMatchesTargetVersion(
     NSString * _Nullable targetVersion,
     NSString * _Nullable targetBuild,
@@ -175,6 +178,10 @@ FOUNDATION_EXPORT BOOL LCUpdaterParseInstallHandoffRecord(
     NSDate * _Nullable * _Nullable outHandoffDate);
 /// Extended parse: also target version/build, the pre-update
 /// backup file name and its flow designation token, when recorded.
+/// `targetVersion`/`targetBuild` are the IPA's actual internal
+/// version/build; the source-declared version/build and source
+/// key ride separately (alias recording only, never attribution)
+/// and are read by LCUpdaterParseInstallHandoffRecordEx2.
 FOUNDATION_EXPORT BOOL LCUpdaterParseInstallHandoffRecordEx(
     id _Nullable record,
     NSString * _Nullable archiveDirectory,
@@ -185,6 +192,19 @@ FOUNDATION_EXPORT BOOL LCUpdaterParseInstallHandoffRecordEx(
     NSString * _Nullable * _Nullable outTargetBuild,
     NSString * _Nullable * _Nullable outBackupFile,
     NSString * _Nullable * _Nullable outBackupDesignation);
+FOUNDATION_EXPORT BOOL LCUpdaterParseInstallHandoffRecordEx2(
+    id _Nullable record,
+    NSString * _Nullable archiveDirectory,
+    NSString * _Nullable * _Nullable outPath,
+    NSString * _Nullable * _Nullable outBundleIdentifier,
+    NSDate * _Nullable * _Nullable outHandoffDate,
+    NSString * _Nullable * _Nullable outTargetVersion,
+    NSString * _Nullable * _Nullable outTargetBuild,
+    NSString * _Nullable * _Nullable outBackupFile,
+    NSString * _Nullable * _Nullable outBackupDesignation,
+    NSString * _Nullable * _Nullable outDeclaredVersion,
+    NSString * _Nullable * _Nullable outDeclaredBuild,
+    NSString * _Nullable * _Nullable outSourceKey);
 
 /// Return the paths whose bundle has a marker installed at or after the
 /// handoff time. LiveContainer has finished reading those IPAs, so their

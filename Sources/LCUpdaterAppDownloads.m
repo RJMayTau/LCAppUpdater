@@ -436,8 +436,14 @@ static NSArray<LCUpdaterInstalledAppMarker *> *LCUpdaterInstalledAppMarkers(
 @property (nonatomic, copy) NSString *path;
 @property (nonatomic, copy, nullable) NSString *bundleIdentifier;
 @property (nonatomic, strong) NSDate *handoffDate;
+/// IPA actual internal version/build: the attribution target.
 @property (nonatomic, copy, nullable) NSString *targetVersion;
 @property (nonatomic, copy, nullable) NSString *targetBuild;
+/// Source-declared version/build + source key: alias only.
+@property (nonatomic, copy, nullable) NSString *declaredVersion;
+@property (nonatomic, copy, nullable) NSString *declaredBuild;
+@property (nonatomic, copy, nullable) NSString *sourceKey;
+@property (nonatomic, assign) BOOL aliasRecorded;
 @property (nonatomic, copy, nullable) NSString *backupFile;
 @property (nonatomic, copy, nullable) NSString *backupDesignation;
 @property (nonatomic, assign) BOOL completed;
@@ -457,6 +463,10 @@ static NSArray<LCUpdaterInstalledAppMarker *> *LCUpdaterInstalledAppMarkers(
     if (self.bundleIdentifier.length) { dict[@"bundleIdentifier"] = self.bundleIdentifier; }
     if (self.targetVersion.length) { dict[@"targetVersion"] = self.targetVersion; }
     if (self.targetBuild.length) { dict[@"targetBuild"] = self.targetBuild; }
+    if (self.declaredVersion.length) { dict[@"declaredVersion"] = self.declaredVersion; }
+    if (self.declaredBuild.length) { dict[@"declaredBuild"] = self.declaredBuild; }
+    if (self.sourceKey.length) { dict[@"sourceKey"] = self.sourceKey; }
+    if (self.aliasRecorded) { dict[@"aliasRecorded"] = @YES; }
     if (self.backupFile.length) { dict[@"backupFile"] = self.backupFile; }
     if (self.backupDesignation.length) { dict[@"backupDesignation"] = self.backupDesignation; }
     dict[@"handoffDate"] = @([self.handoffDate timeIntervalSince1970]);
@@ -1396,10 +1406,14 @@ willPerformHTTPRedirection:(NSHTTPURLResponse *)response
         NSString *targetBuild = nil;
         NSString *backupFile = nil;
         NSString *backupDesignation = nil;
-        if (!LCUpdaterParseInstallHandoffRecordEx(
+        NSString *declaredVersion = nil;
+        NSString *declaredBuild = nil;
+        NSString *sourceKey = nil;
+        if (!LCUpdaterParseInstallHandoffRecordEx2(
                 item, archiveDir, &key, &bundleIdentifier,
                 &handoffDate, &targetVersion, &targetBuild,
-                &backupFile, &backupDesignation)) {
+                &backupFile, &backupDesignation,
+                &declaredVersion, &declaredBuild, &sourceKey)) {
             continue;
         }
         LCUpdaterInstallHandoff *handoff = [[LCUpdaterInstallHandoff alloc] init];
@@ -1408,8 +1422,36 @@ willPerformHTTPRedirection:(NSHTTPURLResponse *)response
         handoff.handoffDate = handoffDate;
         handoff.targetVersion = targetVersion;
         handoff.targetBuild = targetBuild;
+        handoff.declaredVersion = declaredVersion;
+        handoff.declaredBuild = declaredBuild;
+        handoff.sourceKey = LCUpdaterNormalizedSourceKey(sourceKey);
+        handoff.aliasRecorded =
+            [item isKindOfClass:[NSDictionary class]] &&
+            [((NSDictionary *)item)[@"aliasRecorded"] boolValue];
         handoff.backupFile = backupFile;
         handoff.backupDesignation = backupDesignation;
+        // Migrate pre-actual-target records: their targetVersion
+        // was the declared tag. Re-read the archive's actual
+        // identity so strict matching can confirm this install
+        // (and release its backup) instead of stranding both.
+        if (!handoff.declaredVersion.length) {
+            LCUpdaterIPAInfo *info = LCUpdaterReadIPAInfo(key);
+            if (info.version.length) {
+                handoff.declaredVersion = targetVersion;
+                handoff.declaredBuild = targetBuild;
+                handoff.targetVersion = info.version;
+                handoff.targetBuild = info.buildVersion;
+                if (info.bundleIdentifier.length) {
+                    handoff.bundleIdentifier = info.bundleIdentifier;
+                }
+            } else {
+                // No actual identity: fail closed.
+                handoff.declaredVersion = targetVersion;
+                handoff.declaredBuild = targetBuild;
+                handoff.targetVersion = nil;
+                handoff.targetBuild = nil;
+            }
+        }
         // Never trust a persisted completed flag: require fresh marker
         // reconciliation before automatic deletion after a relaunch.
         handoff.completed = NO;
@@ -1476,6 +1518,22 @@ willPerformHTTPRedirection:(NSHTTPURLResponse *)response
                        targetBuild:(nullable NSString *)targetBuild
                         backupPath:(nullable NSString *)backupPath
                  backupDesignation:(nullable NSString *)backupDesignation {
+    [self beginInstallHandoffForPath:path
+                    bundleIdentifier:bundleIdentifier
+                       targetVersion:targetVersion
+                         targetBuild:targetBuild
+                           sourceKey:nil
+                          backupPath:backupPath
+                   backupDesignation:backupDesignation];
+}
+
+- (void)beginInstallHandoffForPath:(NSString *)path
+                  bundleIdentifier:(nullable NSString *)bundleIdentifier
+                     targetVersion:(nullable NSString *)targetVersion
+                       targetBuild:(nullable NSString *)targetBuild
+                         sourceKey:(nullable NSString *)sourceKey
+                        backupPath:(nullable NSString *)backupPath
+                 backupDesignation:(nullable NSString *)backupDesignation {
     if (!path.length) {
         return;
     }
@@ -1483,13 +1541,16 @@ willPerformHTTPRedirection:(NSHTTPURLResponse *)response
     LCUpdaterInstallHandoff *handoff = [[LCUpdaterInstallHandoff alloc] init];
     handoff.path = key;
     handoff.bundleIdentifier = bundleIdentifier.length ? bundleIdentifier : nil;
-    NSString *targetClean = nil;
-    NSString *targetSuffixBuild = nil;
-    LCUpdaterSplitArchiveVersion(targetVersion, &targetClean,
-                                 &targetSuffixBuild);
-    handoff.targetVersion = targetClean.length ? targetClean : nil;
-    handoff.targetBuild = targetBuild.length
-        ? targetBuild : targetSuffixBuild;
+    NSString *declaredClean = nil;
+    NSString *declaredSuffixBuild = nil;
+    LCUpdaterSplitArchiveVersion(targetVersion, &declaredClean,
+                                 &declaredSuffixBuild);
+    handoff.declaredVersion = declaredClean.length ? declaredClean : nil;
+    handoff.declaredBuild = targetBuild.length
+        ? targetBuild : declaredSuffixBuild;
+    handoff.sourceKey = LCUpdaterNormalizedSourceKey(sourceKey);
+    // Actual identity is read on the queue below; until then the
+    // attribution target stays nil (fail closed).
     handoff.backupFile = backupPath.length
         ? LCUpdaterArchivePathKey(backupPath).lastPathComponent : nil;
     handoff.backupDesignation = backupDesignation.length
@@ -1499,6 +1560,14 @@ willPerformHTTPRedirection:(NSHTTPURLResponse *)response
     handoff.handoffDate = [NSDate date];
     handoff.completed = NO;
     dispatch_async(_queue, ^{
+        LCUpdaterIPAInfo *info = LCUpdaterReadIPAInfo(key);
+        if (info.version.length) {
+            handoff.targetVersion = info.version;
+            handoff.targetBuild = info.buildVersion;
+            if (info.bundleIdentifier.length) {
+                handoff.bundleIdentifier = info.bundleIdentifier;
+            }
+        }
         self->_handoffs[key] = handoff;
         self->_lastMarkerScanDate = nil;
         [self persistHandoffsOnQueue];
@@ -1525,13 +1594,12 @@ willPerformHTTPRedirection:(NSHTTPURLResponse *)response
                         !record.handoffDate) {
                         record.handoffDate = handoff.handoffDate;
                         record.updateFile = key.lastPathComponent;
-                        if (handoff.targetVersion.length) {
-                            record.forVersion =
-                                handoff.targetVersion;
-                        }
-                        if (handoff.targetBuild.length) {
-                            record.forBuild = handoff.targetBuild;
-                        }
+                        // Actual target only; unreadable IPA
+                        // clears the declared values so direct
+                        // proof fails closed.
+                        record.forVersion = handoff.targetVersion;
+                        record.forBuild = handoff.targetBuild;
+                        record.actualTarget = YES;
                         stamped = YES;
                         break;
                     }
@@ -1749,36 +1817,56 @@ willPerformHTTPRedirection:(NSHTTPURLResponse *)response
         : [NSSet set];
     NSSet<NSString *> *autoDeletePaths = keep == 0
         ? succeededPaths : [NSSet set];
-    // Record declared(tag) -> actual IPA version aliases for
-    // confirmed installs so the same release is not re-reported
-    // as an update when they differ (#32).
-    for (NSString *path in succeededPaths) {
-        LCUpdaterInstallHandoff *done = _handoffs[path];
-        if (!done.bundleIdentifier.length || !done.targetVersion.length) continue;
-        for (LCUpdaterInstalledAppMarker *marker in markers ?: @[]) {
-            if (marker.installationSucceeded &&
-                [marker.bundleIdentifier caseInsensitiveCompare:
-                    done.bundleIdentifier] == NSOrderedSame &&
-                [marker.installationDate compare:done.handoffDate] !=
-                    NSOrderedAscending) {
-                LCUpdaterRecordInstalledReleaseAlias(
-                    done.bundleIdentifier, done.targetVersion,
-                    marker.installedVersion, marker.installedBuild);
-                break;
-            }
-        }
-    }
     // Retained records the marker already proves installed no
     // longer create ambiguity and are dropped below.
     NSSet<NSString *> *provenPaths = markers
         ? LCUpdaterHandoffPathsProvenInstalledByMarkers(allHandoffs,
                                                         markers)
         : [NSSet set];
+    // Record declared(tag) -> actual IPA version aliases only for
+    // strictly proven installs (actual version/build + success +
+    // date), keyed by installed bundle + source + declared
+    // version/build, once per handoff. Proven (not merely
+    // ambiguity-unique) so a confirmation observed after the
+    // protection/grace window still records (#32).
+    for (NSString *path in provenPaths) {
+        LCUpdaterInstallHandoff *done = _handoffs[path];
+        if (!done || done.aliasRecorded ||
+            !done.bundleIdentifier.length ||
+            !done.declaredVersion.length ||
+            !done.sourceKey.length) {
+            continue;
+        }
+        LCUpdaterRecordInstalledReleaseAlias(
+            done.bundleIdentifier, done.sourceKey,
+            done.declaredVersion, done.declaredBuild,
+            done.targetVersion, done.targetBuild);
+        done.aliasRecorded = YES;
+        changed = YES;
+    }
     for (NSString *path in [_handoffs.allKeys copy]) {
         LCUpdaterInstallHandoff *handoff = _handoffs[path];
         NSDate *expiry = handoff.protectionExpiry;
         BOOL expired = [expiry timeIntervalSinceDate:now] <= 0;
+        BOOL aliasPending = !handoff.aliasRecorded &&
+            handoff.sourceKey.length &&
+            handoff.declaredVersion.length &&
+            handoff.targetVersion.length &&
+            ([handoff.declaredVersion caseInsensitiveCompare:
+                handoff.targetVersion] != NSOrderedSame ||
+             (handoff.declaredBuild.length &&
+              ![handoff.declaredBuild isEqualToString:
+                  handoff.targetBuild ?: @""])) &&
+            [now timeIntervalSinceDate:handoff.handoffDate] <
+                7 * 24 * 60 * 60;
         if (!LCUpdaterPathIsContainedInDirectory(path, archiveDir, YES)) {
+            if (aliasPending &&
+                ![provenPaths containsObject:path]) {
+                // Archive gone (manual delete) but the install may
+                // still be confirmable from markers; keep the
+                // record solely for alias recording.
+                continue;
+            }
             [_handoffs removeObjectForKey:path];
             [self removeArchiveIndexForFileName:path.lastPathComponent];
             changed = YES;
@@ -1793,7 +1881,8 @@ willPerformHTTPRedirection:(NSHTTPURLResponse *)response
             // never retained past the protection window, and a
             // record whose target the marker proves installed is
             // dropped outright. Protection itself has expired.
-            BOOL retainForBackup = NO;
+            BOOL retainForBackup = aliasPending &&
+                ![provenPaths containsObject:path];
             if (![provenPaths containsObject:path] &&
                 handoff.bundleIdentifier.length) {
                 if ([backupLinkedPaths containsObject:path]) {
@@ -1924,18 +2013,32 @@ willPerformHTTPRedirection:(NSHTTPURLResponse *)response
                           [archiveDir stringByAppendingPathComponent:
                               record.updateFile])
                     : nil;
+                if (!record.actualTarget && updatePath.length) {
+                    // Legacy designation: forVersion was the
+                    // declared tag. Migrate once from the update
+                    // archive's actual identity (or fail closed
+                    // when unreadable) so confirmation is not
+                    // stranded by a tag/internal mismatch.
+                    LCUpdaterIPAInfo *info =
+                        LCUpdaterReadIPAInfo(updatePath);
+                    record.forVersion = info.version;
+                    record.forBuild = info.buildVersion;
+                    record.actualTarget = YES;
+                    if ([self writeBackupDesignations:remaining
+                                          forFileName:item.fileName]) {
+                        changed = YES;
+                    }
+                }
                 // Ambiguity for this record: another still-counted
                 // handoff for the bundle that could have produced
                 // the same marker (same or unknown target), or an
                 // unidentified one. A sibling flow to a different
                 // target version/build does not block this record.
                 BOOL ambiguous = NO;
-                BOOL anyBundleHandoff = NO;
                 for (LCUpdaterPendingHandoffSummary *summary in
                      ambiguityHandoffs) {
                     if (updatePath.length &&
                         [summary.path isEqualToString:updatePath]) {
-                        anyBundleHandoff = YES;
                         continue;
                     }
                     if (!summary.bundleIdentifier.length) {
@@ -1951,7 +2054,6 @@ willPerformHTTPRedirection:(NSHTTPURLResponse *)response
                         NSOrderedSame) {
                         continue;
                     }
-                    anyBundleHandoff = YES;
                     BOOL sameTarget =
                         !summary.targetVersion.length ||
                         !record.forVersion.length ||
@@ -1972,13 +2074,15 @@ willPerformHTTPRedirection:(NSHTTPURLResponse *)response
                 if (!confirmed && !ambiguous) {
                     // The handoff record is gone (released, decayed
                     // or unidentified) but the marker still proves
-                    // a successful install of the recorded target
-                    // at or after this record's handoff. A failed
-                    // signing never sets installationSucceeded, and
-                    // a different version/build never matches.
-                    // Without a recorded target this direct proof
-                    // needs a completely clear bundle.
-                    if (record.forVersion.length || !anyBundleHandoff) {
+                    // a successful install of the recorded ACTUAL
+                    // target at or after this record's handoff. A
+                    // failed signing never sets
+                    // installationSucceeded, and a different
+                    // version/build never matches. Without a
+                    // recorded actual target there is no direct
+                    // proof (fail closed).
+                    if (record.actualTarget &&
+                        record.forVersion.length) {
                         for (LCUpdaterInstalledAppMarker *marker in
                              markers) {
                             if (marker.installationSucceeded &&
@@ -2084,7 +2188,11 @@ willPerformHTTPRedirection:(NSHTTPURLResponse *)response
     BOOL handoffPending = NO;
     for (LCUpdaterInstallHandoff *handoff in [_handoffs allValues]) {
         if (handoff.completed ||
-            [handoff.protectionExpiry timeIntervalSinceDate:now] > 0) {
+            [handoff.protectionExpiry timeIntervalSinceDate:now] > 0 ||
+            (!handoff.aliasRecorded && handoff.sourceKey.length &&
+             handoff.declaredVersion.length &&
+             [now timeIntervalSinceDate:handoff.handoffDate] <
+                 7 * 24 * 60 * 60)) {
             handoffPending = YES;
             break;
         }

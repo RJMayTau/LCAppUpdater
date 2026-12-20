@@ -5165,7 +5165,8 @@ static void LCUpdaterPresentPersistedPendingOutcome(
                     beginInstallHandoffForPath:archivePath
                               bundleIdentifier:handoffBundle
                                  targetVersion:version
-                                   targetBuild:nil
+                                   targetBuild:record[@"declaredBuild"]
+                                     sourceKey:record[@"sourceKey"]
                                     backupPath:record[@"backupPath"]
                              backupDesignation:
                                  record[@"backupDesignation"]];
@@ -5607,6 +5608,7 @@ static void LCUpdaterDownloadThenInstallAttempt(
                                        bundleIdentifier:handoffBundle
                                           targetVersion:version.version
                                             targetBuild:version.buildVersion
+                                              sourceKey:LCUpdaterFallbackSourceKeyForVersion(version)
                                              backupPath:state.backupPath
                                       backupDesignation:state.backupDesignation];
                     LCUpdaterLog(@"Install handoff (downloaded): %@ %@ -> %@", finished.appName, finished.version, fileURL.lastPathComponent);
@@ -5698,7 +5700,11 @@ static void LCUpdaterDownloadThenInstallAttempt(
                                 @{@"archivePath": fileURL.path ?: @"",
                                   @"backupPath": state.backupPath ?: @"",
                                   @"backupDesignation":
-                                      state.backupDesignation ?: @""},
+                                      state.backupDesignation ?: @"",
+                                  @"sourceKey":
+                                      LCUpdaterFallbackSourceKeyForVersion(version),
+                                  @"declaredBuild":
+                                      version.buildVersion ?: @""},
                                 presentConfirm, ^{
                                 LCUpdaterReleaseFlowBackup(state);
                             });
@@ -5750,6 +5756,7 @@ static void LCUpdaterDownloadThenInstallAttempt(
                                bundleIdentifier:handoffBundle
                                   targetVersion:version.version
                                     targetBuild:version.buildVersion
+                                      sourceKey:LCUpdaterFallbackSourceKeyForVersion(version)
                                      backupPath:state.backupPath
                               backupDesignation:state.backupDesignation];
             LCUpdaterLog(@"Install handoff (archived): %@ %@ -> %@", appName, toVersion, archived.lastPathComponent);
@@ -5814,7 +5821,11 @@ static void LCUpdaterDownloadThenInstallAttempt(
                                           state.backupPath ?: @"",
                                       @"backupDesignation":
                                           state.backupDesignation
-                                              ?: @""},
+                                              ?: @"",
+                                      @"sourceKey":
+                                          LCUpdaterFallbackSourceKeyForVersion(version),
+                                      @"declaredBuild":
+                                          version.buildVersion ?: @""},
                                     presentArchivedConfirm, ^{
                                     LCUpdaterReleaseFlowBackup(state);
                                 });
@@ -5843,7 +5854,11 @@ static void LCUpdaterDownloadThenInstallAttempt(
                                 @{@"archivePath": archived.path ?: @"",
                                   @"backupPath": state.backupPath ?: @"",
                                   @"backupDesignation":
-                                      state.backupDesignation ?: @""},
+                                      state.backupDesignation ?: @"",
+                                  @"sourceKey":
+                                      LCUpdaterFallbackSourceKeyForVersion(version),
+                                  @"declaredBuild":
+                                      version.buildVersion ?: @""},
                                 presentArchivedConfirm, ^{
                                 LCUpdaterReleaseFlowBackup(state);
                             });
@@ -8986,8 +9001,10 @@ static LCUpdaterTargetResolution *LCUpdaterResolutionForSourceApp(LCSourceApp *a
     LCAppUpdateMatch *match = LCUpdaterMatchForBundleIdentifier(snapshot, app.bundleIdentifier);
     LCInstalledApp *installed = match.installed ?:
         LCUpdaterInstalledAppForBundleIdentifier(snapshot, app.bundleIdentifier);
-    return LCUpdaterResolveSourceTarget(LCUpdaterTargetSourceFromSourceApp(app),
-                                        installed.version, installed.buildVersion);
+    return LCUpdaterResolveSourceTargetForInstalledBundle(
+        LCUpdaterTargetSourceFromSourceApp(app),
+        installed.bundleIdentifier,
+        installed.version, installed.buildVersion);
 }
 
 static LCUpdaterTargetResolution *LCUpdaterResolutionForMatch(LCAppUpdateMatch *match) {
@@ -9024,7 +9041,7 @@ static LCUpdaterTargetResolution *LCUpdaterResolutionForSingleVersion(LCSourceVe
     candidate.downloadRejected = version.downloadRejected;
     candidate.originalVersion = version;
     source.candidates = @[candidate];
-    return LCUpdaterResolveSourceTarget(source, installed.version, installed.buildVersion);
+    return LCUpdaterResolveSourceTargetForInstalledBundle(source, installed.bundleIdentifier, installed.version, installed.buildVersion);
 }
 
 static NSString *LCUpdaterResolutionHeaderStatus(LCUpdaterTargetResolution *resolution,
@@ -9689,8 +9706,10 @@ typedef NS_ENUM(NSInteger, LCUpdaterVersionsSectionKind) {
     }
     _directSource = self.selectedSourceApp != nil;
     if (_directSource) {
-        _resolution = LCUpdaterResolveSourceTarget(LCUpdaterTargetSourceFromSourceApp(self.selectedSourceApp),
-                                                   _installed.version, _installed.buildVersion);
+        _resolution = LCUpdaterResolveSourceTargetForInstalledBundle(
+            LCUpdaterTargetSourceFromSourceApp(self.selectedSourceApp),
+            _installed.bundleIdentifier,
+            _installed.version, _installed.buildVersion);
     } else {
         _resolution = _match ? LCUpdaterResolutionForMatch(_match)
             : LCUpdaterResolveAggregateTarget(@[], _installed.version, _installed.buildVersion);
@@ -9823,8 +9842,9 @@ typedef NS_ENUM(NSInteger, LCUpdaterVersionsSectionKind) {
             }
             _versions = rebound.versions ?: @[];
             _directSource = YES;
-            _resolution = LCUpdaterResolveSourceTarget(
+            _resolution = LCUpdaterResolveSourceTargetForInstalledBundle(
                 LCUpdaterTargetSourceFromSourceApp(rebound),
+                _installed.bundleIdentifier,
                 _installed.version, _installed.buildVersion);
             if (rebound.iconURL) {
                 _iconURL = rebound.iconURL;
@@ -10053,8 +10073,9 @@ typedef NS_ENUM(NSInteger, LCUpdaterVersionsSectionKind) {
     self.selectedSourceApp = app;
     _versions = app.versions ?: @[];
     _directSource = YES;
-    _resolution = LCUpdaterResolveSourceTarget(
+    _resolution = LCUpdaterResolveSourceTargetForInstalledBundle(
         LCUpdaterTargetSourceFromSourceApp(app),
+        _installed.bundleIdentifier,
         _installed.version, _installed.buildVersion);
     if (app.iconURL) {
         _iconURL = app.iconURL;
@@ -11271,6 +11292,7 @@ static void LCUpdaterInstallArchivedIPA(
                                       targetVersion:archivedCleanVersion
                                           ?: archived.version
                                         targetBuild:archived.buildVersion
+                                          sourceKey:LCSafeString(entry[@"sourceKey"])
                                          backupPath:backupPath
                                   backupDesignation:backupDesignation];
                 LCUpdaterLog(@"Install handoff (archived%@): %@ %@ -> %@",
@@ -16013,8 +16035,9 @@ static NSString *LCUpdaterBrowseEntryStableKey(LCSourceApp *app) {
         for (LCSourceApp *member in group) {
             [sources addObject:LCUpdaterTargetSourceFromSourceApp(member)];
         }
-        resolution = LCUpdaterResolveAggregateTarget(
-            sources, installed.version, installed.buildVersion);
+        resolution = LCUpdaterResolveAggregateTargetForInstalledBundle(
+            sources, installed.bundleIdentifier,
+            installed.version, installed.buildVersion);
     } else {
         resolution = LCUpdaterResolutionForSourceApp(app, _snapshot);
     }
@@ -16539,8 +16562,9 @@ measuredSourceHeadsForCurrentSurfacesWithViewport:(CGFloat)viewport {
                 [sources addObject:LCUpdaterTargetSourceFromSourceApp(member)];
             }
             LCUpdaterTargetResolution *aggregate =
-                LCUpdaterResolveAggregateTarget(sources, installed.version,
-                                                installed.buildVersion);
+                LCUpdaterResolveAggregateTargetForInstalledBundle(
+                    sources, installed.bundleIdentifier,
+                    installed.version, installed.buildVersion);
             id original = aggregate.targetSource.originalSource;
             if ([original isKindOfClass:[LCSourceApp class]] &&
                 [group containsObject:original]) {

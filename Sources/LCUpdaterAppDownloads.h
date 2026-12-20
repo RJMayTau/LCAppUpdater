@@ -262,13 +262,26 @@ typedef NS_ENUM(NSInteger, LCUpdaterAppDownloadState) {
 /// protection lasts until this install is confirmed successful
 /// (then ordinary retention applies; keep 0 deletes the backup
 /// too). No backup/designation means no stamp — never the first
-/// flagged archive for the bundle. The target version/build are
-/// recorded on both the handoff and the backup so release/delete
-/// attribution can require an exact installed-marker match.
+/// flagged archive for the bundle. `targetVersion`/`targetBuild`
+/// are the source-DECLARED version/build; the manager reads the
+/// IPA's actual internal bundle/version/build from the archive
+/// and records those as the attribution target on both the
+/// handoff and the backup, so release/delete require an exact
+/// installed-marker match even when the declared tag differs
+/// (#32). Declared version/build + `sourceKey` ride separately
+/// for release-alias recording only. An unreadable IPA records
+/// no actual target and fails closed (no auto-delete/release).
 - (void)beginInstallHandoffForPath:(NSString *)path
                   bundleIdentifier:(nullable NSString *)bundleIdentifier
                      targetVersion:(nullable NSString *)targetVersion
                        targetBuild:(nullable NSString *)targetBuild
+                        backupPath:(nullable NSString *)backupPath
+                 backupDesignation:(nullable NSString *)backupDesignation;
+- (void)beginInstallHandoffForPath:(NSString *)path
+                  bundleIdentifier:(nullable NSString *)bundleIdentifier
+                     targetVersion:(nullable NSString *)targetVersion
+                       targetBuild:(nullable NSString *)targetBuild
+                         sourceKey:(nullable NSString *)sourceKey
                         backupPath:(nullable NSString *)backupPath
                  backupDesignation:(nullable NSString *)backupDesignation;
 /// Legacy alias with no target/backup attribution.

@@ -218,8 +218,14 @@ FOUNDATION_EXPORT BOOL LCUpdaterPreUpdateBackupDesignationExpired(
 @property (nonatomic, strong, nullable) NSDate *designatedSince;
 @property (nonatomic, strong, nullable) NSDate *handoffDate;
 @property (nonatomic, copy, nullable) NSString *updateFile;
+/// Before handoff: source-declared target version/build. After
+/// handoff stamping: the IPA's ACTUAL internal version/build
+/// (nil when unreadable), with `actualTarget` YES. Confirmation
+/// requires actualTarget + strict marker match; legacy records
+/// without it are migrated from the update archive once.
 @property (nonatomic, copy, nullable) NSString *forVersion;
 @property (nonatomic, copy, nullable) NSString *forBuild;
+@property (nonatomic, assign) BOOL actualTarget;
 + (instancetype)designationWithToken:(NSString *)token
                      designatedSince:(nullable NSDate *)designatedSince
                           forVersion:(nullable NSString *)forVersion

@@ -4043,7 +4043,7 @@ static NSString * const kSourceHealthDefaultsKey =
             [targetSources addObject:LCUpdaterTargetSourceFromSourceApp(sourceApp)];
         }
         LCUpdaterTargetResolution *resolution =
-            LCUpdaterResolveAggregateTarget(targetSources, app.version, app.buildVersion);
+            LCUpdaterResolveAggregateTargetForInstalledBundle(targetSources, app.bundleIdentifier, app.version, app.buildVersion);
         LCSourceVersion *bestLatest =
             [resolution.targetCandidate.originalVersion isKindOfClass:[LCSourceVersion class]]
             ? (LCSourceVersion *)resolution.targetCandidate.originalVersion

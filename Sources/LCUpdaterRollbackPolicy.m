@@ -539,6 +539,9 @@ static NSString *LCUpdaterBackupStringFromValue(id value,
     if (self.forBuild.length) {
         dict[@"forBuild"] = self.forBuild;
     }
+    if (self.actualTarget) {
+        dict[@"actualTarget"] = @YES;
+    }
     return [dict copy];
 }
 @end
@@ -580,6 +583,8 @@ LCUpdaterBackupDesignationsFromIndexEntry(NSDictionary *entry) {
                                          dict[@"forVersion"], NO)
                             forBuild:LCUpdaterBackupStringFromValue(
                                          dict[@"forBuild"], NO)];
+            record.actualTarget =
+                [dict[@"actualTarget"] boolValue];
             record.handoffDate =
                 LCUpdaterBackupDateFromValue(dict[@"handoff"]);
             record.updateFile =
