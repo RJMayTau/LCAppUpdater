@@ -27,6 +27,7 @@
 #import "LCUpdaterBackgroundDownloadPolicy.h"
 #import "LCUpdaterPresentationPolicy.h"
 #import "LCUpdaterRingPolicy.h"
+#import "LCUpdaterSwipeSwitchPolicy.h"
 #import "LCUpdaterTweakConflictPolicy.h"
 #import "LCUpdaterRollbackPolicy.h"
 #import "LCUpdaterStoragePolicy.h"
@@ -1881,6 +1882,24 @@ static void LCUpdaterLightHaptic(void) {
         UIImpactFeedbackGenerator *gen = [[UIImpactFeedbackGenerator alloc] initWithStyle:UIImpactFeedbackStyleLight];
         [gen prepare];
         [gen impactOccurred];
+    }
+}
+/// Left/right flicks on the list/grid switch pill selection
+/// (Sources: All + each source; Installed: status filters).
+/// UISwipeGestureRecognizer only fires on a clear horizontal
+/// flick, so vertical scrolling, the collapsing header and
+/// search are untouched. On Installed a quick flick switches
+/// filter; row swipe actions remain reachable by drag-and-hold.
+/// Touches are cancelled on recognition so the flick never
+/// also taps a row.
+static void LCUpdaterInstallSwipeSwitch(UIView *view, id target, SEL action) {
+    for (NSNumber *direction in @[@(UISwipeGestureRecognizerDirectionLeft),
+                                  @(UISwipeGestureRecognizerDirectionRight)]) {
+        UISwipeGestureRecognizer *swipe = [[UISwipeGestureRecognizer alloc]
+            initWithTarget:target action:action];
+        swipe.direction = (UISwipeGestureRecognizerDirection)direction.unsignedIntegerValue;
+        swipe.cancelsTouchesInView = YES;
+        [view addGestureRecognizer:swipe];
     }
 }
 static void LCUpdaterNotifyHaptic(BOOL success) {
@@ -12617,6 +12636,8 @@ static void LCUpdaterApplySearchSuggestions(UISearchController *search) {
     [_collectionRefresh addTarget:self action:@selector(manualRefresh) forControlEvents:UIControlEventValueChanged];
     _collectionView.refreshControl = _collectionRefresh;
     [self.view addSubview:_collectionView];
+    LCUpdaterInstallSwipeSwitch(_tableView, self, @selector(handleSwipeSwitch:));
+    LCUpdaterInstallSwipeSwitch(_collectionView, self, @selector(handleSwipeSwitch:));
 
     UILayoutGuide *safe = self.view.safeAreaLayoutGuide;
     [NSLayoutConstraint activateConstraints:@[
@@ -12903,6 +12924,19 @@ static void LCUpdaterApplySearchSuggestions(UISearchController *search) {
         return;
     }
     [self selectFilter:LCUpdaterInstalledFilterUpdates];
+}
+- (void)handleSwipeSwitch:(UISwipeGestureRecognizer *)swipe {
+    NSInteger step = swipe.direction == UISwipeGestureRecognizerDirectionLeft ? 1 : -1;
+    NSInteger next = LCUpdaterSwipeSwitchNextIndex(_filter, 4, step);
+    if (next == _filter) {
+        return;
+    }
+    [_topCollapser expandAnimated:YES];
+    [UIView transitionWithView:_tableView.hidden ? _collectionView : _tableView
+                      duration:0.2
+                       options:UIViewAnimationOptionTransitionCrossDissolve
+                    animations:^{ [self selectFilter:(LCUpdaterInstalledFilter)next]; }
+                    completion:nil];
 }
 - (void)refreshNavigationButtons {
     NSMutableArray<UIBarButtonItem *> *items = [NSMutableArray arrayWithObject:
@@ -15611,6 +15645,8 @@ static NSString *LCUpdaterBrowseEntryStableKey(LCSourceApp *app) {
     [_collectionRefresh addTarget:self action:@selector(manualRefresh) forControlEvents:UIControlEventValueChanged];
     _collectionView.refreshControl = _collectionRefresh;
     [self.view addSubview:_collectionView];
+    LCUpdaterInstallSwipeSwitch(_tableView, self, @selector(handleSwipeSwitch:));
+    LCUpdaterInstallSwipeSwitch(_collectionView, self, @selector(handleSwipeSwitch:));
 
     UILayoutGuide *safe = self.view.safeAreaLayoutGuide;
     [NSLayoutConstraint activateConstraints:@[
@@ -16287,6 +16323,32 @@ measuredSourceHeadsForCurrentSurfacesWithViewport:(CGFloat)viewport {
 - (void)scrollSelectedPillIntoViewAnimated:(BOOL)animated {
     UIButton *button = _selectedSourceKey.length ? _pillButtons[_selectedSourceKey] : _allPillButton;
     [self scrollPillButtonIntoView:button animated:animated];
+}
+
+- (void)handleSwipeSwitch:(UISwipeGestureRecognizer *)swipe {
+    NSMutableArray<NSString *> *rawKeys = [NSMutableArray array];
+    for (LCSourceStatus *status in _sources) {
+        [rawKeys addObject:LCUpdaterSourceKeyForStatus(status) ?: @""];
+    }
+    // All (nil) plus unique non-empty source keys; duplicates or
+    // unkeyable sources are skipped so cycling can never trap.
+    NSArray<NSString *> *sourceKeys = LCUpdaterSwipeSwitchUniqueKeys(rawKeys);
+    NSInteger count = (NSInteger)sourceKeys.count + 1;
+    NSInteger found = _selectedSourceKey.length
+        ? (NSInteger)[sourceKeys indexOfObject:_selectedSourceKey] : NSNotFound;
+    NSInteger current = found == NSNotFound ? 0 : found + 1;
+    NSInteger step = swipe.direction == UISwipeGestureRecognizerDirectionLeft ? 1 : -1;
+    NSInteger next = LCUpdaterSwipeSwitchNextIndex(current, count, step);
+    if (next == current) {
+        return;
+    }
+    NSString *key = next == 0 ? nil : sourceKeys[next - 1];
+    [_topCollapser expandAnimated:YES];
+    [UIView transitionWithView:_tableView.hidden ? _collectionView : _tableView
+                      duration:0.2
+                       options:UIViewAnimationOptionTransitionCrossDissolve
+                    animations:^{ [self selectSourceKey:key scrollToButton:nil]; }
+                    completion:nil];
 }
 
 - (void)scrollPillButtonIntoView:(UIButton *)button animated:(BOOL)animated {

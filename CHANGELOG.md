@@ -9,6 +9,14 @@ Chinese, kept in the language they were originally written in.
 ## Unreleased (development) / 未发布（开发版）
 
 - Latest stable release: 1.5.23.
+- **1.5.24-beta.10** — EN: Swipe left/right on the Sources
+  and Installed lists to switch pills (All + each source /
+  status filters), wrapping at both ends; the pill bar
+  scrolls to the selection; a quick flick switches, Installed
+  row swipe actions remain on drag-and-hold. 中文：源/已安装
+  页面左右滑切换胶囊（全部+各源 / 状态筛选），两端循环，
+  胶囊栏自动滚到选中项；快速滑动切换，已安装行滑动操作
+  改为拖住触发。
 - **1.5.24-beta.9** — EN: Tweak downloads and updates now use
   the same progress ring as app downloads (indeterminate
   quarter arc starting at 12 o'clock) instead of a spinner;

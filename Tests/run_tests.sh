@@ -322,3 +322,10 @@ xcrun clang -fobjc-arc -framework Foundation -I "$ROOT/Sources" \
   "$ROOT/Tests/LCUpdaterTweakConflictPolicyTests.m" \
   -o "$TWEAK_CONFLICT_OUT"
 "$TWEAK_CONFLICT_OUT"
+
+SWIPE_SWITCH_OUT="${TMPDIR:-/tmp}/lcappupdater-swipe-switch-policy-tests"
+xcrun clang -fobjc-arc -framework Foundation -I "$ROOT/Sources" \
+  "$ROOT/Sources/LCUpdaterSwipeSwitchPolicy.m" \
+  "$ROOT/Tests/LCUpdaterSwipeSwitchPolicyTests.m" \
+  -o "$SWIPE_SWITCH_OUT"
+"$SWIPE_SWITCH_OUT"
