@@ -764,6 +764,8 @@ static NSError *LCUpdaterDownloadCancelledError(void); // defined with the deleg
 - (void)sweepArchiveIndexFingerprintsOnQueue;
 @end
 
+static const char LCUpdaterAppDownloadsQueueSpecificKey;
+
 @implementation LCUpdaterAppDownloadManager
 
 + (instancetype)sharedManager {
@@ -779,6 +781,9 @@ static NSError *LCUpdaterDownloadCancelledError(void); // defined with the deleg
     self = [super init];
     if (self) {
         _queue = dispatch_queue_create("com.lcappupdater.appdownloads", DISPATCH_QUEUE_SERIAL);
+        dispatch_queue_set_specific(_queue,
+            &LCUpdaterAppDownloadsQueueSpecificKey,
+            (__bridge void *)self, NULL);
         _downloads = [NSMutableArray array];
         _byURL = [NSMutableDictionary dictionary];
         _byTask = [NSMutableDictionary dictionary];
@@ -911,6 +916,7 @@ static BOOL LCUpdaterIndexEntryFingerprintMatches(
 /// adopt the current fingerprint once, unless the recorded
 /// actual size already proves the bytes changed.
 - (void)sweepArchiveIndexFingerprintsOnQueue {
+    BOOL droppedVisibleState = NO;
     NSString *archiveDir = [self archiveDirectory];
     for (id item in [self.archiveStore indexEntries]) {
         NSDictionary *entry = LCSafeDictionary(item);
@@ -952,6 +958,7 @@ static BOOL LCUpdaterIndexEntryFingerprintMatches(
                     [_handoffs removeObjectForKey:key];
                 }
                 [self removeArchiveIndexForFileName:fileName];
+                droppedVisibleState = YES;
                 LCUpdaterLog(@"Archive index dropped (%@): %@",
                              fingerprint ? @"file replaced externally"
                                          : @"file missing",
@@ -974,10 +981,18 @@ static BOOL LCUpdaterIndexEntryFingerprintMatches(
             !LCUpdaterIndexEntryFingerprintMatches(
                 handoff.fileFingerprint, fingerprint)) {
             [_handoffs removeObjectForKey:path];
+            droppedVisibleState = YES;
             LCUpdaterLog(@"Install handoff dropped "
                          @"(file replaced externally): %@",
                          path.lastPathComponent);
         }
+    }
+    if (droppedVisibleState) {
+        // An externally deleted/replaced archive changes what
+        // Downloads shows (row, backup flag, protection): post
+        // the structural change so the list refreshes instead
+        // of keeping the stale row until an unrelated change.
+        [self postChangeNotification];
     }
 }
 
@@ -990,6 +1005,10 @@ static BOOL LCUpdaterIndexEntryFingerprintMatches(
 /// file was deleted.
 - (BOOL)reevaluateBackupRetentionForFileName:(NSString *)fileName
                                         path:(NSString *)path {
+    // Retention may delete this file on the index's say-so:
+    // sweep first so an externally replaced file never
+    // inherits the old entry's delete-pending/designation.
+    [self sweepArchiveIndexFingerprintsOnQueue];
     NSDictionary *entry =
         [self.archiveStore indexEntryForFileName:fileName];
     if (!entry) {
@@ -1771,6 +1790,11 @@ willPerformHTTPRedirection:(NSHTTPURLResponse *)response
     __block BOOL protectedFlag = NO;
     __block NSString *designation = nil;
     dispatch_sync(_queue, ^{
+        // Sweep before reading candidates or writing a
+        // designation: an externally replaced file must not
+        // inherit (or be newly stamped under) the old entry's
+        // identity/designation state.
+        [self sweepArchiveIndexFingerprintsOnQueue];
         NSArray<LCUpdaterArchivedIPA *> *archives = [self scanArchivedIPAs];
         NSArray<LCUpdaterRollbackArchiveCandidate *> *candidates =
             LCUpdaterOrderedPreUpdateBackupCandidates(
@@ -1868,6 +1892,10 @@ willPerformHTTPRedirection:(NSHTTPURLResponse *)response
     }
     NSString *key = LCUpdaterArchivePathKey(path);
     dispatch_async(_queue, ^{
+        // Sweep first: releasing (and the retention delete it
+        // may trigger) must act on the file the index actually
+        // describes, not an externally replaced namesake.
+        [self sweepArchiveIndexFingerprintsOnQueue];
         NSDictionary *entry = [self.archiveStore
             indexEntryForFileName:key.lastPathComponent];
         NSArray<LCUpdaterBackupDesignation *> *designations =
@@ -1883,7 +1911,10 @@ willPerformHTTPRedirection:(NSHTTPURLResponse *)response
             // Not this flow's record, or this flow already handed
             // off (reconciliation owns release after confirmed
             // success). Another flow's handoff never blocks
-            // releasing this flow's own unhanded record.
+            // releasing this flow's own unhanded record. Still
+            // schedule reconciliation: a deferred delete-pending
+            // retry must keep its timer either way.
+            [self reconcileInstallHandoffs];
             return;
         }
         NSArray<LCUpdaterBackupDesignation *> *remaining =
@@ -1907,6 +1938,11 @@ willPerformHTTPRedirection:(NSHTTPURLResponse *)response
             }
             [self postChangeNotification];
         }
+        // A deferred retention delete (busy / handoff-blocked),
+        // a sibling designation, or a dormant delete-pending
+        // all still owe work: reconcile so the retry timer is
+        // (re)scheduled instead of stranding the archive.
+        [self reconcileInstallHandoffs];
     });
 }
 
@@ -2218,7 +2254,13 @@ willPerformHTTPRedirection:(NSHTTPURLResponse *)response
     // never make the handoff appear newer than an immediately finished install.
     handoff.handoffDate = [NSDate date];
     handoff.completed = NO;
-    dispatch_async(_queue, ^{
+    NSDate *flowHandoffDate = handoff.handoffDate;
+    // Persist synchronously before returning: callers trigger
+    // the install immediately after this call, and a queued
+    // async record could be lost to queue delay + process
+    // death, stranding alias/backup attribution. (Already on
+    // the queue: run inline instead of deadlocking.)
+    void (^recordHandoff)(void) = ^{
         // A fresh install flow supersedes any dormant
         // confirmed-install delete-pending from an earlier
         // flow: if this install fails, the archive stays for
@@ -2234,6 +2276,80 @@ willPerformHTTPRedirection:(NSHTTPURLResponse *)response
             if (info.bundleIdentifier.length) {
                 handoff.bundleIdentifier = info.bundleIdentifier;
             }
+        }
+        // Same-path second handoff while the first is still
+        // unfinished (reinstall, protect-from-pruning, another
+        // flow): merge instead of overwriting, so the earliest
+        // attribution facts survive — alias declared/source/
+        // asset identity not yet recorded, the backup link,
+        // and the original handoff instant markers are judged
+        // against. A fingerprint mismatch means the bytes at
+        // this path changed: the old record describes a
+        // different file and must not merge.
+        LCUpdaterInstallHandoff *existing = self->_handoffs[key];
+        BOOL existingSameFile = existing &&
+            (!existing.fileFingerprint.count ||
+             !handoff.fileFingerprint ||
+             LCUpdaterIndexEntryFingerprintMatches(
+                 existing.fileFingerprint,
+                 handoff.fileFingerprint));
+        if (existing && !existing.completed && existingSameFile) {
+            if ([existing.handoffDate
+                    compare:handoff.handoffDate] ==
+                NSOrderedAscending) {
+                handoff.handoffDate = existing.handoffDate;
+            }
+            if (!handoff.bundleIdentifier.length) {
+                handoff.bundleIdentifier =
+                    existing.bundleIdentifier;
+            }
+            if (!handoff.targetVersion.length) {
+                handoff.targetVersion = existing.targetVersion;
+                handoff.targetBuild = existing.targetBuild;
+            }
+            BOOL existingAliasPending = !existing.aliasRecorded &&
+                existing.declaredVersion.length &&
+                existing.sourceKey.length &&
+                existing.assetKey.length;
+            if (existingAliasPending) {
+                handoff.declaredVersion = existing.declaredVersion;
+                handoff.declaredBuild = existing.declaredBuild;
+                handoff.sourceKey = existing.sourceKey;
+                handoff.assetKey = existing.assetKey;
+                handoff.aliasRecorded = NO;
+            } else if (existing.aliasRecorded &&
+                       [existing.declaredVersion
+                           isEqualToString:
+                               handoff.declaredVersion ?: @""] &&
+                       [existing.sourceKey
+                           isEqualToString:
+                               handoff.sourceKey ?: @""] &&
+                       [existing.assetKey
+                           isEqualToString:
+                               handoff.assetKey ?: @""]) {
+                handoff.aliasRecorded = YES;
+            }
+            if (existing.backupFile.length &&
+                (!handoff.backupFile.length ||
+                 existing.backupDesignation.length)) {
+                // Earliest backup link wins the single handoff
+                // slot; this flow's own designation record is
+                // still stamped below and reconciles on its
+                // own recorded target.
+                if (!handoff.backupFile.length ||
+                    ![existing.backupFile
+                        isEqualToString:handoff.backupFile] ||
+                    ![existing.backupDesignation ?: @""
+                        isEqualToString:
+                            handoff.backupDesignation ?: @""]) {
+                    handoff.backupFile = existing.backupFile;
+                    handoff.backupDesignation =
+                        existing.backupDesignation;
+                }
+            }
+            LCUpdaterLog(@"Install handoff merged with "
+                         @"unfinished same-path handoff: %@",
+                         key.lastPathComponent);
         }
         self->_handoffs[key] = handoff;
         self->_lastMarkerScanDate = nil;
@@ -2258,7 +2374,11 @@ willPerformHTTPRedirection:(NSHTTPURLResponse *)response
                     if ([record.token
                             isEqualToString:backupDesignation] &&
                         !record.handoffDate) {
-                        record.handoffDate = handoff.handoffDate;
+                        // This flow's own instant, not a merged
+                        // earlier handoff's: the designation
+                        // confirms against markers from when
+                        // this install was actually handed off.
+                        record.handoffDate = flowHandoffDate;
                         record.updateFile = key.lastPathComponent;
                         // Actual target only; unreadable IPA
                         // clears the declared values so direct
@@ -2289,7 +2409,14 @@ willPerformHTTPRedirection:(NSHTTPURLResponse *)response
         self->_desiredReconcileInterval =
             LCUpdaterReconcileTimerInterval;
         [self syncReconcileTimerForPending:YES];
-    });
+    };
+    if (dispatch_get_specific(
+            &LCUpdaterAppDownloadsQueueSpecificKey) ==
+        (__bridge void *)self) {
+        recordHandoff();
+    } else {
+        dispatch_sync(_queue, recordHandoff);
+    }
 }
 
 - (void)protectPathFromPruning:(NSString *)path {
@@ -2685,6 +2812,7 @@ willPerformHTTPRedirection:(NSHTTPURLResponse *)response
     }
     for (NSString *path in [_handoffs.allKeys copy]) {
         LCUpdaterInstallHandoff *handoff = _handoffs[path];
+        BOOL wasAmbiguousFinished = handoff.ambiguousFinished;
         NSDate *expiry = handoff.protectionExpiry;
         BOOL expired = [expiry timeIntervalSinceDate:now] <= 0;
         // Alias-eligible until the attribution window ends —
@@ -2750,6 +2878,19 @@ willPerformHTTPRedirection:(NSHTTPURLResponse *)response
                 [provenPaths containsObject:path] &&
                 ![autoDeletePaths containsObject:path];
             if (ambiguousNow != handoff.ambiguousFinished) {
+                if (wasAmbiguousFinished && !ambiguousNow &&
+                    keep > 0 &&
+                    [finishedPaths containsObject:path] &&
+                    [provenPaths containsObject:path]) {
+                    // Keep count raised above 0: the ambiguous
+                    // keep-0 retry state ends, but the proven
+                    // install must not be forgotten — record
+                    // delete-pending so lowering keep back to
+                    // 0 still deletes this archive.
+                    [self setBackupDeletePending:YES
+                                     forFileName:
+                                         path.lastPathComponent];
+                }
                 handoff.ambiguousFinished = ambiguousNow;
                 changed = YES;
                 if (ambiguousNow) {
@@ -2818,6 +2959,14 @@ willPerformHTTPRedirection:(NSHTTPURLResponse *)response
                 finalScanPending,
                 ambiguousRetain);
             if (!retain) {
+                if (wasAmbiguousFinished && keep > 0) {
+                    // Same keep-raise preservation as above,
+                    // reached via expiry before a marker scan
+                    // could clear the flag.
+                    [self setBackupDeletePending:YES
+                                     forFileName:
+                                         path.lastPathComponent];
+                }
                 [_handoffs removeObjectForKey:path];
                 changed = YES;
                 LCUpdaterLog(@"Install handoff protection expired: %@",
@@ -2847,7 +2996,8 @@ willPerformHTTPRedirection:(NSHTTPURLResponse *)response
                 // archive when signing failed or the keep count is
                 // non-zero. A proven success records delete-pending
                 // so lowering keep to 0 later still deletes it.
-                if ([succeededPaths containsObject:path]) {
+                if ([succeededPaths containsObject:path] ||
+                    (wasAmbiguousFinished && keep > 0)) {
                     [self setBackupDeletePending:YES
                                      forFileName:path.lastPathComponent];
                 }
@@ -2867,6 +3017,12 @@ willPerformHTTPRedirection:(NSHTTPURLResponse *)response
                     handoff.deleteAttempts);
         if (!LCUpdaterShouldAutoDeleteAfterInstall(keep, handoff.completed, recentlyAttempted)) {
             if (keep > 0) {
+                // Completed = proven install awaiting its
+                // keep-0 delete. Raising keep releases the
+                // handoff but must preserve delete-pending,
+                // or lowering keep back to 0 strands it.
+                [self setBackupDeletePending:YES
+                                 forFileName:path.lastPathComponent];
                 [_handoffs removeObjectForKey:path];
                 changed = YES;
                 LCUpdaterLog(@"Install handoff released (retaining %lu): %@", (unsigned long)keep, path.lastPathComponent);
@@ -2914,6 +3070,15 @@ willPerformHTTPRedirection:(NSHTTPURLResponse *)response
             } else {
                 if (failure == LCUpdaterArchiveDeleteFailureNotFound) {
                     [self removeArchiveIndexForFileName:path.lastPathComponent];
+                } else {
+                    // Retry bound exhausted: hand the owed
+                    // delete to delete-pending so reconcile
+                    // retention keeps retrying instead of
+                    // stranding the archive at keep 0 with
+                    // no record left.
+                    [self setBackupDeletePending:YES
+                                     forFileName:
+                                         path.lastPathComponent];
                 }
                 [_handoffs removeObjectForKey:path];
                 changed = YES;
@@ -3232,6 +3397,31 @@ willPerformHTTPRedirection:(NSHTTPURLResponse *)response
             }
         } else {
             changed = YES;
+        }
+    }
+    if (keep == 0 && !backupPending) {
+        // Delete-pending owed as of THIS round — a confirmed
+        // backup whose designation just cleared to remaining
+        // @[] with the delete deferred, an exhausted auto-
+        // delete, a keep-raise preservation — was not in the
+        // deletePendingBackups list built at round start, so
+        // nothing above kept the timer alive for its retry.
+        // Re-read the index: any surviving delete-pending on a
+        // present file keeps reconciliation scheduled.
+        NSDictionary<NSString *, NSDictionary *> *index =
+            [self archiveIndexByFileName];
+        for (NSString *fileName in index) {
+            if (!LCUpdaterIndexEntryBackupDeletePending(
+                    index[fileName])) {
+                continue;
+            }
+            NSString *path = [archiveDir
+                stringByAppendingPathComponent:fileName];
+            if (LCUpdaterPathIsContainedInDirectory(
+                    path, archiveDir, YES)) {
+                backupPending = YES;
+                break;
+            }
         }
     }
     if (changed) {
@@ -4892,6 +5082,10 @@ didCompleteWithError:(nullable NSError *)error {
 /// same display name are different apps; unindexed files fall back to
 /// the parsed display name. Must be called on _queue.
 - (void)pruneArchivesExceptPath:(nullable NSString *)exceptPath {
+    // Retention deletes on index/handoff protection state:
+    // sweep first so replaced files neither inherit
+    // protection nor a delete-pending they never earned.
+    [self sweepArchiveIndexFingerprintsOnQueue];
     NSUInteger keep = LCUpdaterAppArchiveKeepCount();
     NSArray<LCUpdaterArchivedIPA *> *all = [self scanArchivedIPAs]; // newest first
     NSMutableArray<LCUpdaterArchivePlanEntry *> *entries = [NSMutableArray arrayWithCapacity:all.count];
@@ -4946,8 +5140,12 @@ didCompleteWithError:(nullable NSError *)error {
 
 - (void)pruneArchivesNow {
     dispatch_async(_queue, ^{
-        [self reconcileInstallHandoffsOnQueueForce:YES];
+        // Keep the reconcile timer scheduled for any deferred
+        // backup/delete-pending retry this round still owes;
+        // discarding the pending result stranded it.
+        BOOL pending = [self reconcileInstallHandoffsOnQueueForce:YES];
         [self pruneArchivesExceptPath:nil];
+        [self syncReconcileTimerForPending:pending];
         [self postChangeNotification];
     });
 }
@@ -4971,7 +5169,8 @@ didCompleteWithError:(nullable NSError *)error {
     dispatch_async(_queue, ^{
         NSString *archiveDir = [self archiveDirectory];
         BOOL existedBefore = LCUpdaterPathIsContainedInDirectory(key, archiveDir, YES);
-        [self reconcileInstallHandoffsOnQueueForce:YES];
+        BOOL pending = [self reconcileInstallHandoffsOnQueueForce:YES];
+        [self syncReconcileTimerForPending:pending];
         NSError *result = nil;
         BOOL changed = NO;
         LCUpdaterInstallHandoff *handoff = _handoffs[key];
@@ -5131,7 +5330,8 @@ didCompleteWithError:(nullable NSError *)error {
 
 - (void)clearAllArchivesWithCompletion:(nullable void (^)(NSUInteger deletedCount, NSArray<NSString *> *skippedMessages))completion {
     dispatch_async(_queue, ^{
-        [self reconcileInstallHandoffsOnQueueForce:YES];
+        BOOL pending = [self reconcileInstallHandoffsOnQueueForce:YES];
+        [self syncReconcileTimerForPending:pending];
         NSString *archiveDir = [self archiveDirectory];
         NSDate *now = [NSDate date];
         NSUInteger deleted = 0;

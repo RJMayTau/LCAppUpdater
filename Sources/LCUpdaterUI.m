@@ -5228,6 +5228,134 @@ static void LCUpdaterApplyPostDownloadBackup(
     }
 }
 
+/// Current installed app for a bundle, re-scanned from disk
+/// (not the possibly stale snapshot): a background outcome can
+/// present up to 24h after the flow captured its from-version.
+static LCInstalledApp *LCUpdaterCurrentInstalledApp(
+    NSString *bundleIdentifier) {
+    if (!bundleIdentifier.length) {
+        return nil;
+    }
+    for (LCInstalledApp *installed in
+         [[LCUpdaterService sharedService] scanInstalledApps]) {
+        if ([installed.bundleIdentifier
+                caseInsensitiveCompare:bundleIdentifier] ==
+            NSOrderedSame) {
+            return installed;
+        }
+    }
+    return nil;
+}
+static NSString *LCUpdaterCurrentInstalledVersion(
+    LCInstalledApp *installed) {
+    NSString *version = installed.version;
+    return version.length &&
+            ![version isEqualToString:@"Unknown"]
+        ? version : nil;
+}
+
+/// Re-judge a flow against the CURRENT installed version/build
+/// at confirm presentation (#32): the captured from-version
+/// may be up to 24h stale (background outcome), and the
+/// direction-crossing strict check, rollback judgement and
+/// backup relevance must use what is installed now. Unchanged
+/// installed state keeps the existing backup handling; a
+/// changed one releases the now-irrelevant backup, prepares a
+/// fresh one for the current version when the actual IPA
+/// replaces it, and recomputes rollback/strict inputs.
+static void LCUpdaterRefreshFlowInstalledState(
+    LCUpdaterDownloadFallbackState *state,
+    NSString *bundleIdentifier,
+    NSString *actualVersion, NSString *actualBuild,
+    NSString *excludingPath) {
+    if (!bundleIdentifier.length) {
+        LCUpdaterRefreshFlowBackupStatus(state);
+        return;
+    }
+    LCInstalledApp *installed =
+        LCUpdaterCurrentInstalledApp(bundleIdentifier);
+    NSString *currentVersion =
+        LCUpdaterCurrentInstalledVersion(installed);
+    if (installed && !currentVersion.length) {
+        // Installed but version unreadable: cannot re-judge,
+        // keep the captured facts rather than treating the
+        // app as uninstalled and dropping strictness/backup.
+        LCUpdaterRefreshFlowBackupStatus(state);
+        return;
+    }
+    NSString *currentBuild = installed.buildVersion.length
+        ? installed.buildVersion : nil;
+    BOOL sameVersion =
+        (currentVersion == state.fromVersion) ||
+        [currentVersion isEqualToString:state.fromVersion ?: @""];
+    BOOL sameBuild =
+        (currentBuild == state.fromBuildVersion) ||
+        [currentBuild isEqualToString:
+            state.fromBuildVersion ?: @""];
+    if (sameVersion && sameBuild) {
+        LCUpdaterRefreshFlowBackupStatus(state);
+        return;
+    }
+    LCUpdaterLog(@"Installed version changed before confirm "
+                 @"(%@ %@ -> %@ %@); re-judging direction/backup",
+                 bundleIdentifier,
+                 state.fromVersion ?: @"none",
+                 currentVersion ?: @"none",
+                 currentBuild ?: @"");
+    if (state.backupPath.length && !state.backupHandedOff) {
+        LCUpdaterReleaseFlowBackup(state);
+    }
+    state.fromVersion = currentVersion;
+    state.fromBuildVersion = currentBuild;
+    state.backupPath = nil;
+    state.backupDesignation = nil;
+    state.backupSpeculative = NO;
+    state.backupStatus = nil;
+    state.backupStatusWarning = NO;
+    NSString *targetVersion = actualVersion.length
+        ? actualVersion : state.originalVersion;
+    NSString *targetBuild = actualVersion.length
+        ? actualBuild : state.originalBuildVersion;
+    state.isRollbackDownload = currentVersion.length &&
+        targetVersion.length &&
+        LCUpdaterArchiveVersionBuildIsRollback(
+            targetVersion, targetBuild,
+            currentVersion, currentBuild);
+    if (currentVersion.length && targetVersion.length &&
+        LCUpdaterInstallReplacesInstalledVersionBuild(
+            currentVersion, currentBuild,
+            targetVersion, targetBuild)) {
+        BOOL backupProtected = NO;
+        NSString *backupDesignation = nil;
+        LCUpdaterArchivedIPA *backup =
+            [[LCUpdaterAppDownloadManager sharedManager]
+                preparePreUpdateBackupForBundleIdentifier:
+                    bundleIdentifier
+                                           currentVersion:
+                                               currentVersion
+                                             currentBuild:
+                                                 currentBuild
+                                            targetVersion:
+                                                targetVersion
+                                              targetBuild:
+                                                  targetBuild
+                                            excludingPath:
+                                                excludingPath
+                                             outProtected:
+                                                 &backupProtected
+                                         outDesignation:
+                                             &backupDesignation];
+        state.backupPath =
+            backupProtected ? backup.filePath : nil;
+        state.backupDesignation =
+            backupProtected ? backupDesignation : nil;
+        BOOL warning = NO;
+        state.backupStatus = LCUpdaterBackupStatusText(
+            backup, backupProtected, currentVersion, &warning);
+        state.backupStatusWarning = warning;
+    }
+}
+
 /// Pending background-download outcomes, keyed by notification
 /// identifier: [presentBlock, discardBlock, token, createdAt].
 /// A backgrounded download's confirm/error card presents only on
@@ -5313,22 +5441,68 @@ static void LCUpdaterPresentPersistedPendingOutcome(
     UIViewController *host = LCUpdaterHostTopViewController();
     if (success && [archivePath isKindOfClass:[NSString class]] &&
         [[NSFileManager defaultManager] fileExistsAtPath:archivePath]) {
-        // Reconstructed confirm keeps the original identity
-        // facts: installed from-version/build for the direction
-        // check, declared version/build (not the display
-        // string) for the mismatch verdict, and backup/rollback
-        // strictness — process death must not downgrade a
-        // strict install to warn-and-allow.
+        // Reconstructed confirm: declared version/build (not
+        // the display string) for the mismatch verdict, and
+        // backup/rollback strictness re-judged against the
+        // CURRENT installed version/build (#32) — the record
+        // may be up to 24h old, so its persisted from-version
+        // must not drive the direction-crossing strict check
+        // or claim a backup of a version no longer installed.
+        // Process death must not downgrade a strict install
+        // to warn-and-allow either: with no actual identity
+        // to re-judge from, persisted strictness stands.
         NSString *fromVersion =
             LCUpdaterPendingOutcomeFromVersion(record);
+        NSString *fromBuild =
+            LCUpdaterPendingOutcomeFromBuild(record);
+        BOOL strictIdentity =
+            LCUpdaterPendingOutcomeStrictIdentity(record);
+        NSDictionary *archiveEntry =
+            [[LCUpdaterAppDownloadManager sharedManager]
+                archiveIndexEntryForFileName:
+                    archivePath.lastPathComponent];
+        NSString *actualVersion =
+            LCUpdaterPendingOutcomeActualVersion(record) ?:
+                LCSafeString(archiveEntry[@"actualVersion"]);
+        NSString *actualBuild =
+            LCUpdaterPendingOutcomeActualVersion(record)
+                ? LCUpdaterPendingOutcomeActualBuild(record)
+                : LCSafeString(archiveEntry[@"actualBuild"]);
+        BOOL installedKnown = NO;
+        if ([bundleIdentifier isKindOfClass:[NSString class]] &&
+            bundleIdentifier.length) {
+            LCInstalledApp *installed =
+                LCUpdaterCurrentInstalledApp(bundleIdentifier);
+            NSString *currentVersion =
+                LCUpdaterCurrentInstalledVersion(installed);
+            if (!installed) {
+                fromVersion = nil;
+                fromBuild = nil;
+                installedKnown = YES;
+            } else if (currentVersion.length) {
+                fromVersion = currentVersion;
+                fromBuild = installed.buildVersion.length
+                    ? installed.buildVersion : nil;
+                installedKnown = YES;
+            }
+        }
+        BOOL actualReplaces = installedKnown &&
+            fromVersion.length && actualVersion.length &&
+            LCUpdaterInstallReplacesInstalledVersionBuild(
+                fromVersion, fromBuild,
+                actualVersion, actualBuild);
         NSString *backupStatus = nil;
         BOOL backupWarning = NO;
         NSString *recordBackupPath = record[@"backupPath"];
+        NSString *effectiveBackupPath = nil;
+        NSString *effectiveBackupDesignation = nil;
+        LCUpdaterArchivedIPA *backup = nil;
         if ([recordBackupPath isKindOfClass:[NSString class]] &&
             recordBackupPath.length) {
             // Same honesty rule as the in-memory confirm: only
-            // claim the backup while its flag still stands.
-            LCUpdaterArchivedIPA *backup = nil;
+            // claim the backup while its flag still stands —
+            // and only while it still copies the version
+            // installed now.
             for (LCUpdaterArchivedIPA *item in
                  [[LCUpdaterAppDownloadManager sharedManager]
                      archivedIPAs]) {
@@ -5339,26 +5513,78 @@ static void LCUpdaterPresentPersistedPendingOutcome(
                     break;
                 }
             }
+            NSString *backupVersion = backup.actualVersion.length
+                ? backup.actualVersion : backup.version;
+            NSString *backupBuild = backup.actualVersion.length
+                ? backup.actualBuild : backup.buildVersion;
+            BOOL backupMatchesCurrent = backup &&
+                fromVersion.length &&
+                [backupVersion caseInsensitiveCompare:
+                    fromVersion] == NSOrderedSame &&
+                (!fromBuild.length || !backupBuild.length ||
+                 [backupBuild isEqualToString:fromBuild]);
+            if ((backupMatchesCurrent && actualReplaces) ||
+                (backup && !installedKnown)) {
+                // !installedKnown: current version unreadable,
+                // keep the recorded backup claim as before.
+                effectiveBackupPath = recordBackupPath;
+                effectiveBackupDesignation =
+                    record[@"backupDesignation"];
+                backupStatus = LCUpdaterBackupStatusText(
+                    backup, YES, fromVersion, &backupWarning);
+            } else if (backup) {
+                // Designated for a version no longer
+                // installed (or no longer replaced): release
+                // it instead of handing off a stale link.
+                LCUpdaterReleasePersistedBackup(record);
+                backup = nil;
+            }
+        }
+        if (!effectiveBackupPath.length && actualReplaces) {
+            // No relevant backup held: designate the current
+            // installed copy now if Downloads has one, and
+            // say so honestly when it does not.
+            BOOL backupProtected = NO;
+            NSString *designation = nil;
+            LCUpdaterArchivedIPA *prepared =
+                [[LCUpdaterAppDownloadManager sharedManager]
+                    preparePreUpdateBackupForBundleIdentifier:
+                        bundleIdentifier
+                                               currentVersion:
+                                                   fromVersion
+                                                 currentBuild:
+                                                     fromBuild
+                                                targetVersion:
+                                                    actualVersion
+                                                  targetBuild:
+                                                      actualBuild
+                                                excludingPath:
+                                                    archivePath
+                                                 outProtected:
+                                                     &backupProtected
+                                             outDesignation:
+                                                 &designation];
+            if (backupProtected && prepared.filePath.length) {
+                effectiveBackupPath = prepared.filePath;
+                effectiveBackupDesignation = designation;
+            }
             backupStatus = LCUpdaterBackupStatusText(
-                backup, backup != nil, fromVersion,
+                prepared, backupProtected, fromVersion,
                 &backupWarning);
         }
+        if (installedKnown && actualVersion.length) {
+            strictIdentity = fromVersion.length &&
+                (LCUpdaterArchiveVersionBuildIsRollback(
+                     actualVersion, actualBuild,
+                     fromVersion, fromBuild) ||
+                 effectiveBackupPath.length > 0);
+        }
         // Badge poll waits for the IPA's actual version, not
-        // the declared tag/display string (#32): persisted
-        // actual facts first, then the archive index's
-        // recorded actual identity (legacy records).
-        NSDictionary *archiveEntry =
-            [[LCUpdaterAppDownloadManager sharedManager]
-                archiveIndexEntryForFileName:
-                    archivePath.lastPathComponent];
+        // the declared tag/display string (#32).
         NSString *pollVersion = nil;
         NSString *pollBuild = nil;
         LCUpdaterBadgePollTargetIdentity(
-            LCUpdaterPendingOutcomeActualVersion(record) ?:
-                LCSafeString(archiveEntry[@"actualVersion"]),
-            LCUpdaterPendingOutcomeActualVersion(record)
-                ? LCUpdaterPendingOutcomeActualBuild(record)
-                : LCSafeString(archiveEntry[@"actualBuild"]),
+            actualVersion, actualBuild,
             declaredVersion.length ? declaredVersion : version,
             LCUpdaterPendingOutcomeDeclaredBuild(record),
             &pollVersion, &pollBuild);
@@ -5369,8 +5595,8 @@ static void LCUpdaterPresentPersistedPendingOutcome(
             bundleIdentifier, backupStatus, backupWarning,
             declaredVersion.length ? declaredVersion : version,
             LCUpdaterPendingOutcomeDeclaredBuild(record), nil,
-            LCUpdaterPendingOutcomeStrictIdentity(record),
-            LCUpdaterPendingOutcomeFromBuild(record),
+            strictIdentity,
+            fromBuild,
             ^(NSString *actualBundleIdentifier) {
                 NSString *handoffBundle =
                     actualBundleIdentifier.length
@@ -5385,15 +5611,23 @@ static void LCUpdaterPresentPersistedPendingOutcome(
                                        LCUpdaterPendingOutcomeSourceKey(record)
                                       assetKey:
                                        LCUpdaterPendingOutcomeAssetKey(record)
-                                    backupPath:record[@"backupPath"]
+                                    backupPath:effectiveBackupPath
                              backupDesignation:
-                                 record[@"backupDesignation"]];
+                                 effectiveBackupDesignation];
                 LCDismissAndInstall(
                     LCUpdaterHostTopViewController() ?: host,
                     [NSURL fileURLWithPath:archivePath],
                     handoffBundle, pollVersion, pollBuild);
             }, ^{
-                LCUpdaterReleasePersistedBackup(record);
+                if (effectiveBackupPath.length) {
+                    [[LCUpdaterAppDownloadManager sharedManager]
+                        releasePreUpdateBackupAtPath:
+                            effectiveBackupPath
+                                         designation:
+                            effectiveBackupDesignation];
+                } else {
+                    LCUpdaterReleasePersistedBackup(record);
+                }
             });
         return;
     }
@@ -5891,10 +6125,15 @@ static void LCUpdaterDownloadThenInstallAttempt(
                     // another card up when a background download
                     // finishes; the confirm waits (re-resolving
                     // the top host) instead of being dropped.
-                    LCUpdaterRefreshFlowBackupStatus(state);
+                    // Re-read the installed version now: this
+                    // presentation may be up to 24h after the
+                    // flow captured fromVersion (#32).
+                    LCUpdaterRefreshFlowInstalledState(
+                        state, bundleIdentifier,
+                        actualVersion, actualBuild, fileURL.path);
                     LCUpdaterConfirmInstallQueued(
                         LCUpdaterHostTopViewController() ?: weakHost,
-                        YES, appName, fromVersion,
+                        YES, appName, state.fromVersion,
                                             toVersion, version, sourceIdentity,
                                             confirmTitle, iconURL, iconImage, fileURL.path, bundleIdentifier,
                                             state.backupStatus, state.backupStatusWarning,
@@ -6057,17 +6296,24 @@ static void LCUpdaterDownloadThenInstallAttempt(
                 actualVersion, actualBuild,
                 version.version, version.buildVersion,
                 &pollVersion, &pollBuild);
-            UIViewController *controller = weakHost;
-            if (controller) {
-                LCDismissAndInstall(controller, archived, handoffBundle,
-                                    pollVersion, pollBuild);
-            }
+            // Like every other handoff path: a gone weak host
+            // must not strand the recorded handoff with no
+            // install — fresh top host, and LCDismissAndInstall
+            // itself triggers directly when even that is nil.
+            LCDismissAndInstall(
+                LCUpdaterHostTopViewController() ?: weakHost,
+                archived, handoffBundle,
+                pollVersion, pollBuild);
         };
         void (^presentArchivedConfirm)(void) = ^{
-            LCUpdaterRefreshFlowBackupStatus(state);
+            // Re-read the installed version at presentation
+            // (background outcome may be up to 24h old, #32).
+            LCUpdaterRefreshFlowInstalledState(
+                state, bundleIdentifier,
+                actualVersion, actualBuild, archived.path);
             LCUpdaterConfirmInstallQueued(
                 LCUpdaterHostTopViewController() ?: weakHost,
-                YES, appName, fromVersion,
+                YES, appName, state.fromVersion,
                                     toVersion, version, sourceIdentity,
                                     confirmTitle, iconURL, iconImage, archived.path, bundleIdentifier,
                                     state.backupStatus, state.backupStatusWarning,

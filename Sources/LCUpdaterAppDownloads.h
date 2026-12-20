@@ -304,6 +304,10 @@ typedef NS_ENUM(NSInteger, LCUpdaterAppDownloadState) {
 /// (canonical download URL of the exact asset) ride separately
 /// for release-alias recording only. An unreadable IPA records
 /// no actual target and fails closed (no auto-delete/release).
+/// The record is persisted synchronously before returning, so
+/// triggering the install right after cannot outrun it; a
+/// second handoff for the same path merges into an unfinished
+/// first one instead of destroying its attribution.
 - (void)beginInstallHandoffForPath:(NSString *)path
                   bundleIdentifier:(nullable NSString *)bundleIdentifier
                      targetVersion:(nullable NSString *)targetVersion

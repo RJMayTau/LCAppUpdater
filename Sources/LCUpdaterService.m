@@ -11,6 +11,7 @@
 #import "LCUpdaterLocalization.h"
 #import "LCUpdaterNotifications.h"
 #import "LCUpdaterLog.h"
+#import "LCUpdaterReleaseAliasPolicy.h"
 #import "LCUpdaterSelfUpdate.h"
 #import "LCUpdaterSourceDecode.h"
 #import "LCUpdaterTargetAdapter.h"
@@ -45,6 +46,7 @@ typedef NS_ENUM(NSInteger, LCUpdaterRefreshMode) {
                                          status:(LCSourceStatus *)status;
 - (LCUpdaterSnapshot *)buildSnapshotForced:(BOOL)forced;
 - (LCUpdaterSnapshot *)buildCacheOnlySnapshot;
+- (void)noteInstalledReleaseAliasChanged;
 - (void)refreshWithMode:(LCUpdaterRefreshMode)mode
              completion:(void (^)(LCUpdaterSnapshot *snapshot))completion;
 - (void)runBuildMode:(LCUpdaterRefreshMode)mode;
@@ -136,7 +138,7 @@ willPerformHTTPRedirection:(__unused NSHTTPURLResponse *)response
     // Bumped whenever user state a snapshot is classified from
     // changes (source add/remove/enable/disable, GitHub repo
     // save, app binding save/remove, ignore/restore, unlock,
-    // follow/unfollow).
+    // follow/unfollow, installed release alias record/clear).
     // A build that started before the bump must not be published
     // or joined as if it reflected the new state.
     NSUInteger _stateGeneration;
@@ -172,6 +174,16 @@ willPerformHTTPRedirection:(__unused NSHTTPURLResponse *)response
                                                  delegate:_redirector
                                             delegateQueue:nil];
         _persistLock = [[NSObject alloc] init];
+        // A recorded/cleared release alias (#32) changes snapshot
+        // classification. Bump the generation synchronously on
+        // the recording thread, before any observer's refresh
+        // can join a pre-alias build: that build then counts as
+        // stale, is never published, and a rebuild is scheduled
+        // instead of merging the alias refresh into it.
+        [[NSNotificationCenter defaultCenter] addObserver:self
+            selector:@selector(noteInstalledReleaseAliasChanged)
+                name:LCUpdaterInstalledReleaseAliasDidChangeNotification
+              object:nil];
         _refreshStateQueue = dispatch_queue_create("com.lcappupdater.refresh", DISPATCH_QUEUE_SERIAL);
         _refreshWaiters = [NSMutableArray array];
         _unlockInFlightKeys = [NSMutableSet set];
@@ -481,6 +493,9 @@ static NSString * const kUnlockedSourcesKey = @"LCAppUpdaterUnlockedSources";
     @synchronized (_persistLock) {
         return _stateGeneration;
     }
+}
+- (void)noteInstalledReleaseAliasChanged {
+    [self bumpStateGeneration];
 }
 - (NSUInteger)noteRestoredConfiguration {
     [self bumpStateGeneration];
