@@ -37,6 +37,7 @@ xcrun clang \
   -fobjc-arc \
   -framework Foundation \
   -I "$ROOT/Sources" \
+  "$ROOT/Sources/LCUpdaterVersionOrder.m" \
   "$ROOT/Sources/LCUpdaterArchivePolicy.m" \
   "$ROOT/Tests/LCUpdaterArchivePolicyTests.m" \
   -o "$ARCHIVE_OUT"
@@ -94,6 +95,7 @@ xcrun clang \
   -framework Foundation \
   -I "$ROOT/Sources" \
   "$ROOT/Sources/LCUpdaterDownloadURLPolicy.m" \
+  "$ROOT/Sources/LCUpdaterVersionOrder.m" \
   "$ROOT/Sources/LCUpdaterArchivePolicy.m" \
   "$ROOT/Sources/LCUpdaterArchiveProvenance.m" \
   "$ROOT/Sources/LCUpdaterArchiveStore.m" \

@@ -21,13 +21,22 @@ Chinese, kept in the language they were originally written in.
   downloads), refreshed by a proven same-tag repack, and expire;
   records without an actual target fail closed. A backup whose
   update was cancelled is released once a later install of the
-  app succeeds, instead of blocking keep-0 cleanup.
+  app succeeds, instead of blocking keep-0 cleanup. Keep-0
+  cleanup also completes when confirmation arrives after the
+  30-minute protection window (retained through the grace
+  window with a final boundary scan, busy deletes retry), a
+  backup is only superseded by an install strictly newer than
+  the backup itself, and declared "version (build)" tags key
+  aliases consistently.
 - **1.5.25-beta.1**：修复绑定 GitHub 仓库标签与 IPA 实际版本不一致时
   误报更新循环（#32）；保留 0 份时确认安装后自动删除归档，不再因
   版本不一致残留在下载管理（#23）。别名按已安装 Bundle ID + 源 +
   声明版本/构建 + 具体资源记录，仅唯一归因的确认安装才记录
   （含下载管理重装与后台下载），同标签重新打包会刷新；取消更新
   后又成功安装新版时，旧备份保护自动解除，不再阻塞保留 0 份清理。
+  保留 0 份时，30 分钟保护期后才确认的安装也会完成清理（宽限期内
+  保留并在边界做最后一次扫描，忙碌删除会重试）；备份仅被严格更新
+  的安装取代；声明的「版本 (构建)」标签别名键保持一致。
 
 ## v1.5.24 — Follow alerts, multi-thread & background downloads / 关注提醒、多线程与后台下载
 

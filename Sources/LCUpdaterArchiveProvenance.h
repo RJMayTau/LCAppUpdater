@@ -22,8 +22,9 @@ FOUNDATION_EXPORT NSString * _Nullable LCUpdaterGitHubSourceKey(NSString * _Null
 FOUNDATION_EXPORT NSString * _Nullable LCUpdaterNormalizedSourceKey(NSString * _Nullable sourceKey);
 /// Source key derived from an archive record's canonical source
 /// URL, for archives committed before the index persisted
-/// sourceKey: a github.com/owner/repo source URL is the GitHub
-/// key gh:owner/repo, any other canonical source URL already is
+/// sourceKey: a source URL of exactly github.com/owner/repo is
+/// the GitHub key gh:owner/repo, any other canonical source URL
+/// (including a JSON file hosted under a repo path) already is
 /// the JSON source key. Nil when nothing usable is recorded.
 FOUNDATION_EXPORT NSString * _Nullable
 LCUpdaterSourceKeyFromCanonicalSourceURL(

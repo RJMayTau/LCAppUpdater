@@ -787,6 +787,64 @@ int main(void) {
             @"handoff without alias key never records");
     }
 
+    // Two proof markers, two handoffs: the first marker is
+    // ambiguous (both handoffs could have produced it), the
+    // second is outside the other handoff's window, so the
+    // first handoff still attributes via the second marker.
+    {
+        NSDate *t0 = [NSDate dateWithTimeIntervalSince1970:3500000];
+        LCUpdaterPendingHandoffSummary *first =
+            [LCUpdaterPendingHandoffSummary
+                summaryWithPath:@"/a/first.ipa"
+               bundleIdentifier:@"app.two"
+                    handoffDate:t0];
+        first.targetVersion = @"1.1.5";
+        first.targetBuild = @"42";
+        first.aliasKey = @"key-first";
+        LCUpdaterPendingHandoffSummary *second =
+            [LCUpdaterPendingHandoffSummary
+                summaryWithPath:@"/a/second.ipa"
+               bundleIdentifier:@"app.two"
+                    handoffDate:[t0 dateByAddingTimeInterval:-3600]];
+        second.targetVersion = @"1.1.5";
+        second.targetBuild = @"42";
+        second.aliasKey = @"key-second";
+        LCUpdaterInstalledAppMarker *ambiguousMarker =
+            [LCUpdaterInstalledAppMarker
+                markerWithBundleIdentifier:@"app.two"
+                         installationDate:
+                             [t0 dateByAddingTimeInterval:600]
+                               bundlePath:nil
+                    installationSucceeded:YES];
+        ambiguousMarker.installedVersion = @"1.1.5";
+        ambiguousMarker.installedBuild = @"42";
+        LCUpdaterInstalledAppMarker *clearMarker =
+            [LCUpdaterInstalledAppMarker
+                markerWithBundleIdentifier:@"app.two"
+                         installationDate:
+                             [t0 dateByAddingTimeInterval:1800]
+                               bundlePath:nil
+                    installationSucceeded:YES];
+        clearMarker.installedVersion = @"1.1.5";
+        clearMarker.installedBuild = @"42";
+        // Window 4500: the second handoff (t0-3600) can explain
+        // the t0+600 marker (delay 4200) but not the t0+1800
+        // marker (delay 5400, outside its window).
+        failures += LCExpect(
+            LCUpdaterUniquelyProvenHandoffPaths(
+                @[first, second], @[ambiguousMarker], 4500)
+                .count == 0,
+            @"first proof marker ambiguous for both handoffs");
+        NSSet<NSString *> *twoMarker =
+            LCUpdaterUniquelyProvenHandoffPaths(
+                @[first, second],
+                @[ambiguousMarker, clearMarker], 4500);
+        failures += LCExpect(
+            [twoMarker containsObject:@"/a/first.ipa"] &&
+                ![twoMarker containsObject:@"/a/second.ipa"],
+            @"later unambiguous proof marker still attributes");
+    }
+
     // --- Superseded handed designation. ---
     {
         NSDate *t0 = [NSDate dateWithTimeIntervalSince1970:4000000];
@@ -802,12 +860,12 @@ int main(void) {
         failures += LCExpect(
             LCUpdaterHandedInstallSupersededByMarkers(
                 @"app.super", t0, @"2.0", @"20", YES,
-                @[v3], @[]),
+                @"1.0", @"10", @[v3], @[]),
             @"cancelled v2 superseded by successful v3");
         failures += LCExpect(
             !LCUpdaterHandedInstallSupersededByMarkers(
                 @"app.super", t0, @"3.0", @"30", YES,
-                @[v3], @[]),
+                @"1.0", @"10", @[v3], @[]),
             @"marker matching target confirms, not supersedes");
         LCUpdaterInstalledAppMarker *failed =
             [LCUpdaterInstalledAppMarker
@@ -820,7 +878,7 @@ int main(void) {
         failures += LCExpect(
             !LCUpdaterHandedInstallSupersededByMarkers(
                 @"app.super", t0, @"2.0", @"20", YES,
-                @[failed], @[]),
+                @"1.0", @"10", @[failed], @[]),
             @"failed signing never supersedes");
         LCUpdaterInstalledAppMarker *before =
             [LCUpdaterInstalledAppMarker
@@ -833,14 +891,15 @@ int main(void) {
         failures += LCExpect(
             !LCUpdaterHandedInstallSupersededByMarkers(
                 @"app.super", t0, @"2.0", @"20", YES,
-                @[before], @[]),
+                @"1.0", @"10", @[before], @[]),
             @"marker before handoff does not supersede");
         // Legacy declared-only target: difference alone does not
         // supersede (marker may be that install's internal
         // version); newer proven evidence does.
         failures += LCExpect(
             !LCUpdaterHandedInstallSupersededByMarkers(
-                @"app.super", t0, @"2.0", nil, NO, @[v3], @[]),
+                @"app.super", t0, @"2.0", nil, NO,
+                @"1.0", @"10", @[v3], @[]),
             @"legacy declared target not superseded by difference");
         LCUpdaterPendingHandoffSummary *newer =
             [LCUpdaterPendingHandoffSummary
@@ -851,13 +910,234 @@ int main(void) {
         newer.targetBuild = @"30";
         failures += LCExpect(
             LCUpdaterHandedInstallSupersededByMarkers(
-                @"app.super", t0, nil, nil, YES, @[v3], @[newer]),
+                @"app.super", t0, nil, nil, YES,
+                @"1.0", @"10", @[v3], @[newer]),
             @"unknown target superseded by newer proven install");
         failures += LCExpect(
             LCUpdaterHandedInstallSupersededByMarkers(
-                @"app.super", t0, @"2.0", nil, NO, @[v3],
-                @[newer]),
+                @"app.super", t0, @"2.0", nil, NO,
+                @"1.0", @"10", @[v3], @[newer]),
             @"legacy target superseded by newer proven install");
+    }
+
+    // Supersession requires strictly newer than the BACKUP:
+    // rollback/reinstall of the backup version, an older
+    // install, and unknown versions never supersede.
+    {
+        NSDate *t0 = [NSDate dateWithTimeIntervalSince1970:4500000];
+        LCUpdaterInstalledAppMarker *rollback =
+            [LCUpdaterInstalledAppMarker
+                markerWithBundleIdentifier:@"app.super"
+                         installationDate:
+                             [t0 dateByAddingTimeInterval:7200]
+                               bundlePath:nil
+                    installationSucceeded:YES];
+        rollback.installedVersion = @"1.0";
+        rollback.installedBuild = @"10";
+        failures += LCExpect(
+            !LCUpdaterHandedInstallSupersededByMarkers(
+                @"app.super", t0, @"2.0", @"20", YES,
+                @"1.0", @"10", @[rollback], @[]),
+            @"rollback to backup version does not supersede");
+        LCUpdaterInstalledAppMarker *older =
+            [LCUpdaterInstalledAppMarker
+                markerWithBundleIdentifier:@"app.super"
+                         installationDate:
+                             [t0 dateByAddingTimeInterval:7200]
+                               bundlePath:nil
+                    installationSucceeded:YES];
+        older.installedVersion = @"0.9";
+        older.installedBuild = @"9";
+        failures += LCExpect(
+            !LCUpdaterHandedInstallSupersededByMarkers(
+                @"app.super", t0, @"2.0", @"20", YES,
+                @"1.0", @"10", @[older], @[]),
+            @"older install does not supersede backup");
+        LCUpdaterInstalledAppMarker *unknown =
+            [LCUpdaterInstalledAppMarker
+                markerWithBundleIdentifier:@"app.super"
+                         installationDate:
+                             [t0 dateByAddingTimeInterval:7200]
+                               bundlePath:nil
+                    installationSucceeded:YES];
+        failures += LCExpect(
+            !LCUpdaterHandedInstallSupersededByMarkers(
+                @"app.super", t0, @"2.0", @"20", YES,
+                @"1.0", @"10", @[unknown], @[]) &&
+            !LCUpdaterHandedInstallSupersededByMarkers(
+                @"app.super", t0, @"2.0", @"20", YES,
+                nil, nil, @[rollback], @[]),
+            @"unknown marker/backup version fails closed");
+        // Evidence older than (or equal to) the backup does not
+        // supersede; evidence strictly newer does.
+        LCUpdaterPendingHandoffSummary *rollbackEvidence =
+            [LCUpdaterPendingHandoffSummary
+                summaryWithPath:@"/a/rollback.ipa"
+               bundleIdentifier:@"app.super"
+                    handoffDate:[t0 dateByAddingTimeInterval:3600]];
+        rollbackEvidence.targetVersion = @"1.0";
+        rollbackEvidence.targetBuild = @"10";
+        failures += LCExpect(
+            !LCUpdaterHandedInstallSupersededByMarkers(
+                @"app.super", t0, @"2.0", @"20", YES,
+                @"1.0", @"10", @[rollback],
+                @[rollbackEvidence]),
+            @"evidence equal to backup does not supersede");
+        LCUpdaterPendingHandoffSummary *olderEvidence =
+            [LCUpdaterPendingHandoffSummary
+                summaryWithPath:@"/a/older.ipa"
+               bundleIdentifier:@"app.super"
+                    handoffDate:[t0 dateByAddingTimeInterval:3600]];
+        olderEvidence.targetVersion = @"0.9";
+        olderEvidence.targetBuild = @"9";
+        failures += LCExpect(
+            !LCUpdaterHandedInstallSupersededByMarkers(
+                @"app.super", t0, @"2.0", @"20", YES,
+                @"1.0", @"10", @[older], @[olderEvidence]),
+            @"evidence older than backup does not supersede");
+        LCUpdaterInstalledAppMarker *newerMarker =
+            [LCUpdaterInstalledAppMarker
+                markerWithBundleIdentifier:@"app.super"
+                         installationDate:
+                             [t0 dateByAddingTimeInterval:7200]
+                               bundlePath:nil
+                    installationSucceeded:YES];
+        newerMarker.installedVersion = @"3.0";
+        newerMarker.installedBuild = @"30";
+        LCUpdaterPendingHandoffSummary *newerEvidence =
+            [LCUpdaterPendingHandoffSummary
+                summaryWithPath:@"/a/v3.ipa"
+               bundleIdentifier:@"app.super"
+                    handoffDate:[t0 dateByAddingTimeInterval:3600]];
+        newerEvidence.targetVersion = @"3.0";
+        newerEvidence.targetBuild = @"30";
+        failures += LCExpect(
+            LCUpdaterHandedInstallSupersededByMarkers(
+                @"app.super", t0, @"2.0", @"20", YES,
+                @"1.0", @"10", @[newerMarker],
+                @[newerEvidence]),
+            @"evidence strictly newer than backup supersedes");
+        // Same version, newer build than the backup supersedes;
+        // same version and build does not.
+        LCUpdaterInstalledAppMarker *newBuild =
+            [LCUpdaterInstalledAppMarker
+                markerWithBundleIdentifier:@"app.super"
+                         installationDate:
+                             [t0 dateByAddingTimeInterval:7200]
+                               bundlePath:nil
+                    installationSucceeded:YES];
+        newBuild.installedVersion = @"1.0";
+        newBuild.installedBuild = @"11";
+        failures += LCExpect(
+            LCUpdaterHandedInstallSupersededByMarkers(
+                @"app.super", t0, @"2.0", @"20", YES,
+                @"1.0", @"10", @[newBuild], @[]),
+            @"newer build of backup version supersedes");
+    }
+
+    // --- Keep-0 residue after protection expiry (30m) ---
+    // Success confirmed at t0+45m: the identified keep-0
+    // handoff is retained through the 60m grace, counts for
+    // ambiguity, is uniquely attributed, and falls through the
+    // expired branch to auto-delete; the linked backup record
+    // confirms from the same succeeded set (keep 0 deletes it).
+    {
+        NSDate *t0 = [NSDate dateWithTimeIntervalSince1970:6000000];
+        NSDate *t45 = [t0 dateByAddingTimeInterval:45 * 60];
+        LCUpdaterPendingHandoffSummary *update =
+            [LCUpdaterPendingHandoffSummary
+                summaryWithPath:@"/a/update.ipa"
+               bundleIdentifier:@"app.keep0"
+                    handoffDate:t0];
+        update.targetVersion = @"2.0";
+        update.targetBuild = @"20";
+        update.backupFile = @"backup.ipa";
+        update.backupDesignation = @"TOKEN-K0";
+        LCUpdaterInstalledAppMarker *marker =
+            [LCUpdaterInstalledAppMarker
+                markerWithBundleIdentifier:@"app.keep0"
+                         installationDate:t45
+                               bundlePath:nil
+                    installationSucceeded:YES];
+        marker.installedVersion = @"2.0";
+        marker.installedBuild = @"20";
+        failures += LCExpect(
+            LCUpdaterShouldRetainExpiredHandoff(
+                t0, @"app.keep0", t45, 30 * 60, 30 * 60,
+                0, NO, NO, NO, NO, NO) &&
+            !LCUpdaterShouldRetainExpiredHandoff(
+                t0, @"app.keep0",
+                [t0 dateByAddingTimeInterval:61 * 60],
+                30 * 60, 30 * 60, 0, NO, NO, NO, NO, NO) &&
+            !LCUpdaterShouldRetainExpiredHandoff(
+                t0, nil, t45, 30 * 60, 30 * 60,
+                0, NO, NO, NO, NO, NO) &&
+            !LCUpdaterShouldRetainExpiredHandoff(
+                t0, @"app.keep0", t45, 30 * 60, 30 * 60,
+                2, NO, NO, NO, NO, NO),
+            @"identified keep-0 handoff retained through grace only");
+        NSSet<NSString *> *succeeded =
+            LCUpdaterAutoDeleteHandoffPaths(@[update], @[marker]);
+        failures += LCExpect(
+            [succeeded containsObject:@"/a/update.ipa"] &&
+            LCUpdaterExpiredHandoffFallsThrough(0, NO, YES) &&
+            LCUpdaterHandoffSummaryMatchesBackupRecord(
+                update, @"backup.ipa", @"TOKEN-K0",
+                @"app.keep0", t0, @"2.0", @"20", YES),
+            @"t0+45 keep-0 archive and backup delete-eligible");
+        failures += LCExpect(
+            LCUpdaterExpiredHandoffFallsThrough(0, YES, NO) &&
+            LCUpdaterExpiredHandoffFallsThrough(2, YES, NO) &&
+            !LCUpdaterExpiredHandoffFallsThrough(0, NO, NO) &&
+            !LCUpdaterExpiredHandoffFallsThrough(2, NO, YES),
+            @"completed busy-delete retries past expiry");
+        // Final boundary scan: owed when the window ended with
+        // no scan at/after the boundary; satisfied by one.
+        failures += LCExpect(
+            LCUpdaterHandoffFinalMarkerScanPending(
+                t0, @"app.keep0",
+                [t0 dateByAddingTimeInterval:3601],
+                [t0 dateByAddingTimeInterval:3590],
+                3600, YES) &&
+            !LCUpdaterHandoffFinalMarkerScanPending(
+                t0, @"app.keep0",
+                [t0 dateByAddingTimeInterval:3601],
+                [t0 dateByAddingTimeInterval:3600],
+                3600, YES) &&
+            !LCUpdaterHandoffFinalMarkerScanPending(
+                t0, @"app.keep0",
+                [t0 dateByAddingTimeInterval:3599],
+                nil, 3600, YES) &&
+            LCUpdaterHandoffFinalMarkerScanPending(
+                t0, @"app.keep0",
+                [t0 dateByAddingTimeInterval:7200],
+                nil, 3600, YES) &&
+            !LCUpdaterHandoffFinalMarkerScanPending(
+                t0, @"app.keep0",
+                [t0 dateByAddingTimeInterval:7200],
+                nil, 3600, NO) &&
+            LCUpdaterShouldRetainExpiredHandoff(
+                t0, @"app.keep0",
+                [t0 dateByAddingTimeInterval:3601],
+                30 * 60, 30 * 60, 2, NO, NO, NO, NO, YES),
+            @"alias-eligible retained until final boundary scan");
+        // Marker version falls back to build without a short
+        // version, matching the IPA-recorded target.
+        failures += LCExpect(
+            [LCUpdaterInstalledVersionWithBuildFallback(nil, @"42")
+                isEqualToString:@"42"] &&
+            [LCUpdaterInstalledVersionWithBuildFallback(
+                 @"  ", @"42") isEqualToString:@"42"] &&
+            [LCUpdaterInstalledVersionWithBuildFallback(
+                 @"1.2", @"42") isEqualToString:@"1.2"] &&
+            LCUpdaterInstalledVersionWithBuildFallback(
+                 nil, nil) == nil &&
+            LCUpdaterMarkerMatchesTargetVersion(
+                @"42", @"42",
+                LCUpdaterInstalledVersionWithBuildFallback(
+                    nil, @"42"),
+                @"42"),
+            @"marker installedVersion falls back to build");
     }
 
     // --- Succeeded shortcut linkage + persisted bool. ---

@@ -62,5 +62,47 @@ int main(void){ @autoreleasepool{
   NSDictionary *nosrc=LCUpdaterReleaseAliasDictionaryRecording(
       nil,@"com.example.app",nil,@"1.2.7",nil,assetA,@"1.1.5",nil,now);
   Expect(nosrc.count==0,@"no source no alias");
+  // Declared build suffix: "1.2.7 (7)" with no separate build
+  // keys exactly like "1.2.7" + build 7, in both directions
+  // (record split / query raw and record raw / query split).
+  Expect([LCUpdaterReleaseAliasKey(@"com.example.app",@"gh:owner/repo",@"1.2.7 (7)",nil,assetA)
+      isEqualToString:LCUpdaterReleaseAliasKey(@"com.example.app",@"gh:owner/repo",@"1.2.7",@"7",assetA)],
+      @"declared suffix build keys like split build");
+  NSDictionary *suffixRecorded=LCUpdaterReleaseAliasDictionaryRecording(
+      nil,@"com.example.app",@"gh:owner/repo",@"1.2.7 (7)",nil,assetA,
+      @"1.1.5",@"42",now);
+  Expect(LCUpdaterReleaseAliasDictionaryMatches(suffixRecorded,@"com.example.app",@"gh:owner/repo",@"1.2.7",@"7",assetA,@"1.1.5",@"42",now),
+      @"record suffix, query split matches");
+  Expect(LCUpdaterReleaseAliasDictionaryMatches(aliases,@"com.example.app",@"gh:owner/repo",@"1.2.7 (7)",nil,assetA,@"1.1.5",@"42",now),
+      @"record split, query suffix matches");
+  Expect(!LCUpdaterReleaseAliasDictionaryMatches(aliases,@"com.example.app",@"gh:owner/repo",@"1.2.7 (8)",nil,assetA,@"1.1.5",@"42",now),
+      @"other suffix build not suppressed");
+  // Explicit declared build wins over a conflicting suffix.
+  Expect([LCUpdaterReleaseAliasKey(@"com.example.app",@"gh:owner/repo",@"1.2.7 (7)",@"8",assetA)
+      isEqualToString:LCUpdaterReleaseAliasKey(@"com.example.app",@"gh:owner/repo",@"1.2.7",@"8",assetA)],
+      @"explicit build wins over suffix");
+  // Arbitrary parenthesised text is not stripped: a spaced
+  // suffix stays part of the version, and a single-token suffix
+  // is retained as the build component, never dropped.
+  Expect(![LCUpdaterReleaseAliasKey(@"com.example.app",@"gh:owner/repo",@"1.2.7 (beta build)",nil,assetA)
+      isEqualToString:LCUpdaterReleaseAliasKey(@"com.example.app",@"gh:owner/repo",@"1.2.7",nil,assetA)] &&
+      ![LCUpdaterReleaseAliasKey(@"com.example.app",@"gh:owner/repo",@"1.2.7 (beta build)",nil,assetA)
+      isEqualToString:LCUpdaterReleaseAliasKey(@"com.example.app",@"gh:owner/repo",@"1.2.7 (other build)",nil,assetA)],
+      @"spaced parenthesised suffix not stripped");
+  Expect(![LCUpdaterReleaseAliasKey(@"com.example.app",@"gh:owner/repo",@"1.2.7 (beta)",nil,assetA)
+      isEqualToString:LCUpdaterReleaseAliasKey(@"com.example.app",@"gh:owner/repo",@"1.2.7",nil,assetA)],
+      @"beta suffix retained, not stripped");
+  // Suffix-declared actual==declared (incl. build) clears;
+  // a different actual build records instead of clearing.
+  NSDictionary *suffixCleared=LCUpdaterReleaseAliasDictionaryRecording(
+      suffixRecorded,@"com.example.app",@"gh:owner/repo",@"1.2.7 (7)",nil,assetA,
+      @"1.2.7",@"7",now+60);
+  Expect(!LCUpdaterReleaseAliasDictionaryMatches(suffixCleared,@"com.example.app",@"gh:owner/repo",@"1.2.7",@"7",assetA,@"1.1.5",@"42",now+60),
+      @"suffix actual==declared clears");
+  NSDictionary *suffixBuildOnly=LCUpdaterReleaseAliasDictionaryRecording(
+      suffixRecorded,@"com.example.app",@"gh:owner/repo",@"1.2.7 (7)",nil,assetA,
+      @"1.2.7",@"8",now+120);
+  Expect(LCUpdaterReleaseAliasDictionaryMatches(suffixBuildOnly,@"com.example.app",@"gh:owner/repo",@"1.2.7 (7)",nil,assetA,@"1.2.7",@"8",now+120),
+      @"suffix different actual build records");
   if(failures) return 1; NSLog(@"alias tests passed"); return 0;
 }}

@@ -297,8 +297,12 @@ NSString *LCUpdaterSourceKeyFromCanonicalSourceURL(
         return nil;
     }
     NSURL *url = [NSURL URLWithString:canonicalSourceURL];
+    // Only exactly /owner/repo is a GitHub repository source. A
+    // longer github.com path is a JSON (or other) source hosted
+    // in a repo — deriving gh:owner/repo from it would alias
+    // that source to the repository's releases.
     if ([url.host.lowercaseString isEqualToString:@"github.com"] &&
-        url.pathComponents.count >= 3) {
+        url.pathComponents.count == 3 && !url.query.length) {
         NSString *key = LCUpdaterGitHubSourceKey(
             [NSString stringWithFormat:@"%@/%@",
                 url.pathComponents[1], url.pathComponents[2]]);

@@ -5,14 +5,47 @@
 static const NSTimeInterval LCUpdaterReleaseAliasLifetime =
     30 * 24 * 60 * 60;
 
-static NSString *LCUpdaterAliasCleanVersion(NSString *version) {
-    if (![version isKindOfClass:[NSString class]]) return nil;
+/// Split a trailing " (build)" suffix with the same rules as
+/// LCUpdaterSplitArchiveVersion: only a final parenthesised
+/// group with no nested parens/space inside is a build; anything
+/// else (e.g. "1.2.7 (beta build)") is part of the version as
+/// written and is never stripped away.
+static void LCUpdaterAliasSplitVersion(NSString *version,
+                                       NSString **outClean,
+                                       NSString **outBuild) {
+    if (outClean) *outClean = nil;
+    if (outBuild) *outBuild = nil;
+    if (![version isKindOfClass:[NSString class]]) return;
     NSString *trimmed = [version stringByTrimmingCharactersInSet:
         [NSCharacterSet whitespaceAndNewlineCharacterSet]];
-    NSRange paren = [trimmed rangeOfString:@" (" options:NSBackwardsSearch];
-    if (paren.location != NSNotFound && [trimmed hasSuffix:@")"]) {
-        trimmed = [trimmed substringToIndex:paren.location];
+    NSString *clean = trimmed;
+    NSString *build = nil;
+    if ([trimmed hasSuffix:@")"]) {
+        NSRange open = [trimmed rangeOfString:@" ("
+                                      options:NSBackwardsSearch];
+        if (open.location != NSNotFound && open.location > 0) {
+            NSString *inner = [trimmed substringWithRange:
+                NSMakeRange(open.location + 2,
+                            trimmed.length - open.location - 3)];
+            NSString *innerTrimmed = [inner
+                stringByTrimmingCharactersInSet:
+                    [NSCharacterSet whitespaceCharacterSet]];
+            if (innerTrimmed.length &&
+                [innerTrimmed rangeOfCharacterFromSet:
+                    [NSCharacterSet characterSetWithCharactersInString:
+                        @"() \t"]].location == NSNotFound) {
+                clean = [trimmed substringToIndex:open.location];
+                build = innerTrimmed;
+            }
+        }
     }
+    if (outClean) *outClean = clean.length ? clean : nil;
+    if (outBuild) *outBuild = build;
+}
+static NSString *LCUpdaterAliasCleanVersion(NSString *version) {
+    NSString *trimmed = nil;
+    LCUpdaterAliasSplitVersion(version, &trimmed, NULL);
+    if (!trimmed.length) return nil;
     if (trimmed.length > 1 &&
         ([trimmed hasPrefix:@"v"] || [trimmed hasPrefix:@"V"])) {
         unichar next = [trimmed characterAtIndex:1];
@@ -25,6 +58,26 @@ static NSString *LCUpdaterAliasCleanField(NSString *value) {
     NSString *trimmed = [value stringByTrimmingCharactersInSet:
         [NSCharacterSet whitespaceAndNewlineCharacterSet]];
     return trimmed.length ? trimmed : nil;
+}
+/// Declared version/build normalized as one identity: a
+/// declared "1.2.7 (7)" with no separate build is version 1.2.7
+/// build 7, exactly like the record path that split the archive
+/// version — so recording and querying agree in both directions
+/// instead of the suffix being stripped and the build lost. An
+/// explicit declared build wins over the suffix.
+static void LCUpdaterAliasDeclaredIdentity(NSString *declaredVersion,
+                                           NSString *declaredBuild,
+                                           NSString **outDeclared,
+                                           NSString **outBuild) {
+    NSString *suffixBuild = nil;
+    LCUpdaterAliasSplitVersion(declaredVersion, NULL, &suffixBuild);
+    if (outDeclared) {
+        *outDeclared = LCUpdaterAliasCleanVersion(declaredVersion);
+    }
+    if (outBuild) {
+        *outBuild = LCUpdaterAliasCleanField(declaredBuild) ?:
+            suffixBuild;
+    }
 }
 static NSString *LCUpdaterAliasCleanSourceKey(NSString *sourceKey) {
     NSString *trimmed = LCUpdaterAliasCleanField(sourceKey);
@@ -47,7 +100,11 @@ NSString *LCUpdaterReleaseAliasKey(NSString *installedBundleIdentifier,
                                    NSString *assetKey) {
     NSString *bundle = LCUpdaterAliasCleanField(installedBundleIdentifier);
     NSString *source = LCUpdaterAliasCleanSourceKey(sourceKey);
-    NSString *declared = LCUpdaterAliasCleanVersion(declaredVersion);
+    NSString *declared = nil;
+    NSString *declaredBuildNormalized = nil;
+    LCUpdaterAliasDeclaredIdentity(declaredVersion, declaredBuild,
+                                   &declared,
+                                   &declaredBuildNormalized);
     // Asset identity is required: without it two variants of one
     // release (same tag, different assets) would suppress each
     // other, and a legacy record keyed without it must never
@@ -55,7 +112,7 @@ NSString *LCUpdaterReleaseAliasKey(NSString *installedBundleIdentifier,
     NSString *asset = LCUpdaterAliasCleanField(assetKey);
     if (!bundle.length || !source.length || !declared.length ||
         !asset.length) return nil;
-    NSString *build = LCUpdaterAliasCleanField(declaredBuild) ?: @"";
+    NSString *build = declaredBuildNormalized ?: @"";
     // Length-prefixed fields: no separator collision between parts.
     return [NSString stringWithFormat:
         @"%lu:%@|%lu:%@|%lu:%@|%lu:%@|%lu:%@",
@@ -87,7 +144,11 @@ NSDictionary *LCUpdaterReleaseAliasDictionaryRecording(
         installedBundleIdentifier, sourceKey,
         declaredVersion, declaredBuild, assetKey);
     NSString *actual = LCUpdaterAliasCleanVersion(actualVersion);
-    NSString *declared = LCUpdaterAliasCleanVersion(declaredVersion);
+    NSString *declared = nil;
+    NSString *declaredBuildNormalized = nil;
+    LCUpdaterAliasDeclaredIdentity(declaredVersion, declaredBuild,
+                                   &declared,
+                                   &declaredBuildNormalized);
     if (!key.length || !actual.length || !declared.length) {
         return aliases ?: @{};
     }
@@ -99,8 +160,7 @@ NSDictionary *LCUpdaterReleaseAliasDictionaryRecording(
             [result removeObjectForKey:existing];
         }
     }
-    NSString *declaredBuildClean =
-        LCUpdaterAliasCleanField(declaredBuild);
+    NSString *declaredBuildClean = declaredBuildNormalized;
     NSString *actualBuildClean = LCUpdaterAliasCleanField(actualBuild);
     if ([actual isEqualToString:declared] &&
         (!declaredBuildClean.length ||

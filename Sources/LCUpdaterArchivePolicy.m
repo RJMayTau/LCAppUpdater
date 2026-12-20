@@ -2,6 +2,7 @@
 // Copyright (c) 2026 LCAppUpdater contributors. MIT License.
 
 #import "LCUpdaterArchivePolicy.h"
+#import "LCUpdaterVersionOrder.h"
 #import <dirent.h>
 #import <errno.h>
 #import <fcntl.h>
@@ -653,6 +654,23 @@ NSArray<LCUpdaterArchivePlanEntry *> *LCUpdaterPlanArchivePruning(
 }
 @end
 
+NSString *LCUpdaterInstalledVersionWithBuildFallback(
+    NSString *shortVersion, NSString *buildVersion) {
+    for (NSString *candidate in
+         @[shortVersion ?: @"", buildVersion ?: @""]) {
+        if (![candidate isKindOfClass:[NSString class]]) {
+            continue;
+        }
+        NSString *trimmed = [candidate
+            stringByTrimmingCharactersInSet:
+                [NSCharacterSet whitespaceAndNewlineCharacterSet]];
+        if (trimmed.length) {
+            return trimmed;
+        }
+    }
+    return nil;
+}
+
 static NSString *LCUpdaterCleanVersionString(NSString *version,
                                              NSString **outBuild) {
     if (outBuild) { *outBuild = nil; }
@@ -1086,70 +1104,101 @@ NSSet<NSString *> *LCUpdaterUniquelyProvenHandoffPaths(
             summary.aliasKey.length == 0) {
             continue;
         }
-        // The marker that proves this handoff: succeeded, exact
-        // actual target, installed inside the attribution window.
-        LCUpdaterInstalledAppMarker *proof = nil;
-        for (LCUpdaterInstalledAppMarker *marker in markers ?: @[]) {
-            if (!marker.installationSucceeded ||
-                !marker.installationDate ||
+        // Every marker that proves this handoff: succeeded,
+        // exact actual target, installed inside the attribution
+        // window. Any ONE unambiguous proof makes the handoff
+        // eligible — an earlier proof that another handoff
+        // could also have produced must not block a later proof
+        // only this handoff can explain (e.g. two installs of
+        // the same version, the second after the other
+        // handoff's window closed).
+        for (LCUpdaterInstalledAppMarker *proof in markers ?: @[]) {
+            if (!proof.installationSucceeded ||
+                !proof.installationDate ||
                 !LCUpdaterMarkerBundleMatches(
-                    marker, summary.bundleIdentifier)) {
-                continue;
-            }
-            NSTimeInterval delay =
-                [marker.installationDate
-                    timeIntervalSinceDate:summary.handoffDate];
-            if (delay < 0 || delay > maxInstallDelay) {
-                continue;
-            }
-            if (LCUpdaterMarkerMatchesTargetVersion(
-                    summary.targetVersion, summary.targetBuild,
-                    marker.installedVersion,
-                    marker.installedBuild)) {
-                proof = marker;
-                break;
-            }
-        }
-        if (!proof) {
-            continue;
-        }
-        // Uniqueness: any other handoff that could have produced
-        // this marker blocks recording unless it attributes to
-        // the identical alias key.
-        BOOL ambiguous = NO;
-        for (LCUpdaterPendingHandoffSummary *other in pending) {
-            if (other == summary || !other.handoffDate) {
+                    proof, summary.bundleIdentifier)) {
                 continue;
             }
             NSTimeInterval delay =
                 [proof.installationDate
-                    timeIntervalSinceDate:other.handoffDate];
+                    timeIntervalSinceDate:summary.handoffDate];
             if (delay < 0 || delay > maxInstallDelay) {
                 continue;
             }
-            if (other.bundleIdentifier.length > 0 &&
-                !LCUpdaterMarkerBundleMatches(
-                    proof, other.bundleIdentifier)) {
+            if (!LCUpdaterMarkerMatchesTargetVersion(
+                    summary.targetVersion, summary.targetBuild,
+                    proof.installedVersion,
+                    proof.installedBuild)) {
                 continue;
             }
-            BOOL couldProduce =
-                other.targetVersion.length == 0 ||
-                LCUpdaterMarkerMatchesTargetVersion(
-                    other.targetVersion, other.targetBuild,
-                    proof.installedVersion, proof.installedBuild);
-            if (!couldProduce) {
-                continue;
+            // Uniqueness for this proof: any other handoff that
+            // could have produced this marker blocks recording
+            // unless it attributes to the identical alias key.
+            BOOL ambiguous = NO;
+            for (LCUpdaterPendingHandoffSummary *other in pending) {
+                if (other == summary || !other.handoffDate) {
+                    continue;
+                }
+                NSTimeInterval otherDelay =
+                    [proof.installationDate
+                        timeIntervalSinceDate:other.handoffDate];
+                if (otherDelay < 0 ||
+                    otherDelay > maxInstallDelay) {
+                    continue;
+                }
+                if (other.bundleIdentifier.length > 0 &&
+                    !LCUpdaterMarkerBundleMatches(
+                        proof, other.bundleIdentifier)) {
+                    continue;
+                }
+                BOOL couldProduce =
+                    other.targetVersion.length == 0 ||
+                    LCUpdaterMarkerMatchesTargetVersion(
+                        other.targetVersion, other.targetBuild,
+                        proof.installedVersion,
+                        proof.installedBuild);
+                if (!couldProduce) {
+                    continue;
+                }
+                if (![other.aliasKey
+                        isEqualToString:summary.aliasKey]) {
+                    ambiguous = YES;
+                    break;
+                }
             }
-            if (![other.aliasKey isEqualToString:summary.aliasKey]) {
-                ambiguous = YES;
+            if (!ambiguous) {
+                [eligible addObject:summary.path];
                 break;
             }
         }
-        if (!ambiguous) {
-            [eligible addObject:summary.path];
-        }
     }
     return [eligible copy];
+}
+
+/// YES only when `candidateVersion`/`candidateBuild` is known,
+/// comparable with the backup's actual version, and strictly
+/// newer than it. Unknown or incomparable versions fail closed:
+/// a rollback/reinstall of the backup version (equal), an older
+/// install, or an unversioned marker must never release (and,
+/// at keep 0, delete) the backup.
+static BOOL LCUpdaterVersionStrictlyNewerThanBackup(
+    NSString *candidateVersion, NSString *candidateBuild,
+    NSString *backupVersion, NSString *backupBuild) {
+    NSString *candidate = [candidateVersion
+        isKindOfClass:[NSString class]]
+        ? [candidateVersion stringByTrimmingCharactersInSet:
+              [NSCharacterSet whitespaceAndNewlineCharacterSet]]
+        : nil;
+    NSString *backup = [backupVersion isKindOfClass:[NSString class]]
+        ? [backupVersion stringByTrimmingCharactersInSet:
+              [NSCharacterSet whitespaceAndNewlineCharacterSet]]
+        : nil;
+    if (!candidate.length || !backup.length ||
+        !LCUpdaterVersionsAreComparable(backup, candidate)) {
+        return NO;
+    }
+    return LCUpdaterVersionIsOlder(backup, backupBuild,
+                                   candidate, candidateBuild);
 }
 
 BOOL LCUpdaterHandedInstallSupersededByMarkers(
@@ -1158,6 +1207,8 @@ BOOL LCUpdaterHandedInstallSupersededByMarkers(
     NSString *targetVersion,
     NSString *targetBuild,
     BOOL targetIsActual,
+    NSString *backupVersion,
+    NSString *backupBuild,
     NSArray<LCUpdaterInstalledAppMarker *> *markers,
     NSArray<LCUpdaterPendingHandoffSummary *> *newerEvidence) {
     if (!handoffDate ||
@@ -1175,7 +1226,10 @@ BOOL LCUpdaterHandedInstallSupersededByMarkers(
         if (targetIsActual && targetVersion.length > 0 &&
             !LCUpdaterMarkerMatchesTargetVersion(
                 targetVersion, targetBuild,
-                marker.installedVersion, marker.installedBuild)) {
+                marker.installedVersion, marker.installedBuild) &&
+            LCUpdaterVersionStrictlyNewerThanBackup(
+                marker.installedVersion, marker.installedBuild,
+                backupVersion, backupBuild)) {
             return YES;
         }
         for (LCUpdaterPendingHandoffSummary *evidence in
@@ -1194,12 +1248,92 @@ BOOL LCUpdaterHandedInstallSupersededByMarkers(
             if (LCUpdaterMarkerMatchesTargetVersion(
                     evidence.targetVersion, evidence.targetBuild,
                     marker.installedVersion,
-                    marker.installedBuild)) {
+                    marker.installedBuild) &&
+                LCUpdaterVersionStrictlyNewerThanBackup(
+                    evidence.targetVersion, evidence.targetBuild,
+                    backupVersion, backupBuild)) {
                 return YES;
             }
         }
     }
     return NO;
+}
+
+BOOL LCUpdaterExpiredHandoffFallsThrough(
+    NSUInteger keepCount,
+    BOOL completed,
+    BOOL autoDeleteEligible) {
+    // A completed handoff always falls through so a deferred
+    // (busy) keep-0 delete retries — and a keep-count increase
+    // releases it — instead of stranding at expiry. An
+    // uncompleted keep-0 handoff falls through only when its
+    // success is confirmed and uniquely attributed.
+    return completed || (keepCount == 0 && autoDeleteEligible);
+}
+
+BOOL LCUpdaterHandoffFinalMarkerScanPending(
+    NSDate *handoffDate,
+    NSString *bundleIdentifier,
+    NSDate *now,
+    NSDate *lastMarkerScanDate,
+    NSTimeInterval attributionWindow,
+    BOOL eligible) {
+    if (!eligible || !handoffDate || !now ||
+        attributionWindow < 0 ||
+        LCUpdaterTrimmedBundleID(bundleIdentifier).length == 0) {
+        return NO;
+    }
+    NSDate *windowEnd =
+        [handoffDate dateByAddingTimeInterval:attributionWindow];
+    if ([now compare:windowEnd] == NSOrderedAscending) {
+        return NO;
+    }
+    return !lastMarkerScanDate ||
+        [lastMarkerScanDate compare:windowEnd] ==
+            NSOrderedAscending;
+}
+
+BOOL LCUpdaterShouldRetainExpiredHandoff(
+    NSDate *handoffDate,
+    NSString *bundleIdentifier,
+    NSDate *now,
+    NSTimeInterval protectionInterval,
+    NSTimeInterval graceInterval,
+    NSUInteger keepCount,
+    BOOL aliasPending,
+    BOOL backupLinked,
+    BOOL sameBundleBackup,
+    BOOL provenInstalled,
+    BOOL finalScanPending) {
+    if (provenInstalled) {
+        // The marker proves the target installed; the record no
+        // longer creates ambiguity and is dropped outright.
+        return NO;
+    }
+    if (aliasPending || finalScanPending) {
+        return YES;
+    }
+    BOOL identified =
+        LCUpdaterTrimmedBundleID(bundleIdentifier).length > 0;
+    if (!identified) {
+        // Unidentified records are never retained past the
+        // protection window (alias/final-scan retention above
+        // already requires identification to be useful).
+        return NO;
+    }
+    if (backupLinked) {
+        return YES;
+    }
+    if (!LCUpdaterHandoffCountsForAmbiguity(
+            handoffDate, bundleIdentifier, now,
+            protectionInterval, graceInterval)) {
+        return NO;
+    }
+    // Inside the grace window: keep-0 handoffs are retained so a
+    // confirmation observed after protection expiry can still
+    // auto-delete, and same-bundle handoffs are retained while
+    // they still create backup attribution ambiguity.
+    return keepCount == 0 || sameBundleBackup;
 }
 
 BOOL LCUpdaterHandoffSummaryMatchesBackupRecord(

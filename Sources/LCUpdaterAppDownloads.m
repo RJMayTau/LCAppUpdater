@@ -408,8 +408,14 @@ static void LCUpdaterCollectInstalledMarkersAtRoot(
                                                   installationDate:installed
                                                         bundlePath:bundlePath
                                              installationSucceeded:installationSucceeded];
-        marker.installedVersion = LCSafeString(info[@"CFBundleShortVersionString"]);
         marker.installedBuild = LCSafeString(info[@"CFBundleVersion"]);
+        // No CFBundleShortVersionString: fall back to the build,
+        // mirroring LCUpdaterReadIPAInfo, so the handoff target
+        // recorded from the IPA still matches its marker.
+        marker.installedVersion =
+            LCUpdaterInstalledVersionWithBuildFallback(
+                LCSafeString(info[@"CFBundleShortVersionString"]),
+                marker.installedBuild);
         [markers addObject:marker];
     }
     closedir(directory);
@@ -1780,6 +1786,7 @@ willPerformHTTPRedirection:(NSHTTPURLResponse *)response
         }
     }
 
+    NSUInteger keep = LCUpdaterAppArchiveKeepCount();
     NSMutableArray<LCUpdaterPendingHandoffSummary *> *allHandoffs =
         [NSMutableArray array];
     // Handoffs that still create attribution ambiguity. Expired
@@ -1790,6 +1797,11 @@ willPerformHTTPRedirection:(NSHTTPURLResponse *)response
     NSMutableArray<LCUpdaterPendingHandoffSummary *> *ambiguityHandoffs =
         [NSMutableArray array];
     NSMutableSet<NSString *> *backupLinkedPaths = [NSMutableSet set];
+    // Handoffs owed one final marker scan at the attribution
+    // window boundary (throttled scans must not drop them
+    // unchecked); they still count for ambiguity in that scan.
+    NSMutableSet<NSString *> *finalScanPendingPaths =
+        [NSMutableSet set];
     BOOL hasIdentifiedPending = NO;
     for (NSString *path in _handoffs) {
         LCUpdaterInstallHandoff *handoff = _handoffs[path];
@@ -1815,8 +1827,17 @@ willPerformHTTPRedirection:(NSHTTPURLResponse *)response
         if (backupLinked) {
             [backupLinkedPaths addObject:path];
         }
+        BOOL finalScanPending = !handoff.completed &&
+            LCUpdaterHandoffFinalMarkerScanPending(
+                handoff.handoffDate, handoff.bundleIdentifier, now,
+                _lastMarkerScanDate,
+                LCUpdaterAliasAttributionWindow,
+                keep == 0 || summary.aliasKey.length > 0);
+        if (finalScanPending) {
+            [finalScanPendingPaths addObject:path];
+        }
         if (!handoff.completed &&
-            (backupLinked ||
+            (backupLinked || finalScanPending ||
              LCUpdaterHandoffCountsForAmbiguity(
                  handoff.handoffDate, handoff.bundleIdentifier, now,
                  LCUpdaterPruneProtectionInterval,
@@ -1848,7 +1869,11 @@ willPerformHTTPRedirection:(NSHTTPURLResponse *)response
         NSTimeInterval interval =
             [self markerScanIntervalForYoungestAge:youngestHandedAge];
         NSDate *lastScan = _lastMarkerScanDate;
-        if (force || !lastScan || [now timeIntervalSinceDate:lastScan] >= interval) {
+        // Crossing the attribution window forces a scan even
+        // inside the throttle interval, so a marker written just
+        // inside the window is checked before the record drops.
+        if (force || finalScanPendingPaths.count > 0 || !lastScan ||
+            [now timeIntervalSinceDate:lastScan] >= interval) {
             NSMutableSet<NSString *> *wantedBundles = [NSMutableSet set];
             for (LCUpdaterPendingHandoffSummary *summary in allHandoffs) {
                 if (summary.bundleIdentifier.length) {
@@ -1901,13 +1926,30 @@ willPerformHTTPRedirection:(NSHTTPURLResponse *)response
             }
         }
         for (LCUpdaterArchivedIPA *item in backups) {
+            // The backup's ACTUAL internal version/build, read
+            // from the backup IPA itself: supersession requires
+            // a proven install strictly newer than this, so a
+            // rollback/reinstall of the backup version (or an
+            // older/unknown install) never releases it. An
+            // unreadable backup fails closed (nil version).
+            LCUpdaterIPAInfo *backupInfo = nil;
+            BOOL backupInfoRead = NO;
             for (LCUpdaterBackupDesignation *record in
                  recordsByFile[item.fileName] ?: @[]) {
-                if (!record.handoffDate ||
-                    !LCUpdaterHandedInstallSupersededByMarkers(
+                if (!record.handoffDate) {
+                    continue;
+                }
+                if (!backupInfoRead) {
+                    backupInfo =
+                        LCUpdaterReadIPAInfo(item.filePath);
+                    backupInfoRead = YES;
+                }
+                if (!LCUpdaterHandedInstallSupersededByMarkers(
                         item.bundleIdentifier, record.handoffDate,
                         record.forVersion, record.forBuild,
-                        record.actualTarget, markers, evidence)) {
+                        record.actualTarget,
+                        backupInfo.version, backupInfo.buildVersion,
+                        markers, evidence)) {
                     continue;
                 }
                 [supersededRecordKeys addObject:
@@ -1969,7 +2011,6 @@ willPerformHTTPRedirection:(NSHTTPURLResponse *)response
             }
         }
     }
-    NSUInteger keep = LCUpdaterAppArchiveKeepCount();
     NSSet<NSString *> *finishedPaths = markers
         ? LCUpdaterFinishedHandoffPaths(allHandoffs, markers)
         : [NSSet set];
@@ -2023,6 +2064,12 @@ willPerformHTTPRedirection:(NSHTTPURLResponse *)response
         LCUpdaterInstallHandoff *handoff = _handoffs[path];
         NSDate *expiry = handoff.protectionExpiry;
         BOOL expired = [expiry timeIntervalSinceDate:now] <= 0;
+        // Alias-eligible until the attribution window ends —
+        // and, if no marker scan has run since the boundary,
+        // until that final scan has had its chance to record
+        // from a marker written inside the window.
+        BOOL finalScanPending =
+            [finalScanPendingPaths containsObject:path] && !markers;
         BOOL aliasPending = !handoff.aliasRecorded &&
             handoff.sourceKey.length &&
             handoff.assetKey.length &&
@@ -2033,8 +2080,9 @@ willPerformHTTPRedirection:(NSHTTPURLResponse *)response
              (handoff.declaredBuild.length &&
               ![handoff.declaredBuild isEqualToString:
                   handoff.targetBuild ?: @""])) &&
-            [now timeIntervalSinceDate:handoff.handoffDate] <
-                LCUpdaterAliasAttributionWindow;
+            ([now timeIntervalSinceDate:handoff.handoffDate] <
+                 LCUpdaterAliasAttributionWindow ||
+             finalScanPending);
         if (!LCUpdaterPathIsContainedInDirectory(path, archiveDir, YES)) {
             if (aliasPending &&
                 ![provenPaths containsObject:path]) {
@@ -2049,37 +2097,48 @@ willPerformHTTPRedirection:(NSHTTPURLResponse *)response
             LCUpdaterLog(@"Install handoff dropped (archive missing or unsafe): %@", path.lastPathComponent);
             continue;
         }
-        if (expired) {
+        if (expired &&
+            !LCUpdaterExpiredHandoffFallsThrough(
+                keep, handoff.completed,
+                [autoDeletePaths containsObject:path])) {
             // Retention decays with ambiguity: keep an expired
-            // record only while it is a flagged backup's own
-            // handoff, or an identified same-bundle handoff still
-            // inside the grace window. Unidentified records are
-            // never retained past the protection window, and a
-            // record whose target the marker proves installed is
-            // dropped outright. Protection itself has expired.
-            BOOL retainForBackup = aliasPending &&
-                ![provenPaths containsObject:path];
-            if (![provenPaths containsObject:path] &&
-                handoff.bundleIdentifier.length) {
-                if ([backupLinkedPaths containsObject:path]) {
-                    retainForBackup = YES;
-                } else if (LCUpdaterHandoffCountsForAmbiguity(
-                               handoff.handoffDate,
-                               handoff.bundleIdentifier, now,
-                               LCUpdaterPruneProtectionInterval,
-                               LCUpdaterHandoffAmbiguityGraceInterval)) {
-                    for (LCUpdaterArchivedIPA *backup in backups) {
-                        if ([backup.bundleIdentifier
-                                caseInsensitiveCompare:
-                                    handoff.bundleIdentifier] ==
-                            NSOrderedSame) {
-                            retainForBackup = YES;
-                            break;
-                        }
+            // record only while an alias recording is pending, a
+            // final boundary scan is owed, it is a flagged
+            // backup's own handoff, an identified keep-0 handoff
+            // is inside the grace window (a confirmation
+            // observed after protection expiry must still
+            // auto-delete instead of stranding the archive), or
+            // an identified same-bundle handoff inside the grace
+            // window still creates backup ambiguity.
+            // Unidentified records are never retained past the
+            // protection window, and a record whose target the
+            // marker proves installed is dropped outright.
+            // Protection itself has expired. A completed handoff
+            // (deferred busy delete) and a keep-0 handoff
+            // confirmed after expiry fall through below instead
+            // of being stranded by this branch.
+            BOOL sameBundleBackup = NO;
+            if (handoff.bundleIdentifier.length) {
+                for (LCUpdaterArchivedIPA *backup in backups) {
+                    if ([backup.bundleIdentifier
+                            caseInsensitiveCompare:
+                                handoff.bundleIdentifier] ==
+                        NSOrderedSame) {
+                        sameBundleBackup = YES;
+                        break;
                     }
                 }
             }
-            if (!retainForBackup) {
+            BOOL retain = LCUpdaterShouldRetainExpiredHandoff(
+                handoff.handoffDate, handoff.bundleIdentifier, now,
+                LCUpdaterPruneProtectionInterval,
+                LCUpdaterHandoffAmbiguityGraceInterval,
+                keep, aliasPending,
+                [backupLinkedPaths containsObject:path],
+                sameBundleBackup,
+                [provenPaths containsObject:path],
+                finalScanPending);
+            if (!retain) {
                 [_handoffs removeObjectForKey:path];
                 changed = YES;
                 LCUpdaterLog(@"Install handoff protection expired: %@",
@@ -2408,14 +2467,33 @@ willPerformHTTPRedirection:(NSHTTPURLResponse *)response
         [self pruneArchivesExceptPath:nil];
     }
     BOOL handoffPending = NO;
+    BOOL completedDeletePending = NO;
     for (LCUpdaterInstallHandoff *handoff in [_handoffs allValues]) {
-        if (handoff.completed ||
-            [handoff.protectionExpiry timeIntervalSinceDate:now] > 0 ||
-            (!handoff.aliasRecorded && handoff.sourceKey.length &&
-             handoff.assetKey.length &&
-             handoff.declaredVersion.length &&
-             [now timeIntervalSinceDate:handoff.handoffDate] <
-                 LCUpdaterAliasAttributionWindow)) {
+        if (handoff.completed) {
+            // Deferred keep-0 delete: keep retrying promptly,
+            // including past protection expiry.
+            handoffPending = YES;
+            completedDeletePending = YES;
+            break;
+        }
+        BOOL aliasEligible = !handoff.aliasRecorded &&
+            handoff.sourceKey.length &&
+            handoff.assetKey.length &&
+            handoff.declaredVersion.length;
+        NSTimeInterval age =
+            [now timeIntervalSinceDate:handoff.handoffDate];
+        if ([handoff.protectionExpiry timeIntervalSinceDate:now] > 0 ||
+            // Retained past expiry: alias recording, keep-0
+            // auto-delete through the grace window, or the
+            // final boundary marker scan still owed.
+            ((aliasEligible ||
+              (keep == 0 && handoff.bundleIdentifier.length)) &&
+             age < LCUpdaterAliasAttributionWindow) ||
+            LCUpdaterHandoffFinalMarkerScanPending(
+                handoff.handoffDate, handoff.bundleIdentifier, now,
+                _lastMarkerScanDate,
+                LCUpdaterAliasAttributionWindow,
+                keep == 0 || aliasEligible)) {
             handoffPending = YES;
             break;
         }
@@ -2424,9 +2502,10 @@ willPerformHTTPRedirection:(NSHTTPURLResponse *)response
     // awaiting confirmation it needs marker scans, and an
     // unexpired designation needs its expiry observed. The
     // timer slows down when nothing is in the fast window.
-    if (handoffPending &&
-        youngestHandedAge >= 0 &&
-        youngestHandedAge < LCUpdaterMarkerScanFastWindow) {
+    if (completedDeletePending ||
+        (handoffPending &&
+         youngestHandedAge >= 0 &&
+         youngestHandedAge < LCUpdaterMarkerScanFastWindow)) {
         _desiredReconcileInterval = LCUpdaterReconcileTimerInterval;
     } else if (handoffPending || handedBackupPending) {
         _desiredReconcileInterval = LCUpdaterMarkerScanSlowInterval;

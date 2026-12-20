@@ -106,6 +106,16 @@ FOUNDATION_EXPORT NSArray<LCUpdaterArchivePlanEntry *> *LCUpdaterPlanArchivePrun
                      installationSucceeded:(BOOL)installationSucceeded;
 @end
 
+/// Installed version for a marker: CFBundleShortVersionString,
+/// falling back to CFBundleVersion when the short version is
+/// absent (mirroring LCUpdaterReadIPAInfo, so an IPA without a
+/// short version still attributes against its own marker).
+/// Trimmed; nil when both are absent/blank.
+FOUNDATION_EXPORT NSString * _Nullable
+LCUpdaterInstalledVersionWithBuildFallback(
+    NSString * _Nullable shortVersion,
+    NSString * _Nullable buildVersion);
+
 /// YES when an installed marker's version/build is the handoff
 /// target: clean versions equal (a " (build)" suffix on the target
 /// splits off), and builds equal whenever the target build is
@@ -302,25 +312,83 @@ LCUpdaterUniquelyProvenHandoffPaths(
 /// YES when a handed-off install was superseded by a later proven
 /// success of the same bundle, so its pre-update backup
 /// protection must not stick forever (cancelled update to v2,
-/// then a successful v3): a succeeded marker installed strictly
-/// after `handoffDate` whose version/build differs from this
-/// record's ACTUAL target, or a marker proving a newer handoff/
-/// designation (`newerEvidence`, same bundle, handed off after
-/// this record, known target matching the marker). A legacy
-/// record whose target is only the declared tag
-/// (`targetIsActual` NO) is never superseded by target difference
-/// alone — the marker may be that very install under its
-/// internal version — only by newer proven evidence. A marker
-/// matching this record's target is confirmation, not
-/// supersession, and a failed signing never supersedes.
+/// then a successful v3). Supersession requires the proven
+/// install to be STRICTLY NEWER than the backup's own actual
+/// version/build (`backupVersion`/`backupBuild`, read from the
+/// backup IPA): a rollback/reinstall of the backup version, an
+/// older install, or an unknown/incomparable version never
+/// supersedes (fail closed — the backup may still be needed).
+/// The proof is either a succeeded marker installed strictly
+/// after `handoffDate`, newer than the backup, and differing
+/// from this record's ACTUAL target, or a marker proving a
+/// newer handoff/designation (`newerEvidence`, same bundle,
+/// handed off after this record, known target newer than the
+/// backup and matching the marker). A legacy record whose
+/// target is only the declared tag (`targetIsActual` NO) is
+/// never superseded by target difference alone — the marker may
+/// be that very install under its internal version — only by
+/// newer proven evidence. A marker matching this record's
+/// target is confirmation, not supersession, and a failed
+/// signing never supersedes.
 FOUNDATION_EXPORT BOOL LCUpdaterHandedInstallSupersededByMarkers(
     NSString * _Nullable bundleIdentifier,
     NSDate * _Nullable handoffDate,
     NSString * _Nullable targetVersion,
     NSString * _Nullable targetBuild,
     BOOL targetIsActual,
+    NSString * _Nullable backupVersion,
+    NSString * _Nullable backupBuild,
     NSArray<LCUpdaterInstalledAppMarker *> *markers,
     NSArray<LCUpdaterPendingHandoffSummary *> *newerEvidence);
+
+/// YES when an expired (protection window elapsed) handoff must
+/// fall through to completion/auto-delete instead of being
+/// retained or dropped by the expiry branch: a completed
+/// handoff whose keep-0 delete was deferred (busy) retries, and
+/// a keep-0 handoff whose success is only confirmed after
+/// expiry (still uniquely attributed inside the grace window)
+/// completes and deletes instead of stranding the archive.
+FOUNDATION_EXPORT BOOL LCUpdaterExpiredHandoffFallsThrough(
+    NSUInteger keepCount,
+    BOOL completed,
+    BOOL autoDeleteEligible);
+
+/// YES when an expired handoff record is retained past its
+/// protection window: it is not proven installed, and either an
+/// alias recording is still pending, it is a flagged backup's
+/// own handoff, an identified keep-0 handoff is still inside
+/// the ambiguity grace window (so a late confirmation can
+/// auto-delete; protection itself stays expired), an identified
+/// handoff inside the grace window shares a bundle with a
+/// flagged backup, or a final marker scan after the window
+/// boundary is still owed (`finalScanPending`).
+FOUNDATION_EXPORT BOOL LCUpdaterShouldRetainExpiredHandoff(
+    NSDate * _Nullable handoffDate,
+    NSString * _Nullable bundleIdentifier,
+    NSDate *now,
+    NSTimeInterval protectionInterval,
+    NSTimeInterval graceInterval,
+    NSUInteger keepCount,
+    BOOL aliasPending,
+    BOOL backupLinked,
+    BOOL sameBundleBackup,
+    BOOL provenInstalled,
+    BOOL finalScanPending);
+
+/// YES when a handoff is owed one final marker scan: it was
+/// eligible for alias recording and/or keep-0 auto-delete
+/// (`eligible`), its attribution window (protection + grace)
+/// has ended, and no marker scan has run at or after the window
+/// boundary — a throttled scan must not let the record be
+/// dropped at the boundary without checking for a marker
+/// written just inside the window.
+FOUNDATION_EXPORT BOOL LCUpdaterHandoffFinalMarkerScanPending(
+    NSDate * _Nullable handoffDate,
+    NSString * _Nullable bundleIdentifier,
+    NSDate *now,
+    NSDate * _Nullable lastMarkerScanDate,
+    NSTimeInterval attributionWindow,
+    BOOL eligible);
 
 /// YES when a pending handoff is the very flow that stamped one
 /// backup designation record, so its confirmed-success shortcut

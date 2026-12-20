@@ -19,7 +19,10 @@ NS_ASSUME_NONNULL_BEGIN
 /// the record; actual == declared with a different build records
 /// that build instead. Legacy records without source/asset/expiry
 /// metadata never match (fail closed): recording or matching
-/// without an asset identity is a no-op.
+/// without an asset identity is a no-op. A declared version
+/// carrying its build as a trailing " (build)" suffix with no
+/// separate declared build normalizes to that version + build,
+/// so the split (record) and raw (query) spellings key alike.
 FOUNDATION_EXPORT void LCUpdaterRecordInstalledReleaseAlias(
     NSString * _Nullable installedBundleIdentifier,
     NSString * _Nullable sourceKey,

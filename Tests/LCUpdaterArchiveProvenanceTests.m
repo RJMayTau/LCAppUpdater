@@ -1105,6 +1105,21 @@ int main(void) {
         LCUpdaterSourceKeyFromCanonicalSourceURL(nil) == nil &&
         LCUpdaterSourceKeyFromCanonicalSourceURL(@"") == nil,
         @"legacy source key derives from canonical source URL");
+    // Only exactly /owner/repo is a GitHub source: a JSON file
+    // hosted under a repo path keeps its URL identity.
+    failures += LCCheck(
+        [LCUpdaterSourceKeyFromCanonicalSourceURL(
+             @"https://github.com/Owner/Repo/apps.json")
+            isEqualToString:
+                @"https://github.com/Owner/Repo/apps.json"] &&
+        [LCUpdaterSourceKeyFromCanonicalSourceURL(
+             @"https://github.com/Owner/Repo/releases")
+            isEqualToString:
+                @"https://github.com/Owner/Repo/releases"] &&
+        [LCUpdaterSourceKeyFromCanonicalSourceURL(
+             @"https://github.com/Owner/Repo/")
+            isEqualToString:@"gh:owner/repo"],
+        @"github JSON URL does not derive gh:owner/repo");
 
     [[NSFileManager defaultManager] removeItemAtPath:archiveDir error:nil];
     [[NSFileManager defaultManager] removeItemAtPath:outsidePath error:nil];
