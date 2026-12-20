@@ -1,6 +1,7 @@
 // LCAppUpdater — installed release-tag alias policy (issue #32).
 // Copyright (c) 2026 LCAppUpdater contributors. MIT License.
 #import "LCUpdaterReleaseAliasPolicy.h"
+#import <string.h>
 
 static const NSTimeInterval LCUpdaterReleaseAliasLifetime =
     100 * 365.25 * 24 * 60 * 60; // effectively permanent: expiry reintroduced #32
@@ -274,22 +275,112 @@ static NSArray<NSString *> *LCUpdaterAliasKeyFields(NSString *key) {
     }
     return pos == key.length ? [fields copy] : nil;
 }
-BOOL LCUpdaterReleaseAliasDictionaryHasSource(
-    NSDictionary *aliases,
+static BOOL LCUpdaterAliasSourceIsGitHub(NSString *source) {
+    return [source hasPrefix:@"gh:"] && source.length > 3;
+}
+static NSString *LCUpdaterAliasTombstoneKey(NSString *bundle,
+                                            NSString *source) {
+    if (!bundle.length || !source.length) return nil;
+    return [NSString stringWithFormat:@"%lu:%@|%lu:%@",
+        (unsigned long)bundle.length, bundle,
+        (unsigned long)source.length, source];
+}
+BOOL LCUpdaterReleaseAliasTombstoneBlocks(
+    NSDictionary *tombstones,
+    NSString *installedBundleIdentifier,
+    NSString *sourceKey) {
+    NSString *bundle = LCUpdaterAliasCleanField(
+        installedBundleIdentifier).lowercaseString;
+    NSString *source = LCUpdaterAliasCleanSourceKey(sourceKey);
+    NSString *key = LCUpdaterAliasTombstoneKey(bundle, source);
+    if (!key.length ||
+        ![tombstones isKindOfClass:[NSDictionary class]]) {
+        return NO;
+    }
+    return [tombstones[key] isKindOfClass:[NSNumber class]];
+}
+NSDictionary *LCUpdaterReleaseAliasTombstonesRecording(
+    NSDictionary *tombstones,
     NSString *installedBundleIdentifier,
     NSString *sourceKey,
-    NSString *installedVersion,
-    NSString *installedBuild,
     NSTimeInterval now) {
     NSString *bundle = LCUpdaterAliasCleanField(
         installedBundleIdentifier).lowercaseString;
     NSString *source = LCUpdaterAliasCleanSourceKey(sourceKey);
-    NSString *installed = LCUpdaterAliasCleanVersion(installedVersion);
-    if (!bundle.length || !source.length || !installed.length ||
-        ![aliases isKindOfClass:[NSDictionary class]]) {
+    NSString *key = LCUpdaterAliasTombstoneKey(bundle, source);
+    if (!key.length) {
+        return [tombstones isKindOfClass:[NSDictionary class]]
+            ? tombstones : @{};
+    }
+    NSMutableDictionary *result =
+        [tombstones isKindOfClass:[NSDictionary class]]
+            ? [tombstones mutableCopy]
+            : [NSMutableDictionary dictionary];
+    result[key] = @(now);
+    while (result.count > 200) {
+        NSString *oldestKey = nil;
+        NSTimeInterval oldestAt = 0;
+        for (NSString *existing in result.allKeys) {
+            if ([existing isEqualToString:key]) continue;
+            id value = result[existing];
+            NSTimeInterval at =
+                [value isKindOfClass:[NSNumber class]]
+                    ? [(NSNumber *)value doubleValue] : 0;
+            if (!oldestKey || at < oldestAt) {
+                oldestKey = existing;
+                oldestAt = at;
+            }
+        }
+        if (!oldestKey) break;
+        [result removeObjectForKey:oldestKey];
+    }
+    return [result copy];
+}
+NSDictionary *LCUpdaterReleaseAliasTombstonesClearing(
+    NSDictionary *tombstones,
+    NSString *installedBundleIdentifier,
+    NSString *sourceKey) {
+    if (![tombstones isKindOfClass:[NSDictionary class]]) {
+        return @{};
+    }
+    NSString *bundle = LCUpdaterAliasCleanField(
+        installedBundleIdentifier).lowercaseString;
+    if (!bundle.length) return tombstones;
+    NSMutableDictionary *result = [tombstones mutableCopy];
+    if (sourceKey.length) {
+        NSString *source = LCUpdaterAliasCleanSourceKey(sourceKey);
+        NSString *key = LCUpdaterAliasTombstoneKey(bundle, source);
+        if (key.length) [result removeObjectForKey:key];
+        return [result copy];
+    }
+    NSString *prefix = [NSString stringWithFormat:@"%lu:%@|",
+        (unsigned long)bundle.length, bundle];
+    for (NSString *existing in [result.allKeys copy]) {
+        if ([existing hasPrefix:prefix]) {
+            [result removeObjectForKey:existing];
+        }
+    }
+    return [result copy];
+}
+BOOL LCUpdaterReleaseAliasDictionaryHasSourceWithTombstones(
+    NSDictionary *aliases,
+    NSDictionary *tombstones,
+    NSString *installedBundleIdentifier,
+    NSString *sourceKey,
+    NSTimeInterval now) {
+    NSString *bundle = LCUpdaterAliasCleanField(
+        installedBundleIdentifier).lowercaseString;
+    NSString *source = LCUpdaterAliasCleanSourceKey(sourceKey);
+    // GitHub-only: a JSON source key is shared by every listing
+    // in that source; reverse-matching it would claim them all.
+    if (!bundle.length || !LCUpdaterAliasSourceIsGitHub(source) ||
+        ![aliases isKindOfClass:[NSDictionary class]] ||
+        LCUpdaterReleaseAliasTombstoneBlocks(
+            tombstones, bundle, source)) {
         return NO;
     }
-    NSString *build = LCUpdaterAliasCleanField(installedBuild);
+    // Version-independent: any live alias for bundle+repo
+    // proves origin, whatever version is installed now.
     for (NSString *key in aliases) {
         NSArray<NSString *> *fields = LCUpdaterAliasKeyFields(key);
         if (fields.count != 5 ||
@@ -297,24 +388,125 @@ BOOL LCUpdaterReleaseAliasDictionaryHasSource(
             ![fields[1] isEqualToString:source]) {
             continue;
         }
-        id record = aliases[key];
-        if (LCUpdaterAliasRecordExpired(record, now)) continue;
-        NSString *recorded = LCUpdaterAliasCleanVersion(
-            ((NSDictionary *)record)[@"actualVersion"]);
-        if (![recorded isEqualToString:installed]) continue;
-        NSString *recordedBuild = LCUpdaterAliasCleanField(
-            ((NSDictionary *)record)[@"actualBuild"]);
-        if (!recordedBuild.length ||
-            (build.length && [build isEqualToString:recordedBuild])) {
+        if (!LCUpdaterAliasRecordExpired(aliases[key], now)) {
             return YES;
         }
     }
     return NO;
 }
+BOOL LCUpdaterReleaseAliasDictionaryHasSource(
+    NSDictionary *aliases,
+    NSString *installedBundleIdentifier,
+    NSString *sourceKey,
+    NSString *installedVersion,
+    NSString *installedBuild,
+    NSTimeInterval now) {
+    (void)installedVersion;
+    (void)installedBuild;
+    return LCUpdaterReleaseAliasDictionaryHasSourceWithTombstones(
+        aliases, nil, installedBundleIdentifier, sourceKey, now);
+}
+NSString *LCUpdaterReleaseAliasDictionaryMostRecentSourceKey(
+    NSDictionary *aliases,
+    NSDictionary *tombstones,
+    NSString *installedBundleIdentifier,
+    NSTimeInterval now) {
+    NSString *bundle = LCUpdaterAliasCleanField(
+        installedBundleIdentifier).lowercaseString;
+    if (!bundle.length ||
+        ![aliases isKindOfClass:[NSDictionary class]]) {
+        return nil;
+    }
+    NSString *best = nil;
+    NSTimeInterval bestAt = -1;
+    for (NSString *key in aliases) {
+        NSArray<NSString *> *fields = LCUpdaterAliasKeyFields(key);
+        if (fields.count != 5 ||
+            ![fields[0] isEqualToString:bundle] ||
+            !LCUpdaterAliasSourceIsGitHub(fields[1]) ||
+            LCUpdaterReleaseAliasTombstoneBlocks(
+                tombstones, bundle, fields[1])) {
+            continue;
+        }
+        id record = aliases[key];
+        if (LCUpdaterAliasRecordExpired(record, now)) continue;
+        id recordedAt = ((NSDictionary *)record)[@"recordedAt"];
+        NSTimeInterval at =
+            [recordedAt isKindOfClass:[NSNumber class]]
+                ? [(NSNumber *)recordedAt doubleValue] : 0;
+        if (!best || at > bestAt ||
+            (at == bestAt &&
+             [fields[1] compare:best] == NSOrderedAscending)) {
+            best = fields[1];
+            bestAt = at;
+        }
+    }
+    return best;
+}
+BOOL LCUpdaterBindingIsAuto(NSDictionary *binding) {
+    if (![binding isKindOfClass:[NSDictionary class]]) return NO;
+    id autoValue = binding[@"auto"];
+    // Genuine boolean only: @1 / @"YES" from an import is manual.
+    return [autoValue isKindOfClass:[NSNumber class]] &&
+        strcmp([(NSNumber *)autoValue objCType],
+               @encode(BOOL)) == 0 &&
+        [(NSNumber *)autoValue boolValue];
+}
+LCUpdaterAutoBindingDecision LCUpdaterAutoBindingDecisionFor(
+    NSDictionary *existingBinding,
+    NSString *declaredBundleIdentifier,
+    NSString *installedBundleIdentifier,
+    NSString *sourceKey,
+    BOOL tombstoneBlocks) {
+    NSString *installed = LCUpdaterAliasCleanField(
+        installedBundleIdentifier).lowercaseString;
+    NSString *source = LCUpdaterAliasCleanSourceKey(sourceKey);
+    if (!installed.length ||
+        !LCUpdaterAliasSourceIsGitHub(source) || tombstoneBlocks) {
+        return LCUpdaterAutoBindingDecisionNone;
+    }
+    NSString *declared = LCUpdaterAliasCleanField(
+        declaredBundleIdentifier).lowercaseString;
+    if (declared.length && [declared isEqualToString:installed]) {
+        // Bundle-ID match already links it; an auto binding
+        // would only lock the app to this repo (fork first,
+        // official later suppressed).
+        return LCUpdaterAutoBindingDecisionNone;
+    }
+    if (![existingBinding isKindOfClass:[NSDictionary class]] ||
+        existingBinding.count == 0) {
+        return LCUpdaterAutoBindingDecisionCreate;
+    }
+    if (!LCUpdaterBindingIsAuto(existingBinding)) {
+        return LCUpdaterAutoBindingDecisionNone;
+    }
+    NSString *repo = [source substringFromIndex:3];
+    id existingRepo = existingBinding[@"repo"];
+    if ([existingRepo isKindOfClass:[NSString class]] &&
+        [[(NSString *)existingRepo lowercaseString]
+            isEqualToString:repo]) {
+        return LCUpdaterAutoBindingDecisionNone;
+    }
+    return LCUpdaterAutoBindingDecisionRepoint;
+}
 NSString * const LCUpdaterInstalledReleaseAliasDidChangeNotification =
     @"LCAppUpdaterInstalledReleaseAliasDidChange";
 static NSString * const LCUpdaterReleaseAliasesDefaultsKey =
     @"LCAppUpdaterInstalledReleaseAliases";
+static NSString * const LCUpdaterReleaseAliasUnlinkedDefaultsKey =
+    @"LCAppUpdaterReleaseAliasUnlinked";
+static NSDictionary *LCUpdaterStoredAliasDictionary(NSString *key) {
+    id stored = [[NSUserDefaults standardUserDefaults]
+        objectForKey:key];
+    return [stored isKindOfClass:[NSDictionary class]]
+        ? stored : nil;
+}
+void LCUpdaterPostInstalledReleaseAliasDidChange(void) {
+    [[NSNotificationCenter defaultCenter]
+        postNotificationName:
+            LCUpdaterInstalledReleaseAliasDidChangeNotification
+                      object:nil];
+}
 void LCUpdaterRecordInstalledReleaseAlias(
     NSString *installedBundleIdentifier,
     NSString *sourceKey,
@@ -369,11 +561,67 @@ BOOL LCUpdaterInstalledReleaseAliasHasSource(
     NSString *sourceKey,
     NSString *installedVersion,
     NSString *installedBuild) {
-    id stored = [[NSUserDefaults standardUserDefaults]
-        objectForKey:LCUpdaterReleaseAliasesDefaultsKey];
-    return LCUpdaterReleaseAliasDictionaryHasSource(
-        [stored isKindOfClass:[NSDictionary class]] ? stored : nil,
+    (void)installedVersion;
+    (void)installedBuild;
+    return LCUpdaterReleaseAliasDictionaryHasSourceWithTombstones(
+        LCUpdaterStoredAliasDictionary(
+            LCUpdaterReleaseAliasesDefaultsKey),
+        LCUpdaterStoredAliasDictionary(
+            LCUpdaterReleaseAliasUnlinkedDefaultsKey),
         installedBundleIdentifier, sourceKey,
-        installedVersion, installedBuild,
         [NSDate date].timeIntervalSince1970);
+}
+NSString *LCUpdaterInstalledReleaseAliasMostRecentSourceKey(
+    NSString *installedBundleIdentifier) {
+    return LCUpdaterReleaseAliasDictionaryMostRecentSourceKey(
+        LCUpdaterStoredAliasDictionary(
+            LCUpdaterReleaseAliasesDefaultsKey),
+        LCUpdaterStoredAliasDictionary(
+            LCUpdaterReleaseAliasUnlinkedDefaultsKey),
+        installedBundleIdentifier,
+        [NSDate date].timeIntervalSince1970);
+}
+BOOL LCUpdaterInstalledReleaseAliasUnlinkBlocks(
+    NSString *installedBundleIdentifier,
+    NSString *sourceKey) {
+    return LCUpdaterReleaseAliasTombstoneBlocks(
+        LCUpdaterStoredAliasDictionary(
+            LCUpdaterReleaseAliasUnlinkedDefaultsKey),
+        installedBundleIdentifier, sourceKey);
+}
+static void LCUpdaterStoreAliasTombstones(NSDictionary *updated,
+                                          NSDictionary *previous) {
+    NSUserDefaults *defaults = [NSUserDefaults standardUserDefaults];
+    if (updated.count) {
+        [defaults setObject:updated
+                     forKey:LCUpdaterReleaseAliasUnlinkedDefaultsKey];
+    } else {
+        [defaults removeObjectForKey:
+            LCUpdaterReleaseAliasUnlinkedDefaultsKey];
+    }
+    if (![updated isEqualToDictionary:previous ?: @{}]) {
+        LCUpdaterPostInstalledReleaseAliasDidChange();
+    }
+}
+void LCUpdaterRecordInstalledReleaseAliasUnlink(
+    NSString *installedBundleIdentifier,
+    NSString *sourceKey) {
+    NSDictionary *previous = LCUpdaterStoredAliasDictionary(
+        LCUpdaterReleaseAliasUnlinkedDefaultsKey);
+    LCUpdaterStoreAliasTombstones(
+        LCUpdaterReleaseAliasTombstonesRecording(
+            previous, installedBundleIdentifier, sourceKey,
+            [NSDate date].timeIntervalSince1970),
+        previous);
+}
+void LCUpdaterClearInstalledReleaseAliasUnlink(
+    NSString *installedBundleIdentifier,
+    NSString *sourceKey) {
+    NSDictionary *previous = LCUpdaterStoredAliasDictionary(
+        LCUpdaterReleaseAliasUnlinkedDefaultsKey);
+    if (!previous.count) return;
+    LCUpdaterStoreAliasTombstones(
+        LCUpdaterReleaseAliasTombstonesClearing(
+            previous, installedBundleIdentifier, sourceKey),
+        previous);
 }

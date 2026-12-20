@@ -1233,10 +1233,11 @@ NSSet<NSString *> *LCUpdaterHandoffPathsProvenInstalledByMarkers(
     return [paths copy];
 }
 
-NSSet<NSString *> *LCUpdaterUniquelyProvenHandoffPaths(
+static NSSet<NSString *> *LCUpdaterUniquelyProvenPathsGroupedBy(
     NSArray<LCUpdaterPendingHandoffSummary *> *pending,
     NSArray<LCUpdaterInstalledAppMarker *> *markers,
-    NSTimeInterval maxInstallDelay) {
+    NSTimeInterval maxInstallDelay,
+    BOOL groupBySourceKey) {
     NSMutableSet<NSString *> *eligible = [NSMutableSet set];
     if (maxInstallDelay < 0) {
         return [eligible copy];
@@ -1246,7 +1247,8 @@ NSSet<NSString *> *LCUpdaterUniquelyProvenHandoffPaths(
             summary.bundleIdentifier.length == 0 ||
             !summary.handoffDate ||
             summary.targetVersion.length == 0 ||
-            summary.aliasKey.length == 0) {
+            (groupBySourceKey ? summary.sourceKey.length == 0
+                              : summary.aliasKey.length == 0)) {
             continue;
         }
         // Every marker that proves this handoff: succeeded,
@@ -1305,8 +1307,11 @@ NSSet<NSString *> *LCUpdaterUniquelyProvenHandoffPaths(
                 if (!couldProduce) {
                     continue;
                 }
-                if (![other.aliasKey
-                        isEqualToString:summary.aliasKey]) {
+                NSString *otherKey = groupBySourceKey
+                    ? other.sourceKey : other.aliasKey;
+                NSString *summaryKey = groupBySourceKey
+                    ? summary.sourceKey : summary.aliasKey;
+                if (![otherKey isEqualToString:summaryKey]) {
                     ambiguous = YES;
                     break;
                 }
@@ -1318,6 +1323,20 @@ NSSet<NSString *> *LCUpdaterUniquelyProvenHandoffPaths(
         }
     }
     return [eligible copy];
+}
+NSSet<NSString *> *LCUpdaterUniquelyProvenHandoffPaths(
+    NSArray<LCUpdaterPendingHandoffSummary *> *pending,
+    NSArray<LCUpdaterInstalledAppMarker *> *markers,
+    NSTimeInterval maxInstallDelay) {
+    return LCUpdaterUniquelyProvenPathsGroupedBy(
+        pending, markers, maxInstallDelay, NO);
+}
+NSSet<NSString *> *LCUpdaterUniquelyProvenSourceHandoffPaths(
+    NSArray<LCUpdaterPendingHandoffSummary *> *pending,
+    NSArray<LCUpdaterInstalledAppMarker *> *markers,
+    NSTimeInterval maxInstallDelay) {
+    return LCUpdaterUniquelyProvenPathsGroupedBy(
+        pending, markers, maxInstallDelay, YES);
 }
 
 /// YES only when `candidateVersion`/`candidateBuild` is known,
@@ -1706,18 +1725,40 @@ BOOL LCUpdaterKeepZeroShouldPruneArchive(
     BOOL isExceptPath,
     BOOL referencedByPendingOutcome,
     BOOL matchesInstalled,
-    BOOL confirmPresenting) {
+    BOOL confirmPresenting,
+    BOOL installedAfterPendingOutcome,
+    BOOL inFlightExempt,
+    BOOL aliasPending) {
     if (preUpdateBackup || protectedHandoff || isExceptPath ||
-        confirmPresenting) {
+        confirmPresenting || inFlightExempt || aliasPending) {
         return NO;
     }
-    if (referencedByPendingOutcome && !matchesInstalled) {
-        // Confirm awaiting notification tap keeps its IPA;
-        // already proven installed, the record is stale
-        // (installed from Download Manager instead).
+    if (referencedByPendingOutcome &&
+        !(matchesInstalled && installedAfterPendingOutcome)) {
+        // Confirm awaiting notification tap keeps its IPA.
+        // Matching the installed copy alone does not stale it
+        // (reinstall of the same version): only a marker
+        // written after the pending outcome was created proves
+        // the user installed it another way meanwhile.
         return NO;
     }
     return YES;
+}
+
+BOOL LCUpdaterHandoffArchivePruneProtected(
+    NSDate *handoffDate,
+    BOOL completed,
+    BOOL ambiguousFinished,
+    BOOL finishedMarker,
+    NSDate *now,
+    NSTimeInterval protectionInterval,
+    NSTimeInterval graceInterval) {
+    if (!handoffDate || !now || completed || ambiguousFinished ||
+        finishedMarker) {
+        return NO;
+    }
+    NSTimeInterval age = [now timeIntervalSinceDate:handoffDate];
+    return age < protectionInterval + graceInterval;
 }
 
 BOOL LCUpdaterKeepZeroFinishedHandoffShouldDelete(

@@ -39,6 +39,28 @@ Chinese, kept in the language they were originally written in.
   归档，仅豁免指定备份、安装进行中、未点通知的后台下载确认，
   以及确认卡还在屏上的那份归档。
 
+- **1.5.25-beta.4** — EN: Alias attribution hardened: reverse
+  matching is GitHub-only (a JSON source key shared by every
+  listing no longer matches them all), picks only the most
+  recent repo, and survives upgrade/rollback version changes.
+  Auto-binding only fires when the declared bundle is
+  nil/mismatched, is marked auto so a later proven official
+  repo can repoint it (manual links never move), and Unlink
+  now sticks via a tombstone until an explicit Link. Existing
+  installs self-heal from archive provenance. Keep-0 pruning
+  gained in-flight/alias-pending exemptions, pending-confirm
+  precedence, handed-archive protection through the
+  attribution window, delete-failure retry, and honest copy:
+  keep 0 deletes uninstalled archives too.
+- **1.5.25-beta.4**：alias 归因加固：反向匹配仅限 GitHub（JSON
+  源 key 被全部条目共享，不再全匹配），只取最近的仓库，且不随
+  升级/回滚版本变化失效。自动绑定仅在声明 bundle 为空/不匹配
+  时触发并标记 auto，后续证明的官方仓库可改指（手动链接永不
+  移动）；解除关联以 tombstone 生效至显式重新链接。已有安装
+  可由归档来源自愈。保留 0 清理新增 in-flight/alias 待记录
+  豁免、待确认优先、交接归档保护至归因窗口、删除失败重试，
+  文案如实说明保留 0 时未安装归档同样删除。
+
 - **1.5.25-beta.3** — EN: Keep 0 now really retains none: any
   archive that is not a designated backup, a protected handoff,
   the just-downloaded file, or referenced by an unexpired

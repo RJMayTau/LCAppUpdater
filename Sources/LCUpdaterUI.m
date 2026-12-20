@@ -3743,8 +3743,12 @@ static void LCUpdaterConfirmInstallQueued(UIViewController *host, BOOL queued,
     sheet.metaLine = meta.count ? [meta componentsJoinedByString:@" · "] : nil;
     sheet.notesText = version ? LCUpdaterConfirmNotesText(version.localizedDescription) : nil;
     sheet.notesRawText = version.localizedDescription;
+    // Keep 0 deletes uninstalled archives too: the footnote
+    // must not promise Cancel keeps the IPA in that mode.
     sheet.footnote = footnote.length ? footnote
-        : LCLocalized(@"Download complete. Confirm to hand off to LiveContainer; the result is up to LiveContainer. Cancel to keep it in Settings > Download Manager.");
+        : (LCUpdaterAppArchiveKeepCount() == 0
+            ? LCLocalized(@"Download complete. Confirm to hand off to LiveContainer; the result is up to LiveContainer. Keep IPAs is 0, so this archive is deleted whether or not you install it.")
+            : LCLocalized(@"Download complete. Confirm to hand off to LiveContainer; the result is up to LiveContainer. Cancel to keep it in Settings > Download Manager."));
     sheet.confirmTitle = confirmTitle.length ? confirmTitle : LCLocalized(@"Update");
     sheet.backupStatus = backupStatus;
     sheet.backupStatusWarning = backupStatusWarning;
@@ -5703,6 +5707,19 @@ LCUpdaterPendingDownloadOutcomes(void) {
                              identifier);
                 return;
             }
+            // Pin before deleting the pending record: between
+            // record removal and the confirm card's own pin, a
+            // keep-0 prune could delete the IPA. The transfer
+            // pin is released after present() returns — by then
+            // the confirm has taken its own pin synchronously.
+            NSString *tapArchivePath =
+                [record[@"archivePath"] isKindOfClass:[NSString class]]
+                    ? record[@"archivePath"] : nil;
+            if (tapArchivePath.length) {
+                [[LCUpdaterAppDownloadManager sharedManager]
+                    beginConfirmPresentingForArchiveAtPath:
+                        tapArchivePath];
+            }
             if (record) {
                 [records removeObjectForKey:identifier];
                 LCUpdaterSavePersistedPendingOutcomes(records);
@@ -5712,6 +5729,11 @@ LCUpdaterPendingDownloadOutcomes(void) {
                     removeObjectForKey:identifier];
                 void (^present)(void) = entry[0];
                 if (present) { present(); }
+                if (tapArchivePath.length) {
+                    [[LCUpdaterAppDownloadManager sharedManager]
+                        endConfirmPresentingForArchiveAtPath:
+                            tapArchivePath];
+                }
                 return;
             }
             if (record &&
@@ -5719,7 +5741,17 @@ LCUpdaterPendingDownloadOutcomes(void) {
                     [record[@"createdAt"] doubleValue],
                     [NSDate date].timeIntervalSince1970)) {
                 LCUpdaterPresentPersistedPendingOutcome(record);
+                if (tapArchivePath.length) {
+                    [[LCUpdaterAppDownloadManager sharedManager]
+                        endConfirmPresentingForArchiveAtPath:
+                            tapArchivePath];
+                }
                 return;
+            }
+            if (tapArchivePath.length) {
+                [[LCUpdaterAppDownloadManager sharedManager]
+                    endConfirmPresentingForArchiveAtPath:
+                        tapArchivePath];
             }
             if (record) { LCUpdaterReleasePersistedBackup(record); }
             LCUpdaterLog(@"Download notification tap with no "
@@ -8032,13 +8064,16 @@ static LCAppUpdateMatch *LCUpdaterMatchForSourceApp(
         if (LCUpdaterSourceAppsSameListing(bound, app)) {
             return match;
         }
-        // Alias-derived match (no manual binding): the recorded
-        // alias proves this listing produced the installed app.
-        if (LCUpdaterInstalledReleaseAliasHasSource(
-                match.installed.bundleIdentifier,
-                LCUpdaterTargetSourceKeyForSourceApp(app),
-                match.installed.version,
-                match.installed.buildVersion)) {
+        // Alias-derived match (no manual binding): only the
+        // single most-recent GitHub alias source for this
+        // bundle counts — a JSON source key shared by every
+        // listing, or an older fork alias, must not claim it.
+        NSString *aliasSourceKey =
+            LCUpdaterInstalledReleaseAliasMostRecentSourceKey(
+                match.installed.bundleIdentifier);
+        if (aliasSourceKey.length &&
+            [LCUpdaterTargetSourceKeyForSourceApp(app)
+                isEqualToString:aliasSourceKey]) {
             return match;
         }
     }
@@ -12007,8 +12042,21 @@ static void LCUpdaterInstallArchivedIPA(
         LCSafeNumber(archiveEntry[@"declaredSize"]),
         rollback || backupPath.length > 0, installedBuild,
         ^(NSString *actualBundleIdentifier) {
+        // Hold our own pin through the async SHA verify: the
+        // confirm sheet releases its pin as soon as this
+        // handler returns, and no handoff exists yet — a
+        // keep-0 prune in that window deleted the IPA being
+        // verified. Released once the handoff is registered
+        // (synchronous) or verification fails.
+        [manager beginConfirmPresentingForArchiveAtPath:
+            archived.filePath];
+        void (^releaseVerifyPin)(void) = ^{
+            [manager endConfirmPresentingForArchiveAtPath:
+                archived.filePath];
+        };
         UIViewController *controller = weakHost;
         if (!controller) {
+            releaseVerifyPin();
             [manager releasePreUpdateBackupAtPath:backupPath designation:backupDesignation];
             return;
         }
@@ -12032,6 +12080,7 @@ static void LCUpdaterInstallArchivedIPA(
                                completion:^(BOOL valid) {
             UIViewController *strongController = weakHost;
             if (!strongController) {
+                releaseVerifyPin();
                 [manager releasePreUpdateBackupAtPath:backupPath designation:backupDesignation];
                 return;
             }
@@ -12067,6 +12116,7 @@ static void LCUpdaterInstallArchivedIPA(
                                                   ?: LCSafeString(entry[@"canonicalDownloadURL"])
                                          backupPath:backupPath
                                   backupDesignation:backupDesignation];
+                releaseVerifyPin();
                 LCUpdaterLog(@"Install handoff (archived%@): %@ %@ -> %@",
                              rollback ? @", rollback" : @"",
                              archived.appName, archived.version,
@@ -12082,6 +12132,7 @@ static void LCUpdaterInstallArchivedIPA(
             }
             // S1: the archived file no longer matches its download
             // record — delete it and say so instead of installing it.
+            releaseVerifyPin();
             [manager releasePreUpdateBackupAtPath:backupPath designation:backupDesignation];
             LCUpdaterLog(@"Archived IPA failed verification, deleting: %@",
                          archived.filePath);
@@ -18814,6 +18865,7 @@ static NSDictionary<NSString *, Class> *LCConfigBackupWhitelist(void) {
             // suppress alerts this device never announced).
             LCUpdaterFollowedAppsDefaultsKey: [NSDictionary class],
             @"LCAppUpdaterInstalledReleaseAliases": [NSDictionary class],
+            @"LCAppUpdaterReleaseAliasUnlinked": [NSDictionary class],
             LCUpdaterFollowBaselinesDefaultsKey: [NSDictionary class],
             // Legacy per-version ignores: accepted on restore so
             // old backups migrate to per-app ignores on read.
@@ -19932,7 +19984,7 @@ static NSArray<NSString *> *LCUpdaterDiagnosticsExactSecrets(void) {
         cell.textLabel.text = LCLocalized(@"Keep IPAs");
         NSUInteger keep = LCUpdaterAppArchiveKeepCount();
         cell.detailTextLabel.text = keep == 0
-            ? LCLocalized(@"Delete After Install")
+            ? LCLocalized(@"Delete All")
             : [NSString stringWithFormat:@"%lu", (unsigned long)keep];
         cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
         return cell;
@@ -20328,7 +20380,7 @@ static NSArray<NSString *> *LCUpdaterDiagnosticsExactSecrets(void) {
     NSMutableArray<NSString *> *labels = [NSMutableArray array];
     for (NSUInteger value = 0; value <= 3; value++) {
         [labels addObject:value == 0
-            ? LCLocalized(@"0 (delete after install)")
+            ? LCLocalized(@"0 (delete all, installed or not)")
             : [NSString stringWithFormat:@"%lu", (unsigned long)value]];
     }
     __weak typeof(self) weakSelf = self;

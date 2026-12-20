@@ -181,6 +181,10 @@ FOUNDATION_EXPORT BOOL LCUpdaterInstalledBundleIsUsable(
 /// only; nil means this handoff can never record an alias and
 /// still counts as ambiguity for a sibling that could.
 @property (nonatomic, copy, nullable) NSString *aliasKey;
+/// Normalized source key (gh:owner/repo or JSON URL), when the
+/// handoff carries one. Auto-binding attribution groups by
+/// this, decoupled from alias eligibility (declared/asset).
+@property (nonatomic, copy, nullable) NSString *sourceKey;
 /// Pre-update backup file name + flow designation token this
 /// handoff stamped, when it designated a backup.
 @property (nonatomic, copy, nullable) NSString *backupFile;
@@ -339,8 +343,14 @@ FOUNDATION_EXPORT BOOL LCUpdaterKeepZeroArchiveMatchesInstalled(
 /// (LiveContainer may be reading the IPA), the just-archived
 /// exceptPath (its confirm is presenting), and an archive
 /// referenced by an unexpired pending background-download
-/// outcome (confirm awaiting notification tap), unless it is
-/// already proven installed, and an archive whose install
+/// outcome (confirm awaiting notification tap) — pending wins
+/// over a matches-installed archive unless the proving marker
+/// was written after the pending outcome was created (the
+/// user installed it another way meanwhile) — an archive in
+/// its in-flight exemption window (just committed, confirm/
+/// pending not yet registered), an alias-pending handoff
+/// archive inside its attribution window (pruning it would
+/// destroy the alias state), and an archive whose install
 /// confirm card is on screen (or queued to present): prune
 /// must never delete the IPA out from under a confirm the
 /// user has not answered yet. No mtime grace, no matching
@@ -353,7 +363,29 @@ FOUNDATION_EXPORT BOOL LCUpdaterKeepZeroShouldPruneArchive(
     BOOL isExceptPath,
     BOOL referencedByPendingOutcome,
     BOOL matchesInstalled,
-    BOOL confirmPresenting);
+    BOOL confirmPresenting,
+    BOOL installedAfterPendingOutcome,
+    BOOL inFlightExempt,
+    BOOL aliasPending);
+/// YES while a handed-off archive must survive pruning:
+/// LiveContainer may still be reading it. Protection runs
+/// through the protection + grace (attribution) window, not
+/// just the protection window — expiring at 30 minutes with
+/// no marker deleted an IPA LC could still hold. A finished
+/// marker ends it at once (reconcile then deletes at keep 0);
+/// a completed handoff owes its delete and is never protected;
+/// past the window the record decays and prune cleans up, so
+/// a cancelled install cannot strand the archive forever. An
+/// archive with no handoff record gets no protection here
+/// (the AirCard residual).
+FOUNDATION_EXPORT BOOL LCUpdaterHandoffArchivePruneProtected(
+    NSDate * _Nullable handoffDate,
+    BOOL completed,
+    BOOL ambiguousFinished,
+    BOOL finishedMarker,
+    NSDate *now,
+    NSTimeInterval protectionInterval,
+    NSTimeInterval graceInterval);
 
 /// Keep 0 + finished handoff (LiveContainer wrote
 /// installationDate for this bundle/version/build after the
@@ -413,6 +445,16 @@ LCUpdaterHandoffPathsProvenInstalledByMarkers(
 /// summaries with an aliasKey are returned.
 FOUNDATION_EXPORT NSSet<NSString *> *
 LCUpdaterUniquelyProvenHandoffPaths(
+    NSArray<LCUpdaterPendingHandoffSummary *> *pending,
+    NSArray<LCUpdaterInstalledAppMarker *> *markers,
+    NSTimeInterval maxInstallDelay);
+/// Same unique-proof rule grouped by source key instead of
+/// alias key, for auto-binding: a proven GitHub install binds
+/// even when alias recording is ineligible (actual ==
+/// declared, no asset identity, alias already recorded).
+/// Only summaries with a sourceKey are returned.
+FOUNDATION_EXPORT NSSet<NSString *> *
+LCUpdaterUniquelyProvenSourceHandoffPaths(
     NSArray<LCUpdaterPendingHandoffSummary *> *pending,
     NSArray<LCUpdaterInstalledAppMarker *> *markers,
     NSTimeInterval maxInstallDelay);

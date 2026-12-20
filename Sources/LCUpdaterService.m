@@ -2472,18 +2472,74 @@ static NSString * const kSourceHealthDefaultsKey =
 
 - (void)saveAppBinding:(NSDictionary *)binding forBundleIdentifier:(NSString *)bundleIdentifier {
     NSString *key = LCTrimmedBundleIdentifier(LCSafeString(bundleIdentifier)).lowercaseString;
-    NSDictionary *sanitized = LCUpdaterSanitizedAppBinding(binding);
-    if (key.length == 0 || !sanitized) {
+    NSMutableDictionary *manual =
+        [LCUpdaterSanitizedAppBinding(binding) mutableCopy];
+    // Explicit Link is manual by definition: an auto marker
+    // riding in (restore/import) must not make it repointable.
+    [manual removeObjectForKey:@"auto"];
+    if (key.length == 0 || !manual) {
         return;
     }
     NSMutableDictionary *all = [[self sanitizedStoredAppBindings] mutableCopy];
-    all[key] = sanitized;
+    all[key] = manual;
     [[self defaults] setObject:all forKey:LCUpdaterAppBindingsDefaultsKey];
+    // Explicit Link ends any unlink tombstone for this bundle.
+    LCUpdaterClearInstalledReleaseAliasUnlink(key, nil);
     // Bindings drive match classification: an in-flight
     // build classified without this binding must not publish
     // over it. Batch auto-link bumps per link, then refreshes
     // once — harmless, generation is equality-only.
     [self bumpStateGeneration];
+}
+
+- (BOOL)saveAutoAppBinding:(NSDictionary *)binding forBundleIdentifier:(NSString *)bundleIdentifier {
+    NSString *key = LCTrimmedBundleIdentifier(LCSafeString(bundleIdentifier)).lowercaseString;
+    NSMutableDictionary *autoBinding =
+        [LCUpdaterSanitizedAppBinding(binding) mutableCopy];
+    if (key.length == 0 || !autoBinding) {
+        return NO;
+    }
+    autoBinding[@"auto"] = @YES;
+    NSDictionary *existing =
+        [self appBindingForBundleIdentifier:key];
+    if (existing && !LCUpdaterBindingIsAuto(existing)) {
+        return NO; // manual binding is never repointed
+    }
+    NSString *repo = LCSafeString(autoBinding[@"repo"]);
+    NSString *sourceKey = repo.length
+        ? [@"gh:" stringByAppendingString:repo.lowercaseString]
+        : nil;
+    if (!sourceKey.length ||
+        LCUpdaterInstalledReleaseAliasUnlinkBlocks(key, sourceKey)) {
+        return NO;
+    }
+    if ([existing isEqualToDictionary:autoBinding]) {
+        return NO;
+    }
+    NSMutableDictionary *all = [[self sanitizedStoredAppBindings] mutableCopy];
+    all[key] = autoBinding;
+    [[self defaults] setObject:all forKey:LCUpdaterAppBindingsDefaultsKey];
+    [self bumpStateGeneration];
+    return YES;
+}
+
+/// Source key a stored binding points at, for unlink
+/// tombstoning (gh:owner/repo or the canonical JSON URL).
+static NSString *LCUpdaterSourceKeyForBinding(NSDictionary *binding) {
+    if (![binding isKindOfClass:[NSDictionary class]]) {
+        return nil;
+    }
+    if ([binding[@"kind"] isEqualToString:@"github"]) {
+        NSString *repo = LCSafeString(binding[@"repo"]);
+        return repo.length
+            ? [@"gh:" stringByAppendingString:repo.lowercaseString]
+            : nil;
+    }
+    if ([binding[@"kind"] isEqualToString:@"json"]) {
+        return LCUpdaterNormalizedSourceKey(
+            LCSafeString(binding[@"url"]));
+    }
+    return nil;
 }
 
 - (void)removeAppBindingForBundleIdentifier:(NSString *)bundleIdentifier {
@@ -2492,7 +2548,26 @@ static NSString * const kSourceHealthDefaultsKey =
         return;
     }
     NSDictionary *stored = [self sanitizedStoredAppBindings];
-    if (!stored[key]) {
+    NSDictionary *existing = LCSafeDictionary(stored[key]);
+    // Tombstone before deleting: alias reverse-matching must
+    // not revive the link the moment the binding goes, and
+    // auto-rebinding stays blocked until an explicit Link.
+    // With no binding (alias-derived match), tombstone the
+    // most-recent alias source — that is the link on screen.
+    NSString *boundSource = LCUpdaterSourceKeyForBinding(existing);
+    NSString *aliasSource =
+        LCUpdaterInstalledReleaseAliasMostRecentSourceKey(key);
+    if (boundSource.length) {
+        LCUpdaterRecordInstalledReleaseAliasUnlink(key, boundSource);
+    }
+    if (aliasSource.length &&
+        ![aliasSource isEqualToString:boundSource]) {
+        LCUpdaterRecordInstalledReleaseAliasUnlink(key, aliasSource);
+    }
+    if (!existing) {
+        if (boundSource.length || aliasSource.length) {
+            [self bumpStateGeneration];
+        }
         return;
     }
     NSMutableDictionary *all = [stored mutableCopy];
@@ -2500,7 +2575,6 @@ static NSString * const kSourceHealthDefaultsKey =
     [[self defaults] setObject:all forKey:LCUpdaterAppBindingsDefaultsKey];
     // See saveAppBinding: an in-flight build still matching
     // through this binding must not publish over its removal.
-    // (Absent binding returns above without bumping.)
     [self bumpStateGeneration];
 }
 
@@ -4030,13 +4104,23 @@ static NSString * const kSourceHealthDefaultsKey =
             // version) proves this source produced the installed
             // app; without this the detail shows "No matching
             // source" / Version History 0 forever, alias or not.
-            for (LCSourceApp *sourceApp in library) {
-                if (LCUpdaterInstalledReleaseAliasHasSource(
-                        app.bundleIdentifier,
-                        LCUpdaterTargetSourceKeyForSourceApp(sourceApp),
-                        app.version, app.buildVersion)) {
-                    [matches addObject:sourceApp];
-                    boundDerived = YES;
+            // Single most-recent GitHub source only, computed
+            // once per app: a fork alias and an official alias
+            // must not merge every listing of both, and a JSON
+            // source key (shared by all its listings) never
+            // reverse-matches.
+            NSString *aliasSourceKey =
+                LCUpdaterInstalledReleaseAliasMostRecentSourceKey(
+                    app.bundleIdentifier);
+            if (aliasSourceKey.length) {
+                for (LCSourceApp *sourceApp in library) {
+                    if ([LCUpdaterTargetSourceKeyForSourceApp(
+                             sourceApp)
+                            isEqualToString:aliasSourceKey]) {
+                        [matches addObject:sourceApp];
+                        boundDerived = YES;
+                        break;
+                    }
                 }
             }
         }

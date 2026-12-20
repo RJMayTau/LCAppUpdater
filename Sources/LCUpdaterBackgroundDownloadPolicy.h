@@ -97,4 +97,11 @@ NSString * _Nullable LCUpdaterPendingOutcomeActualBuild(
 /// failed and malformed records protect nothing.
 NSSet<NSString *> *LCUpdaterPendingOutcomeProtectedPaths(
     NSDictionary * _Nullable records, NSTimeInterval now);
+/// Same protected paths with the earliest pending-outcome
+/// creation time referencing each: keep-0 pruning lets a
+/// matches-installed archive go only when the proving marker
+/// postdates the pending outcome that references it.
+NSDictionary<NSString *, NSNumber *> *
+LCUpdaterPendingOutcomeProtectedPathDates(
+    NSDictionary * _Nullable records, NSTimeInterval now);
 NS_ASSUME_NONNULL_END

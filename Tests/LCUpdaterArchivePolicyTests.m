@@ -785,6 +785,27 @@ int main(void) {
             LCUpdaterUniquelyProvenHandoffPaths(
                 @[aliasA], @[aliasMarker], 3600).count == 0,
             @"handoff without alias key never records");
+        // Auto-binding attribution is decoupled from alias
+        // eligibility: source key alone (no alias key, e.g.
+        // actual == declared) still uniquely proves origin;
+        // a different-repo sibling blocks, same-repo does not.
+        aliasA.sourceKey = @"gh:official/repo";
+        failures += LCExpect(
+            [LCUpdaterUniquelyProvenSourceHandoffPaths(
+                 @[aliasA], @[aliasMarker], 3600)
+                containsObject:@"/a/alias-a.ipa"],
+            @"source-proven handoff auto-binds without alias key");
+        aliasB.aliasKey = nil;
+        aliasB.sourceKey = @"gh:fork/repo";
+        failures += LCExpect(
+            LCUpdaterUniquelyProvenSourceHandoffPaths(
+                @[aliasA, aliasB], @[aliasMarker], 3600).count == 0,
+            @"different-repo sibling blocks auto-bind");
+        aliasB.sourceKey = @"gh:official/repo";
+        failures += LCExpect(
+            LCUpdaterUniquelyProvenSourceHandoffPaths(
+                @[aliasA, aliasB], @[aliasMarker], 3600).count == 2,
+            @"same-repo duplicate handoffs still auto-bind");
     }
 
     // Two proof markers, two handoffs: the first marker is
@@ -1597,28 +1618,65 @@ int main(void) {
     // backup / in-progress handoff / exceptPath / pending
     // confirm (not yet installed) survive.
     {
+        // Params: backup, handoff, except, pending, matches,
+        // confirm, installedAfterPending, inFlight, aliasPending.
         failures += LCExpect(
             LCUpdaterKeepZeroShouldPruneArchive(
-                NO, NO, NO, NO, NO, NO) &&
+                NO, NO, NO, NO, NO, NO, NO, NO, NO) &&
             LCUpdaterKeepZeroShouldPruneArchive(
-                NO, NO, NO, NO, YES, NO) &&
+                NO, NO, NO, NO, YES, NO, NO, NO, NO) &&
             !LCUpdaterKeepZeroShouldPruneArchive(
-                YES, NO, NO, NO, YES, NO) &&
+                YES, NO, NO, NO, YES, NO, NO, NO, NO) &&
             !LCUpdaterKeepZeroShouldPruneArchive(
-                NO, YES, NO, NO, YES, NO) &&
+                NO, YES, NO, NO, YES, NO, NO, NO, NO) &&
             !LCUpdaterKeepZeroShouldPruneArchive(
-                NO, NO, YES, NO, YES, NO) &&
+                NO, NO, YES, NO, YES, NO, NO, NO, NO) &&
+            // Pending wins over matches-installed unless the
+            // marker postdates the pending outcome.
+            !LCUpdaterKeepZeroShouldPruneArchive(
+                NO, NO, NO, YES, YES, NO, NO, NO, NO) &&
             LCUpdaterKeepZeroShouldPruneArchive(
-                NO, NO, NO, YES, YES, NO) &&
+                NO, NO, NO, YES, YES, NO, YES, NO, NO) &&
             !LCUpdaterKeepZeroShouldPruneArchive(
-                NO, NO, NO, YES, NO, NO) &&
+                NO, NO, NO, YES, NO, NO, YES, NO, NO) &&
             // Confirm card on screen: never prune its IPA,
             // installed-matching or not.
             !LCUpdaterKeepZeroShouldPruneArchive(
-                NO, NO, NO, NO, NO, YES) &&
+                NO, NO, NO, NO, NO, YES, NO, NO, NO) &&
             !LCUpdaterKeepZeroShouldPruneArchive(
-                NO, NO, NO, YES, YES, YES),
+                NO, NO, NO, YES, YES, YES, YES, NO, NO) &&
+            // In-flight exemption (just committed) and
+            // alias-pending handoff archive survive prune.
+            !LCUpdaterKeepZeroShouldPruneArchive(
+                NO, NO, NO, NO, YES, NO, NO, YES, NO) &&
+            !LCUpdaterKeepZeroShouldPruneArchive(
+                NO, NO, NO, NO, YES, NO, NO, NO, YES),
             @"keep-0 prune-all unconditional exemptions");
+        // Handed archive protection: through protection+grace,
+        // ended by finished marker/completion, decays after.
+        {
+            NSDate *handed = [NSDate dateWithTimeIntervalSince1970:100000];
+            failures += LCExpect(
+                LCUpdaterHandoffArchivePruneProtected(
+                    handed, NO, NO, NO,
+                    [handed dateByAddingTimeInterval:31 * 60],
+                    30 * 60, 30 * 60) &&
+                !LCUpdaterHandoffArchivePruneProtected(
+                    handed, NO, NO, NO,
+                    [handed dateByAddingTimeInterval:61 * 60],
+                    30 * 60, 30 * 60) &&
+                !LCUpdaterHandoffArchivePruneProtected(
+                    handed, NO, NO, YES,
+                    [handed dateByAddingTimeInterval:10 * 60],
+                    30 * 60, 30 * 60) &&
+                !LCUpdaterHandoffArchivePruneProtected(
+                    handed, YES, NO, NO,
+                    [handed dateByAddingTimeInterval:10 * 60],
+                    30 * 60, 30 * 60) &&
+                !LCUpdaterHandoffArchivePruneProtected(
+                    nil, NO, NO, NO, handed, 30 * 60, 30 * 60),
+                @"handed archive prune protection window");
+        }
         failures += LCExpect(
             LCUpdaterKeepZeroFinishedHandoffShouldDelete(0, YES) &&
             !LCUpdaterKeepZeroFinishedHandoffShouldDelete(0, NO) &&

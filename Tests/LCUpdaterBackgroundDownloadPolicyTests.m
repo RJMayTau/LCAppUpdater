@@ -115,6 +115,13 @@ int main(void) {
               "expired pending outcome protects nothing");
         CHECK(LCUpdaterPendingOutcomeProtectedPaths(nil, 1000).count == 0,
               "nil pending records protect nothing");
+        NSDictionary *pathDates =
+            LCUpdaterPendingOutcomeProtectedPathDates(
+                pendingRecords, 1000 + 3600);
+        CHECK([pathDates[@"/tmp/new.ipa"] doubleValue] == 1000 &&
+              [pathDates[@"/tmp/old.ipa"] doubleValue] == 1000 &&
+              pathDates[@"/tmp/failed.ipa"] == nil,
+              "pending path dates carry creation time");
         if (failures) { NSLog(@"%d background download test(s) failed", failures); return 1; }
         NSLog(@"background download policy tests passed");
     }
