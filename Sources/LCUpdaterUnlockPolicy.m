@@ -16,6 +16,31 @@ static BOOL LCUpdaterLockValueIsTrue(id value) {
     return NO;
 }
 
+BOOL LCUpdaterUDIDIsValid(NSString *udid) {
+    NSString *trimmed = [udid stringByTrimmingCharactersInSet:
+        [NSCharacterSet whitespaceAndNewlineCharacterSet]];
+    NSUInteger length = trimmed.length;
+    if (length != 40 && length != 25) {
+        return NO;
+    }
+    for (NSUInteger i = 0; i < length; i++) {
+        unichar c = [trimmed characterAtIndex:i];
+        if (length == 25 && i == 8) {
+            if (c != '-') {
+                return NO;
+            }
+            continue;
+        }
+        BOOL hex = (c >= '0' && c <= '9') ||
+                   (c >= 'a' && c <= 'f') ||
+                   (c >= 'A' && c <= 'F');
+        if (!hex) {
+            return NO;
+        }
+    }
+    return YES;
+}
+
 BOOL LCUpdaterSourceAppIsLocked(NSDictionary *appDictionary) {
     if (![appDictionary isKindOfClass:[NSDictionary class]]) {
         return NO;

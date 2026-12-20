@@ -106,6 +106,7 @@ static NSDictionary<NSString *, NSString *> *LCUpdaterChineseStrings(void) {
             @"Unlock %@": @"解锁 %@",
             @"Unlock failed. Check the code and try again.": @"解锁失败，请检查解锁码后重试。",
             @"Enter the UDID and unlock code.": @"请输入 UDID 和解锁码。",
+            @"That UDID does not look valid. Check it and try again.": @"该 UDID 格式不正确，请检查后重试。",
             @"Unlocked. Refresh the source to download.": @"已解锁，刷新软件源后即可下载。",
             @"Unlock requires an HTTPS address.": @"解锁需要 HTTPS 地址。",
             @"Your UDID and unlock code will be sent to %@, and your UDID will be sent there again to refresh the source.": @"你的 UDID 和解锁码将发送到 %@，之后刷新软件源时还会再次把 UDID 发送到该地址。",

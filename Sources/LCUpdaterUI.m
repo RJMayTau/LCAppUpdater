@@ -1774,6 +1774,7 @@ static NSNumber *LCUpdaterDisplaySizeForVersion(
     NSString *bundleIdentifier,
     NSArray<LCUpdaterArchivedIPA *> *archives) {
     return LCUpdaterNormalizedDeclaredSize(version.size) ?:
+        LCUpdaterNormalizedDeclaredSize(version.displaySize) ?:
         LCUpdaterArchivedDisplaySize(archives, bundleIdentifier, version);
 }
 static NSString *LCUpdaterFileSizeLine(NSNumber *size) {
@@ -3615,7 +3616,8 @@ static void LCUpdaterConfirmInstall(UIViewController *host,
                                     void (^ _Nullable onCancel)(void)) {
     NSMutableArray<NSString *> *meta = [NSMutableArray array];
     NSString *size = LCFormatSize(
-        LCUpdaterNormalizedDeclaredSize(version.size));
+        LCUpdaterNormalizedDeclaredSize(version.size) ?:
+        LCUpdaterNormalizedDeclaredSize(version.displaySize));
     if (size.length) { [meta addObject:size]; }
     NSString *date = LCFormatDate(version.releaseDate);
     if (date.length) { [meta addObject:date]; }
@@ -5571,13 +5573,28 @@ static void LCUpdaterPresentUnlock(UIViewController *host,
         [[LCUpdaterUnlockViewController alloc] init];
     card.appName = app.name;
     card.cardMessage = disclosure;
-    card.storedUDID = [[LCUpdaterService sharedService] deviceUDID];
+    card.storedUDID = [[LCUpdaterService sharedService] unlockDialogUDID];
     card.payURL = payURL;
     card.showsFields = YES;
     card.redeemAvailable = redeemAvailable;
     card.onUnlock = ^(NSString *udid, NSString *code) {
         UIViewController *controller = weakHost;
         if (!controller) { return; }
+        if (!LCUpdaterUDIDIsValid(udid)) {
+            // Refuse before anything is stored or sent, with
+            // the reason — a mistyped UDID must not overwrite
+            // the working one or consume the code.
+            UIAlertController *invalid = [UIAlertController
+                alertControllerWithTitle:LCLocalized(@"Unlock Failed")
+                                 message:LCLocalized(
+                    @"That UDID does not look valid. Check it and try again.")
+                          preferredStyle:UIAlertControllerStyleAlert];
+            [invalid addAction:[UIAlertAction
+                actionWithTitle:LCLocalized(@"OK")
+                          style:UIAlertActionStyleDefault handler:nil]];
+            LCUpdaterPresentResult(controller, invalid);
+            return;
+        }
         // Blank code is the UDID-only recovery check, not a
         // code redemption; the waiting card says which.
         UIViewController *wait = LCUpdaterMakeWaitingCard(
@@ -7082,7 +7099,10 @@ typedef NS_ENUM(NSInteger, LCUpdaterSourceHealth) {
             [_badgeLabel.trailingAnchor constraintEqualToAnchor:self.contentView.trailingAnchor constant:-4],
             [_badgeLabel.centerYAnchor constraintEqualToAnchor:self.contentView.centerYAnchor],
             [_detailLabel.leadingAnchor constraintEqualToAnchor:_titleLabel.leadingAnchor],
-            [_detailLabel.trailingAnchor constraintEqualToAnchor:_badgeLabel.trailingAnchor],
+            // Trailing stops at the badge's leading edge: the badge
+            // is centered on the full row now, so detail text
+            // extending under it would overprint the badge.
+            [_detailLabel.trailingAnchor constraintEqualToAnchor:_badgeLabel.leadingAnchor constant:-8],
             [_detailLabel.topAnchor constraintEqualToAnchor:_titleLabel.bottomAnchor constant:5],
             [_detailLabel.bottomAnchor constraintEqualToAnchor:self.contentView.bottomAnchor constant:-kAppCellPaddingY]
         ]];
@@ -7820,6 +7840,7 @@ static void LCUpdaterSigVersion(NSMutableString *sig,
     LCUpdaterSigURL(sig, version.downloadURL);
     LCUpdaterSigBool(sig, version.downloadRejected);
     LCUpdaterSigNumber(sig, version.size);
+    LCUpdaterSigNumber(sig, version.displaySize);
     LCUpdaterSigField(sig, version.assetSHA256);
     LCUpdaterSigField(sig, version.sourceName);
     LCUpdaterSigField(sig, version.sourceKey);
@@ -9211,7 +9232,8 @@ typedef NS_ENUM(NSInteger, LCUpdaterVersionsSectionKind) {
     if (!version) {
         return nil;
     }
-    NSNumber *declared = LCUpdaterNormalizedDeclaredSize(version.size);
+    NSNumber *declared = LCUpdaterNormalizedDeclaredSize(version.size) ?:
+        LCUpdaterNormalizedDeclaredSize(version.displaySize);
     if (declared) {
         return declared;
     }
@@ -13217,7 +13239,8 @@ static BOOL LCManageHasDescription(LCAppUpdateMatch *match) {
     if (!version) {
         return nil;
     }
-    NSNumber *declared = LCUpdaterNormalizedDeclaredSize(version.size);
+    NSNumber *declared = LCUpdaterNormalizedDeclaredSize(version.size) ?:
+        LCUpdaterNormalizedDeclaredSize(version.displaySize);
     if (declared) {
         return declared;
     }
@@ -17207,7 +17230,8 @@ static NSArray<NSString *> *LCUpdaterDiagnosticsExactSecrets(void) {
         [candidates addObject:[service deviceUDID]];
     }
     NSUserDefaults *defaults = [NSUserDefaults standardUserDefaults];
-    for (NSString *key in @[@"LCAppUpdaterDeviceUDID", @"LCUDID",
+    for (NSString *key in @[@"LCAppUpdaterDeviceUDID",
+                            @"LCAppUpdaterPendingDeviceUDID", @"LCUDID",
                             @"UDID", @"DeviceUDID", @"deviceUDID"]) {
         NSString *value = [defaults stringForKey:key];
         if (value.length) {

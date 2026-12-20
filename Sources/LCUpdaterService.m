@@ -433,6 +433,12 @@ static NSString * const kDisabledSourcesKey = @"LCAppUpdaterDisabledSources";
 /// Import-as-Tweak marker instead of losing the rescue row.
 static NSString * const kTweakAssetReposKey = @"LCAppUpdaterTweakAssetRepos";
 static NSString * const kDeviceUDIDKey = @"LCAppUpdaterDeviceUDID";
+/// UDID entered on a submit that has not succeeded yet, kept
+/// only to prefill the dialog. Never sent anywhere: authorized
+/// sources fetch with kDeviceUDIDKey, so a failed attempt with
+/// a different UDID cannot leak it to them or re-lock them.
+static NSString * const kPendingDeviceUDIDKey =
+    @"LCAppUpdaterPendingDeviceUDID";
 static NSString * const kUnlockedSourcesKey = @"LCAppUpdaterUnlockedSources";
 
 - (NSString *)disabledKeyForJSONURL:(NSURL *)url {
@@ -586,6 +592,14 @@ static NSString * const kUnlockedSourcesKey = @"LCAppUpdaterUnlockedSources";
         if (value.length >= 20) { return value; }
     }
     return nil;
+}
+/// UDID to prefill the Unlock dialog: the last submitted one
+/// when it has not been promoted yet, else the stored device
+/// UDID. Prefill only — fetches never carry the pending value.
+- (NSString *)unlockDialogUDID {
+    NSString *pending = LCSafeString(
+        [[self defaults] stringForKey:kPendingDeviceUDIDKey]);
+    return pending.length ? pending : [self deviceUDID];
 }
 /// Stored unlock authorizations. Only exact keys
 /// (LCUpdaterUnlockAuthorizationKey, "unlock:v1:…") authorize
@@ -761,29 +775,80 @@ static NSString * const kUnlockedSourcesKey = @"LCAppUpdaterUnlockedSources";
     }
 }
 
-/// Store the entered device UDID as soon as the user submits
-/// Unlock (redeem or blank-code recovery, after validation),
+/// Keep the entered UDID as soon as the user submits Unlock
+/// (redeem or blank-code recovery, after validation),
 /// regardless of the outcome: a failed redeem / unconfirmed
-/// recovery must not lose the UDID, or the dialog comes back
-/// empty and the user retypes it every attempt. This stores
-/// the UDID only — no source is authorized to receive it
-/// until a redeem/recovery actually succeeds
-/// (persistUnlockAuthorizationForSourceURL:udid:). A UDID
-/// change drops the old UDID's unlocked caches and unlabels
-/// snapshot statuses exactly as the success path always did,
-/// since authorized sources fetch with the stored UDID from
-/// this moment. Only ever called on submit, never on typing
-/// or cancel; the dialog discloses the hosts up front.
+/// recovery must not lose it, or the dialog comes back empty
+/// and the user retypes it every attempt. Where it is kept
+/// depends on what a failure would break: with no authorized
+/// source yet, nothing fetches with the stored UDID, so it is
+/// stored directly. Once any source is authorized, a different
+/// UDID is kept pending (prefill only) until a redeem/recovery
+/// actually succeeds — storing it at once would send the
+/// unproven value to every authorized source on its next
+/// refresh, beyond the hosts the dialog disclosed, and a
+/// mistyped UDID would re-lock them all. Promotion happens in
+/// persistUnlockAuthorizationForSourceURL:udid:. Only ever
+/// called on submit, never on typing or cancel.
+- (void)storeSubmittedUDID:(NSString *)udid
+            forSourceURL:(NSURL *)sourceURL {
+    NSString *trimmedUDID = [udid stringByTrimmingCharactersInSet:
+        [NSCharacterSet whitespaceAndNewlineCharacterSet]];
+    if (!LCUpdaterUDIDIsValid(trimmedUDID)) {
+        return;
+    }
+    // Decision and write under one lock: a concurrent unlock
+    // succeeding between the authorized-source check and the
+    // direct store would otherwise let this unproven UDID
+    // overwrite the proven one and reach the newly authorized
+    // source. @synchronized is recursive, so the nested
+    // stores below are safe.
+    @synchronized (_persistLock) {
+        NSString *current = [self deviceUDID];
+        if (current.length &&
+            [current caseInsensitiveCompare:trimmedUDID] ==
+                NSOrderedSame) {
+            // Submitting the stored UDID supersedes any stale
+            // pending value from an earlier failed attempt.
+            [[self defaults]
+                removeObjectForKey:kPendingDeviceUDIDKey];
+            [[self defaults] synchronize];
+            return;
+        }
+        if ([self unlockedSourceKeys].count == 0) {
+            [self storeDeviceUDID:trimmedUDID
+                   forSourceURL:sourceURL];
+            return;
+        }
+        [[self defaults] setObject:trimmedUDID
+                             forKey:kPendingDeviceUDIDKey];
+        [[self defaults] synchronize];
+    }
+}
+
+/// Promote a UDID to the stored device UDID (success path, or
+/// submit when nothing is authorized yet). A UDID change drops
+/// the old UDID's unlocked caches and unlabels snapshot
+/// statuses, since authorized sources fetch with the stored
+/// UDID from this moment.
 - (void)storeDeviceUDID:(NSString *)udid
          forSourceURL:(NSURL *)sourceURL {
     NSString *trimmedUDID = [udid stringByTrimmingCharactersInSet:
         [NSCharacterSet whitespaceAndNewlineCharacterSet]];
-    if (!trimmedUDID.length) {
+    if (!LCUpdaterUDIDIsValid(trimmedUDID)) {
         return;
+    }
+    // Promotion supersedes any pending value, matching or
+    // not: a stale pending UDID must not keep prefilling the
+    // dialog after a different UDID proved itself.
+    @synchronized (_persistLock) {
+        [[self defaults] removeObjectForKey:kPendingDeviceUDIDKey];
+        [[self defaults] synchronize];
     }
     NSString *previousUDID = [self deviceUDID];
     BOOL udidChanged = previousUDID.length &&
-        ![previousUDID isEqualToString:trimmedUDID];
+        [previousUDID caseInsensitiveCompare:trimmedUDID] !=
+            NSOrderedSame;
     if (udidChanged) {
         // Unlocked payloads are per-UDID: drop every configured
         // source's unlocked cache under the old UDID and stop
@@ -834,30 +899,28 @@ static NSString * const kUnlockedSourcesKey = @"LCAppUpdaterUnlockedSources";
 /// Persist UDID + exact authorization for a configured source
 /// URL (https variant when configured over http) and drop the
 /// locked disk cache. Shared by redeem and UDID-only recovery.
-/// Returns NO, writing no authorization, when the source is
-/// no longer configured (removed while the redeem/recovery
-/// ran); the UDID itself was already stored on submit.
+/// Returns NO, writing no authorization and promoting no
+/// UDID, when the source is no longer configured (removed
+/// while the redeem/recovery ran).
 - (BOOL)persistUnlockAuthorizationForSourceURL:(NSURL *)sourceURL
                                           udid:(NSString *)udid {
     NSString *key =
         LCUpdaterUnlockAuthorizationKeyForSourceURL(sourceURL);
-    @synchronized (_persistLock) {
-        if (![self unlockAuthorizationStillConfigured:key]) {
-            return NO;
-        }
-    }
     NSString *trimmedUDID = [udid stringByTrimmingCharactersInSet:
         [NSCharacterSet whitespaceAndNewlineCharacterSet]];
-    // Idempotent: the submit-time store already ran the
-    // UDID-change cleanup; this covers any path that reaches
-    // persist without it.
-    [self storeDeviceUDID:trimmedUDID forSourceURL:sourceURL];
     @synchronized (_persistLock) {
-        // Authoritative re-check, atomic with the write: a
-        // removal landing since the check above wins.
+        // Authoritative re-check, atomic with promotion and
+        // the authorization write: a source removed while the
+        // redeem/recovery ran wins, and its UDID is not
+        // promoted over the one other authorized sources use.
         if (![self unlockAuthorizationStillConfigured:key]) {
             return NO;
         }
+        // Promotion: a pending UDID becomes the stored device
+        // UDID only now that the unlock succeeded for a still-
+        // configured source. Idempotent when the submit-time
+        // store already promoted it. (@synchronized recurses.)
+        [self storeDeviceUDID:trimmedUDID forSourceURL:sourceURL];
         if (trimmedUDID.length) {
             [[self defaults] setObject:trimmedUDID forKey:kDeviceUDIDKey];
         }
@@ -974,6 +1037,13 @@ targetWasLockedUndownloadable:(BOOL)targetWasLockedUndownloadable
         done(NO, LCLocalized(@"Unlock requires an HTTPS address."));
         return;
     }
+    if (!LCUpdaterUDIDIsValid(udid)) {
+        // Refuse before anything is stored or sent: redeeming
+        // would bind the code to a mistyped UDID.
+        done(NO, LCLocalized(
+            @"That UDID does not look valid. Check it and try again."));
+        return;
+    }
     NSURL *redeemURL = LCUpdaterUnlockRedeemURL(unlockURL, udid, code);
     if (!redeemURL) {
         done(NO, LCLocalized(@"Enter the UDID and unlock code."));
@@ -987,8 +1057,8 @@ targetWasLockedUndownloadable:(BOOL)targetWasLockedUndownloadable
     NSString *trimmedUDID = [udid stringByTrimmingCharactersInSet:
         [NSCharacterSet whitespaceAndNewlineCharacterSet]];
     // Submitted and validated: keep the UDID whatever the
-    // preflight/redeem outcome (see storeDeviceUDID:).
-    [self storeDeviceUDID:trimmedUDID forSourceURL:sourceURL];
+    // preflight/redeem outcome (see storeSubmittedUDID:).
+    [self storeSubmittedUDID:trimmedUDID forSourceURL:sourceURL];
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
         // Released before the completion runs, so a follow-up
         // attempt from the completion handler is not refused
@@ -1155,7 +1225,7 @@ targetWasLockedUndownloadable:(BOOL)targetWasLockedUndownloadable
         [NSCharacterSet whitespaceAndNewlineCharacterSet]];
     NSString *authorizationKey =
         LCUpdaterUnlockAuthorizationKeyForSourceURL(sourceURL);
-    if (!sourceURL || trimmedUDID.length == 0 ||
+    if (!sourceURL || !LCUpdaterUDIDIsValid(trimmedUDID) ||
         !authorizationKey) {
         done(NO);
         return;
@@ -1165,8 +1235,8 @@ targetWasLockedUndownloadable:(BOOL)targetWasLockedUndownloadable
         return;
     }
     // Submitted and validated: keep the UDID even when this
-    // check cannot confirm the unlock (see storeDeviceUDID:).
-    [self storeDeviceUDID:trimmedUDID forSourceURL:sourceURL];
+    // check cannot confirm the unlock (see storeSubmittedUDID:).
+    [self storeSubmittedUDID:trimmedUDID forSourceURL:sourceURL];
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
         LCSourceStatus *status = [[LCSourceStatus alloc] init];
         NSArray<LCSourceApp *> *apps =
@@ -2949,6 +3019,8 @@ static NSString * const kSourceHealthDefaultsKey =
         entry.downloadRejected = downloadPolicy.decision != LCUpdaterDownloadURLDecisionMissing &&
                                  !downloadPolicy.allowed;
         entry.size = LCUpdaterDeclaredSizeFromDictionary(dict);
+        entry.displaySize =
+            LCUpdaterDisplayDeclaredSizeFromDictionary(dict);
         entry.sourceName = sourceName;
         entry.sourceKey = LCUpdaterCanonicalArchiveURLString(sourceURL) ?: @"";
         entry.sourceURL = sourceURL;
@@ -2980,6 +3052,8 @@ static NSString * const kSourceHealthDefaultsKey =
             }
             entry.localizedDescription = desc;
             entry.size = LCUpdaterDeclaredSizeFromDictionary(response);
+            entry.displaySize =
+                LCUpdaterDisplayDeclaredSizeFromDictionary(response);
             entry.downloadURL = download;
             entry.downloadRejected = downloadPolicy.decision != LCUpdaterDownloadURLDecisionMissing &&
                                      !downloadPolicy.allowed;
@@ -3007,14 +3081,15 @@ static NSString * const kSourceHealthDefaultsKey =
         return LCCompareVersions(b.absoluteVersion, nil, a.absoluteVersion, nil);
     }];
     // Some sources declare the size only at app level (size /
-    // fileSize / downloadSize beside `versions`); that describes
-    // the current downloadable file, so it fills in the latest
-    // version only — never older rows, whose files it does not
-    // describe. Normalized like every declared size, since it
-    // becomes the download's expected size.
+    // fileSize / downloadSize beside `versions`). It may describe
+    // a different variant than the sorted latest version, so it
+    // is display-only and fills in the latest version's label
+    // only — never older rows, and never the expected size the
+    // download is verified against.
     LCSourceVersion *latest = versions.firstObject;
-    if (latest && !latest.size) {
-        latest.size = LCUpdaterDeclaredSizeFromDictionary(response);
+    if (latest && !latest.size && !latest.displaySize) {
+        latest.displaySize =
+            LCUpdaterDisplayDeclaredSizeFromDictionary(response);
     }
     return versions;
 }

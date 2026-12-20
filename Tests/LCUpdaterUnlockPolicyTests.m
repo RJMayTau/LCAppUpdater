@@ -646,6 +646,30 @@ int main(void) {
                   1, YES, YES),
               @"locked target alone is this source");
 
+        // UDID format: 40 hex or 8-16 hex, either case.
+        Check(LCUpdaterUDIDIsValid(
+                  @"0123456789abcdef0123456789abcdef01234567"),
+              @"40-hex UDID valid");
+        Check(LCUpdaterUDIDIsValid(
+                  @"01234567-89ABCDEF01234567"),
+              @"dashed UDID valid");
+        Check(LCUpdaterUDIDIsValid(
+                  @" 01234567-89abcdef01234567 "),
+              @"UDID whitespace trimmed");
+        Check(!LCUpdaterUDIDIsValid(@"0123456789abcdef"),
+              @"short UDID refused");
+        Check(!LCUpdaterUDIDIsValid(
+                  @"0123456789abcdef0123456789abcdef0123456g"),
+              @"non-hex UDID refused");
+        Check(!LCUpdaterUDIDIsValid(
+                  @"0123456789abcdef-1234567"),
+              @"misplaced dash refused");
+        Check(!LCUpdaterUDIDIsValid(@"unlock-code-1234"),
+              @"pasted unlock code refused as UDID");
+        Check(!LCUpdaterUDIDIsValid(@"") &&
+              !LCUpdaterUDIDIsValid(nil),
+              @"empty UDID refused");
+
         if (failures) {
             NSLog(@"%d unlock policy test(s) failed", failures);
             return 1;

@@ -92,6 +92,9 @@ NSTimeInterval LCUpdaterSourceCacheTTL(void);
 /// exact configured source URL the user unlocked, as ?udid= on
 /// refresh, and to that source's unlockURL).
 - (nullable NSString *)deviceUDID;
+/// UDID to prefill the Unlock dialog (last submitted, else the
+/// stored device UDID). Prefill only, never fetched with.
+- (nullable NSString *)unlockDialogUDID;
 /// Redeem an unlock code: GET unlockURL + udid + &code= (HTTPS
 /// only). The entered UDID is stored on submit (after
 /// validation), whatever the outcome, so a failed attempt does

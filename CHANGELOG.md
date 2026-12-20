@@ -14,9 +14,10 @@ Chinese, kept in the language they were originally written in.
   for the target/latest downloadable version (falling back to
   the latest version when nothing is downloadable), and version
   rows show a size whenever one is known: the source-declared
-  size (`size`, or the alternate `fileSize` / `downloadSize`
-  spellings at version or app level; only positive integral
-  values are accepted, as the value also verifies the download),
+  size (only positive integral values are accepted; the
+  canonical `size` also verifies the download, while the
+  alternate `fileSize` / `downloadSize` spellings and app-level
+  sizes beside `versions` are display-only),
   else the actual size of an archived IPA matching the same
   bundle ID and version/build. Unknown sizes stay hidden. The
   download progress ring now starts exactly at 12 o'clock and
@@ -24,9 +25,12 @@ Chinese, kept in the language they were originally written in.
   first progress value lands without sweeping in from a full
   ring, and the indeterminate arc also starts at the top.
   Encrypted/locked sources: the UDID entered in the Unlock
-  dialog is now saved as soon as Unlock is tapped, even when
+  dialog is now kept as soon as Unlock is tapped, even when
   the code fails or the blank-code check cannot confirm the
-  unlock, so it no longer has to be retyped; and blank-code
+  unlock, so it no longer has to be retyped (a different UDID
+  is only prefilled, never sent to already-unlocked sources,
+  until an unlock actually succeeds; a malformed UDID is
+  refused before anything is stored or sent); and blank-code
   recovery now also recognizes servers that drop the lock
   flag once unlocked (download URL filled, lock cleared) for
   listings without a bundle ID, so the unlocked state is
@@ -39,15 +43,17 @@ Chinese, kept in the language they were originally written in.
   - 文件大小：已安装 / 软件源详情页和管理页显示带标签的
     「文件大小」（目标 / 最新可下载版本，无可下载版本时为
     最新版本），版本行在已知大小时也显示。大小来源：软件源
-    声明的 `size`（或版本级 / 应用级的 `fileSize` /
-    `downloadSize` 写法，仅接受正整数，因该值同时用于下载
-    校验），无声明时用同 Bundle ID、同版本 / 构建号的已归档
+    声明的大小（仅接受正整数；规范的 `size` 同时用于下载
+    校验，`fileSize` / `downloadSize` 写法与 `versions` 旁的
+    应用级大小仅用于显示），无声明时用同 Bundle ID、同版本 / 构建号的已归档
     IPA 实际大小；未知时不显示，不估算。下载进度环从
     12 点方向开始顺时针扫过：0% 为空环（无圆头端点圆点），
     首个进度值直接落位、不再从满环扫入，不确定进度弧同样
     从顶部开始。加密源：解锁对话框输入的 UDID 在点「解锁」
-    时即保存，解锁码失败或留空检查未能确认时也不丢失，不再
-    需要反复重输；留空恢复检查现在也能识别解锁后去掉锁定
+    时即保留，解锁码失败或留空检查未能确认时也不丢失，不再
+    需要反复重输（与已存不同的 UDID 在解锁成功前仅用于预填，
+    不会发送给已解锁的软件源；格式不正确的 UDID 会在保存或
+    发送前被拒绝）；留空恢复检查现在也能识别解锁后去掉锁定
     标记的服务器（已填下载地址、lock 清除）对无 Bundle ID
     条目的解锁状态，解密状态会被保存，不再每次刷新重新
     锁定。设置 → 软件源管理：点进每个软件源后，其应用列表

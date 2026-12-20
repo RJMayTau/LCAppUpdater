@@ -97,7 +97,12 @@ BOOL LCVersionsAreComparable(NSString * _Nullable a, NSString * _Nullable b);
 /// rejected. The rejected URL is never displayed or copied; this preserves
 /// the distinction between an unavailable download and a missing link.
 @property (nonatomic, assign) BOOL downloadRejected;
+/// Canonical declared `size`: the download's expected size.
 @property (nonatomic, strong, nullable) NSNumber *size;
+/// Display-only declared size (alternate `fileSize` /
+/// `downloadSize` spellings, or an app-level size beside
+/// `versions`): labels the version, never verifies a download.
+@property (nonatomic, strong, nullable) NSNumber *displaySize;
 /// SHA-256 of the asset (1.5.17): GitHub Release assets carry it in
 /// `digest` ("sha256:<hex>"); JSON sources do not provide one, so this
 /// stays nil there and the download is verified by size only.

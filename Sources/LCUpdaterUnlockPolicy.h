@@ -18,6 +18,14 @@
 
 NS_ASSUME_NONNULL_BEGIN
 
+/// YES for a plausible device UDID: 40 hex digits (pre-A12) or
+/// 8 hex, a dash, 16 hex (A12 and later), either case, surrounding
+/// whitespace ignored. Anything else — a pasted unlock code, a
+/// mistyped digit — must be refused before it is stored or sent:
+/// storing it would overwrite the working UDID every authorized
+/// source fetches with, and redeeming would bind the code to it.
+BOOL LCUpdaterUDIDIsValid(NSString * _Nullable udid);
+
 /// lock/locked/islock values arrive as "1"/"0", 1/0 or true/false.
 BOOL LCUpdaterSourceAppIsLocked(NSDictionary * _Nullable appDictionary);
 
