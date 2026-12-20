@@ -5114,7 +5114,9 @@ static void LCUpdaterDownloadThenInstallWithOptions(UIViewController *host,
             LCUpdaterAppArchiveKeepCount(),
             directPolicy.allowed &&
                 [directURL.scheme.lowercaseString
-                    isEqualToString:@"https"],
+                    isEqualToString:@"https"] &&
+                ![directURL.host.lowercaseString
+                    isEqualToString:@"api.github.com"],
             state.isRollbackDownload,
             state.backupPath.length > 0,
             version.assetSHA256.length > 0)) {
