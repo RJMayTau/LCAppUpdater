@@ -722,7 +722,8 @@ static BOOL LCUpdaterInstallHandoffMatches(
     NSArray<LCUpdaterInstalledAppMarker *> *markers,
     BOOL requireSuccess,
     NSString *targetVersion,
-    NSString *targetBuild) {
+    NSString *targetBuild,
+    BOOL requireVersionMatch) {
     expectedBundleIdentifier =
         LCUpdaterTrimmedBundleID(expectedBundleIdentifier);
     if (!handoffDate || expectedBundleIdentifier.length == 0) {
@@ -743,9 +744,12 @@ static BOOL LCUpdaterInstallHandoffMatches(
         // succeeded flag (valid main executable); signing failure
         // leaves it unset. Uniqueness is enforced by callers that
         // delete.
-        (void)targetVersion; (void)targetBuild;
         if ([marker.installationDate compare:handoffDate] != NSOrderedAscending &&
-            (!requireSuccess || marker.installationSucceeded)) {
+            (!requireSuccess || marker.installationSucceeded) &&
+            (!requireVersionMatch ||
+             LCUpdaterMarkerMatchesTargetVersion(
+                targetVersion, targetBuild,
+                marker.installedVersion, marker.installedBuild))) {
             return YES;
         }
     }
@@ -756,14 +760,14 @@ BOOL LCUpdaterInstallHandoffFinished(
     NSString *expectedBundleIdentifier,
     NSDate *handoffDate,
     NSArray<LCUpdaterInstalledAppMarker *> *markers) {
-    return LCUpdaterInstallHandoffMatches(expectedBundleIdentifier, handoffDate, markers, NO, nil, nil);
+    return LCUpdaterInstallHandoffMatches(expectedBundleIdentifier, handoffDate, markers, NO, nil, nil, NO);
 }
 
 BOOL LCUpdaterInstallHandoffSucceeded(
     NSString *expectedBundleIdentifier,
     NSDate *handoffDate,
     NSArray<LCUpdaterInstalledAppMarker *> *markers) {
-    return LCUpdaterInstallHandoffMatches(expectedBundleIdentifier, handoffDate, markers, YES, nil, nil);
+    return LCUpdaterInstallHandoffMatches(expectedBundleIdentifier, handoffDate, markers, YES, nil, nil, NO);
 }
 
 NSString *LCUpdaterObservedInstalledBundleIdentifier(id infoBundleIdentifier,
@@ -937,7 +941,7 @@ NSSet<NSString *> *LCUpdaterFinishedHandoffPaths(
         LCUpdaterPendingHandoffsByBundle(pending);
     for (NSArray<LCUpdaterPendingHandoffSummary *> *group in groups.allValues) {
         for (LCUpdaterPendingHandoffSummary *summary in group) {
-            if (LCUpdaterInstallHandoffMatches(summary.bundleIdentifier, summary.handoffDate, markers, NO, summary.targetVersion, summary.targetBuild)) {
+            if (LCUpdaterInstallHandoffMatches(summary.bundleIdentifier, summary.handoffDate, markers, NO, summary.targetVersion, summary.targetBuild, NO)) {
                 [paths addObject:summary.path];
             }
         }
@@ -964,7 +968,7 @@ NSSet<NSString *> *LCUpdaterAutoDeleteHandoffPaths(
             continue;
         }
         LCUpdaterPendingHandoffSummary *summary = group.firstObject;
-        if (LCUpdaterInstallHandoffMatches(summary.bundleIdentifier, summary.handoffDate, markers, YES, summary.targetVersion, summary.targetBuild)) {
+        if (LCUpdaterInstallHandoffMatches(summary.bundleIdentifier, summary.handoffDate, markers, YES, summary.targetVersion, summary.targetBuild, NO)) {
             [paths addObject:summary.path];
         }
     }
@@ -1005,7 +1009,7 @@ NSSet<NSString *> *LCUpdaterHandoffPathsProvenInstalledByMarkers(
         if (LCUpdaterInstallHandoffMatches(
                 summary.bundleIdentifier, summary.handoffDate,
                 markers, YES, summary.targetVersion,
-                summary.targetBuild)) {
+                summary.targetBuild, YES)) {
             [paths addObject:summary.path];
         }
     }
