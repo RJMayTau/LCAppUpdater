@@ -823,6 +823,8 @@ static const char LCUpdaterAppDownloadsQueueSpecificKey;
     return self;
 }
 
+static NSDictionary *LCUpdaterArchiveFileFingerprint(NSString *path);
+
 /// Queue-only: stamp/clear the confirmed-backup delete-pending
 /// flag (see LCUpdaterPreUpdateBackupDeletePendingIndexKey).
 - (void)setBackupDeletePending:(BOOL)pending
