@@ -22,8 +22,10 @@ BOOL LCUpdaterPendingDownloadOutcomeExpired(NSTimeInterval createdAt,
 }
 NSString *LCUpdaterDownloadNotificationIdentifier(
     NSString *bundleIdentifier, NSString *appName, NSString *version) {
-    NSString *raw = bundleIdentifier.length ? bundleIdentifier
-                    : (appName.length ? appName : @"app");
+    NSString *raw = bundleIdentifier.length
+        ? [[bundleIdentifier stringByTrimmingCharactersInSet:
+              [NSCharacterSet whitespaceCharacterSet]] lowercaseString]
+        : (appName.length ? appName : @"app");
     NSMutableString *clean = [NSMutableString string];
     NSCharacterSet *allowed = [NSCharacterSet
         characterSetWithCharactersInString:
