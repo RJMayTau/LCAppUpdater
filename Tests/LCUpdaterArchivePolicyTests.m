@@ -602,12 +602,16 @@ int main(void) {
                      installationSucceeded:YES];
         wrongBuild.installedVersion = @"1.3.0";
         wrongBuild.installedBuild = @"49";
+        // #32/#23: tag vs IPA internal version mismatch still
+        // finishes/auto-deletes when installation succeeded.
         failures += LCExpect(
-            LCUpdaterFinishedHandoffPaths(@[summary],
-                                          @[wrongBuild]).count == 0 &&
-            LCUpdaterAutoDeleteHandoffPaths(@[summary],
-                                            @[wrongBuild]).count == 0,
-            @"wrong-build marker neither finishes nor deletes");
+            [LCUpdaterFinishedHandoffPaths(@[summary],
+                                          @[wrongBuild])
+                containsObject:@"/a/update.ipa"] &&
+            [LCUpdaterAutoDeleteHandoffPaths(@[summary],
+                                            @[wrongBuild])
+                containsObject:@"/a/update.ipa"],
+            @"succeeded marker finishes/deletes despite version mismatch");
         wrongBuild.installedBuild = @"50";
         failures += LCExpect(
             [LCUpdaterAutoDeleteHandoffPaths(@[summary],

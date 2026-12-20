@@ -4,6 +4,7 @@
 #import "LCUpdaterTargetPolicy.h"
 #import "LCUpdaterArchiveProvenance.h"
 #import "LCUpdaterVersionOrder.h"
+#import "LCUpdaterReleaseAliasPolicy.h"
 #import <CommonCrypto/CommonDigest.h>
 
 
@@ -299,7 +300,13 @@ LCUpdaterResolveTargets(NSArray<LCUpdaterTargetSource *> *sources,
     }
     resolution.hasAllowedDownload = YES;
     if (LCUpdaterVersionMatchesInstalled(bestCandidate.version, bestCandidate.buildVersion,
-                                         installedVersion, installedBuildVersion)) {
+                                         installedVersion, installedBuildVersion) ||
+        LCUpdaterInstalledReleaseAliasMatches(bestSource.bundleIdentifier,
+                                              bestCandidate.version,
+                                              installedVersion,
+                                              installedBuildVersion)) {
+        // Alias: this declared (tag) version was already installed
+        // and its IPA carries a different internal version (#32).
         resolution.state = LCUpdaterTargetStateCurrent;
     } else if (installedVersion.length > 0 &&
                LCUpdaterVersionIsOlder(installedVersion, installedBuildVersion,

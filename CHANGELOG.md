@@ -6,6 +6,18 @@ Chinese, kept in the language they were originally written in.
 
 [English README](README.md) · [简体中文 README](README.zh-CN.md)
 
+## Unreleased
+
+- **1.5.25-beta.1** — EN: Fix false update loop when a bound GitHub
+  release tag differs from the IPA's internal version (#32): the
+  installed tag-to-actual version is recorded on confirmed install
+  and that release is no longer re-reported. Keep-0 archives are
+  now auto-deleted after a confirmed install even when the tag and
+  IPA versions differ (#23).
+- **1.5.25-beta.1**：修复绑定 GitHub 仓库标签与 IPA 实际版本不一致时
+  误报更新循环（#32）；保留 0 份时确认安装后自动删除归档，不再因
+  版本不一致残留在下载管理（#23）。
+
 ## v1.5.24 — Follow alerts, multi-thread & background downloads / 关注提醒、多线程与后台下载
 
 > Formal release consolidating 1.5.24-beta.1 to beta.10: language

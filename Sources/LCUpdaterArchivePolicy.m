@@ -736,11 +736,16 @@ static BOOL LCUpdaterInstallHandoffMatches(
                 caseInsensitiveCompare:expectedBundleIdentifier] != NSOrderedSame) {
             continue;
         }
+        // Version equality is NOT required: a bound release tag
+        // may differ from the IPA's internal version (#32), and
+        // requiring it left keep-0 archives undeleted (#23) and
+        // backups protected forever. Success is the marker's
+        // succeeded flag (valid main executable); signing failure
+        // leaves it unset. Uniqueness is enforced by callers that
+        // delete.
+        (void)targetVersion; (void)targetBuild;
         if ([marker.installationDate compare:handoffDate] != NSOrderedAscending &&
-            (!requireSuccess || marker.installationSucceeded) &&
-            LCUpdaterMarkerMatchesTargetVersion(
-                targetVersion, targetBuild,
-                marker.installedVersion, marker.installedBuild)) {
+            (!requireSuccess || marker.installationSucceeded)) {
             return YES;
         }
     }

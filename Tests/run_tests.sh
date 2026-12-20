@@ -112,9 +112,16 @@ xcrun clang \
   "$ROOT/Sources/LCUpdaterDownloadURLPolicy.m" \
   "$ROOT/Sources/LCUpdaterArchivePolicy.m" \
   "$ROOT/Sources/LCUpdaterArchiveProvenance.m" \
+  "$ROOT/Sources/LCUpdaterReleaseAliasPolicy.m" \
   "$ROOT/Sources/LCUpdaterTargetPolicy.m" \
   "$ROOT/Tests/LCUpdaterTargetPolicyTests.m" \
   -o "$TARGET_POLICY_OUT"
+
+ALIAS_OUT="${TMPDIR:-/tmp}/lcappupdater-release-alias-tests"
+xcrun clang -fobjc-arc -framework Foundation -I "$ROOT/Sources" \
+  "$ROOT/Sources/LCUpdaterReleaseAliasPolicy.m" \
+  "$ROOT/Tests/LCUpdaterReleaseAliasPolicyTests.m" -o "$ALIAS_OUT"
+"$ALIAS_OUT"
 
 "$TARGET_POLICY_OUT"
 

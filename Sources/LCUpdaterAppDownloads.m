@@ -31,6 +31,7 @@
 #import <UIKit/UIKit.h>
 #import "LCUpdaterDownloadSpeedPolicy.h"
 #import "LCUpdaterRangeDownloadPolicy.h"
+#import "LCUpdaterReleaseAliasPolicy.h"
 #import "LCUpdaterArchivePolicy.h"
 #import "LCUpdaterArchiveProvenance.h"
 #import "LCUpdaterArchiveStore.h"
@@ -1748,6 +1749,25 @@ willPerformHTTPRedirection:(NSHTTPURLResponse *)response
         : [NSSet set];
     NSSet<NSString *> *autoDeletePaths = keep == 0
         ? succeededPaths : [NSSet set];
+    // Record declared(tag) -> actual IPA version aliases for
+    // confirmed installs so the same release is not re-reported
+    // as an update when they differ (#32).
+    for (NSString *path in succeededPaths) {
+        LCUpdaterInstallHandoff *done = _handoffs[path];
+        if (!done.bundleIdentifier.length || !done.targetVersion.length) continue;
+        for (LCUpdaterInstalledAppMarker *marker in markers ?: @[]) {
+            if (marker.installationSucceeded &&
+                [marker.bundleIdentifier caseInsensitiveCompare:
+                    done.bundleIdentifier] == NSOrderedSame &&
+                [marker.installationDate compare:done.handoffDate] !=
+                    NSOrderedAscending) {
+                LCUpdaterRecordInstalledReleaseAlias(
+                    done.bundleIdentifier, done.targetVersion,
+                    marker.installedVersion, marker.installedBuild);
+                break;
+            }
+        }
+    }
     // Retained records the marker already proves installed no
     // longer create ambiguity and are dropped below.
     NSSet<NSString *> *provenPaths = markers
