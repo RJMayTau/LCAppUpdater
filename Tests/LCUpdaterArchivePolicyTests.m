@@ -1684,6 +1684,139 @@ int main(void) {
             @"keep-0 finished handoff deletes unproven/ambiguous");
     }
 
+    // Unified exemption map: reasons merge per path,
+    // malformed entries drop, next expiry is the earliest
+    // future one, expired detection is exact.
+    {
+        NSDictionary *exempt = LCUpdaterArchiveExemptionsByPath(@{
+            @(LCUpdaterArchiveExemptionBackup):
+                [NSSet setWithObjects:@"/a.ipa", @"/b.ipa", nil],
+            @(LCUpdaterArchiveExemptionConfirm):
+                [NSSet setWithObject:@"/a.ipa"],
+            @(LCUpdaterArchiveExemptionPendingOutcome):
+                [NSSet setWithObjects:@"/c.ipa", @"", nil],
+            @(LCUpdaterArchiveExemptionNone):
+                [NSSet setWithObject:@"/d.ipa"],
+            @"junk": [NSSet setWithObject:@"/e.ipa"],
+        });
+        NSDate *now = [NSDate dateWithTimeIntervalSince1970:100000];
+        failures += LCExpect(
+            exempt[@"/a.ipa"].unsignedIntegerValue ==
+                (LCUpdaterArchiveExemptionBackup |
+                 LCUpdaterArchiveExemptionConfirm) &&
+            exempt[@"/b.ipa"].unsignedIntegerValue ==
+                LCUpdaterArchiveExemptionBackup &&
+            exempt[@"/c.ipa"].unsignedIntegerValue ==
+                LCUpdaterArchiveExemptionPendingOutcome &&
+            exempt[@"/d.ipa"] == nil && exempt[@"/e.ipa"] == nil &&
+            LCUpdaterArchiveExemptionsByPath(nil).count == 0,
+            @"exemption reasons merge by path");
+        NSDate *past = [now dateByAddingTimeInterval:-10];
+        NSDate *soon = [now dateByAddingTimeInterval:60];
+        NSDate *later = [now dateByAddingTimeInterval:3600];
+        failures += LCExpect(
+            [LCUpdaterNextExemptionExpiry(
+                 @[later, past, soon], now) isEqual:soon] &&
+            LCUpdaterNextExemptionExpiry(@[past], now) == nil &&
+            LCUpdaterNextExemptionExpiry(nil, now) == nil &&
+            LCUpdaterHasExpiredExemption(@[soon, past], now) &&
+            !LCUpdaterHasExpiredExemption(@[soon, later], now) &&
+            !LCUpdaterHasExpiredExemption(nil, now),
+            @"next/expired exemption expiry");
+    }
+    // Alias-pending narrow predicate: declared != actual (or
+    // build differs) inside the window only; declared ==
+    // actual, recorded, missing identity and past-window
+    // never pend; finished/completed ends the file exemption
+    // but not the record's retention predicate.
+    {
+        NSDate *handed = [NSDate dateWithTimeIntervalSince1970:100000];
+        NSDate *now = [handed dateByAddingTimeInterval:600];
+        failures += LCExpect(
+            LCUpdaterAliasRecordPending(
+                NO, @"gh:a/b", @"asset", @"1.2.7", nil,
+                @"1.1.5", @"15", handed, now, 3600) &&
+            LCUpdaterAliasRecordPending(
+                NO, @"gh:a/b", @"asset", @"1.1.5", @"16",
+                @"1.1.5", @"15", handed, now, 3600) &&
+            !LCUpdaterAliasRecordPending(
+                NO, @"gh:a/b", @"asset", @"1.1.5", @"15",
+                @"1.1.5", @"15", handed, now, 3600) &&
+            !LCUpdaterAliasRecordPending(
+                NO, @"gh:a/b", @"asset", @"V1.1.5", nil,
+                @"v1.1.5", nil, handed, now, 3600) &&
+            !LCUpdaterAliasRecordPending(
+                YES, @"gh:a/b", @"asset", @"1.2.7", nil,
+                @"1.1.5", @"15", handed, now, 3600) &&
+            !LCUpdaterAliasRecordPending(
+                NO, nil, @"asset", @"1.2.7", nil,
+                @"1.1.5", @"15", handed, now, 3600) &&
+            !LCUpdaterAliasRecordPending(
+                NO, @"gh:a/b", nil, @"1.2.7", nil,
+                @"1.1.5", @"15", handed, now, 3600) &&
+            !LCUpdaterAliasRecordPending(
+                NO, @"gh:a/b", @"asset", @"1.2.7", nil,
+                @"1.1.5", @"15", handed,
+                [handed dateByAddingTimeInterval:3600], 3600) &&
+            LCUpdaterAliasPendingExempt(
+                NO, @"gh:a/b", @"asset", @"1.2.7", nil,
+                @"1.1.5", @"15", handed, now, 3600, NO, NO) &&
+            !LCUpdaterAliasPendingExempt(
+                NO, @"gh:a/b", @"asset", @"1.2.7", nil,
+                @"1.1.5", @"15", handed, now, 3600, NO, YES) &&
+            !LCUpdaterAliasPendingExempt(
+                NO, @"gh:a/b", @"asset", @"1.2.7", nil,
+                @"1.1.5", @"15", handed, now, 3600, YES, NO),
+            @"alias-pending narrow predicate");
+    }
+    // Reconcile interval: sooner of marker cadence and next
+    // expiry, clamped 1...3600; non-finite means not owed.
+    failures += LCExpect(
+        LCUpdaterNextReconcileInterval(15, 900) == 15 &&
+        LCUpdaterNextReconcileInterval(60, 30) == 30 &&
+        LCUpdaterNextReconcileInterval(1, 0) == 1 &&
+        LCUpdaterNextReconcileInterval(1, -50) == 1 &&
+        LCUpdaterNextReconcileInterval(INFINITY, 86400) == 3600 &&
+        LCUpdaterNextReconcileInterval(0, INFINITY) == 3600 &&
+        LCUpdaterNextReconcileInterval(900, INFINITY) == 900 &&
+        LCUpdaterNextReconcileInterval(0.2, 0.5) == 1,
+        @"next reconcile interval clamp");
+    // Reconcile prune decision: gated on change, all keep
+    // counts, something deletable required.
+    failures += LCExpect(
+        // Timer tick, nothing changed: no prune even over cap.
+        !LCUpdaterReconcileShouldPrune(
+            NO, NO, NO, NO, 2, 5, YES) &&
+        !LCUpdaterReconcileShouldPrune(
+            NO, NO, NO, NO, 0, 5, NO) &&
+        // Forced / retry-due / expired / changed prune.
+        LCUpdaterReconcileShouldPrune(
+            YES, NO, NO, NO, 2, 5, YES) &&
+        LCUpdaterReconcileShouldPrune(
+            NO, YES, NO, NO, 2, 5, YES) &&
+        LCUpdaterReconcileShouldPrune(
+            NO, NO, YES, NO, 0, 1, NO) &&
+        LCUpdaterReconcileShouldPrune(
+            NO, NO, NO, YES, 0, 1, NO) &&
+        // Nothing deletable: no prune.
+        !LCUpdaterReconcileShouldPrune(
+            YES, YES, YES, YES, 0, 0, NO) &&
+        !LCUpdaterReconcileShouldPrune(
+            YES, NO, NO, NO, 2, 2, NO),
+        @"reconcile prune decision gate");
+    // Downloads reload decision: progress ignored, structural
+    // reloads or marks dirty while blocked.
+    failures += LCExpect(
+        LCUpdaterDownloadsReloadDecisionFor(YES, NO) ==
+            LCUpdaterDownloadsReloadIgnoreProgress &&
+        LCUpdaterDownloadsReloadDecisionFor(YES, YES) ==
+            LCUpdaterDownloadsReloadIgnoreProgress &&
+        LCUpdaterDownloadsReloadDecisionFor(NO, NO) ==
+            LCUpdaterDownloadsReloadNow &&
+        LCUpdaterDownloadsReloadDecisionFor(NO, YES) ==
+            LCUpdaterDownloadsReloadMarkDirty,
+        @"downloads reload decision");
+
     [fm removeItemAtPath:tempRoot error:nil];
 
     return failures == 0 ? 0 : 1;

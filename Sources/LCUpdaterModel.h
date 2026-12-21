@@ -110,6 +110,15 @@ BOOL LCVersionsAreComparable(NSString * _Nullable a, NSString * _Nullable b);
 @property (nonatomic, copy, nullable) NSString *sourceName;
 @property (nonatomic, copy, nullable) NSString *sourceKey;
 @property (nonatomic, strong, nullable) NSURL *sourceURL;
+/// Bundle ID the SOURCE declared for this listing (JSON
+/// `bundleIdentifier`; a GitHub repo's configured bundle),
+/// nil when the source declared none. Never the installed
+/// app's bundle and never a name-based suggestion: archive
+/// index / auto-binding decisions key on this, and stamping
+/// the installed bundle here made a declared-nil source look
+/// declared-correct, so no binding was created and a repack
+/// fell back to "No matching source" (#32).
+@property (nonatomic, copy, nullable) NSString *declaredBundleIdentifier;
 @property (nonatomic, copy, nullable) NSString *assetName;
 @property (nonatomic, assign) BOOL prerelease;
 @property (nonatomic, assign) BOOL isGitHub;

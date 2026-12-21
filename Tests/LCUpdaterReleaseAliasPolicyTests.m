@@ -161,7 +161,74 @@ int main(void){ @autoreleasepool{
   Expect(LCUpdaterAutoBindingDecisionFor(autoBinding,nil,@"com.example.app",@"gh:fork/repo",NO)==LCUpdaterAutoBindingDecisionNone,@"auto binding same repo no-op");
   Expect(LCUpdaterAutoBindingDecisionFor(manualBinding,nil,@"com.example.app",@"gh:official/repo",NO)==LCUpdaterAutoBindingDecisionNone,@"manual binding never repointed");
   Expect(LCUpdaterAutoBindingDecisionFor(nil,nil,@"com.example.app",@"gh:owner/repo",YES)==LCUpdaterAutoBindingDecisionNone,@"tombstone blocks auto-bind");
-  Expect(LCUpdaterAutoBindingDecisionFor(nil,nil,@"com.example.app",@"https://example.com/apps.json",NO)==LCUpdaterAutoBindingDecisionNone,@"json never auto-binds");
+  Expect(LCUpdaterAutoBindingDecisionFor(nil,nil,@"com.example.app",@"https://example.com/apps.json",NO)==LCUpdaterAutoBindingDecisionCreate,@"json declared nil auto-binds");
+  Expect(LCUpdaterAutoBindingDecisionFor(nil,@"com.declared.other",@"com.example.app",@"https://example.com/apps.json",NO)==LCUpdaterAutoBindingDecisionCreate,@"json declared mismatch auto-binds");
+  // Declared-match proven install: no create (no lock-in),
+  // but a stale auto binding repoints to the proven source;
+  // manual and same-source stay untouched.
+  Expect(LCUpdaterAutoBindingDecisionFor(autoBinding,@"com.example.app",@"com.example.app",@"gh:official/repo",NO)==LCUpdaterAutoBindingDecisionRepoint,@"declared match repoints stale auto");
+  Expect(LCUpdaterAutoBindingDecisionFor(autoBinding,@"com.example.app",@"com.example.app",@"gh:fork/repo",NO)==LCUpdaterAutoBindingDecisionNone,@"declared match same auto no-op");
+  Expect(LCUpdaterAutoBindingDecisionFor(manualBinding,@"com.example.app",@"com.example.app",@"gh:official/repo",NO)==LCUpdaterAutoBindingDecisionNone,@"declared match manual untouched");
+  NSDictionary *jsonAuto=@{@"kind":@"json",@"url":@"https://example.com/apps.json",@"appName":@"App",@"auto":@YES,@"boundAt":@(now)};
+  Expect([LCUpdaterBindingSourceKey(jsonAuto) isEqualToString:@"https://example.com/apps.json"],@"json binding source key");
+  Expect([LCUpdaterBindingSourceKey(autoBinding) isEqualToString:@"gh:fork/repo"],@"github binding source key");
+  Expect(LCUpdaterAutoBindingDecisionFor(jsonAuto,nil,@"com.example.app",@"https://example.com/apps.json",NO)==LCUpdaterAutoBindingDecisionNone,@"json auto same source no-op");
+  Expect(LCUpdaterAutoBindingDecisionFor(jsonAuto,nil,@"com.example.app",@"gh:official/repo",NO)==LCUpdaterAutoBindingDecisionRepoint,@"json auto repoints to github");
+  Expect(LCUpdaterAutoBindingDecisionFor(autoBinding,nil,@"com.example.app",@"https://example.com/apps.json",NO)==LCUpdaterAutoBindingDecisionRepoint,@"github auto repoints to json");
+  // Attribution ranking: stale auto loses to a newer alias,
+  // fresh auto and manual win, legacy auto (no boundAt)
+  // loses to any timed alias.
+  Expect(LCUpdaterAttributionPrefersAlias(autoBinding,@"gh:official/repo",now+100),@"legacy auto loses to newer alias");
+  NSDictionary *freshAuto=@{@"kind":@"github",@"repo":@"fork/repo",@"auto":@YES,@"boundAt":@(now+200)};
+  Expect(!LCUpdaterAttributionPrefersAlias(freshAuto,@"gh:official/repo",now+100),@"fresh auto beats older alias");
+  Expect(LCUpdaterAttributionPrefersAlias(freshAuto,@"gh:official/repo",now+300),@"newer alias beats auto");
+  Expect(!LCUpdaterAttributionPrefersAlias(manualBinding,@"gh:official/repo",now+300),@"manual beats alias");
+  Expect(!LCUpdaterAttributionPrefersAlias(freshAuto,@"gh:fork/repo",now+300),@"same-source alias no preference");
+  Expect(LCUpdaterAttributionPrefersAlias(nil,@"gh:official/repo",now),@"no binding alias stands");
+  Expect(!LCUpdaterAttributionPrefersAlias(nil,nil,now),@"no alias no preference");
+  // Unlink stickiness: every alias source is listed for
+  // tombstoning, so blocking the newest cannot revive an
+  // older source; manual Link clearing one source leaves
+  // the other tombstone standing.
+  NSArray<NSString *> *allSources=LCUpdaterReleaseAliasDictionarySourceKeys(forkThenOfficial,@"com.example.app",now+200);
+  Expect(allSources.count==2 && [allSources containsObject:@"gh:fork/repo"] && [allSources containsObject:@"gh:official/repo"],@"all alias sources listed");
+  NSDictionary *allTombstones=nil;
+  for (NSString *src in allSources) {
+    allTombstones=LCUpdaterReleaseAliasTombstonesRecording(allTombstones,@"com.example.app",src,now+200);
+  }
+  Expect(LCUpdaterReleaseAliasDictionaryMostRecentSourceKey(forkThenOfficial,allTombstones,@"com.example.app",now+200)==nil,@"unlink all alias sources sticky");
+  NSDictionary *oneCleared=LCUpdaterReleaseAliasTombstonesClearing(allTombstones,@"com.example.app",@"gh:official/repo");
+  Expect(!LCUpdaterReleaseAliasTombstoneBlocks(oneCleared,@"com.example.app",@"gh:official/repo") &&
+         LCUpdaterReleaseAliasTombstoneBlocks(oneCleared,@"com.example.app",@"gh:fork/repo"),@"manual link clears only linked tombstone");
+  Expect([LCUpdaterReleaseAliasDictionaryMostRecentSourceKey(forkThenOfficial,oneCleared,@"com.example.app",now+200) isEqualToString:@"gh:official/repo"],@"linked source attributes again");
+  // JSON exact-asset attribution: the listing whose asset
+  // was proven-installed attributes; another listing in the
+  // same JSON source (different asset) does not, and a
+  // tombstone blocks it. Version-independent.
+  Expect(LCUpdaterReleaseAliasDictionaryExactAssetRecordedAt(jsonAliases,nil,@"com.example.app",@"https://example.com/apps.json",@"1.2.7",nil,assetA,now)==now,@"json exact asset attributes");
+  Expect(LCUpdaterReleaseAliasDictionaryExactAssetRecordedAt(jsonAliases,nil,@"com.example.app",@"https://example.com/apps.json",@"1.2.7",nil,assetB,now)==0,@"json other listing asset no attribution");
+  Expect(LCUpdaterReleaseAliasDictionaryExactAssetRecordedAt(jsonAliases,nil,@"com.other.app",@"https://example.com/apps.json",@"1.2.7",nil,assetA,now)==0,@"json exact asset other bundle");
+  NSDictionary *jsonTombstone=LCUpdaterReleaseAliasTombstonesRecording(nil,@"com.example.app",@"https://example.com/apps.json",now);
+  Expect(LCUpdaterReleaseAliasDictionaryExactAssetRecordedAt(jsonAliases,jsonTombstone,@"com.example.app",@"https://example.com/apps.json",@"1.2.7",nil,assetA,now)==0,@"json exact asset tombstone blocks");
+  NSTimeInterval recordedAt=0;
+  Expect([LCUpdaterReleaseAliasDictionaryMostRecentSourceKeyWithRecordedAt(forkThenOfficial,nil,@"com.example.app",now+100,&recordedAt) isEqualToString:@"gh:official/repo"] && recordedAt==now+100,@"most recent with recordedAt");
+  // Self-heal selection: newest archive per bundle wins
+  // regardless of scan order; one index per bundle; ties
+  // break deterministically by file name.
+  NSArray<NSDictionary *> *heal=@[
+    @{@"bundle":@"com.example.app",@"sourceKey":@"gh:new/repo",@"modifiedAt":@(now+300),@"fileName":@"b.ipa"},
+    @{@"bundle":@"com.example.app",@"sourceKey":@"gh:old/repo",@"modifiedAt":@(now+100),@"fileName":@"a.ipa"},
+    @{@"bundle":@"com.other.app",@"sourceKey":@"gh:other/repo",@"modifiedAt":@(now+50),@"fileName":@"c.ipa"},
+    @{@"bundle":@"COM.EXAMPLE.APP",@"sourceKey":@"gh:mid/repo",@"modifiedAt":@(now+200),@"fileName":@"d.ipa"},
+  ];
+  NSArray<NSNumber *> *healIndexes=LCUpdaterSelfHealCandidateIndexes(heal);
+  Expect(healIndexes.count==2 && [healIndexes containsObject:@0] && [healIndexes containsObject:@2],@"self-heal newest per bundle");
+  NSArray<NSDictionary *> *healTie=@[
+    @{@"bundle":@"com.example.app",@"sourceKey":@"gh:b/repo",@"modifiedAt":@(now),@"fileName":@"b.ipa"},
+    @{@"bundle":@"com.example.app",@"sourceKey":@"gh:a/repo",@"modifiedAt":@(now),@"fileName":@"a.ipa"},
+  ];
+  Expect([LCUpdaterSelfHealCandidateIndexes(healTie) isEqualToArray:@[@1]],@"self-heal tie deterministic");
+  Expect(LCUpdaterSelfHealCandidateIndexes(nil).count==0,@"self-heal nil empty");
   // Recording posts the change notification observers use to
   // refresh snapshot/badge/detail; a no-op record (no asset
   // identity) posts nothing, and clearing posts again.

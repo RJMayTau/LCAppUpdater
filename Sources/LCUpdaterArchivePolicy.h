@@ -659,4 +659,131 @@ FOUNDATION_EXPORT BOOL LCUpdaterAutoDeleteShouldRetry(
 FOUNDATION_EXPORT NSTimeInterval LCUpdaterAutoDeleteRetryBackoff(
     NSUInteger attemptsSoFar);
 
+/// Why an archive is exempt from automatic deletion (prune,
+/// Clear All, Storage bulk clean, backup auto-delete). One
+/// queue-only helper in the download manager collects these for
+/// every path so all four deleters agree; any bit set = exempt.
+/// Backup = designated pre-update backup with a pending
+/// designation; Handoff = unfinished install handoff inside its
+/// attribution window; Confirm = install confirm card on screen
+/// or queued; PendingOutcome = unexpired background-download
+/// outcome referencing the archive (or as its backup);
+/// InFlight = just committed / just looked up, confirm or
+/// pending registration not yet landed; AliasPending = handoff
+/// whose release-alias recording is still pending and whose
+/// install has neither finished nor completed.
+typedef NS_OPTIONS(NSUInteger, LCUpdaterArchiveExemptionReason) {
+    LCUpdaterArchiveExemptionNone = 0,
+    LCUpdaterArchiveExemptionBackup = 1 << 0,
+    LCUpdaterArchiveExemptionHandoff = 1 << 1,
+    LCUpdaterArchiveExemptionConfirm = 1 << 2,
+    LCUpdaterArchiveExemptionPendingOutcome = 1 << 3,
+    LCUpdaterArchiveExemptionInFlight = 1 << 4,
+    LCUpdaterArchiveExemptionAliasPending = 1 << 5,
+};
+
+/// Merge per-reason path sets into path -> reason mask.
+/// Malformed entries (non-number keys, non-set values, empty
+/// paths) are ignored; a path in several sets carries every bit.
+FOUNDATION_EXPORT NSDictionary<NSString *, NSNumber *> *
+LCUpdaterArchiveExemptionsByPath(
+    NSDictionary<NSNumber *, NSSet<NSString *> *> * _Nullable
+        pathsByReason);
+
+/// Earliest expiry still in the future at `now`, or nil when
+/// every exemption is timeless (confirm pin, pending backup
+/// designation) or already expired. The reconcile timer wakes
+/// at this instant so an expired exemption prunes promptly
+/// instead of stranding the archive until the next foreground.
+FOUNDATION_EXPORT NSDate * _Nullable LCUpdaterNextExemptionExpiry(
+    NSArray<NSDate *> * _Nullable expiries, NSDate * _Nullable now);
+
+/// YES when some exemption expiry has already passed at `now`:
+/// a reconcile round observing this owes a prune (the archive
+/// it protected is deletable now), even on a timer tick.
+FOUNDATION_EXPORT BOOL LCUpdaterHasExpiredExemption(
+    NSArray<NSDate *> * _Nullable expiries, NSDate * _Nullable now);
+
+/// YES while a handoff's release-alias recording is still owed:
+/// not yet recorded, source/asset/declared/target identity all
+/// present, declared version differs from the IPA's actual
+/// target version (case-insensitive) or the declared build
+/// differs from the actual build, and the handoff is still
+/// inside the attribution window. Declared == actual records
+/// no alias, so it never exempts an archive from pruning.
+FOUNDATION_EXPORT BOOL LCUpdaterAliasRecordPending(
+    BOOL aliasRecorded,
+    NSString * _Nullable sourceKey,
+    NSString * _Nullable assetKey,
+    NSString * _Nullable declaredVersion,
+    NSString * _Nullable declaredBuild,
+    NSString * _Nullable targetVersion,
+    NSString * _Nullable targetBuild,
+    NSDate * _Nullable handoffDate,
+    NSDate * _Nullable now,
+    NSTimeInterval attributionWindow);
+
+/// Alias-pending prune exemption: the record is still owed
+/// (above) AND the install has neither finished (marker
+/// written) nor completed. A finished install's file may
+/// delete at keep 0; only its handoff record is retained for
+/// the alias recording.
+FOUNDATION_EXPORT BOOL LCUpdaterAliasPendingExempt(
+    BOOL aliasRecorded,
+    NSString * _Nullable sourceKey,
+    NSString * _Nullable assetKey,
+    NSString * _Nullable declaredVersion,
+    NSString * _Nullable declaredBuild,
+    NSString * _Nullable targetVersion,
+    NSString * _Nullable targetBuild,
+    NSDate * _Nullable handoffDate,
+    NSDate * _Nullable now,
+    NSTimeInterval attributionWindow,
+    BOOL completed,
+    BOOL finished);
+
+/// Next reconcile timer interval: the sooner of the marker-scan
+/// cadence and the next exemption/retry expiry, clamped to
+/// 1...3600 seconds. A non-positive or non-finite marker
+/// interval means no marker cadence is owed (hourly wake); a
+/// non-finite expiry means no expiry is owed; an expiry already
+/// due wakes in 1 second.
+FOUNDATION_EXPORT NSTimeInterval LCUpdaterNextReconcileInterval(
+    NSTimeInterval markerInterval,
+    NSTimeInterval secondsUntilNextExpiry);
+
+/// Whether a reconcile round owes a prune. Prune runs at every
+/// keep count (keep-count and 2 GB cap retention, not only
+/// keep 0), but a 1-second timer tick must not rescan/delete
+/// every round: something must have changed — a forced round
+/// (launch/foreground/page open), a due prune-delete retry, an
+/// exemption that just expired, or retention state changed
+/// this round (handoff/backup released or completed) — and
+/// there must be something retention could delete: any archive
+/// at keep 0, or an over-retention plan (keep-count/cap excess)
+/// above 0.
+FOUNDATION_EXPORT BOOL LCUpdaterReconcileShouldPrune(
+    BOOL force,
+    BOOL pruneRetryDue,
+    BOOL expiredExemption,
+    BOOL retentionStateChanged,
+    NSUInteger keepCount,
+    NSUInteger archiveCount,
+    BOOL overRetention);
+
+/// What a Download Manager / Storage page does with a downloads
+/// change post. Progress ticks never reload archives (Manage
+/// updates cells in place; Storage ignores them). A structural
+/// post reloads now, unless the page is blocked (modal/clean/
+/// throttle/active download), in which case it marks itself
+/// dirty and reloads trailing once unblocked instead of
+/// dropping the change and showing deleted rows.
+typedef NS_ENUM(NSInteger, LCUpdaterDownloadsReloadDecision) {
+    LCUpdaterDownloadsReloadIgnoreProgress = 0,
+    LCUpdaterDownloadsReloadNow,
+    LCUpdaterDownloadsReloadMarkDirty,
+};
+FOUNDATION_EXPORT LCUpdaterDownloadsReloadDecision
+LCUpdaterDownloadsReloadDecisionFor(BOOL progressOnly, BOOL blocked);
+
 NS_ASSUME_NONNULL_END

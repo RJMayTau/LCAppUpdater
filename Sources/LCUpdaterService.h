@@ -213,17 +213,18 @@ targetWasLockedUndownloadable:(BOOL)targetWasLockedUndownloadable
 
 - (nullable NSDictionary *)appBindingForBundleIdentifier:(NSString *)bundleIdentifier;
 /// Explicit manual Link: strips any auto marker and clears
-/// unlink tombstones for the bundle.
+/// the unlink tombstone for the linked source only.
 - (void)saveAppBinding:(NSDictionary *)binding forBundleIdentifier:(NSString *)bundleIdentifier;
 /// Proven-install auto-binding (auto=@YES): creates, or
 /// repoints an existing auto binding; never overwrites a
 /// manual binding and never crosses an unlink tombstone.
 /// Returns YES when the stored binding changed.
 - (BOOL)saveAutoAppBinding:(NSDictionary *)binding forBundleIdentifier:(NSString *)bundleIdentifier;
-/// Unlink: deletes the binding and tombstones its source (and
-/// the most-recent alias source when no binding exists) so
-/// alias reverse-matching cannot revive the link and
-/// auto-rebinding stays blocked until an explicit Link.
+/// Unlink: deletes the binding and tombstones its source
+/// plus every alias source for the bundle, so alias
+/// reverse-matching cannot revive the link (not even via an
+/// older alias) and auto-rebinding stays blocked until an
+/// explicit Link to that source.
 - (void)removeAppBindingForBundleIdentifier:(NSString *)bundleIdentifier;
 
 /// Resolve a binding to a library source app, or nil when there is no

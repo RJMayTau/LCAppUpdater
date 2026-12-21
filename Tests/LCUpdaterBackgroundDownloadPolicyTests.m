@@ -122,6 +122,21 @@ int main(void) {
               [pathDates[@"/tmp/old.ipa"] doubleValue] == 1000 &&
               pathDates[@"/tmp/failed.ipa"] == nil,
               "pending path dates carry creation time");
+        // Same path referenced by two pending outcomes: the
+        // LATEST creation wins, so a marker between the two
+        // cannot stale the newer confirm.
+        NSDictionary *overlapRecords = @{
+            @"older": @{@"success": @YES, @"createdAt": @1000,
+                        @"archivePath": @"/tmp/same.ipa"},
+            @"newer": @{@"success": @YES, @"createdAt": @2000,
+                        @"archivePath": @"/tmp/same.ipa",
+                        @"backupPath": @"/tmp/same.ipa"},
+        };
+        NSDictionary *overlapDates =
+            LCUpdaterPendingOutcomeProtectedPathDates(
+                overlapRecords, 3000);
+        CHECK([overlapDates[@"/tmp/same.ipa"] doubleValue] == 2000,
+              "pending path dates take latest creation");
         if (failures) { NSLog(@"%d background download test(s) failed", failures); return 1; }
         NSLog(@"background download policy tests passed");
     }

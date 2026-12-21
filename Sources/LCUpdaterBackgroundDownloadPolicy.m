@@ -194,8 +194,12 @@ LCUpdaterPendingOutcomeProtectedPathDates(
                 LCUpdaterPendingOutcomeStringField(record, field);
             if (!path.length) continue;
             NSNumber *existing = dates[path];
+            // Latest creation wins: a newer pending outcome
+            // referencing the same archive re-arms its
+            // protection, so an install marker between the
+            // two creations must not stale the newer confirm.
             if (!existing ||
-                [createdAt doubleValue] < existing.doubleValue) {
+                [createdAt doubleValue] > existing.doubleValue) {
                 dates[path] = createdAt;
             }
         }

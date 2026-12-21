@@ -41,9 +41,11 @@ FOUNDATION_EXPORT void LCUpdaterRecordInstalledReleaseAlias(
     NSString * _Nullable actualVersion,
     NSString * _Nullable actualBuild);
 /// Whether any recorded alias proves this source produced the
-/// installed app. Reverse attribution is GitHub-only: a JSON
-/// source key is shared by every listing in that source, so
-/// bundle+sourceKey would match them all. For a GitHub repo
+/// installed app. Whole-source reverse attribution is
+/// GitHub-only: a JSON source key is shared by every listing
+/// in that source, so bundle+sourceKey would match them all
+/// (JSON listings attribute by exact asset instead, below).
+/// For a GitHub repo
 /// (one repo, one app) attribution is independent of the
 /// currently installed version/build — upgrading or rolling
 /// back through another route must not lose the link, and a
@@ -118,6 +120,56 @@ LCUpdaterReleaseAliasDictionaryMostRecentSourceKey(
 FOUNDATION_EXPORT NSString * _Nullable
 LCUpdaterInstalledReleaseAliasMostRecentSourceKey(
     NSString * _Nullable installedBundleIdentifier);
+/// As above, also yielding the winning alias's recordedAt
+/// (0 when none) so callers can rank alias evidence against
+/// an auto binding's boundAt: a stale auto binding must not
+/// override a newer proven alias.
+FOUNDATION_EXPORT NSString * _Nullable
+LCUpdaterReleaseAliasDictionaryMostRecentSourceKeyWithRecordedAt(
+    NSDictionary * _Nullable aliases,
+    NSDictionary * _Nullable tombstones,
+    NSString * _Nullable installedBundleIdentifier,
+    NSTimeInterval now,
+    NSTimeInterval * _Nullable outRecordedAt);
+FOUNDATION_EXPORT NSString * _Nullable
+LCUpdaterInstalledReleaseAliasMostRecentSourceKeyWithRecordedAt(
+    NSString * _Nullable installedBundleIdentifier,
+    NSTimeInterval * _Nullable outRecordedAt);
+/// Every live alias source key for this bundle (GitHub and
+/// JSON), sorted. Unlink tombstones all of them: tombstoning
+/// only the most recent let an older alias source revive the
+/// link the moment the newest was blocked.
+FOUNDATION_EXPORT NSArray<NSString *> *
+LCUpdaterReleaseAliasDictionarySourceKeys(
+    NSDictionary * _Nullable aliases,
+    NSString * _Nullable installedBundleIdentifier,
+    NSTimeInterval now);
+FOUNDATION_EXPORT NSArray<NSString *> *
+LCUpdaterInstalledReleaseAliasSourceKeys(
+    NSString * _Nullable installedBundleIdentifier);
+/// Exact-asset attribution for JSON listings: a live alias
+/// for bundle+source+declared+asset proves THIS listing
+/// produced the installed app, without claiming every other
+/// listing sharing the JSON source key. Version-independent
+/// like GitHub reverse attribution; tombstone-blocked.
+/// Returns the alias recordedAt, or 0 when none.
+FOUNDATION_EXPORT NSTimeInterval
+LCUpdaterReleaseAliasDictionaryExactAssetRecordedAt(
+    NSDictionary * _Nullable aliases,
+    NSDictionary * _Nullable tombstones,
+    NSString * _Nullable installedBundleIdentifier,
+    NSString * _Nullable sourceKey,
+    NSString * _Nullable declaredVersion,
+    NSString * _Nullable declaredBuild,
+    NSString * _Nullable assetKey,
+    NSTimeInterval now);
+FOUNDATION_EXPORT NSTimeInterval
+LCUpdaterInstalledReleaseAliasExactAssetRecordedAt(
+    NSString * _Nullable installedBundleIdentifier,
+    NSString * _Nullable sourceKey,
+    NSString * _Nullable declaredVersion,
+    NSString * _Nullable declaredBuild,
+    NSString * _Nullable assetKey);
 /// HasSource over explicit dictionaries (host-testable).
 FOUNDATION_EXPORT BOOL
 LCUpdaterReleaseAliasDictionaryHasSourceWithTombstones(
@@ -137,7 +189,9 @@ LCUpdaterReleaseAliasTombstonesRecording(
     NSString * _Nullable sourceKey,
     NSTimeInterval now);
 /// Clear tombstones for one bundle+source, or every tombstone
-/// for the bundle when sourceKey is nil (explicit manual Link).
+/// for the bundle when sourceKey is nil. Manual Link clears
+/// only the linked source: clearing the whole bundle revived
+/// every other source the user had unlinked.
 FOUNDATION_EXPORT NSDictionary *
 LCUpdaterReleaseAliasTombstonesClearing(
     NSDictionary * _Nullable tombstones,
@@ -152,8 +206,9 @@ FOUNDATION_EXPORT BOOL LCUpdaterReleaseAliasTombstoneBlocks(
 FOUNDATION_EXPORT void LCUpdaterRecordInstalledReleaseAliasUnlink(
     NSString * _Nullable installedBundleIdentifier,
     NSString * _Nullable sourceKey);
-/// Clear unlink tombstones on explicit manual Link (one
-/// bundle+source, or the whole bundle when sourceKey is nil).
+/// Clear unlink tombstones on explicit manual Link (the
+/// linked bundle+source only; nil clears the whole bundle
+/// and is not for manual Link).
 FOUNDATION_EXPORT void LCUpdaterClearInstalledReleaseAliasUnlink(
     NSString * _Nullable installedBundleIdentifier,
     NSString * _Nullable sourceKey);
@@ -166,12 +221,15 @@ FOUNDATION_EXPORT BOOL LCUpdaterInstalledReleaseAliasUnlinkBlocks(
 /// snapshot classification.
 FOUNDATION_EXPORT void
 LCUpdaterPostInstalledReleaseAliasDidChange(void);
-/// Auto-binding decision for a proven GitHub install. Create
-/// only when the source's declared bundle is nil/mismatched
-/// (a declared match needs no binding and must not lock the
-/// app to this repo); repoint only an existing AUTO binding
-/// (genuine auto=@YES) to a newer proven repo; never touch a
-/// manual binding; a tombstone blocks both.
+/// Auto-binding decision for a proven install (GitHub repo
+/// or JSON source). Create only when the source's declared
+/// bundle is nil/mismatched (a declared match needs no
+/// binding and must not lock the app to this source);
+/// repoint only an existing AUTO binding (genuine auto=@YES)
+/// to a newer proven source — including a declared-match
+/// source, so a stale auto binding cannot keep overriding
+/// the latest proven origin; never touch a manual binding;
+/// a tombstone blocks both.
 typedef NS_ENUM(NSInteger, LCUpdaterAutoBindingDecision) {
     LCUpdaterAutoBindingDecisionNone = 0,
     LCUpdaterAutoBindingDecisionCreate,
@@ -188,4 +246,28 @@ LCUpdaterAutoBindingDecisionFor(
 /// string/number from a malformed import).
 FOUNDATION_EXPORT BOOL LCUpdaterBindingIsAuto(
     NSDictionary * _Nullable binding);
+/// Source key a stored binding points at (gh:owner/repo or
+/// the canonical JSON URL), in the alias/tombstone key space.
+FOUNDATION_EXPORT NSString * _Nullable LCUpdaterBindingSourceKey(
+    NSDictionary * _Nullable binding);
+/// Attribution ranking between a stored binding and alias
+/// evidence: manual binding always wins; an auto binding
+/// wins unless a different source's alias was recorded after
+/// the binding was bound (boundAt; a legacy auto binding
+/// without boundAt loses to any timed alias). No binding:
+/// alias evidence stands.
+FOUNDATION_EXPORT BOOL LCUpdaterAttributionPrefersAlias(
+    NSDictionary * _Nullable binding,
+    NSString * _Nullable aliasSourceKey,
+    NSTimeInterval aliasRecordedAt);
+/// Self-heal candidate selection: given marker-matching
+/// archive candidates (@{bundle, sourceKey, modifiedAt,
+/// fileName}), the indexes to auto-bind — exactly one per
+/// bundle, the newest archive (deterministic tie-break).
+/// Binding every candidate in scan order let the oldest
+/// archive win and flip-flopped the binding (with a change
+/// notification per repoint) on every reconcile.
+FOUNDATION_EXPORT NSArray<NSNumber *> *
+LCUpdaterSelfHealCandidateIndexes(
+    NSArray<NSDictionary *> * _Nullable candidates);
 NS_ASSUME_NONNULL_END

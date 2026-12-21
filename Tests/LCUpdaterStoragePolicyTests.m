@@ -78,6 +78,26 @@ int main(void) {
                   (all & LCUpdaterStorageProtectionInstallHandoff) &&
                   (all & LCUpdaterStorageProtectionInUse),
               "protections combine");
+        // Exemption bits are distinct and each protects.
+        LCUpdaterStorageProtection exemptionBits =
+            LCUpdaterStorageProtectionConfirmPresenting |
+            LCUpdaterStorageProtectionPendingOutcome |
+            LCUpdaterStorageProtectionInFlightExemption |
+            LCUpdaterStorageProtectionAliasPending;
+        CHECK(exemptionBits != LCUpdaterStorageProtectionNone &&
+              (exemptionBits &
+               LCUpdaterStorageProtectionInstallHandoff) == 0 &&
+              (exemptionBits &
+               LCUpdaterStorageProtectionPreUpdateBackup) == 0 &&
+              (exemptionBits &
+               LCUpdaterStorageProtectionInUse) == 0 &&
+              Item(@"/x.ipa", 10, 100, @"com.example.app", @"1.0",
+                   LCUpdaterStorageProtectionConfirmPresenting)
+                  .isProtected &&
+              Item(@"/y.ipa", 10, 100, @"com.example.app", @"1.0",
+                   LCUpdaterStorageProtectionAliasPending)
+                  .isProtected,
+              "storage exemption protection bits");
 
         // --- Category summary: protected excluded from eligible.
         NSArray<LCUpdaterStorageItem *> *archives = @[

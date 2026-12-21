@@ -88,7 +88,14 @@ typedef NS_ENUM(NSInteger, LCUpdaterAppDownloadState) {
 /// One download (in progress, paused, failed, or finished).
 @interface LCUpdaterAppDownload : NSObject
 @property (nonatomic, copy) NSString *appName;
+/// Effective bundle the install flow keys on (installed
+/// bundle when matched, else declared).
 @property (nonatomic, copy, nullable) NSString *bundleIdentifier;
+/// Source-declared bundle for the archive index: nil =
+/// unknown (legacy, fall back to bundleIdentifier), @"" =
+/// source declared none. The index must never record the
+/// installed bundle as declared (#32).
+@property (nonatomic, copy, nullable) NSString *declaredBundleIdentifier;
 @property (nonatomic, copy) NSString *version;
 @property (nonatomic, strong) NSURL *remoteURL;
 /// Stable source identity used with remoteURL to bind archive reuse.
@@ -126,6 +133,8 @@ typedef NS_ENUM(NSInteger, LCUpdaterAppDownloadState) {
 @interface LCUpdaterAppDownloadRequest : NSObject
 @property (nonatomic, copy) NSString *appName;
 @property (nonatomic, copy, nullable) NSString *bundleIdentifier;
+/// See LCUpdaterAppDownload.declaredBundleIdentifier.
+@property (nonatomic, copy, nullable) NSString *declaredBundleIdentifier;
 @property (nonatomic, copy) NSString *version;
 @property (nonatomic, strong) NSURL *remoteURL;
 @property (nonatomic, strong, nullable) NSURL *sourceURL;

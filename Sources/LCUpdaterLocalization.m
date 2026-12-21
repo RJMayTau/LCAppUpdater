@@ -825,6 +825,10 @@ static NSDictionary<NSString *, NSString *> *LCUpdaterChineseStrings(void) {
         // ============================================================
             @"%@ is still protected while LiveContainer may be using it. Try again after installation finishes; protection is automatically released no later than %@.": @"%@ 仍处于安装保护期，LiveContainer 可能还在使用它。请在安装完成后重试；保护最晚于 %@ 自动解除。",
             @"%@ is kept as the pre-update backup for %@. Delete it individually if you no longer need rollback.": @"%@ 是更新到 %@ 前的备份，已保留。如不再需要回退，可单独删除它。",
+            @"%@ is kept because its install confirmation is still on screen. Answer or dismiss it, then try again.": @"%@ 的安装确认卡还在显示，已保留。处理或关闭确认卡后重试。",
+            @"%@ is kept because a download completion notification for it has not been opened yet. Open the notification or wait for it to expire, then try again.": @"%@ 的下载完成通知还没打开，已保留。打开通知或等它过期后重试。",
+            @"%@ was just downloaded and is kept until its install confirmation appears. Try again in a moment.": @"%@ 刚下载完成，在安装确认出现前已保留。稍后重试。",
+            @"%@ is kept while its install is still being matched to its source. Try again after installation finishes.": @"%@ 的安装还在与来源匹配，已保留。安装完成后重试。",
             @"Archive source information is missing.": @"缺少归档来源信息。",
             @"Backup: %@ in Downloads, not protected from cleanup": @"备份：%@ 在下载管理中，未受清理保护",
             @"Backup: %@ kept for rollback": @"备份：%@ 已保留，可回退",

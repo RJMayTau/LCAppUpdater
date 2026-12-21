@@ -2477,14 +2477,20 @@ static NSString * const kSourceHealthDefaultsKey =
     // Explicit Link is manual by definition: an auto marker
     // riding in (restore/import) must not make it repointable.
     [manual removeObjectForKey:@"auto"];
+    [manual removeObjectForKey:@"boundAt"];
     if (key.length == 0 || !manual) {
         return;
     }
     NSMutableDictionary *all = [[self sanitizedStoredAppBindings] mutableCopy];
     all[key] = manual;
     [[self defaults] setObject:all forKey:LCUpdaterAppBindingsDefaultsKey];
-    // Explicit Link ends any unlink tombstone for this bundle.
-    LCUpdaterClearInstalledReleaseAliasUnlink(key, nil);
+    // Explicit Link ends the unlink tombstone for the linked
+    // source only: clearing the whole bundle revived every
+    // other source the user had unlinked.
+    NSString *linkedSource = LCUpdaterBindingSourceKey(manual);
+    if (linkedSource.length) {
+        LCUpdaterClearInstalledReleaseAliasUnlink(key, linkedSource);
+    }
     // Bindings drive match classification: an in-flight
     // build classified without this binding must not publish
     // over it. Batch auto-link bumps per link, then refreshes
@@ -2505,17 +2511,26 @@ static NSString * const kSourceHealthDefaultsKey =
     if (existing && !LCUpdaterBindingIsAuto(existing)) {
         return NO; // manual binding is never repointed
     }
-    NSString *repo = LCSafeString(autoBinding[@"repo"]);
-    NSString *sourceKey = repo.length
-        ? [@"gh:" stringByAppendingString:repo.lowercaseString]
-        : nil;
+    NSString *sourceKey = LCUpdaterBindingSourceKey(autoBinding);
     if (!sourceKey.length ||
         LCUpdaterInstalledReleaseAliasUnlinkBlocks(key, sourceKey)) {
         return NO;
     }
-    if ([existing isEqualToDictionary:autoBinding]) {
-        return NO;
+    // Same source already bound: no rewrite. Restamping
+    // boundAt on every reconcile/self-heal pass would report
+    // a change (and post a refresh) forever.
+    if (existing &&
+        [LCUpdaterBindingSourceKey(existing)
+            isEqualToString:sourceKey]) {
+        NSString *existingName = LCSafeString(existing[@"appName"]);
+        NSString *newName = LCSafeString(autoBinding[@"appName"]);
+        if (!newName.length || !existingName.length ||
+            [existingName caseInsensitiveCompare:newName] ==
+                NSOrderedSame) {
+            return NO;
+        }
     }
+    autoBinding[@"boundAt"] = @([NSDate date].timeIntervalSince1970);
     NSMutableDictionary *all = [[self sanitizedStoredAppBindings] mutableCopy];
     all[key] = autoBinding;
     [[self defaults] setObject:all forKey:LCUpdaterAppBindingsDefaultsKey];
@@ -2552,20 +2567,21 @@ static NSString *LCUpdaterSourceKeyForBinding(NSDictionary *binding) {
     // Tombstone before deleting: alias reverse-matching must
     // not revive the link the moment the binding goes, and
     // auto-rebinding stays blocked until an explicit Link.
-    // With no binding (alias-derived match), tombstone the
-    // most-recent alias source — that is the link on screen.
+    // Tombstone EVERY alias source for the bundle, not just
+    // the most recent: blocking only the newest let an older
+    // alias source revive the link immediately.
     NSString *boundSource = LCUpdaterSourceKeyForBinding(existing);
-    NSString *aliasSource =
-        LCUpdaterInstalledReleaseAliasMostRecentSourceKey(key);
+    NSMutableSet<NSString *> *tombstoneSources =
+        [NSMutableSet setWithArray:
+            LCUpdaterInstalledReleaseAliasSourceKeys(key)];
     if (boundSource.length) {
-        LCUpdaterRecordInstalledReleaseAliasUnlink(key, boundSource);
+        [tombstoneSources addObject:boundSource];
     }
-    if (aliasSource.length &&
-        ![aliasSource isEqualToString:boundSource]) {
-        LCUpdaterRecordInstalledReleaseAliasUnlink(key, aliasSource);
+    for (NSString *source in tombstoneSources) {
+        LCUpdaterRecordInstalledReleaseAliasUnlink(key, source);
     }
     if (!existing) {
-        if (boundSource.length || aliasSource.length) {
+        if (tombstoneSources.count) {
             [self bumpStateGeneration];
         }
         return;
@@ -3069,7 +3085,7 @@ static NSString *LCUpdaterSourceKeyForBinding(NSDictionary *binding) {
 
 #pragma mark - JSON source parsing
 
-- (NSArray<LCSourceVersion *> *)versionsFromAppResponse:(NSDictionary *)response baseURL:(NSURL *)baseURL sourceName:(NSString *)sourceName sourceURL:(NSURL *)sourceURL {
+- (NSArray<LCSourceVersion *> *)versionsFromAppResponse:(NSDictionary *)response baseURL:(NSURL *)baseURL sourceName:(NSString *)sourceName sourceURL:(NSURL *)sourceURL declaredBundleIdentifier:(NSString *)declaredBundleIdentifier {
     NSMutableArray<LCSourceVersion *> *versions = [NSMutableArray array];
     NSArray *raw = LCSafeArray(response[@"versions"]);
     for (id item in raw ?: @[]) {
@@ -3114,6 +3130,9 @@ static NSString *LCUpdaterSourceKeyForBinding(NSDictionary *binding) {
         entry.sourceKey = LCUpdaterCanonicalArchiveURLString(sourceURL) ?: @"";
         entry.sourceURL = sourceURL;
         entry.isGitHub = NO;
+        entry.declaredBundleIdentifier =
+            declaredBundleIdentifier.length
+                ? declaredBundleIdentifier : nil;
         [versions addObject:entry];
     }
     if (versions.count == 0) {
@@ -3150,6 +3169,9 @@ static NSString *LCUpdaterSourceKeyForBinding(NSDictionary *binding) {
             entry.sourceKey = LCUpdaterCanonicalArchiveURLString(sourceURL) ?: @"";
             entry.sourceURL = sourceURL;
             entry.isGitHub = NO;
+            entry.declaredBundleIdentifier =
+                declaredBundleIdentifier.length
+                    ? declaredBundleIdentifier : nil;
             [versions addObject:entry];
         }
     }
@@ -3220,7 +3242,7 @@ static NSString *LCUpdaterSourceKeyForBinding(NSDictionary *binding) {
         if (appName.length == 0) {
             continue;
         }
-        NSArray<LCSourceVersion *> *versions = [self versionsFromAppResponse:dict baseURL:baseURL sourceName:name sourceURL:identityURL];
+        NSArray<LCSourceVersion *> *versions = [self versionsFromAppResponse:dict baseURL:baseURL sourceName:name sourceURL:identityURL declaredBundleIdentifier:bundle];
         if (versions.count == 0) {
             continue;
         }
@@ -3757,6 +3779,9 @@ static NSString *LCUpdaterSourceKeyForBinding(NSDictionary *binding) {
             entry.sourceKey = LCUpdaterGitHubSourceKey(repo.fullName) ?: @"";
             entry.sourceURL = repo.pageURL;
             entry.isGitHub = YES;
+            entry.declaredBundleIdentifier =
+                repo.bundleIdentifier.length
+                    ? repo.bundleIdentifier : nil;
             entry.prerelease = prerelease;
             if (multiple) {
                 entry.assetName = LCSafeString(ipa[@"name"]);
@@ -4075,52 +4100,122 @@ static NSString *LCUpdaterSourceKeyForBinding(NSDictionary *binding) {
 
     for (LCInstalledApp *app in installed) {
         NSMutableArray<LCSourceApp *> *matches = [NSMutableArray array];
-        for (LCSourceApp *sourceApp in library) {
-            if (sourceApp.bundleIdentifier.length == 0) {
-                continue;
-            }
-            if ([sourceApp.bundleIdentifier caseInsensitiveCompare:app.bundleIdentifier] == NSOrderedSame) {
-                [matches addObject:sourceApp];
+        // Attribution priority (#32): a manual binding wins;
+        // otherwise the freshest proven origin (auto binding
+        // vs release alias, by boundAt/recordedAt) wins; a
+        // plain bundle-ID declaration is weakest — a fork
+        // declaring the correct bundle must not override the
+        // source the installed app provably came from, and a
+        // stale auto binding must not override a newer alias.
+        // Bundle-ID matches (merged across sources) apply only
+        // when no binding/alias attribution resolves.
+        BOOL boundDerived = NO;
+        NSDictionary *binding =
+            [self appBindingForBundleIdentifier:app.bundleIdentifier];
+        BOOL manualBinding = binding &&
+            !LCUpdaterBindingIsAuto(binding);
+        // Alias evidence: most-recent GitHub alias, plus the
+        // freshest JSON listing whose exact asset was
+        // proven-installed (a JSON source key alone is shared
+        // by every listing and never reverse-matches).
+        NSTimeInterval aliasRecordedAt = 0;
+        NSString *aliasSourceKey =
+            LCUpdaterInstalledReleaseAliasMostRecentSourceKeyWithRecordedAt(
+                app.bundleIdentifier, &aliasRecordedAt);
+        LCSourceApp *aliasApp = nil;
+        if (aliasSourceKey.length) {
+            for (LCSourceApp *sourceApp in library) {
+                if ([LCUpdaterTargetSourceKeyForSourceApp(sourceApp)
+                        isEqualToString:aliasSourceKey]) {
+                    aliasApp = sourceApp;
+                    break;
+                }
             }
         }
-        // 1.5.1: manual app binding — when no bundle-ID match exists, a
-        // user-bound source overrides the bundle ID (e.g. the source
-        // lists the app under a different/wrong bundle ID, or none at
-        // all). A binding whose source is gone simply matches nothing.
-        BOOL boundDerived = NO;
-        if (matches.count == 0) {
-            LCSourceApp *bound = [self boundSourceAppForInstalledApp:app inLibrary:library];
+        if (!manualBinding) {
+            NSMutableSet<NSString *> *jsonAliasSources =
+                [NSMutableSet set];
+            for (NSString *source in
+                 LCUpdaterInstalledReleaseAliasSourceKeys(
+                     app.bundleIdentifier)) {
+                if (![source hasPrefix:@"gh:"]) {
+                    [jsonAliasSources addObject:source];
+                }
+            }
+            if (jsonAliasSources.count) {
+                NSTimeInterval bestJSONAt =
+                    aliasApp ? aliasRecordedAt : 0;
+                for (LCSourceApp *sourceApp in library) {
+                    if (sourceApp.isGitHub) continue;
+                    NSString *sourceKey =
+                        LCUpdaterTargetSourceKeyForSourceApp(sourceApp);
+                    if (![jsonAliasSources containsObject:sourceKey]) {
+                        continue;
+                    }
+                    for (LCSourceVersion *version in
+                         sourceApp.versions ?: @[]) {
+                        if (!version.downloadURL) continue;
+                        LCUpdaterDownloadURLPolicyResult *policy =
+                            LCUpdaterEvaluateArchiveDownloadURL(
+                                version.downloadURL,
+                                version.sourceURL ?:
+                                    sourceApp.sourceURL,
+                                sourceApp.isGitHub);
+                        NSString *assetKey =
+                            LCUpdaterCanonicalArchiveURLString(
+                                policy.resolvedURL ?:
+                                    version.downloadURL);
+                        NSTimeInterval at =
+                            LCUpdaterInstalledReleaseAliasExactAssetRecordedAt(
+                                app.bundleIdentifier, sourceKey,
+                                version.version, version.buildVersion,
+                                assetKey);
+                        if (at > bestJSONAt ||
+                            (at > 0 && at == bestJSONAt &&
+                             aliasApp &&
+                             [sourceKey compare:
+                                 LCUpdaterTargetSourceKeyForSourceApp(
+                                     aliasApp)] ==
+                                 NSOrderedAscending)) {
+                            bestJSONAt = at;
+                            aliasApp = sourceApp;
+                            aliasSourceKey = sourceKey;
+                            aliasRecordedAt = at;
+                        }
+                    }
+                }
+            }
+        }
+        BOOL preferAlias = aliasApp &&
+            LCUpdaterAttributionPrefersAlias(
+                binding, aliasSourceKey, aliasRecordedAt);
+        if (binding && !preferAlias) {
+            LCSourceApp *bound =
+                [self boundSourceAppForInstalledApp:app
+                                          inLibrary:library];
             if (bound) {
                 [matches addObject:bound];
                 boundDerived = YES;
             }
         }
+        if (matches.count == 0 && aliasApp &&
+            (preferAlias || !binding ||
+             LCUpdaterBindingIsAuto(binding))) {
+            // Auto binding whose source is gone falls back to
+            // alias evidence; a manual binding to a gone
+            // source falls back to bundle-ID only.
+            [matches addObject:aliasApp];
+            boundDerived = YES;
+        }
         if (matches.count == 0) {
-            // Alias-derived match (#32): installed from a GitHub
-            // source whose declared bundle is nil (name-based
-            // suggestion failed, e.g. a Chinese display name) and
-            // never manually bound. The release alias recorded at
-            // proven install (actual bundle + source key + actual
-            // version) proves this source produced the installed
-            // app; without this the detail shows "No matching
-            // source" / Version History 0 forever, alias or not.
-            // Single most-recent GitHub source only, computed
-            // once per app: a fork alias and an official alias
-            // must not merge every listing of both, and a JSON
-            // source key (shared by all its listings) never
-            // reverse-matches.
-            NSString *aliasSourceKey =
-                LCUpdaterInstalledReleaseAliasMostRecentSourceKey(
-                    app.bundleIdentifier);
-            if (aliasSourceKey.length) {
-                for (LCSourceApp *sourceApp in library) {
-                    if ([LCUpdaterTargetSourceKeyForSourceApp(
-                             sourceApp)
-                            isEqualToString:aliasSourceKey]) {
-                        [matches addObject:sourceApp];
-                        boundDerived = YES;
-                        break;
-                    }
+            for (LCSourceApp *sourceApp in library) {
+                if (sourceApp.bundleIdentifier.length == 0) {
+                    continue;
+                }
+                if ([sourceApp.bundleIdentifier
+                        caseInsensitiveCompare:app.bundleIdentifier] ==
+                    NSOrderedSame) {
+                    [matches addObject:sourceApp];
                 }
             }
         }

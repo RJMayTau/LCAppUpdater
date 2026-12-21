@@ -3994,6 +3994,13 @@ static LCUpdaterAppDownloadRequest *LCUpdaterDownloadRequestForVersion(NSString 
                                          expectedSHA256:version.assetSHA256];
     request.sourceName = version.sourceName;
     request.sourceKey = LCUpdaterNormalizedSourceKey(version.sourceKey);
+    // Archive index records the source-declared bundle, not
+    // the effective installed bundle above: stamping the
+    // installed bundle made a declared-nil source look
+    // declared-correct and broke auto-binding on repack.
+    // @"" = source declared none.
+    request.declaredBundleIdentifier =
+        version.declaredBundleIdentifier ?: @"";
     return request;
 }
 
@@ -5424,15 +5431,27 @@ static void LCUpdaterReleasePersistedBackup(NSDictionary *record) {
 }
 static NSMutableDictionary<NSString *, NSArray *> *
 LCUpdaterPendingDownloadOutcomes(void);
+/// A discarded/expired pending outcome ends its archive's
+/// prune exemption: reconcile now (decision-gated prune at
+/// keep 0, timer re-armed for any remaining exemption)
+/// instead of stranding the archive until the next
+/// foreground. Queued after the discard's backup release, so
+/// the release lands first on the manager queue.
+static void LCUpdaterReconcileAfterPendingDiscard(void) {
+    [[LCUpdaterAppDownloadManager sharedManager]
+        reconcileInstallHandoffs];
+}
 static void LCUpdaterSweepExpiredPendingOutcomes(void) {
     NSTimeInterval now = [NSDate date].timeIntervalSince1970;
     NSMutableDictionary *pending = LCUpdaterPendingDownloadOutcomes();
+    BOOL discarded = NO;
     for (NSString *identifier in [pending.allKeys copy]) {
         NSArray *entry = pending[identifier];
         NSTimeInterval created = entry.count > 3
             ? [entry[3] doubleValue] : 0;
         if (LCUpdaterPendingDownloadOutcomeExpired(created, now)) {
             [pending removeObjectForKey:identifier];
+            discarded = YES;
             void (^discard)(void) = entry.count > 1 ? entry[1] : nil;
             if (discard) { discard(); }
         }
@@ -5446,10 +5465,12 @@ static void LCUpdaterSweepExpiredPendingOutcomes(void) {
                 [record[@"createdAt"] doubleValue], now)) {
             [records removeObjectForKey:identifier];
             changed = YES;
+            discarded = YES;
             LCUpdaterReleasePersistedBackup(record);
         }
     }
     if (changed) { LCUpdaterSavePersistedPendingOutcomes(records); }
+    if (discarded) { LCUpdaterReconcileAfterPendingDiscard(); }
 }
 /// Reconstruct an outcome after process death from its record.
 static void LCUpdaterPresentPersistedPendingOutcome(
@@ -5807,6 +5828,11 @@ static void LCUpdaterGateDownloadOutcome(
     NSMutableDictionary *records = LCUpdaterPersistedPendingOutcomes();
     records[identifier] = fullRecord;
     LCUpdaterSavePersistedPendingOutcomes(records);
+    // Arm reconcile for the pending exemption's expiry (and
+    // prune a replaced outcome's archive at keep 0 now that
+    // its exemption is gone; the new record above protects
+    // its own archive first).
+    LCUpdaterReconcileAfterPendingDiscard();
     LCUpdaterPostDownloadNotification(appName, version,
         bundleIdentifier, success, message, token, ^(BOOL posted) {
         if (posted) {
@@ -8033,24 +8059,16 @@ static BOOL LCUpdaterSourceAppsSameListing(LCSourceApp *a,
     return [bundleA ?: @"" isEqualToString:bundleB ?: @""];
 }
 
-/// Match for a source app, binding-equivalent fallback (#32):
-/// the declared bundle's match first; otherwise a bound match
-/// whose bound source is this listing — installed X bound to a
-/// source declaring nil/Y is the same app, and Sources/Browse/
-/// detail must resolve against X (installed version, alias key)
-/// instead of showing Install forever with no from-version.
-/// Mirrors the aggregate rule in Service matching, where the
-/// binding only applies when no bundle-ID match exists.
+/// Match for a source app (#32): binding/alias attribution
+/// first, declared bundle-ID last — mirroring Service
+/// matching. A fork declaring the correct bundle must not
+/// claim an app bound/aliased to the official source, and a
+/// JSON listing attributes by exact proven asset, never by
+/// its shared source key alone.
 static LCAppUpdateMatch *LCUpdaterMatchForSourceApp(
     LCUpdaterSnapshot *snapshot, LCSourceApp *app) {
     if (!snapshot || !app) {
         return nil;
-    }
-    LCAppUpdateMatch *declared =
-        LCUpdaterMatchForBundleIdentifier(snapshot,
-                                          app.bundleIdentifier);
-    if (declared) {
-        return declared;
     }
     NSArray *matches = [(snapshot.updates ?: @[])
         arrayByAddingObjectsFromArray:snapshot.upToDate ?: @[]];
@@ -8064,20 +8082,63 @@ static LCAppUpdateMatch *LCUpdaterMatchForSourceApp(
         if (LCUpdaterSourceAppsSameListing(bound, app)) {
             return match;
         }
-        // Alias-derived match (no manual binding): only the
-        // single most-recent GitHub alias source for this
-        // bundle counts — a JSON source key shared by every
-        // listing, or an older fork alias, must not claim it.
+        // Alias-derived match: only the single most-recent
+        // GitHub alias source for this bundle counts — a JSON
+        // source key shared by every listing, or an older
+        // fork alias, must not claim it. A manual binding, or
+        // a fresher auto binding to another source, outranks
+        // alias evidence (same ranking as Service matching).
+        NSDictionary *binding = [[LCUpdaterService sharedService]
+            appBindingForBundleIdentifier:
+                match.installed.bundleIdentifier];
+        NSString *boundSourceKey = LCUpdaterBindingSourceKey(binding);
+        NSTimeInterval aliasRecordedAt = 0;
         NSString *aliasSourceKey =
-            LCUpdaterInstalledReleaseAliasMostRecentSourceKey(
-                match.installed.bundleIdentifier);
+            LCUpdaterInstalledReleaseAliasMostRecentSourceKeyWithRecordedAt(
+                match.installed.bundleIdentifier, &aliasRecordedAt);
         if (aliasSourceKey.length &&
             [LCUpdaterTargetSourceKeyForSourceApp(app)
-                isEqualToString:aliasSourceKey]) {
+                isEqualToString:aliasSourceKey] &&
+            ([boundSourceKey isEqualToString:aliasSourceKey] ||
+             LCUpdaterAttributionPrefersAlias(
+                 binding, aliasSourceKey, aliasRecordedAt))) {
             return match;
         }
+        // JSON exact-asset alias: this listing's proven asset.
+        if (!app.isGitHub) {
+            NSString *sourceKey =
+                LCUpdaterTargetSourceKeyForSourceApp(app);
+            for (LCSourceVersion *version in app.versions ?: @[]) {
+                if (!version.downloadURL) continue;
+                LCUpdaterDownloadURLPolicyResult *policy =
+                    LCUpdaterEvaluateArchiveDownloadURL(
+                        version.downloadURL,
+                        version.sourceURL ?: app.sourceURL,
+                        app.isGitHub);
+                NSString *assetKey =
+                    LCUpdaterCanonicalArchiveURLString(
+                        policy.resolvedURL ?: version.downloadURL);
+                NSTimeInterval exactAt =
+                    LCUpdaterInstalledReleaseAliasExactAssetRecordedAt(
+                        match.installed.bundleIdentifier, sourceKey,
+                        version.version, version.buildVersion,
+                        assetKey);
+                if (exactAt > 0 &&
+                    ([boundSourceKey isEqualToString:sourceKey] ||
+                     LCUpdaterAttributionPrefersAlias(
+                         binding, sourceKey, exactAt))) {
+                    return match;
+                }
+            }
+        }
     }
-    return nil;
+    LCAppUpdateMatch *declared =
+        LCUpdaterMatchForBundleIdentifier(snapshot,
+                                          app.bundleIdentifier);
+    // The installed app is attributed to another source
+    // (binding/alias above did not claim this listing): a
+    // correct declared bundle alone must not claim it.
+    return declared.bound ? nil : declared;
 }
 
 static LCInstalledApp *LCUpdaterInstalledAppForSourceApp(
@@ -12171,6 +12232,11 @@ static void LCUpdaterInstallArchivedIPA(
     NSArray<LCUpdaterAppDownload *> *_downloads;
     NSArray<LCUpdaterArchivedIPA *> *_archives;
     NSMutableSet<NSString *> *_deletingPaths;
+    /// Structural change arrived while reload was blocked
+    /// (modal presented / delete in flight): reload trailing
+    /// once unblocked instead of dropping it.
+    BOOL _downloadsDirty;
+    BOOL _trailingReloadScheduled;
     NSDictionary<NSString *, NSString *> *_installedVersionsByBundle;
     NSDictionary<NSString *, NSString *> *_installedBuildsByBundle;
 }
@@ -12192,8 +12258,32 @@ static void LCUpdaterInstallArchivedIPA(
 }
 - (void)viewWillAppear:(BOOL)animated {
     [super viewWillAppear:animated];
+    _downloadsDirty = NO;
     [[LCUpdaterAppDownloadManager sharedManager] reconcileInstallHandoffs];
     [self reloadFromManager];
+}
+- (BOOL)downloadsReloadBlocked {
+    return self.presentedViewController != nil ||
+        _deletingPaths.count > 0;
+}
+- (void)scheduleTrailingDownloadsReload {
+    if (_trailingReloadScheduled) return;
+    _trailingReloadScheduled = YES;
+    __weak typeof(self) weakSelf = self;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW,
+                                 (int64_t)(0.5 * NSEC_PER_SEC)),
+                   dispatch_get_main_queue(), ^{
+        LCUpdaterDownloadsViewController *controller = weakSelf;
+        if (!controller) return;
+        controller->_trailingReloadScheduled = NO;
+        if (!controller->_downloadsDirty) return;
+        if ([controller downloadsReloadBlocked]) {
+            [controller scheduleTrailingDownloadsReload];
+            return;
+        }
+        controller->_downloadsDirty = NO;
+        [controller reloadFromManager];
+    });
 }
 - (void)bindHandlersForDownloadCell:(LCUpdaterDownloadCell *)cell
                            download:(LCUpdaterAppDownload *)download {
@@ -12245,7 +12335,12 @@ static void LCUpdaterInstallArchivedIPA(
             }
         }
     }
-    if (progressOnly && sameIdentityAndOrder && downloads.count > 0) {
+    LCUpdaterDownloadsReloadDecision decision =
+        LCUpdaterDownloadsReloadDecisionFor(
+            progressOnly && sameIdentityAndOrder,
+            [self downloadsReloadBlocked]);
+    if (decision == LCUpdaterDownloadsReloadIgnoreProgress &&
+        downloads.count > 0) {
         _downloads = downloads;
         BOOL heightChanged = NO;
         for (UITableViewCell *cell in self.tableView.visibleCells) {
@@ -12272,6 +12367,12 @@ static void LCUpdaterInstallArchivedIPA(
         }
         return;
     }
+    if (decision == LCUpdaterDownloadsReloadMarkDirty) {
+        _downloadsDirty = YES;
+        [self scheduleTrailingDownloadsReload];
+        return;
+    }
+    _downloadsDirty = NO;
     [self reloadFromManager];
 }
 - (void)reloadFromManager {
@@ -12805,6 +12906,11 @@ static void LCUpdaterStorageDeleteItems(
     BOOL _cleaning;
     NSUInteger _generation;
     NSDate *_lastReload;
+    /// Structural change arrived while reload was blocked
+    /// (clean/modal/throttle/active download): reload
+    /// trailing once unblocked instead of dropping it.
+    BOOL _storageDirty;
+    BOOL _trailingReloadScheduled;
 }
 
 - (void)viewDidLoad {
@@ -12823,25 +12929,66 @@ static void LCUpdaterStorageDeleteItems(
 
 - (void)viewWillAppear:(BOOL)animated {
     [super viewWillAppear:animated];
+    _storageDirty = NO;
     [self reloadSnapshot];
 }
 
-- (void)downloadsDidChange:(__unused NSNotification *)note {
-    // Progress ticks post several times a second while a download
-    // runs; archive sizes do not change until it finishes, and
-    // that transition posts again. Reload at most every few
-    // seconds and never while a clean or card is in flight.
+- (BOOL)storageReloadBlocked {
     if (_cleaning || self.presentedViewController ||
         (_lastReload &&
          [[NSDate date] timeIntervalSinceDate:_lastReload] < 3.0)) {
-        return;
+        return YES;
     }
     for (LCUpdaterAppDownload *download in
          [[LCUpdaterAppDownloadManager sharedManager] allDownloads]) {
         if (download.state == LCUpdaterAppDownloadStateDownloading) {
-            return;
+            return YES;
         }
     }
+    return NO;
+}
+
+- (void)scheduleTrailingStorageReload {
+    if (_trailingReloadScheduled) return;
+    _trailingReloadScheduled = YES;
+    __weak typeof(self) weakSelf = self;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW,
+                                 (int64_t)(0.5 * NSEC_PER_SEC)),
+                   dispatch_get_main_queue(), ^{
+        LCUpdaterStorageViewController *controller = weakSelf;
+        if (!controller) return;
+        controller->_trailingReloadScheduled = NO;
+        if (!controller->_storageDirty) return;
+        if ([controller storageReloadBlocked]) {
+            [controller scheduleTrailingStorageReload];
+            return;
+        }
+        controller->_storageDirty = NO;
+        [controller reloadSnapshot];
+    });
+}
+
+- (void)downloadsDidChange:(NSNotification *)note {
+    // Progress ticks post several times a second while a
+    // download runs; archive sizes do not change until it
+    // finishes, and that transition posts structurally.
+    // Ignore progress outright; a structural post reloads
+    // now or, while blocked (clean/modal/throttle/active
+    // download), marks dirty and reloads trailing.
+    BOOL progressOnly =
+        [note.userInfo[LCUpdaterAppDownloadsProgressKey] boolValue];
+    LCUpdaterDownloadsReloadDecision decision =
+        LCUpdaterDownloadsReloadDecisionFor(
+            progressOnly, [self storageReloadBlocked]);
+    if (decision == LCUpdaterDownloadsReloadIgnoreProgress) {
+        return;
+    }
+    if (decision == LCUpdaterDownloadsReloadMarkDirty) {
+        _storageDirty = YES;
+        [self scheduleTrailingStorageReload];
+        return;
+    }
+    _storageDirty = NO;
     [self reloadSnapshot];
 }
 

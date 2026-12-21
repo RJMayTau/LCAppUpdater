@@ -1850,3 +1850,162 @@ LCUpdaterArchiveDeleteFailure LCUpdaterClassifyArchiveDeleteError(NSError *error
     }
     return LCUpdaterArchiveDeleteFailureOther;
 }
+
+NSDictionary<NSString *, NSNumber *> *
+LCUpdaterArchiveExemptionsByPath(
+    NSDictionary<NSNumber *, NSSet<NSString *> *> *pathsByReason) {
+    NSMutableDictionary<NSString *, NSNumber *> *result =
+        [NSMutableDictionary dictionary];
+    if (![pathsByReason isKindOfClass:[NSDictionary class]]) {
+        return [result copy];
+    }
+    for (id key in pathsByReason) {
+        if (![key isKindOfClass:[NSNumber class]]) {
+            continue;
+        }
+        NSUInteger reason = [(NSNumber *)key unsignedIntegerValue];
+        if (reason == LCUpdaterArchiveExemptionNone) {
+            continue;
+        }
+        id paths = pathsByReason[key];
+        if (![paths isKindOfClass:[NSSet class]] &&
+            ![paths isKindOfClass:[NSArray class]]) {
+            continue;
+        }
+        for (id path in paths) {
+            if (![path isKindOfClass:[NSString class]] ||
+                [(NSString *)path length] == 0) {
+                continue;
+            }
+            NSUInteger mask =
+                result[path].unsignedIntegerValue | reason;
+            result[path] = @(mask);
+        }
+    }
+    return [result copy];
+}
+
+NSDate *LCUpdaterNextExemptionExpiry(
+    NSArray<NSDate *> *expiries, NSDate *now) {
+    if (!now) {
+        return nil;
+    }
+    NSDate *next = nil;
+    for (id expiry in expiries ?: @[]) {
+        if (![expiry isKindOfClass:[NSDate class]] ||
+            [(NSDate *)expiry timeIntervalSinceDate:now] <= 0) {
+            continue;
+        }
+        if (!next || [(NSDate *)expiry compare:next] ==
+                         NSOrderedAscending) {
+            next = expiry;
+        }
+    }
+    return next;
+}
+
+BOOL LCUpdaterHasExpiredExemption(
+    NSArray<NSDate *> *expiries, NSDate *now) {
+    if (!now) {
+        return NO;
+    }
+    for (id expiry in expiries ?: @[]) {
+        if ([expiry isKindOfClass:[NSDate class]] &&
+            [(NSDate *)expiry timeIntervalSinceDate:now] <= 0) {
+            return YES;
+        }
+    }
+    return NO;
+}
+
+BOOL LCUpdaterAliasRecordPending(
+    BOOL aliasRecorded,
+    NSString *sourceKey,
+    NSString *assetKey,
+    NSString *declaredVersion,
+    NSString *declaredBuild,
+    NSString *targetVersion,
+    NSString *targetBuild,
+    NSDate *handoffDate,
+    NSDate *now,
+    NSTimeInterval attributionWindow) {
+    if (aliasRecorded || !sourceKey.length || !assetKey.length ||
+        !declaredVersion.length || !targetVersion.length ||
+        !handoffDate || !now) {
+        return NO;
+    }
+    BOOL versionDiffers =
+        [declaredVersion caseInsensitiveCompare:targetVersion] !=
+            NSOrderedSame;
+    BOOL buildDiffers = declaredBuild.length &&
+        ![declaredBuild isEqualToString:targetBuild ?: @""];
+    if (!versionDiffers && !buildDiffers) {
+        return NO;
+    }
+    return [now timeIntervalSinceDate:handoffDate] <
+        attributionWindow;
+}
+
+BOOL LCUpdaterAliasPendingExempt(
+    BOOL aliasRecorded,
+    NSString *sourceKey,
+    NSString *assetKey,
+    NSString *declaredVersion,
+    NSString *declaredBuild,
+    NSString *targetVersion,
+    NSString *targetBuild,
+    NSDate *handoffDate,
+    NSDate *now,
+    NSTimeInterval attributionWindow,
+    BOOL completed,
+    BOOL finished) {
+    if (completed || finished) {
+        return NO;
+    }
+    return LCUpdaterAliasRecordPending(
+        aliasRecorded, sourceKey, assetKey, declaredVersion,
+        declaredBuild, targetVersion, targetBuild, handoffDate,
+        now, attributionWindow);
+}
+
+NSTimeInterval LCUpdaterNextReconcileInterval(
+    NSTimeInterval markerInterval,
+    NSTimeInterval secondsUntilNextExpiry) {
+    NSTimeInterval marker =
+        (isfinite(markerInterval) && markerInterval > 0)
+            ? markerInterval : 3600.0;
+    NSTimeInterval expiry = isfinite(secondsUntilNextExpiry)
+        ? secondsUntilNextExpiry : 3600.0;
+    NSTimeInterval interval = MIN(marker, expiry);
+    if (!(interval >= 1.0)) {
+        return 1.0;
+    }
+    return MIN(interval, 3600.0);
+}
+
+BOOL LCUpdaterReconcileShouldPrune(
+    BOOL force,
+    BOOL pruneRetryDue,
+    BOOL expiredExemption,
+    BOOL retentionStateChanged,
+    NSUInteger keepCount,
+    NSUInteger archiveCount,
+    BOOL overRetention) {
+    if (!force && !pruneRetryDue && !expiredExemption &&
+        !retentionStateChanged) {
+        return NO;
+    }
+    if (keepCount == 0) {
+        return archiveCount > 0;
+    }
+    return overRetention;
+}
+
+LCUpdaterDownloadsReloadDecision
+LCUpdaterDownloadsReloadDecisionFor(BOOL progressOnly, BOOL blocked) {
+    if (progressOnly) {
+        return LCUpdaterDownloadsReloadIgnoreProgress;
+    }
+    return blocked ? LCUpdaterDownloadsReloadMarkDirty
+                   : LCUpdaterDownloadsReloadNow;
+}

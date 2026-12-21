@@ -12,9 +12,14 @@
 //   window (the archive may be mid-install), the archive is the
 //   designated pre-update backup for a pending install (feature 2
 //   flag — bulk clean never removes the rollback copy; deleting it
-//   individually from Downloads stays available), or a download of
+//   individually from Downloads stays available), a download of
 //   the same bundle ID + version is currently in progress/paused
-//   (the archive is the copy that download is refreshing).
+//   (the archive is the copy that download is refreshing), its
+//   install confirm card is presenting, an unexpired pending
+//   background-download outcome references it, it is inside its
+//   in-flight exemption window, or its release-alias recording
+//   is still pending for an unfinished handoff — the same
+//   exemption set automatic pruning honors.
 // - Duplicate IPAs: copies beyond the keeper within one bundle ID +
 //   version group whose size also matches the keeper's AND whose
 //   validated actual SHA-256 (exactly 64 hex digits, recorded at
@@ -65,6 +70,17 @@ typedef NS_OPTIONS(NSUInteger, LCUpdaterStorageProtection) {
     /// A download of the same bundle ID + version is in progress
     /// or paused, or the file is otherwise currently needed.
     LCUpdaterStorageProtectionInUse = 1 << 2,
+    /// Install confirm card on screen or queued for this IPA.
+    LCUpdaterStorageProtectionConfirmPresenting = 1 << 3,
+    /// Unexpired pending background-download outcome references
+    /// this archive (or claims it as its backup).
+    LCUpdaterStorageProtectionPendingOutcome = 1 << 4,
+    /// Just committed / just looked up: confirm or pending
+    /// registration has not landed yet.
+    LCUpdaterStorageProtectionInFlightExemption = 1 << 5,
+    /// Release-alias recording still pending for an unfinished
+    /// install handoff of this archive.
+    LCUpdaterStorageProtectionAliasPending = 1 << 6,
 };
 
 /// One file considered for cleanup, reduced to what the policy
