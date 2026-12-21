@@ -7,6 +7,7 @@ set -eu
 
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+trap 'rc=$?; if [ $rc -ne 0 ]; then echo "::error::build.sh failed (exit $rc)"; fi' EXIT
 SDK="$(xcrun --sdk iphoneos --show-sdk-path)"
 OUT="${1:-$ROOT/dist/LCAppUpdater.dylib}"
 
