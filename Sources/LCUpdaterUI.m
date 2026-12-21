@@ -21454,6 +21454,21 @@ static NSArray<NSString *> *LCUpdaterDiagnosticsExactSecrets(void) {
         }
         id value = [defaults objectForKey:key];
         Class expected = allowed[key];
+        if (!value && [LCConfigBackupBoolKeys() containsObject:key]) {
+            // Materialize defaults: an untouched toggle has no
+            // defaults entry, and restore is merge-semantics —
+            // without this, restoring a default-OFF backup onto
+            // an ON device (or default-ON Fallback/MultiThread
+            // onto OFF) silently keeps the device value.
+            BOOL defaultOn =
+                [key isEqualToString:
+                    LCUpdaterFallbackSourceDefaultsKey] ||
+                [key isEqualToString:
+                    LCUpdaterMultiThreadDownloadDefaultsKey] ||
+                [key isEqualToString:kPillSideKey];
+            prefs[key] = @(defaultOn);
+            continue;
+        }
         if (!value || ![value isKindOfClass:expected]) { continue; }
         if ([LCConfigBackupBoolKeys() containsObject:key]) {
             value = LCUpdaterConfigNormalizedBool(value);
@@ -21728,7 +21743,12 @@ static NSArray<NSString *> *LCUpdaterDiagnosticsExactSecrets(void) {
         // strip breaker from a previous give-up.
         [[LCUpdaterUI sharedUI] resetNativeTabCircuitBreaker];
     }
-    [[LCUpdaterUI sharedUI] reloadOverlayPreference];
+    // Deferred like the manual toggle: restoring NativeTab=OFF
+    // from inside the native tab must not tear down this page
+    // synchronously before the success alert presents.
+    dispatch_async(dispatch_get_main_queue(), ^{
+        [[LCUpdaterUI sharedUI] reloadOverlayPreference];
+    });
     // Restored tweak sources may re-identify cached check results.
     [[LCUpdaterTweakManager sharedManager] pruneStaleUpdateResults];
     if (archiveKeepChanged) {
@@ -22983,7 +23003,7 @@ typedef NS_ENUM(NSInteger, LCUpdaterSourceManageRow) {
 @property (nonatomic, assign) BOOL nativeTabGivenUp;
 @property (nonatomic, assign) BOOL nativeTabWasPresent;
 @property (nonatomic, assign) BOOL nativeTabWasSelected;
-@property (nonatomic, assign) BOOL nativeTabSuppressReadd;
+@property (nonatomic, assign) NSUInteger nativeTabSuppressReaddDepth;
 @property (nonatomic, assign) NSTimeInterval nativeTabGivenUpUntil;
 @property (nonatomic, assign) NSTimeInterval lastNativeTabDiagLog;
 @property (nonatomic, copy, nullable) NSString *lastNativeTabDiagSignature;
@@ -23564,14 +23584,17 @@ static void LCUpdaterInstallNativeTabSwizzle(void) {
         // A title-unknown recorded host may be a secondary bar
         // adopted first by the setter; re-rank at most every 5s
         // so a later-appearing identified host can win.
+        NSTimeInterval rerankNow =
+            [NSDate timeIntervalSinceReferenceDate];
+        if (rerankNow - _lastNativeTabRerankTime < 5.0) {
+            return _hostTabBarController;
+        }
         NSUInteger recordedKnown = [self
             knownTopLevelHostTabCountForControllers:
                 _hostTabBarController.viewControllers
             items:_hostTabBarController.tabBar.items];
-        NSTimeInterval rerankNow =
-            [NSDate timeIntervalSinceReferenceDate];
-        if (recordedKnown >= 2 ||
-            rerankNow - _lastNativeTabRerankTime < 5.0) {
+        if (recordedKnown >= 2) {
+            _lastNativeTabRerankTime = rerankNow;
             return _hostTabBarController;
         }
         _lastNativeTabRerankTime = rerankNow;
@@ -23714,8 +23737,8 @@ static void LCUpdaterInstallNativeTabSwizzle(void) {
         (unsigned long)_nativeStripTimes.count, _nativeTabGivenUp,
         (unsigned long)_nativeTabGiveUpCount,
         [diag componentsJoinedByString:@"; "]];
-    if (![signature isEqualToString:_lastNativeTabDiagSignature] &&
-        now - _lastNativeTabDiagLog >= 10.0) {
+    if (now - _lastNativeTabDiagLog >= 10.0 &&
+        ![signature isEqualToString:_lastNativeTabDiagSignature]) {
         _lastNativeTabDiagLog = now;
         _lastNativeTabDiagSignature = signature;
         LCUpdaterLog(@"Native tab host diag: %@", signature);
@@ -23801,7 +23824,7 @@ static void LCUpdaterInstallNativeTabSwizzle(void) {
     // re-added it until the strip breaker gave up for the session
     // (beta.6 device: no tab at all). Append ours inside the
     // setter itself so a SwiftUI reset lands with the tab present.
-    if (_nativeTabSuppressReadd || !incoming ||
+    if (_nativeTabSuppressReaddDepth > 0 || !incoming ||
         incoming.count < 2 || incoming.count >= 5 ||
         !LCUpdaterNativeTabEnabled() || !LCUpdaterIsHostUI() ||
         [tabs.restorationIdentifier isEqualToString:@"LCUpdaterRoot"] ||
@@ -23839,6 +23862,16 @@ static void LCUpdaterInstallNativeTabSwizzle(void) {
                                                                items:nil],
                          tabs == _hostTabBarController);
         }
+        return nil;
+    }
+    // First adoption through the setter (sync has not found a
+    // host yet) requires a 4-tab bar or title evidence: an
+    // embedded secondary 2-3 tab bar under the root must not
+    // claim the container in a startup race. Re-adding to the
+    // recorded host is unrestricted.
+    if (tabs != _hostTabBarController && incoming.count != 4 &&
+        [self knownTopLevelHostTabCountForControllers:incoming
+                                                items:nil] < 2) {
         return nil;
     }
     // Single-container: while the recorded host is still a valid
@@ -24215,11 +24248,11 @@ static void LCUpdaterInstallNativeTabSwizzle(void) {
         tabs.selectedViewController =
             [self nativeTabRestoreControllerIn:controllers];
     }
-    _nativeTabSuppressReadd = YES;
+    _nativeTabSuppressReaddDepth++;
     @try {
         tabs.viewControllers = controllers;
     } @finally {
-        _nativeTabSuppressReadd = NO;
+        _nativeTabSuppressReaddDepth--;
     }
     _nativeSelectionDesired = NO;
     _nativeTabTapTime = 0;
