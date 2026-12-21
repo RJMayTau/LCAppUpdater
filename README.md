@@ -130,7 +130,7 @@ install flow.
   permission requested only when enabled or when following an app, the
   same update set is not renotified; Followed Apps and Ignored Apps
   lists), Sources, Downloads, Interface (language, translation,
-  floating-button pages), LCAppUpdater (Check Updates, Beta toggle),
+  floating-button pages, optional Native Tab), LCAppUpdater (Check Updates, Beta toggle),
   GitHub Access, and Data (config backup/restore — sources,
   tweak update sources, links, ignored apps, followed apps, and
   settings; the GitHub
@@ -214,7 +214,7 @@ install flow.
 
 ### 1. Open the plugin
 
-Tap the floating button (or long-press the tab bar). It opens on Installed,
+Tap the floating button (or long-press the tab bar). With Settings → Interface → Native Tab on, an Update tab also appears in LiveContainer's own tab bar. It opens on Installed,
 switching to the Updates filter when updates are available.
 
 ### 2. Update an app

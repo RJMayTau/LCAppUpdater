@@ -768,6 +768,7 @@ static NSDictionary<NSString *, NSString *> *LCUpdaterChineseStrings(void) {
             @"Keep IPAs": @"保留 IPA",
             @"Multi-Thread Download": @"多线程下载",
             @"Floating Button": @"悬浮按钮",
+            @"Native Tab": @"原生标签页",
             @"Sources Only": @"仅软件源",
             @"Apps Only": @"仅应用",
             @"Apps & Sources": @"应用和软件源",

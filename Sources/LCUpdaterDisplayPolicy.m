@@ -4,6 +4,7 @@
 #import "LCUpdaterDisplayPolicy.h"
 
 NSString * const LCUpdaterFloatingPageModeDefaultsKey = @"LCAppUpdaterFloatingPageMode";
+NSString * const LCUpdaterNativeTabDefaultsKey = @"LCAppUpdaterNativeTab";
 static NSString * const kLCUpdaterFloatingPageApps = @"apps";
 static NSString * const kLCUpdaterFloatingPageSources = @"sources";
 static NSString * const kLCUpdaterFloatingPageBoth = @"both";
@@ -51,4 +52,35 @@ BOOL LCUpdaterFloatingPageShouldShow(LCUpdaterFloatingPageMode mode,
         return !sourcesAvailable;
     }
     return NO;
+}
+
+BOOL LCUpdaterNativeTabEnabledFromStoredValue(id stored) {
+    return [stored isKindOfClass:[NSNumber class]] && [stored boolValue];
+}
+
+LCUpdaterNativeTabAction LCUpdaterNativeTabReconcileAction(
+    BOOL enabled, BOOL present, NSUInteger hostTabCount) {
+    if (!enabled) {
+        return present ? LCUpdaterNativeTabActionRemove
+                       : LCUpdaterNativeTabActionNone;
+    }
+    if (present || hostTabCount == 0 || hostTabCount >= 5) {
+        return LCUpdaterNativeTabActionNone;
+    }
+    return LCUpdaterNativeTabActionAdd;
+}
+
+NSUInteger LCUpdaterNativeTabRestoreIndex(NSInteger previousIndex,
+                                          NSUInteger remainingCount) {
+    if (remainingCount == 0 || previousIndex < 0) {
+        return 0;
+    }
+    return MIN((NSUInteger)previousIndex, remainingCount - 1);
+}
+
+BOOL LCUpdaterNativeTabShouldReassertSelection(BOOL enabled,
+                                               BOOL present,
+                                               BOOL selectionDesired,
+                                               BOOL pluginSelected) {
+    return enabled && present && selectionDesired && !pluginSelected;
 }

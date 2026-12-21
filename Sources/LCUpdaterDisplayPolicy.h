@@ -6,6 +6,7 @@
 NS_ASSUME_NONNULL_BEGIN
 
 FOUNDATION_EXPORT NSString * const LCUpdaterFloatingPageModeDefaultsKey;
+FOUNDATION_EXPORT NSString * const LCUpdaterNativeTabDefaultsKey;
 
 typedef NS_ENUM(NSInteger, LCUpdaterFloatingPageMode) {
     LCUpdaterFloatingPageModeAppsOnly = 0,
@@ -37,5 +38,42 @@ FOUNDATION_EXPORT BOOL LCUpdaterFloatingPageShouldShow(
     LCUpdaterFloatingPageMode mode,
     LCUpdaterHostPageKind page,
     BOOL sourcesAvailable);
+
+/// Optional LiveContainer native-tab entry. Default OFF: the
+/// floating button remains the primary entry until the user opts in.
+FOUNDATION_EXPORT BOOL LCUpdaterNativeTabEnabledFromStoredValue(
+    id _Nullable stored);
+
+typedef NS_ENUM(NSInteger, LCUpdaterNativeTabAction) {
+    LCUpdaterNativeTabActionNone = 0,
+    LCUpdaterNativeTabActionAdd,
+    LCUpdaterNativeTabActionRemove
+};
+
+/// Reconcile the extra tab with the preference. `hostTabCount`
+/// excludes our tab; five host tabs already fill the bar, so adding
+/// a sixth (which iOS would hide behind More) is refused and the
+/// floating entry remains available.
+FOUNDATION_EXPORT LCUpdaterNativeTabAction LCUpdaterNativeTabReconcileAction(
+    BOOL enabled,
+    BOOL present,
+    NSUInteger hostTabCount);
+
+/// Index to select after removing our tab: the last host tab the
+/// user was on, clamped to what remains (0 when nothing remains).
+FOUNDATION_EXPORT NSUInteger LCUpdaterNativeTabRestoreIndex(
+    NSInteger previousIndex,
+    NSUInteger remainingCount);
+
+/// SwiftUI owns LiveContainer's TabView selection binding and may
+/// reset an unknown extra tab back to the previous tab on a body
+/// update. Re-assert while the user is in our tab; the desire is
+/// cleared by tapping another host tab, closing, toggling off, or
+/// an install handoff, so those switches always win.
+FOUNDATION_EXPORT BOOL LCUpdaterNativeTabShouldReassertSelection(
+    BOOL enabled,
+    BOOL present,
+    BOOL selectionDesired,
+    BOOL pluginSelected);
 
 NS_ASSUME_NONNULL_END

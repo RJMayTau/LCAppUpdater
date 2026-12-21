@@ -14,6 +14,13 @@ NS_ASSUME_NONNULL_BEGIN
 - (void)reloadOverlayPreference;
 - (void)updateBadgeWithSnapshot:(nullable LCUpdaterSnapshot *)snapshot;
 - (void)presentManager;
+/// Close from a plugin root page: dismiss the floating-entry sheet,
+/// or switch back to the previous LiveContainer tab when the plugin
+/// is embedded as the optional native tab.
+- (void)closeManagerFromController:(UIViewController *)controller;
+/// Rebuild the manager UI in place after a language change, in
+/// whichever entry (sheet or native tab) is currently showing it.
+- (void)rebuildManagerForLanguageFromController:(UIViewController *)controller;
 /// Mark that an install was handed off (app IPA jump or tweak
 /// replace): on the next foreground return the snapshot and tweak
 /// updates are force-refreshed so badges do not stay stale.

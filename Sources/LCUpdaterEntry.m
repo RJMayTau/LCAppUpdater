@@ -58,6 +58,17 @@ void LCUpdaterFloatingPageModeSet(LCUpdaterFloatingPageMode mode) {
                                               forKey:LCUpdaterFloatingPageModeDefaultsKey];
 }
 
+BOOL LCUpdaterNativeTabEnabled(void) {
+    id stored = [[NSUserDefaults standardUserDefaults]
+        objectForKey:LCUpdaterNativeTabDefaultsKey];
+    return LCUpdaterNativeTabEnabledFromStoredValue(stored);
+}
+
+void LCUpdaterSetNativeTabEnabled(BOOL enabled) {
+    [[NSUserDefaults standardUserDefaults] setBool:enabled
+                                            forKey:LCUpdaterNativeTabDefaultsKey];
+}
+
 void LCUpdaterRemoveLegacyEntryApp(void) {
     NSString *home = LCUpdaterHomePath();
     NSFileManager *fm = [NSFileManager defaultManager];

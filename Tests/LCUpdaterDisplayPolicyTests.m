@@ -85,5 +85,38 @@ int main(void) {
         }
     }
 
+
+    struct { id value; BOOL expected; NSString *name; } nativeCases[] = {
+        { nil, NO, @"native tab defaults off" },
+        { @YES, YES, @"native tab stored on is accepted" },
+        { @NO, NO, @"native tab stored off is accepted" },
+        { @"yes", NO, @"native tab non-number falls back off" },
+    };
+    for (NSUInteger i = 0; i < sizeof(nativeCases) / sizeof(nativeCases[0]); i++) {
+        failures += LCUpdaterNativeTabEnabledFromStoredValue(nativeCases[i].value) == nativeCases[i].expected
+            ? LCPass(nativeCases[i].name) : LCFail(nativeCases[i].name);
+    }
+    struct { BOOL enabled; BOOL present; NSUInteger host; LCUpdaterNativeTabAction expected; NSString *name; } reconcileCases[] = {
+        { NO, NO, 4, LCUpdaterNativeTabActionNone, @"native tab off and absent is a no-op" },
+        { NO, YES, 4, LCUpdaterNativeTabActionRemove, @"native tab off removes the extra tab" },
+        { YES, NO, 4, LCUpdaterNativeTabActionAdd, @"native tab on adds a fifth tab" },
+        { YES, NO, 2, LCUpdaterNativeTabActionAdd, @"native tab on adds to a two-tab host" },
+        { YES, YES, 4, LCUpdaterNativeTabActionNone, @"native tab present is not duplicated" },
+        { YES, NO, 0, LCUpdaterNativeTabActionNone, @"native tab waits for a host tab bar" },
+        { YES, NO, 5, LCUpdaterNativeTabActionNone, @"native tab never becomes a hidden sixth tab" },
+    };
+    for (NSUInteger i = 0; i < sizeof(reconcileCases) / sizeof(reconcileCases[0]); i++) {
+        failures += LCUpdaterNativeTabReconcileAction(reconcileCases[i].enabled, reconcileCases[i].present, reconcileCases[i].host) == reconcileCases[i].expected
+            ? LCPass(reconcileCases[i].name) : LCFail(reconcileCases[i].name);
+    }
+    failures += LCUpdaterNativeTabRestoreIndex(2, 4) == 2 ? LCPass(@"native tab removal restores previous host tab") : LCFail(@"native tab removal restores previous host tab");
+    failures += LCUpdaterNativeTabRestoreIndex(9, 4) == 3 ? LCPass(@"native tab restore index clamps") : LCFail(@"native tab restore index clamps");
+    failures += LCUpdaterNativeTabRestoreIndex(-1, 4) == 0 ? LCPass(@"native tab restore index defaults first") : LCFail(@"native tab restore index defaults first");
+    failures += LCUpdaterNativeTabRestoreIndex(2, 0) == 0 ? LCPass(@"native tab restore index handles empty host") : LCFail(@"native tab restore index handles empty host");
+    failures += LCUpdaterNativeTabShouldReassertSelection(YES, YES, YES, NO) ? LCPass(@"native tab selection reasserts after SwiftUI reset") : LCFail(@"native tab selection reasserts after SwiftUI reset");
+    failures += !LCUpdaterNativeTabShouldReassertSelection(YES, YES, YES, YES) ? LCPass(@"native tab selection already selected needs no reassert") : LCFail(@"native tab selection already selected needs no reassert");
+    failures += !LCUpdaterNativeTabShouldReassertSelection(YES, YES, NO, NO) ? LCPass(@"native tab untapped selection is not forced") : LCFail(@"native tab untapped selection is not forced");
+    failures += !LCUpdaterNativeTabShouldReassertSelection(NO, YES, YES, NO) ? LCPass(@"native tab off never reasserts") : LCFail(@"native tab off never reasserts");
+
     return failures == 0 ? 0 : 1;
 }

@@ -26,6 +26,10 @@ void LCUpdaterSetFloatingButtonEnabled(BOOL enabled);
 void LCUpdaterClearLegacyFloatingButtonPreference(void);
 LCUpdaterFloatingPageMode LCUpdaterFloatingPageModeGet(void);
 void LCUpdaterFloatingPageModeSet(LCUpdaterFloatingPageMode mode);
+/// Optional extra tab in LiveContainer's native tab bar (default off;
+/// the floating button stays either way).
+BOOL LCUpdaterNativeTabEnabled(void);
+void LCUpdaterSetNativeTabEnabled(BOOL enabled);
 
 /// Diagnostic state for the long-press fallback entry (Settings shows this).
 /// tabBarFound = a real UITabBar was found and got a recognizer; windowAttached

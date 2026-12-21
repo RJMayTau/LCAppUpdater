@@ -8,6 +8,14 @@ Chinese, kept in the language they were originally written in.
 
 ## Unreleased
 
+- **1.5.25-beta.6** — EN: Optional Native Tab (Settings →
+  Interface, off by default): adds an Update tab to
+  LiveContainer's own tab bar with the full plugin UI in its own
+  safe area; the floating button stays either way.
+- **1.5.25-beta.6**：可选原生标签页（设置 → 界面，默认关）：
+  在 LiveContainer 自身标签栏加一个「更新」标签，插件完整界面
+  在自己的安全区内显示；悬浮按钮照常保留。
+
 - **1.5.25-beta.5** — EN: When a release tag differs from the
   installed IPA version, the detail header, Installed/Browse
   lists and grid now show the actual version with the tag,
