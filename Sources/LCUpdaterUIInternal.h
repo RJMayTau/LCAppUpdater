@@ -324,3 +324,9 @@ typedef NS_ENUM(NSInteger, LCUpdaterSourceHealth) {
 @property (nonatomic, copy, nullable) NSDictionary<NSString *, LCUpdaterSourceDisplayIdentity *> *sourceDisplayMap;
 @end
 
+
+extern NSString * const LCUpdaterSourcesDidChangeNotification;
+
+extern NSString * const kLCUpdaterSourceDetailSortKey;
+
+extern NSString * const LCUpdaterSnapshotDidRefreshNotification;

@@ -1779,8 +1779,8 @@ const CGFloat kCellPaddingY = 12.0;
 static const CGFloat kAppCellPaddingY = 10.0;
 const CGFloat kIconTextGap = 12.0;
 const CGFloat kTextButtonGap = 10.0;
-static NSString * const LCUpdaterSnapshotDidRefreshNotification = @"LCUpdaterSnapshotDidRefresh";
-static NSString * const LCUpdaterSourcesDidChangeNotification = @"LCUpdaterSourcesDidChange";
+NSString * const LCUpdaterSnapshotDidRefreshNotification = @"LCUpdaterSnapshotDidRefresh";
+NSString * const LCUpdaterSourcesDidChangeNotification = @"LCUpdaterSourcesDidChange";
 
 // Tweaks tab view controllers (defined below the tab-wiring function;
 // declared up here so presentManager can reference them).
@@ -13612,7 +13612,7 @@ static NSString *const kLCUpdaterSearchHistoryKey = @"LCAppUpdaterSearchHistory"
 /// Per-source app list sort (Settings source management detail),
 /// stored with the browse sort values but under its own key, so
 /// sorting one source's apps does not reorder the Sources tab.
-static NSString *const kLCUpdaterSourceDetailSortKey =
+NSString *const kLCUpdaterSourceDetailSortKey =
     @"LCAppUpdaterSourceDetailSort";
 static NSArray<NSString *> *LCUpdaterSearchHistory(void) {
     NSArray *stored = [[NSUserDefaults standardUserDefaults]
