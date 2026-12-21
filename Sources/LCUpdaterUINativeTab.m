@@ -489,7 +489,10 @@ static NSArray *LCUpdaterAugmentedTabsForSetTabs(id self, NSArray *tabs) {
     }
 }
 static void LCUpdaterSelectAfterSetTabs(id self, NSArray *augmented) {
-    if (!augmented) { return; }
+    // Even when augmented is nil: our tab may already be in
+    // the incoming list while selection was reset to Apps in
+    // the same setTabs: — select checks desire/guard itself.
+    (void)augmented;
     @try {
         [[LCUpdaterUI sharedUI]
             selectOurNativeTabAfterSetTabsForHost:
@@ -2530,7 +2533,11 @@ static NSString * const kLCUpdaterNativeTabIdentifier =
     // ping-pongs with sync's most-known choice and orphans the
     // tab). Adopt a new host only when the old one is gone.
     if (_hostTabBarController && _hostTabBarController != tabs &&
-        [self isStructurallyValidNativeHost:_hostTabBarController]) {
+        [self isStructurallyValidNativeHost:_hostTabBarController]) &&
+        !(_nativeForegroundGuardArmed &&
+          [NSDate timeIntervalSinceReferenceDate] <
+              _nativeForegroundGuardUntil &&
+          [self isStructurallyValidNativeHost:tabs]) {
         return nil;
     }
     // Identification no longer gates the setter beyond structure:
@@ -2688,7 +2695,11 @@ static NSString * const kLCUpdaterNativeTabIdentifier =
         }
     }
     if (_hostTabBarController && _hostTabBarController != tabs &&
-        [self isStructurallyValidNativeHost:_hostTabBarController]) {
+        [self isStructurallyValidNativeHost:_hostTabBarController]) &&
+        !(_nativeForegroundGuardArmed &&
+          [NSDate timeIntervalSinceReferenceDate] <
+              _nativeForegroundGuardUntil &&
+          [self isStructurallyValidNativeHost:tabs]) {
         return nil; // single-container: recorded host still valid
     }
     UITabBarController *previousHost = [self actualNativeTabHost];
@@ -2752,31 +2763,48 @@ static NSString * const kLCUpdaterNativeTabIdentifier =
 }
 
 /// Called synchronously from the setTabs: swizzle right after
-/// the original setter lands an augmented tab list (host had
-/// rebuilt without us, ours=0). If the user was in Update
-/// (fresh desire or foreground guard armed), select ours now
-/// instead of flashing Apps until the next sync tick. Never
-/// during install handoff or under an external modal.
+/// the original setter lands (augmented or not). If the user
+/// was in Update (fresh desire or foreground guard armed),
+/// select ours now instead of flashing Apps until sync tick.
+/// Never during install handoff or under an external modal.
 - (void)selectOurNativeTabAfterSetTabsForHost:(UITabBarController *)host {
-    if (!host || host != _hostTabBarController ||
-        _badgeRefreshPending ||
-        [self externalModalUpForHost:host]) {
-        return;
-    }
+    NSString *reason = nil;
     NSTimeInterval now = [NSDate timeIntervalSinceReferenceDate];
     BOOL desired = _nativeSelectionDesired &&
         now - _nativeTabTapTime <= 1.5;
     BOOL guardArmed = _nativeForegroundGuardArmed &&
         now < _nativeForegroundGuardUntil;
-    if (!desired && !guardArmed) { return; }
-    id ourTab = [self ourNativeUITabInTabs:
-        [self nativeTabsOfHost:host]];
-    if (!ourTab ||
-        [self selectedNativeTabOfHost:host] == ourTab) {
+    id ourTab = nil;
+    if (!host) {
+        reason = @"no-host";
+    } else if (host != _hostTabBarController) {
+        reason = @"not-recorded-host";
+    } else if (_badgeRefreshPending) {
+        reason = @"install-handoff";
+    } else if ([self externalModalUpForHost:host]) {
+        reason = @"external-modal";
+    } else if (!desired && !guardArmed) {
+        reason = @"no-desire";
+    } else if (!(ourTab = [self ourNativeUITabInTabs:
+                      [self nativeTabsOfHost:host]])) {
+        reason = @"ours-absent";
+    } else if ([self selectedNativeTabOfHost:host] == ourTab) {
+        reason = @"already-selected";
+    }
+    if (reason) {
+        static NSTimeInterval lastLog = 0;
+        if (now - lastLog >= 1.0) {
+            lastLog = now;
+            LCUpdaterLog(@"Native tab select-after-setTabs skipped: %@ "
+                         @"desired=%d guard=%d",
+                         reason, desired, guardArmed);
+        }
         return;
     }
     [self setSelectedNativeTab:ourTab forHost:host];
     _nativeTabWasSelected = YES;
+    LCUpdaterLog(@"Native tab select-after-setTabs: selected "
+                 @"desired=%d guard=%d", desired, guardArmed);
 }
 
 - (void)attachNativeTabTapObserver:(UITabBarController *)tabs {

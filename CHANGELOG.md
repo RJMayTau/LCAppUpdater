@@ -13,11 +13,16 @@ Chinese, kept in the language they were originally written in.
   first section header gets its own 34pt band; "Global
   Tweaks" no longer overlaps the search row. Add Source
   sheet presents async without the snapshot backdrop
-  (present/cancel stutter).
+  (present/cancel stutter). Foreground flash: selection
+  re-asserts after setTabs: even when augmentation was a
+  no-op, a new host takes over during the guard window,
+  and skip reasons are logged.
 - **1.5.25-beta.19**：Tweaks 原生根页搜索头显式设置
   tableHeaderView frame（60pt），首个 section 标题有
   独立 34pt 高度，「Global Tweaks」不再与搜索框重叠。
   添加源弹窗改为异步呈现且不钉快照背板（弹出/取消卡顿）。
+  回前台闪烁：setTabs: 后即使未注入也重选 Update，
+  guard 窗口内新宿主可接管，跳过原因记日志。
 
 - **1.5.25-beta.18** — EN: Diagnostics setTabs IMP log now
   lists only setTabs:/setTabs:animated: overrides (it reused
