@@ -133,6 +133,7 @@ extern const CGFloat kActionPillHeight;
 /// callback) into an unrelated empty state.
 - (void)setRecommendedSourcesVisible:(BOOL)visible
                     onSourcesChanged:(void (^ _Nullable)(void))handler;
+- (void)configureSymbol:(NSString *)symbol title:(NSString *)title detail:(NSString *)detail actionTitle:(NSString *)actionTitle;
 @end
 @interface LCUpdaterConfirmInstallViewController : UIViewController <UIAdaptivePresentationControllerDelegate>
 @property (nonatomic, copy) NSString *appName;
@@ -330,3 +331,8 @@ extern NSString * const LCUpdaterSourcesDidChangeNotification;
 extern NSString * const kLCUpdaterSourceDetailSortKey;
 
 extern NSString * const LCUpdaterSnapshotDidRefreshNotification;
+
+void LCUpdaterOpenSourceManagement(UITabBarController *tabs);
+void LCUpdaterOpenSourceDetail(UITabBarController *tabs, LCSourceStatus *status);
+
+LCGitHubRepo *LCUpdaterRepoForStatus(LCSourceStatus *status);

@@ -16,7 +16,7 @@ static LCUpdaterSourceHealth LCUpdaterSourceHealthForStatus(LCSourceStatus *stat
     return LCUpdaterSourceHealthHealthy;
 }
 
-static LCGitHubRepo *LCUpdaterRepoForStatus(LCSourceStatus *status) {
+LCGitHubRepo *LCUpdaterRepoForStatus(LCSourceStatus *status) {
     if (!status.isGitHub || status.gitHubFullName.length == 0) {
         return nil;
     }
@@ -446,7 +446,7 @@ static void LCUpdaterConfirmSourceDeletion(UIViewController *host,
 // Open one specific source's detail page (used by the warning banner, which
 // names the failing source). Pushing the detail is deferred a tick so it does
 // not race the Source Management push animation.
-static void LCUpdaterOpenSourceDetail(UITabBarController *tabs, LCSourceStatus *status) {
+void LCUpdaterOpenSourceDetail(UITabBarController *tabs, LCSourceStatus *status) {
     if (!tabs) { return; }
     if (!status) {
         LCUpdaterOpenSourceManagement(tabs);
@@ -463,7 +463,7 @@ static void LCUpdaterOpenSourceDetail(UITabBarController *tabs, LCSourceStatus *
     });
 }
 
-static void LCUpdaterOpenSourceManagement(UITabBarController *tabs) {
+void LCUpdaterOpenSourceManagement(UITabBarController *tabs) {
     if (!tabs) {
         return;
     }

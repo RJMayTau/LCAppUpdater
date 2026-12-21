@@ -1811,9 +1811,9 @@ void LCUpdaterOpenTweakGitHubImport(UITabBarController *tabs,
                                            NSString * _Nullable repo);
 void LCUpdaterCopySourceListToClipboard(UIViewController *host);
 void LCUpdaterImportSourcesFromClipboard(UIViewController *host);
-static void LCUpdaterOpenSourceManagement(UITabBarController *tabs);
-static void LCUpdaterOpenSourceDetail(UITabBarController *tabs, LCSourceStatus *status);
-static LCGitHubRepo *LCUpdaterRepoForStatus(LCSourceStatus *status);
+void LCUpdaterOpenSourceManagement(UITabBarController *tabs);
+void LCUpdaterOpenSourceDetail(UITabBarController *tabs, LCSourceStatus *status);
+LCGitHubRepo *LCUpdaterRepoForStatus(LCSourceStatus *status);
 static BOOL LCUpdaterStringContainsQuery(NSString *value, NSString *query);
 static BOOL LCUpdaterMatchMatchesQuery(LCAppUpdateMatch *match, NSString *query);
 NSDictionary<NSString *, LCUpdaterSourceDisplayIdentity *> *
@@ -9436,7 +9436,7 @@ LCUpdaterSourceDisplayMapWithMeasuredSurfaces(
     return map;
 }
 
-static NSDictionary<NSString *, LCUpdaterSourceDisplayIdentity *> *
+NSDictionary<NSString *, LCUpdaterSourceDisplayIdentity *> *
 LCUpdaterSourceDisplayMap(LCUpdaterSnapshot *snapshot) {
     return LCUpdaterSourceDisplayMapWithMeasuredSurfaces(snapshot, nil, nil);
 }
