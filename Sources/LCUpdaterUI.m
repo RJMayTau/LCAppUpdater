@@ -431,6 +431,67 @@ UIViewController *LCUpdaterPresentableHost(UIViewController *host) {
     return controller;
 }
 
+
+/// PageSheet ignores definesPresentationContext (only
+/// CurrentContext styles honor it): UIKit presents it from the
+/// window root, so the area above the sheet shows whatever the
+/// host currently renders — Apps if SwiftUI rebuilt/reset
+/// selection under the sheet, despite presenting from the
+/// native container. Pin a dimmed snapshot of the native
+/// Update page in the window under the sheet for its lifetime;
+/// removed once the sheet is gone (polled, self-cleaning).
+static void LCUpdaterPinNativeSheetBackdrop(
+    UIViewController *presenter, UIViewController *sheet) {
+    if (!presenter || !sheet ||
+        ![presenter.restorationIdentifier
+            isEqualToString:@"LCUpdaterNativeTab"] ||
+        sheet.modalPresentationStyle !=
+            UIModalPresentationPageSheet) {
+        return;
+    }
+    UIWindow *window = presenter.view.window;
+    if (!window) { return; }
+    UIView *snapshot = [presenter.view
+        snapshotViewAfterScreenUpdates:NO];
+    if (!snapshot) { return; }
+    UIView *backdrop = [[UIView alloc] initWithFrame:window.bounds];
+    backdrop.autoresizingMask = UIViewAutoresizingFlexibleWidth |
+        UIViewAutoresizingFlexibleHeight;
+    backdrop.userInteractionEnabled = NO;
+    snapshot.frame = backdrop.bounds;
+    snapshot.autoresizingMask = backdrop.autoresizingMask;
+    [backdrop addSubview:snapshot];
+    UIView *dim = [[UIView alloc] initWithFrame:backdrop.bounds];
+    dim.backgroundColor = [[UIColor blackColor]
+        colorWithAlphaComponent:0.3];
+    dim.autoresizingMask = backdrop.autoresizingMask;
+    [backdrop addSubview:dim];
+    [window addSubview:backdrop];
+    __weak UIViewController *weakSheet = sheet;
+    __weak UIView *weakBackdrop = backdrop;
+    __block void (^check)(NSUInteger) = ^(NSUInteger attempt) {
+        UIViewController *liveSheet = weakSheet;
+        BOOL up = liveSheet &&
+            (liveSheet.presentingViewController ||
+             liveSheet.isBeingPresented);
+        if (!up && attempt > 2) {
+            [weakBackdrop removeFromSuperview];
+            check = nil;
+            return;
+        }
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW,
+                                     (int64_t)(0.5 * NSEC_PER_SEC)),
+                       dispatch_get_main_queue(), ^{
+            if (check) { check(attempt + 1); }
+        });
+    };
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW,
+                                 (int64_t)(0.5 * NSEC_PER_SEC)),
+                   dispatch_get_main_queue(), ^{
+        if (check) { check(0); }
+    });
+}
+
 /// Present a sheet/alert from the correct presenter for the
 /// host (native container in native mode, else the resolved
 /// visible page). Direct [leaf presentViewController:] made
@@ -440,6 +501,7 @@ void LCUpdaterPresentFromHost(UIViewController *host,
     if (!controller) { return; }
     UIViewController *presenter = LCUpdaterPresentableHost(host) ?: host;
     if (!presenter || presenter.presentedViewController) { return; }
+    LCUpdaterPinNativeSheetBackdrop(presenter, controller);
     [presenter presentViewController:controller animated:YES
                           completion:nil];
 }
@@ -583,6 +645,7 @@ void LCUpdaterPresentResultAttempt(UIViewController *host,
         return;
     }
     __weak UIViewController *weakPresenter = presenter;
+    LCUpdaterPinNativeSheetBackdrop(presenter, result);
     [presenter presentViewController:result animated:YES completion:^{
         if (result.presentingViewController) {
             if (onPresented) { onPresented(); }
@@ -677,6 +740,7 @@ void LCUpdaterPresentWaitingAlertAttempt(UIViewController *host,
         alert.sheetPresentationController.preferredCornerRadius = 28;
         LCUpdaterApplySolidSheetBackground(alert);
     }
+    LCUpdaterPinNativeSheetBackdrop(presenter, alert);
     [presenter presentViewController:alert animated:YES completion:^{
         if (alert.presentingViewController) {
             if (start) { start(); }
@@ -3515,6 +3579,7 @@ static void LCUpdaterPresentConfirmSheetAttempt(UIViewController *host,
         LCUpdaterApplySolidSheetBackground(sheet);
     }
     __weak UIViewController *weakPresenter = presenter;
+    LCUpdaterPinNativeSheetBackdrop(presenter, sheet);
     [presenter presentViewController:sheet animated:YES completion:^{
         if (weakPresenter.presentedViewController != sheet &&
             !sheet.presentingViewController) {
@@ -4620,6 +4685,7 @@ void LCUpdaterPresentDownloadProgressAttempt(UIViewController *host,
         card.sheetPresentationController.preferredCornerRadius = 28;
         LCUpdaterApplySolidSheetBackground(card);
     }
+    LCUpdaterPinNativeSheetBackdrop(presenter, card);
     [presenter presentViewController:card animated:YES completion:nil];
 }
 static LCUpdaterDownloadProgressViewController *
@@ -6789,6 +6855,7 @@ static void LCUpdaterPresentUnlockCardAttempt(UIViewController *host,
         card.sheetPresentationController.preferredCornerRadius = 28;
         LCUpdaterApplySolidSheetBackground(card);
     }
+    LCUpdaterPinNativeSheetBackdrop(presenter, card);
     [presenter presentViewController:card animated:YES completion:nil];
 }
 

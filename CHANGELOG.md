@@ -8,6 +8,25 @@ Chinese, kept in the language they were originally written in.
 
 ## Unreleased
 
+- **1.5.25-beta.18** — EN: Diagnostics setTabs IMP log now
+  lists only setTabs:/setTabs:animated: overrides (it reused
+  the full selection-override list). Internal-sheet
+  detection recurses the whole native container subtree
+  instead of 2 levels, so deeper presenters no longer read
+  as external modals. PageSheet ignores
+  definesPresentationContext, so sheets from the native tab
+  now pin a dimmed snapshot of the Update page under the
+  sheet; the exposed area above it can no longer show the
+  host Apps page after a SwiftUI rebuild.
+- **1.5.25-beta.18**：诊断日志 setTabs IMP 只列
+  setTabs:/setTabs:animated: 覆写（之前复用了全部
+  selection 覆写列表）。内部 sheet 检测改为递归整个
+  原生容器子树（之前只扫 2 层），深层 presenter 不再
+  被误判外部弹窗。PageSheet 忽略
+  definesPresentationContext，原生 tab 内 sheet 现在
+  在其下钉一张 Update 页的暗化快照，sheet 上方露底
+  不再会因 SwiftUI 重建露出宿主 Apps 页。
+
 - **1.5.25-beta.17** — EN: Foreground selection guard no
   longer self-defeats: it uses its own armed flag instead
   of the background record that DidBecomeActive clears, so

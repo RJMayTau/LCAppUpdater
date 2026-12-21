@@ -669,6 +669,8 @@ static void LCUpdaterInstallSelectionGuardForHostClass(Class hostClass) {
         {
             [loggedClasses addObject:hostKey];
             NSMutableArray<NSString *> *overrides = [NSMutableArray array];
+            NSMutableArray<NSString *> *setTabsOverrides =
+                [NSMutableArray array];
             for (Class cls = hostClass;
                  cls && cls != [UITabBarController class];
                  cls = class_getSuperclass(cls)) {
@@ -682,8 +684,12 @@ static void LCUpdaterInstallSelectionGuardForHostClass(Class hostClass) {
                         [name isEqualToString:@"setSelectedViewController:"] ||
                         [name isEqualToString:@"setTabs:"] ||
                         [name isEqualToString:@"setTabs:animated:"]) {
-                        [overrides addObject:[NSString stringWithFormat:
-                            @"%@.%@", NSStringFromClass(cls), name]];
+                        NSString *entry = [NSString stringWithFormat:
+                            @"%@.%@", NSStringFromClass(cls), name];
+                        [overrides addObject:entry];
+                        if ([name hasPrefix:@"setTabs:"]) {
+                            [setTabsOverrides addObject:entry];
+                        }
                     }
                 }
                 free(methods);
@@ -696,8 +702,9 @@ static void LCUpdaterInstallSelectionGuardForHostClass(Class hostClass) {
                 overrides.count ? [overrides componentsJoinedByString:@", "]
                                 : @"none");
             LCUpdaterLog(@"Native tab setTabs IMP class: %@",
-                overrides.count ? [overrides componentsJoinedByString:@", "]
-                                : @"UITabBarController (base)");
+                setTabsOverrides.count
+                    ? [setTabsOverrides componentsJoinedByString:@", "]
+                    : @"UITabBarController (base)");
         }
     }
     struct { SEL sel; IMP swizzled; } hooks[] = {
@@ -1106,16 +1113,26 @@ static void LCUpdaterInstallNativeTabSwizzle(void) {
 /// rebuild drop the background to the host Apps page.
 - (BOOL)internalNativeSheetUp {
     if (!_nativeTabContainer) { return NO; }
-    if (_nativeTabContainer.presentedViewController ||
-        _nativeTabContainer.pluginTabs.presentedViewController) {
-        return YES;
+    // Recursive: a sheet presented from any descendant (nav stack
+    // page, embedded child) is internal. The old 2-level scan
+    // misjudged deeper presenters as external modals and cleared
+    // selection protection under our own sheet.
+    NSMutableArray<UIViewController *> *stack =
+        [NSMutableArray arrayWithObject:_nativeTabContainer];
+    if (_nativeTabContainer.pluginTabs) {
+        [stack addObject:_nativeTabContainer.pluginTabs];
     }
-    for (UIViewController *child in
-         _nativeTabContainer.childViewControllers) {
-        if (child.presentedViewController) { return YES; }
-        for (UIViewController *grand in child.childViewControllers) {
-            if (grand.presentedViewController) { return YES; }
-        }
+    NSMutableSet<NSValue *> *seen = [NSMutableSet set];
+    NSUInteger visited = 0;
+    while (stack.count && visited < 512) {
+        UIViewController *vc = stack.lastObject;
+        [stack removeLastObject];
+        NSValue *key = [NSValue valueWithPointer:(void *)vc];
+        if ([seen containsObject:key]) { continue; }
+        [seen addObject:key];
+        visited++;
+        if (vc.presentedViewController) { return YES; }
+        [stack addObjectsFromArray:vc.childViewControllers];
     }
     return NO;
 }
