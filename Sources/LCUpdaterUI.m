@@ -1651,7 +1651,7 @@ static NSString *LCFormatRefreshDateTime(NSDate *date) {
 
 /// 1.5.1: relative elapsed time with minutes and seconds — "25秒前",
 /// "3分12秒前", "2小时15分前", "3天前" / "25s ago", "3m 12s ago", ...
-static NSString *LCFormatRelativeAgo(NSDate *date) {
+NSString *LCFormatRelativeAgo(NSDate *date) {
     if (!date) { return nil; }
     NSTimeInterval elapsed = [[NSDate date] timeIntervalSinceDate:date];
     if (elapsed < 0) { elapsed = 0; }
@@ -1673,7 +1673,7 @@ static NSString *LCFormatRelativeAgo(NSDate *date) {
 }
 
 /// 1.5.1: "11月30日 11:02:33（3分12秒前）" — exact time first, relative second.
-static NSString *LCFormatRefreshText(NSDate *date) {
+NSString *LCFormatRefreshText(NSDate *date) {
     if (!date) { return nil; }
     NSString *exact = LCFormatRefreshDateTime(date);
     NSString *ago = LCFormatRelativeAgo(date);
@@ -1802,21 +1802,21 @@ UIImage *LCUpdaterTweakSymbol(LCUpdaterTweakItem *item);
 @class LCUpdaterAddSourceViewController;
 @class LCUpdaterSourceDetailViewController;
 
-static void LCUpdaterPresentAddSource(UIViewController *host);
+void LCUpdaterPresentAddSource(UIViewController *host);
 /// Switches to the Tweaks tab root and opens the unified
 /// GitHub import there (repo prefilled when given, prompt
 /// otherwise). The caller dismisses any sheet covering the
 /// tabs first.
 void LCUpdaterOpenTweakGitHubImport(UITabBarController *tabs,
                                            NSString * _Nullable repo);
-static void LCUpdaterCopySourceListToClipboard(UIViewController *host);
-static void LCUpdaterImportSourcesFromClipboard(UIViewController *host);
+void LCUpdaterCopySourceListToClipboard(UIViewController *host);
+void LCUpdaterImportSourcesFromClipboard(UIViewController *host);
 static void LCUpdaterOpenSourceManagement(UITabBarController *tabs);
 static void LCUpdaterOpenSourceDetail(UITabBarController *tabs, LCSourceStatus *status);
 static LCGitHubRepo *LCUpdaterRepoForStatus(LCSourceStatus *status);
 static BOOL LCUpdaterStringContainsQuery(NSString *value, NSString *query);
 static BOOL LCUpdaterMatchMatchesQuery(LCAppUpdateMatch *match, NSString *query);
-static NSDictionary<NSString *, LCUpdaterSourceDisplayIdentity *> *
+NSDictionary<NSString *, LCUpdaterSourceDisplayIdentity *> *
 LCUpdaterSourceDisplayMap(LCUpdaterSnapshot *snapshot);
 static NSDictionary<NSString *, LCUpdaterSourceDisplayIdentity *> *
 LCUpdaterSourceDisplayMapWithMeasuredSurfaces(
@@ -1824,7 +1824,7 @@ LCUpdaterSourceDisplayMapWithMeasuredSurfaces(
     NSArray<NSDictionary<NSString *, NSString *> *> * _Nullable measuredHeadsBySurface,
     NSDictionary<NSString *, NSNumber *> * _Nullable gridMarkerBudgets);
 static NSString *LCUpdaterSourceKeyForStatus(LCSourceStatus *status);
-static LCUpdaterSourceDisplayIdentity *LCUpdaterDisplayIdentityForStatus(
+LCUpdaterSourceDisplayIdentity *LCUpdaterDisplayIdentityForStatus(
     LCSourceStatus *status,
     NSDictionary<NSString *, LCUpdaterSourceDisplayIdentity *> *map);
 static LCUpdaterSourceDisplayIdentity *LCUpdaterDisplayIdentityForSourceKey(
@@ -8224,7 +8224,7 @@ static LCUpdaterMatchIndexEntry *LCUpdaterClaimsEnsure(LCUpdaterSnapshot *snapsh
 /// claim an app bound/aliased to the official source, and a
 /// JSON listing attributes by exact proven asset, never by
 /// its shared source key alone.
-static LCAppUpdateMatch *LCUpdaterMatchForSourceApp(
+LCAppUpdateMatch *LCUpdaterMatchForSourceApp(
     LCUpdaterSnapshot *snapshot, LCSourceApp *app) {
     if (!snapshot || !app) {
         return nil;
@@ -8265,7 +8265,7 @@ static LCAppUpdateMatch *LCUpdaterMatchForSourceApp(
     return declared.bound ? nil : declared;
 }
 
-static LCInstalledApp *LCUpdaterInstalledAppForSourceApp(
+LCInstalledApp *LCUpdaterInstalledAppForSourceApp(
     LCUpdaterSnapshot *snapshot, LCSourceApp *app) {
     LCAppUpdateMatch *match =
         LCUpdaterMatchForSourceApp(snapshot, app);
@@ -8289,7 +8289,7 @@ static LCInstalledApp *LCUpdaterInstalledAppForSourceApp(
 /// Bundle identity to key an install/detail flow by for a
 /// source app: the installed app's bundle when one is matched
 /// (bound X over declared Y/nil), else the declared bundle.
-static NSString *LCUpdaterEffectiveBundleForSourceApp(
+NSString *LCUpdaterEffectiveBundleForSourceApp(
     LCSourceApp *app, LCInstalledApp *installed) {
     return installed.bundleIdentifier.length
         ? installed.bundleIdentifier : app.bundleIdentifier;
@@ -8400,33 +8400,6 @@ static UIView *LCMakeTabHeader(CGFloat width,
 
 #pragma mark - App row cell
 
-@interface LCUpdaterAppCell : UITableViewCell
-@property (nonatomic, strong) UIImageView *iconView;
-@property (nonatomic, strong) UILabel *titleLabel;
-@property (nonatomic, strong) UILabel *subtitleLabel;
-@property (nonatomic, strong) UILabel *versionLabel;
-@property (nonatomic, strong) UILabel *sourceLabel;
-@property (nonatomic, strong) UIButton *actionButton;
-@property (nonatomic, copy) void (^actionHandler)(void);
-@property (nonatomic, copy) NSString *iconToken;
-@property (nonatomic, strong) UILabel *metaLabel; // size · date · notes first line
-@property (nonatomic, strong) NSLayoutConstraint *textTrailingToAction;
-@property (nonatomic, strong) NSLayoutConstraint *textTrailingToEdge;
-- (void)applyIcon:(UIImage *)icon;
-- (void)applyIconURL:(NSURL *)iconURL;
-- (void)setActionTitle:(NSString *)title style:(LCPillStyle)style;
-- (void)setActionEnabled:(BOOL)enabled;
-- (void)setMetaText:(NSString *)text;
-- (void)setActionAccessibilityLabel:(NSString *)label;
-- (void)configureTitle:(NSString *)title
-           versionFrom:(NSString *)from
-             versionTo:(NSString *)to
-         emphasizeNew:(BOOL)emphasizeNew
-            secondary:(NSString *)secondary
-               source:(NSString *)source
-          actionTitle:(NSString *)actionTitle
-          actionStyle:(LCPillStyle)style;
-@end
 
 @implementation LCUpdaterAppCell
 - (instancetype)initWithStyle:(UITableViewCellStyle)style reuseIdentifier:(NSString *)reuseIdentifier {
@@ -8756,21 +8729,8 @@ static UIView *LCMakeTabHeader(CGFloat width,
 
 #pragma mark - Source row cell
 
-typedef NS_ENUM(NSInteger, LCUpdaterSourceHealth) {
-    LCUpdaterSourceHealthHealthy = 0,
-    LCUpdaterSourceHealthCached,
-    LCUpdaterSourceHealthFailed
-};
 
-@interface LCUpdaterSourceCell : UITableViewCell
-@property (nonatomic, strong) UIView *statusDot;
-@property (nonatomic, strong) UILabel *titleLabel;
-@property (nonatomic, strong) UILabel *badgeLabel;
-@property (nonatomic, strong) UILabel *detailLabel;
-- (void)setGitHubBadge:(BOOL)github;
-- (void)setHealth:(LCUpdaterSourceHealth)health;
-- (void)setTypeBadge:(NSString *)text color:(UIColor *)color;
-@end
+
 
 @implementation LCUpdaterSourceCell
 - (instancetype)initWithStyle:(UITableViewCellStyle)style reuseIdentifier:(NSString *)reuseIdentifier {
@@ -9836,7 +9796,7 @@ LCUpdaterMeasuredSourceHeads(LCUpdaterSnapshot *snapshot, UIFont *font, CGFloat 
     return heads;
 }
 
-static LCUpdaterSourceDisplayIdentity *LCUpdaterDisplayIdentityForStatus(
+LCUpdaterSourceDisplayIdentity *LCUpdaterDisplayIdentityForStatus(
     LCSourceStatus *status,
     NSDictionary<NSString *, LCUpdaterSourceDisplayIdentity *> *map) {
     if (!status) {
@@ -10167,27 +10127,6 @@ static NSString *LCUpdaterInstallAccessibilityLabel(LCUpdaterTargetResolution *r
     }
 }
 
-@interface LCUpdaterVersionsViewController : UITableViewController
-- (instancetype)initWithTitle:(NSString *)title
-                    installed:(LCInstalledApp * _Nullable)installed
-                     versions:(NSArray<LCSourceVersion *> *)versions
-                        match:(LCAppUpdateMatch * _Nullable)match
-           bundleIdentifier:(NSString * _Nullable)bundleIdentifier
-                      iconURL:(NSURL * _Nullable)iconURL;
-/// 1.5.20: optional source-metadata introduction, set by the caller before
-/// pushing. Shown as its own section when non-empty.
-@property (nonatomic, copy, nullable) NSString *appDescription;
-/// 1.5.20: optional short tagline shown under the title in the header card.
-@property (nonatomic, copy, nullable) NSString *appSubtitle;
-/// Set only by source-scoped Browse/Source detail. nil means aggregate scope.
-@property (nonatomic, strong, nullable) LCSourceApp *selectedSourceApp;
-/// All sources carrying this bundle ID (Sources "All" merged entry).
-/// When more than one, the detail page shows a source picker and
-/// versions / install action follow the picked source.
-@property (nonatomic, copy, nullable) NSArray<LCSourceApp *> *sourceApps;
-/// Source identities captured when this detail page was opened.
-@property (nonatomic, copy, nullable) NSDictionary<NSString *, LCUpdaterSourceDisplayIdentity *> *sourceDisplayMap;
-@end
 
 @interface LCUpdaterAddSourceViewController : UIViewController <UITextViewDelegate>
 /// Tabs the sheet was presented from, captured at presentation
@@ -10221,9 +10160,6 @@ static NSString *LCUpdaterInstallAccessibilityLabel(LCUpdaterTargetResolution *r
                      onSelect:(void (^)(NSInteger index))onSelect;
 @end
 
-@interface LCUpdaterBindViewController : UITableViewController
-- (instancetype)initWithRepo:(LCGitHubRepo *)repo installed:(NSArray<LCInstalledApp *> *)installed;
-@end
 
 /// Action-style choice list (link source / choose asset / restore):
 /// pushes LCUpdaterChoiceViewController with nothing pre-selected,
@@ -13689,7 +13625,7 @@ static NSArray<NSString *> *LCUpdaterSearchHistory(void) {
     }
     return result;
 }
-static void LCUpdaterRecordSearchQuery(NSString *query) {
+void LCUpdaterRecordSearchQuery(NSString *query) {
     NSString *trimmed = [query stringByTrimmingCharactersInSet:
         [NSCharacterSet whitespaceAndNewlineCharacterSet]];
     if (trimmed.length < 2) return;
@@ -13701,7 +13637,7 @@ static void LCUpdaterRecordSearchQuery(NSString *query) {
     [[NSUserDefaults standardUserDefaults] setObject:history
                                               forKey:kLCUpdaterSearchHistoryKey];
 }
-static void LCUpdaterApplySearchSuggestions(UISearchController *search) {
+void LCUpdaterApplySearchSuggestions(UISearchController *search) {
     if (@available(iOS 16.0, *)) {
         NSMutableArray<UISearchSuggestionItem *> *items = [NSMutableArray array];
         for (NSString *query in LCUpdaterSearchHistory()) {
@@ -16537,7 +16473,7 @@ static void LCUpdaterConfigureSourceAppCellWithSourceLabel(
     UIViewController *controller, BOOL showSourceName,
     LCUpdaterTargetResolution *cachedResolution,
     NSString * _Nullable sourceLabelOverride);
-static void LCUpdaterConfigureSourceAppCell(LCUpdaterAppCell *cell,
+void LCUpdaterConfigureSourceAppCell(LCUpdaterAppCell *cell,
                                             LCSourceApp *app,
                                             LCUpdaterSnapshot *snapshot,
                                             NSDictionary<NSString *, LCUpdaterSourceDisplayIdentity *> *displayMap,
@@ -18838,7 +18774,7 @@ LCUpdaterDetectSourcesInText(NSString *text) {
 }
 @end
 
-static void LCUpdaterPresentAddSource(UIViewController *host) {
+void LCUpdaterPresentAddSource(UIViewController *host) {
     if (!host) {
         return;
     }
@@ -18879,7 +18815,7 @@ static void LCUpdaterShowSourceListAlert(UIViewController *host,
 
 /// Export is clipboard-only: a JSON array of the JSON source URLs
 /// followed by owner/repo strings, copied as configured.
-static void LCUpdaterCopySourceListToClipboard(UIViewController *host) {
+void LCUpdaterCopySourceListToClipboard(UIViewController *host) {
     LCUpdaterService *service = [LCUpdaterService sharedService];
     NSMutableArray<NSString *> *urls = [NSMutableArray array];
     for (NSURL *url in [service jsonSourceURLs]) {
@@ -18909,7 +18845,7 @@ static void LCUpdaterCopySourceListToClipboard(UIViewController *host) {
 /// Import is clipboard-only: parse (JSON array/objects or plain
 /// lines), validate http/https / owner-repo, dedupe against existing
 /// sources and within the import, preview counts, confirm, then add.
-static void LCUpdaterImportSourcesFromClipboard(UIViewController *host) {
+void LCUpdaterImportSourcesFromClipboard(UIViewController *host) {
     if (!host) {
         return;
     }
@@ -19193,7 +19129,7 @@ static void LCUpdaterPresentPluginUpdate(UIViewController *host) {
     LCUpdaterPresentConfirmSheet(presenter, sheet);
 }
 
-static UIView *LCUpdaterMakeSelfUpdateBanner(UIViewController *host, CGFloat width) {
+UIView *LCUpdaterMakeSelfUpdateBanner(UIViewController *host, CGFloat width) {
     LCUpdaterSelfUpdateInfo *info = [LCUpdaterSelfUpdate sharedUpdater].latestInfo;
     if (!info.isNewer) {
         return nil;
@@ -21757,1010 +21693,6 @@ static NSArray<NSString *> *LCUpdaterDiagnosticsExactSecrets(void) {
         [controller.tableView reloadData];
         [controller showGitHubMessage:message];
     }];
-}
-@end
-
-#pragma mark - Sources tab
-
-static LCUpdaterSourceHealth LCUpdaterSourceHealthForStatus(LCSourceStatus *status) {
-    NSUInteger appCount = status.apps.count ?: status.appCount;
-    if (status.errorMessage.length && appCount == 0) {
-        return LCUpdaterSourceHealthFailed;
-    }
-    if (status.errorMessage.length || status.usedCache) {
-        return LCUpdaterSourceHealthCached;
-    }
-    return LCUpdaterSourceHealthHealthy;
-}
-
-static LCGitHubRepo *LCUpdaterRepoForStatus(LCSourceStatus *status) {
-    if (!status.isGitHub || status.gitHubFullName.length == 0) {
-        return nil;
-    }
-    for (LCGitHubRepo *repo in [[LCUpdaterService sharedService] gitHubRepos]) {
-        if ([repo.fullName caseInsensitiveCompare:status.gitHubFullName] == NSOrderedSame) {
-            return repo;
-        }
-    }
-    return nil;
-}
-
-static void LCUpdaterConfirmSourceDeletion(UIViewController *host,
-                                           LCSourceStatus *status,
-                                           LCGitHubRepo *repo,
-                                           void (^completion)(void)) {
-    NSString *title = status.isGitHub ? LCLocalized(@"Delete GitHub Repository?") : LCLocalized(@"Delete JSON source?");
-    NSString *message = status.isGitHub
-        ? LCLocalized(@"This only removes the repository from this plugin. It will no longer be checked for updates.")
-        : LCLocalized(@"This address will also be removed from LiveContainer's source list.");
-    UIAlertController *alert = [UIAlertController alertControllerWithTitle:title
-                                                                   message:message
-                                                            preferredStyle:UIAlertControllerStyleAlert];
-    [alert addAction:[UIAlertAction actionWithTitle:LCLocalized(@"Cancel") style:UIAlertActionStyleCancel handler:nil]];
-    [alert addAction:[UIAlertAction actionWithTitle:LCLocalized(@"Delete") style:UIAlertActionStyleDestructive handler:^(__unused UIAlertAction *action) {
-        if (status.isGitHub) {
-            LCGitHubRepo *target = repo ?: LCUpdaterRepoForStatus(status);
-            if (target) {
-                [[LCUpdaterService sharedService] removeGitHubRepo:target];
-            }
-        } else if (status.url) {
-            [[LCUpdaterService sharedService] removeJSONSourceURL:status.url];
-        }
-        if (completion) {
-            completion();
-        }
-    }]];
-    [host presentViewController:alert animated:YES completion:nil];
-}
-
-@interface LCUpdaterSourceDetailViewController : UITableViewController
-    <UISearchResultsUpdating, UISearchBarDelegate,
-     UISearchControllerDelegate>
-- (instancetype)initWithStatus:(LCSourceStatus *)status repo:(LCGitHubRepo * _Nullable)repo;
-@end
-
-@interface LCUpdaterSourcesViewController : UITableViewController
-- (void)removeSourceFromDisplay:(LCSourceStatus *)status;
-@end
-
-@implementation LCUpdaterSourcesViewController {
-    LCUpdaterSnapshot *_snapshot;
-    NSDictionary<NSString *, LCUpdaterSourceDisplayIdentity *> *_displayMap;
-    UIRefreshControl *_refresh;
-}
-- (void)viewDidLoad {
-    [super viewDidLoad];
-    self.title = LCLocalized(@"Manage");
-    self.view.backgroundColor = [UIColor systemGroupedBackgroundColor];
-    self.navigationItem.rightBarButtonItem = LCSymbolBarItem(@"plus", LCLocalized(@"Add"), self, @selector(addSource));
-    [self.tableView registerClass:[LCUpdaterSourceCell class] forCellReuseIdentifier:@"src"];
-    [self.tableView registerClass:[LCUpdaterEmptyCell class] forCellReuseIdentifier:@"empty"];
-    _refresh = [[UIRefreshControl alloc] init];
-    [_refresh addTarget:self action:@selector(manualRefresh) forControlEvents:UIControlEventValueChanged];
-    self.tableView.refreshControl = _refresh;
-    [self applySnapshot:[LCUpdaterService sharedService].latestSnapshot];
-    [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(snapshotArrived:) name:LCUpdaterSnapshotDidRefreshNotification object:nil];
-    [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(sourcesChanged) name:LCUpdaterSourcesDidChangeNotification object:nil];
-    [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(selfUpdateChanged) name:LCUpdaterSelfUpdateDidChangeNotification object:nil];
-    self.tableView.rowHeight = UITableViewAutomaticDimension;
-    self.tableView.estimatedRowHeight = 76;
-    [self refreshSelfUpdateBanner];
-}
-- (void)viewDidLayoutSubviews {
-    [super viewDidLayoutSubviews];
-    UIView *header = self.tableView.tableHeaderView;
-    if (header && fabs(header.frame.size.width - self.tableView.bounds.size.width) > 0.5) {
-        [self refreshSelfUpdateBanner];
-    }
-}
-- (void)selfUpdateChanged {
-    [self refreshSelfUpdateBanner];
-}
-- (void)refreshSelfUpdateBanner {
-    UIView *banner = LCUpdaterMakeSelfUpdateBanner(self, self.tableView.bounds.size.width ?: self.view.bounds.size.width);
-    LCSizeTableHeader(self.tableView, banner);
-}
-- (void)dealloc {
-    [[NSNotificationCenter defaultCenter] removeObserver:self];
-}
-- (void)addSource {
-    LCUpdaterPresentAddSource(self);
-}
-- (void)snapshotArrived:(NSNotification *)note {
-    if ([note.object isKindOfClass:[LCUpdaterSnapshot class]]) {
-        [self applySnapshot:note.object];
-    }
-}
-- (void)sourcesChanged {
-    [_refresh beginRefreshing];
-    [self.tableView reloadData];
-}
-- (void)removeSourceFromDisplay:(LCSourceStatus *)status {
-    if (!_snapshot || !status) {
-        return;
-    }
-    BOOL (^matches)(LCSourceStatus *) = ^BOOL(LCSourceStatus *item) {
-        if (item.isGitHub || status.isGitHub) {
-            return item.isGitHub == status.isGitHub &&
-                [item.gitHubFullName caseInsensitiveCompare:status.gitHubFullName] == NSOrderedSame;
-        }
-        NSString *itemKey = LCUpdaterCanonicalJSONSourceKey(item.url.absoluteString);
-        NSString *statusKey = LCUpdaterCanonicalJSONSourceKey(status.url.absoluteString);
-        return itemKey.length && statusKey.length
-            ? [itemKey isEqualToString:statusKey]
-            : [item.url.absoluteString isEqualToString:status.url.absoluteString];
-    };
-    NSMutableArray<LCSourceStatus *> *json = [_snapshot.jsonStatuses mutableCopy] ?: [NSMutableArray array];
-    NSMutableArray<LCSourceStatus *> *github = [_snapshot.gitHubStatuses mutableCopy] ?: [NSMutableArray array];
-    NSMutableArray<LCSourceStatus *> *keepJSON = [NSMutableArray array];
-    NSMutableArray<LCSourceStatus *> *keepGitHub = [NSMutableArray array];
-    for (LCSourceStatus *item in json) {
-        if (!matches(item)) {
-            [keepJSON addObject:item];
-        }
-    }
-    for (LCSourceStatus *item in github) {
-        if (!matches(item)) {
-            [keepGitHub addObject:item];
-        }
-    }
-    LCUpdaterSnapshot *display = [[LCUpdaterSnapshot alloc] init];
-    display.installedApps = _snapshot.installedApps;
-    display.unmatchedApps = _snapshot.unmatchedApps;
-    display.updates = _snapshot.updates;
-    display.upToDate = _snapshot.upToDate;
-    display.library = _snapshot.library;
-    display.jsonStatuses = keepJSON;
-    display.gitHubStatuses = keepGitHub;
-    display.refreshedAt = _snapshot.refreshedAt;
-    display.updateCount = _snapshot.updateCount;
-    display.stateGeneration = _snapshot.stateGeneration;
-    _snapshot = display;
-    _displayMap = LCUpdaterSourceDisplayMap(_snapshot);
-    [self.tableView reloadData];
-}
-- (void)applySnapshot:(LCUpdaterSnapshot *)snapshot {
-    _snapshot = snapshot;
-    _displayMap = LCUpdaterSourceDisplayMap(_snapshot);
-    [_refresh endRefreshing];
-    [self.tableView reloadData];
-}
-- (void)manualRefresh {
-    [_refresh beginRefreshing];
-    __weak typeof(self) weakSelf = self;
-    [[LCUpdaterService sharedService] refreshAllWithCompletion:^(LCUpdaterSnapshot *snapshot) {
-        LCUpdaterSourcesViewController *controller = weakSelf;
-        if (!controller) {
-            return;
-        }
-        [[LCUpdaterUI sharedUI] updateBadgeWithSnapshot:snapshot];
-        [[NSNotificationCenter defaultCenter] postNotificationName:LCUpdaterSnapshotDidRefreshNotification object:snapshot];
-        [controller applySnapshot:snapshot];
-    }];
-}
-- (NSInteger)numberOfSectionsInTableView:(UITableView *)tableView {
-    return 4;
-}
-- (NSInteger)tableView:(UITableView *)tableView numberOfRowsInSection:(NSInteger)section {
-    if (section == 0) {
-        return 1;
-    }
-    if (section == 3) {
-        return 2; // Copy Source List, Import from Clipboard
-    }
-    if (section == 1) {
-        NSUInteger count = _snapshot.jsonStatuses.count;
-        return count > 0 ? (NSInteger)count : 1;
-    }
-    NSUInteger count = _snapshot.gitHubStatuses.count;
-    return count > 0 ? (NSInteger)count : 1;
-}
-- (NSString *)tableView:(UITableView *)tableView titleForHeaderInSection:(NSInteger)section {
-    if (section == 0) {
-        return LCLocalized(@"Status");
-    }
-    if (section == 1) {
-        return LCLocalizedFormat(@"JSON sources · %lu", (unsigned long)_snapshot.jsonStatuses.count);
-    }
-    if (section == 3) {
-        return LCLocalized(@"Batch Import / Export");
-    }
-    return LCLocalizedFormat(@"GitHub repositories · %lu", (unsigned long)_snapshot.gitHubStatuses.count);
-}
-- (NSString *)tableView:(UITableView *)tableView titleForFooterInSection:(NSInteger)section {
-    if (section == 0) {
-        NSString *token = [[LCUpdaterService sharedService] gitHubToken];
-        NSString *refresh = _snapshot.refreshedAt ? LCLocalizedFormat(@"Last refresh: %@", LCFormatRefreshText(_snapshot.refreshedAt)) : LCLocalized(@"Not refreshed yet");
-        return LCLocalizedFormat(@"%@\nGitHub Token: %@", refresh, token.length ? LCLocalized(@"Configured") : LCLocalized(@"Not configured (60 requests/hour)"));
-    }
-    return nil;
-}
-- (UITableViewCell *)tableView:(UITableView *)tableView cellForRowAtIndexPath:(NSIndexPath *)indexPath {
-    if (indexPath.section == 0) {
-        UITableViewCell *cell = [tableView dequeueReusableCellWithIdentifier:@"st"];
-        if (!cell) {
-            cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleSubtitle reuseIdentifier:@"st"];
-            cell.selectionStyle = UITableViewCellSelectionStyleNone;
-        }
-        NSUInteger json = _snapshot.jsonStatuses.count;
-        NSUInteger gh = _snapshot.gitHubStatuses.count;
-        cell.textLabel.text = LCLocalizedFormat(@"JSON sources: %lu · GitHub repos: %lu", (unsigned long)json, (unsigned long)gh);
-        cell.detailTextLabel.text = LCLocalizedFormat(@"Source apps: %lu · Updates: %lu",
-                                                      (unsigned long)_snapshot.library.count, (unsigned long)_snapshot.updateCount);
-        return cell;
-    }
-    if (indexPath.section == 3) {
-        BOOL isCopy = indexPath.row == 0;
-        UITableViewCell *cell = [tableView dequeueReusableCellWithIdentifier:isCopy ? @"srccopy" : @"srcimport"];
-        if (!cell) {
-            cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleDefault reuseIdentifier:isCopy ? @"srccopy" : @"srcimport"];
-        }
-        cell.textLabel.font = LCScaledFont(16, UIFontWeightRegular);
-        cell.textLabel.adjustsFontForContentSizeCategory = YES;
-        cell.textLabel.text = LCLocalized(isCopy ? @"Copy Sources" : @"Import Sources");
-        cell.textLabel.textColor = [UIColor systemBlueColor];
-        UIImageSymbolConfiguration *config = [UIImageSymbolConfiguration configurationWithPointSize:17 weight:UIImageSymbolWeightMedium];
-        cell.imageView.image = [UIImage systemImageNamed:isCopy ? @"doc.on.clipboard" : @"clipboard" withConfiguration:config];
-        cell.imageView.tintColor = [UIColor systemBlueColor];
-        return cell;
-    }
-    NSArray<LCSourceStatus *> *items = indexPath.section == 1 ? _snapshot.jsonStatuses : _snapshot.gitHubStatuses;
-    if (items.count == 0) {
-        LCUpdaterEmptyCell *empty = [tableView dequeueReusableCellWithIdentifier:@"empty" forIndexPath:indexPath];
-        BOOL json = indexPath.section == 1;
-        [empty configureSymbol:json ? @"doc.text" : @"chevron.left.forwardslash.chevron.right"
-                         title:json ? LCLocalized(@"No JSON Sources") : LCLocalized(@"No GitHub Repositories")
-                        detail:LCLocalized(@"Add sources to browse apps and check for updates.")
-                   actionTitle:LCLocalized(@"Add Source")];
-        __weak typeof(self) weakSelf = self;
-        empty.actionHandler = ^{
-            [weakSelf addSource];
-        };
-        [empty setSecondaryActionTitle:LCLocalized(@"Import Sources")
-            handler:^{
-                LCUpdaterImportSourcesFromClipboard(weakSelf);
-            }];
-        // Recommended sources are JSON sources, so they belong to
-        // the JSON empty state only, not the GitHub one.
-        [empty setRecommendedSourcesVisible:json onSourcesChanged:nil];
-        return empty;
-    }
-    LCUpdaterSourceCell *cell = [tableView dequeueReusableCellWithIdentifier:@"src" forIndexPath:indexPath];
-    LCSourceStatus *status = items[indexPath.row];
-    LCUpdaterSourceDisplayIdentity *identity =
-        LCUpdaterDisplayIdentityForStatus(status, _displayMap);
-    cell.titleLabel.text = identity.wideDisplayName.length
-        ? identity.wideDisplayName : status.name;
-    BOOL github = indexPath.section == 2;
-    [cell setGitHubBadge:github];
-    [cell setHealth:LCUpdaterSourceHealthForStatus(status)];
-    NSMutableArray *lines = [NSMutableArray array];
-    // Row subtitle: health status · app count · last success
-    // (relative). Full times live on the source detail page.
-    NSMutableArray *meta = [NSMutableArray array];
-    NSString *healthState = LCLocalized(@"Normal");
-    if (!status.enabled) {
-        healthState = LCLocalized(@"Disabled");
-    } else if (status.usedCache) {
-        healthState = LCLocalized(@"Using Cache");
-    } else if (status.errorMessage.length) {
-        healthState = LCLocalized(@"Failed to Load");
-    }
-    [meta addObject:healthState];
-    [meta addObject:LCLocalizedFormat(@"Apps: %lu", (unsigned long)status.appCount)];
-    // lastRefresh is the last attempt (set even when serving cache
-    // after a failure); only lastSuccessAt is a success time.
-    NSDate *lastSuccess = status.lastSuccessAt;
-    if (lastSuccess) {
-        [meta addObject:LCLocalizedFormat(@"Last success: %@",
-                                          LCFormatRelativeAgo(lastSuccess))];
-    } else {
-        [meta addObject:LCLocalized(@"Last success: never")];
-    }
-    if (status.boundBundleIdentifier.length) {
-        [meta addObject:LCLocalizedFormat(@"Linked to %@", status.boundBundleIdentifier)];
-    }
-    if (meta.count) {
-        [lines addObject:[meta componentsJoinedByString:@" · "]];
-    }
-    if (status.errorMessage.length) {
-        [lines addObject:status.errorMessage];
-    }
-    cell.detailLabel.text = [lines componentsJoinedByString:@"\n"];
-    cell.detailLabel.textColor = (status.errorMessage.length || status.usedCache) ? [UIColor systemOrangeColor] : [UIColor secondaryLabelColor];
-    NSString *spokenDetail = [lines componentsJoinedByString:@", "];
-    cell.accessibilityLabel = spokenDetail.length
-        ? [NSString stringWithFormat:@"%@, %@", identity.accessibleLabel, spokenDetail]
-        : identity.accessibleLabel;
-    return cell;
-}
-
-- (BOOL)tableView:(UITableView *)tableView canEditRowAtIndexPath:(NSIndexPath *)indexPath {
-    if (indexPath.section == 0 || indexPath.section == 3) {
-        return NO;
-    }
-    NSArray *items = indexPath.section == 1 ? _snapshot.jsonStatuses : _snapshot.gitHubStatuses;
-    return items.count > 0;
-}
-- (UISwipeActionsConfiguration *)tableView:(UITableView *)tableView trailingSwipeActionsConfigurationForRowAtIndexPath:(NSIndexPath *)indexPath {
-    if (indexPath.section == 0 || indexPath.section == 3) { return nil; }
-    NSArray<LCSourceStatus *> *items = indexPath.section == 1 ? _snapshot.jsonStatuses : _snapshot.gitHubStatuses;
-    if (indexPath.row >= (NSInteger)items.count) { return nil; }
-    LCSourceStatus *status = items[indexPath.row];
-    __weak typeof(self) weakSelf = self;
-    UIContextualAction *retry = [UIContextualAction contextualActionWithStyle:UIContextualActionStyleNormal
-                                                                        title:LCLocalized(@"Retry")
-                                                                      handler:^(__unused UIContextualAction *action, __unused UIView *sourceView, void (^completionHandler)(BOOL)) {
-        LCUpdaterSourcesViewController *controller = weakSelf;
-        if (!controller) { completionHandler(NO); return; }
-        LCUpdaterLightHaptic();
-        [[LCUpdaterService sharedService] refreshSingleSourceWithStatus:status completion:^(LCUpdaterSnapshot *snapshot) {
-            LCUpdaterNotifyHaptic(YES);
-            [[LCUpdaterUI sharedUI] updateBadgeWithSnapshot:snapshot];
-            [[NSNotificationCenter defaultCenter] postNotificationName:LCUpdaterSnapshotDidRefreshNotification object:snapshot];
-            [controller applySnapshot:snapshot];
-        }];
-        completionHandler(YES);
-    }];
-    retry.backgroundColor = [UIColor systemBlueColor];
-    LCGitHubRepo *repo = indexPath.section == 2 ? LCUpdaterRepoForStatus(status) : nil;
-    UIContextualAction *deleteAction = [UIContextualAction contextualActionWithStyle:UIContextualActionStyleDestructive
-                                                                               title:LCLocalized(@"Delete")
-                                                                             handler:^(__unused UIContextualAction *action, __unused UIView *sourceView, void (^completionHandler)(BOOL)) {
-        LCUpdaterSourcesViewController *controller = weakSelf;
-        if (!controller) { completionHandler(NO); return; }
-        LCUpdaterConfirmSourceDeletion(controller, status, repo, ^{
-            [controller removeSourceFromDisplay:status];
-            LCUpdaterRefreshAfterSourceChange();
-        });
-        completionHandler(YES);
-    }];
-    return [UISwipeActionsConfiguration configurationWithActions:@[deleteAction, retry]];
-}
-- (void)tableView:(UITableView *)tableView commitEditingStyle:(UITableViewCellEditingStyle)editingStyle forRowAtIndexPath:(NSIndexPath *)indexPath {
-    if (editingStyle != UITableViewCellEditingStyleDelete ||
-        indexPath.section == 0 || indexPath.section == 3) {
-        return;
-    }
-    NSArray<LCSourceStatus *> *items = indexPath.section == 1 ? _snapshot.jsonStatuses : _snapshot.gitHubStatuses;
-    if (indexPath.row >= (NSInteger)items.count) {
-        return;
-    }
-    LCSourceStatus *status = items[indexPath.row];
-    LCGitHubRepo *repo = indexPath.section == 2 ? LCUpdaterRepoForStatus(status) : nil;
-    __weak typeof(self) weakSelf = self;
-    LCUpdaterConfirmSourceDeletion(self, status, repo, ^{
-        [weakSelf removeSourceFromDisplay:status];
-        LCUpdaterRefreshAfterSourceChange();
-    });
-}
-- (UIContextMenuConfiguration *)tableView:(UITableView *)tableView contextMenuConfigurationForRowAtIndexPath:(NSIndexPath *)indexPath point:(CGPoint)point {
-    if (indexPath.section == 0 || indexPath.section == 3) {
-        return nil;
-    }
-    NSArray<LCSourceStatus *> *items = indexPath.section == 1 ? _snapshot.jsonStatuses : _snapshot.gitHubStatuses;
-    if (indexPath.row >= (NSInteger)items.count) {
-        return nil;
-    }
-    LCSourceStatus *status = items[indexPath.row];
-    BOOL github = indexPath.section == 2;
-    NSString *value = github ? status.gitHubFullName : status.url.absoluteString;
-    if (!value.length) {
-        return nil;
-    }
-    __weak typeof(self) weakSelf = self;
-    return [UIContextMenuConfiguration configurationWithIdentifier:nil
-        previewProvider:nil
-        actionProvider:^UIMenu *(__unused NSArray<UIMenuElement *> *suggestedActions) {
-            UIAction *copy = [UIAction actionWithTitle:github ? LCLocalized(@"Copy owner/repo") : LCLocalized(@"Copy URL")
-                image:[UIImage systemImageNamed:@"doc.on.doc"]
-                identifier:nil
-                handler:^(__unused UIAction *action) {
-                    [UIPasteboard generalPasteboard].string = value;
-                    LCUpdaterLightHaptic();
-                }];
-            UIAction *share = [UIAction actionWithTitle:LCLocalized(@"Share")
-                image:[UIImage systemImageNamed:@"square.and.arrow.up"]
-                identifier:nil
-                handler:^(__unused UIAction *action) {
-                    LCUpdaterSourcesViewController *controller = weakSelf;
-                    if (!controller) { return; }
-                    UIActivityViewController *activity =
-                        [[UIActivityViewController alloc] initWithActivityItems:@[value]
-                                                          applicationActivities:nil];
-                    UITableViewCell *cell = [tableView cellForRowAtIndexPath:indexPath];
-                    activity.popoverPresentationController.sourceView = cell ?: tableView;
-                    activity.popoverPresentationController.sourceRect = (cell ?: tableView).bounds;
-                    [controller presentViewController:activity animated:YES completion:nil];
-                }];
-            return [UIMenu menuWithTitle:@"" children:@[copy, share]];
-        }];
-}
-- (void)tableView:(UITableView *)tableView didSelectRowAtIndexPath:(NSIndexPath *)indexPath {
-    [tableView deselectRowAtIndexPath:indexPath animated:YES];
-    if (indexPath.section == 0) {
-        return;
-    }
-    if (indexPath.section == 3) {
-        if (indexPath.row == 0) {
-            LCUpdaterCopySourceListToClipboard(self);
-        } else {
-            LCUpdaterImportSourcesFromClipboard(self);
-        }
-        return;
-    }
-    NSArray<LCSourceStatus *> *items = indexPath.section == 1 ? _snapshot.jsonStatuses : _snapshot.gitHubStatuses;
-    if (indexPath.row >= (NSInteger)items.count) {
-        return;
-    }
-    LCSourceStatus *status = items[indexPath.row];
-    LCGitHubRepo *repo = indexPath.section == 2 ? LCUpdaterRepoForStatus(status) : nil;
-    LCUpdaterSourceDetailViewController *page = [[LCUpdaterSourceDetailViewController alloc] initWithStatus:status repo:repo];
-    [self.navigationController pushViewController:page animated:YES];
-}
-@end
-
-// Open one specific source's detail page (used by the warning banner, which
-// names the failing source). Pushing the detail is deferred a tick so it does
-// not race the Source Management push animation.
-static void LCUpdaterOpenSourceDetail(UITabBarController *tabs, LCSourceStatus *status) {
-    if (!tabs) { return; }
-    if (!status) {
-        LCUpdaterOpenSourceManagement(tabs);
-        return;
-    }
-    LCUpdaterOpenSourceManagement(tabs);
-    dispatch_async(dispatch_get_main_queue(), ^{
-        UINavigationController *nav = [tabs.selectedViewController isKindOfClass:[UINavigationController class]]
-            ? (UINavigationController *)tabs.selectedViewController : nil;
-        if (!nav) { return; }
-        LCGitHubRepo *repo = status.isGitHub ? LCUpdaterRepoForStatus(status) : nil;
-        LCUpdaterSourceDetailViewController *page = [[LCUpdaterSourceDetailViewController alloc] initWithStatus:status repo:repo];
-        [nav pushViewController:page animated:YES];
-    });
-}
-
-static void LCUpdaterOpenSourceManagement(UITabBarController *tabs) {
-    if (!tabs) {
-        return;
-    }
-    tabs.selectedIndex = 3; // Settings tab
-    UINavigationController *nav = [tabs.selectedViewController isKindOfClass:[UINavigationController class]]
-        ? (UINavigationController *)tabs.selectedViewController
-        : nil;
-    if (!nav) {
-        return;
-    }
-    for (UIViewController *controller in nav.viewControllers) {
-        if ([controller isKindOfClass:[LCUpdaterSourcesViewController class]]) {
-            [nav popToViewController:controller animated:YES];
-            return;
-        }
-    }
-    LCUpdaterSourcesViewController *page = [[LCUpdaterSourcesViewController alloc] initWithStyle:UITableViewStyleInsetGrouped];
-    [nav pushViewController:page animated:YES];
-}
-
-#pragma mark - Source detail
-
-/// Manage-section rows. Import-as-Tweak appears for any
-/// GitHub source whose Releases carry tweak assets — dual-
-/// asset repos included, and disabled sources keep the
-/// persisted marker (Issue #30); mapping rows by kind keeps
-/// Retry/Delete handling correct whether it is present or not.
-typedef NS_ENUM(NSInteger, LCUpdaterSourceManageRow) {
-    LCUpdaterSourceManageRowEnabled = 0,
-    LCUpdaterSourceManageRowImportTweak,
-    LCUpdaterSourceManageRowBind,
-    LCUpdaterSourceManageRowRetry,
-    LCUpdaterSourceManageRowDelete,
-};
-
-@implementation LCUpdaterSourceDetailViewController {
-    LCSourceStatus *_status;
-    LCGitHubRepo *_repo;
-    LCUpdaterSnapshot *_snapshot;
-    NSDictionary<NSString *, LCUpdaterSourceDisplayIdentity *> *_displayMap;
-    UIRefreshControl *_refresh;
-    UISearchController *_search;
-    UIBarButtonItem *_sortItem;
-    LCUpdaterBrowseSort _sort;
-    NSArray<LCSourceApp *> *_displayedApps;
-    NSUInteger _searchGeneration;
-}
-- (instancetype)initWithStatus:(LCSourceStatus *)status repo:(LCGitHubRepo *)repo {
-    self = [super initWithStyle:UITableViewStyleInsetGrouped];
-    if (self) {
-        _status = status;
-        _repo = repo;
-    }
-    return self;
-}
-- (void)viewDidLoad {
-    [super viewDidLoad];
-    self.title = LCLocalized(@"Source Details");
-    self.navigationItem.largeTitleDisplayMode = UINavigationItemLargeTitleDisplayModeNever;
-    self.view.backgroundColor = [UIColor systemGroupedBackgroundColor];
-    self.tableView.rowHeight = UITableViewAutomaticDimension;
-    self.tableView.estimatedRowHeight = 76;
-    [self.tableView registerClass:[LCUpdaterAppCell class] forCellReuseIdentifier:@"app"];
-    [self.tableView registerClass:[LCUpdaterEmptyCell class] forCellReuseIdentifier:@"empty"];
-    _refresh = [[UIRefreshControl alloc] init];
-    [_refresh addTarget:self action:@selector(manualRefresh) forControlEvents:UIControlEventValueChanged];
-    self.tableView.refreshControl = _refresh;
-    // Search + sort for this source's app list, same field,
-    // suggestions and sort choices as Installed/Sources.
-    _sort = LCUpdaterBrowseSortFromStoredValue(
-        [[NSUserDefaults standardUserDefaults]
-            objectForKey:kLCUpdaterSourceDetailSortKey]);
-    _displayedApps = @[];
-    _sortItem = [[UIBarButtonItem alloc]
-        initWithImage:[UIImage systemImageNamed:@"arrow.up.arrow.down"]
-                 menu:nil];
-    _sortItem.accessibilityLabel = LCLocalized(@"Sort");
-    _sortItem.accessibilityHint = LCLocalized(@"Opens sort options");
-    self.navigationItem.rightBarButtonItem = _sortItem;
-    [self refreshSortMenu];
-    _search = [[UISearchController alloc] initWithSearchResultsController:nil];
-    _search.searchResultsUpdater = self;
-    _search.delegate = self;
-    _search.searchBar.delegate = self;
-    LCUpdaterApplySearchSuggestions(_search);
-    _search.obscuresBackgroundDuringPresentation = NO;
-    _search.automaticallyShowsCancelButton = YES;
-    @try {
-        [_search.searchBar setValue:LCLocalized(@"Cancel")
-                             forKey:@"cancelButtonText"];
-    } @catch (__unused NSException *exception) {
-    }
-    _search.searchBar.placeholder = LCLocalized(@"Search apps, bundle IDs, or sources");
-    _search.searchBar.searchBarStyle = UISearchBarStyleMinimal;
-    self.navigationItem.searchController = _search;
-    self.navigationItem.hidesSearchBarWhenScrolling = NO;
-    self.definesPresentationContext = YES;
-    [self applySnapshot:[LCUpdaterService sharedService].latestSnapshot];
-    [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(snapshotArrived:) name:LCUpdaterSnapshotDidRefreshNotification object:nil];
-}
-- (void)viewWillAppear:(BOOL)animated {
-    [super viewWillAppear:animated];
-    BOOL bindingChanged = _status.isGitHub && _repo &&
-        ![_repo.bundleIdentifier ?: @"" isEqualToString:_status.boundBundleIdentifier ?: @""];
-    // Pick up a sort restored from a config backup while this
-    // page already existed.
-    LCUpdaterBrowseSort sort = LCUpdaterBrowseSortFromStoredValue(
-        [[NSUserDefaults standardUserDefaults]
-            objectForKey:kLCUpdaterSourceDetailSortKey]);
-    if (sort != _sort) {
-        _sort = sort;
-        [self refreshSortMenu];
-    }
-    [self refreshRepo];
-    [self rebuildDisplayedApps];
-    [self.tableView reloadData];
-    if (bindingChanged) {
-        [self manualRefresh];
-    }
-}
-- (void)dealloc {
-    [[NSNotificationCenter defaultCenter] removeObserver:self];
-}
-- (void)snapshotArrived:(NSNotification *)note {
-    if ([note.object isKindOfClass:[LCUpdaterSnapshot class]]) {
-        [self applySnapshot:note.object];
-    }
-}
-- (BOOL)statusMatches:(LCSourceStatus *)status {
-    if (_status.isGitHub) {
-        return [status.gitHubFullName caseInsensitiveCompare:_status.gitHubFullName] == NSOrderedSame;
-    }
-    NSString *statusKey = LCUpdaterCanonicalJSONSourceKey(status.url.absoluteString);
-    NSString *ownKey = LCUpdaterCanonicalJSONSourceKey(_status.url.absoluteString);
-    return statusKey.length && ownKey.length
-        ? [statusKey isEqualToString:ownKey]
-        : [status.url.absoluteString isEqualToString:_status.url.absoluteString];
-}
-- (void)applySnapshot:(LCUpdaterSnapshot *)snapshot {
-    _snapshot = snapshot;
-    _displayMap = LCUpdaterSourceDisplayMap(snapshot);
-    [_refresh endRefreshing];
-    NSArray<LCSourceStatus *> *items = _status.isGitHub ? snapshot.gitHubStatuses : snapshot.jsonStatuses;
-    for (LCSourceStatus *status in items) {
-        if ([self statusMatches:status]) {
-            _status = status;
-            break;
-        }
-    }
-    LCUpdaterSourceDisplayIdentity *identity =
-        LCUpdaterDisplayIdentityForStatus(_status, _displayMap);
-    self.title = identity.wideDisplayName.length
-        ? identity.wideDisplayName : LCLocalized(@"Source Details");
-    [self refreshRepo];
-    [self rebuildDisplayedApps];
-    [self.tableView reloadData];
-}
-- (NSString *)sortTitle:(LCUpdaterBrowseSort)sort {
-    switch (sort) {
-        case LCUpdaterBrowseSortRecent: return LCLocalized(@"Recently Updated");
-        case LCUpdaterBrowseSortName: return LCLocalized(@"Name A–Z");
-        case LCUpdaterBrowseSortDefault:
-        default: return LCLocalized(@"Default Order");
-    }
-}
-- (void)refreshSortMenu {
-    __weak typeof(self) weakSelf = self;
-    NSMutableArray<UIMenuElement *> *sortActions = [NSMutableArray array];
-    NSArray<NSNumber *> *sorts = @[@(LCUpdaterBrowseSortDefault),
-                                   @(LCUpdaterBrowseSortRecent),
-                                   @(LCUpdaterBrowseSortName)];
-    NSArray<NSString *> *sortSymbols = @[@"arrow.up.arrow.down", @"clock",
-                                         @"textformat.abc"];
-    for (NSUInteger i = 0; i < sorts.count; i++) {
-        LCUpdaterBrowseSort sort =
-            (LCUpdaterBrowseSort)sorts[i].integerValue;
-        UIAction *action = [UIAction actionWithTitle:[self sortTitle:sort]
-                                               image:[UIImage systemImageNamed:sortSymbols[i]]
-                                          identifier:nil
-                                             handler:^(__unused UIAction *a) {
-            [weakSelf selectSort:sort];
-        }];
-        action.state = sort == _sort ? UIMenuElementStateOn
-                                     : UIMenuElementStateOff;
-        [sortActions addObject:action];
-    }
-    _sortItem.menu = [UIMenu menuWithTitle:LCLocalized(@"Sort")
-                                 children:sortActions];
-    _sortItem.accessibilityValue =
-        LCLocalizedFormat(@"Current: %@", [self sortTitle:_sort]);
-}
-- (void)selectSort:(LCUpdaterBrowseSort)sort {
-    if (sort == _sort) {
-        return;
-    }
-    _sort = sort;
-    [[NSUserDefaults standardUserDefaults]
-        setObject:LCUpdaterBrowseSortStoredValue(sort)
-           forKey:kLCUpdaterSourceDetailSortKey];
-    LCUpdaterLightHaptic();
-    [self refreshSortMenu];
-    [self rebuildDisplayedApps];
-    [self.tableView reloadData];
-}
-/// This source's apps after the search query and sort, in the
-/// same matching/ordering semantics as the Sources list
-/// (default = the order the source lists them in).
-- (void)rebuildDisplayedApps {
-    NSString *query =
-        LCUpdaterNormalizeBrowseQuery(_search.searchBar.text);
-    NSMutableArray<LCSourceApp *> *matched = [NSMutableArray array];
-    for (LCSourceApp *app in _status.apps ?: @[]) {
-        if (LCUpdaterBrowseMatchesQuery(query, app.name,
-                                        app.bundleIdentifier,
-                                        app.sourceName,
-                                        app.gitHubFullName)) {
-            [matched addObject:app];
-        }
-    }
-    _displayedApps = LCUpdaterBrowseSortedItems(matched, _sort,
-        ^NSString *(LCSourceApp *app) { return app.name; },
-        ^NSDate *(LCSourceApp *app) {
-            return app.latestVersion.releaseDate;
-        },
-        ^NSString *(LCSourceApp *app) { return app.sourceName; },
-        ^NSString *(LCSourceApp *app) {
-            return LCTrimmedBundleIdentifier(app.bundleIdentifier);
-        });
-}
-- (void)searchBarSearchButtonClicked:(UISearchBar *)searchBar {
-    LCUpdaterRecordSearchQuery(searchBar.text);
-    LCUpdaterApplySearchSuggestions(_search);
-}
-- (void)didDismissSearchController:(UISearchController *)searchController {
-    LCUpdaterRecordSearchQuery(searchController.searchBar.text);
-    LCUpdaterApplySearchSuggestions(_search);
-}
-- (void)searchController:(UISearchController *)searchController
-    didSelectSearchSuggestion:(UISearchSuggestionItem *)searchSuggestion
-    API_AVAILABLE(ios(16.0)) {
-    NSString *query = searchSuggestion.representedObject;
-    if ([query isKindOfClass:[NSString class]]) {
-        searchController.searchBar.text = query;
-        [self updateSearchResultsForSearchController:searchController];
-    }
-}
-- (void)updateSearchResultsForSearchController:(UISearchController *)searchController {
-    // Debounce typing; clearing the query applies immediately.
-    NSUInteger generation = ++_searchGeneration;
-    if (LCUpdaterNormalizeBrowseQuery(_search.searchBar.text).length == 0) {
-        [self rebuildDisplayedApps];
-        [self.tableView reloadData];
-        return;
-    }
-    __weak typeof(self) weakSelf = self;
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.25 * NSEC_PER_SEC)),
-                   dispatch_get_main_queue(), ^{
-        LCUpdaterSourceDetailViewController *controller = weakSelf;
-        if (controller && controller->_searchGeneration == generation) {
-            [controller rebuildDisplayedApps];
-            [controller.tableView reloadData];
-        }
-    });
-}
-- (void)refreshRepo {
-    if (_status.isGitHub) {
-        for (LCGitHubRepo *repo in [[LCUpdaterService sharedService] gitHubRepos]) {
-            if ([repo.fullName caseInsensitiveCompare:_status.gitHubFullName] == NSOrderedSame) {
-                _repo = repo;
-                return;
-            }
-        }
-    } else {
-        _repo = nil;
-    }
-}
-- (NSArray<LCInstalledApp *> *)installedApps {
-    NSArray *apps = _snapshot.installedApps;
-    return apps ?: [[LCUpdaterService sharedService] scanInstalledApps];
-}
-- (void)manualRefresh {
-    [_refresh beginRefreshing];
-    __weak typeof(self) weakSelf = self;
-    [[LCUpdaterService sharedService] refreshAllWithCompletion:^(LCUpdaterSnapshot *snapshot) {
-        LCUpdaterSourceDetailViewController *controller = weakSelf;
-        if (!controller) {
-            return;
-        }
-        [[LCUpdaterUI sharedUI] updateBadgeWithSnapshot:snapshot];
-        [[NSNotificationCenter defaultCenter] postNotificationName:LCUpdaterSnapshotDidRefreshNotification object:snapshot];
-        [controller applySnapshot:snapshot];
-    }];
-}
-// Per-source retry: reloads only this source and merges it into the snapshot,
-// instead of re-fetching every source (the old behaviour of this page).
-- (void)retrySingleSource {
-    [_refresh beginRefreshing];
-    __weak typeof(self) weakSelf = self;
-    [[LCUpdaterService sharedService] refreshSingleSourceWithStatus:_status completion:^(LCUpdaterSnapshot *snapshot) {
-        LCUpdaterSourceDetailViewController *controller = weakSelf;
-        if (!controller) {
-            return;
-        }
-        LCUpdaterNotifyHaptic(YES);
-        [[LCUpdaterUI sharedUI] updateBadgeWithSnapshot:snapshot];
-        [[NSNotificationCenter defaultCenter] postNotificationName:LCUpdaterSnapshotDidRefreshNotification object:snapshot];
-        [controller applySnapshot:snapshot];
-    }];
-}
-- (void)sourceEnabledToggled:(UISwitch *)toggle {
-    [[LCUpdaterService sharedService] setSourceEnabled:toggle.on
-                                             forStatus:_status];
-    LCUpdaterLightHaptic();
-    [self.tableView reloadData];
-    // Refresh rebuilds the snapshot without (or with) this source:
-    // browse, matching and badge all follow from that.
-    LCUpdaterRefreshAfterSourceChange();
-}
-- (NSArray<NSNumber *> *)manageRowKinds {
-    NSMutableArray<NSNumber *> *kinds =
-        [NSMutableArray arrayWithObject:@(LCUpdaterSourceManageRowEnabled)];
-    if (_status.isGitHub && _status.hasTweakReleaseAssets &&
-        _status.gitHubFullName.length) {
-        [kinds addObject:@(LCUpdaterSourceManageRowImportTweak)];
-    }
-    if (_status.isGitHub) {
-        [kinds addObject:@(LCUpdaterSourceManageRowBind)];
-    }
-    [kinds addObject:@(LCUpdaterSourceManageRowRetry)];
-    [kinds addObject:@(LCUpdaterSourceManageRowDelete)];
-    return kinds;
-}
-- (NSInteger)numberOfSectionsInTableView:(UITableView *)tableView {
-    return 3;
-}
-- (NSInteger)tableView:(UITableView *)tableView numberOfRowsInSection:(NSInteger)section {
-    if (section == 0) {
-        return 5; // Address, Status, Last Success, Last Failure, Error
-    }
-    if (section == 1) {
-        return (NSInteger)[self manageRowKinds].count;
-    }
-    return _displayedApps.count > 0 ? (NSInteger)_displayedApps.count : 1;
-}
-- (NSString *)tableView:(UITableView *)tableView titleForHeaderInSection:(NSInteger)section {
-    if (section == 0) {
-        return LCLocalized(@"Source Information");
-    }
-    if (section == 1) {
-        return LCLocalized(@"Manage");
-    }
-    return LCLocalizedFormat(@"Apps · %lu", (unsigned long)_displayedApps.count);
-}
-- (NSString *)tableView:(UITableView *)tableView titleForFooterInSection:(NSInteger)section {
-    if (section == 0) {
-        return _status.errorMessage.length ? _status.errorMessage : nil;
-    }
-    if (section == 1 && _status.isGitHub) {
-        return nil;
-    }
-    return nil;
-}
-- (UITableViewCell *)tableView:(UITableView *)tableView cellForRowAtIndexPath:(NSIndexPath *)indexPath {
-    if (indexPath.section == 0) {
-        UITableViewCell *cell = [tableView dequeueReusableCellWithIdentifier:@"info"];
-        if (!cell) {
-            cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleSubtitle reuseIdentifier:@"info"];
-            cell.selectionStyle = UITableViewCellSelectionStyleNone;
-        }
-        cell.textLabel.font = LCScaledFont(15, UIFontWeightMedium);
-        cell.detailTextLabel.font = LCScaledFont(12, UIFontWeightRegular);
-        cell.detailTextLabel.textColor = [UIColor secondaryLabelColor];
-        cell.detailTextLabel.numberOfLines = 2;
-        if (indexPath.row == 0) {
-            LCUpdaterSourceDisplayIdentity *identity =
-                LCUpdaterDisplayIdentityForStatus(_status, _displayMap);
-            cell.textLabel.text = _status.isGitHub ? LCLocalized(@"Repository") : LCLocalized(@"Address");
-            cell.detailTextLabel.text = identity.spokenOrigin;
-        } else if (indexPath.row == 1) {
-            cell.textLabel.text = LCLocalized(@"Status");
-            NSString *state = LCLocalized(@"Normal");
-            if (!_status.enabled) {
-                state = LCLocalized(@"Disabled");
-            } else if (_status.usedCache) {
-                state = LCLocalized(@"Using Cache");
-            } else if (_status.errorMessage.length) {
-                state = LCLocalized(@"Failed to Load");
-            }
-            cell.detailTextLabel.text = LCLocalizedFormat(@"%@ · Apps: %lu", state, (unsigned long)_status.apps.count);
-        } else if (indexPath.row == 2) {
-            cell.textLabel.text = LCLocalized(@"Last Success");
-            NSDate *success = _status.lastSuccessAt;
-            cell.detailTextLabel.text = success
-                ? LCFormatRefreshText(success)
-                : LCLocalized(@"Never");
-        } else if (indexPath.row == 3) {
-            cell.textLabel.text = LCLocalized(@"Last Failure");
-            cell.detailTextLabel.text = _status.lastFailureAt
-                ? LCFormatRefreshText(_status.lastFailureAt)
-                : LCLocalized(@"Never");
-        } else {
-            cell.textLabel.text = LCLocalized(@"Error");
-            cell.detailTextLabel.text = _status.errorMessage.length
-                ? _status.errorMessage
-                : LCLocalized(@"None");
-            cell.detailTextLabel.textColor = _status.errorMessage.length
-                ? [UIColor systemOrangeColor]
-                : [UIColor secondaryLabelColor];
-        }
-        return cell;
-    }
-    if (indexPath.section == 1) {
-        UITableViewCell *cell = [tableView dequeueReusableCellWithIdentifier:@"manage"];
-        if (!cell) {
-            cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleValue1 reuseIdentifier:@"manage"];
-            cell.textLabel.font = LCScaledFont(15, UIFontWeightRegular);
-            cell.detailTextLabel.font = LCScaledFont(12, UIFontWeightRegular);
-        }
-        cell.textLabel.textColor = [UIColor labelColor];
-        cell.detailTextLabel.text = nil;
-        cell.accessoryType = UITableViewCellAccessoryNone;
-        cell.accessoryView = nil;
-        cell.selectionStyle = UITableViewCellSelectionStyleDefault;
-        LCUpdaterSourceManageRow rowKind =
-            (LCUpdaterSourceManageRow)[self manageRowKinds][(NSUInteger)indexPath.row].integerValue;
-        if (rowKind == LCUpdaterSourceManageRowEnabled) {
-            cell.textLabel.text = LCLocalized(@"Enabled");
-            cell.selectionStyle = UITableViewCellSelectionStyleNone;
-            UISwitch *toggle = [[UISwitch alloc] init];
-            toggle.on = _status.enabled;
-            [toggle addTarget:self action:@selector(sourceEnabledToggled:)
-             forControlEvents:UIControlEventValueChanged];
-            toggle.accessibilityLabel = LCLocalized(@"Enabled");
-            cell.accessoryView = toggle;
-        } else if (rowKind == LCUpdaterSourceManageRowImportTweak) {
-            cell.textLabel.text = LCLocalized(@"Import as Tweak");
-            cell.textLabel.textColor = [UIColor systemBlueColor];
-            cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
-        } else if (rowKind == LCUpdaterSourceManageRowBind) {
-            cell.textLabel.text = LCLocalized(@"Link Installed App");
-            cell.textLabel.textColor = [UIColor systemBlueColor];
-            cell.detailTextLabel.text = _repo.bundleIdentifier.length ? _repo.bundleIdentifier : LCLocalized(@"Not Linked");
-            cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
-        } else if (rowKind == LCUpdaterSourceManageRowRetry) {
-            cell.textLabel.text = LCLocalized(@"Retry This Source");
-            cell.textLabel.textColor = [UIColor systemBlueColor];
-            cell.detailTextLabel.text = LCLocalized(@"Reloads only this source, not the others");
-        } else {
-            cell.textLabel.text = _status.isGitHub ? LCLocalized(@"Delete Repository") : LCLocalized(@"Delete Source");
-            cell.textLabel.textColor = [UIColor systemRedColor];
-        }
-        return cell;
-    }
-    if (_displayedApps.count == 0) {
-        LCUpdaterEmptyCell *empty = [tableView dequeueReusableCellWithIdentifier:@"empty" forIndexPath:indexPath];
-        empty.actionHandler = nil;
-        if (_status.apps.count > 0) {
-            [empty configureSymbol:@"magnifyingglass" title:LCLocalized(@"No matching apps") detail:LCLocalized(@"Try another keyword or clear the search.") actionTitle:nil];
-        } else if (_status.errorMessage.length) {
-            [empty configureSymbol:@"exclamationmark.triangle" title:LCLocalized(@"This source failed to load") detail:_status.errorMessage actionTitle:LCLocalized(@"Retry This Source")];
-            __weak typeof(self) weakSelf = self;
-            empty.actionHandler = ^{
-                [weakSelf retrySingleSource];
-            };
-        } else if (!_status.enabled) {
-            [empty configureSymbol:@"pause.circle" title:LCLocalized(@"Source Disabled") detail:nil actionTitle:nil];
-        } else {
-            [empty configureSymbol:@"tray" title:LCLocalized(@"No apps in this source") detail:nil actionTitle:nil];
-        }
-        return empty;
-    }
-    LCUpdaterAppCell *cell = [tableView dequeueReusableCellWithIdentifier:@"app" forIndexPath:indexPath];
-    LCSourceApp *app = _displayedApps[indexPath.row];
-    cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
-    LCUpdaterConfigureSourceAppCell(cell, app, _snapshot, _displayMap ?: @{}, self, NO, nil);
-    return cell;
-}
-- (void)tableView:(UITableView *)tableView didSelectRowAtIndexPath:(NSIndexPath *)indexPath {
-    [tableView deselectRowAtIndexPath:indexPath animated:YES];
-    if (indexPath.section == 1) {
-        LCUpdaterSourceManageRow rowKind =
-            (LCUpdaterSourceManageRow)[self manageRowKinds][(NSUInteger)indexPath.row].integerValue;
-        if (rowKind == LCUpdaterSourceManageRowEnabled) {
-            return; // Enabled switch row
-        }
-        if (rowKind == LCUpdaterSourceManageRowImportTweak) {
-            LCUpdaterLightHaptic();
-            LCUpdaterOpenTweakGitHubImport(self.tabBarController,
-                                           _status.gitHubFullName);
-            return;
-        }
-        if (rowKind == LCUpdaterSourceManageRowRetry) {
-            if (!_status.enabled) { return; }
-            LCUpdaterLightHaptic();
-            [self retrySingleSource];
-            return;
-        }
-        if (rowKind == LCUpdaterSourceManageRowBind) {
-            if (_repo) {
-                LCUpdaterBindViewController *page = [[LCUpdaterBindViewController alloc] initWithRepo:_repo installed:[self installedApps]];
-                [self.navigationController pushViewController:page animated:YES];
-            } else {
-                UIAlertController *alert = [UIAlertController alertControllerWithTitle:LCLocalized(@"Repository not found")
-                                                                               message:LCLocalized(@"This GitHub repository is no longer in the source list. Go back and refresh.")
-                                                                        preferredStyle:UIAlertControllerStyleAlert];
-                [alert addAction:[UIAlertAction actionWithTitle:LCLocalized(@"OK") style:UIAlertActionStyleDefault handler:nil]];
-                [self presentViewController:alert animated:YES completion:nil];
-            }
-            return;
-        }
-        __weak typeof(self) weakSelf = self;
-        LCSourceStatus *status = _status;
-        LCUpdaterConfirmSourceDeletion(self, status, _repo, ^{
-            for (UIViewController *controller in weakSelf.navigationController.viewControllers) {
-                if ([controller isKindOfClass:[LCUpdaterSourcesViewController class]]) {
-                    [(LCUpdaterSourcesViewController *)controller removeSourceFromDisplay:status];
-                    break;
-                }
-            }
-            LCUpdaterRefreshAfterSourceChange();
-            [weakSelf.navigationController popViewControllerAnimated:YES];
-        });
-        return;
-    }
-    if (indexPath.section == 2 && _displayedApps.count > 0) {
-        LCSourceApp *app = _displayedApps[indexPath.row];
-        LCAppUpdateMatch *match = LCUpdaterMatchForSourceApp(_snapshot, app);
-        LCInstalledApp *installed = match.installed ?: LCUpdaterInstalledAppForSourceApp(_snapshot, app);
-        LCUpdaterVersionsViewController *page = [[LCUpdaterVersionsViewController alloc] initWithTitle:app.name
-                                                                                            installed:installed
-                                                                                             versions:app.versions
-                                                                                                match:match
-                                                                                     bundleIdentifier:LCUpdaterEffectiveBundleForSourceApp(app, installed)
-                                                                                              iconURL:app.iconURL];
-        page.appDescription = app.appDescription;
-        page.appSubtitle = app.subtitle;
-        page.selectedSourceApp = app;
-        page.sourceDisplayMap = _displayMap;
-        [self.navigationController pushViewController:page animated:YES];
-    }
 }
 @end
 

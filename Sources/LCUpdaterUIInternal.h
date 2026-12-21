@@ -228,3 +228,99 @@ void LCUpdaterOpenTweakGitHubImport(UITabBarController *tabs,
 NSArray<LCUpdaterTweakItem *> *LCUpdaterAllTweakItemsOnDisk(void);
 
 NSArray<LCUpdaterTweakConflict *> *LCUpdaterConflictsForEnablingItems(NSArray<LCUpdaterTweakItem *> *items);
+
+NSString *LCFormatRefreshText(NSDate *date);
+NSString *LCFormatRelativeAgo(NSDate *date);
+@interface LCUpdaterAppCell : UITableViewCell
+@property (nonatomic, strong) UIImageView *iconView;
+@property (nonatomic, strong) UILabel *titleLabel;
+@property (nonatomic, strong) UILabel *subtitleLabel;
+@property (nonatomic, strong) UILabel *versionLabel;
+@property (nonatomic, strong) UILabel *sourceLabel;
+@property (nonatomic, strong) UIButton *actionButton;
+@property (nonatomic, copy) void (^actionHandler)(void);
+@property (nonatomic, copy) NSString *iconToken;
+@property (nonatomic, strong) UILabel *metaLabel; // size · date · notes first line
+@property (nonatomic, strong) NSLayoutConstraint *textTrailingToAction;
+@property (nonatomic, strong) NSLayoutConstraint *textTrailingToEdge;
+- (void)applyIcon:(UIImage *)icon;
+- (void)applyIconURL:(NSURL *)iconURL;
+- (void)setActionTitle:(NSString *)title style:(LCPillStyle)style;
+- (void)setActionEnabled:(BOOL)enabled;
+- (void)setMetaText:(NSString *)text;
+- (void)setActionAccessibilityLabel:(NSString *)label;
+- (void)configureTitle:(NSString *)title
+           versionFrom:(NSString *)from
+             versionTo:(NSString *)to
+         emphasizeNew:(BOOL)emphasizeNew
+            secondary:(NSString *)secondary
+               source:(NSString *)source
+          actionTitle:(NSString *)actionTitle
+          actionStyle:(LCPillStyle)style;
+@end
+
+void LCUpdaterApplySearchSuggestions(UISearchController *search);
+@interface LCUpdaterBindViewController : UITableViewController
+- (instancetype)initWithRepo:(LCGitHubRepo *)repo installed:(NSArray<LCInstalledApp *> *)installed;
+@end
+
+void LCUpdaterConfigureSourceAppCell(LCUpdaterAppCell *cell,
+                                            LCSourceApp *app,
+                                            LCUpdaterSnapshot *snapshot,
+                                            NSDictionary<NSString *, LCUpdaterSourceDisplayIdentity *> *displayMap,
+                                            UIViewController *controller,
+                                            BOOL showSourceName,
+                                            LCUpdaterTargetResolution *cachedResolution);
+void LCUpdaterCopySourceListToClipboard(UIViewController *host);
+LCUpdaterSourceDisplayIdentity *LCUpdaterDisplayIdentityForStatus(
+    LCSourceStatus *status,
+    NSDictionary<NSString *, LCUpdaterSourceDisplayIdentity *> *map);
+NSString *LCUpdaterEffectiveBundleForSourceApp(
+    LCSourceApp *app, LCInstalledApp *installed);
+void LCUpdaterImportSourcesFromClipboard(UIViewController *host);
+LCInstalledApp *LCUpdaterInstalledAppForSourceApp(
+    LCUpdaterSnapshot *snapshot, LCSourceApp *app);
+UIView *LCUpdaterMakeSelfUpdateBanner(UIViewController *host, CGFloat width);
+LCAppUpdateMatch *LCUpdaterMatchForSourceApp(
+    LCUpdaterSnapshot *snapshot, LCSourceApp *app);
+void LCUpdaterPresentAddSource(UIViewController *host);
+void LCUpdaterRecordSearchQuery(NSString *query);
+@interface LCUpdaterSourceCell : UITableViewCell
+@property (nonatomic, strong) UIView *statusDot;
+@property (nonatomic, strong) UILabel *titleLabel;
+@property (nonatomic, strong) UILabel *badgeLabel;
+@property (nonatomic, strong) UILabel *detailLabel;
+- (void)setGitHubBadge:(BOOL)github;
+- (void)setHealth:(LCUpdaterSourceHealth)health;
+- (void)setTypeBadge:(NSString *)text color:(UIColor *)color;
+@end
+
+NSDictionary<NSString *, LCUpdaterSourceDisplayIdentity *> *
+LCUpdaterSourceDisplayMap(LCUpdaterSnapshot *snapshot);
+typedef NS_ENUM(NSInteger, LCUpdaterSourceHealth) {
+    LCUpdaterSourceHealthHealthy = 0,
+    LCUpdaterSourceHealthCached,
+    LCUpdaterSourceHealthFailed
+};
+@interface LCUpdaterVersionsViewController : UITableViewController
+- (instancetype)initWithTitle:(NSString *)title
+                    installed:(LCInstalledApp * _Nullable)installed
+                     versions:(NSArray<LCSourceVersion *> *)versions
+                        match:(LCAppUpdateMatch * _Nullable)match
+           bundleIdentifier:(NSString * _Nullable)bundleIdentifier
+                      iconURL:(NSURL * _Nullable)iconURL;
+/// 1.5.20: optional source-metadata introduction, set by the caller before
+/// pushing. Shown as its own section when non-empty.
+@property (nonatomic, copy, nullable) NSString *appDescription;
+/// 1.5.20: optional short tagline shown under the title in the header card.
+@property (nonatomic, copy, nullable) NSString *appSubtitle;
+/// Set only by source-scoped Browse/Source detail. nil means aggregate scope.
+@property (nonatomic, strong, nullable) LCSourceApp *selectedSourceApp;
+/// All sources carrying this bundle ID (Sources "All" merged entry).
+/// When more than one, the detail page shows a source picker and
+/// versions / install action follow the picked source.
+@property (nonatomic, copy, nullable) NSArray<LCSourceApp *> *sourceApps;
+/// Source identities captured when this detail page was opened.
+@property (nonatomic, copy, nullable) NSDictionary<NSString *, LCUpdaterSourceDisplayIdentity *> *sourceDisplayMap;
+@end
+
