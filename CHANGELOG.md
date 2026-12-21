@@ -24,7 +24,7 @@ Chinese, kept in the language they were originally written in.
   plaintext fallback (Keychain unavailable) is now
   labelled "Saved (not in Keychain)" in settings instead
   of silent; host private-selector calls gained
-  exception guards; builds compile with -Wall -Wextra; build/test scripts surface warnings, clean temp files, and only emit CI annotations in CI.
+  exception guards; builds compile with -Wall -Wextra; build/test scripts surface warnings, clean temp files, and only emit CI annotations in CI. Fixes: first-run onboarding no longer suppressed by automatic entry-mode migration; teardown restores selection after installing restored tabs; fallback-source tried/disabled keys use the same canonical space as candidates; Settings marks fallback entry; steady-state overlay polling backs off to 1Hz.
 - **1.5.25-beta.11**：去掉悬浮按钮，原生标签页为唯一入口。
   「入口方式」只剩原生标签页 / 替换软件源+隐藏模块（实验）；
   旧悬浮设置自动迁移到原生标签页。替换软件源同时去掉
@@ -35,7 +35,7 @@ Chinese, kept in the language they were originally written in.
   （段选已标明页面，下拉刷新保留）。加固：钥匙串不可用时
   Token/API Key 明文回退在设置里标「已保存（未存入钥匙串）」，
   不再静默；宿主私有选择器调用加异常守卫；编译开
-  -Wall -Wextra。
+  -Wall -Wextra。修复：入口迁移不再误 suppress 首次引导；拆除时先装回标签再恢复选中；备用源已试/禁用 key 与候选统一规范化；设置里标注备用入口；稳定态轮询降到 1Hz。
 
 - **1.5.25-beta.10** — EN: Native Tab UI rewritten: the
   plugin's inner tab bar is gone in native mode (no double

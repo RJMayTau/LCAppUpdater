@@ -518,6 +518,16 @@ int main(void) {
                             @"AppleLanguages": @[@"en"],
                         })),
                         @"automatic keys only: still a new user");
+    failures += LCCheck((!LCUpdaterDefaultsIndicateExistingUser(@{
+                            @"LCAppUpdaterEntryMode": @"nativeTab",
+                            @"LCAppUpdaterNativeTab": @YES,
+                            @"LCAppUpdaterReplaceSourcesTab": @NO,
+                        })),
+                        @"automatic entry-mode migration: still a new user");
+    failures += LCCheck((LCUpdaterDefaultsIndicateExistingUser(@{
+                            @"LCAppUpdaterEntryMode": @"replaceSources",
+                        })),
+                        @"replace-sources entry mode proves prior use");
     failures += LCCheck((LCUpdaterDefaultsIndicateExistingUser(@{
                             @"LCAppUpdaterBetaChannel": @YES,
                         })),

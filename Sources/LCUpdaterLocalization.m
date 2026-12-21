@@ -777,6 +777,7 @@ static NSDictionary<NSString *, NSString *> *LCUpdaterChineseStrings(void) {
             @"Copy Sources": @"复制源列表",
             @"Import Sources": @"导入源",
             @"Beta": @"测试版",
+            @"Fallback": @"备用入口",
             @"Fallback Source": @"备用源自动切换",
             @"Fallback sources were also tried.": @"已尝试备用源。",
             @"Update Alerts": @"更新提醒",

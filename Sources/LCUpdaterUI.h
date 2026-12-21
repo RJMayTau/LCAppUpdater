@@ -12,6 +12,9 @@ NS_ASSUME_NONNULL_BEGIN
 - (void)installOverlay;
 - (void)removeOverlay;
 - (void)reloadOverlayPreference;
+/// YES when the native tab is not rendered and the dock /
+/// long-press fallback is the visible entry (Settings notice).
+- (BOOL)entryFallbackActive;
 - (void)updateBadgeWithSnapshot:(nullable LCUpdaterSnapshot *)snapshot;
 - (void)presentManager;
 /// Close from a plugin root page: dismiss the fallback sheet,

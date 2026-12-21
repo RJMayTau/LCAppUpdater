@@ -4757,7 +4757,11 @@ static NSString *LCUpdaterFallbackSourceKeyForVersion(LCSourceVersion *version) 
     if (!key.length) {
         key = LCUpdaterCanonicalArchiveURLString(version.sourceURL);
     }
-    return key ?: @"";
+    // Candidates key by LCUpdaterTargetSourceKeyForSourceApp,
+    // which alias-normalizes (http/https/www/proxy/raw-mirror
+    // spellings are one source). The tried key must live in
+    // that same space or fallback repeats the failed source.
+    return LCUpdaterReleaseAliasNormalizedSourceKey(key) ?: @"";
 }
 
 /// Canonical download identity of one version listing: the URL the
@@ -4807,13 +4811,15 @@ static LCUpdaterFallbackCandidate *LCUpdaterNextFallbackCandidate(
     NSMutableSet<NSString *> *disabledKeys = [NSMutableSet set];
     for (LCSourceStatus *status in snapshot.jsonStatuses) {
         if (![service isSourceEnabled:status]) {
-            NSString *key = LCUpdaterSourceKeyForStatus(status);
+            NSString *key = LCUpdaterReleaseAliasNormalizedSourceKey(
+                LCUpdaterSourceKeyForStatus(status));
             if (key.length) { [disabledKeys addObject:key]; }
         }
     }
     for (LCSourceStatus *status in snapshot.gitHubStatuses) {
         if (![service isSourceEnabled:status]) {
-            NSString *key = LCUpdaterSourceKeyForStatus(status);
+            NSString *key = LCUpdaterReleaseAliasNormalizedSourceKey(
+                LCUpdaterSourceKeyForStatus(status));
             if (key.length) { [disabledKeys addObject:key]; }
         }
     }
@@ -8028,9 +8034,17 @@ LCUpdaterMatchIndexEntryForSnapshot(LCUpdaterSnapshot *snapshot) {
     if (!snapshot) {
         return nil;
     }
-    // No prune on the hit path: this runs per cell, dead
-    // entries (weak snapshot nil) never match, and Store
-    // prunes before inserting. Already-MRU is the common case.
+    // Prune dead entries (weak snapshot nil) so their strong
+    // candidate/match payloads do not linger until next store;
+    // capacity is 4, so this scan is trivial per cell.
+    for (LCUpdaterMatchIndexEntry *entry in
+             LCUpdaterMatchIndexEntries ?: @[]) {
+        if (!entry.snapshot) {
+            LCUpdaterMatchIndexPruneDead();
+            break;
+        }
+    }
+    // Already-MRU is the common case.
     if (LCUpdaterMatchIndexEntries.firstObject.snapshot ==
         snapshot) {
         return LCUpdaterMatchIndexEntries.firstObject;
@@ -20606,8 +20620,15 @@ static NSArray<NSString *> *LCUpdaterDiagnosticsExactSecrets(void) {
         [self styleSettingsCell:cell];
         [self setSettingsRowIcon:cell symbol:@"arrow.down.circle.fill" tint:[UIColor systemBlueColor]];
         cell.textLabel.text = LCLocalized(@"Entry Mode");
-        cell.detailTextLabel.text =
+        NSString *entryLabel =
             LCUpdaterEntryModeLabel(LCUpdaterEntryModeGet());
+        if ([[LCUpdaterUI sharedUI] entryFallbackActive]) {
+            entryLabel = [NSString stringWithFormat:@"%@ (%@)",
+                entryLabel, LCLocalized(@"Fallback")];
+            cell.detailTextLabel.textColor =
+                [UIColor systemOrangeColor];
+        }
+        cell.detailTextLabel.text = entryLabel;
         cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
         return cell;
     }
@@ -23027,6 +23048,7 @@ static void *LCUpdaterPluginTabsKVOContext =
 
 @interface LCUpdaterUI () <UIGestureRecognizerDelegate>
 @property (nonatomic, strong) NSTimer *visibilityTimer;
+@property (nonatomic, assign) NSTimeInterval lastOverlayFullSync;
 @property (nonatomic, assign) NSUInteger badgeCount;
 @property (nonatomic, weak, nullable) UITabBarItem *tweaksTabItem;
 @property (nonatomic, weak, nullable) UITabBarItem *installedTabItem;
@@ -23920,6 +23942,24 @@ static NSString * const kLCUpdaterNativeTabIdentifier =
         cachedSources.uiTab != nil;
     BOOL tweaksKnown = tweaksIndex != NSNotFound ||
         cachedTweaks.uiTab != nil;
+    // Cached slot validation: stale/out-of-range or colliding
+    // cached indices must not drive the transform.
+    if (sourcesIndex == NSNotFound && cachedSources.uiTab &&
+        (cachedSources.index < 0 ||
+         cachedSources.index >= (NSInteger)tabs.count + 2)) {
+        sourcesKnown = NO;
+    }
+    if (tweaksIndex == NSNotFound && cachedTweaks.uiTab &&
+        (cachedTweaks.index < 0 ||
+         cachedTweaks.index >= (NSInteger)tabs.count + 2)) {
+        tweaksKnown = NO;
+    }
+    if (sourcesIndex == NSNotFound && tweaksIndex == NSNotFound &&
+        cachedSources.uiTab && cachedTweaks.uiTab &&
+        cachedSources.index == cachedTweaks.index) {
+        sourcesKnown = NO;
+        tweaksKnown = NO;
+    }
     // Host size before filtering: present tabs plus cached
     // ones the host has not re-added.
     NSUInteger hostCount = tabs.count +
@@ -24019,6 +24059,22 @@ static NSString * const kLCUpdaterNativeTabIdentifier =
         cachedSources.controller != nil;
     BOOL tweaksKnown = tweaksIndex != NSNotFound ||
         cachedTweaks.controller != nil;
+    if (sourcesIndex == NSNotFound && cachedSources.controller &&
+        (cachedSources.index < 0 ||
+         cachedSources.index >= (NSInteger)controllers.count + 2)) {
+        sourcesKnown = NO;
+    }
+    if (tweaksIndex == NSNotFound && cachedTweaks.controller &&
+        (cachedTweaks.index < 0 ||
+         cachedTweaks.index >= (NSInteger)controllers.count + 2)) {
+        tweaksKnown = NO;
+    }
+    if (sourcesIndex == NSNotFound && tweaksIndex == NSNotFound &&
+        cachedSources.controller && cachedTweaks.controller &&
+        cachedSources.index == cachedTweaks.index) {
+        sourcesKnown = NO;
+        tweaksKnown = NO;
+    }
     NSUInteger hostCount = controllers.count +
         (sourcesIndex == NSNotFound && cachedSources.controller ? 1 : 0) +
         (tweaksIndex == NSNotFound && cachedTweaks.controller ? 1 : 0);
@@ -25506,12 +25562,15 @@ static NSString * const kLCUpdaterNativeTabIdentifier =
         // Restore the filtered Sources/Tweaks at their slots.
         remaining = [self nativeTabsByRestoringReplaced:remaining];
         id selected = [self selectedNativeTabOfHost:tabs];
-        if (selected == ourTab && remaining.count > 0) {
-            [self setSelectedNativeTab:
-                [self nativeTabRestoreUITabIn:remaining]
-                               forHost:tabs];
-        }
+        id restoreTab = (selected == ourTab && remaining.count > 0)
+            ? [self nativeTabRestoreUITabIn:remaining] : nil;
+        // Install first: selecting a restored tab that is not
+        // in the host yet is rejected/reset by SwiftUI.
         [self applyNativeTabs:remaining forHost:tabs animated:NO];
+        if (restoreTab &&
+            [[self nativeTabsOfHost:tabs] containsObject:restoreTab]) {
+            [self setSelectedNativeTab:restoreTab forHost:tabs];
+        }
         [self pruneReplacedHostTabsPresentInNativeTabs:
             [self nativeTabsOfHost:tabs]];
     }
@@ -25523,15 +25582,19 @@ static NSString * const kLCUpdaterNativeTabIdentifier =
         [controllers removeObject:_nativeTabContainer];
         controllers =
             [self controllersByRestoringReplaced:controllers];
-        if (wasSelected && controllers.count > 0) {
-            tabs.selectedViewController =
-                [self nativeTabRestoreControllerIn:controllers];
-        }
+        UIViewController *restoreController =
+            (wasSelected && controllers.count > 0)
+            ? [self nativeTabRestoreControllerIn:controllers] : nil;
         _nativeTabSuppressReaddDepth++;
         @try {
             tabs.viewControllers = controllers;
         } @finally {
             _nativeTabSuppressReaddDepth--;
+        }
+        // Select only after install (see UITab twin above).
+        if (restoreController &&
+            [tabs.viewControllers containsObject:restoreController]) {
+            tabs.selectedViewController = restoreController;
         }
         [self pruneReplacedHostTabsPresentInControllers:
             tabs.viewControllers];
@@ -26248,6 +26311,11 @@ static NSString * const kLCUpdaterNativeTabIdentifier =
             _nativeTabContainer.tabBarItem];
 }
 
+- (BOOL)entryFallbackActive {
+    return LCUpdaterNativeTabEnabled() &&
+        ![self nativeRealTabVisible];
+}
+
 - (UIViewController *)nativeDockRootViewController {
     UIWindowScene *scene = LCUpdaterActiveScene();
     UIViewController *fallback = nil;
@@ -26818,6 +26886,17 @@ static NSString * const kLCUpdaterNativeTabIdentifier =
 }
 
 - (void)updateOverlayVisibility {
+    // Polling backoff: steady state (real tab rendered, no
+    // embedded overlay, dock hidden) needs only 1Hz full
+    // sync; strip/modal changes are picked up within 1s.
+    // Any fallback/embedded state keeps the 0.15s tick.
+    NSTimeInterval now = [NSDate timeIntervalSinceReferenceDate];
+    if (!_embeddedOpen && (!_dockButton || _dockButton.hidden) &&
+        [self nativeRealTabVisible] &&
+        now - _lastOverlayFullSync < 1.0) {
+        return;
+    }
+    _lastOverlayFullSync = now;
     [self syncNativeTab];
     [self syncNativeDock];
 }

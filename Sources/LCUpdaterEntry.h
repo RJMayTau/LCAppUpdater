@@ -6,7 +6,6 @@
 
 NS_ASSUME_NONNULL_BEGIN
 
-FOUNDATION_EXPORT NSString * const LCUpdaterShowFloatingButtonDefaultsKey; // LCAppUpdaterShowFloatingButton
 
 #ifdef __cplusplus
 extern "C" {
@@ -25,7 +24,6 @@ void LCUpdaterClearLegacyFloatingButtonPreference(void);
 /// Native tab entry (always on since beta.11; setter kept
 /// for compatibility, disabling is a no-op).
 BOOL LCUpdaterNativeTabEnabled(void);
-void LCUpdaterSetNativeTabEnabled(BOOL enabled);
 /// Experimental Replace Sources Tab (default off; only
 /// effective while Native Tab is on): Update replaces the
 /// host Sources tab and the host Tweaks tab is removed

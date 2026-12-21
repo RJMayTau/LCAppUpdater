@@ -8,7 +8,7 @@
 #import <UIKit/UIKit.h>
 #import <objc/runtime.h>
 
-NSString * const LCUpdaterShowFloatingButtonDefaultsKey = @"LCAppUpdaterShowFloatingButton";
+static NSString * const LCUpdaterShowFloatingButtonDefaultsKey = @"LCAppUpdaterShowFloatingButton";
 
 static NSString * const LCUpdaterLegacyEntryBundleIdentifier = @"com.lcappupdater.entry";
 static NSString * const LCUpdaterLegacyEntryFolderName = @"LCAppUpdater.app";
@@ -69,14 +69,6 @@ void LCUpdaterEntryModeSet(LCUpdaterEntryMode mode) {
 BOOL LCUpdaterNativeTabEnabled(void) {
     (void)LCUpdaterEntryModeGet(); // migrate legacy floating
     return YES;
-}
-
-void LCUpdaterSetNativeTabEnabled(BOOL enabled) {
-    // Native is the only entry since beta.11; disabling is a no-op.
-    if (enabled && LCUpdaterEntryModeGet() !=
-            LCUpdaterEntryModeReplaceSources) {
-        LCUpdaterEntryModeSet(LCUpdaterEntryModeNativeTab);
-    }
 }
 
 BOOL LCUpdaterReplaceSourcesTabEnabled(void) {

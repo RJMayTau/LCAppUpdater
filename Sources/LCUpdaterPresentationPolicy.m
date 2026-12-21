@@ -744,6 +744,25 @@ BOOL LCUpdaterDefaultsIndicateExistingUser(
             continue;
         }
         id value = defaults[key];
+        // Entry-mode migration writes these automatically on
+        // first launch (native default); only a non-default
+        // (Replace Sources) value proves prior use.
+        if ([key isEqualToString:@"LCAppUpdaterEntryMode"]) {
+            if (![value isKindOfClass:[NSString class]] ||
+                ![value isEqualToString:@"replaceSources"]) {
+                continue;
+            }
+        }
+        if ([key isEqualToString:@"LCAppUpdaterNativeTab"] ||
+            [key isEqualToString:@"LCAppUpdaterReplaceSourcesTab"]) {
+            BOOL replace = [key isEqualToString:
+                @"LCAppUpdaterReplaceSourcesTab"] &&
+                [value isKindOfClass:[NSNumber class]] &&
+                [(NSNumber *)value boolValue];
+            if (!replace) {
+                continue;
+            }
+        }
         if (([value isKindOfClass:[NSArray class]] ||
              [value isKindOfClass:[NSDictionary class]]) &&
             [value count] == 0) {
