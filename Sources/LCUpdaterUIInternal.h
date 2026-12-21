@@ -231,6 +231,11 @@ NSArray<LCUpdaterTweakConflict *> *LCUpdaterConflictsForEnablingItems(NSArray<LC
 
 NSString *LCFormatRefreshText(NSDate *date);
 NSString *LCFormatRelativeAgo(NSDate *date);
+typedef NS_ENUM(NSInteger, LCUpdaterSourceHealth) {
+    LCUpdaterSourceHealthHealthy = 0,
+    LCUpdaterSourceHealthCached,
+    LCUpdaterSourceHealthFailed
+};
 @interface LCUpdaterAppCell : UITableViewCell
 @property (nonatomic, strong) UIImageView *iconView;
 @property (nonatomic, strong) UILabel *titleLabel;
@@ -297,11 +302,6 @@ void LCUpdaterRecordSearchQuery(NSString *query);
 
 NSDictionary<NSString *, LCUpdaterSourceDisplayIdentity *> *
 LCUpdaterSourceDisplayMap(LCUpdaterSnapshot *snapshot);
-typedef NS_ENUM(NSInteger, LCUpdaterSourceHealth) {
-    LCUpdaterSourceHealthHealthy = 0,
-    LCUpdaterSourceHealthCached,
-    LCUpdaterSourceHealthFailed
-};
 @interface LCUpdaterVersionsViewController : UITableViewController
 - (instancetype)initWithTitle:(NSString *)title
                     installed:(LCInstalledApp * _Nullable)installed
