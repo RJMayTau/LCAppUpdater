@@ -11,6 +11,11 @@ Chinese, kept in the language they were originally written in.
 - **1.5.25-beta.5** — EN: When a release tag differs from the
   installed IPA version, the detail header now shows the actual
   version with the tag, e.g. "Up to date: 1.1.5 (v1.2.7)".
+- **1.5.25-beta.5** — EN: Faster tab switching with large
+  sources: alias matching is memoized per snapshot instead of
+  rescanning the whole library for every listing.
+- **1.5.25-beta.5**：大源切换标签更快：alias 匹配按快照缓存，
+  不再为每条 listing 重扫整个库。
 - **1.5.25-beta.5**：发布标签与已安装 IPA 版本不一致时，详情页
   显示实际版本加标签，如「已是最新版本 1.1.5 (v1.2.7)」。
 

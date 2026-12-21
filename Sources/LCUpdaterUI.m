@@ -8095,6 +8095,51 @@ static BOOL LCUpdaterSourceAppsSameListing(LCSourceApp *a,
 /// claim an app bound/aliased to the official source, and a
 /// JSON listing attributes by exact proven asset, never by
 /// its shared source key alone.
+// Per-snapshot memo for alias matching: building exact-asset
+// candidates scans the whole library, and cell rendering calls
+// MatchForSourceApp per listing — uncached that is O(listings x
+// matches x library) on every tab switch / scroll. Keyed by
+// snapshot identity; a new snapshot rebuilds once.
+static __weak LCUpdaterSnapshot *LCUpdaterAliasCacheSnapshot;
+static NSArray<NSDictionary *> *LCUpdaterAliasCacheCandidates;
+static NSArray<LCSourceApp *> *LCUpdaterAliasCacheCandidateApps;
+static NSMutableDictionary<NSString *, id> *LCUpdaterAliasCacheWinners;
+
+static void LCUpdaterAliasCacheEnsure(LCUpdaterSnapshot *snapshot) {
+    if (LCUpdaterAliasCacheSnapshot == snapshot &&
+        LCUpdaterAliasCacheCandidates) {
+        return;
+    }
+    LCUpdaterAliasCacheSnapshot = snapshot;
+    LCUpdaterAliasCacheWinners = [NSMutableDictionary dictionary];
+    NSMutableArray<NSDictionary *> *candidates = [NSMutableArray array];
+    NSMutableArray<LCSourceApp *> *candidateApps = [NSMutableArray array];
+    for (LCSourceApp *sourceApp in snapshot.library ?: @[]) {
+        if (sourceApp.isGitHub) continue;
+        NSString *sourceKey = LCUpdaterTargetSourceKeyForSourceApp(sourceApp);
+        for (LCSourceVersion *version in sourceApp.versions ?: @[]) {
+            if (!version.downloadURL || !version.version.length) continue;
+            LCUpdaterDownloadURLPolicyResult *policy =
+                LCUpdaterEvaluateArchiveDownloadURL(
+                    version.downloadURL,
+                    version.sourceURL ?: sourceApp.sourceURL,
+                    sourceApp.isGitHub);
+            NSString *assetKey = LCUpdaterCanonicalArchiveURLString(
+                policy.resolvedURL ?: version.downloadURL);
+            if (!assetKey.length) continue;
+            [candidates addObject:@{
+                @"sourceKey": sourceKey,
+                @"declaredVersion": version.version,
+                @"declaredBuild": version.buildVersion ?: @"",
+                @"assetKey": assetKey,
+            }];
+            [candidateApps addObject:sourceApp];
+        }
+    }
+    LCUpdaterAliasCacheCandidates = candidates;
+    LCUpdaterAliasCacheCandidateApps = candidateApps;
+}
+
 static LCAppUpdateMatch *LCUpdaterMatchForSourceApp(
     LCUpdaterSnapshot *snapshot, LCSourceApp *app) {
     if (!snapshot || !app) {
@@ -8106,9 +8151,20 @@ static LCAppUpdateMatch *LCUpdaterMatchForSourceApp(
         if (!match.bound || !match.installed) {
             continue;
         }
-        LCSourceApp *bound = [[LCUpdaterService sharedService]
-            boundSourceAppForInstalledApp:match.installed
-                                inLibrary:snapshot.library ?: @[]];
+        LCUpdaterAliasCacheEnsure(snapshot);
+        NSString *boundCacheKey = [@"bound:" stringByAppendingString:
+            match.installed.bundleIdentifier ?: @""];
+        id cachedBound = LCUpdaterAliasCacheWinners[boundCacheKey];
+        LCSourceApp *bound = nil;
+        if (cachedBound) {
+            bound = cachedBound == [NSNull null] ? nil : cachedBound;
+        } else {
+            bound = [[LCUpdaterService sharedService]
+                boundSourceAppForInstalledApp:match.installed
+                                    inLibrary:snapshot.library ?: @[]];
+            LCUpdaterAliasCacheWinners[boundCacheKey] =
+                bound ?: [NSNull null];
+        }
         if (LCUpdaterSourceAppsSameListing(bound, app)) {
             return match;
         }
@@ -8121,6 +8177,27 @@ static LCAppUpdateMatch *LCUpdaterMatchForSourceApp(
         // reverse-matches without the exact proven asset. A
         // manual binding, or a fresher auto binding to
         // another source, outranks alias evidence.
+        LCUpdaterAliasCacheEnsure(snapshot);
+        NSString *winnerCacheKey =
+            match.installed.bundleIdentifier ?: @"";
+        NSDictionary *cachedWinner =
+            LCUpdaterAliasCacheWinners[winnerCacheKey];
+        if (cachedWinner) {
+            LCSourceApp *cachedApp = cachedWinner[@"app"];
+            if (cachedApp != (id)[NSNull null] &&
+                LCUpdaterSourceAppsSameListing(cachedApp, app) &&
+                ([cachedWinner[@"boundKey"] isEqual:
+                     cachedWinner[@"winnerKey"]] ||
+                 LCUpdaterAttributionPrefersAlias(
+                     cachedWinner[@"binding"] == [NSNull null]
+                         ? nil : cachedWinner[@"binding"],
+                     cachedWinner[@"winnerKey"] == [NSNull null]
+                         ? nil : cachedWinner[@"winnerKey"],
+                     [cachedWinner[@"at"] doubleValue]))) {
+                return match;
+            }
+            continue;
+        }
         NSDictionary *binding = [[LCUpdaterService sharedService]
             appBindingForBundleIdentifier:
                 match.installed.bundleIdentifier];
@@ -8143,38 +8220,11 @@ static LCAppUpdateMatch *LCUpdaterMatchForSourceApp(
                 winnerAt = 0;
             }
         }
-        NSMutableArray<NSDictionary *> *candidates =
-            [NSMutableArray array];
-        NSMutableArray<LCSourceApp *> *candidateApps =
-            [NSMutableArray array];
-        for (LCSourceApp *sourceApp in snapshot.library ?: @[]) {
-            if (sourceApp.isGitHub) continue;
-            NSString *sourceKey =
-                LCUpdaterTargetSourceKeyForSourceApp(sourceApp);
-            for (LCSourceVersion *version in
-                 sourceApp.versions ?: @[]) {
-                if (!version.downloadURL ||
-                    !version.version.length) {
-                    continue;
-                }
-                LCUpdaterDownloadURLPolicyResult *policy =
-                    LCUpdaterEvaluateArchiveDownloadURL(
-                        version.downloadURL,
-                        version.sourceURL ?: sourceApp.sourceURL,
-                        sourceApp.isGitHub);
-                NSString *assetKey =
-                    LCUpdaterCanonicalArchiveURLString(
-                        policy.resolvedURL ?: version.downloadURL);
-                if (!assetKey.length) continue;
-                [candidates addObject:@{
-                    @"sourceKey": sourceKey,
-                    @"declaredVersion": version.version,
-                    @"declaredBuild": version.buildVersion ?: @"",
-                    @"assetKey": assetKey,
-                }];
-                [candidateApps addObject:sourceApp];
-            }
-        }
+        LCUpdaterAliasCacheEnsure(snapshot);
+        NSArray<NSDictionary *> *candidates =
+            LCUpdaterAliasCacheCandidates;
+        NSArray<LCSourceApp *> *candidateApps =
+            LCUpdaterAliasCacheCandidateApps;
         NSDictionary *evidence =
             LCUpdaterInstalledReleaseAliasExactAssetEvidence(
                 match.installed.bundleIdentifier, candidates);
@@ -8192,6 +8242,13 @@ static LCAppUpdateMatch *LCUpdaterMatchForSourceApp(
                 winnerAt = at;
             }
         }
+        LCUpdaterAliasCacheWinners[winnerCacheKey] = @{
+            @"app": winnerApp ?: [NSNull null],
+            @"winnerKey": winnerSourceKey ?: [NSNull null],
+            @"boundKey": boundSourceKey ?: [NSNull null],
+            @"binding": binding ?: [NSNull null],
+            @"at": @(winnerAt),
+        };
         if (winnerApp &&
             LCUpdaterSourceAppsSameListing(winnerApp, app) &&
             ([boundSourceKey isEqualToString:winnerSourceKey] ||
