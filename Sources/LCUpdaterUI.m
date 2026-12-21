@@ -22953,8 +22953,10 @@ typedef NS_ENUM(NSInteger, LCUpdaterSourceManageRow) {
 /// one instead of overlapping it.
 @interface LCUpdaterNativeTabViewController : UIViewController
 @property (nonatomic, strong, nullable) UITabBarController *pluginTabs;
+@property (nonatomic, strong, nullable) UISegmentedControl *pageSwitcher;
 @property (nonatomic, assign) NSUInteger initialInternalIndex;
 @property (nonatomic, copy, nullable) void (^onFirstAppear)(LCUpdaterNativeTabViewController *controller);
+- (void)syncPageSwitcher;
 @end
 
 @implementation LCUpdaterNativeTabViewController
@@ -22969,6 +22971,64 @@ typedef NS_ENUM(NSInteger, LCUpdaterSourceManageRow) {
         _onFirstAppear = nil;
         block(self);
     }
+    [self syncPageSwitcher];
+}
+- (void)syncPageSwitcher {
+    if (!_pageSwitcher || !_pluginTabs) {
+        return;
+    }
+    NSUInteger index = _pluginTabs.selectedIndex;
+    if (index < (NSUInteger)_pageSwitcher.numberOfSegments &&
+        _pageSwitcher.selectedSegmentIndex != (NSInteger)index) {
+        _pageSwitcher.selectedSegmentIndex = (NSInteger)index;
+    }
+    // Badge counts ride in the segment titles (no tab bar items
+    // to badge in native mode).
+    NSArray<UIViewController *> *pages = _pluginTabs.viewControllers;
+    for (NSUInteger i = 0; i < pages.count &&
+         i < (NSUInteger)_pageSwitcher.numberOfSegments; i++) {
+        UIViewController *page = pages[i];
+        if ([page isKindOfClass:[UINavigationController class]]) {
+            page = [(UINavigationController *)page viewControllers].firstObject ?: page;
+        }
+        NSString *title = page.tabBarItem.title ?: @"";
+        NSString *badge = page.tabBarItem.badgeValue;
+        NSString *label = badge.length ?
+            [NSString stringWithFormat:@"%@ (%@)", title, badge] : title;
+        if (![[_pageSwitcher titleForSegmentAtIndex:(NSInteger)i]
+                isEqualToString:label]) {
+            [_pageSwitcher setTitle:label forSegmentAtIndex:(NSInteger)i];
+        }
+    }
+}
+- (void)pageSwitcherChanged:(UISegmentedControl *)sender {
+    if (!_pluginTabs ||
+        sender.selectedSegmentIndex < 0 ||
+        (NSUInteger)sender.selectedSegmentIndex >=
+            _pluginTabs.viewControllers.count) {
+        return;
+    }
+    _pluginTabs.selectedIndex = (NSUInteger)sender.selectedSegmentIndex;
+    UIViewController *page =
+        _pluginTabs.viewControllers[(NSUInteger)sender.selectedSegmentIndex];
+    if ([page isKindOfClass:[UINavigationController class]]) {
+        [(UINavigationController *)page
+            popToRootViewControllerAnimated:NO];
+    }
+}
+- (void)observeValueForKeyPath:(NSString *)keyPath
+                      ofObject:(id)object
+                        change:(NSDictionary *)change
+                       context:(void *)context {
+    if ([keyPath isEqualToString:@"selectedIndex"]) {
+        [self syncPageSwitcher];
+    } else {
+        [super observeValueForKeyPath:keyPath ofObject:object
+                               change:change context:context];
+    }
+}
+- (void)dealloc {
+    [_pluginTabs removeObserver:self forKeyPath:@"selectedIndex"];
 }
 @end
 
@@ -24826,23 +24886,54 @@ static NSString * const kLCUpdaterNativeTabIdentifier =
         return;
     }
     UITabBarController *tabs = [self makeTabBar];
-    // No sheet grabber here: the host tab bar controller owns the
-    // top/bottom safe areas for this tab's content.
+    // Native mode (beta.10): no inner tab bar — the host bar is
+    // the only bottom bar. The four pages switch via a top
+    // segmented control; content pins to the container bottom
+    // (host safe area already excludes the native tab bar).
     tabs.additionalSafeAreaInsets = UIEdgeInsetsZero;
+    tabs.tabBar.hidden = YES;
     if (container.initialInternalIndex < tabs.viewControllers.count) {
         tabs.selectedIndex = container.initialInternalIndex;
     }
     container.pluginTabs = tabs;
+    NSMutableArray<NSString *> *titles = [NSMutableArray array];
+    for (UIViewController *page in tabs.viewControllers) {
+        UIViewController *root = page;
+        if ([page isKindOfClass:[UINavigationController class]]) {
+            root = [(UINavigationController *)page viewControllers].firstObject ?: page;
+        }
+        [titles addObject:root.tabBarItem.title ?: @""];
+    }
+    UISegmentedControl *switcher =
+        [[UISegmentedControl alloc] initWithItems:titles];
+    switcher.translatesAutoresizingMaskIntoConstraints = NO;
+    [switcher addTarget:container
+                 action:@selector(pageSwitcherChanged:)
+       forControlEvents:UIControlEventValueChanged];
+    container.pageSwitcher = switcher;
     [container addChildViewController:tabs];
     tabs.view.translatesAutoresizingMaskIntoConstraints = NO;
     [container.view addSubview:tabs.view];
+    [container.view addSubview:switcher];
+    UILayoutGuide *safe = container.view.safeAreaLayoutGuide;
     [NSLayoutConstraint activateConstraints:@[
-        [tabs.view.topAnchor constraintEqualToAnchor:container.view.topAnchor],
+        [switcher.topAnchor constraintEqualToAnchor:safe.topAnchor
+                                            constant:8],
+        [switcher.leadingAnchor constraintEqualToAnchor:safe.leadingAnchor
+                                                constant:16],
+        [switcher.trailingAnchor constraintEqualToAnchor:safe.trailingAnchor
+                                                 constant:-16],
+        [switcher.heightAnchor constraintEqualToConstant:36],
+        [tabs.view.topAnchor constraintEqualToAnchor:switcher.bottomAnchor
+                                            constant:8],
         [tabs.view.leadingAnchor constraintEqualToAnchor:container.view.leadingAnchor],
         [tabs.view.trailingAnchor constraintEqualToAnchor:container.view.trailingAnchor],
         [tabs.view.bottomAnchor constraintEqualToAnchor:container.view.bottomAnchor],
     ]];
     [tabs didMoveToParentViewController:container];
+    [tabs addObserver:container forKeyPath:@"selectedIndex"
+              options:NSKeyValueObservingOptionNew context:NULL];
+    [container syncPageSwitcher];
     [self updateBadgeLabel];
     [self prepareManagerForDisplay:tabs];
     _nativePreparedForSelection = YES;
@@ -26171,6 +26262,7 @@ static NSString * const kLCUpdaterNativeTabIdentifier =
         ? [NSString stringWithFormat:@"%lu", (unsigned long)total] : nil;
     if (_nativeTabContainer) {
         _nativeTabContainer.tabBarItem.badgeValue = totalBadge;
+        [_nativeTabContainer syncPageSwitcher];
     }
     if (_nativeUITab) {
         SEL setBadge = NSSelectorFromString(@"setBadgeValue:");

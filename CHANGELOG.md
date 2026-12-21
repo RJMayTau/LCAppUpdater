@@ -8,6 +8,17 @@ Chinese, kept in the language they were originally written in.
 
 ## Unreleased
 
+- **1.5.25-beta.10** — EN: Native Tab UI rewritten: the
+  plugin's inner tab bar is gone in native mode (no double
+  bottom bar); Installed / Sources / Tweaks / Settings
+  switch via a top segmented control with badge counts in
+  the titles, and content pins to the host safe area.
+  Floating/sheet entry unchanged.
+- **1.5.25-beta.10**：原生标签页界面重写：原生模式去掉
+  插件内层底栏（不再双层 tab bar），已安装 / 软件源 /
+  插件 / 设置改顶部段选切换（角标数在标题里），内容区
+  贴宿主 safe area。悬浮/sheet 入口不变。
+
 - **1.5.25-beta.9** — EN: Native Tab root cause found from
   device diagnostics: LiveContainer's SwiftUI
   UIKitTabBarController reports viewControllers == [] with
