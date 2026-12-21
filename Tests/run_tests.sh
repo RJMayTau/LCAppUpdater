@@ -47,6 +47,7 @@ xcrun clang \
   "$ROOT/Tests/LCUpdaterArchivePolicyTests.m" \
   -o "$ARCHIVE_OUT"
 
+CURRENT="LCUpdaterArchivePolicy run"
 "$ARCHIVE_OUT"
 
 CURRENT="LCUpdaterDisplayPolicy"

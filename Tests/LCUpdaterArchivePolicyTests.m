@@ -8,6 +8,7 @@
 
 static int LCFail(NSString *name) {
     fprintf(stderr, "FAIL: %s\n", name.UTF8String);
+    printf("::error::FAIL: %s\n", name.UTF8String);
     return 1;
 }
 
