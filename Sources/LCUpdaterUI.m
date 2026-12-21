@@ -19532,6 +19532,7 @@ static NSDictionary<NSString *, Class> *LCConfigBackupWhitelist(void) {
             LCUpdaterAppArchiveKeepCountDefaultsKey: [NSNumber class],
             LCUpdaterFloatingPageModeDefaultsKey: [NSString class],
             LCUpdaterNativeTabDefaultsKey: [NSNumber class],
+            LCUpdaterReplaceSourcesTabDefaultsKey: [NSNumber class],
             // 1.5.20: browse-page layout and sort preferences.
             LCUpdaterBrowseLayoutDefaultsKey: [NSString class],
             LCUpdaterBrowseSortDefaultsKey: [NSString class],
@@ -19578,6 +19579,7 @@ static NSSet<NSString *> *LCConfigBackupBoolKeys(void) {
     dispatch_once(&once, ^{
         keys = [NSSet setWithArray:@[
             LCUpdaterNativeTabDefaultsKey,
+            LCUpdaterReplaceSourcesTabDefaultsKey,
             LCUpdaterBetaChannelDefaultsKey,
             LCUpdaterFallbackSourceDefaultsKey,
             LCUpdaterMultiThreadDownloadDefaultsKey,
@@ -20327,7 +20329,7 @@ static NSArray<NSString *> *LCUpdaterDiagnosticsExactSecrets(void) {
         case 0: { NSInteger logical[] = {9, 7, 12, 8}; section = logical[MIN(row, 3)]; row = 0; break; }
         case 1: section = 0; break;
         case 2: section = 3; break;
-        case 3: { NSInteger logical[] = {4, 13, 10, 11}; section = logical[MIN(row, 3)]; row = 0; break; }
+        case 3: { NSInteger logical[] = {4, 13, 14, 10, 11}; section = logical[MIN(row, 4)]; row = 0; break; }
         case 4: section = 1; break;
         case 5: section = 2; break;
         default: if (row < 2) { section = 5; } else { section = 6; row -= 2; } break;
@@ -20340,7 +20342,7 @@ static NSArray<NSString *> *LCUpdaterDiagnosticsExactSecrets(void) {
         case 0: return 4;
         case 1: return 5;
         case 2: return 3;
-        case 3: return 4;
+        case 3: return 5;
         case 4: {
             LCUpdaterSelfUpdateInfo *info = [LCUpdaterSelfUpdate sharedUpdater].latestInfo;
             return ((info.isNewer && info.notes.length) ? 2 : 1) + 1;
@@ -20690,6 +20692,28 @@ static NSArray<NSString *> *LCUpdaterDiagnosticsExactSecrets(void) {
         cell.selectionStyle = UITableViewCellSelectionStyleNone;
         return cell;
     }
+    if (indexPath.section == 14) {
+        UITableViewCell *cell = [tableView dequeueReusableCellWithIdentifier:@"replacesources"];
+        if (!cell) {
+            cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleSubtitle reuseIdentifier:@"replacesources"];
+        }
+        [self styleSettingsCell:cell];
+        [self setSettingsRowIcon:cell symbol:@"arrow.triangle.2.circlepath" tint:[UIColor systemBlueColor]];
+        cell.textLabel.text = LCLocalized(@"Replace Sources Tab");
+        cell.detailTextLabel.text = LCLocalized(
+            @"Experimental: Update takes the place of LiveContainer's Sources tab (4 tabs). Requires Native Tab.");
+        UISwitch *toggle = [[UISwitch alloc] init];
+        toggle.on = LCUpdaterReplaceSourcesTabEnabled();
+        // Only effective with Native Tab on: greyed out otherwise
+        // (stored value kept for when Native Tab returns).
+        toggle.enabled = LCUpdaterNativeTabEnabled();
+        toggle.accessibilityLabel = LCLocalized(@"Replace Sources Tab");
+        [toggle addTarget:self action:@selector(replaceSourcesTabToggled:)
+         forControlEvents:UIControlEventValueChanged];
+        cell.accessoryView = toggle;
+        cell.selectionStyle = UITableViewCellSelectionStyleNone;
+        return cell;
+    }
     if (indexPath.section == 10) {
         UITableViewCell *cell = [tableView dequeueReusableCellWithIdentifier:@"translation"];
         if (!cell) {
@@ -20877,6 +20901,10 @@ static NSArray<NSString *> *LCUpdaterDiagnosticsExactSecrets(void) {
     }
     if (indexPath.section == 13) {
         // Native Tab toggle row: the switch handles it.
+        return;
+    }
+    if (indexPath.section == 14) {
+        // Replace Sources Tab toggle row: the switch handles it.
         return;
     }
     if (indexPath.section == 11) {
@@ -21126,6 +21154,16 @@ static NSArray<NSString *> *LCUpdaterDiagnosticsExactSecrets(void) {
     [self.tableView reloadData];
     // Deferred: turning it off from inside the native tab removes
     // this very page; let the switch event finish first.
+    dispatch_async(dispatch_get_main_queue(), ^{
+        [[LCUpdaterUI sharedUI] reloadOverlayPreference];
+    });
+}
+- (void)replaceSourcesTabToggled:(UISwitch *)toggle {
+    LCUpdaterSetReplaceSourcesTabEnabled(toggle.on);
+    // Fresh attempt: clear breaker + replace-ineffective latch.
+    [[LCUpdaterUI sharedUI] resetNativeTabCircuitBreaker];
+    LCUpdaterLightHaptic();
+    [self.tableView reloadData];
     dispatch_async(dispatch_get_main_queue(), ^{
         [[LCUpdaterUI sharedUI] reloadOverlayPreference];
     });
@@ -21674,7 +21712,9 @@ static NSArray<NSString *> *LCUpdaterDiagnosticsExactSecrets(void) {
         if ([key isEqualToString:LCUpdaterLanguageDefaultsKey]) {
             languageRestored = YES;
         }
-        if ([key isEqualToString:LCUpdaterNativeTabDefaultsKey]) {
+        if ([key isEqualToString:LCUpdaterNativeTabDefaultsKey] ||
+            [key isEqualToString:
+                LCUpdaterReplaceSourcesTabDefaultsKey]) {
             nativeTabRestored = YES;
         }
     }
@@ -23110,6 +23150,15 @@ typedef NS_ENUM(NSInteger, LCUpdaterSourceManageRow) {
 // container. Typed id + dynamic selectors so the dylib builds
 // and loads on older SDKs/systems.
 @property (nonatomic, strong, nullable) id nativeUITab;
+// Replace Sources Tab (experimental): the filtered-out host
+// Sources tab/controller is retained so toggling off (or
+// Native Tab off / teardown) restores it at its old index.
+@property (nonatomic, strong, nullable) id replacedSourcesUITab;
+@property (nonatomic, strong, nullable) UIViewController *replacedSourcesController;
+@property (nonatomic, assign) NSInteger replacedSourcesIndex;
+@property (nonatomic, assign) BOOL replaceSourcesApplied;
+@property (nonatomic, assign) BOOL replaceSourcesIneffective;
+@property (nonatomic, assign) NSTimeInterval lastReplaceSourcesAttempt;
 @property (nonatomic, weak, nullable) id lastHostUITab;
 @property (nonatomic, assign) NSInteger lastHostUITabIndex;
 - (LCUpdaterNativeTabViewController *)makeNativeTabContainer;
@@ -23145,6 +23194,12 @@ typedef NS_ENUM(NSInteger, LCUpdaterSourceManageRow) {
 - (void)setSelectedNativeTab:(id _Nullable)tab
                      forHost:(UITabBarController *)host;
 - (NSString * _Nullable)nativeTabTitleOfTab:(id _Nullable)tab;
+- (NSString * _Nullable)canonicalNativeHostTitle:(NSString * _Nullable)title;
+- (BOOL)replaceSourcesWanted;
+- (NSUInteger)sourcesIndexInNativeTabs:(NSArray * _Nullable)tabs;
+- (NSUInteger)sourcesIndexInControllers:(NSArray<UIViewController *> * _Nullable)controllers;
+- (NSArray *)nativeTabsByInstallingOurTab:(id)ourTab intoTabs:(NSArray *)incoming forHost:(UITabBarController * _Nullable)host;
+- (NSArray<UIViewController *> *)controllersByInstallingContainer:(LCUpdaterNativeTabViewController *)container intoControllers:(NSArray<UIViewController *> *)incoming forHost:(UITabBarController * _Nullable)host;
 @end
 
 @interface LCUpdaterUI (NativeTabSwizzle)
@@ -23589,6 +23644,144 @@ static NSString * const kLCUpdaterNativeTabIdentifier =
 - (BOOL)nativeUITabPresentInHost:(UITabBarController *)host {
     return host &&
         [self ourNativeUITabInTabs:[self nativeTabsOfHost:host]] != nil;
+}
+
+
+/// Replace Sources Tab wanted right now (experiment on, Native
+/// Tab on, not latched ineffective after a failed attempt).
+- (BOOL)replaceSourcesWanted {
+    return LCUpdaterNativeTabEnabled() &&
+        LCUpdaterReplaceSourcesTabEnabled() &&
+        !_replaceSourcesIneffective;
+}
+
+- (BOOL)isSourcesNativeTabTitle:(NSString *)title {
+    return LCUpdaterNativeTabTitleIsSources(title) ||
+        LCUpdaterNativeTabTitleIsSources(
+            [self canonicalNativeHostTitle:title]) ||
+        LCUpdaterHostTitleIsSources(title);
+}
+
+- (NSUInteger)sourcesIndexInNativeTabs:(NSArray *)tabs {
+    NSMutableArray<NSString *> *canonical = [NSMutableArray array];
+    for (id tab in tabs ?: @[]) {
+        NSString *title = [self nativeTabTitleOfTab:tab];
+        [canonical addObject:
+            [self isSourcesNativeTabTitle:title]
+                ? @"Sources" : (title ?: @"")];
+    }
+    return LCUpdaterReplaceSourcesTabIndex(canonical);
+}
+
+- (BOOL)isSourcesHostController:(UIViewController *)controller {
+    if (!controller ||
+        [controller isKindOfClass:
+            [LCUpdaterNativeTabViewController class]]) {
+        return NO;
+    }
+    for (NSString *title in @[controller.tabBarItem.title ?: @"",
+                              controller.navigationItem.title ?: @"",
+                              controller.title ?: @""]) {
+        if ([self isSourcesNativeTabTitle:title]) {
+            return YES;
+        }
+    }
+    return NO;
+}
+
+- (NSUInteger)sourcesIndexInControllers:
+    (NSArray<UIViewController *> *)controllers {
+    for (NSUInteger i = 0; i < controllers.count; i++) {
+        if ([self isSourcesHostController:controllers[i]]) {
+            return i;
+        }
+    }
+    return NSNotFound;
+}
+
+/// Build the [UITab] list to install: our tab appended, or —
+/// when Replace Sources applies — in the Sources slot with
+/// Sources filtered out (retained for restore). `incoming`
+/// may already contain our tab (mode reconcile); it is moved.
+/// Selection on the replaced Sources tab stamps desire so
+/// sync lands the user on Update instead of a vanished tab.
+- (NSArray *)nativeTabsByInstallingOurTab:(id)ourTab
+                               intoTabs:(NSArray *)incoming
+                                forHost:(UITabBarController *)host {
+    NSMutableArray *tabs = [incoming mutableCopy] ?: [NSMutableArray array];
+    id existing = [self ourNativeUITabInTabs:tabs];
+    if (existing) {
+        [tabs removeObject:existing];
+    }
+    NSUInteger sourcesIndex = [self sourcesIndexInNativeTabs:tabs];
+    NSUInteger hostCount = tabs.count;
+    if (LCUpdaterReplaceSourcesTabShouldApply(
+            LCUpdaterNativeTabEnabled(),
+            [self replaceSourcesWanted],
+            sourcesIndex != NSNotFound, hostCount)) {
+        id selected = host ? [self selectedNativeTabOfHost:host] : nil;
+        _replacedSourcesUITab = tabs[sourcesIndex];
+        _replacedSourcesIndex = (NSInteger)sourcesIndex;
+        [tabs removeObjectAtIndex:sourcesIndex];
+        [tabs insertObject:ourTab
+                   atIndex:MIN(sourcesIndex, tabs.count)];
+        _replaceSourcesApplied = YES;
+        if (selected == _replacedSourcesUITab &&
+            !_badgeRefreshPending) {
+            _nativeSelectionDesired = YES;
+            _nativeTabTapTime =
+                [NSDate timeIntervalSinceReferenceDate];
+        }
+        return tabs;
+    }
+    if (sourcesIndex != NSNotFound) {
+        // Sources is in the list we are installing: no
+        // replacement is in effect after this install.
+        _replaceSourcesApplied = NO;
+        _replacedSourcesUITab = nil;
+    }
+    [tabs addObject:ourTab];
+    return tabs;
+}
+
+/// View-controller twin of nativeTabsByInstallingOurTab:.
+- (NSArray<UIViewController *> *)
+    controllersByInstallingContainer:
+        (LCUpdaterNativeTabViewController *)container
+                       intoControllers:
+        (NSArray<UIViewController *> *)incoming
+                               forHost:(UITabBarController *)host {
+    NSMutableArray<UIViewController *> *controllers =
+        [incoming mutableCopy] ?: [NSMutableArray array];
+    [controllers removeObject:container];
+    NSUInteger sourcesIndex =
+        [self sourcesIndexInControllers:controllers];
+    if (LCUpdaterReplaceSourcesTabShouldApply(
+            LCUpdaterNativeTabEnabled(),
+            [self replaceSourcesWanted],
+            sourcesIndex != NSNotFound, controllers.count)) {
+        BOOL sourcesSelected = host &&
+            host.selectedViewController == controllers[sourcesIndex];
+        _replacedSourcesController = controllers[sourcesIndex];
+        _replacedSourcesIndex = (NSInteger)sourcesIndex;
+        [controllers removeObjectAtIndex:sourcesIndex];
+        [controllers insertObject:container
+                          atIndex:MIN(sourcesIndex,
+                                      controllers.count)];
+        _replaceSourcesApplied = YES;
+        if (sourcesSelected && !_badgeRefreshPending) {
+            _nativeSelectionDesired = YES;
+            _nativeTabTapTime =
+                [NSDate timeIntervalSinceReferenceDate];
+        }
+        return controllers;
+    }
+    if (sourcesIndex != NSNotFound) {
+        _replaceSourcesApplied = NO;
+        _replacedSourcesController = nil;
+    }
+    [controllers addObject:container];
+    return controllers;
 }
 
 /// Create (or reuse + relocalize) our UITab. The provider
@@ -24231,7 +24424,10 @@ static NSString * const kLCUpdaterNativeTabIdentifier =
     // (beta.6 device: no tab at all). Append ours inside the
     // setter itself so a SwiftUI reset lands with the tab present.
     if (_nativeTabSuppressReaddDepth > 0 || _embeddedOpen || !incoming ||
-        incoming.count < 2 || incoming.count >= 5 ||
+        incoming.count < 2 || incoming.count > 5 ||
+        (incoming.count == 5 &&
+         !([self replaceSourcesWanted] &&
+           [self sourcesIndexInControllers:incoming] != NSNotFound)) ||
         !LCUpdaterNativeTabEnabled() || !LCUpdaterIsHostUI() ||
         [tabs.restorationIdentifier isEqualToString:@"LCUpdaterRoot"] ||
         tabs == _modalTabController ||
@@ -24393,7 +24589,9 @@ static NSString * const kLCUpdaterNativeTabIdentifier =
                          knownTopLevelHostTabCountForControllers:incoming
                                                            items:nil]);
     }
-    return [incoming arrayByAddingObject:_nativeTabContainer];
+    return [self controllersByInstallingContainer:_nativeTabContainer
+                                  intoControllers:incoming
+                                          forHost:tabs];
 }
 
 /// Setter augmentation for the iOS 18+ [UITab] host (SwiftUI
@@ -24407,7 +24605,10 @@ static NSString * const kLCUpdaterNativeTabIdentifier =
 - (NSArray *)augmentedNativeTabs:(NSArray *)incoming
                          forHost:(UITabBarController *)tabs {
     if (_nativeTabSuppressReaddDepth > 0 || _embeddedOpen || !incoming ||
-        incoming.count < 2 || incoming.count >= 5 ||
+        incoming.count < 2 || incoming.count > 5 ||
+        (incoming.count == 5 &&
+         !([self replaceSourcesWanted] &&
+           [self sourcesIndexInNativeTabs:incoming] != NSNotFound)) ||
         !LCUpdaterNativeTabEnabled() || !LCUpdaterIsHostUI() ||
         [tabs.restorationIdentifier isEqualToString:@"LCUpdaterRoot"] ||
         tabs == _modalTabController ||
@@ -24522,7 +24723,9 @@ static NSString * const kLCUpdaterNativeTabIdentifier =
         LCUpdaterLog(@"Native tab augmented in setTabs (host tabs %lu)",
                      (unsigned long)incoming.count);
     }
-    return [incoming arrayByAddingObject:ourTab];
+    return [self nativeTabsByInstallingOurTab:ourTab
+                                    intoTabs:incoming
+                                     forHost:tabs];
 }
 
 - (void)attachNativeTabTapObserver:(UITabBarController *)tabs {
@@ -24590,6 +24793,10 @@ static NSString * const kLCUpdaterNativeTabIdentifier =
     }
     _nativeTabContainer = nil;
     _nativeUITab = nil;
+    _replacedSourcesUITab = nil;
+    _replacedSourcesController = nil;
+    _replaceSourcesApplied = NO;
+    _replaceSourcesIneffective = NO;
     _lastHostUITab = nil;
     _hostTabBarController = nil;
     _nativeSelectionDesired = NO;
@@ -24607,6 +24814,7 @@ static NSString * const kLCUpdaterNativeTabIdentifier =
     _nativeTabPresentSince = 0;
     [_nativeStripTimes removeAllObjects];
     [_nativeRebuildTimes removeAllObjects];
+    _replaceSourcesIneffective = NO;
 }
 
 /// Previous host tab to reselect: identity first (weak ref,
@@ -24956,18 +25164,73 @@ static NSString * const kLCUpdaterNativeTabIdentifier =
     NSArray *hostTabs = [self nativeTabsOfHost:tabs];
     id ourTab = [self ourNativeUITabInTabs:hostTabs];
     if (!inControllers && !ourTab) {
+        // Strip/teardown with our tab already gone but Sources
+        // still filtered out: restore Sources alone, never
+        // leave both entries missing.
+        if (_replaceSourcesApplied && _replacedSourcesUITab &&
+            hostTabs.count > 0 &&
+            [self sourcesIndexInNativeTabs:hostTabs] == NSNotFound) {
+            NSMutableArray *restored = [hostTabs mutableCopy];
+            NSUInteger at = _replacedSourcesIndex < 0 ? 0
+                : MIN((NSUInteger)_replacedSourcesIndex,
+                      restored.count);
+            [restored insertObject:_replacedSourcesUITab atIndex:at];
+            [self applyNativeTabs:restored forHost:tabs animated:NO];
+            if ([self sourcesIndexInNativeTabs:
+                    [self nativeTabsOfHost:tabs]] != NSNotFound) {
+                _replaceSourcesApplied = NO;
+                _replacedSourcesUITab = nil;
+            }
+        } else if (_replaceSourcesApplied &&
+                   _replacedSourcesController &&
+                   tabs.viewControllers.count > 0 &&
+                   [self sourcesIndexInControllers:
+                       tabs.viewControllers] == NSNotFound) {
+            NSMutableArray<UIViewController *> *restored =
+                [tabs.viewControllers mutableCopy];
+            NSUInteger at = _replacedSourcesIndex < 0 ? 0
+                : MIN((NSUInteger)_replacedSourcesIndex,
+                      restored.count);
+            [restored insertObject:_replacedSourcesController
+                           atIndex:at];
+            _nativeTabSuppressReaddDepth++;
+            @try {
+                tabs.viewControllers = restored;
+            } @finally {
+                _nativeTabSuppressReaddDepth--;
+            }
+            if ([self sourcesIndexInControllers:
+                    tabs.viewControllers] != NSNotFound) {
+                _replaceSourcesApplied = NO;
+                _replacedSourcesController = nil;
+            }
+        }
         return;
     }
     if (ourTab) {
         NSMutableArray *remaining = [hostTabs mutableCopy];
         [remaining removeObject:ourTab];
+        if (_replaceSourcesApplied && _replacedSourcesUITab &&
+            [self sourcesIndexInNativeTabs:remaining] == NSNotFound) {
+            // Restore the filtered Sources tab at its old slot.
+            NSUInteger at = _replacedSourcesIndex < 0 ? 0
+                : MIN((NSUInteger)_replacedSourcesIndex,
+                      remaining.count);
+            [remaining insertObject:_replacedSourcesUITab atIndex:at];
+        }
         id selected = [self selectedNativeTabOfHost:tabs];
         if (selected == ourTab && remaining.count > 0) {
             [self setSelectedNativeTab:
                 [self nativeTabRestoreUITabIn:remaining]
                                forHost:tabs];
         }
-        [self applyNativeTabs:remaining forHost:tabs animated:NO];
+        if ([self applyNativeTabs:remaining
+                          forHost:tabs animated:NO] &&
+            [self sourcesIndexInNativeTabs:
+                [self nativeTabsOfHost:tabs]] != NSNotFound) {
+            _replaceSourcesApplied = NO;
+            _replacedSourcesUITab = nil;
+        }
     }
     if (inControllers) {
         NSMutableArray<UIViewController *> *controllers =
@@ -24975,6 +25238,15 @@ static NSString * const kLCUpdaterNativeTabIdentifier =
         BOOL wasSelected =
             tabs.selectedViewController == _nativeTabContainer;
         [controllers removeObject:_nativeTabContainer];
+        if (_replaceSourcesApplied && _replacedSourcesController &&
+            [self sourcesIndexInControllers:controllers] ==
+                NSNotFound) {
+            NSUInteger at = _replacedSourcesIndex < 0 ? 0
+                : MIN((NSUInteger)_replacedSourcesIndex,
+                      controllers.count);
+            [controllers insertObject:_replacedSourcesController
+                              atIndex:at];
+        }
         if (wasSelected && controllers.count > 0) {
             tabs.selectedViewController =
                 [self nativeTabRestoreControllerIn:controllers];
@@ -24984,6 +25256,11 @@ static NSString * const kLCUpdaterNativeTabIdentifier =
             tabs.viewControllers = controllers;
         } @finally {
             _nativeTabSuppressReaddDepth--;
+        }
+        if ([self sourcesIndexInControllers:tabs.viewControllers] !=
+                NSNotFound) {
+            _replaceSourcesApplied = NO;
+            _replacedSourcesController = nil;
         }
     }
     _nativeSelectionDesired = NO;
@@ -25077,9 +25354,23 @@ static NSString * const kLCUpdaterNativeTabIdentifier =
         NSUInteger effectiveCount = MAX(
             MAX(tabs.viewControllers.count, tabs.tabBar.items.count),
             hostTabs.count);
-        NSUInteger hostCount = LCUpdaterNativeTabHostTabCount(
+        NSUInteger rawHostCount = LCUpdaterNativeTabHostTabCount(
             tabs.viewControllers.count,
             MAX(tabs.tabBar.items.count, hostTabs.count), present);
+        // Replace Sources in effect (or about to apply): the
+        // Sources slot is ours, so reconcile sees one fewer
+        // host tab — a 5-tab host can replace instead of
+        // refusing a hidden sixth, and a replaced 4-tab host
+        // is not miscounted.
+        BOOL sourcesPresent =
+            [self sourcesIndexInNativeTabs:hostTabs] != NSNotFound ||
+            [self sourcesIndexInControllers:tabs.viewControllers] !=
+                NSNotFound;
+        BOOL replacementInEffect = _replaceSourcesApplied ||
+            ([self replaceSourcesWanted] && sourcesPresent);
+        NSUInteger hostCount =
+            LCUpdaterReplaceSourcesEffectiveHostCount(
+                rawHostCount, replacementInEffect);
         // Injection mode: real UIKit tab list -> viewControllers;
         // SwiftUI vc==0 with [UITab] -> UITab; neither -> dock.
         BOOL useUITab = !presentInControllers &&
@@ -25142,6 +25433,191 @@ static NSString * const kLCUpdaterNativeTabIdentifier =
             }
         } else {
             _nativeTabPresentSince = 0;
+        }
+        if (present &&
+            syncNow - _lastReplaceSourcesAttempt >= 1.0) {
+            // Mode reconcile: toggle flipped while our tab is
+            // already in the bar. Replace on + Sources still
+            // there -> filter it out, ours takes its slot.
+            // Replace off + Sources filtered -> restore it,
+            // ours moves to the end (5 tabs). Throttled: a
+            // host that ignores the apply must not be fought
+            // every 0.15s tick; failure latches ineffective
+            // (replace direction) or retries at 1Hz (restore).
+            BOOL wantReplace = [self replaceSourcesWanted];
+            if (ourTab) {
+                NSUInteger sIdx =
+                    [self sourcesIndexInNativeTabs:hostTabs];
+                if (wantReplace && sIdx != NSNotFound) {
+                    _lastReplaceSourcesAttempt = syncNow;
+                    BOOL wasSelected =
+                        [self selectedNativeTabOfHost:tabs] == ourTab;
+                    NSArray *newTabs =
+                        [self nativeTabsByInstallingOurTab:ourTab
+                                                  intoTabs:hostTabs
+                                                   forHost:tabs];
+                    BOOL kept = [self applyNativeTabs:newTabs
+                                              forHost:tabs
+                                             animated:NO];
+                    NSArray *after = [self nativeTabsOfHost:tabs];
+                    if (!kept ||
+                        [self sourcesIndexInNativeTabs:after] !=
+                            NSNotFound) {
+                        // Fallback: plain fifth tab, Sources
+                        // restored, experiment latched off
+                        // until the toggle flips again.
+                        _replaceSourcesIneffective = YES;
+                        _replaceSourcesApplied = NO;
+                        NSMutableArray *fallback =
+                            [after mutableCopy] ?: [NSMutableArray array];
+                        id existing =
+                            [self ourNativeUITabInTabs:fallback];
+                        if (existing) {
+                            [fallback removeObject:existing];
+                        }
+                        if ([self sourcesIndexInNativeTabs:fallback] ==
+                                NSNotFound &&
+                            _replacedSourcesUITab) {
+                            NSUInteger at =
+                                _replacedSourcesIndex < 0 ? 0
+                                : MIN((NSUInteger)
+                                          _replacedSourcesIndex,
+                                      fallback.count);
+                            [fallback insertObject:
+                                _replacedSourcesUITab atIndex:at];
+                        }
+                        [fallback addObject:ourTab];
+                        [self applyNativeTabs:fallback
+                                      forHost:tabs animated:NO];
+                        _replacedSourcesUITab = nil;
+                        if (wasSelected) {
+                            [self setSelectedNativeTab:ourTab
+                                               forHost:tabs];
+                        }
+                        LCUpdaterLog(@"Replace Sources Tab failed, "
+                                     @"falling back to fifth tab");
+                    } else {
+                        LCUpdaterLog(@"Replace Sources Tab applied "
+                                     @"(tabs %lu)",
+                                     (unsigned long)after.count);
+                        if (wasSelected) {
+                            [self setSelectedNativeTab:ourTab
+                                               forHost:tabs];
+                        }
+                    }
+                    hostTabs = [self nativeTabsOfHost:tabs];
+                    ourTab = [self ourNativeUITabInTabs:hostTabs];
+                    present = ourTab != nil;
+                } else if (!wantReplace && _replaceSourcesApplied &&
+                           sIdx == NSNotFound &&
+                           _replacedSourcesUITab) {
+                    _lastReplaceSourcesAttempt = syncNow;
+                    BOOL wasSelected =
+                        [self selectedNativeTabOfHost:tabs] == ourTab;
+                    NSMutableArray *restored =
+                        [hostTabs mutableCopy];
+                    [restored removeObject:ourTab];
+                    NSUInteger at = _replacedSourcesIndex < 0 ? 0
+                        : MIN((NSUInteger)_replacedSourcesIndex,
+                              restored.count);
+                    [restored insertObject:_replacedSourcesUITab
+                                   atIndex:at];
+                    [restored addObject:ourTab];
+                    if ([self applyNativeTabs:restored
+                                      forHost:tabs animated:NO] &&
+                        [self sourcesIndexInNativeTabs:
+                            [self nativeTabsOfHost:tabs]] !=
+                            NSNotFound) {
+                        _replaceSourcesApplied = NO;
+                        _replacedSourcesUITab = nil;
+                        LCUpdaterLog(@"Replace Sources Tab off, "
+                                     @"Sources restored");
+                        if (wasSelected) {
+                            [self setSelectedNativeTab:ourTab
+                                               forHost:tabs];
+                        }
+                    } else {
+                        // Host ignored the restore: retry at
+                        // ~5s, not every tick.
+                        _lastReplaceSourcesAttempt = syncNow + 4.0;
+                    }
+                    hostTabs = [self nativeTabsOfHost:tabs];
+                    ourTab = [self ourNativeUITabInTabs:hostTabs];
+                    present = ourTab != nil;
+                }
+            } else if (presentInControllers) {
+                NSUInteger sIdx = [self sourcesIndexInControllers:
+                    tabs.viewControllers];
+                if (wantReplace && sIdx != NSNotFound) {
+                    _lastReplaceSourcesAttempt = syncNow;
+                    BOOL wasSelected = tabs.selectedViewController ==
+                        _nativeTabContainer;
+                    tabs.viewControllers =
+                        [self controllersByInstallingContainer:
+                            _nativeTabContainer
+                            intoControllers:tabs.viewControllers
+                                    forHost:tabs];
+                    if ([self sourcesIndexInControllers:
+                            tabs.viewControllers] != NSNotFound ||
+                        ![tabs.viewControllers
+                            containsObject:_nativeTabContainer]) {
+                        _replaceSourcesIneffective = YES;
+                        _replaceSourcesApplied = NO;
+                        NSMutableArray<UIViewController *> *fallback =
+                            [tabs.viewControllers mutableCopy];
+                        [fallback removeObject:_nativeTabContainer];
+                        if ([self sourcesIndexInControllers:fallback] ==
+                                NSNotFound &&
+                            _replacedSourcesController) {
+                            NSUInteger at =
+                                _replacedSourcesIndex < 0 ? 0
+                                : MIN((NSUInteger)
+                                          _replacedSourcesIndex,
+                                      fallback.count);
+                            [fallback insertObject:
+                                _replacedSourcesController
+                                           atIndex:at];
+                        }
+                        [fallback addObject:_nativeTabContainer];
+                        tabs.viewControllers = fallback;
+                        _replacedSourcesController = nil;
+                        LCUpdaterLog(@"Replace Sources Tab failed "
+                                     @"(vc), falling back");
+                    } else if (wasSelected) {
+                        tabs.selectedViewController =
+                            _nativeTabContainer;
+                    }
+                    present = [tabs.viewControllers
+                        containsObject:_nativeTabContainer];
+                } else if (!wantReplace && _replaceSourcesApplied &&
+                           sIdx == NSNotFound &&
+                           _replacedSourcesController) {
+                    _lastReplaceSourcesAttempt = syncNow;
+                    BOOL wasSelected = tabs.selectedViewController ==
+                        _nativeTabContainer;
+                    NSMutableArray<UIViewController *> *restored =
+                        [tabs.viewControllers mutableCopy];
+                    [restored removeObject:_nativeTabContainer];
+                    NSUInteger at = _replacedSourcesIndex < 0 ? 0
+                        : MIN((NSUInteger)_replacedSourcesIndex,
+                              restored.count);
+                    [restored insertObject:_replacedSourcesController
+                                   atIndex:at];
+                    [restored addObject:_nativeTabContainer];
+                    tabs.viewControllers = restored;
+                    if ([self sourcesIndexInControllers:
+                            tabs.viewControllers] != NSNotFound) {
+                        _replaceSourcesApplied = NO;
+                        _replacedSourcesController = nil;
+                        if (wasSelected) {
+                            tabs.selectedViewController =
+                                _nativeTabContainer;
+                        }
+                    }
+                    present = [tabs.viewControllers
+                        containsObject:_nativeTabContainer];
+                }
+            }
         }
         if (!present && _nativeTabWasPresent &&
             (_nativeTabContainer || _nativeUITab) &&
@@ -25228,11 +25704,49 @@ static NSString * const kLCUpdaterNativeTabIdentifier =
                 if (!tab) {
                     return; // dock fallback covers this tick
                 }
-                NSMutableArray *newTabs = [hostTabs mutableCopy];
-                [newTabs addObject:tab];
+                NSArray *newTabs =
+                    [self nativeTabsByInstallingOurTab:tab
+                                              intoTabs:hostTabs
+                                               forHost:tabs];
+                BOOL attemptedReplace = _replaceSourcesApplied;
                 BOOL kept = [self applyNativeTabs:newTabs
                                           forHost:tabs
                                          animated:NO];
+                if (kept && attemptedReplace &&
+                    [self sourcesIndexInNativeTabs:
+                        [self nativeTabsOfHost:tabs]] != NSNotFound) {
+                    // Host kept Sources and ours: replacement
+                    // did not take. Keep the working fifth tab,
+                    // latch the experiment off until re-toggle.
+                    _replaceSourcesIneffective = YES;
+                    _replaceSourcesApplied = NO;
+                    _replacedSourcesUITab = nil;
+                    LCUpdaterLog(@"Replace Sources Tab ignored by "
+                                 @"host, keeping fifth tab");
+                }
+                if (!kept && attemptedReplace) {
+                    // Ours dropped AND Sources filtered: restore
+                    // Sources with a plain append before giving
+                    // up to the dock — never leave both gone.
+                    _replaceSourcesIneffective = YES;
+                    _replaceSourcesApplied = NO;
+                    NSMutableArray *fallback =
+                        [hostTabs mutableCopy];
+                    if ([self sourcesIndexInNativeTabs:fallback] ==
+                            NSNotFound &&
+                        _replacedSourcesUITab) {
+                        [fallback insertObject:_replacedSourcesUITab
+                                       atIndex:0];
+                    }
+                    [fallback addObject:tab];
+                    kept = [self applyNativeTabs:fallback
+                                         forHost:tabs animated:NO];
+                    _replacedSourcesUITab = nil;
+                    if (kept) {
+                        LCUpdaterLog(@"Replace Sources Tab failed "
+                                     @"on add, fifth tab fallback");
+                    }
+                }
                 if (!kept) {
                     // Host silently dropped the external tab:
                     // not present, not a strip. Dock fallback
@@ -25248,10 +25762,20 @@ static NSString * const kLCUpdaterNativeTabIdentifier =
                              @"(host tabs %lu)",
                              (unsigned long)hostCount);
             } else {
-                NSMutableArray<UIViewController *> *controllers =
-                    [tabs.viewControllers mutableCopy];
-                [controllers addObject:_nativeTabContainer];
-                tabs.viewControllers = controllers;
+                tabs.viewControllers =
+                    [self controllersByInstallingContainer:
+                        _nativeTabContainer
+                        intoControllers:tabs.viewControllers
+                                forHost:tabs];
+                if (_replaceSourcesApplied &&
+                    [self sourcesIndexInControllers:
+                        tabs.viewControllers] != NSNotFound) {
+                    _replaceSourcesIneffective = YES;
+                    _replaceSourcesApplied = NO;
+                    _replacedSourcesController = nil;
+                    LCUpdaterLog(@"Replace Sources Tab ignored by "
+                                 @"host (vc), keeping fifth tab");
+                }
                 LCUpdaterLog(@"Native tab added (host tabs %lu)",
                              (unsigned long)hostCount);
             }

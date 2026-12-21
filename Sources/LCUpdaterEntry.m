@@ -69,6 +69,17 @@ void LCUpdaterSetNativeTabEnabled(BOOL enabled) {
                                             forKey:LCUpdaterNativeTabDefaultsKey];
 }
 
+BOOL LCUpdaterReplaceSourcesTabEnabled(void) {
+    id stored = [[NSUserDefaults standardUserDefaults]
+        objectForKey:LCUpdaterReplaceSourcesTabDefaultsKey];
+    return LCUpdaterReplaceSourcesTabEnabledFromStoredValue(stored);
+}
+
+void LCUpdaterSetReplaceSourcesTabEnabled(BOOL enabled) {
+    [[NSUserDefaults standardUserDefaults] setBool:enabled
+        forKey:LCUpdaterReplaceSourcesTabDefaultsKey];
+}
+
 void LCUpdaterRemoveLegacyEntryApp(void) {
     NSString *home = LCUpdaterHomePath();
     NSFileManager *fm = [NSFileManager defaultManager];

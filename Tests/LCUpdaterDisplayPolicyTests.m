@@ -259,5 +259,30 @@ int main(void) {
     failures += LCUpdaterSceneFallbackRank(2, NO, NO) < 0 ? LCPass(@"background windowless scene refused") : LCFail(@"background windowless scene refused");
     failures += LCUpdaterSceneFallbackRank(1, NO, YES) < 0 ? LCPass(@"inactive windowless scene refused") : LCFail(@"inactive windowless scene refused");
 
+    // Replace Sources Tab (experimental, default off).
+    failures += !LCUpdaterReplaceSourcesTabEnabledFromStoredValue(nil) ? LCPass(@"replace sources defaults off") : LCFail(@"replace sources defaults off");
+    failures += LCUpdaterReplaceSourcesTabEnabledFromStoredValue(@YES) ? LCPass(@"replace sources on stored") : LCFail(@"replace sources on stored");
+    failures += !LCUpdaterReplaceSourcesTabEnabledFromStoredValue(@"yes") ? LCPass(@"replace sources non-number off") : LCFail(@"replace sources non-number off");
+    failures += LCUpdaterNativeTabTitleIsSources(@"Sources") ? LCPass(@"sources title EN") : LCFail(@"sources title EN");
+    failures += LCUpdaterNativeTabTitleIsSources(@" sources ") ? LCPass(@"sources title trimmed case") : LCFail(@"sources title trimmed case");
+    failures += LCUpdaterNativeTabTitleIsSources(@"\u6e90") ? LCPass(@"sources title zh") : LCFail(@"sources title zh");
+    failures += LCUpdaterNativeTabTitleIsSources(@"\u4f86\u6e90") ? LCPass(@"sources title zh-Hant") : LCFail(@"sources title zh-Hant");
+    failures += !LCUpdaterNativeTabTitleIsSources(@"Apps") ? LCPass(@"apps is not sources") : LCFail(@"apps is not sources");
+    failures += !LCUpdaterNativeTabTitleIsSources(nil) ? LCPass(@"nil is not sources") : LCFail(@"nil is not sources");
+    failures += LCUpdaterReplaceSourcesTabIndex(@[@"Sources", @"Apps", @"Tweaks", @"Settings"]) == 0 ? LCPass(@"sources index first") : LCFail(@"sources index first");
+    failures += LCUpdaterReplaceSourcesTabIndex(@[@"Apps", @"Sources"]) == 1 ? LCPass(@"sources index later") : LCFail(@"sources index later");
+    failures += LCUpdaterReplaceSourcesTabIndex(@[@"Apps", @"Tweaks"]) == NSNotFound ? LCPass(@"sources index missing") : LCFail(@"sources index missing");
+    failures += LCUpdaterReplaceSourcesTabIndex(nil) == NSNotFound ? LCPass(@"sources index nil") : LCFail(@"sources index nil");
+    failures += LCUpdaterReplaceSourcesTabShouldApply(YES, YES, YES, 4) ? LCPass(@"replace applies 4-tab host") : LCFail(@"replace applies 4-tab host");
+    failures += LCUpdaterReplaceSourcesTabShouldApply(YES, YES, YES, 5) ? LCPass(@"replace applies 5-tab host") : LCFail(@"replace applies 5-tab host");
+    failures += !LCUpdaterReplaceSourcesTabShouldApply(NO, YES, YES, 4) ? LCPass(@"replace needs native tab") : LCFail(@"replace needs native tab");
+    failures += !LCUpdaterReplaceSourcesTabShouldApply(YES, NO, YES, 4) ? LCPass(@"replace needs experiment on") : LCFail(@"replace needs experiment on");
+    failures += !LCUpdaterReplaceSourcesTabShouldApply(YES, YES, NO, 4) ? LCPass(@"replace needs sources found") : LCFail(@"replace needs sources found");
+    failures += !LCUpdaterReplaceSourcesTabShouldApply(YES, YES, YES, 2) ? LCPass(@"replace refused 2-tab host") : LCFail(@"replace refused 2-tab host");
+    failures += !LCUpdaterReplaceSourcesTabShouldApply(YES, YES, YES, 6) ? LCPass(@"replace refused 6-tab host") : LCFail(@"replace refused 6-tab host");
+    failures += LCUpdaterReplaceSourcesEffectiveHostCount(4, YES) == 3 ? LCPass(@"effective host count replaced") : LCFail(@"effective host count replaced");
+    failures += LCUpdaterReplaceSourcesEffectiveHostCount(4, NO) == 4 ? LCPass(@"effective host count plain") : LCFail(@"effective host count plain");
+    failures += LCUpdaterReplaceSourcesEffectiveHostCount(0, YES) == 0 ? LCPass(@"effective host count never negative") : LCFail(@"effective host count never negative");
+
     return failures == 0 ? 0 : 1;
 }

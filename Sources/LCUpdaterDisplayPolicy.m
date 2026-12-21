@@ -5,6 +5,7 @@
 
 NSString * const LCUpdaterFloatingPageModeDefaultsKey = @"LCAppUpdaterFloatingPageMode";
 NSString * const LCUpdaterNativeTabDefaultsKey = @"LCAppUpdaterNativeTab";
+NSString * const LCUpdaterReplaceSourcesTabDefaultsKey = @"LCAppUpdaterReplaceSourcesTab";
 static NSString * const kLCUpdaterFloatingPageApps = @"apps";
 static NSString * const kLCUpdaterFloatingPageSources = @"sources";
 static NSString * const kLCUpdaterFloatingPageBoth = @"both";
@@ -56,6 +57,51 @@ BOOL LCUpdaterFloatingPageShouldShow(LCUpdaterFloatingPageMode mode,
 
 BOOL LCUpdaterNativeTabEnabledFromStoredValue(id stored) {
     return [stored isKindOfClass:[NSNumber class]] && [stored boolValue];
+}
+
+BOOL LCUpdaterReplaceSourcesTabEnabledFromStoredValue(id stored) {
+    return [stored isKindOfClass:[NSNumber class]] && [stored boolValue];
+}
+
+BOOL LCUpdaterNativeTabTitleIsSources(NSString *title) {
+    if (![title isKindOfClass:[NSString class]] || title.length == 0) {
+        return NO;
+    }
+    NSString *normalized = [[title stringByTrimmingCharactersInSet:
+        [NSCharacterSet whitespaceAndNewlineCharacterSet]] lowercaseString];
+    NSArray<NSString *> *sources = @[
+        @"sources", @"\u6e90", @"\u4f86\u6e90",
+        @"\u8f6f\u4ef6\u6e90",
+    ];
+    return [sources containsObject:normalized];
+}
+
+NSUInteger LCUpdaterReplaceSourcesTabIndex(
+    NSArray<NSString *> *canonicalTitles) {
+    if (![canonicalTitles isKindOfClass:[NSArray class]]) {
+        return NSNotFound;
+    }
+    for (NSUInteger i = 0; i < canonicalTitles.count; i++) {
+        if (LCUpdaterNativeTabTitleIsSources(canonicalTitles[i])) {
+            return i;
+        }
+    }
+    return NSNotFound;
+}
+
+BOOL LCUpdaterReplaceSourcesTabShouldApply(
+    BOOL nativeTabEnabled, BOOL replaceEnabled,
+    BOOL sourcesFound, NSUInteger hostTabCount) {
+    return nativeTabEnabled && replaceEnabled && sourcesFound &&
+        hostTabCount >= 3 && hostTabCount <= 5;
+}
+
+NSUInteger LCUpdaterReplaceSourcesEffectiveHostCount(
+    NSUInteger hostTabCount, BOOL replacementInEffect) {
+    if (replacementInEffect && hostTabCount > 0) {
+        return hostTabCount - 1;
+    }
+    return hostTabCount;
 }
 
 LCUpdaterNativeTabAction LCUpdaterNativeTabReconcileAction(

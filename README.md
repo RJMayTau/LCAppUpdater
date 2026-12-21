@@ -214,7 +214,7 @@ install flow.
 
 ### 1. Open the plugin
 
-Tap the floating button (or long-press the tab bar). With Settings → Interface → Native Tab on, an Update tab also appears in LiveContainer's own tab bar. It opens on Installed,
+Tap the floating button (or long-press the tab bar). With Settings → Interface → Native Tab on, an Update tab also appears in LiveContainer's own tab bar (the floating button hides). The experimental Replace Sources Tab toggle instead puts Update in the Sources slot, keeping 4 tabs. It opens on Installed,
 switching to the Updates filter when updates are available.
 
 ### 2. Update an app

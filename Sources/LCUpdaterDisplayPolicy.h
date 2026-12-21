@@ -7,6 +7,7 @@ NS_ASSUME_NONNULL_BEGIN
 
 FOUNDATION_EXPORT NSString * const LCUpdaterFloatingPageModeDefaultsKey;
 FOUNDATION_EXPORT NSString * const LCUpdaterNativeTabDefaultsKey;
+FOUNDATION_EXPORT NSString * const LCUpdaterReplaceSourcesTabDefaultsKey;
 
 typedef NS_ENUM(NSInteger, LCUpdaterFloatingPageMode) {
     LCUpdaterFloatingPageModeAppsOnly = 0,
@@ -43,6 +44,40 @@ FOUNDATION_EXPORT BOOL LCUpdaterFloatingPageShouldShow(
 /// floating button remains the primary entry until the user opts in.
 FOUNDATION_EXPORT BOOL LCUpdaterNativeTabEnabledFromStoredValue(
     id _Nullable stored);
+
+/// Experimental: replace LiveContainer's Sources tab with the
+/// Update tab (4 tabs total) instead of appending a fifth.
+/// Default OFF; only effective while Native Tab is on.
+FOUNDATION_EXPORT BOOL LCUpdaterReplaceSourcesTabEnabledFromStoredValue(
+    id _Nullable stored);
+
+/// Whether a canonical host tab title is the Sources tab
+/// (EN/zh variants; host-bundle localization is canonicalized
+/// by the caller before this check).
+FOUNDATION_EXPORT BOOL LCUpdaterNativeTabTitleIsSources(
+    NSString * _Nullable title);
+
+/// Index of the Sources tab among canonical titles, or
+/// NSNotFound. First match wins.
+FOUNDATION_EXPORT NSUInteger LCUpdaterReplaceSourcesTabIndex(
+    NSArray<NSString *> * _Nullable canonicalTitles);
+
+/// Replace applies only with Native Tab on, the experiment on,
+/// a found Sources tab, and at least 3 host tabs (replacing in
+/// a 2-tab bar would leave almost no host UI). A 5-tab host is
+/// allowed: replacement keeps the total at five instead of
+/// refusing a hidden sixth.
+FOUNDATION_EXPORT BOOL LCUpdaterReplaceSourcesTabShouldApply(
+    BOOL nativeTabEnabled,
+    BOOL replaceEnabled,
+    BOOL sourcesFound,
+    NSUInteger hostTabCount);
+
+/// Host count reconcile should use: one less when replacement
+/// is in effect (Sources slot occupied by our tab).
+FOUNDATION_EXPORT NSUInteger LCUpdaterReplaceSourcesEffectiveHostCount(
+    NSUInteger hostTabCount,
+    BOOL replacementInEffect);
 
 typedef NS_ENUM(NSInteger, LCUpdaterNativeTabAction) {
     LCUpdaterNativeTabActionNone = 0,

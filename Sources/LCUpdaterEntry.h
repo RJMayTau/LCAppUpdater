@@ -30,6 +30,10 @@ void LCUpdaterFloatingPageModeSet(LCUpdaterFloatingPageMode mode);
 /// the floating button stays either way).
 BOOL LCUpdaterNativeTabEnabled(void);
 void LCUpdaterSetNativeTabEnabled(BOOL enabled);
+/// Experimental Replace Sources Tab (default off; only
+/// effective while Native Tab is on).
+BOOL LCUpdaterReplaceSourcesTabEnabled(void);
+void LCUpdaterSetReplaceSourcesTabEnabled(BOOL enabled);
 
 /// Diagnostic state for the long-press fallback entry (Settings shows this).
 /// tabBarFound = a real UITabBar was found and got a recognizer; windowAttached

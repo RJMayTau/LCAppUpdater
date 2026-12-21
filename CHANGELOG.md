@@ -17,12 +17,18 @@ Chinese, kept in the language they were originally written in.
   Native Tab are mutually exclusive: the pill hides while
   the native tab is rendered; if injection fails the dock
   fallback (and pill) remain so there is no dead end.
+  Experimental Replace Sources Tab toggle (default off,
+  Native Tab required): Update takes the Sources slot,
+  keeping 4 tabs; toggling off restores Sources, and a
+  failed replacement falls back to the plain fifth tab.
 - **1.5.25-beta.10**：原生标签页界面重写：原生模式去掉
   插件内层底栏（不再双层 tab bar），已安装 / 软件源 /
   插件 / 设置改顶部段选切换（角标数在标题里），内容区
   贴宿主 safe area。悬浮/sheet 入口不变。悬浮按钮与原生标签互斥：原生
   标签实际显示时悬浮按钮隐藏；注入失败时保留停靠入口
-  （及悬浮按钮），不留死胡同。
+  （及悬浮按钮），不留死胡同。实验开关「替换软件源标签」
+  （默认关，需原生标签页）：「更新」占软件源位置，共 4 个
+  标签；关闭恢复软件源，替换失败回退普通第五标签。
 
 - **1.5.25-beta.9** — EN: Native Tab root cause found from
   device diagnostics: LiveContainer's SwiftUI
