@@ -1,0 +1,1035 @@
+// LCAppUpdater — Downloads UI (split from LCUpdaterUI.m).
+// Copyright (c) 2026 LCAppUpdater contributors. MIT License.
+
+#import "LCUpdaterUIInternal.h"
+
+#pragma mark - Downloads page (1.5.17)
+
+/// Compact right-side text for the Settings Downloads row: just the
+/// stored size ("5 MB"), prefixed by active counts when present
+/// ("下载中 1 · 5 MB"); "暂无下载" when empty.
+NSString *LCUpdaterDownloadsCompactSummary(void) {
+    LCUpdaterAppDownloadManager *manager = [LCUpdaterAppDownloadManager sharedManager];
+    NSUInteger downloading = 0;
+    NSUInteger paused = 0;
+    for (LCUpdaterAppDownload *download in [manager allDownloads]) {
+        if (download.state == LCUpdaterAppDownloadStateDownloading) {
+            downloading++;
+        } else if (download.state == LCUpdaterAppDownloadStatePaused) {
+            paused++;
+        }
+    }
+    NSMutableArray<NSString *> *parts = [NSMutableArray array];
+    if (downloading > 0) {
+        [parts addObject:LCLocalizedFormat(@"Downloading: %lu", (unsigned long)downloading)];
+    }
+    if (paused > 0) {
+        [parts addObject:LCLocalizedFormat(@"Paused: %lu", (unsigned long)paused)];
+    }
+    int64_t total = [manager totalArchivedBytes];
+    NSString *stored = LCFormatSize(@(total));
+    if (stored.length && total > 0) {
+        [parts addObject:stored];
+    }
+    if (parts.count == 0) {
+        return LCLocalized(@"No Downloads");
+    }
+    return [parts componentsJoinedByString:@" · "];
+}
+
+/// In-progress download row: name + version, status line, progress bar,
+/// and two small text buttons (pause/resume + cancel/retry). These are
+/// not the 68x30 install/update pills — those stay on install rows only.
+@interface LCUpdaterDownloadCell : UITableViewCell
+@property (nonatomic, strong) UILabel *titleLabel;
+@property (nonatomic, strong) UILabel *statusLabel;
+@property (nonatomic, strong) UIProgressView *progressView;
+@property (nonatomic, strong) NSLayoutConstraint *progressHeight;
+@property (nonatomic, strong) UIButton *primaryButton;
+@property (nonatomic, strong) UIButton *secondaryButton;
+@property (nonatomic, copy) void (^primaryHandler)(void);
+@property (nonatomic, copy) void (^secondaryHandler)(void);
+/// Returns YES when the row's automatic height may have changed
+/// (progress bar shown/hidden, status/title text changed), so the
+/// table can recalculate heights after in-place progress ticks.
+- (BOOL)configureWithDownload:(LCUpdaterAppDownload *)download;
+@end
+
+@implementation LCUpdaterDownloadCell {
+    __weak LCUpdaterAppDownload *_representedDownload;
+    float _shownProgress;
+}
+- (instancetype)initWithStyle:(UITableViewCellStyle)style reuseIdentifier:(NSString *)reuseIdentifier {
+    self = [super initWithStyle:style reuseIdentifier:reuseIdentifier];
+    if (self) {
+        self.selectionStyle = UITableViewCellSelectionStyleNone;
+        self.backgroundColor = [UIColor secondarySystemGroupedBackgroundColor];
+        _titleLabel = [[UILabel alloc] init];
+        _titleLabel.font = LCScaledFont(16, UIFontWeightSemibold);
+        _titleLabel.numberOfLines = 2;
+        _titleLabel.textColor = [UIColor labelColor];
+        _titleLabel.adjustsFontForContentSizeCategory = YES;
+        _titleLabel.translatesAutoresizingMaskIntoConstraints = NO;
+        _statusLabel = [[UILabel alloc] init];
+        _statusLabel.font = LCScaledFont(13, UIFontWeightRegular);
+        _statusLabel.textColor = [UIColor secondaryLabelColor];
+        _statusLabel.numberOfLines = 2;
+        _statusLabel.adjustsFontForContentSizeCategory = YES;
+        _statusLabel.translatesAutoresizingMaskIntoConstraints = NO;
+        _progressView = [[UIProgressView alloc] initWithProgressViewStyle:UIProgressViewStyleDefault];
+        _progressView.translatesAutoresizingMaskIntoConstraints = NO;
+        _primaryButton = [LCUpdaterExpandedHitButton buttonWithType:UIButtonTypeSystem];
+        _primaryButton.titleLabel.font = LCScaledFont(14, UIFontWeightSemibold);
+        _primaryButton.translatesAutoresizingMaskIntoConstraints = NO;
+        [_primaryButton addTarget:self action:@selector(handlePrimary) forControlEvents:UIControlEventTouchUpInside];
+        _secondaryButton = [LCUpdaterExpandedHitButton buttonWithType:UIButtonTypeSystem];
+        _secondaryButton.titleLabel.font = LCScaledFont(14, UIFontWeightRegular);
+        [_secondaryButton setTitleColor:[UIColor systemRedColor] forState:UIControlStateNormal];
+        _secondaryButton.translatesAutoresizingMaskIntoConstraints = NO;
+        [_secondaryButton addTarget:self action:@selector(handleSecondary) forControlEvents:UIControlEventTouchUpInside];
+        [_primaryButton.heightAnchor constraintGreaterThanOrEqualToConstant:32].active = YES;
+        [_secondaryButton.heightAnchor constraintGreaterThanOrEqualToConstant:32].active = YES;
+        _progressHeight = [_progressView.heightAnchor constraintEqualToConstant:6];
+        _progressView.progressTintColor = [UIColor systemBlueColor];
+        _progressView.trackTintColor = [[UIColor systemBlueColor] colorWithAlphaComponent:0.15];
+        _progressView.layer.cornerRadius = 3;
+        _progressView.clipsToBounds = YES;
+        _progressHeight.active = YES;
+        UIStackView *buttons = [[UIStackView alloc] initWithArrangedSubviews:@[_primaryButton, _secondaryButton]];
+        buttons.axis = UILayoutConstraintAxisHorizontal;
+        buttons.spacing = 16;
+        buttons.translatesAutoresizingMaskIntoConstraints = NO;
+        [self.contentView addSubview:_titleLabel];
+        [self.contentView addSubview:_statusLabel];
+        [self.contentView addSubview:_progressView];
+        [self.contentView addSubview:buttons];
+        [NSLayoutConstraint activateConstraints:@[
+            [_titleLabel.leadingAnchor constraintEqualToAnchor:self.contentView.leadingAnchor constant:kCellMargin],
+            [_titleLabel.topAnchor constraintEqualToAnchor:self.contentView.topAnchor constant:kCellPaddingY],
+            [_titleLabel.trailingAnchor constraintEqualToAnchor:self.contentView.trailingAnchor constant:-kCellMargin],
+            [_statusLabel.leadingAnchor constraintEqualToAnchor:self.contentView.leadingAnchor constant:kCellMargin],
+            [_statusLabel.trailingAnchor constraintEqualToAnchor:self.contentView.trailingAnchor constant:-kCellMargin],
+            [_statusLabel.topAnchor constraintEqualToAnchor:_titleLabel.bottomAnchor constant:4],
+            [_progressView.leadingAnchor constraintEqualToAnchor:self.contentView.leadingAnchor constant:kCellMargin],
+            [_progressView.trailingAnchor constraintEqualToAnchor:self.contentView.trailingAnchor constant:-kCellMargin],
+            [_progressView.topAnchor constraintEqualToAnchor:_statusLabel.bottomAnchor constant:8],
+            [buttons.leadingAnchor constraintEqualToAnchor:self.contentView.leadingAnchor constant:kCellMargin],
+            [buttons.topAnchor constraintEqualToAnchor:_progressView.bottomAnchor constant:8],
+            [buttons.bottomAnchor constraintEqualToAnchor:self.contentView.bottomAnchor constant:-kCellPaddingY]
+        ]];
+    }
+    return self;
+}
+- (void)handlePrimary {
+    if (self.primaryHandler) { self.primaryHandler(); }
+}
+- (void)handleSecondary {
+    if (self.secondaryHandler) { self.secondaryHandler(); }
+}
+- (void)prepareForReuse {
+    [super prepareForReuse];
+    self.primaryHandler = nil;
+    self.secondaryHandler = nil;
+    _representedDownload = nil;
+    _shownProgress = 0;
+    // No animation into the next row's value: a reused cell used to
+    // sweep the bar from 0 (or the previous download's value) on
+    // every reload.
+    [self.progressView.layer removeAllAnimations];
+    [self.progressView setProgress:0 animated:NO];
+    self.primaryButton.accessibilityLabel = nil;
+    self.secondaryButton.accessibilityLabel = nil;
+    self.accessibilityLabel = nil;
+}
+- (BOOL)configureWithDownload:(LCUpdaterAppDownload *)download {
+    BOOL sameDownload = _representedDownload == download;
+    NSString *oldTitle = self.titleLabel.text;
+    NSString *oldStatus = self.statusLabel.text;
+    BOOL oldProgressHidden = self.progressView.hidden;
+    CGFloat oldProgressHeight = self.progressHeight.constant;
+    if (!sameDownload) {
+        // A different download in this cell (reuse without
+        // prepareForReuse, or an in-place swap) must never
+        // inherit the previous bar value or its animation.
+        [self.progressView.layer removeAllAnimations];
+        [self.progressView setProgress:0 animated:NO];
+        _shownProgress = 0;
+    }
+    _representedDownload = download;
+    self.titleLabel.text = download.version.length
+        ? [NSString stringWithFormat:@"%@ %@", download.appName, download.version]
+        : download.appName;
+    // Buttons repeat on every row ("Pause"/"Cancel"); VoiceOver
+    // needs which app/version each one acts on.
+    NSString *context = self.titleLabel.text ?: @"";
+    self.secondaryButton.accessibilityLabel =
+        LCLocalizedFormat(@"Cancel download of %@", context);
+    switch (download.state) {
+        case LCUpdaterAppDownloadStateDownloading: {
+            self.statusLabel.text = LCUpdaterDownloadProgressText(download);
+            self.progressView.hidden = download.progress < 0;
+            self.progressHeight.constant = download.progress < 0 ? 0 : 6;
+            {
+                float value = (float)MAX(0, download.progress);
+                // Animate only a genuine in-place tick of the same
+                // download; first configure / reuse / state change
+                // sets the value directly (no re-animation).
+                BOOL animate = sameDownload && value > _shownProgress &&
+                    download.state == LCUpdaterAppDownloadStateDownloading;
+                [self.progressView setProgress:value animated:animate];
+                _shownProgress = value;
+            }
+            self.progressView.accessibilityValue = download.progress >= 0 ? [NSString stringWithFormat:@"%ld%%", (long)lround(download.progress * 100)] : nil;
+            [self.primaryButton setTitle:LCLocalized(@"Pause") forState:UIControlStateNormal];
+            self.primaryButton.accessibilityLabel =
+                LCLocalizedFormat(@"Pause %@", context);
+            [self.secondaryButton setTitle:LCLocalized(@"Cancel") forState:UIControlStateNormal];
+            break;
+        }
+        case LCUpdaterAppDownloadStatePaused: {
+            // Unknown total (expectedBytes <= 0) must not render as
+            // "x / 0 bytes"; show just what was received, if anything.
+            NSString *received = download.receivedBytes > 0
+                ? LCFormatSize(@(download.receivedBytes)) : nil;
+            NSString *expected = download.expectedBytes > 0
+                ? LCFormatSize(@(download.expectedBytes)) : nil;
+            self.statusLabel.text = (received.length && expected.length)
+                ? LCLocalizedFormat(@"Paused · %@ / %@", received, expected)
+                : (received.length
+                    ? LCLocalizedFormat(@"Paused · %@", received)
+                    : LCLocalized(@"Paused"));
+            self.progressView.hidden = download.progress < 0;
+            self.progressHeight.constant = download.progress < 0 ? 0 : 6;
+            {
+                float value = (float)MAX(0, download.progress);
+                // Animate only a genuine in-place tick of the same
+                // download; first configure / reuse / state change
+                // sets the value directly (no re-animation).
+                BOOL animate = sameDownload && value > _shownProgress &&
+                    download.state == LCUpdaterAppDownloadStateDownloading;
+                [self.progressView setProgress:value animated:animate];
+                _shownProgress = value;
+            }
+            self.progressView.accessibilityValue = download.progress >= 0 ? [NSString stringWithFormat:@"%ld%%", (long)lround(download.progress * 100)] : nil;
+            [self.primaryButton setTitle:LCLocalized(@"Resume") forState:UIControlStateNormal];
+            self.primaryButton.accessibilityLabel =
+                LCLocalizedFormat(@"Resume %@", context);
+            [self.secondaryButton setTitle:LCLocalized(@"Cancel") forState:UIControlStateNormal];
+            break;
+        }
+        case LCUpdaterAppDownloadStateFailed: {
+            self.statusLabel.text = download.errorMessage.length
+                ? LCLocalizedFormat(@"Download failed: %@", download.errorMessage)
+                : LCLocalized(@"Download Failed");
+            self.progressView.hidden = YES;
+            self.progressHeight.constant = 0;
+            [self.progressView.layer removeAllAnimations];
+            [self.progressView setProgress:0 animated:NO];
+            [self.primaryButton setTitle:LCLocalized(@"Retry") forState:UIControlStateNormal];
+            self.primaryButton.accessibilityLabel =
+                LCLocalizedFormat(@"Retry %@", context);
+            [self.secondaryButton setTitle:LCLocalized(@"Cancel") forState:UIControlStateNormal];
+            break;
+        }
+        default: {
+            self.statusLabel.text = nil;
+            self.progressView.hidden = YES;
+            self.progressHeight.constant = 0;
+            [self.progressView.layer removeAllAnimations];
+            [self.progressView setProgress:0 animated:NO];
+            [self.primaryButton setTitle:@"" forState:UIControlStateNormal];
+            [self.secondaryButton setTitle:@"" forState:UIControlStateNormal];
+            self.primaryButton.accessibilityLabel = nil;
+            self.secondaryButton.accessibilityLabel = nil;
+            break;
+        }
+    }
+    if (download.state == LCUpdaterAppDownloadStateFailed ||
+        download.progress < 0) {
+        _shownProgress = 0;
+    }
+    return ![oldTitle isEqualToString:self.titleLabel.text ?: @""] ||
+        ![oldStatus isEqualToString:self.statusLabel.text ?: @""] ||
+        oldProgressHidden != self.progressView.hidden ||
+        fabs(oldProgressHeight - self.progressHeight.constant) > 0.5;
+}
+@end
+
+static UIViewController *LCUpdaterPluginPresentableController(UIViewController *preferred) {
+    if (!preferred) {
+        return nil;
+    }
+    UIViewController *root = preferred.tabBarController ?: preferred.navigationController ?: preferred;
+    if (!root.isViewLoaded || !root.view.window) {
+        return nil;
+    }
+    if ([root isKindOfClass:[UITabBarController class]]) {
+        UIViewController *selected = ((UITabBarController *)root).selectedViewController;
+        UINavigationController *nav = [selected isKindOfClass:[UINavigationController class]]
+            ? (UINavigationController *)selected
+            : selected.navigationController;
+        return nav.topViewController ?: selected;
+    }
+    if ([root isKindOfClass:[UINavigationController class]]) {
+        return ((UINavigationController *)root).topViewController;
+    }
+    return root;
+}
+
+static void LCUpdaterPresentAlertRetrying(UIViewController *preferred,
+                                          UIAlertController *alert,
+                                          NSUInteger attempt) {
+    UIViewController *presenter = LCUpdaterPluginPresentableController(preferred);
+    if (!presenter) {
+        LCUpdaterLog(@"Delete result alert skipped (plugin UI is no longer visible)");
+        return;
+    }
+    if (presenter.presentedViewController &&
+        !presenter.presentedViewController.isBeingDismissed &&
+        attempt < 3) {
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.15 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+            LCUpdaterPresentAlertRetrying(preferred, alert, attempt + 1);
+        });
+        return;
+    }
+    if (presenter.presentedViewController) {
+        LCUpdaterLog(@"Delete result alert skipped (another modal is presented)");
+        return;
+    }
+    [presenter presentViewController:alert animated:YES completion:nil];
+}
+
+static void LCUpdaterPresentAlertFromController(UIViewController *preferred, UIAlertController *alert) {
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.15 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        LCUpdaterPresentAlertRetrying(preferred, alert, 0);
+    });
+}
+
+
+/// Install (or roll back to) an archived IPA through the existing
+/// confirm flow: backup status first, verify, then the same
+/// file:// handoff as a fresh download. LiveContainer does the
+/// replace and shows its own replace dialog; the plugin never
+/// swaps .app folders itself. A rollback is an explicit older
+/// install only — it never touches the update badge or the app's
+/// ignore state. Before the confirm sheet, the archived copy of
+/// the currently installed version (when one exists, and is not
+/// the file being installed) is designated the protected
+/// pre-update backup, so rolling back can itself be undone;
+/// cancelling releases that protection.
+void LCUpdaterInstallArchivedIPA(
+    UIViewController *host, LCUpdaterArchivedIPA *archived,
+    NSString * _Nullable installedVersion,
+    NSString * _Nullable installedBuild,
+    UIImage * _Nullable installedIcon,
+    void (^ _Nullable onArchivesChanged)(void)) {
+    if (!host || !archived.filePath.length) {
+        return;
+    }
+    LCUpdaterAppDownloadManager *manager =
+        [LCUpdaterAppDownloadManager sharedManager];
+    BOOL rollback = [manager isRollbackArchive:archived
+                              installedVersion:installedVersion
+                                installedBuild:installedBuild];
+    NSString *backupPath = nil;
+    NSString *backupDesignation = nil;
+    NSString *backupStatus = nil;
+    BOOL backupWarning = NO;
+    NSString *archivedCleanVersion = nil;
+    LCUpdaterSplitArchiveVersion(archived.version,
+                                 &archivedCleanVersion, NULL);
+    // Whether this install replaces the installed version is
+    // judged by the IPA's actual internal version when known,
+    // not its declared tag (#32): a tag equal to the installed
+    // version can still carry an older IPA whose install needs
+    // the backup guard. The declared version still rides the
+    // confirm/handoff for alias recording below.
+    NSString *effectiveTargetVersion =
+        archived.actualVersion.length
+            ? archived.actualVersion
+            : (archivedCleanVersion ?: archived.version);
+    NSString *effectiveTargetBuild =
+        archived.actualVersion.length
+            ? archived.actualBuild : archived.buildVersion;
+    if (LCUpdaterInstallReplacesInstalledVersionBuild(
+            installedVersion, installedBuild,
+            effectiveTargetVersion,
+            effectiveTargetBuild)) {
+        BOOL backupProtected = NO;
+        LCUpdaterArchivedIPA *backup =
+            [manager preparePreUpdateBackupForBundleIdentifier:
+                         archived.actualBundleIdentifier.length
+                             ? archived.actualBundleIdentifier
+                             : archived.bundleIdentifier
+                                                currentVersion:
+                                                    installedVersion
+                                                  currentBuild:
+                                                    installedBuild
+                                                 targetVersion:
+                                                     effectiveTargetVersion
+                                                   targetBuild:
+                                                     effectiveTargetBuild
+                                                 excludingPath:
+                                                     archived.filePath
+                                                  outProtected:
+                                                      &backupProtected
+                                              outDesignation:
+                                                  &backupDesignation];
+        backupPath = backupProtected ? backup.filePath : nil;
+        if (!backupProtected) {
+            backupDesignation = nil;
+        }
+        backupStatus = LCUpdaterBackupStatusText(
+            backup, backupProtected, installedVersion, &backupWarning);
+    }
+    NSURL *fileURL = [NSURL fileURLWithPath:archived.filePath];
+    __weak UIViewController *weakHost = host;
+    NSDictionary *archiveEntry =
+        [manager archiveIndexEntryForFileName:archived.fileName];
+    // Ordinary Downloads install warns on bundle/version/size
+    // mismatch (declared vs actual on the card) and hands off
+    // with the actual bundle ID; rollback/backup-guarded stays
+    // strict for bundle/unreadable/direction inversion, while
+    // a version tag mismatch only warns. Recorded actual
+    // size/SHA verification below is integrity and stays
+    // strict.
+    // Archived-path intent is the IPA's ACTUAL identity: the
+    // expected bundle and the confirm's declared version/build
+    // are the actual ones, so a tag crossing the installed
+    // version cannot direction-invert-block a rollback/
+    // reinstall whose actual direction was already judged
+    // above, and a declared nil/synthetic bundle cannot
+    // strict-block the legit actual bundle. The declared tag
+    // still rides the handoff below for alias recording, and
+    // the sheet still shows it as the target version.
+    LCUpdaterConfirmInstall(host, archived.appName, installedVersion,
+        archived.version, nil, nil,
+        rollback ? LCLocalized(@"Roll Back") : LCLocalized(@"Install"),
+        nil, installedIcon, archived.filePath,
+        LCUpdaterEffectiveArchiveBundleIdentifier(
+            archived.actualBundleIdentifier,
+            archived.bundleIdentifier),
+        backupStatus, backupWarning,
+        effectiveTargetVersion, effectiveTargetBuild,
+        LCSafeNumber(archiveEntry[@"declaredSize"]),
+        rollback || backupPath.length > 0, installedBuild,
+        ^(NSString *actualBundleIdentifier) {
+        // Hold our own pin through the async SHA verify: the
+        // confirm sheet releases its pin as soon as this
+        // handler returns, and no handoff exists yet — a
+        // keep-0 prune in that window deleted the IPA being
+        // verified. Released once the handoff is registered
+        // (synchronous) or verification fails.
+        [manager beginConfirmPresentingForArchiveAtPath:
+            archived.filePath];
+        void (^releaseVerifyPin)(void) = ^{
+            [manager endConfirmPresentingForArchiveAtPath:
+                archived.filePath];
+        };
+        UIViewController *controller = weakHost;
+        if (!controller) {
+            releaseVerifyPin();
+            [manager releasePreUpdateBackupAtPath:backupPath designation:backupDesignation];
+            return;
+        }
+        NSDictionary *entry = archiveEntry;
+        NSString *handoffBundle = actualBundleIdentifier.length
+            ? actualBundleIdentifier
+            : (LCUpdaterEffectiveArchiveBundleIdentifier(
+                   archived.actualBundleIdentifier,
+                   archived.bundleIdentifier).length
+                   ? LCUpdaterEffectiveArchiveBundleIdentifier(
+                         archived.actualBundleIdentifier,
+                         archived.bundleIdentifier)
+                   : LCSafeString(entry[@"bundleIdentifier"]));
+        NSNumber *expectedSize = LCSafeNumber(entry[@"actualSize"])
+            ?: LCSafeNumber(entry[@"size"]);
+        NSString *expectedSHA = LCSafeString(entry[@"actualSHA256"])
+            ?: LCSafeString(entry[@"sha256"]);
+        [manager verifyArchivedFileAtPath:archived.filePath
+                             expectedSize:expectedSize
+                           expectedSHA256:expectedSHA
+                               completion:^(BOOL valid) {
+            UIViewController *strongController = weakHost;
+            if (!strongController) {
+                releaseVerifyPin();
+                [manager releasePreUpdateBackupAtPath:backupPath designation:backupDesignation];
+                return;
+            }
+            if (valid) {
+                // Alias facts from the archive index: source
+                // key + declared version/build + asset identity
+                // persisted at commit. Archives committed before
+                // that derive the source key from the canonical
+                // source URL and the asset from the canonical
+                // download URL, so a Downloads reinstall still
+                // records the alias.
+                NSString *entryDeclaredVersion =
+                    LCSafeString(entry[@"declaredVersion"]);
+                NSString *entryDeclaredBuild =
+                    LCSafeString(entry[@"declaredBuild"]);
+                [manager beginInstallHandoffForPath:archived.filePath
+                                   bundleIdentifier:handoffBundle
+                                      targetVersion:
+                                          entryDeclaredVersion.length
+                                              ? entryDeclaredVersion
+                                              : (archivedCleanVersion
+                                                     ?: archived.version)
+                                        targetBuild:
+                                          entryDeclaredBuild.length
+                                              ? entryDeclaredBuild
+                                              : archived.buildVersion
+                                          sourceKey:
+                                              LCSafeString(entry[@"sourceKey"])
+                                                  ?: LCUpdaterSourceKeyFromCanonicalSourceURL(
+                                                         LCSafeString(entry[@"canonicalSourceURL"]))
+                                           assetKey:
+                                              LCSafeString(entry[@"assetKey"])
+                                                  ?: LCSafeString(entry[@"canonicalDownloadURL"])
+                                         backupPath:backupPath
+                                  backupDesignation:backupDesignation];
+                releaseVerifyPin();
+                LCUpdaterLog(@"Install handoff (archived%@): %@ %@ -> %@",
+                             rollback ? @", rollback" : @"",
+                             archived.appName, archived.version,
+                             archived.filePath);
+                // Badge poll target is the actual internal
+                // version (effectiveTargetVersion), never the
+                // declared tag it may differ from (#32).
+                LCDismissAndInstall(strongController, fileURL,
+                                    handoffBundle,
+                                    effectiveTargetVersion,
+                                    effectiveTargetBuild);
+                return;
+            }
+            // S1: the archived file no longer matches its download
+            // record — delete it and say so instead of installing it.
+            releaseVerifyPin();
+            [manager releasePreUpdateBackupAtPath:backupPath designation:backupDesignation];
+            LCUpdaterLog(@"Archived IPA failed verification, deleting: %@",
+                         archived.filePath);
+            [manager deleteArchivedFileAtPath:archived.filePath
+                                  completion:^(NSError *deleteError) {
+                UIViewController *reloadController = weakHost;
+                if (onArchivesChanged) {
+                    onArchivesChanged();
+                }
+                if (reloadController) {
+                    NSString *message = deleteError
+                        ? LCLocalizedFormat(@"This IPA no longer matches its download record, and it could not be deleted: %@", LCUpdaterLocalizedErrorMessage(deleteError))
+                        : LCLocalized(@"This IPA file no longer matches its download record. It has been deleted; please download it again.");
+                    UIAlertController *damaged = [UIAlertController
+                        alertControllerWithTitle:LCLocalized(@"Downloaded File Damaged")
+                                         message:message
+                                  preferredStyle:UIAlertControllerStyleAlert];
+                    [damaged addAction:[UIAlertAction
+                        actionWithTitle:LCLocalized(@"OK")
+                                  style:UIAlertActionStyleDefault
+                                handler:nil]];
+                    LCUpdaterPresentAlertFromController(reloadController,
+                                                        damaged);
+                }
+            }];
+        }];
+    }, ^{
+        [manager releasePreUpdateBackupAtPath:backupPath designation:backupDesignation];
+    });
+}
+
+
+@implementation LCUpdaterDownloadsViewController {
+    NSArray<LCUpdaterAppDownload *> *_downloads;
+    NSArray<LCUpdaterArchivedIPA *> *_archives;
+    NSMutableSet<NSString *> *_deletingPaths;
+    /// Structural change arrived while reload was blocked
+    /// (modal presented / delete in flight): reload trailing
+    /// once unblocked instead of dropping it.
+    BOOL _downloadsDirty;
+    BOOL _trailingReloadScheduled;
+    NSDictionary<NSString *, NSString *> *_installedVersionsByBundle;
+    NSDictionary<NSString *, NSString *> *_installedBuildsByBundle;
+}
+- (void)viewDidLoad {
+    [super viewDidLoad];
+    _deletingPaths = [NSMutableSet set];
+    self.title = LCLocalized(@"Download Manager");
+    self.view.backgroundColor = [UIColor systemGroupedBackgroundColor];
+    [self.tableView registerClass:[LCUpdaterDownloadCell class] forCellReuseIdentifier:@"download"];
+    [self.tableView registerClass:[LCUpdaterAppCell class] forCellReuseIdentifier:@"app"];
+    [self.tableView registerClass:[LCUpdaterEmptyCell class] forCellReuseIdentifier:@"empty"];
+    self.tableView.rowHeight = UITableViewAutomaticDimension;
+    self.tableView.estimatedRowHeight = 88;
+    [self reloadFromManager];
+    [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(downloadsDidChange:) name:LCUpdaterAppDownloadsDidChangeNotification object:nil];
+}
+- (void)dealloc {
+    [[NSNotificationCenter defaultCenter] removeObserver:self];
+}
+- (void)viewWillAppear:(BOOL)animated {
+    [super viewWillAppear:animated];
+    _downloadsDirty = NO;
+    [[LCUpdaterAppDownloadManager sharedManager] reconcileInstallHandoffs];
+    [self reloadFromManager];
+}
+- (BOOL)downloadsReloadBlocked {
+    return self.presentedViewController != nil ||
+        _deletingPaths.count > 0;
+}
+- (void)scheduleTrailingDownloadsReload {
+    if (_trailingReloadScheduled) return;
+    _trailingReloadScheduled = YES;
+    __weak typeof(self) weakSelf = self;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW,
+                                 (int64_t)(0.5 * NSEC_PER_SEC)),
+                   dispatch_get_main_queue(), ^{
+        LCUpdaterDownloadsViewController *controller = weakSelf;
+        if (!controller) return;
+        controller->_trailingReloadScheduled = NO;
+        if (!controller->_downloadsDirty) return;
+        if ([controller downloadsReloadBlocked]) {
+            [controller scheduleTrailingDownloadsReload];
+            return;
+        }
+        controller->_downloadsDirty = NO;
+        [controller reloadFromManager];
+    });
+}
+- (void)bindHandlersForDownloadCell:(LCUpdaterDownloadCell *)cell
+                           download:(LCUpdaterAppDownload *)download {
+    __weak typeof(self) weakSelf = self;
+    cell.primaryHandler = ^{
+        LCUpdaterDownloadsViewController *controller = weakSelf;
+        if (!controller) {
+            return;
+        }
+        LCUpdaterAppDownloadManager *manager = [LCUpdaterAppDownloadManager sharedManager];
+        if (download.state == LCUpdaterAppDownloadStateDownloading) {
+            [manager pauseDownload:download];
+        } else {
+            [manager resumeDownload:download];
+        }
+        [controller reloadFromManager];
+    };
+    cell.secondaryHandler = ^{
+        LCUpdaterDownloadsViewController *controller = weakSelf;
+        if (!controller) {
+            return;
+        }
+        [[LCUpdaterAppDownloadManager sharedManager] cancelDownload:download];
+        [controller reloadFromManager];
+    };
+}
+- (void)downloadsDidChange:(NSNotification *)note {
+    if (!self.isViewLoaded) return;
+    LCUpdaterAppDownloadManager *manager = [LCUpdaterAppDownloadManager sharedManager];
+    NSArray<LCUpdaterAppDownload *> *downloads = [manager allDownloads];
+    // Progress ticks only: update visible cells in place, no
+    // reload churn. A structural post (archive auto-deleted
+    // after a keep-0 install, pruned, backup flag changed)
+    // must reload archives even when the downloads list is
+    // unchanged — an unrelated paused/failed download still
+    // listed otherwise kept the deleted IPA's row on screen.
+    BOOL progressOnly =
+        [note.userInfo[LCUpdaterAppDownloadsProgressKey] boolValue];
+    // Same count is not enough — a finished download replaced by a new
+    // one (or a reorder) keeps the count but changes which download a
+    // row shows; reconfiguring in place would leave the cell's button
+    // handlers capturing the old download. Reload then.
+    BOOL sameIdentityAndOrder = downloads.count == _downloads.count;
+    if (sameIdentityAndOrder) {
+        for (NSUInteger i = 0; i < downloads.count; i++) {
+            if (downloads[i] != _downloads[i]) {
+                sameIdentityAndOrder = NO;
+                break;
+            }
+        }
+    }
+    LCUpdaterDownloadsReloadDecision decision =
+        LCUpdaterDownloadsReloadDecisionFor(
+            progressOnly && sameIdentityAndOrder,
+            [self downloadsReloadBlocked]);
+    if (decision == LCUpdaterDownloadsReloadIgnoreProgress &&
+        downloads.count > 0) {
+        _downloads = downloads;
+        BOOL heightChanged = NO;
+        for (UITableViewCell *cell in self.tableView.visibleCells) {
+            NSIndexPath *ip = [self.tableView indexPathForCell:cell];
+            if (ip && ip.section == 0 && ip.row < (NSInteger)_downloads.count &&
+                [cell isKindOfClass:[LCUpdaterDownloadCell class]]) {
+                LCUpdaterDownloadCell *downloadCell = (LCUpdaterDownloadCell *)cell;
+                LCUpdaterAppDownload *download = _downloads[(NSUInteger)ip.row];
+                if ([downloadCell configureWithDownload:download]) {
+                    heightChanged = YES;
+                }
+                [self bindHandlersForDownloadCell:downloadCell download:download];
+            }
+        }
+        if (heightChanged) {
+            // Automatic-dimension rows keep their cached height until
+            // told otherwise; a status line wrapping to two lines or
+            // the progress bar appearing used to clip/jump. Recalc
+            // without animation so progress ticks don't bounce rows.
+            [UIView performWithoutAnimation:^{
+                [self.tableView beginUpdates];
+                [self.tableView endUpdates];
+            }];
+        }
+        return;
+    }
+    if (decision == LCUpdaterDownloadsReloadMarkDirty) {
+        _downloadsDirty = YES;
+        [self scheduleTrailingDownloadsReload];
+        return;
+    }
+    _downloadsDirty = NO;
+    [self reloadFromManager];
+}
+- (void)reloadFromManager {
+    LCUpdaterAppDownloadManager *manager = [LCUpdaterAppDownloadManager sharedManager];
+    _downloads = [manager allDownloads];
+    _archives = [manager archivedIPAs];
+    NSMutableDictionary<NSString *, NSString *> *installed =
+        [NSMutableDictionary dictionary];
+    NSMutableDictionary<NSString *, NSString *> *installedBuilds =
+        [NSMutableDictionary dictionary];
+    for (LCInstalledApp *app in
+         [LCUpdaterService sharedService].latestSnapshot.installedApps
+             ?: @[]) {
+        if (app.bundleIdentifier.length && app.version.length) {
+            installed[app.bundleIdentifier.lowercaseString] = app.version;
+            if (app.buildVersion.length) {
+                installedBuilds[app.bundleIdentifier.lowercaseString] =
+                    app.buildVersion;
+            }
+        }
+    }
+    _installedVersionsByBundle = installed;
+    _installedBuildsByBundle = installedBuilds;
+    [self.tableView reloadData];
+}
+- (NSInteger)numberOfSectionsInTableView:(UITableView *)tableView {
+    // 0: in progress, 1: archived, 2: clear all (only when archives exist).
+    return _archives.count > 0 ? 3 : 2;
+}
+- (NSInteger)tableView:(UITableView *)tableView numberOfRowsInSection:(NSInteger)section {
+    if (section == 0) {
+        return MAX(1, (NSInteger)_downloads.count);
+    }
+    if (section == 1) {
+        return MAX(1, (NSInteger)_archives.count);
+    }
+    return 1;
+}
+- (NSString *)tableView:(UITableView *)tableView titleForHeaderInSection:(NSInteger)section {
+    if (section == 0) {
+        return LCLocalized(@"In Progress");
+    }
+    if (section == 1) {
+        return LCLocalized(@"Downloaded");
+    }
+    return nil;
+}
+- (NSString *)tableView:(UITableView *)tableView titleForFooterInSection:(NSInteger)section {
+    if (section == 1 && _archives.count > 0) {
+        int64_t total = [[LCUpdaterAppDownloadManager sharedManager] totalArchivedBytes];
+        NSString *size = LCFormatSize(@(total));
+        if (size.length) {
+            NSUInteger keep = LCUpdaterAppArchiveKeepCount();
+            if (keep == 0) {
+                return LCLocalizedFormat(@"Total: %@ · 2 GB cap", size);
+            }
+            return LCLocalizedFormat(@"Total: %@ · Keep %lu per app · 2 GB cap", size, (unsigned long)keep);
+        }
+    }
+    return nil;
+}
+- (UITableViewCell *)tableView:(UITableView *)tableView cellForRowAtIndexPath:(NSIndexPath *)indexPath {
+    if (indexPath.section == 0) {
+        if (_downloads.count == 0) {
+            LCUpdaterEmptyCell *empty = [tableView dequeueReusableCellWithIdentifier:@"empty" forIndexPath:indexPath];
+            [empty configureSymbol:@"arrow.down.circle" title:LCLocalized(@"No downloads in progress") detail:nil actionTitle:nil];
+            return empty;
+        }
+        LCUpdaterDownloadCell *cell = [tableView dequeueReusableCellWithIdentifier:@"download" forIndexPath:indexPath];
+        LCUpdaterAppDownload *download = _downloads[indexPath.row];
+        [cell configureWithDownload:download];
+        [self bindHandlersForDownloadCell:cell download:download];
+        return cell;
+    }
+    if (indexPath.section == 1) {
+        if (_archives.count == 0) {
+            LCUpdaterEmptyCell *empty = [tableView dequeueReusableCellWithIdentifier:@"empty" forIndexPath:indexPath];
+            [empty configureSymbol:@"tray.and.arrow.down" title:LCLocalized(@"No Downloaded IPAs") detail:nil actionTitle:nil];
+            return empty;
+        }
+        LCUpdaterAppCell *cell = [tableView dequeueReusableCellWithIdentifier:@"app" forIndexPath:indexPath];
+        LCUpdaterArchivedIPA *archived = _archives[indexPath.row];
+        NSString *effectiveBundle =
+            LCUpdaterEffectiveArchiveBundleIdentifier(
+                archived.actualBundleIdentifier,
+                archived.bundleIdentifier);
+        NSString *installedVersion = effectiveBundle.length
+            ? _installedVersionsByBundle[
+                  effectiveBundle.lowercaseString] : nil;
+        NSString *installedBuild = effectiveBundle.length
+            ? _installedBuildsByBundle[
+                  effectiveBundle.lowercaseString] : nil;
+        BOOL rollback = [[LCUpdaterAppDownloadManager sharedManager]
+            isRollbackArchive:archived
+             installedVersion:installedVersion
+               installedBuild:installedBuild];
+        NSString *displayVersion = archived.actualVersion.length
+            ? archived.actualVersion : archived.version;
+        [cell configureTitle:archived.appName
+                 versionFrom:nil
+                   versionTo:displayVersion
+               emphasizeNew:NO
+                  secondary:nil
+                     source:nil
+                actionTitle:rollback ? LCLocalized(@"Roll Back")
+                                     : LCLocalized(@"Install")
+                actionStyle:LCPillStylePrimary];
+        NSMutableArray<NSString *> *meta = [NSMutableArray array];
+        if (archived.preUpdateBackup) {
+            [meta addObject:LCLocalized(@"Pre-update backup")];
+        }
+        NSString *size = LCFormatSize(@(archived.size));
+        if (size.length) {
+            [meta addObject:size];
+        }
+        NSString *date = LCFormatDate(archived.modifiedDate);
+        if (date.length) {
+            [meta addObject:date];
+        }
+        if (archived.sourceLabel.length) {
+            [meta addObject:archived.sourceLabel];
+        }
+        [cell setMetaText:[meta componentsJoinedByString:@" · "]];
+        // Same app/version can be archived from several sources;
+        // the install button must say which source this copy is from.
+        [cell setActionAccessibilityLabel:rollback
+            ? (archived.sourceLabel.length
+                ? LCLocalizedFormat(@"Roll back %@ to %@ from %@",
+                                   archived.appName, displayVersion,
+                                   archived.sourceLabel)
+                : LCLocalizedFormat(@"Roll back %@ to %@",
+                                   archived.appName, displayVersion))
+            : (archived.sourceLabel.length
+                ? LCLocalizedFormat(@"Install %@ %@ from %@",
+                                   archived.appName, displayVersion,
+                                   archived.sourceLabel)
+                : LCLocalizedFormat(@"Install %@ %@", archived.appName,
+                                    archived.version))];
+        NSMutableArray<NSString *> *accessible =
+            [NSMutableArray arrayWithObject:
+                [NSString stringWithFormat:@"%@ %@", archived.appName,
+                                           displayVersion]];
+        [accessible addObjectsFromArray:meta];
+        cell.accessibilityLabel =
+            [accessible componentsJoinedByString:@", "];
+        __weak typeof(self) weakSelf = self;
+        cell.actionHandler = ^{
+            LCUpdaterDownloadsViewController *controller = weakSelf;
+            if (!controller) {
+                return;
+            }
+            [controller installArchivedIPA:archived];
+        };
+        return cell;
+    }
+    UITableViewCell *cell = [tableView dequeueReusableCellWithIdentifier:@"clear"];
+    if (!cell) {
+        cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleDefault reuseIdentifier:@"clear"];
+    }
+    cell.textLabel.text = LCLocalized(@"Clear All Downloads");
+    cell.textLabel.textColor = [UIColor systemRedColor];
+    cell.textLabel.font = LCScaledFont(16, UIFontWeightRegular);
+    cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
+    return cell;
+}
+- (BOOL)tableView:(UITableView *)tableView canEditRowAtIndexPath:(NSIndexPath *)indexPath {
+    // Swipe to delete an archived IPA (the in-progress rows have their
+    // own Cancel button; the Clear All row is not deletable).
+    return indexPath.section == 1 && _archives.count > 0;
+}
+- (void)tableView:(UITableView *)tableView commitEditingStyle:(UITableViewCellEditingStyle)editingStyle forRowAtIndexPath:(NSIndexPath *)indexPath {
+    if (editingStyle != UITableViewCellEditingStyleDelete || indexPath.section != 1 || indexPath.row >= (NSInteger)_archives.count) {
+        return;
+    }
+    LCUpdaterArchivedIPA *archived = _archives[indexPath.row];
+    [self deleteArchivedIPA:archived];
+}
+- (UISwipeActionsConfiguration *)tableView:(UITableView *)tableView trailingSwipeActionsConfigurationForRowAtIndexPath:(NSIndexPath *)indexPath {
+    if (indexPath.section != 1 || indexPath.row >= (NSInteger)_archives.count) {
+        return nil;
+    }
+    LCUpdaterArchivedIPA *archived = _archives[indexPath.row];
+    __weak typeof(self) weakSelf = self;
+    UIContextualAction *deleteAction = [UIContextualAction contextualActionWithStyle:UIContextualActionStyleDestructive
+        title:LCLocalized(@"Delete")
+        handler:^(__unused UIContextualAction *action, __unused UIView *sourceView, void (^completionHandler)(BOOL)) {
+            [weakSelf deleteArchivedIPA:archived];
+            completionHandler(YES);
+        }];
+    UIContextualAction *share = [UIContextualAction contextualActionWithStyle:UIContextualActionStyleNormal
+        title:LCLocalized(@"Share")
+        handler:^(__unused UIContextualAction *action, UIView *sourceView, void (^completionHandler)(BOOL)) {
+            [weakSelf shareArchivedIPA:archived sourceView:sourceView];
+            completionHandler(YES);
+        }];
+    share.backgroundColor = [UIColor systemBlueColor];
+    UISwipeActionsConfiguration *config =
+        [UISwipeActionsConfiguration configurationWithActions:@[deleteAction, share]];
+    config.performsFirstActionWithFullSwipe = NO;
+    return config;
+}
+- (UIContextMenuConfiguration *)tableView:(UITableView *)tableView contextMenuConfigurationForRowAtIndexPath:(NSIndexPath *)indexPath point:(CGPoint)point {
+    if (indexPath.section != 1 || indexPath.row >= (NSInteger)_archives.count) {
+        return nil;
+    }
+    LCUpdaterArchivedIPA *archived = _archives[indexPath.row];
+    __weak typeof(self) weakSelf = self;
+    return [UIContextMenuConfiguration configurationWithIdentifier:nil
+        previewProvider:nil
+        actionProvider:^UIMenu *(__unused NSArray<UIMenuElement *> *suggestedActions) {
+            UIAction *share = [UIAction actionWithTitle:LCLocalized(@"Share")
+                image:[UIImage systemImageNamed:@"square.and.arrow.up"]
+                identifier:nil
+                handler:^(__unused UIAction *action) {
+                    UITableViewCell *cell = [tableView cellForRowAtIndexPath:indexPath];
+                    [weakSelf shareArchivedIPA:archived sourceView:cell ?: tableView];
+                }];
+            UIAction *deleteAction = [UIAction actionWithTitle:LCLocalized(@"Delete")
+                image:[UIImage systemImageNamed:@"trash"]
+                identifier:nil
+                handler:^(__unused UIAction *action) {
+                    [weakSelf deleteArchivedIPA:archived];
+                }];
+            deleteAction.attributes = UIMenuElementAttributesDestructive;
+            return [UIMenu menuWithTitle:@"" children:@[share, deleteAction]];
+        }];
+}
+- (void)shareArchivedIPA:(LCUpdaterArchivedIPA *)archived sourceView:(UIView *)sourceView {
+    if (!archived.filePath.length ||
+        ![[NSFileManager defaultManager] fileExistsAtPath:archived.filePath]) {
+        return;
+    }
+    NSURL *fileURL = [NSURL fileURLWithPath:archived.filePath];
+    UIActivityViewController *activity =
+        [[UIActivityViewController alloc] initWithActivityItems:@[fileURL]
+                                          applicationActivities:nil];
+    activity.popoverPresentationController.sourceView = sourceView ?: self.view;
+    activity.popoverPresentationController.sourceRect =
+        (sourceView ?: self.view).bounds;
+    [self presentViewController:activity animated:YES completion:nil];
+}
+- (void)clearDeletingPath:(NSString *)path {
+    if (path.length) {
+        [_deletingPaths removeObject:path];
+    }
+}
+- (void)deleteArchivedIPA:(LCUpdaterArchivedIPA *)archived {
+    if (!archived.filePath.length || [_deletingPaths containsObject:archived.filePath]) {
+        return;
+    }
+    [_deletingPaths addObject:archived.filePath];
+    __weak typeof(self) weakSelf = self;
+    [[LCUpdaterAppDownloadManager sharedManager] deleteArchivedIPA:archived completion:^(NSError *error) {
+        LCUpdaterDownloadsViewController *controller = weakSelf;
+        if (!controller) {
+            return;
+        }
+        [controller clearDeletingPath:archived.filePath];
+        [controller reloadFromManager];
+        if (error) {
+            [controller presentArchiveDeleteError:error forArchived:archived];
+        }
+    }];
+}
+- (void)presentArchiveDeleteError:(NSError *)error forArchived:(LCUpdaterArchivedIPA *)archived {
+    UIAlertController *alert = [UIAlertController alertControllerWithTitle:LCLocalized(@"Unable to Delete IPA")
+                                                                   message:LCUpdaterLocalizedErrorMessage(error)
+                                                            preferredStyle:UIAlertControllerStyleAlert];
+    [alert addAction:[UIAlertAction actionWithTitle:LCLocalized(@"OK") style:UIAlertActionStyleDefault handler:nil]];
+    BOOL retryable = [error.domain isEqualToString:LCUpdaterAppDownloadsDeleteErrorDomain] &&
+        (error.code == LCUpdaterAppDownloadsDeleteErrorBusy || error.code == LCUpdaterAppDownloadsDeleteErrorFailed);
+    if (retryable && archived) {
+        __weak typeof(self) weakSelf = self;
+        [alert addAction:[UIAlertAction actionWithTitle:LCLocalized(@"Retry") style:UIAlertActionStyleDefault handler:^(__unused UIAlertAction *action) {
+            [weakSelf deleteArchivedIPA:archived];
+        }]];
+    }
+    LCUpdaterPresentAlertFromController(self, alert);
+}
+- (void)tableView:(UITableView *)tableView didSelectRowAtIndexPath:(NSIndexPath *)indexPath {
+    [tableView deselectRowAtIndexPath:indexPath animated:YES];
+    if (indexPath.section == 2) {
+        [self confirmClearAll];
+    }
+}
+- (void)installArchivedIPA:(LCUpdaterArchivedIPA *)archived {
+    NSString *installedVersion = nil;
+    NSString *installedBuild = nil;
+    UIImage *installedIcon = nil;
+    LCUpdaterSnapshot *snapshot =
+        [LCUpdaterService sharedService].latestSnapshot;
+    NSString *effectiveBundle =
+        LCUpdaterEffectiveArchiveBundleIdentifier(
+            archived.actualBundleIdentifier,
+            archived.bundleIdentifier);
+    if (effectiveBundle.length) {
+        for (LCInstalledApp *app in snapshot.installedApps ?: @[]) {
+            if ([app.bundleIdentifier
+                    caseInsensitiveCompare:effectiveBundle] ==
+                NSOrderedSame) {
+                installedVersion = app.version;
+                installedBuild = app.buildVersion;
+                installedIcon = app.icon;
+                break;
+            }
+        }
+    }
+    __weak typeof(self) weakSelf = self;
+    LCUpdaterInstallArchivedIPA(self, archived, installedVersion,
+                                installedBuild, installedIcon, ^{
+        [weakSelf reloadFromManager];
+    });
+}
+- (void)confirmClearAll {
+    __weak typeof(self) weakSelf = self;
+    UIAlertController *alert = [UIAlertController alertControllerWithTitle:LCLocalized(@"Clear All Downloads?")
+                                                                   message:LCLocalized(@"Deletes all deletable downloaded IPAs. Install- and backup-protected files are kept, with an explanation.")
+                                                            preferredStyle:UIAlertControllerStyleAlert];
+    [alert addAction:[UIAlertAction actionWithTitle:LCLocalized(@"Cancel") style:UIAlertActionStyleCancel handler:nil]];
+    [alert addAction:[UIAlertAction actionWithTitle:LCLocalized(@"Clear") style:UIAlertActionStyleDestructive handler:^(__unused UIAlertAction *action) {
+        LCUpdaterDownloadsViewController *controller = weakSelf;
+        if (!controller) {
+            return;
+        }
+        [[LCUpdaterAppDownloadManager sharedManager] clearAllArchivesWithCompletion:^(NSUInteger deletedCount, NSArray<NSString *> *skippedMessages) {
+            LCUpdaterDownloadsViewController *strongController = weakSelf;
+            if (!strongController) {
+                return;
+            }
+            [strongController reloadFromManager];
+            if (skippedMessages.count > 0) {
+                NSString *details = LCUpdaterTruncatedNameList(skippedMessages);
+                NSString *message = deletedCount > 0
+                    ? LCLocalizedFormat(@"Files deleted: %lu. Not deleted:\n%@", (unsigned long)deletedCount, details)
+                    : LCLocalizedFormat(@"Not deleted:\n%@", details);
+                NSString *title = deletedCount > 0
+                    ? LCLocalized(@"Some Files Were Not Deleted")
+                    : LCLocalized(@"Unable to Delete IPA");
+                UIAlertController *partial = [UIAlertController alertControllerWithTitle:title
+                                                                                 message:message
+                                                                          preferredStyle:UIAlertControllerStyleAlert];
+                [partial addAction:[UIAlertAction actionWithTitle:LCLocalized(@"OK") style:UIAlertActionStyleDefault handler:nil]];
+                LCUpdaterPresentAlertFromController(strongController, partial);
+            }
+        }];
+    }]];
+    [self presentViewController:alert animated:YES completion:nil];
+}
+@end
+
+

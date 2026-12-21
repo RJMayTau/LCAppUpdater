@@ -318,6 +318,25 @@ NSArray<NSString *> *LCUpdaterDiagnosticsExactSecrets(void);
 @end
 NSDictionary<NSString *, Class> *LCConfigBackupWhitelist(void);
 NSSet<NSString *> *LCConfigBackupBoolKeys(void);
+@class LCUpdaterDownloadProgressViewController;
+void LCDismissAndInstall(UIViewController *from, NSURL *url, NSString *bundleIdentifier, NSString *targetVersion, NSString *targetBuildVersion);
+NSString *LCUpdaterBackupStatusText(LCUpdaterArchivedIPA * _Nullable backup, BOOL protectedFlag, NSString * _Nullable currentVersion, BOOL * _Nullable outWarning);
+void LCUpdaterConfirmInstall(UIViewController *host, NSString *appName, NSString *fromVersion, NSString *toVersion, LCSourceVersion *version, LCUpdaterSourceDisplayIdentity * _Nullable sourceIdentity, NSString *confirmTitle, NSURL * _Nullable iconURL, UIImage * _Nullable iconImage, NSString * _Nullable ipaPath, NSString * _Nullable expectedBundleIdentifier, NSString * _Nullable backupStatus, BOOL backupStatusWarning, NSString * _Nullable declaredVersion, NSString * _Nullable declaredBuild, NSNumber * _Nullable declaredSize, BOOL strictIdentity, NSString * _Nullable installedBuild, void (^onConfirm)(NSString * _Nullable actualBundleIdentifier), void (^ _Nullable onCancel)(void));
+NSString *LCUpdaterDownloadProgressText(LCUpdaterAppDownload *download);
+NSString *LCUpdaterTruncatedNameList(NSArray<NSString *> *names);
+void LCUpdaterPresentDownloadProgressAttempt(UIViewController *host, LCUpdaterDownloadProgressViewController *card, NSUInteger attempt);
+NSAttributedString *LCVersionTransitionText(NSString *from, NSString *to, BOOL emphasizeNew);
+void LCActivateFixedSize(UIView *view, CGFloat width, CGFloat height);
+NSAttributedString *LCNotesAttributedString(NSString *notes);
+void LCStyleCurrentBadge(UILabel *badge);
+void LCStylePillButton(UIButton *button, NSString *title, LCPillStyle style);
+LCUpdaterSourceDisplayIdentity *LCUpdaterDisplayIdentityForVersion(LCSourceVersion *version, NSDictionary<NSString *, LCUpdaterSourceDisplayIdentity *> *map);
+NSString *LCUpdaterInstallAccessibilityHint(void);
+LCAppUpdateMatch *LCUpdaterMatchForBundleIdentifier(LCUpdaterSnapshot *snapshot, NSString *bundleIdentifier);
+LCUpdaterTargetResolution *LCUpdaterResolutionForSingleVersion(LCSourceVersion *version, LCInstalledApp *installed);
+BOOL LCUpdaterSourceAppsSameListing(LCSourceApp *a, LCSourceApp *b);
+NSString *LCUpdaterTranslationTargetLanguage(void);
+
 @interface LCUpdaterVersionsViewController : UITableViewController
 - (instancetype)initWithTitle:(NSString *)title
                     installed:(LCInstalledApp * _Nullable)installed
