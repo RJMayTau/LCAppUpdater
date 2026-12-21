@@ -12141,8 +12141,6 @@ void LCUpdaterInstallArchivedIPA(
     });
 }
 
-@interface LCUpdaterDownloadsViewController : UITableViewController
-@end
 
 @implementation LCUpdaterDownloadsViewController {
     NSArray<LCUpdaterAppDownload *> *_downloads;
@@ -12811,8 +12809,6 @@ static void LCUpdaterStorageDeleteItems(
 /// LCUpdaterStoragePolicy). Sizes are computed off the main
 /// thread; the page reloads after every clean and when downloads
 /// change.
-@interface LCUpdaterStorageViewController : UITableViewController
-@end
 
 @implementation LCUpdaterStorageViewController {
     NSDictionary<NSNumber *, NSArray<LCUpdaterStorageItem *> *> *_items;
@@ -13613,7 +13609,7 @@ UIView *LCUpdaterMakeSelfUpdateBanner(UIViewController *host, CGFloat width) {
 /// hashes. Note the JSON sources live under LCAltStoreSourceURLs (not
 /// LCAppUpdater-prefixed) — included here by constant because it is the
 /// software-sources list.
-static NSDictionary<NSString *, Class> *LCConfigBackupWhitelist(void) {
+NSDictionary<NSString *, Class> *LCConfigBackupWhitelist(void) {
     static NSDictionary<NSString *, Class> *map;
     static dispatch_once_t once;
     dispatch_once(&once, ^{
@@ -13746,8 +13742,6 @@ NSArray<NSString *> *LCUpdaterDiagnosticsExactSecrets(void) {
 /// over Caches/LCAppUpdater.log; share exports a scrubbed copy
 /// (never the raw file), "清空" truncates it. Viewing stays raw:
 /// it is the user's own log on their own device.
-@interface LCUpdaterLogViewController : UIViewController
-@end
 
 @implementation LCUpdaterLogViewController {
     UITextView *_textView;

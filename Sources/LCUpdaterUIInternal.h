@@ -311,6 +311,11 @@ NSString *LCUpdaterDownloadsCompactSummary(void);
 NSArray<NSString *> *LCUpdaterDiagnosticsExactSecrets(void);
 @interface LCUpdaterLogViewController : UIViewController
 @end
+@interface LCUpdaterDownloadsViewController : UITableViewController
+@end
+@interface LCUpdaterStorageViewController : UITableViewController
+@end
+NSDictionary<NSString *, Class> *LCConfigBackupWhitelist(void);
 @interface LCUpdaterVersionsViewController : UITableViewController
 - (instancetype)initWithTitle:(NSString *)title
                     installed:(LCInstalledApp * _Nullable)installed
