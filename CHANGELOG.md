@@ -24,7 +24,7 @@ Chinese, kept in the language they were originally written in.
   plaintext fallback (Keychain unavailable) is now
   labelled "Saved (not in Keychain)" in settings instead
   of silent; host private-selector calls gained
-  exception guards; builds compile with -Wall -Wextra.
+  exception guards; builds compile with -Wall -Wextra; build/test scripts surface warnings, clean temp files, and only emit CI annotations in CI.
 - **1.5.25-beta.11**：去掉悬浮按钮，原生标签页为唯一入口。
   「入口方式」只剩原生标签页 / 替换软件源+隐藏模块（实验）；
   旧悬浮设置自动迁移到原生标签页。替换软件源同时去掉

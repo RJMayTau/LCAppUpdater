@@ -2,12 +2,21 @@
 # Build LCAppUpdater.dylib for iOS arm64. Requires Xcode and the iPhoneOS SDK.
 set -eu
 
-
-
-
-
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-trap 'rc=$?; if [ $rc -ne 0 ]; then echo "::error::build.sh failed (exit $rc)"; fi' EXIT
+LOG="$(mktemp "${TMPDIR:-/tmp}/lc-build.XXXXXX.log")"
+cleanup() {
+  rc=$?
+  rm -f "$LOG"
+  if [ "$rc" -ne 0 ]; then
+    if [ "${GITHUB_ACTIONS:-}" = "true" ]; then
+      echo "::error::build.sh failed (exit $rc)"
+    else
+      echo "error: build.sh failed (exit $rc)" >&2
+    fi
+  fi
+  exit "$rc"
+}
+trap cleanup EXIT
 SDK="$(xcrun --sdk iphoneos --show-sdk-path)"
 OUT="${1:-$ROOT/dist/LCAppUpdater.dylib}"
 
@@ -18,8 +27,7 @@ fi
 
 mkdir -p "$(dirname "$OUT")"
 
-# shellcheck disable=SC2046
-xcrun clang -Wall -Wextra \
+if ! xcrun clang -Wall -Wextra \
   -arch arm64 \
   -isysroot "$SDK" \
   -miphoneos-version-min=15.0 \
@@ -36,10 +44,18 @@ xcrun clang -Wall -Wextra \
   -lz \
   -install_name '@rpath/LCAppUpdater.dylib' \
   "$ROOT"/Sources/*.m \
-  -o "$OUT" 2>/tmp/lc-build.log || {
-    grep -m 8 -E "error:|Undefined|undefined" /tmp/lc-build.log | sed 's/^/::error::/'
-    exit 1
-  }
+  -o "$OUT" 2>"$LOG"; then
+  cat "$LOG" >&2
+  if [ "${GITHUB_ACTIONS:-}" = "true" ]; then
+    grep -m 20 -E "error:|Undefined|undefined" "$LOG" | sed 's/^/::error::/' || true
+  fi
+  exit 1
+fi
+
+# Surface -Wall -Wextra warnings instead of swallowing them.
+if [ -s "$LOG" ]; then
+  cat "$LOG" >&2
+fi
 
 echo "Built $OUT"
 file "$OUT"
