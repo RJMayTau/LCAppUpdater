@@ -5,6 +5,13 @@ on:
   pull_request:
   workflow_dispatch:
 
+permissions:
+  contents: read
+
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') }}
+
 jobs:
   build:
     name: Compile iOS arm64 dylib
@@ -14,11 +21,15 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Build
+      - name: Test
+        run: |
+          set -euo pipefail
+          sh Tests/run_tests.sh
+
+      - name: Build dylib
         run: |
           set -euo pipefail
           chmod +x Build/build.sh
-          sh Tests/run_tests.sh
           Build/build.sh dist/LCAppUpdater.dylib
 
       - name: Verify binary
