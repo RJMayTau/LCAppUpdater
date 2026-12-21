@@ -259,7 +259,7 @@ int main(void) {
     failures += LCUpdaterSceneFallbackRank(2, NO, NO) < 0 ? LCPass(@"background windowless scene refused") : LCFail(@"background windowless scene refused");
     failures += LCUpdaterSceneFallbackRank(1, NO, YES) < 0 ? LCPass(@"inactive windowless scene refused") : LCFail(@"inactive windowless scene refused");
 
-    // Entry mode + legacy migration.
+    // Entry mode + legacy migration (mutually exclusive).
     failures += LCUpdaterEntryModeFromStoredValue(nil, NO, NO) == LCUpdaterEntryModeFloating ? LCPass(@"entry mode defaults floating") : LCFail(@"entry mode defaults floating");
     failures += LCUpdaterEntryModeFromStoredValue(nil, YES, NO) == LCUpdaterEntryModeNativeTab ? LCPass(@"entry mode migrates native") : LCFail(@"entry mode migrates native");
     failures += LCUpdaterEntryModeFromStoredValue(nil, YES, YES) == LCUpdaterEntryModeReplaceSources ? LCPass(@"entry mode migrates native+replace") : LCFail(@"entry mode migrates native+replace");
