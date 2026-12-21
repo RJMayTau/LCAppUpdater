@@ -3497,9 +3497,11 @@ willPerformHTTPRedirection:(NSHTTPURLResponse *)response
                     NSString *declaredVersion =
                         LCSafeString(entry[@"declaredVersion"]);
                     NSString *assetKey =
-                        LCSafeString(entry[@"assetKey"]) ?:
-                        LCSafeString(
+                        LCSafeString(entry[@"assetKey"]);
+                    if (!assetKey.length) {
+                        assetKey = LCSafeString(
                             entry[@"canonicalDownloadURL"]);
+                    }
                     if (declaredVersion.length && assetKey.length &&
                         [declaredVersion
                             caseInsensitiveCompare:

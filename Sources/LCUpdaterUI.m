@@ -5563,16 +5563,23 @@ static void LCUpdaterPresentPersistedPendingOutcome(
             LCUpdaterPendingOutcomeDeclaredBuild(record) ?:
                 LCSafeString(archiveEntry[@"declaredBuild"]);
         NSString *sourceKey =
-            LCUpdaterPendingOutcomeSourceKey(record) ?:
-                (LCSafeString(archiveEntry[@"sourceKey"]) ?:
-                 LCUpdaterSourceKeyFromCanonicalSourceURL(
-                     LCSafeString(
-                         archiveEntry[@"canonicalSourceURL"])));
+            LCUpdaterPendingOutcomeSourceKey(record);
+        if (!sourceKey.length) {
+            sourceKey = LCSafeString(archiveEntry[@"sourceKey"]);
+        }
+        if (!sourceKey.length) {
+            sourceKey = LCUpdaterSourceKeyFromCanonicalSourceURL(
+                LCSafeString(archiveEntry[@"canonicalSourceURL"]));
+        }
         NSString *assetKey =
-            LCUpdaterPendingOutcomeAssetKey(record) ?:
-                (LCSafeString(archiveEntry[@"assetKey"]) ?:
-                 LCSafeString(
-                     archiveEntry[@"canonicalDownloadURL"]));
+            LCUpdaterPendingOutcomeAssetKey(record);
+        if (!assetKey.length) {
+            assetKey = LCSafeString(archiveEntry[@"assetKey"]);
+        }
+        if (!assetKey.length) {
+            assetKey = LCSafeString(
+                archiveEntry[@"canonicalDownloadURL"]);
+        }
         BOOL installedKnown = NO;
         if ([bundleIdentifier isKindOfClass:[NSString class]] &&
             bundleIdentifier.length) {
@@ -22981,6 +22988,7 @@ typedef NS_ENUM(NSInteger, LCUpdaterSourceManageRow) {
 @property (nonatomic, assign) NSTimeInterval lastNativeTabDiagLog;
 @property (nonatomic, copy, nullable) NSString *lastNativeTabDiagSignature;
 @property (nonatomic, assign) NSTimeInterval lastNativeTabSetterDiagLog;
+@property (nonatomic, assign) NSTimeInterval lastNativeTabEarlyExitLog;
 @property (nonatomic, assign) NSTimeInterval lastNativeTabViewScanTime;
 @property (nonatomic, assign) NSTimeInterval lastNativeTabRerankTime;
 @property (nonatomic, strong, nullable) NSHashTable<UITabBarController *> *nativeViewScanCandidates;
@@ -23513,12 +23521,27 @@ static void LCUpdaterInstallNativeTabSwizzle(void) {
     return LCUpdaterNativeTabKnownTopLevelTabCount(perTopLevel);
 }
 
+/// Throttled log for the early exits below: without it, a
+/// failure on either line leaves the exported diagnostics
+/// blank, indistinguishable from the toggle being off or an
+/// old build running.
+- (void)logNativeTabEarlyExit:(NSString *)reason {
+    NSTimeInterval now = [NSDate timeIntervalSinceReferenceDate];
+    if (now - _lastNativeTabEarlyExitLog < 30.0) {
+        return;
+    }
+    _lastNativeTabEarlyExitLog = now;
+    LCUpdaterLog(@"Native tab host diag: early-exit %@", reason);
+}
+
 - (UITabBarController *)findNativeHostTabBarController {
     if (!LCUpdaterIsHostUI()) {
+        [self logNativeTabEarlyExit:@"not-host-ui"];
         return nil;
     }
     UIWindowScene *scene = LCUpdaterActiveScene();
     if (!scene) {
+        [self logNativeTabEarlyExit:@"no-active-scene"];
         return nil;
     }
     // Steady state: our tab already sits in the recorded host and
@@ -23659,9 +23682,10 @@ static void LCUpdaterInstallNativeTabSwizzle(void) {
             [titles addObject:[self nativeTabDiagTitle:item.title]];
         }
         [diag addObject:[NSString stringWithFormat:
-            @"#%lu vc=%lu items=%lu known=%lu structural=%d "
+            @"#%lu class=%@ vc=%lu items=%lu known=%lu structural=%d "
             @"excluded=%d ours=%d depth=%lu score=%ld titles=[%@]",
-            (unsigned long)index, (unsigned long)vcCount,
+            (unsigned long)index, NSStringFromClass([tabs class]),
+            (unsigned long)vcCount,
             (unsigned long)itemCount, (unsigned long)known,
             structural, excluded, containsOurs, (unsigned long)depth,
             (long)score, [titles componentsJoinedByString:@","]]];
@@ -23866,6 +23890,10 @@ static void LCUpdaterInstallNativeTabSwizzle(void) {
             LCUpdaterLog(@"Native tab breaker tripped in setter, "
                          @"retry in %.0fs",
                          _nativeTabGivenUpUntil - stripNow);
+            // This strip is already counted; clear wasPresent so
+            // sync does not count the same strip a second time.
+            // nil = caller falls back to the incoming array.
+            _nativeTabWasPresent = NO;
             return nil;
         }
     }
