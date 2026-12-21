@@ -9334,7 +9334,7 @@ NSArray<LCSourceStatus *> *LCUpdaterAllSourceStatuses(LCUpdaterSnapshot *snapsho
     return statuses;
 }
 
-static NSDictionary<NSString *, LCUpdaterSourceDisplayIdentity *> *
+NSDictionary<NSString *, LCUpdaterSourceDisplayIdentity *> *
 LCUpdaterSourceDisplayMapWithMeasuredSurfaces(
     LCUpdaterSnapshot *snapshot,
     NSArray<NSDictionary<NSString *, NSString *> *> * _Nullable measuredHeadsBySurface,
@@ -10055,13 +10055,6 @@ NSString *LCUpdaterInstallAccessibilityLabel(LCUpdaterTargetResolution *resoluti
 }
 
 
-@interface LCUpdaterAddSourceViewController : UIViewController <UITextViewDelegate>
-/// Tabs the sheet was presented from, captured at presentation
-/// time: routing a tweak repo dismisses the sheet and opens
-/// the unified import on the Tweaks tab, and a dismissed sheet
-/// can no longer reach the tabs through its presenter chain.
-@property (nonatomic, weak, nullable) UITabBarController *hostTabs;
-@end
 
 
 /// 1.5.21: Settings-style single-choice list (checkmark on the current

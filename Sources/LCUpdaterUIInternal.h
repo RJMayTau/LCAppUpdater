@@ -583,3 +583,11 @@ LCUpdaterSourceDisplayMapWithMeasuredSurfaces(
     NSArray<NSDictionary<NSString *, NSString *> *> * _Nullable measuredHeadsBySurface,
     NSDictionary<NSString *, NSNumber *> * _Nullable gridMarkerBudgets);
 extern const CGFloat kAppIconSize;
+
+@interface LCUpdaterAddSourceViewController : UIViewController <UITextViewDelegate>
+/// Tabs the sheet was presented from, captured at presentation
+/// time: routing a tweak repo dismisses the sheet and opens
+/// the unified import on the Tweaks tab, and a dismissed sheet
+/// can no longer reach the tabs through its presenter chain.
+@property (nonatomic, weak, nullable) UITabBarController *hostTabs;
+@end
