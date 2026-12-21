@@ -39,7 +39,7 @@ run_test() {
 }
 
 # D11: policy tests must stay Foundation-only (no UIKit imports).
-if grep -l "UIKit" "$ROOT"/Tests/*.m >/dev/null 2>&1; then
+if grep -lE "#import <UIKit|@import UIKit" "$ROOT"/Tests/*.m >/dev/null 2>&1; then
   echo "UIKit import in host tests" >&2; exit 1
 fi
 run_test LCUpdaterDeb "-lz" Sources/LCUpdaterDeb.m Sources/LCUpdaterLocalization.m Tests/LCUpdaterDebTests.m
