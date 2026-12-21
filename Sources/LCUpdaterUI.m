@@ -22975,6 +22975,7 @@ typedef NS_ENUM(NSInteger, LCUpdaterSourceManageRow) {
 @property (nonatomic, strong, nullable) NSMutableArray<NSNumber *> *nativeStripTimes;
 @property (nonatomic, assign) BOOL nativeTabGivenUp;
 @property (nonatomic, assign) BOOL nativeTabWasPresent;
+@property (nonatomic, assign) BOOL nativeTabWasSelected;
 @property (nonatomic, assign) CGSize overlayHostBoundsSize;
 @end
 
@@ -23332,6 +23333,7 @@ typedef NS_ENUM(NSInteger, LCUpdaterSourceManageRow) {
     _nativeTabTapTime = 0;
     _nativePreparedForSelection = NO;
     _nativeTabWasPresent = NO;
+    _nativeTabWasSelected = NO;
 }
 
 - (void)resetNativeTabCircuitBreaker {
@@ -23553,6 +23555,7 @@ typedef NS_ENUM(NSInteger, LCUpdaterSourceManageRow) {
     _nativeTabTapTime = 0;
     _nativePreparedForSelection = NO;
     _nativeTabWasPresent = NO;
+    _nativeTabWasSelected = NO;
 }
 
 - (void)syncNativeTab {
@@ -23604,6 +23607,14 @@ typedef NS_ENUM(NSInteger, LCUpdaterSourceManageRow) {
                    now - _nativeStripTimes.firstObject.doubleValue > 10.0) {
                 [_nativeStripTimes removeObjectAtIndex:0];
             }
+            if (_nativeTabWasSelected) {
+                // Strip while the user was inside our tab is not a
+                // programmatic switch away: re-stamp desire so the
+                // re-added tab also restores selection instead of
+                // kicking the user back to the previous host tab.
+                _nativeSelectionDesired = YES;
+                _nativeTabTapTime = now;
+            }
             if (LCUpdaterNativeTabStripBreakerTripped(_nativeStripTimes, now)) {
                 _nativeTabGivenUp = YES;
                 [self teardownNativeTab];
@@ -23643,7 +23654,9 @@ typedef NS_ENUM(NSInteger, LCUpdaterSourceManageRow) {
             return;
         }
         [self attachNativeTabTapObserver:tabs];
-        if (tabs.selectedViewController == _nativeTabContainer) {
+        _nativeTabWasSelected =
+            tabs.selectedViewController == _nativeTabContainer;
+        if (_nativeTabWasSelected) {
             // Desire is stamped only by an actual tap on our
             // segment (or a language rebuild), never refreshed
             // here: otherwise a later programmatic/VoiceOver
@@ -23659,6 +23672,17 @@ typedef NS_ENUM(NSInteger, LCUpdaterSourceManageRow) {
         _nativePreparedForSelection = NO;
         if (tabs.selectedViewController) {
             _lastHostTabIndex = tabs.selectedIndex;
+        }
+        if (tabs.presentedViewController ||
+            _nativeTabContainer.presentedViewController ||
+            (_modalTabController &&
+             _modalTabController.presentingViewController)) {
+            // A modal (floating-entry sheet / confirm) is up:
+            // never move host selection underneath it. The modal
+            // open wins over a still-fresh tap desire.
+            _nativeSelectionDesired = NO;
+            _nativeTabTapTime = 0;
+            return;
         }
         NSTimeInterval desireAge =
             [NSDate timeIntervalSinceReferenceDate] - _nativeTabTapTime;
@@ -24179,6 +24203,10 @@ typedef NS_ENUM(NSInteger, LCUpdaterSourceManageRow) {
         _modalTabController.presentingViewController) {
         return;
     }
+    // Opening the modal wins over a fresh native-tab tap desire:
+    // sync must not move host selection under the sheet.
+    _nativeSelectionDesired = NO;
+    _nativeTabTapTime = 0;
     UIViewController *host = LCUpdaterHostTopViewController();
     if (!host) {
         return;
