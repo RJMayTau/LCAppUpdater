@@ -23075,7 +23075,7 @@ typedef NS_ENUM(NSInteger, LCUpdaterSourceManageRow) {
 - (id _Nullable)ourNativeUITabInTabs:(NSArray * _Nullable)tabs;
 - (BOOL)nativeUITabPresentInHost:(UITabBarController * _Nullable)host;
 - (id _Nullable)makeNativeUITab;
-- (void)applyNativeTabs:(NSArray *)tabs
+- (BOOL)applyNativeTabs:(NSArray *)tabs
                 forHost:(UITabBarController *)host
                animated:(BOOL)animated;
 - (id _Nullable)selectedNativeTabOfHost:(UITabBarController *)host;
@@ -23203,6 +23203,10 @@ static void LCUpdaterInstallNativeTabSwizzle(void) {
             method_setImplementation(
                 animated, (IMP)LCUpdaterSwizzledSetViewControllersAnimated);
         }
+        // Base-class swizzle only: a subclass overriding
+        // setTabs: without calling super bypasses augmentation,
+        // but the 0.15s syncNativeTab tick re-adds the tab and
+        // the dock covers any gap, so no per-subclass hook.
         Method tabsPlain = class_getInstanceMethod(
             [UITabBarController class],
             NSSelectorFromString(@"setTabs:"));
@@ -23569,8 +23573,12 @@ static NSString * const kLCUpdaterNativeTabIdentifier =
 
 /// Install `tabs` on the host through the original setter
 /// path, suppress-guarded so our own swizzle does not
-/// re-augment a removal.
-- (void)applyNativeTabs:(NSArray *)tabs
+/// re-augment a removal. Returns whether the host actually
+/// kept our tab afterwards (readback): a SwiftUI host may
+/// silently drop an external UITab, and recording present
+/// anyway would make the next tick misread it as a strip
+/// and feed the breaker.
+- (BOOL)applyNativeTabs:(NSArray *)tabs
                 forHost:(UITabBarController *)host
                animated:(BOOL)animated {
     SEL animatedSel = NSSelectorFromString(@"setTabs:animated:");
@@ -23587,6 +23595,12 @@ static NSString * const kLCUpdaterNativeTabIdentifier =
     } @finally {
         _nativeTabSuppressReaddDepth--;
     }
+    NSArray *kept = [self nativeTabsOfHost:host];
+    id wanted = [self ourNativeUITabInTabs:tabs];
+    if (wanted) {
+        return [self ourNativeUITabInTabs:kept] != nil;
+    }
+    return [self ourNativeUITabInTabs:kept] == nil;
 }
 
 - (id)selectedNativeTabOfHost:(UITabBarController *)host {
@@ -24370,7 +24384,14 @@ static NSString * const kLCUpdaterNativeTabIdentifier =
         for (id tab in incoming) {
             [titles addObject:[self nativeTabTitleOfTab:tab] ?: @""];
         }
-        NSUInteger known = LCUpdaterNativeTabKnownItemTitleCount(titles);
+        NSUInteger canonical = 0;
+        for (NSString *title in titles) {
+            if ([self canonicalNativeHostTitle:title]) {
+                canonical++;
+            }
+        }
+        NSUInteger known = MAX(
+            LCUpdaterNativeTabKnownItemTitleCount(titles), canonical);
         if (!LCUpdaterNativeTabFirstAdoptionAllowed(
                 incoming.count, known, ancestorDepth)) {
             return nil;
@@ -24486,7 +24507,8 @@ static NSString * const kLCUpdaterNativeTabIdentifier =
 
 - (void)teardownNativeTab {
     [self closeEmbeddedNativeTab];
-    _dockButton.hidden = YES;
+    [_dockButton removeFromSuperview];
+    _dockButton = nil;
     // Clean the actual parent as well as the recorded host: if
     // the setter path moved the container, clearing only the
     // recorded host would leave a zombie tab behind.
@@ -25114,9 +25136,19 @@ static NSString * const kLCUpdaterNativeTabIdentifier =
                 }
                 NSMutableArray *newTabs = [hostTabs mutableCopy];
                 [newTabs addObject:tab];
-                [self applyNativeTabs:newTabs
-                              forHost:tabs
-                             animated:NO];
+                BOOL kept = [self applyNativeTabs:newTabs
+                                          forHost:tabs
+                                         animated:NO];
+                if (!kept) {
+                    // Host silently dropped the external tab:
+                    // not present, not a strip. Dock fallback
+                    // stays visible; next tick retries.
+                    _nativeTabWasPresent = NO;
+                    LCUpdaterLog(@"Native tab UITab dropped by host "
+                                 @"on apply (host tabs %lu)",
+                                 (unsigned long)hostCount);
+                    return;
+                }
                 ourTab = tab;
                 LCUpdaterLog(@"Native tab added via UITab "
                              @"(host tabs %lu)",
@@ -25171,8 +25203,11 @@ static NSString * const kLCUpdaterNativeTabIdentifier =
         }
         if (selectedTab && selectedTab != ourTab) {
             _lastHostUITab = selectedTab;
-            _lastHostUITabIndex =
-                (NSInteger)[hostTabs indexOfObject:selectedTab];
+            NSUInteger selectedIndex =
+                [hostTabs indexOfObject:selectedTab];
+            if (selectedIndex != NSNotFound) {
+                _lastHostUITabIndex = (NSInteger)selectedIndex;
+            }
         }
         if (tabs.presentedViewController ||
             _nativeTabContainer.presentedViewController ||
@@ -25219,7 +25254,24 @@ static NSString * const kLCUpdaterNativeTabIdentifier =
         return NO;
     }
     if ([self nativeUITabPresentInHost:host]) {
-        return YES;
+        // Tabs accepted but not rendered into tabBar.items
+        // must not hide the dock (both entries gone). Items
+        // lagging one tick only keeps the dock briefly.
+        NSArray *hostTabs = [self nativeTabsOfHost:host];
+        if (host.tabBar.items.count < hostTabs.count) {
+            return NO;
+        }
+        NSString *ourTitle = [self nativeTabTitleOfTab:
+            [self ourNativeUITabInTabs:hostTabs]];
+        if (ourTitle.length == 0) {
+            return YES;
+        }
+        for (UITabBarItem *item in host.tabBar.items) {
+            if ([item.title isEqualToString:ourTitle]) {
+                return YES;
+            }
+        }
+        return NO;
     }
     return _nativeTabContainer &&
         [host.viewControllers containsObject:_nativeTabContainer] &&

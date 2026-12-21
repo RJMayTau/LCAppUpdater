@@ -25,7 +25,10 @@ Chinese, kept in the language they were originally written in.
   connected scene with windows. Plugin self-update checks
   are throttled in memory (no per-second check/log spam)
   and the same version is never reported as newer.
-  Device verification pending.
+  Device verification pending. Review fixes: real-tab
+  visibility requires the tab rendered in tabBar.items,
+  apply readback prevents false strip counting, canonical
+  title counting in the setTabs path.
 - **1.5.25-beta.9**：真机诊断定位原生标签根因：
   LiveContainer 的 SwiftUI UIKitTabBarController 的
   viewControllers 为空、tabBar items 有 4 个真实标签，
@@ -38,7 +41,9 @@ Chinese, kept in the language they were originally written in.
   模态窗下、宿主 UI 外、真标签已出现时自动隐藏。
   Scene 查找回退到任意带窗口的已连接 scene。
   插件自更新检查加内存节流（不再每秒刷检查/日志），
-  同版本永不报「有新版」。真机验证待确认。
+  同版本永不报「有新版」。真机验证待确认。Review 修复：
+  真标签可见须在 tabBar.items 实际渲染，apply 回读防
+  误计 strip，setTabs 路径 canonical 标题计数。
 
 - **1.5.25-beta.8** — EN: Native Tab host detection widened
   after beta.7 still showed no fifth tab on device: candidates

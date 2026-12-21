@@ -279,6 +279,7 @@ static NSString *LCStripTag(NSString *tag) {
     NSTimeInterval _lastCheckAttemptTime;
     NSString *_lastCheckLogSignature;
     NSTimeInterval _lastCheckLogTime;
+    NSTimeInterval _lastCachedNotifyTime;
 }
 
 + (instancetype)sharedUpdater {
@@ -715,9 +716,9 @@ static NSArray<NSDictionary *> *LCUpdaterDylibAssetsInReleaseJSON(NSDictionary *
             // once per 10 minutes (a finished check always
             // notifies immediately in finishCheck).
             BOOL notifyCached = cached.isNewer &&
-                attemptNow - self->_lastCheckLogTime >= 600.0;
+                attemptNow - self->_lastCachedNotifyTime >= 600.0;
             if (notifyCached) {
-                self->_lastCheckLogTime = attemptNow;
+                self->_lastCachedNotifyTime = attemptNow;
             }
             dispatch_async(dispatch_get_main_queue(), ^{
                 if (notifyCached) {
