@@ -79,12 +79,54 @@ static void LCUpdaterAliasDeclaredIdentity(NSString *declaredVersion,
             suffixBuild;
     }
 }
-static NSString *LCUpdaterAliasCleanSourceKey(NSString *sourceKey) {
+
+static NSString *LCUpdaterAliasPercentNormalize(NSString *text,
+                                                BOOL pathChars) {
+    if (![text containsString:@"%"]) return text ?: @"";
+    NSMutableString *out =
+        [NSMutableString stringWithCapacity:text.length];
+    NSUInteger i = 0;
+    while (i < text.length) {
+        unichar ch = [text characterAtIndex:i];
+        if (ch == '%' && i + 2 < text.length) {
+            NSString *hex =
+                [text substringWithRange:NSMakeRange(i + 1, 2)];
+            NSScanner *scanner =
+                [NSScanner scannerWithString:hex];
+            unsigned int value = 0;
+            if ([scanner scanHexInt:&value] && scanner.atEnd &&
+                value < 128) {
+                char decoded = (char)value;
+                BOOL unreserved =
+                    (decoded >= 'A' && decoded <= 'Z') ||
+                    (decoded >= 'a' && decoded <= 'z') ||
+                    (decoded >= '0' && decoded <= '9') ||
+                    decoded == '-' || decoded == '.' ||
+                    decoded == '_' || decoded == '~';
+                BOOL pathChar = pathChars &&
+                    [@"!$&'()*+,;=:@" containsString:
+                        [NSString stringWithFormat:@"%c", decoded]];
+                if (unreserved || pathChar) {
+                    [out appendFormat:@"%c", decoded];
+                } else {
+                    [out appendFormat:@"%%%02X", value];
+                }
+                i += 3;
+                continue;
+            }
+        }
+        [out appendFormat:@"%C", ch];
+        i++;
+    }
+    return out;
+}
+/// Pre-normalization spelling, kept only to find records and
+/// tombstones written before source-key spelling
+/// normalization existed.
+static NSString *LCUpdaterAliasCleanSourceKeyLegacy(
+    NSString *sourceKey) {
     NSString *trimmed = LCUpdaterAliasCleanField(sourceKey);
     if (!trimmed.length) return nil;
-    // Callers pass keys from the shared normalized key space
-    // (gh:owner/repo or canonical source URL); only fold the
-    // GitHub form's case and a trailing slash here.
     if ([trimmed.lowercaseString hasPrefix:@"gh:"]) {
         trimmed = trimmed.lowercaseString;
     }
@@ -93,13 +135,213 @@ static NSString *LCUpdaterAliasCleanSourceKey(NSString *sourceKey) {
     }
     return trimmed.length ? trimmed : nil;
 }
-NSString *LCUpdaterReleaseAliasKey(NSString *installedBundleIdentifier,
-                                   NSString *sourceKey,
-                                   NSString *declaredVersion,
-                                   NSString *declaredBuild,
-                                   NSString *assetKey) {
+/// JSON source-key spelling normalization, mirroring the
+/// equivalence source-list dedupe already applies
+/// (LCUpdaterCanonicalJSONSourceKey): http/https, www,
+/// proxy-prefixed and GitHub-raw/jsDelivr spellings of one
+/// source must key alike, or an alias recorded under the
+/// spelling the user installed from stops matching after
+/// duplicate sources merge into the surviving spelling.
+/// Query/userinfo identity markers from canonicalization
+/// ride through untouched; a non-default port keeps its
+/// original scheme (a distinct endpoint, not a spelling).
+static NSString *LCUpdaterAliasCleanSourceKey(NSString *sourceKey) {
+    NSString *trimmed = LCUpdaterAliasCleanField(sourceKey);
+    if (!trimmed.length) return nil;
+    if ([trimmed.lowercaseString hasPrefix:@"gh:"]) {
+        NSString *key = trimmed.lowercaseString;
+        while ([key hasSuffix:@"/"] && key.length > 3) {
+            key = [key substringToIndex:key.length - 1];
+        }
+        return key.length > 3 ? key : nil;
+    }
+    NSRange schemeSep = [trimmed rangeOfString:@"://"];
+    if (schemeSep.location == NSNotFound) {
+        return LCUpdaterAliasCleanSourceKeyLegacy(trimmed);
+    }
+    NSString *scheme =
+        [trimmed substringToIndex:schemeSep.location]
+            .lowercaseString;
+    if (![scheme isEqualToString:@"http"] &&
+        ![scheme isEqualToString:@"https"]) {
+        return LCUpdaterAliasCleanSourceKeyLegacy(trimmed);
+    }
+    NSString *rest =
+        [trimmed substringFromIndex:NSMaxRange(schemeSep)];
+    NSRange authorityEnd = [rest rangeOfCharacterFromSet:
+        [NSCharacterSet characterSetWithCharactersInString:@"/?"]];
+    NSString *authority = authorityEnd.location == NSNotFound
+        ? rest : [rest substringToIndex:authorityEnd.location];
+    NSString *pathAndQuery = authorityEnd.location == NSNotFound
+        ? @"" : [rest substringFromIndex:authorityEnd.location];
+    NSRange queryMark = [pathAndQuery rangeOfString:@"?"];
+    NSString *path = queryMark.location == NSNotFound
+        ? pathAndQuery
+        : [pathAndQuery substringToIndex:queryMark.location];
+    NSString *query = queryMark.location == NSNotFound
+        ? nil
+        : [pathAndQuery substringFromIndex:queryMark.location + 1];
+    NSString *userinfo = nil;
+    NSString *hostPort = authority;
+    NSRange at = [authority rangeOfString:@"@"
+                                  options:NSBackwardsSearch];
+    if (at.location != NSNotFound) {
+        userinfo = [authority substringToIndex:at.location];
+        hostPort = [authority substringFromIndex:at.location + 1];
+    }
+    NSString *host = hostPort;
+    NSString *port = nil;
+    if ([hostPort hasPrefix:@"["]) {
+        NSRange close = [hostPort rangeOfString:@"]"];
+        if (close.location == NSNotFound) {
+            return LCUpdaterAliasCleanSourceKeyLegacy(trimmed);
+        }
+        host = [hostPort substringToIndex:close.location + 1];
+        if (NSMaxRange(close) + 1 < hostPort.length) {
+            if ([hostPort characterAtIndex:NSMaxRange(close)] !=
+                ':') {
+                return LCUpdaterAliasCleanSourceKeyLegacy(trimmed);
+            }
+            port = [hostPort
+                substringFromIndex:NSMaxRange(close) + 1];
+        }
+    } else {
+        NSRange colon = [hostPort rangeOfString:@":"
+                                        options:NSBackwardsSearch];
+        if (colon.location != NSNotFound) {
+            host = [hostPort substringToIndex:colon.location];
+            port = [hostPort substringFromIndex:colon.location + 1];
+        }
+    }
+    host = host.lowercaseString;
+    while (host.length > 1 && [host hasSuffix:@"."] &&
+           ![host hasSuffix:@"]"]) {
+        host = [host substringToIndex:host.length - 1];
+    }
+    if (!host.length) {
+        return LCUpdaterAliasCleanSourceKeyLegacy(trimmed);
+    }
+    BOOL defaultPort = !port.length ||
+        ([scheme isEqualToString:@"http"] &&
+         [port isEqualToString:@"80"]) ||
+        ([scheme isEqualToString:@"https"] &&
+         [port isEqualToString:@"443"]);
+    // Proxy-prefixed spelling: the embedded URL is the
+    // source, the proxy is transport — only when the outer
+    // URL carries nothing of its own.
+    NSString *embedded = [path hasPrefix:@"/"]
+        ? [path substringFromIndex:1] : path;
+    NSString *embeddedLower = embedded.lowercaseString;
+    if (([embeddedLower hasPrefix:@"http://"] ||
+         [embeddedLower hasPrefix:@"https://"]) &&
+        !query.length && !userinfo.length && defaultPort) {
+        return LCUpdaterAliasCleanSourceKey(embedded);
+    }
+    // GitHub-raw spellings -> raw.githubusercontent.com form.
+    NSMutableArray<NSString *> *segments = [NSMutableArray array];
+    for (NSString *raw in [path componentsSeparatedByString:@"/"]) {
+        NSString *segment =
+            LCUpdaterAliasPercentNormalize(raw, YES);
+        if (!segment.length || [segment isEqualToString:@"."]) {
+            continue;
+        }
+        if ([segment isEqualToString:@".."]) {
+            if (segments.count) [segments removeLastObject];
+            continue;
+        }
+        [segments addObject:segment];
+    }
+    NSString *rawOwner = nil;
+    NSString *rawRepo = nil;
+    NSArray<NSString *> *rawRest = nil;
+    if ([host isEqualToString:@"raw.githubusercontent.com"] &&
+        segments.count >= 4) {
+        rawOwner = segments[0];
+        rawRepo = segments[1];
+        rawRest = [segments subarrayWithRange:
+            NSMakeRange(2, segments.count - 2)];
+    } else if (([host isEqualToString:@"github.com"] ||
+                [host isEqualToString:@"www.github.com"]) &&
+               segments.count >= 5 &&
+               [segments[2] isEqualToString:@"raw"]) {
+        rawOwner = segments[0];
+        rawRepo = segments[1];
+        rawRest = [segments subarrayWithRange:
+            NSMakeRange(3, segments.count - 3)];
+    } else if (([host isEqualToString:@"cdn.jsdelivr.net"] ||
+                [host isEqualToString:@"fastly.jsdelivr.net"] ||
+                [host isEqualToString:@"gcore.jsdelivr.net"] ||
+                [host isEqualToString:@"testingcf.jsdelivr.net"]) &&
+               segments.count >= 4 &&
+               [segments[0] isEqualToString:@"gh"]) {
+        NSArray<NSString *> *repoRef =
+            [segments[2] componentsSeparatedByString:@"@"];
+        if (repoRef.count == 2 && repoRef[0].length &&
+            repoRef[1].length) {
+            rawOwner = segments[1];
+            rawRepo = repoRef[0];
+            NSMutableArray<NSString *> *tail =
+                [NSMutableArray arrayWithObject:repoRef[1]];
+            [tail addObjectsFromArray:[segments subarrayWithRange:
+                NSMakeRange(3, segments.count - 3)]];
+            rawRest = tail;
+        }
+    }
+    if (rawOwner.length && rawRepo.length && rawRest.count >= 2 &&
+        !userinfo.length && defaultPort) {
+        if ([rawRepo.lowercaseString hasSuffix:@".git"]) {
+            rawRepo = [rawRepo substringToIndex:rawRepo.length - 4];
+        }
+        if (rawRest.count >= 4 &&
+            [rawRest[0] isEqualToString:@"refs"] &&
+            [rawRest[1] isEqualToString:@"heads"]) {
+            rawRest = [rawRest subarrayWithRange:
+                NSMakeRange(2, rawRest.count - 2)];
+        }
+        NSMutableString *key = [NSMutableString stringWithFormat:
+            @"https://raw.githubusercontent.com/%@/%@/%@",
+            rawOwner.lowercaseString, rawRepo.lowercaseString,
+            [rawRest componentsJoinedByString:@"/"]];
+        if (query.length) {
+            [key appendFormat:@"?%@",
+                LCUpdaterAliasPercentNormalize(query, NO)];
+        }
+        return key;
+    }
+    if ([host hasPrefix:@"www."]) {
+        host = [host substringFromIndex:4];
+    }
+    NSMutableString *key = [NSMutableString stringWithFormat:
+        @"%@://", defaultPort ? @"https" : scheme];
+    if (userinfo.length) {
+        [key appendFormat:@"%@@",
+            LCUpdaterAliasPercentNormalize(userinfo, NO)];
+    }
+    [key appendString:host];
+    if (!defaultPort && port.length) {
+        [key appendFormat:@":%@", port];
+    }
+    if (segments.count) {
+        [key appendFormat:@"/%@",
+            [segments componentsJoinedByString:@"/"]];
+    }
+    if (query.length) {
+        [key appendFormat:@"?%@",
+            LCUpdaterAliasPercentNormalize(query, NO)];
+    }
+    return key;
+}
+NSString *LCUpdaterReleaseAliasNormalizedSourceKey(
+    NSString *sourceKey) {
+    return LCUpdaterAliasCleanSourceKey(sourceKey);
+}
+static NSString *LCUpdaterReleaseAliasKeyWithSource(
+    NSString *installedBundleIdentifier,
+    NSString *source,
+    NSString *declaredVersion,
+    NSString *declaredBuild,
+    NSString *assetKey) {
     NSString *bundle = LCUpdaterAliasCleanField(installedBundleIdentifier);
-    NSString *source = LCUpdaterAliasCleanSourceKey(sourceKey);
     NSString *declared = nil;
     NSString *declaredBuildNormalized = nil;
     LCUpdaterAliasDeclaredIdentity(declaredVersion, declaredBuild,
@@ -122,6 +364,28 @@ NSString *LCUpdaterReleaseAliasKey(NSString *installedBundleIdentifier,
         (unsigned long)declared.length, declared,
         (unsigned long)build.length, build,
         (unsigned long)asset.length, asset];
+}
+
+NSString *LCUpdaterReleaseAliasKey(NSString *installedBundleIdentifier,
+                                   NSString *sourceKey,
+                                   NSString *declaredVersion,
+                                   NSString *declaredBuild,
+                                   NSString *assetKey) {
+    return LCUpdaterReleaseAliasKeyWithSource(
+        installedBundleIdentifier,
+        LCUpdaterAliasCleanSourceKey(sourceKey),
+        declaredVersion, declaredBuild, assetKey);
+}
+static NSString *LCUpdaterReleaseAliasLegacyKey(
+    NSString *installedBundleIdentifier,
+    NSString *sourceKey,
+    NSString *declaredVersion,
+    NSString *declaredBuild,
+    NSString *assetKey) {
+    return LCUpdaterReleaseAliasKeyWithSource(
+        installedBundleIdentifier,
+        LCUpdaterAliasCleanSourceKeyLegacy(sourceKey),
+        declaredVersion, declaredBuild, assetKey);
 }
 static BOOL LCUpdaterAliasRecordExpired(id record, NSTimeInterval now) {
     if (![record isKindOfClass:[NSDictionary class]]) return YES;
@@ -162,13 +426,23 @@ NSDictionary *LCUpdaterReleaseAliasDictionaryRecording(
     }
     NSString *declaredBuildClean = declaredBuildNormalized;
     NSString *actualBuildClean = LCUpdaterAliasCleanField(actualBuild);
+    NSString *legacyKey = LCUpdaterReleaseAliasLegacyKey(
+        installedBundleIdentifier, sourceKey,
+        declaredVersion, declaredBuild, assetKey);
     if ([actual isEqualToString:declared] &&
         (!declaredBuildClean.length ||
          [declaredBuildClean isEqualToString:actualBuildClean])) {
         // The source now ships what it declares: any stale alias
         // for this exact key must not hide a real update.
         [result removeObjectForKey:key];
+        if (legacyKey.length) {
+            [result removeObjectForKey:legacyKey];
+        }
         return [result copy];
+    }
+    if (legacyKey.length && ![legacyKey isEqualToString:key]) {
+        // Supersede the pre-normalization spelling's record.
+        [result removeObjectForKey:legacyKey];
     }
     // A proven install overwrites any live record for this exact
     // asset and extends the expiry: a same-tag repack's new
@@ -222,7 +496,13 @@ BOOL LCUpdaterReleaseAliasDictionaryMatches(
         return NO;
     }
     id record = aliases[key];
-    if (LCUpdaterAliasRecordExpired(record, now)) return NO;
+    if (LCUpdaterAliasRecordExpired(record, now)) {
+        NSString *legacyKey = LCUpdaterReleaseAliasLegacyKey(
+            installedBundleIdentifier, sourceKey,
+            declaredVersion, declaredBuild, assetKey);
+        record = legacyKey.length ? aliases[legacyKey] : nil;
+        if (LCUpdaterAliasRecordExpired(record, now)) return NO;
+    }
     NSString *recorded = LCUpdaterAliasCleanVersion(
         ((NSDictionary *)record)[@"actualVersion"]);
     NSString *installed = LCUpdaterAliasCleanVersion(installedVersion);
@@ -239,13 +519,14 @@ BOOL LCUpdaterReleaseAliasDictionaryMatches(
 /// Parse a length-prefixed alias key back into its fields
 /// (bundle, source, declared, declaredBuild, asset). Returns nil
 /// for anything not exactly that shape (legacy keys fail closed).
-static NSArray<NSString *> *LCUpdaterAliasKeyFields(NSString *key) {
+static NSArray<NSString *> *LCUpdaterAliasKeyFieldsCount(
+    NSString *key, NSUInteger fieldCount) {
     if (![key isKindOfClass:[NSString class]] || !key.length) {
         return nil;
     }
     NSMutableArray<NSString *> *fields = [NSMutableArray array];
     NSUInteger pos = 0;
-    for (NSUInteger i = 0; i < 5; i++) {
+    for (NSUInteger i = 0; i < fieldCount; i++) {
         NSRange colon = [key rangeOfString:@":"
                                    options:0
                                      range:NSMakeRange(pos,
@@ -266,13 +547,16 @@ static NSArray<NSString *> *LCUpdaterAliasKeyFields(NSString *key) {
         [fields addObject:[key substringWithRange:
             NSMakeRange(start, length)]];
         pos = start + length;
-        if (i < 4) {
+        if (i + 1 < fieldCount) {
             if (pos >= key.length ||
                 [key characterAtIndex:pos] != '|') return nil;
             pos++;
         }
     }
     return pos == key.length ? [fields copy] : nil;
+}
+static NSArray<NSString *> *LCUpdaterAliasKeyFields(NSString *key) {
+    return LCUpdaterAliasKeyFieldsCount(key, 5);
 }
 static BOOL LCUpdaterAliasSourceIsGitHub(NSString *source) {
     return [source hasPrefix:@"gh:"] && source.length > 3;
@@ -291,12 +575,27 @@ BOOL LCUpdaterReleaseAliasTombstoneBlocks(
     NSString *bundle = LCUpdaterAliasCleanField(
         installedBundleIdentifier).lowercaseString;
     NSString *source = LCUpdaterAliasCleanSourceKey(sourceKey);
-    NSString *key = LCUpdaterAliasTombstoneKey(bundle, source);
-    if (!key.length ||
+    if (!bundle.length || !source.length ||
         ![tombstones isKindOfClass:[NSDictionary class]]) {
         return NO;
     }
-    return [tombstones[key] isKindOfClass:[NSNumber class]];
+    for (NSString *key in tombstones) {
+        if (![tombstones[key] isKindOfClass:[NSNumber class]]) {
+            continue;
+        }
+        NSArray<NSString *> *fields =
+            LCUpdaterAliasKeyFieldsCount(key, 2);
+        if (fields.count != 2 ||
+            ![fields[0] isEqualToString:bundle]) {
+            continue;
+        }
+        // Stored spelling may predate normalization.
+        if ([LCUpdaterAliasCleanSourceKey(fields[1])
+                isEqualToString:source]) {
+            return YES;
+        }
+    }
+    return NO;
 }
 NSDictionary *LCUpdaterReleaseAliasTombstonesRecording(
     NSDictionary *tombstones,
@@ -315,6 +614,16 @@ NSDictionary *LCUpdaterReleaseAliasTombstonesRecording(
         [tombstones isKindOfClass:[NSDictionary class]]
             ? [tombstones mutableCopy]
             : [NSMutableDictionary dictionary];
+    for (NSString *existing in [result.allKeys copy]) {
+        NSArray<NSString *> *fields =
+            LCUpdaterAliasKeyFieldsCount(existing, 2);
+        if (fields.count == 2 &&
+            [fields[0] isEqualToString:bundle] &&
+            [LCUpdaterAliasCleanSourceKey(fields[1])
+                isEqualToString:source]) {
+            [result removeObjectForKey:existing];
+        }
+    }
     result[key] = @(now);
     while (result.count > 200) {
         NSString *oldestKey = nil;
@@ -345,17 +654,19 @@ NSDictionary *LCUpdaterReleaseAliasTombstonesClearing(
     NSString *bundle = LCUpdaterAliasCleanField(
         installedBundleIdentifier).lowercaseString;
     if (!bundle.length) return tombstones;
+    NSString *source = sourceKey.length
+        ? LCUpdaterAliasCleanSourceKey(sourceKey) : nil;
     NSMutableDictionary *result = [tombstones mutableCopy];
-    if (sourceKey.length) {
-        NSString *source = LCUpdaterAliasCleanSourceKey(sourceKey);
-        NSString *key = LCUpdaterAliasTombstoneKey(bundle, source);
-        if (key.length) [result removeObjectForKey:key];
-        return [result copy];
-    }
-    NSString *prefix = [NSString stringWithFormat:@"%lu:%@|",
-        (unsigned long)bundle.length, bundle];
     for (NSString *existing in [result.allKeys copy]) {
-        if ([existing hasPrefix:prefix]) {
+        NSArray<NSString *> *fields =
+            LCUpdaterAliasKeyFieldsCount(existing, 2);
+        if (fields.count != 2 ||
+            ![fields[0] isEqualToString:bundle]) {
+            continue;
+        }
+        if (!source.length ||
+            [LCUpdaterAliasCleanSourceKey(fields[1])
+                isEqualToString:source]) {
             [result removeObjectForKey:existing];
         }
     }
@@ -384,7 +695,8 @@ BOOL LCUpdaterReleaseAliasDictionaryHasSourceWithTombstones(
         NSArray<NSString *> *fields = LCUpdaterAliasKeyFields(key);
         if (fields.count != 5 ||
             ![fields[0] isEqualToString:bundle] ||
-            ![fields[1] isEqualToString:source]) {
+            ![LCUpdaterAliasCleanSourceKey(fields[1])
+                isEqualToString:source]) {
             continue;
         }
         if (!LCUpdaterAliasRecordExpired(aliases[key], now)) {
@@ -422,11 +734,14 @@ NSString *LCUpdaterReleaseAliasDictionaryMostRecentSourceKeyWithRecordedAt(
     NSTimeInterval bestAt = -1;
     for (NSString *key in aliases) {
         NSArray<NSString *> *fields = LCUpdaterAliasKeyFields(key);
+        NSString *fieldSource =
+            LCUpdaterAliasCleanSourceKey(fields.count == 5
+                                           ? fields[1] : nil);
         if (fields.count != 5 ||
             ![fields[0] isEqualToString:bundle] ||
-            !LCUpdaterAliasSourceIsGitHub(fields[1]) ||
+            !LCUpdaterAliasSourceIsGitHub(fieldSource) ||
             LCUpdaterReleaseAliasTombstoneBlocks(
-                tombstones, bundle, fields[1])) {
+                tombstones, bundle, fieldSource)) {
             continue;
         }
         id record = aliases[key];
@@ -437,8 +752,8 @@ NSString *LCUpdaterReleaseAliasDictionaryMostRecentSourceKeyWithRecordedAt(
                 ? [(NSNumber *)recordedAt doubleValue] : 0;
         if (!best || at > bestAt ||
             (at == bestAt &&
-             [fields[1] compare:best] == NSOrderedAscending)) {
-            best = fields[1];
+             [fieldSource compare:best] == NSOrderedAscending)) {
+            best = fieldSource;
             bestAt = at;
         }
     }
@@ -466,13 +781,16 @@ NSArray<NSString *> *LCUpdaterReleaseAliasDictionarySourceKeys(
     NSMutableSet<NSString *> *sources = [NSMutableSet set];
     for (NSString *key in aliases) {
         NSArray<NSString *> *fields = LCUpdaterAliasKeyFields(key);
+        NSString *fieldSource =
+            LCUpdaterAliasCleanSourceKey(fields.count == 5
+                                           ? fields[1] : nil);
         if (fields.count != 5 ||
             ![fields[0] isEqualToString:bundle] ||
-            !fields[1].length ||
+            !fieldSource.length ||
             LCUpdaterAliasRecordExpired(aliases[key], now)) {
             continue;
         }
-        [sources addObject:fields[1]];
+        [sources addObject:fieldSource];
     }
     return [sources.allObjects
         sortedArrayUsingSelector:@selector(compare:)];
@@ -496,7 +814,13 @@ NSTimeInterval LCUpdaterReleaseAliasDictionaryExactAssetRecordedAt(
         return 0;
     }
     id record = aliases[key];
-    if (LCUpdaterAliasRecordExpired(record, now)) return 0;
+    if (LCUpdaterAliasRecordExpired(record, now)) {
+        NSString *legacyKey = LCUpdaterReleaseAliasLegacyKey(
+            installedBundleIdentifier, sourceKey,
+            declaredVersion, declaredBuild, assetKey);
+        record = legacyKey.length ? aliases[legacyKey] : nil;
+        if (LCUpdaterAliasRecordExpired(record, now)) return 0;
+    }
     id recordedAt = ((NSDictionary *)record)[@"recordedAt"];
     NSTimeInterval at =
         [recordedAt isKindOfClass:[NSNumber class]]
@@ -504,6 +828,45 @@ NSTimeInterval LCUpdaterReleaseAliasDictionaryExactAssetRecordedAt(
     // A live record with no usable timestamp still attributes;
     // report a minimal positive time so ranking sees it.
     return at > 0 ? at : 1;
+}
+NSDictionary *LCUpdaterReleaseAliasDictionaryExactAssetEvidence(
+    NSDictionary *aliases,
+    NSDictionary *tombstones,
+    NSString *installedBundleIdentifier,
+    NSArray<NSDictionary *> *candidates,
+    NSTimeInterval now) {
+    NSDictionary *best = nil;
+    NSTimeInterval bestAt = 0;
+    NSString *bestSource = nil;
+    NSUInteger index = 0;
+    for (id candidate in candidates ?: @[]) {
+        if ([candidate isKindOfClass:[NSDictionary class]]) {
+            NSDictionary *dict = candidate;
+            NSTimeInterval at =
+                LCUpdaterReleaseAliasDictionaryExactAssetRecordedAt(
+                    aliases, tombstones,
+                    installedBundleIdentifier,
+                    dict[@"sourceKey"], dict[@"declaredVersion"],
+                    dict[@"declaredBuild"], dict[@"assetKey"], now);
+            NSString *source = LCUpdaterAliasCleanSourceKey(
+                dict[@"sourceKey"]);
+            if (at > 0 &&
+                (!best || at > bestAt ||
+                 (at == bestAt &&
+                  [source compare:bestSource ?: @""]
+                      == NSOrderedAscending))) {
+                bestAt = at;
+                bestSource = source;
+                best = @{
+                    @"index": @(index),
+                    @"recordedAt": @(at),
+                    @"sourceKey": source ?: @"",
+                };
+            }
+        }
+        index++;
+    }
+    return best;
 }
 BOOL LCUpdaterBindingIsAuto(NSDictionary *binding) {
     if (![binding isKindOfClass:[NSDictionary class]]) return NO;
@@ -554,51 +917,102 @@ BOOL LCUpdaterAttributionPrefersAlias(NSDictionary *binding,
             ? [(NSNumber *)boundAt doubleValue] : 0;
     return aliasRecordedAt > boundTime;
 }
-NSArray<NSNumber *> *LCUpdaterSelfHealCandidateIndexes(
+BOOL LCUpdaterSelfHealCandidateEligible(
+    NSTimeInterval archiveModifiedAt,
+    NSTimeInterval markerInstalledAt,
+    BOOL declaredMatchesInstalled,
+    BOOL hasBinding,
+    BOOL bindingIsAuto,
+    BOOL boundSourceMatchesCandidate,
+    NSTimeInterval boundAt,
+    BOOL tombstoneBlocks,
+    BOOL bindable) {
+    if (!bindable || tombstoneBlocks ||
+        archiveModifiedAt <= 0 || markerInstalledAt <= 0) {
+        return NO;
+    }
+    // The archive must have existed when the install marker
+    // was written (2s clock/mtime tolerance): a copy
+    // downloaded after the install cannot be its origin, and
+    // binding it would repoint attribution to a source the
+    // user merely downloaded from.
+    if (archiveModifiedAt > markerInstalledAt + 2.0) {
+        return NO;
+    }
+    if (hasBinding && !bindingIsAuto) {
+        return NO;
+    }
+    if (boundSourceMatchesCandidate) {
+        return NO;
+    }
+    if (hasBinding && boundAt >= archiveModifiedAt) {
+        // The existing auto binding was bound from evidence
+        // at or after this archive was committed (a proven
+        // install, typically): self-heal must not flip
+        // attribution back to an older archive on every
+        // reconcile.
+        return NO;
+    }
+    if (declaredMatchesInstalled && !hasBinding) {
+        return NO;
+    }
+    return YES;
+}
+NSArray<NSNumber *> *LCUpdaterSelfHealCandidateOrderIndexes(
     NSArray<NSDictionary *> *candidates) {
     if (![candidates isKindOfClass:[NSArray class]]) return @[];
-    NSMutableDictionary<NSString *, NSNumber *> *bestByBundle =
-        [NSMutableDictionary dictionary];
+    NSMutableArray<NSNumber *> *indexes = [NSMutableArray array];
     for (NSUInteger i = 0; i < candidates.count; i++) {
-        NSDictionary *candidate = candidates[i];
-        if (![candidate isKindOfClass:[NSDictionary class]]) {
-            continue;
+        if ([candidates[i] isKindOfClass:[NSDictionary class]] &&
+            LCUpdaterAliasCleanField(
+                candidates[i][@"bundle"]).length) {
+            [indexes addObject:@(i)];
         }
-        NSString *bundle = LCUpdaterAliasCleanField(
-            candidate[@"bundle"]).lowercaseString;
-        if (!bundle.length) continue;
-        NSNumber *bestIndex = bestByBundle[bundle];
-        if (!bestIndex) {
-            bestByBundle[bundle] = @(i);
-            continue;
-        }
-        NSDictionary *best = candidates[bestIndex.unsignedIntegerValue];
-        NSTimeInterval at =
-            [candidate[@"modifiedAt"] isKindOfClass:[NSNumber class]]
-                ? [candidate[@"modifiedAt"] doubleValue] : 0;
-        NSTimeInterval bestAt =
-            [best[@"modifiedAt"] isKindOfClass:[NSNumber class]]
-                ? [best[@"modifiedAt"] doubleValue] : 0;
-        BOOL wins = at > bestAt;
-        if (at == bestAt) {
-            NSString *file = LCUpdaterAliasCleanField(
-                candidate[@"fileName"]) ?: @"";
-            NSString *bestFile = LCUpdaterAliasCleanField(
-                best[@"fileName"]) ?: @"";
-            NSComparisonResult order = [file compare:bestFile];
-            if (order == NSOrderedSame) {
-                NSString *source = LCUpdaterAliasCleanField(
-                    candidate[@"sourceKey"]) ?: @"";
-                NSString *bestSource = LCUpdaterAliasCleanField(
-                    best[@"sourceKey"]) ?: @"";
-                order = [source compare:bestSource];
-            }
-            wins = order == NSOrderedAscending;
-        }
-        if (wins) bestByBundle[bundle] = @(i);
     }
-    return [bestByBundle.allValues
-        sortedArrayUsingSelector:@selector(compare:)];
+    [indexes sortUsingComparator:
+        ^NSComparisonResult(NSNumber *a, NSNumber *b) {
+        NSDictionary *ca = candidates[a.unsignedIntegerValue];
+        NSDictionary *cb = candidates[b.unsignedIntegerValue];
+        NSString *bundleA = LCUpdaterAliasCleanField(ca[@"bundle"])
+            .lowercaseString;
+        NSString *bundleB = LCUpdaterAliasCleanField(cb[@"bundle"])
+            .lowercaseString;
+        NSComparisonResult order = [bundleA compare:bundleB];
+        if (order != NSOrderedSame) return order;
+        NSTimeInterval atA =
+            [ca[@"modifiedAt"] isKindOfClass:[NSNumber class]]
+                ? [ca[@"modifiedAt"] doubleValue] : 0;
+        NSTimeInterval atB =
+            [cb[@"modifiedAt"] isKindOfClass:[NSNumber class]]
+                ? [cb[@"modifiedAt"] doubleValue] : 0;
+        if (atA != atB) {
+            return atA > atB ? NSOrderedAscending
+                             : NSOrderedDescending;
+        }
+        order = [(LCUpdaterAliasCleanField(ca[@"fileName"]) ?: @"")
+            compare:LCUpdaterAliasCleanField(cb[@"fileName"]) ?: @""];
+        if (order != NSOrderedSame) return order;
+        order = [(LCUpdaterAliasCleanField(ca[@"sourceKey"]) ?: @"")
+            compare:LCUpdaterAliasCleanField(cb[@"sourceKey"]) ?: @""];
+        if (order != NSOrderedSame) return order;
+        return [a compare:b];
+    }];
+    return [indexes copy];
+}
+NSArray<NSNumber *> *LCUpdaterSelfHealCandidateIndexes(
+    NSArray<NSDictionary *> *candidates) {
+    NSMutableArray<NSNumber *> *picks = [NSMutableArray array];
+    NSMutableSet<NSString *> *seen = [NSMutableSet set];
+    for (NSNumber *index in
+         LCUpdaterSelfHealCandidateOrderIndexes(candidates)) {
+        NSString *bundle = LCUpdaterAliasCleanField(
+            candidates[index.unsignedIntegerValue][@"bundle"])
+            .lowercaseString;
+        if ([seen containsObject:bundle]) continue;
+        [seen addObject:bundle];
+        [picks addObject:index];
+    }
+    return [picks sortedArrayUsingSelector:@selector(compare:)];
 }
 LCUpdaterAutoBindingDecision LCUpdaterAutoBindingDecisionFor(
     NSDictionary *existingBinding,
@@ -756,6 +1170,17 @@ NSTimeInterval LCUpdaterInstalledReleaseAliasExactAssetRecordedAt(
             LCUpdaterReleaseAliasUnlinkedDefaultsKey),
         installedBundleIdentifier, sourceKey,
         declaredVersion, declaredBuild, assetKey,
+        [NSDate date].timeIntervalSince1970);
+}
+NSDictionary *LCUpdaterInstalledReleaseAliasExactAssetEvidence(
+    NSString *installedBundleIdentifier,
+    NSArray<NSDictionary *> *candidates) {
+    return LCUpdaterReleaseAliasDictionaryExactAssetEvidence(
+        LCUpdaterStoredAliasDictionary(
+            LCUpdaterReleaseAliasesDefaultsKey),
+        LCUpdaterStoredAliasDictionary(
+            LCUpdaterReleaseAliasUnlinkedDefaultsKey),
+        installedBundleIdentifier, candidates,
         [NSDate date].timeIntervalSince1970);
 }
 BOOL LCUpdaterInstalledReleaseAliasUnlinkBlocks(

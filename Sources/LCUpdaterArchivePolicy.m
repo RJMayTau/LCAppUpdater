@@ -1502,7 +1502,7 @@ BOOL LCUpdaterHandoffFinalMarkerScanPending(
 BOOL LCUpdaterShouldRetainAmbiguousFinishedHandoff(
     NSUInteger keepCount,
     BOOL finished,
-    BOOL provenSucceeded,
+    BOOL ambiguousFinished,
     BOOL autoDeleteEligible,
     NSDate *handoffDate,
     NSString *bundleIdentifier,
@@ -1510,21 +1510,20 @@ BOOL LCUpdaterShouldRetainAmbiguousFinishedHandoff(
     NSTimeInterval protectionInterval,
     NSTimeInterval graceInterval,
     BOOL blockerStillCounts) {
-    if (keepCount != 0 || !finished || !provenSucceeded ||
+    if (keepCount != 0 || !finished || !ambiguousFinished ||
         autoDeleteEligible || !handoffDate || !now ||
         LCUpdaterTrimmedBundleID(bundleIdentifier).length == 0) {
         return NO;
     }
-    // Retry while the blocker could still decay: inside this
-    // handoff's own protection + grace window, or for as long
-    // as a decay-filtered blocker still counts (a backup-linked
-    // blocker handed off before the marker resolves only with
-    // its backup). Past both, the record drops and the archive
-    // is retained for manual deletion.
-    return blockerStillCounts ||
-        LCUpdaterHandoffCountsForAmbiguity(
-            handoffDate, bundleIdentifier, now,
-            protectionInterval, graceInterval);
+    // Bounded retry: inside this handoff's own protection +
+    // grace window only. A blocker that still counts past
+    // the window (e.g. backup-linked) must not defer the
+    // finished delete forever; past the window keep 0
+    // deletes regardless of attribution.
+    (void)blockerStillCounts;
+    return LCUpdaterHandoffCountsForAmbiguity(
+        handoffDate, bundleIdentifier, now,
+        protectionInterval, graceInterval);
 }
 
 BOOL LCUpdaterHandoffProtectsCommitDestination(
@@ -1564,7 +1563,8 @@ BOOL LCUpdaterShouldRetainExpiredHandoff(
     BOOL sameBundleBackup,
     BOOL provenInstalled,
     BOOL finalScanPending,
-    BOOL ambiguousAutoDeletePending) {
+    BOOL ambiguousAutoDeletePending,
+    BOOL installStillProtected) {
     if (ambiguousAutoDeletePending) {
         // Proven installed but keep-0 auto-delete still blocked
         // by ambiguity: retain for the retry (bounded by
@@ -1577,7 +1577,11 @@ BOOL LCUpdaterShouldRetainExpiredHandoff(
         // longer creates ambiguity and is dropped outright.
         return NO;
     }
-    if (aliasPending || finalScanPending) {
+    if (aliasPending || finalScanPending ||
+        installStillProtected) {
+        // installStillProtected: the IPA may still be waiting
+        // on LiveContainer's replace prompt; dropping the
+        // record here would let prune delete it mid-wait.
         return YES;
     }
     BOOL identified =
@@ -1752,13 +1756,86 @@ BOOL LCUpdaterHandoffArchivePruneProtected(
     BOOL finishedMarker,
     NSDate *now,
     NSTimeInterval protectionInterval,
-    NSTimeInterval graceInterval) {
-    if (!handoffDate || !now || completed || ambiguousFinished ||
-        finishedMarker) {
+    NSTimeInterval graceInterval,
+    BOOL installInProgress) {
+    if (!handoffDate || !now || finishedMarker) {
+        return NO;
+    }
+    if ((completed || ambiguousFinished) && !installInProgress) {
+        // The delete is owed / the install already finished:
+        // no prune protection. A same-path reinstall in
+        // progress is the exception: the merged completed/
+        // ambiguous state describes the EARLIER install, and
+        // LiveContainer may still be reading the file for
+        // the new one.
         return NO;
     }
     NSTimeInterval age = [now timeIntervalSinceDate:handoffDate];
     return age < protectionInterval + graceInterval;
+}
+
+NSSet<NSString *> *LCUpdaterAmbiguousFinishedHandoffPaths(
+    NSArray<LCUpdaterPendingHandoffSummary *> *pending,
+    NSArray<LCUpdaterInstalledAppMarker *> *markers) {
+    NSMutableSet<NSString *> *paths = [NSMutableSet set];
+    for (LCUpdaterPendingHandoffSummary *summary in pending ?: @[]) {
+        if (summary.path.length == 0 ||
+            summary.bundleIdentifier.length == 0 ||
+            !summary.handoffDate) {
+            continue;
+        }
+        BOOL finished = NO;
+        BOOL unambiguous = NO;
+        for (LCUpdaterInstalledAppMarker *marker in markers ?: @[]) {
+            if (!marker.installationDate ||
+                [marker.installationDate
+                    compare:summary.handoffDate] ==
+                    NSOrderedAscending ||
+                !LCUpdaterMarkerBundleMatches(
+                    marker, summary.bundleIdentifier) ||
+                !LCUpdaterMarkerMatchesTargetVersion(
+                    summary.targetVersion, summary.targetBuild,
+                    marker.installedVersion,
+                    marker.installedBuild)) {
+                continue;
+            }
+            finished = YES;
+            BOOL blocked = NO;
+            for (LCUpdaterPendingHandoffSummary *other in pending) {
+                if (other == summary || other.path.length == 0 ||
+                    !other.handoffDate ||
+                    [other.handoffDate
+                        compare:marker.installationDate] ==
+                        NSOrderedDescending) {
+                    continue;
+                }
+                if (other.bundleIdentifier.length > 0 &&
+                    [other.bundleIdentifier
+                        caseInsensitiveCompare:
+                            summary.bundleIdentifier] !=
+                        NSOrderedSame) {
+                    continue;
+                }
+                if (other.targetVersion.length > 0 &&
+                    !LCUpdaterMarkerMatchesTargetVersion(
+                        other.targetVersion, other.targetBuild,
+                        marker.installedVersion,
+                        marker.installedBuild)) {
+                    continue;
+                }
+                blocked = YES;
+                break;
+            }
+            if (!blocked) {
+                unambiguous = YES;
+                break;
+            }
+        }
+        if (finished && !unambiguous) {
+            [paths addObject:summary.path];
+        }
+    }
+    return [paths copy];
 }
 
 BOOL LCUpdaterKeepZeroFinishedHandoffShouldDelete(
@@ -1999,6 +2076,95 @@ BOOL LCUpdaterReconcileShouldPrune(
         return archiveCount > 0;
     }
     return overRetention;
+}
+
+BOOL LCUpdaterRecordedSizeMatches(id recordedSize,
+                                  int64_t currentSize) {
+    if (!LCUpdaterConfigNumberIsValid(recordedSize)) {
+        return YES;
+    }
+    double value = [(NSNumber *)recordedSize doubleValue];
+    if (!(value > 0) || value != floor(value) ||
+        value > (double)INT64_MAX) {
+        return YES;
+    }
+    return (int64_t)value == currentSize;
+}
+
+BOOL LCUpdaterCompletedDeleteBlockedByExemptions(
+    NSUInteger exemptionReasons, BOOL pendingOutcomeStale) {
+    NSUInteger reasons = exemptionReasons;
+    if (pendingOutcomeStale) {
+        reasons &= ~LCUpdaterArchiveExemptionPendingOutcome;
+    }
+    return reasons != 0;
+}
+
+NSDate *LCUpdaterExemptionRenewedExpiry(NSDate *expiry,
+                                        NSDate *now,
+                                        NSTimeInterval graceInterval,
+                                        BOOL renew) {
+    if (!expiry || !now || !renew || graceInterval <= 0) {
+        return expiry;
+    }
+    NSDate *floorDate =
+        [now dateByAddingTimeInterval:graceInterval];
+    return [expiry compare:floorDate] == NSOrderedAscending
+        ? floorDate : expiry;
+}
+
+NSTimeInterval LCUpdaterMarkerScanIntervalForAge(
+    NSTimeInterval youngestAge) {
+    if (youngestAge < 0 || youngestAge < 30.0) {
+        return 1.0;
+    }
+    if (youngestAge < 300.0) {
+        return 5.0;
+    }
+    if (youngestAge < 3600.0) {
+        return 15.0;
+    }
+    if (youngestAge < 6 * 3600.0) {
+        return 60.0;
+    }
+    return 300.0;
+}
+
+LCUpdaterHandoffMergeAliasDecision
+LCUpdaterHandoffMergeAliasDecisionFor(
+    BOOL existingAliasRecorded,
+    NSString *existingAliasKey,
+    NSString *newAliasKey,
+    NSString *existingTargetVersion,
+    NSString *existingTargetBuild,
+    NSString *newTargetVersion,
+    NSString *newTargetBuild) {
+    if (!newAliasKey.length) {
+        return existingAliasKey.length
+            ? LCUpdaterHandoffMergeAliasAdoptExisting
+            : LCUpdaterHandoffMergeAliasKeepNew;
+    }
+    if (!existingAliasKey.length ||
+        ![existingAliasKey isEqualToString:newAliasKey]) {
+        return LCUpdaterHandoffMergeAliasKeepNew;
+    }
+    if (!existingAliasRecorded) {
+        return LCUpdaterHandoffMergeAliasKeepNew;
+    }
+    BOOL sameTarget =
+        existingTargetVersion.length &&
+        newTargetVersion.length &&
+        [existingTargetVersion
+            caseInsensitiveCompare:newTargetVersion] ==
+            NSOrderedSame &&
+        [(existingTargetBuild ?: @"")
+            isEqualToString:newTargetBuild ?: @""];
+    // Same asset, different actual target: a repack. The
+    // recorded alias describes the old bytes; recording is
+    // owed again so the proven reinstall overwrites/clears it.
+    return sameTarget
+        ? LCUpdaterHandoffMergeAliasAlreadyRecorded
+        : LCUpdaterHandoffMergeAliasKeepNew;
 }
 
 LCUpdaterDownloadsReloadDecision

@@ -104,4 +104,16 @@ NSSet<NSString *> *LCUpdaterPendingOutcomeProtectedPaths(
 NSDictionary<NSString *, NSNumber *> *
 LCUpdaterPendingOutcomeProtectedPathDates(
     NSDictionary * _Nullable records, NSTimeInterval now);
+/// Archive-path-only and backup-path-only creation dates.
+/// The stale-pending exception (installed after the pending
+/// outcome was created) applies only to the confirm's own
+/// archive, never to the backup it claims: deleting the
+/// backup on that exception would break the rollback the
+/// pending confirm still promises.
+NSDictionary<NSString *, NSNumber *> *
+LCUpdaterPendingOutcomeArchivePathDates(
+    NSDictionary * _Nullable records, NSTimeInterval now);
+NSDictionary<NSString *, NSNumber *> *
+LCUpdaterPendingOutcomeBackupPathDates(
+    NSDictionary * _Nullable records, NSTimeInterval now);
 NS_ASSUME_NONNULL_END

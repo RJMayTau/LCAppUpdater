@@ -96,6 +96,26 @@ static const NSTimeInterval LCUpdaterPruneProtectionInterval = 30 * 60;
 /// or install handoff takes over; expiry is only a backstop.
 static const NSTimeInterval LCUpdaterInFlightExemptionInterval =
     15 * 60;
+/// Grace an in-flight exemption is renewed to on foreground
+/// return (and while the app is not active): suspension must
+/// not let it lapse before the main queue registers the
+/// confirm/pending outcome it bridges to.
+static const NSTimeInterval LCUpdaterInFlightRenewalGraceInterval =
+    120.0;
+/// Confirm-pin backstop expiry: a pin leaked by a
+/// programmatic dismiss (or a verify completion that never
+/// fires) must not exempt the archive forever. Aligns with
+/// the pending-outcome lifetime.
+static const NSTimeInterval LCUpdaterConfirmPinInterval =
+    24 * 60 * 60;
+/// How long a handed-off IPA stays prune/commit protected:
+/// LiveContainer's replace prompt can wait far past the
+/// 60-minute attribution window, and deleting the IPA under
+/// it breaks the install. A finished marker ends it at
+/// once; a cancelled install's archive prunes after this
+/// bound (aligns with the pending-outcome lifetime).
+static const NSTimeInterval LCUpdaterHandoffPruneProtectionInterval =
+    24 * 60 * 60;
 static const NSTimeInterval LCUpdaterReconcileTimerInterval = 1.0;
 static const NSTimeInterval LCUpdaterMarkerScanFastWindow = 30.0;
 static const NSTimeInterval LCUpdaterMarkerScanMediumWindow = 300.0;
@@ -501,6 +521,13 @@ static NSArray<LCUpdaterInstalledAppMarker *> *LCUpdaterInstalledAppMarkers(
 /// past its grace window before the retry is re-evaluated;
 /// deletion itself always requires fresh marker eligibility.
 @property (nonatomic, assign) BOOL ambiguousFinished;
+/// A same-path reinstall is currently handed off. Merging a
+/// completed/ambiguous-finished earlier record into it must
+/// not make the file deletable while LiveContainer may
+/// still be reading it for the new install; cleared when a
+/// finished marker for this handoff is observed or the
+/// prune-protection window ends. Persisted (genuine bool).
+@property (nonatomic, assign) BOOL installInProgress;
 /// In-memory retry gate for automatic deletion; not persisted.
 @property (nonatomic, strong, nullable) NSDate *lastDeleteAttempt;
 /// Failed keep-0 auto-delete attempts; persisted so the retry
@@ -531,6 +558,7 @@ static NSArray<LCUpdaterInstalledAppMarker *> *LCUpdaterInstalledAppMarkers(
     if (self.aliasRecorded) { dict[@"aliasRecorded"] = @YES; }
     if (self.completedProven) { dict[@"completedProven"] = @YES; }
     if (self.ambiguousFinished) { dict[@"ambiguousFinished"] = @YES; }
+    if (self.installInProgress) { dict[@"installInProgress"] = @YES; }
     if (self.backupFile.length) { dict[@"backupFile"] = self.backupFile; }
     if (self.backupDesignation.length) { dict[@"backupDesignation"] = self.backupDesignation; }
     if (self.deleteAttempts) { dict[@"deleteAttempts"] = @(self.deleteAttempts); }
@@ -723,8 +751,11 @@ static NSError *LCUpdaterDownloadCancelledError(void); // defined with the deleg
 @property (nonatomic, strong) NSMutableDictionary<NSString *, NSMutableArray<void (^)(LCUpdaterAppDownload *, NSURL * _Nullable, NSError * _Nullable)> *> *waitersByURL;
 /// standardized path -> install handoff state (queue-only).
 @property (nonatomic, strong) NSMutableDictionary<NSString *, LCUpdaterInstallHandoff *> *handoffs;
-/// standardized path -> confirm-card pin count (queue-only).
+/// standardized path -> confirm-card pin count (queue-only),
+/// with a backstop expiry per path so a leaked pin cannot
+/// exempt an archive forever.
 @property (nonatomic, strong) NSMutableDictionary<NSString *, NSNumber *> *confirmPresentingCounts;
+@property (nonatomic, strong) NSMutableDictionary<NSString *, NSDate *> *confirmPresentingExpiries;
 /// standardized path -> in-flight exemption expiry (queue-only).
 @property (nonatomic, strong) NSMutableDictionary<NSString *, NSDate *> *inFlightExemptionExpiries;
 /// standardized path -> failed prune delete attempts / next
@@ -796,7 +827,12 @@ static NSError *LCUpdaterDownloadCancelledError(void); // defined with the deleg
                                       path:(NSString *)path;
 - (void)sweepArchiveIndexFingerprintsOnQueue;
 - (void)noteInFlightExemptionForPath:(nullable NSString *)path;
+- (void)removeInFlightExemptionForPath:(nullable NSString *)path;
+- (void)persistInFlightExemptionsOnQueue;
+- (void)restoreInFlightExemptionsOnQueue;
 - (NSDictionary<NSString *, NSNumber *> *)pendingOutcomePathDatesAtDate:(NSDate *)now;
+- (NSDictionary<NSString *, NSNumber *> *)pendingOutcomeArchivePathDatesAtDate:(NSDate *)now;
+- (NSDictionary<NSString *, NSNumber *> *)pendingOutcomeBackupPathDatesAtDate:(NSDate *)now;
 /// Queue-only unified exemption map (standardized path ->
 /// LCUpdaterArchiveExemptionReason mask) every automatic
 /// deleter honors: prune, Clear All, Storage bulk clean and
@@ -864,6 +900,7 @@ static const char LCUpdaterAppDownloadsQueueSpecificKey;
         _waitersByURL = [NSMutableDictionary dictionary];
         _handoffs = [NSMutableDictionary dictionary];
         _confirmPresentingCounts = [NSMutableDictionary dictionary];
+        _confirmPresentingExpiries = [NSMutableDictionary dictionary];
         _inFlightExemptionExpiries = [NSMutableDictionary dictionary];
         _pruneRetryAttempts = [NSMutableDictionary dictionary];
         _pruneRetryNextDates = [NSMutableDictionary dictionary];
@@ -892,6 +929,7 @@ static const char LCUpdaterAppDownloadsQueueSpecificKey;
         [self reconnectInFlightTasks];
         dispatch_async(_queue, ^{
             [self->_archiveStore sanitizePersistedIndexEntries];
+            [self restoreInFlightExemptionsOnQueue];
             [self restoreInstallHandoffsOnQueue];
             [self removeStaleStagingFiles];
             BOOL pending = [self reconcileInstallHandoffsOnQueueForce:YES];
@@ -970,16 +1008,95 @@ static NSDictionary *LCUpdaterArchiveFileFingerprint(NSString *path);
 /// the exemption's expiry prunes promptly at keep 0 (or
 /// re-applies cap retention above 0) instead of stranding the
 /// archive until the next foreground.
+- (void)persistInFlightExemptionsOnQueue {
+    NSMutableDictionary<NSString *, NSNumber *> *stored =
+        [NSMutableDictionary dictionary];
+    for (NSString *path in _inFlightExemptionExpiries) {
+        stored[path] = @(_inFlightExemptionExpiries[path]
+                             .timeIntervalSince1970);
+    }
+    NSUserDefaults *defaults = [NSUserDefaults standardUserDefaults];
+    if (stored.count) {
+        [defaults setObject:stored
+                     forKey:@"LCAppUpdaterInFlightExemptions"];
+    } else {
+        [defaults removeObjectForKey:
+            @"LCAppUpdaterInFlightExemptions"];
+    }
+}
+/// Queue-only: restore persisted in-flight exemptions after
+/// process death, renewed by the foreground grace so the
+/// launch prune cannot delete an IPA whose confirm/pending
+/// registration died with the previous process before the
+/// user has a chance to install it from Downloads.
+- (void)restoreInFlightExemptionsOnQueue {
+    NSDictionary *stored = [[NSUserDefaults standardUserDefaults]
+        dictionaryForKey:@"LCAppUpdaterInFlightExemptions"];
+    NSDate *now = [NSDate date];
+    NSString *archiveDir = [self archiveDirectory];
+    for (id key in stored ?: @{}) {
+        id value = stored[key];
+        if (![key isKindOfClass:[NSString class]] ||
+            ![value isKindOfClass:[NSNumber class]] ||
+            !LCUpdaterConfigNumberIsValid(value)) {
+            continue;
+        }
+        NSString *path = LCUpdaterArchivePathKey(key);
+        if (!LCUpdaterPathIsContainedInDirectory(
+                path, archiveDir, YES)) {
+            continue;
+        }
+        NSDate *expiry = [NSDate dateWithTimeIntervalSince1970:
+            [(NSNumber *)value doubleValue]];
+        _inFlightExemptionExpiries[path] =
+            LCUpdaterExemptionRenewedExpiry(
+                expiry, now,
+                LCUpdaterInFlightRenewalGraceInterval, YES);
+    }
+    [self persistInFlightExemptionsOnQueue];
+}
 - (void)noteInFlightExemptionForPath:(nullable NSString *)path {
     if (!path.length) return;
     _inFlightExemptionExpiries[LCUpdaterArchivePathKey(path)] =
         [NSDate dateWithTimeIntervalSinceNow:
             LCUpdaterInFlightExemptionInterval];
+    [self persistInFlightExemptionsOnQueue];
     NSTimeInterval current = _desiredReconcileInterval > 0
         ? _desiredReconcileInterval : INFINITY;
     _desiredReconcileInterval = LCUpdaterNextReconcileInterval(
         current, LCUpdaterInFlightExemptionInterval);
     [self syncReconcileTimerForPending:YES];
+}
+/// Queue-only: transfer away (confirm pin / handoff took
+/// over, or the file is gone).
+- (void)removeInFlightExemptionForPath:(nullable NSString *)path {
+    if (!path.length) return;
+    NSString *key = LCUpdaterArchivePathKey(path);
+    if (_inFlightExemptionExpiries[key]) {
+        [_inFlightExemptionExpiries removeObjectForKey:key];
+        [self persistInFlightExemptionsOnQueue];
+    }
+}
+- (void)renewInFlightExemptionsForForeground {
+    dispatch_sync(_queue, ^{
+        if (!self->_inFlightExemptionExpiries.count) return;
+        NSDate *now = [NSDate date];
+        for (NSString *path in
+             [self->_inFlightExemptionExpiries.allKeys copy]) {
+            self->_inFlightExemptionExpiries[path] =
+                LCUpdaterExemptionRenewedExpiry(
+                    self->_inFlightExemptionExpiries[path], now,
+                    LCUpdaterInFlightRenewalGraceInterval, YES);
+        }
+        [self persistInFlightExemptionsOnQueue];
+        NSTimeInterval current =
+            self->_desiredReconcileInterval > 0
+                ? self->_desiredReconcileInterval : INFINITY;
+        self->_desiredReconcileInterval =
+            LCUpdaterNextReconcileInterval(
+                current, LCUpdaterInFlightRenewalGraceInterval);
+        [self syncReconcileTimerForPending:YES];
+    });
 }
 
 - (BOOL)aliasRecordPendingForHandoff:(LCUpdaterInstallHandoff *)handoff
@@ -1074,18 +1191,23 @@ static NSDictionary *LCUpdaterArchiveFileFingerprint(NSString *path);
         if (LCUpdaterHandoffArchivePruneProtected(
                 handoff.handoffDate, handoff.completed,
                 handoff.ambiguousFinished, finished, now,
-                LCUpdaterPruneProtectionInterval,
-                LCUpdaterHandoffAmbiguityGraceInterval)) {
+                LCUpdaterHandoffPruneProtectionInterval, 0,
+                handoff.installInProgress)) {
             addPath(LCUpdaterArchiveExemptionHandoff, path);
         }
-        if (!handoff.completed && !handoff.ambiguousFinished &&
+        if ((!handoff.completed || handoff.installInProgress) &&
             handoff.handoffDate) {
-            // Even past the window: the round that first
-            // observes the expiry owes a prune (one-shot via
-            // _handledExemptionExpiries).
+            // Wake at the attribution boundary (alias/ambiguity
+            // decay) and at the prune-protection boundary
+            // (replace-wait protection ends): the round that
+            // first observes either expiry owes a prune
+            // (one-shot via _handledExemptionExpiries).
             addExpiry(path, [handoff.handoffDate
                 dateByAddingTimeInterval:
                     LCUpdaterAliasAttributionWindow]);
+            addExpiry(path, [handoff.handoffDate
+                dateByAddingTimeInterval:
+                    LCUpdaterHandoffPruneProtectionInterval]);
         }
         if (LCUpdaterAliasPendingExempt(
                 handoff.aliasRecorded, handoff.sourceKey,
@@ -1097,21 +1219,53 @@ static NSDictionary *LCUpdaterArchiveFileFingerprint(NSString *path);
             addPath(LCUpdaterArchiveExemptionAliasPending, path);
         }
     }
-    // Confirm card on screen/queued.
-    for (NSString *path in _confirmPresentingCounts) {
+    // Confirm card on screen/queued, with a backstop expiry
+    // so a leaked pin cannot exempt the archive forever.
+    for (NSString *path in [_confirmPresentingCounts.allKeys copy]) {
+        NSDate *expiry = _confirmPresentingExpiries[path];
+        if (expiry) {
+            addExpiry(path, expiry);
+            if ([expiry timeIntervalSinceDate:now] <= 0) {
+                [_confirmPresentingCounts removeObjectForKey:path];
+                [_confirmPresentingExpiries removeObjectForKey:path];
+                LCUpdaterLog(@"Confirm pin expired (leaked pin?): %@",
+                             path.lastPathComponent);
+                continue;
+            }
+        }
         addPath(LCUpdaterArchiveExemptionConfirm, path);
     }
     // In-flight exemptions; expired entries drop here, and
     // their expiry is reported once (below) so that round
     // prunes the archive they protected.
+    BOOL appActive = [UIApplication sharedApplication]
+        .applicationState == UIApplicationStateActive;
     for (NSString *path in
          [_inFlightExemptionExpiries.allKeys copy]) {
         NSDate *expiry = _inFlightExemptionExpiries[path];
+        if (!LCUpdaterPathIsContainedInDirectory(
+                path, archiveDir, YES)) {
+            [self removeInFlightExemptionForPath:path];
+            continue;
+        }
+        // While the app is not active the main queue may not
+        // have registered the confirm/pending outcome yet
+        // (suspension): renew instead of lapsing, so a
+        // background/foreground prune cannot delete the IPA
+        // out from under the queued registration.
+        expiry = LCUpdaterExemptionRenewedExpiry(
+            expiry, now, LCUpdaterInFlightRenewalGraceInterval,
+            !appActive);
+        if (![expiry isEqualToDate:
+                _inFlightExemptionExpiries[path]]) {
+            _inFlightExemptionExpiries[path] = expiry;
+            [self persistInFlightExemptionsOnQueue];
+        }
         addExpiry(path, expiry);
         if ([expiry timeIntervalSinceDate:now] > 0) {
             addPath(LCUpdaterArchiveExemptionInFlight, path);
         } else {
-            [_inFlightExemptionExpiries removeObjectForKey:path];
+            [self removeInFlightExemptionForPath:path];
         }
     }
     // Pending background-download outcomes (archive + backup).
@@ -1217,14 +1371,7 @@ static NSDictionary *LCUpdaterArchiveFileFingerprint(NSString *path);
 /// Queue-only: pending background-download outcome paths
 /// (standardized) with creation times, for prune exemptions.
 - (NSDictionary<NSString *, NSNumber *> *)
-    pendingOutcomePathDatesAtDate:(NSDate *)now {
-    NSDictionary *records =
-        [[NSUserDefaults standardUserDefaults]
-            dictionaryForKey:
-                @"LCAppUpdaterPendingDownloadOutcomes"];
-    NSDictionary<NSString *, NSNumber *> *dates =
-        LCUpdaterPendingOutcomeProtectedPathDates(
-            records, now.timeIntervalSince1970);
+    standardizedPendingDates:(NSDictionary<NSString *, NSNumber *> *)dates {
     NSMutableDictionary<NSString *, NSNumber *> *standardized =
         [NSMutableDictionary dictionary];
     for (NSString *path in dates) {
@@ -1238,6 +1385,31 @@ static NSDictionary *LCUpdaterArchiveFileFingerprint(NSString *path);
         }
     }
     return standardized;
+}
+- (NSDictionary *)pendingOutcomeRecords {
+    return [[NSUserDefaults standardUserDefaults]
+        dictionaryForKey:@"LCAppUpdaterPendingDownloadOutcomes"];
+}
+- (NSDictionary<NSString *, NSNumber *> *)
+    pendingOutcomePathDatesAtDate:(NSDate *)now {
+    return [self standardizedPendingDates:
+        LCUpdaterPendingOutcomeProtectedPathDates(
+            [self pendingOutcomeRecords],
+            now.timeIntervalSince1970)];
+}
+- (NSDictionary<NSString *, NSNumber *> *)
+    pendingOutcomeArchivePathDatesAtDate:(NSDate *)now {
+    return [self standardizedPendingDates:
+        LCUpdaterPendingOutcomeArchivePathDates(
+            [self pendingOutcomeRecords],
+            now.timeIntervalSince1970)];
+}
+- (NSDictionary<NSString *, NSNumber *> *)
+    pendingOutcomeBackupPathDatesAtDate:(NSDate *)now {
+    return [self standardizedPendingDates:
+        LCUpdaterPendingOutcomeBackupPathDates(
+            [self pendingOutcomeRecords],
+            now.timeIntervalSince1970)];
 }
 /// Queue-only: a failed prune delete is owed, not forgotten:
 /// persist delete-pending (survives relaunch at keep 0),
@@ -1334,17 +1506,27 @@ static NSDictionary *LCUpdaterArchiveFileFingerprint(NSString *path);
                 @"GitHub \u00b7 %@", repo],
             @"appName": appName ?: @"",
         };
-    } else if (appName.length) {
+    } else if (appName.length ||
+               (declaredBundle.length &&
+                [declaredBundle caseInsensitiveCompare:
+                    installedBundle] == NSOrderedSame)) {
+        // Without the listing name a JSON binding is still
+        // safe when the listing declares the installed
+        // bundle: bound matching then requires that declared
+        // bundle, never the source's first listing. This is
+        // the fork -> official-JSON switch, where refusing
+        // left the stale fork binding in place.
         label = [NSURL URLWithString:sourceKey].host ?: sourceKey;
         binding = @{
             @"kind": @"json",
             @"url": sourceKey,
             @"sourceName": label,
-            @"appName": appName,
+            @"appName": appName ?: @"",
         };
     } else {
-        // A JSON binding without the listing name would claim
-        // the source's first listing; exact-asset alias
+        // A JSON binding without the listing name (and no
+        // declared-bundle match to key on) would claim the
+        // source's first listing; exact-asset alias
         // attribution covers this install instead.
         return NO;
     }
@@ -1379,9 +1561,12 @@ static NSDictionary *LCUpdaterArchiveFileFingerprint(NSString *path) {
     };
 }
 static BOOL LCUpdaterIndexEntryHasFingerprint(NSDictionary *entry) {
-    return [entry[@"fileInode"] isKindOfClass:[NSNumber class]] &&
-        [entry[@"fileMtime"] isKindOfClass:[NSNumber class]] &&
-        [entry[@"fileSize"] isKindOfClass:[NSNumber class]];
+    return LCUpdaterConfigNumberIsValid(entry[@"fileInode"]) &&
+        LCUpdaterConfigNumberIsValid(entry[@"fileMtime"]) &&
+        LCUpdaterConfigNumberIsValid(entry[@"fileSize"]) &&
+        [(NSNumber *)entry[@"fileInode"] unsignedLongLongValue] > 0 &&
+        [(NSNumber *)entry[@"fileMtime"] doubleValue] > 0 &&
+        [(NSNumber *)entry[@"fileSize"] longLongValue] >= 0;
 }
 static BOOL LCUpdaterIndexEntryFingerprintMatches(
     NSDictionary *entry, NSDictionary *fingerprint) {
@@ -1432,13 +1617,17 @@ static BOOL LCUpdaterIndexEntryFingerprintMatches(
             stringByAppendingPathComponent:fileName];
         NSDictionary *fingerprint =
             LCUpdaterArchiveFileFingerprint(path);
-        NSNumber *actualSize =
-            [entry[@"actualSize"] isKindOfClass:[NSNumber class]]
-                ? entry[@"actualSize"] : nil;
-        BOOL recordedSizeMatches = actualSize && (fingerprint &&
-            actualSize.longLongValue ==
-                [(NSNumber *)fingerprint[@"fileSize"]
-                    longLongValue]);
+        // No recorded actual size (legacy/minimal entry, e.g.
+        // a delete-pending or backup-designation entry created
+        // for an unindexed archive) proves nothing about the
+        // bytes: adopt/keep, never drop the entry and its
+        // designation with it.
+        BOOL recordedSizeMatches = LCUpdaterRecordedSizeMatches(
+            entry[@"actualSize"],
+            fingerprint
+                ? [(NSNumber *)fingerprint[@"fileSize"]
+                      longLongValue]
+                : -1);
         LCUpdaterArchiveIndexFingerprintAction action =
             LCUpdaterArchiveIndexFingerprintActionFor(
                 fingerprint != nil,
@@ -1543,20 +1732,36 @@ static BOOL LCUpdaterIndexEntryFingerprintMatches(
                          @"(pending handoff): %@", fileName);
             return NO;
         case LCUpdaterBackupReleaseRetentionDelete: {
-            NSError *rawError = nil;
             NSString *key = LCUpdaterArchivePathKey(path);
+            // Delete-pending retries share the prune-delete
+            // backoff and 20-attempt cap: retrying on every
+            // reconcile tick bypassed both and could attempt
+            // the delete every second forever. A forced prune
+            // clears the counter and retries immediately.
+            if (_pruneRetryAttempts[key].unsignedIntegerValue >=
+                    20 ||
+                [_pruneRetryNextDates[key]
+                    timeIntervalSinceDate:now] > 0) {
+                return NO;
+            }
+            NSError *rawError = nil;
             if (LCUpdaterRemoveContainedRegularFile(
                     key, [self archiveDirectory], &rawError) ||
                 LCUpdaterClassifyArchiveDeleteError(rawError) ==
                     LCUpdaterArchiveDeleteFailureNotFound) {
                 [self removeArchiveIndexForFileName:fileName];
                 [_handoffs removeObjectForKey:key];
+                [_pruneRetryAttempts removeObjectForKey:key];
+                [_pruneRetryNextDates removeObjectForKey:key];
+                [self removeInFlightExemptionForPath:key];
                 LCUpdaterLog(@"Pre-update backup deleted after "
                              @"designation release (keep 0): %@",
                              fileName);
                 [self postChangeNotification];
                 return YES;
             }
+            [self recordPruneDeleteFailureForPath:key
+                                            error:rawError];
             LCUpdaterLog(@"Pre-update backup delete deferred "
                          @"(keep 0): %@ (%@)", fileName,
                          LCUpdaterLocalizedErrorMessage(rawError)
@@ -1699,10 +1904,14 @@ static BOOL LCUpdaterIndexEntryFingerprintMatches(
                      handoff.bundleIdentifier, handoff.sourceKey,
                      handoff.declaredVersion, handoff.declaredBuild,
                      handoff.assetKey).length > 0));
+    // Protection runs the full prune-protection window: a
+    // same-slot re-download must not overwrite the IPA while
+    // LiveContainer's replace prompt may still read it, long
+    // after the attribution window ends.
     return LCUpdaterHandoffProtectsCommitDestination(
         handoff.handoffDate, handoff.bundleIdentifier, now,
-        LCUpdaterPruneProtectionInterval,
-        LCUpdaterHandoffAmbiguityGraceInterval, handoff.completed,
+        LCUpdaterHandoffPruneProtectionInterval, 0,
+        handoff.completed,
         backupLinked, finalScanPending, handoff.ambiguousFinished);
 }
 
@@ -2208,9 +2417,32 @@ willPerformHTTPRedirection:(NSHTTPURLResponse *)response
             [removing addObject:key];
         }
     }
-    return [self.archiveStore updateIndexEntryForFileName:fileName
-                                                   fields:fields
-                                             removingKeys:removing];
+    if ([self.archiveStore updateIndexEntryForFileName:fileName
+                                                fields:fields
+                                          removingKeys:removing]) {
+        return YES;
+    }
+    // Unindexed archive (legacy/manual copy): create a
+    // minimal entry carrying the designation, or the backup
+    // protection silently never persists and keep-0 prune
+    // deletes the rollback copy. The fingerprint sweep
+    // adopts the file identity on its next pass.
+    NSString *path = [[self archiveDirectory]
+        stringByAppendingPathComponent:fileName ?: @""];
+    if (!fileName.length ||
+        !LCUpdaterPathIsContainedInDirectory(
+            path, [self archiveDirectory], YES)) {
+        return NO;
+    }
+    NSMutableDictionary *entry = [fields mutableCopy];
+    entry[@"file"] = fileName;
+    NSDictionary *fingerprint =
+        LCUpdaterArchiveFileFingerprint(path);
+    for (NSString *key in fingerprint ?: @{}) {
+        entry[key] = fingerprint[key];
+    }
+    [self.archiveStore putIndexEntry:entry];
+    return YES;
 }
 
 /// Queue-only: first candidate whose actual IPA identity (its
@@ -2624,6 +2856,10 @@ willPerformHTTPRedirection:(NSHTTPURLResponse *)response
             [item isKindOfClass:[NSDictionary class]] &&
             LCUpdaterPersistedBoolIsTrue(
                 ((NSDictionary *)item)[@"completedProven"]);
+        handoff.installInProgress =
+            [item isKindOfClass:[NSDictionary class]] &&
+            LCUpdaterPersistedBoolIsTrue(
+                ((NSDictionary *)item)[@"installInProgress"]);
         handoff.backupFile = backupFile;
         handoff.backupDesignation = backupDesignation;
         id attemptsValue = [item isKindOfClass:[NSDictionary class]]
@@ -2679,16 +2915,12 @@ willPerformHTTPRedirection:(NSHTTPURLResponse *)response
 }
 
 - (NSTimeInterval)markerScanIntervalForYoungestAge:(NSTimeInterval)youngestAge {
-    // Poll quickly while an install normally finishes, then back off for the
-    // remainder of the protection window. Manual deletion and
-    // foreground activation always force an immediate scan.
-    if (youngestAge < 0 || youngestAge < LCUpdaterMarkerScanFastWindow) {
-        return LCUpdaterReconcileTimerInterval;
-    }
-    if (youngestAge < LCUpdaterMarkerScanMediumWindow) {
-        return LCUpdaterMarkerScanMediumInterval;
-    }
-    return LCUpdaterMarkerScanSlowInterval;
+    // Poll quickly while an install normally finishes, then
+    // back off in tiers: a handoff deferred for hours/days
+    // (replace wait, ambiguous attribution) must not force
+    // full reconcile scans every few seconds. Manual
+    // deletion and foreground activation force a scan.
+    return LCUpdaterMarkerScanIntervalForAge(youngestAge);
 }
 
 - (void)syncReconcileTimerForPending:(BOOL)pending {
@@ -2795,6 +3027,7 @@ willPerformHTTPRedirection:(NSHTTPURLResponse *)response
     // never make the handoff appear newer than an immediately finished install.
     handoff.handoffDate = [NSDate date];
     handoff.completed = NO;
+    handoff.installInProgress = YES;
     NSDate *flowHandoffDate = handoff.handoffDate;
     // Persist synchronously before returning: callers trigger
     // the install immediately after this call, and a queued
@@ -2853,27 +3086,46 @@ willPerformHTTPRedirection:(NSHTTPURLResponse *)response
                 handoff.targetVersion = existing.targetVersion;
                 handoff.targetBuild = existing.targetBuild;
             }
-            BOOL existingAliasPending = !existing.aliasRecorded &&
-                existing.declaredVersion.length &&
-                existing.sourceKey.length &&
-                existing.assetKey.length;
-            if (existingAliasPending) {
-                handoff.declaredVersion = existing.declaredVersion;
-                handoff.declaredBuild = existing.declaredBuild;
-                handoff.sourceKey = existing.sourceKey;
-                handoff.assetKey = existing.assetKey;
-                handoff.aliasRecorded = NO;
-            } else if (existing.aliasRecorded &&
-                       [existing.declaredVersion
-                           isEqualToString:
-                               handoff.declaredVersion ?: @""] &&
-                       [existing.sourceKey
-                           isEqualToString:
-                               handoff.sourceKey ?: @""] &&
-                       [existing.assetKey
-                           isEqualToString:
-                               handoff.assetKey ?: @""]) {
-                handoff.aliasRecorded = YES;
+            NSString *existingAliasKey =
+                LCUpdaterReleaseAliasKey(
+                    existing.bundleIdentifier,
+                    existing.sourceKey,
+                    existing.declaredVersion,
+                    existing.declaredBuild,
+                    existing.assetKey);
+            NSString *newAliasKey = LCUpdaterReleaseAliasKey(
+                handoff.bundleIdentifier, handoff.sourceKey,
+                handoff.declaredVersion, handoff.declaredBuild,
+                handoff.assetKey);
+            switch (LCUpdaterHandoffMergeAliasDecisionFor(
+                        existing.aliasRecorded,
+                        existingAliasKey, newAliasKey,
+                        existing.targetVersion,
+                        existing.targetBuild,
+                        handoff.targetVersion,
+                        handoff.targetBuild)) {
+                case LCUpdaterHandoffMergeAliasAdoptExisting:
+                    handoff.declaredVersion =
+                        existing.declaredVersion;
+                    handoff.declaredBuild =
+                        existing.declaredBuild;
+                    handoff.sourceKey = existing.sourceKey;
+                    handoff.assetKey = existing.assetKey;
+                    handoff.aliasRecorded =
+                        existing.aliasRecorded;
+                    break;
+                case LCUpdaterHandoffMergeAliasAlreadyRecorded:
+                    handoff.aliasRecorded = YES;
+                    break;
+                case LCUpdaterHandoffMergeAliasKeepNew:
+                default:
+                    // The new flow's own identity wins: a
+                    // different source/asset must not be
+                    // attributed to the old flow, and a repack
+                    // (same asset, new actual target) owes a
+                    // fresh alias recording.
+                    handoff.aliasRecorded = NO;
+                    break;
             }
             if (existing.backupFile.length &&
                 (!handoff.backupFile.length ||
@@ -2898,7 +3150,7 @@ willPerformHTTPRedirection:(NSHTTPURLResponse *)response
                          key.lastPathComponent);
         }
         self->_handoffs[key] = handoff;
-        [self->_inFlightExemptionExpiries removeObjectForKey:key];
+        [self removeInFlightExemptionForPath:key];
         self->_lastMarkerScanDate = nil;
         // Stamp exactly this flow's designation record, so
         // reconciliation can hold its protection until this
@@ -3030,21 +3282,24 @@ willPerformHTTPRedirection:(NSHTTPURLResponse *)response
     // provenance: an app installed before auto-binding existed
     // (or whose handoff record is gone) still links when the
     // index proves an origin and the installed marker matches
-    // the archive's actual identity. Declared-match archives
-    // stay out: bundle-ID matching already links them, and
-    // archive mtime alone must not repoint an auto binding to
-    // a merely-downloaded source (a proven declared-match
-    // handoff does that repoint). Runs before the early return and before any keep-0
-    // prune below, so the binding persists even if the
-    // archive then prunes. Exactly one candidate per bundle
-    // binds — the newest marker-matching archive. Binding
-    // every candidate in newest-first scan order let the
-    // oldest archive win and flip-flopped the binding (a
-    // change notification per repoint) on every reconcile.
+    // the archive's actual identity. Runs before the early
+    // return and before any keep-0 prune below, so the
+    // binding persists even if the archive then prunes.
+    // Candidates are tried newest-first per bundle until one
+    // binds, under LCUpdaterSelfHealCandidateEligible: the
+    // archive must predate the install marker (a copy
+    // downloaded after the install is not its origin), a
+    // newer auto binding is not repointed back to an older
+    // archive (flip-flop), a declared-match candidate only
+    // repoints an existing auto binding (fork -> official
+    // switch recovery), and an unbindable newest candidate
+    // does not block an older bindable one.
     {
         NSMutableArray<LCUpdaterArchivedIPA *> *candidates =
             [NSMutableArray array];
         NSMutableArray<NSString *> *candidateSourceKeys =
+            [NSMutableArray array];
+        NSMutableArray<NSString *> *candidateDeclared =
             [NSMutableArray array];
         NSMutableSet<NSString *> *wanted = [NSMutableSet set];
         for (LCUpdaterArchivedIPA *item in allArchives) {
@@ -3061,14 +3316,32 @@ willPerformHTTPRedirection:(NSHTTPURLResponse *)response
             }
             NSString *declared =
                 LCSafeString(entry[@"bundleIdentifier"]);
-            if (declared.length &&
+            // Legacy index entries (pre-schema-2) stamped the
+            // INSTALLED bundle into bundleIdentifier, not the
+            // source-declared one: when the declared version
+            // also differs from the actual, that bundle field
+            // proves nothing about the declaration, so treat
+            // it as unknown instead of skipping self-heal as
+            // a declared match forever.
+            id schema = entry[LCUpdaterArchiveIndexSchemaKey];
+            BOOL legacyEntry =
+                ![schema isKindOfClass:[NSNumber class]] ||
+                [(NSNumber *)schema integerValue] <
+                    LCUpdaterArchiveProvenanceSchemaVersion;
+            NSString *declaredVersion =
+                LCSafeString(entry[@"declaredVersion"]);
+            if (legacyEntry && declared.length &&
                 [declared caseInsensitiveCompare:
                      item.actualBundleIdentifier] ==
-                    NSOrderedSame) {
-                continue; // bundle match needs no binding
+                    NSOrderedSame &&
+                declaredVersion.length &&
+                [declaredVersion caseInsensitiveCompare:
+                     item.actualVersion] != NSOrderedSame) {
+                declared = nil;
             }
             [candidates addObject:item];
             [candidateSourceKeys addObject:sourceKey];
+            [candidateDeclared addObject:declared ?: @""];
             [wanted addObject:
                 item.actualBundleIdentifier.lowercaseString];
         }
@@ -3079,11 +3352,15 @@ willPerformHTTPRedirection:(NSHTTPURLResponse *)response
                 [NSMutableArray array];
             NSMutableArray<NSNumber *> *matchingIndexes =
                 [NSMutableArray array];
+            LCUpdaterService *service =
+                [LCUpdaterService sharedService];
             for (NSUInteger i = 0; i < candidates.count; i++) {
                 LCUpdaterArchivedIPA *item = candidates[i];
+                NSDate *markerDate = nil;
                 for (LCUpdaterInstalledAppMarker *marker in
                      healMarkers) {
                     if (!marker.installationSucceeded ||
+                        !marker.installationDate ||
                         [marker.bundleIdentifier
                             caseInsensitiveCompare:
                                 item.actualBundleIdentifier] !=
@@ -3094,33 +3371,90 @@ willPerformHTTPRedirection:(NSHTTPURLResponse *)response
                             marker.installedBuild)) {
                         continue;
                     }
-                    [matching addObject:@{
-                        @"bundle": item.actualBundleIdentifier,
-                        @"sourceKey": candidateSourceKeys[i],
-                        @"modifiedAt":
-                            @(item.modifiedDate
-                                  .timeIntervalSince1970),
-                        @"fileName": item.fileName ?: @"",
-                    }];
-                    [matchingIndexes addObject:@(i)];
-                    break;
+                    if (!markerDate ||
+                        [marker.installationDate
+                            compare:markerDate] ==
+                            NSOrderedAscending) {
+                        markerDate = marker.installationDate;
+                    }
                 }
+                if (!markerDate) continue;
+                NSDictionary *entry =
+                    indexByFileName[item.fileName];
+                NSString *declared = candidateDeclared[i];
+                BOOL declaredMatches = declared.length &&
+                    [declared caseInsensitiveCompare:
+                         item.actualBundleIdentifier] ==
+                        NSOrderedSame;
+                NSDictionary *binding = [service
+                    appBindingForBundleIdentifier:
+                        item.actualBundleIdentifier];
+                NSString *boundSource =
+                    LCUpdaterBindingSourceKey(binding);
+                NSString *candidateSource =
+                    LCUpdaterReleaseAliasNormalizedSourceKey(
+                        candidateSourceKeys[i]);
+                id boundAtValue = binding[@"boundAt"];
+                NSTimeInterval boundAt =
+                    [boundAtValue isKindOfClass:[NSNumber class]]
+                        ? [(NSNumber *)boundAtValue doubleValue]
+                        : 0;
+                NSString *appName =
+                    LCSafeString(entry[@"appName"]);
+                BOOL bindable =
+                    [candidateSourceKeys[i] hasPrefix:@"gh:"] ||
+                    appName.length > 0 || declaredMatches;
+                if (!LCUpdaterSelfHealCandidateEligible(
+                        item.modifiedDate.timeIntervalSince1970,
+                        markerDate.timeIntervalSince1970,
+                        declaredMatches,
+                        binding.count > 0,
+                        LCUpdaterBindingIsAuto(binding),
+                        boundSource.length &&
+                            [boundSource isEqualToString:
+                                candidateSource],
+                        boundAt,
+                        LCUpdaterInstalledReleaseAliasUnlinkBlocks(
+                            item.actualBundleIdentifier,
+                            candidateSourceKeys[i]),
+                        bindable)) {
+                    continue;
+                }
+                [matching addObject:@{
+                    @"bundle": item.actualBundleIdentifier,
+                    @"sourceKey": candidateSourceKeys[i],
+                    @"modifiedAt":
+                        @(item.modifiedDate
+                              .timeIntervalSince1970),
+                    @"fileName": item.fileName ?: @"",
+                }];
+                [matchingIndexes addObject:@(i)];
             }
+            NSMutableSet<NSString *> *healedBundles =
+                [NSMutableSet set];
             for (NSNumber *pick in
-                 LCUpdaterSelfHealCandidateIndexes(matching)) {
+                 LCUpdaterSelfHealCandidateOrderIndexes(matching)) {
                 NSUInteger i = matchingIndexes[
                     pick.unsignedIntegerValue].unsignedIntegerValue;
                 LCUpdaterArchivedIPA *item = candidates[i];
+                NSString *bundleKey =
+                    item.actualBundleIdentifier.lowercaseString;
+                if ([healedBundles containsObject:bundleKey]) {
+                    continue;
+                }
                 NSDictionary *entry =
                     indexByFileName[item.fileName];
-                [self autoBindProvenSourceKey:candidateSourceKeys[i]
+                if ([self autoBindProvenSourceKey:
+                            candidateSourceKeys[i]
                             installedBundle:
                                 item.actualBundleIdentifier
                              declaredBundle:
-                                 LCSafeString(
-                                     entry[@"bundleIdentifier"])
+                                 candidateDeclared[i].length
+                                     ? candidateDeclared[i] : nil
                                       appName:
-                                 LCSafeString(entry[@"appName"])];
+                                 LCSafeString(entry[@"appName"])]) {
+                    [healedBundles addObject:bundleKey];
+                }
             }
         }
     }
@@ -3169,6 +3503,13 @@ willPerformHTTPRedirection:(NSHTTPURLResponse *)response
             INFINITY,
             [self secondsUntilNextExpiry:nextExemptionExpiry
                                      now:now]);
+        for (NSDate *retryDate in _pruneRetryNextDates.allValues) {
+            _desiredReconcileInterval =
+                LCUpdaterNextReconcileInterval(
+                    _desiredReconcileInterval,
+                    [self secondsUntilNextExpiry:retryDate
+                                             now:now]);
+        }
         return pending;
     }
 
@@ -3465,6 +3806,16 @@ willPerformHTTPRedirection:(NSHTTPURLResponse *)response
         ? succeededPaths : [NSSet set];
     // Retained records the marker already proves installed no
     // longer create ambiguity and are dropped below.
+    // Finished but attribution-ambiguous: another counted
+    // handoff could have produced the finishing marker, so
+    // the finished delete defers until the attribution
+    // window ends instead of deleting a concurrent
+    // same-bundle+version handoff's archive (or this one on
+    // the other's marker).
+    NSSet<NSString *> *ambiguousFinishedPaths = markers
+        ? LCUpdaterAmbiguousFinishedHandoffPaths(ambiguityHandoffs,
+                                                 markers)
+        : [NSSet set];
     NSSet<NSString *> *provenPaths = markers
         ? LCUpdaterHandoffPathsProvenInstalledByMarkers(allHandoffs,
                                                         markers)
@@ -3580,12 +3931,24 @@ willPerformHTTPRedirection:(NSHTTPURLResponse *)response
                 break;
             }
         }
+        if (handoff.installInProgress &&
+            ((markers &&
+              [finishedPaths containsObject:path]) ||
+             [now timeIntervalSinceDate:handoff.handoffDate] >=
+                 LCUpdaterHandoffPruneProtectionInterval)) {
+            // The (re)install this handoff protects has
+            // finished, or the bounded protection window
+            // ended: the file is deletable again.
+            handoff.installInProgress = NO;
+            changed = YES;
+        }
         if (markers) {
             BOOL ambiguousNow = keep == 0 &&
                 !handoff.completed &&
                 [finishedPaths containsObject:path] &&
-                [provenPaths containsObject:path] &&
-                ![autoDeletePaths containsObject:path];
+                [ambiguousFinishedPaths containsObject:path] &&
+                [now timeIntervalSinceDate:handoff.handoffDate] <
+                    LCUpdaterAliasAttributionWindow;
             if (ambiguousNow != handoff.ambiguousFinished) {
                 if (wasAmbiguousFinished && !ambiguousNow &&
                     keep > 0 &&
@@ -3615,11 +3978,12 @@ willPerformHTTPRedirection:(NSHTTPURLResponse *)response
                 keep,
                 markers ? [finishedPaths containsObject:path]
                         : handoff.ambiguousFinished,
-                markers ? [provenPaths containsObject:path]
+                markers ? [ambiguousFinishedPaths
+                              containsObject:path]
                         : handoff.ambiguousFinished,
-                [autoDeletePaths containsObject:path],
+                NO,
                 handoff.handoffDate, handoff.bundleIdentifier, now,
-                LCUpdaterPruneProtectionInterval,
+                LCUpdaterAliasAttributionWindow,
                 LCUpdaterHandoffAmbiguityGraceInterval,
                 blockerStillCounts);
         if (expired &&
@@ -3666,7 +4030,17 @@ willPerformHTTPRedirection:(NSHTTPURLResponse *)response
                 sameBundleBackup,
                 [provenPaths containsObject:path],
                 finalScanPending,
-                ambiguousRetain);
+                ambiguousRetain,
+                // Still waiting on LiveContainer (not
+                // finished): retain through the protection
+                // window. A finished handoff falls through
+                // to its delete instead of stranding to 24h.
+                !handoff.completed &&
+                    !(markers &&
+                      [finishedPaths containsObject:path]) &&
+                    [now timeIntervalSinceDate:
+                         handoff.handoffDate] <
+                        LCUpdaterHandoffPruneProtectionInterval);
             if (!retain) {
                 if (wasAmbiguousFinished && keep > 0) {
                     // Same keep-raise preservation as above,
@@ -3685,6 +4059,15 @@ willPerformHTTPRedirection:(NSHTTPURLResponse *)response
         }
         if (!handoff.completed) {
             if (![finishedPaths containsObject:path]) {
+                continue;
+            }
+            if (keep == 0 && ambiguousRetain &&
+                [now timeIntervalSinceDate:handoff.handoffDate] <
+                    LCUpdaterAliasAttributionWindow) {
+                // Finished, but the marker could belong to a
+                // concurrent handoff: defer the delete until
+                // the attribution window ends (bounded), then
+                // keep 0 deletes regardless of the blocker.
                 continue;
             }
             if (LCUpdaterKeepZeroFinishedHandoffShouldDelete(
@@ -3785,13 +4168,60 @@ willPerformHTTPRedirection:(NSHTTPURLResponse *)response
         // defer (completed retry keeps it owed) until no
         // exemption stands. Its own completed handoff and
         // alias-pending state exempt nothing here.
+        if (handoff.installInProgress) {
+            // Same-path reinstall in flight: the earlier
+            // flow's completed delete must not remove the
+            // IPA LiveContainer is installing now.
+            continue;
+        }
         NSUInteger exemptReasons =
             [self exemptArchivePathsAtDate:now
                              finishedPaths:finishedPaths
                                 nextExpiry:NULL
                           expiredExemption:NULL][path]
                 .unsignedIntegerValue;
-        if (exemptReasons != 0) {
+        // Pending-outcome parity with prune: a pending record
+        // created before the succeeded marker matching this
+        // archive's actual identity is stale and does not
+        // defer the delete (24h/7d strand). Archive path
+        // only; a claimed backup never goes stale this way.
+        BOOL pendingOutcomeStale = NO;
+        if (exemptReasons &
+            LCUpdaterArchiveExemptionPendingOutcome) {
+            NSNumber *created = [self
+                pendingOutcomeArchivePathDatesAtDate:now][path];
+            NSDictionary *entry =
+                indexByFileName[path.lastPathComponent];
+            NSString *actualBundle =
+                LCSafeString(entry[@"actualBundleIdentifier"]);
+            NSString *actualVersion =
+                LCSafeString(entry[@"actualVersion"]);
+            NSString *actualBuild =
+                LCSafeString(entry[@"actualBuild"]);
+            if (created && markers && actualBundle.length &&
+                actualVersion.length) {
+                for (LCUpdaterInstalledAppMarker *marker in
+                     markers) {
+                    if (marker.installationSucceeded &&
+                        marker.installationDate &&
+                        [marker.bundleIdentifier
+                            caseInsensitiveCompare:actualBundle] ==
+                            NSOrderedSame &&
+                        LCUpdaterMarkerMatchesTargetVersion(
+                            actualVersion, actualBuild,
+                            marker.installedVersion,
+                            marker.installedBuild) &&
+                        marker.installationDate
+                                .timeIntervalSince1970 >
+                            created.doubleValue) {
+                        pendingOutcomeStale = YES;
+                        break;
+                    }
+                }
+            }
+        }
+        if (LCUpdaterCompletedDeleteBlockedByExemptions(
+                exemptReasons, pendingOutcomeStale)) {
             LCUpdaterLog(@"Keep-0 auto-delete deferred "
                          @"(exempt %lu): %@",
                          (unsigned long)exemptReasons,
@@ -3824,8 +4254,16 @@ willPerformHTTPRedirection:(NSHTTPURLResponse *)response
             LCUpdaterLog(@"Archive auto-deleted after confirmed install (keep 0): %@", path.lastPathComponent);
         } else {
             LCUpdaterArchiveDeleteFailure failure = LCUpdaterClassifyArchiveDeleteError(rawError);
-            if (failure == LCUpdaterArchiveDeleteFailureBusy) {
-                LCUpdaterLog(@"Auto-delete deferred (busy): %@", path.lastPathComponent);
+            if (failure == LCUpdaterArchiveDeleteFailureBusy &&
+                LCUpdaterAutoDeleteShouldRetry(
+                    failure, handoff.deleteAttempts)) {
+                // Busy retries count too: an unbounded busy
+                // retry at the minimum backoff spins forever.
+                handoff.deleteAttempts++;
+                changed = YES;
+                LCUpdaterLog(@"Auto-delete deferred (busy, attempt %lu): %@",
+                             (unsigned long)handoff.deleteAttempts,
+                             path.lastPathComponent);
             } else if (LCUpdaterAutoDeleteShouldRetry(
                            failure, handoff.deleteAttempts)) {
                 // Non-busy failures retry too: releasing the
@@ -4175,7 +4613,12 @@ willPerformHTTPRedirection:(NSHTTPURLResponse *)response
                                                     path:LCUpdaterArchivePathKey(item.filePath)]) {
             NSDictionary *entry =
                 [self.archiveStore indexEntryForFileName:item.fileName];
-            if (LCUpdaterIndexEntryBackupDeletePending(entry)) {
+            NSString *key = LCUpdaterArchivePathKey(item.filePath);
+            // Exhausted retries stop keeping the timer alive;
+            // the flag survives for the next forced prune.
+            if (LCUpdaterIndexEntryBackupDeletePending(entry) &&
+                _pruneRetryAttempts[key].unsignedIntegerValue <
+                    20) {
                 backupPending = YES;
             }
         } else {
@@ -4201,7 +4644,10 @@ willPerformHTTPRedirection:(NSHTTPURLResponse *)response
             NSString *path = [archiveDir
                 stringByAppendingPathComponent:fileName];
             if (LCUpdaterPathIsContainedInDirectory(
-                    path, archiveDir, YES)) {
+                    path, archiveDir, YES) &&
+                _pruneRetryAttempts[
+                    LCUpdaterArchivePathKey(path)]
+                        .unsignedIntegerValue < 20) {
                 backupPending = YES;
                 break;
             }
@@ -4244,15 +4690,26 @@ willPerformHTTPRedirection:(NSHTTPURLResponse *)response
     BOOL completedDeletePending = NO;
     for (LCUpdaterInstallHandoff *handoff in [_handoffs allValues]) {
         if (handoff.completed) {
-            // Deferred keep-0 delete: keep retrying promptly,
-            // including past protection expiry. A completed
+            // Deferred keep-0 delete: fast retry only while
+            // the delete is actually attemptable. Exempt,
+            // in-progress, or backing-off deletes wake at
+            // their expiry/backoff instead of rescanning
+            // every second for up to 7 days. A completed
             // record retained only for alias recording (file
-            // already deleted) polls at marker cadence instead.
+            // already deleted) polls at marker cadence.
             handoffPending = YES;
-            if (LCUpdaterPathIsContainedInDirectory(
-                    handoff.path, archiveDir, YES)) {
+            if (!handoff.installInProgress &&
+                LCUpdaterPathIsContainedInDirectory(
+                    handoff.path, archiveDir, YES) &&
+                (!handoff.lastDeleteAttempt ||
+                 [now timeIntervalSinceDate:
+                      handoff.lastDeleteAttempt] >=
+                     LCUpdaterAutoDeleteRetryBackoff(
+                         handoff.deleteAttempts)) &&
+                !LCUpdaterCompletedDeleteBlockedByExemptions(
+                    exemptAtEnd[handoff.path]
+                        .unsignedIntegerValue, NO)) {
                 completedDeletePending = YES;
-                break;
             }
             continue;
         }
@@ -4276,7 +4733,6 @@ willPerformHTTPRedirection:(NSHTTPURLResponse *)response
                 LCUpdaterAliasAttributionWindow,
                 keep == 0 || aliasEligible)) {
             handoffPending = YES;
-            break;
         }
     }
     // A flagged backup keeps reconciliation alive on its own:
@@ -4297,13 +4753,23 @@ willPerformHTTPRedirection:(NSHTTPURLResponse *)response
             ? [self markerScanIntervalForYoungestAge:youngestHandedAge]
             : LCUpdaterMarkerScanSlowInterval;
     } else if (backupPending) {
-        markerInterval = 60.0;
+        markerInterval = youngestHandedAge >= 0
+            ? [self markerScanIntervalForYoungestAge:
+                   youngestHandedAge]
+            : 300.0;
     } else {
         markerInterval = INFINITY;
     }
     _desiredReconcileInterval = LCUpdaterNextReconcileInterval(
         markerInterval,
         [self secondsUntilNextExpiry:nextExpiryAtEnd now:now]);
+    // A due prune-delete retry wakes at its backoff time,
+    // not at the marker cadence.
+    for (NSDate *retryDate in _pruneRetryNextDates.allValues) {
+        _desiredReconcileInterval = LCUpdaterNextReconcileInterval(
+            _desiredReconcileInterval,
+            [self secondsUntilNextExpiry:retryDate now:now]);
+    }
     return handoffPending || backupPending ||
         exemptAtEnd.count > 0 ||
         _pruneRetryNextDates.count > 0;
@@ -6254,10 +6720,15 @@ didCompleteWithError:(nullable NSError *)error {
         NSUInteger count =
             self->_confirmPresentingCounts[key].unsignedIntegerValue;
         self->_confirmPresentingCounts[key] = @(count + 1);
+        // Backstop expiry: a leaked pin (programmatic dismiss
+        // without a handler) must not exempt forever.
+        self->_confirmPresentingExpiries[key] =
+            [NSDate dateWithTimeIntervalSinceNow:
+                LCUpdaterConfirmPinInterval];
         // Confirm pin takes over from the in-flight exemption:
         // cancelling the confirm must not leave a stale
         // exemption keeping the archive at keep 0.
-        [self->_inFlightExemptionExpiries removeObjectForKey:key];
+        [self removeInFlightExemptionForPath:key];
     });
 }
 
@@ -6270,6 +6741,7 @@ didCompleteWithError:(nullable NSError *)error {
             self->_confirmPresentingCounts[key].unsignedIntegerValue;
         if (count <= 1) {
             [self->_confirmPresentingCounts removeObjectForKey:key];
+            [self->_confirmPresentingExpiries removeObjectForKey:key];
             released = count == 1;
         } else {
             self->_confirmPresentingCounts[key] = @(count - 1);

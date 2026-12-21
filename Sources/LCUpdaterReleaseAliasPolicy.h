@@ -10,8 +10,8 @@ NS_ASSUME_NONNULL_BEGIN
 /// build + asset identity (the canonical download URL of the exact
 /// asset installed), so another source, another declared build, a
 /// different asset variant of the same release, or a different
-/// installed bundle can never be suppressed by it. Records expire
-/// (30 days) so a same-tag repack eventually re-reports; a later
+/// installed bundle can never be suppressed by it. Records are effectively permanent (expiry
+/// reintroduced #32); a later
 /// proven install of the same asset overwrites the record and
 /// extends the expiry (a repack's new actual version/build is what
 /// must be suppressed, not the first one seen). A proven install
@@ -269,5 +269,58 @@ FOUNDATION_EXPORT BOOL LCUpdaterAttributionPrefersAlias(
 /// notification per repoint) on every reconcile.
 FOUNDATION_EXPORT NSArray<NSNumber *> *
 LCUpdaterSelfHealCandidateIndexes(
+    NSArray<NSDictionary *> * _Nullable candidates);
+/// Source key in the alias key space: GitHub keys lowercased;
+/// JSON source URLs spelling-normalized (http/https, www,
+/// proxy-prefixed, GitHub-raw/jsDelivr, trailing slash and
+/// percent-encoding spellings of one source key alike, the
+/// same equivalence source-list dedupe applies). Compare
+/// listing source keys against alias source keys only in
+/// this space. Nil for empty input.
+FOUNDATION_EXPORT NSString * _Nullable
+LCUpdaterReleaseAliasNormalizedSourceKey(
+    NSString * _Nullable sourceKey);
+/// Freshest exact-asset alias evidence among candidate
+/// listings (@{sourceKey, declaredVersion, declaredBuild,
+/// assetKey}), as @{index, recordedAt, sourceKey}, or nil.
+/// One stored-dictionary read for the whole scan; ranking is
+/// recordedAt descending, then source key, then index.
+FOUNDATION_EXPORT NSDictionary * _Nullable
+LCUpdaterReleaseAliasDictionaryExactAssetEvidence(
+    NSDictionary * _Nullable aliases,
+    NSDictionary * _Nullable tombstones,
+    NSString * _Nullable installedBundleIdentifier,
+    NSArray<NSDictionary *> * _Nullable candidates,
+    NSTimeInterval now);
+FOUNDATION_EXPORT NSDictionary * _Nullable
+LCUpdaterInstalledReleaseAliasExactAssetEvidence(
+    NSString * _Nullable installedBundleIdentifier,
+    NSArray<NSDictionary *> * _Nullable candidates);
+/// Self-heal eligibility for one archive candidate: the
+/// archive must predate (or coincide with) the marker that
+/// proves the install — an archive downloaded after the
+/// install cannot be its origin — the source must be
+/// bindable and not tombstoned, a manual binding is never
+/// crossed, an auto binding bound after the archive was
+/// committed is newer evidence and is not repointed back,
+/// and a declared-match candidate only repoints an existing
+/// auto binding (bundle-ID matching links it otherwise).
+FOUNDATION_EXPORT BOOL LCUpdaterSelfHealCandidateEligible(
+    NSTimeInterval archiveModifiedAt,
+    NSTimeInterval markerInstalledAt,
+    BOOL declaredMatchesInstalled,
+    BOOL hasBinding,
+    BOOL bindingIsAuto,
+    BOOL boundSourceMatchesCandidate,
+    NSTimeInterval boundAt,
+    BOOL tombstoneBlocks,
+    BOOL bindable);
+/// Candidate indexes in self-heal try order: grouped by
+/// bundle, newest archive first (deterministic tie-break).
+/// The caller tries each bundle's candidates in order until
+/// one binds, so an unbindable newest archive does not
+/// block an older bindable one.
+FOUNDATION_EXPORT NSArray<NSNumber *> *
+LCUpdaterSelfHealCandidateOrderIndexes(
     NSArray<NSDictionary *> * _Nullable candidates);
 NS_ASSUME_NONNULL_END

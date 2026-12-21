@@ -168,9 +168,10 @@ NSString *LCUpdaterPendingOutcomeActualBuild(
         record, @"actualBuild");
 }
 
-NSDictionary<NSString *, NSNumber *> *
-LCUpdaterPendingOutcomeProtectedPathDates(
-    NSDictionary *records, NSTimeInterval now) {
+static NSDictionary<NSString *, NSNumber *> *
+LCUpdaterPendingOutcomePathDatesForFields(
+    NSDictionary *records, NSTimeInterval now,
+    NSArray<NSString *> *fields) {
     NSMutableDictionary<NSString *, NSNumber *> *dates =
         [NSMutableDictionary dictionary];
     if (![records isKindOfClass:[NSDictionary class]]) {
@@ -189,7 +190,7 @@ LCUpdaterPendingOutcomeProtectedPathDates(
                 [createdAt doubleValue], now)) {
             continue;
         }
-        for (NSString *field in @[@"archivePath", @"backupPath"]) {
+        for (NSString *field in fields) {
             NSString *path =
                 LCUpdaterPendingOutcomeStringField(record, field);
             if (!path.length) continue;
@@ -211,4 +212,23 @@ NSSet<NSString *> *LCUpdaterPendingOutcomeProtectedPaths(
     return [NSSet setWithArray:
         LCUpdaterPendingOutcomeProtectedPathDates(records, now)
             .allKeys];
+}
+
+NSDictionary<NSString *, NSNumber *> *
+LCUpdaterPendingOutcomeProtectedPathDates(
+    NSDictionary *records, NSTimeInterval now) {
+    return LCUpdaterPendingOutcomePathDatesForFields(
+        records, now, @[@"archivePath", @"backupPath"]);
+}
+NSDictionary<NSString *, NSNumber *> *
+LCUpdaterPendingOutcomeArchivePathDates(
+    NSDictionary *records, NSTimeInterval now) {
+    return LCUpdaterPendingOutcomePathDatesForFields(
+        records, now, @[@"archivePath"]);
+}
+NSDictionary<NSString *, NSNumber *> *
+LCUpdaterPendingOutcomeBackupPathDates(
+    NSDictionary *records, NSTimeInterval now) {
+    return LCUpdaterPendingOutcomePathDatesForFields(
+        records, now, @[@"backupPath"]);
 }

@@ -3501,6 +3501,18 @@ static NSAttributedString *LCUpdaterConfirmNotesText(NSString *rawNotes);
     }
     [self resolveWithConfirm:YES];
 }
+- (void)viewDidDisappear:(BOOL)animated {
+    [super viewDidDisappear:animated];
+    // Programmatic dismissal (host teardown, another flow
+    // dismissing the sheet) never reaches the swipe handler:
+    // resolve as cancel so the confirm pin and any backup
+    // designation are released instead of leaking. Being
+    // covered by another presentation is not a dismissal.
+    if (!_resolved && (self.isBeingDismissed ||
+                       !self.presentingViewController)) {
+        [self resolveAsCancelledWithoutPresentation];
+    }
+}
 - (void)presentationControllerDidDismiss:(UIPresentationController *)presentationController {
     // Swipe-down counts as cancel (e.g. tweak pin release).
     if (_resolved) {
@@ -5518,6 +5530,27 @@ static void LCUpdaterPresentPersistedPendingOutcome(
             LCUpdaterPendingOutcomeActualVersion(record)
                 ? LCUpdaterPendingOutcomeActualBuild(record)
                 : LCSafeString(archiveEntry[@"actualBuild"]);
+        // Legacy records lacking alias facts fill from the
+        // archive index instead of failing alias recording
+        // forever. Display version is never declared version.
+        if (!declaredVersion.length) {
+            declaredVersion =
+                LCSafeString(archiveEntry[@"declaredVersion"]);
+        }
+        NSString *declaredBuild =
+            LCUpdaterPendingOutcomeDeclaredBuild(record) ?:
+                LCSafeString(archiveEntry[@"declaredBuild"]);
+        NSString *sourceKey =
+            LCUpdaterPendingOutcomeSourceKey(record) ?:
+                (LCSafeString(archiveEntry[@"sourceKey"]) ?:
+                 LCUpdaterSourceKeyFromCanonicalSourceURL(
+                     LCSafeString(
+                         archiveEntry[@"canonicalSourceURL"])));
+        NSString *assetKey =
+            LCUpdaterPendingOutcomeAssetKey(record) ?:
+                (LCSafeString(archiveEntry[@"assetKey"]) ?:
+                 LCSafeString(
+                     archiveEntry[@"canonicalDownloadURL"]));
         BOOL installedKnown = NO;
         if ([bundleIdentifier isKindOfClass:[NSString class]] &&
             bundleIdentifier.length) {
@@ -5636,7 +5669,7 @@ static void LCUpdaterPresentPersistedPendingOutcome(
         LCUpdaterBadgePollTargetIdentity(
             actualVersion, actualBuild,
             declaredVersion.length ? declaredVersion : version,
-            LCUpdaterPendingOutcomeDeclaredBuild(record),
+            declaredBuild,
             &pollVersion, &pollBuild);
         LCUpdaterConfirmInstallQueued(host, YES, appName,
             fromVersion,
@@ -5644,7 +5677,7 @@ static void LCUpdaterPresentPersistedPendingOutcome(
             LCLocalized(@"Install"), nil, nil, archivePath,
             bundleIdentifier, backupStatus, backupWarning,
             declaredVersion.length ? declaredVersion : version,
-            LCUpdaterPendingOutcomeDeclaredBuild(record), nil,
+            declaredBuild, nil,
             strictIdentity,
             fromBuild, nil,
             ^(NSString *actualBundleIdentifier) {
@@ -5655,12 +5688,9 @@ static void LCUpdaterPresentPersistedPendingOutcome(
                     beginInstallHandoffForPath:archivePath
                               bundleIdentifier:handoffBundle
                                  targetVersion:declaredVersion
-                                   targetBuild:
-                                       LCUpdaterPendingOutcomeDeclaredBuild(record)
-                                     sourceKey:
-                                       LCUpdaterPendingOutcomeSourceKey(record)
-                                      assetKey:
-                                       LCUpdaterPendingOutcomeAssetKey(record)
+                                   targetBuild:declaredBuild
+                                     sourceKey:sourceKey
+                                      assetKey:assetKey
                                     backupPath:effectiveBackupPath
                              backupDesignation:
                                  effectiveBackupDesignation];
@@ -8082,54 +8112,92 @@ static LCAppUpdateMatch *LCUpdaterMatchForSourceApp(
         if (LCUpdaterSourceAppsSameListing(bound, app)) {
             return match;
         }
-        // Alias-derived match: only the single most-recent
-        // GitHub alias source for this bundle counts — a JSON
-        // source key shared by every listing, or an older
-        // fork alias, must not claim it. A manual binding, or
-        // a fresher auto binding to another source, outranks
-        // alias evidence (same ranking as Service matching).
+        // Alias-derived match: the single freshest proven
+        // origin wins — most-recent GitHub alias vs freshest
+        // JSON exact-asset evidence across the whole library,
+        // ranked exactly as Service matching. An older fork
+        // alias (GitHub or JSON) must not claim the app, and
+        // a JSON source key shared by every listing never
+        // reverse-matches without the exact proven asset. A
+        // manual binding, or a fresher auto binding to
+        // another source, outranks alias evidence.
         NSDictionary *binding = [[LCUpdaterService sharedService]
             appBindingForBundleIdentifier:
                 match.installed.bundleIdentifier];
         NSString *boundSourceKey = LCUpdaterBindingSourceKey(binding);
-        NSTimeInterval aliasRecordedAt = 0;
-        NSString *aliasSourceKey =
+        NSTimeInterval winnerAt = 0;
+        NSString *winnerSourceKey =
             LCUpdaterInstalledReleaseAliasMostRecentSourceKeyWithRecordedAt(
-                match.installed.bundleIdentifier, &aliasRecordedAt);
-        if (aliasSourceKey.length &&
-            [LCUpdaterTargetSourceKeyForSourceApp(app)
-                isEqualToString:aliasSourceKey] &&
-            ([boundSourceKey isEqualToString:aliasSourceKey] ||
-             LCUpdaterAttributionPrefersAlias(
-                 binding, aliasSourceKey, aliasRecordedAt))) {
-            return match;
+                match.installed.bundleIdentifier, &winnerAt);
+        LCSourceApp *winnerApp = nil;
+        if (winnerSourceKey.length) {
+            for (LCSourceApp *sourceApp in snapshot.library ?: @[]) {
+                if ([LCUpdaterTargetSourceKeyForSourceApp(sourceApp)
+                        isEqualToString:winnerSourceKey]) {
+                    winnerApp = sourceApp;
+                    break;
+                }
+            }
+            if (!winnerApp) {
+                winnerSourceKey = nil;
+                winnerAt = 0;
+            }
         }
-        // JSON exact-asset alias: this listing's proven asset.
-        if (!app.isGitHub) {
+        NSMutableArray<NSDictionary *> *candidates =
+            [NSMutableArray array];
+        NSMutableArray<LCSourceApp *> *candidateApps =
+            [NSMutableArray array];
+        for (LCSourceApp *sourceApp in snapshot.library ?: @[]) {
+            if (sourceApp.isGitHub) continue;
             NSString *sourceKey =
-                LCUpdaterTargetSourceKeyForSourceApp(app);
-            for (LCSourceVersion *version in app.versions ?: @[]) {
-                if (!version.downloadURL) continue;
+                LCUpdaterTargetSourceKeyForSourceApp(sourceApp);
+            for (LCSourceVersion *version in
+                 sourceApp.versions ?: @[]) {
+                if (!version.downloadURL ||
+                    !version.version.length) {
+                    continue;
+                }
                 LCUpdaterDownloadURLPolicyResult *policy =
                     LCUpdaterEvaluateArchiveDownloadURL(
                         version.downloadURL,
-                        version.sourceURL ?: app.sourceURL,
-                        app.isGitHub);
+                        version.sourceURL ?: sourceApp.sourceURL,
+                        sourceApp.isGitHub);
                 NSString *assetKey =
                     LCUpdaterCanonicalArchiveURLString(
                         policy.resolvedURL ?: version.downloadURL);
-                NSTimeInterval exactAt =
-                    LCUpdaterInstalledReleaseAliasExactAssetRecordedAt(
-                        match.installed.bundleIdentifier, sourceKey,
-                        version.version, version.buildVersion,
-                        assetKey);
-                if (exactAt > 0 &&
-                    ([boundSourceKey isEqualToString:sourceKey] ||
-                     LCUpdaterAttributionPrefersAlias(
-                         binding, sourceKey, exactAt))) {
-                    return match;
-                }
+                if (!assetKey.length) continue;
+                [candidates addObject:@{
+                    @"sourceKey": sourceKey,
+                    @"declaredVersion": version.version,
+                    @"declaredBuild": version.buildVersion ?: @"",
+                    @"assetKey": assetKey,
+                }];
+                [candidateApps addObject:sourceApp];
             }
+        }
+        NSDictionary *evidence =
+            LCUpdaterInstalledReleaseAliasExactAssetEvidence(
+                match.installed.bundleIdentifier, candidates);
+        if (evidence) {
+            NSTimeInterval at =
+                [evidence[@"recordedAt"] doubleValue];
+            NSString *sourceKey = evidence[@"sourceKey"];
+            if (!winnerApp || at > winnerAt ||
+                (at == winnerAt &&
+                 [sourceKey compare:winnerSourceKey] ==
+                     NSOrderedAscending)) {
+                winnerApp = candidateApps[
+                    [evidence[@"index"] unsignedIntegerValue]];
+                winnerSourceKey = sourceKey;
+                winnerAt = at;
+            }
+        }
+        if (winnerApp &&
+            LCUpdaterSourceAppsSameListing(winnerApp, app) &&
+            ([boundSourceKey isEqualToString:winnerSourceKey] ||
+             LCUpdaterAttributionPrefersAlias(
+                 binding, winnerSourceKey, winnerAt))) {
+            return match;
         }
     }
     LCAppUpdateMatch *declared =

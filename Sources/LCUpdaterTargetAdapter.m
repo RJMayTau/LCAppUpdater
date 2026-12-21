@@ -4,12 +4,18 @@
 #import "LCUpdaterTargetAdapter.h"
 #import "LCUpdaterArchiveProvenance.h"
 #import "LCUpdaterDownloadURLPolicy.h"
+#import "LCUpdaterReleaseAliasPolicy.h"
 
 NSString *LCUpdaterTargetSourceKeyForSourceApp(LCSourceApp *sourceApp) {
     if (sourceApp.isGitHub) {
         return LCUpdaterGitHubSourceKey(sourceApp.gitHubFullName) ?: @"";
     }
-    return LCUpdaterCanonicalArchiveURLString(sourceApp.sourceURL) ?: @"";
+    // Alias-normalized space: http/https, www, proxy and
+    // raw-mirror spellings of one JSON source are one source
+    // for attribution and grouping.
+    return LCUpdaterReleaseAliasNormalizedSourceKey(
+        LCUpdaterCanonicalArchiveURLString(sourceApp.sourceURL))
+        ?: @"";
 }
 
 LCUpdaterTargetSource *LCUpdaterTargetSourceFromSourceApp(LCSourceApp *sourceApp) {

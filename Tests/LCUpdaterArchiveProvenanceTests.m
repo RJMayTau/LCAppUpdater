@@ -1137,6 +1137,24 @@ int main(void) {
             isEqualToString:@"gh:owner/repo"],
         @"github JSON URL does not derive gh:owner/repo");
 
+    failures += LCCheck(
+        [LCUpdaterCanonicalArchiveURLStringFromString(
+             @"https://example.com/a%2Bb.ipa")
+            isEqualToString:
+                LCUpdaterCanonicalArchiveURLStringFromString(
+                    @"https://example.com/a+b.ipa")] &&
+        ![LCUpdaterCanonicalArchiveURLStringFromString(
+              @"https://example.com/a%2Fb.ipa")
+             isEqualToString:
+                 LCUpdaterCanonicalArchiveURLStringFromString(
+                     @"https://example.com/a/b.ipa")] &&
+        [LCUpdaterCanonicalArchiveURLStringFromString(
+             @"https://example.com/a.ipa?x=%7E")
+            isEqualToString:
+                LCUpdaterCanonicalArchiveURLStringFromString(
+                    @"https://example.com/a.ipa?x=~")],
+        @"canonical URL percent-encoding equivalence");
+
     [[NSFileManager defaultManager] removeItemAtPath:archiveDir error:nil];
     [[NSFileManager defaultManager] removeItemAtPath:outsidePath error:nil];
     return failures == 0 ? 0 : 1;

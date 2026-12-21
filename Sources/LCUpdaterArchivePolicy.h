@@ -378,6 +378,12 @@ FOUNDATION_EXPORT BOOL LCUpdaterKeepZeroShouldPruneArchive(
 /// a cancelled install cannot strand the archive forever. An
 /// archive with no handoff record gets no protection here
 /// (the AirCard residual).
+/// `installInProgress` is a same-path reinstall handed off
+/// after an earlier completed/ambiguous-finished record was
+/// merged into it: the earlier delete state must not make the
+/// file deletable while LiveContainer may still be reading it
+/// for the new install. A finished marker for the new handoff
+/// (or the protection window ending) ends the protection.
 FOUNDATION_EXPORT BOOL LCUpdaterHandoffArchivePruneProtected(
     NSDate * _Nullable handoffDate,
     BOOL completed,
@@ -385,7 +391,21 @@ FOUNDATION_EXPORT BOOL LCUpdaterHandoffArchivePruneProtected(
     BOOL finishedMarker,
     NSDate *now,
     NSTimeInterval protectionInterval,
-    NSTimeInterval graceInterval);
+    NSTimeInterval graceInterval,
+    BOOL installInProgress);
+
+/// Finished handoffs whose every finishing marker could also
+/// have been produced by another counted handoff (same bundle
+/// or unidentified, handed off at or before the marker, target
+/// unknown or matching the marker). Keep-0 finished-delete
+/// must defer these inside the attribution window instead of
+/// deleting both concurrent same-bundle/version archives on
+/// one marker; a co-ambiguous blocker still blocks until the
+/// window ends, then keep 0 deletes.
+FOUNDATION_EXPORT NSSet<NSString *> *
+LCUpdaterAmbiguousFinishedHandoffPaths(
+    NSArray<LCUpdaterPendingHandoffSummary *> *pending,
+    NSArray<LCUpdaterInstalledAppMarker *> *markers);
 
 /// Keep 0 + finished handoff (LiveContainer wrote
 /// installationDate for this bundle/version/build after the
@@ -503,9 +523,8 @@ FOUNDATION_EXPORT BOOL LCUpdaterExpiredHandoffFallsThrough(
     BOOL completed,
     BOOL autoDeleteEligible);
 
-/// YES when a finished keep-0 handoff whose success is proven
-/// (`provenSucceeded`: a succeeded marker matches its recorded
-/// actual target) but not yet uniquely attributable
+/// YES when a finished keep-0 handoff (proven succeeded or
+/// merely finished, e.g. signing failed) not yet uniquely attributable
 /// (`autoDeleteEligible` NO) is retained for retry instead of
 /// being discarded at finish: while it is inside its protection
 /// + grace window, or while a blocker still counts toward its
@@ -513,13 +532,14 @@ FOUNDATION_EXPORT BOOL LCUpdaterExpiredHandoffFallsThrough(
 /// caller). When the blocker decays the handoff becomes
 /// eligible and auto-deletes; when neither holds the record is
 /// dropped and the archive retained for manual deletion.
-/// Signing-failed finishes (`provenSucceeded` NO) and keep
-/// counts above 0 are never retained this way.
+/// Keep counts above 0 are never retained this way. The
+/// caller bounds the deferral to the attribution window:
+/// past it, keep 0 deletes even if a blocker still counts.
 FOUNDATION_EXPORT BOOL
 LCUpdaterShouldRetainAmbiguousFinishedHandoff(
     NSUInteger keepCount,
     BOOL finished,
-    BOOL provenSucceeded,
+    BOOL ambiguousFinished,
     BOOL autoDeleteEligible,
     NSDate * _Nullable handoffDate,
     NSString * _Nullable bundleIdentifier,
@@ -576,7 +596,8 @@ FOUNDATION_EXPORT BOOL LCUpdaterShouldRetainExpiredHandoff(
     BOOL sameBundleBackup,
     BOOL provenInstalled,
     BOOL finalScanPending,
-    BOOL ambiguousAutoDeletePending);
+    BOOL ambiguousAutoDeletePending,
+    BOOL installStillProtected);
 
 /// YES when a handoff is owed one final marker scan: it was
 /// eligible for alias recording and/or keep-0 auto-delete
@@ -770,6 +791,69 @@ FOUNDATION_EXPORT BOOL LCUpdaterReconcileShouldPrune(
     NSUInteger keepCount,
     NSUInteger archiveCount,
     BOOL overRetention);
+
+/// YES when a recorded actual size does not prove the file
+/// changed: no (or a malformed/non-positive) recorded size,
+/// or it equals the current size. Legacy/minimal index
+/// entries without `actualSize` must adopt/keep, never drop
+/// (dropping loses a backup designation/delete-pending).
+FOUNDATION_EXPORT BOOL LCUpdaterRecordedSizeMatches(
+    id _Nullable recordedSize, int64_t currentSize);
+
+/// YES when a completed keep-0 delete is blocked by the
+/// exemption mask. A pending-outcome exemption alone does
+/// not block when it is stale (`pendingOutcomeStale`: a
+/// succeeded marker for this archive was written after the
+/// pending outcome was created, the same exception prune
+/// applies); every other reason (backup designation,
+/// confirm, in-flight, handoff, alias-pending) still blocks.
+FOUNDATION_EXPORT BOOL LCUpdaterCompletedDeleteBlockedByExemptions(
+    NSUInteger exemptionReasons, BOOL pendingOutcomeStale);
+
+/// Expiry after a renewal opportunity (foreground return, or
+/// a reconcile round while the app is not active): an
+/// in-flight exemption bridging commit -> confirm/pending
+/// registration must not lapse while the process was
+/// suspended and the main queue never got to register the
+/// pending outcome. Renewal extends to at least
+/// `now + graceInterval`; without renewal the expiry stands.
+FOUNDATION_EXPORT NSDate * _Nullable
+LCUpdaterExemptionRenewedExpiry(NSDate * _Nullable expiry,
+                                NSDate * _Nullable now,
+                                NSTimeInterval graceInterval,
+                                BOOL renew);
+
+/// Marker-scan cadence by youngest handed-off age: fast
+/// while an install normally finishes, then backing off so
+/// a replace prompt left waiting for hours does not rescan
+/// installed-app metadata every few seconds.
+FOUNDATION_EXPORT NSTimeInterval
+LCUpdaterMarkerScanIntervalForAge(NSTimeInterval youngestAge);
+
+/// How a same-path second handoff merges alias identity with
+/// the record it supersedes. AdoptExisting: the new flow
+/// carries no complete alias identity, keep the old pending
+/// one. KeepNew: the new flow's own identity wins (a
+/// different source/asset must not be attributed to the old
+/// flow). AlreadyRecorded: same identity and same actual
+/// target, the recorded alias already covers this install.
+/// A repack (same identity, different actual target) is
+/// KeepNew with recording still owed, so the proven
+/// reinstall overwrites/clears the stale alias.
+typedef NS_ENUM(NSInteger, LCUpdaterHandoffMergeAliasDecision) {
+    LCUpdaterHandoffMergeAliasKeepNew = 0,
+    LCUpdaterHandoffMergeAliasAdoptExisting,
+    LCUpdaterHandoffMergeAliasAlreadyRecorded,
+};
+FOUNDATION_EXPORT LCUpdaterHandoffMergeAliasDecision
+LCUpdaterHandoffMergeAliasDecisionFor(
+    BOOL existingAliasRecorded,
+    NSString * _Nullable existingAliasKey,
+    NSString * _Nullable newAliasKey,
+    NSString * _Nullable existingTargetVersion,
+    NSString * _Nullable existingTargetBuild,
+    NSString * _Nullable newTargetVersion,
+    NSString * _Nullable newTargetBuild);
 
 /// What a Download Manager / Storage page does with a downloads
 /// change post. Progress ticks never reload archives (Manage

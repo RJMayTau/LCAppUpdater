@@ -137,6 +137,30 @@ int main(void) {
                 overlapRecords, 3000);
         CHECK([overlapDates[@"/tmp/same.ipa"] doubleValue] == 2000,
               "pending path dates take latest creation");
+        NSDictionary *splitRecords = @{
+            @"a": @{@"success": @YES, @"createdAt": @1000,
+                    @"archivePath": @"/tmp/arch.ipa",
+                    @"backupPath": @"/tmp/back.ipa"},
+            @"b": @{@"success": @YES, @"createdAt": @2000,
+                    @"archivePath": @"/tmp/arch.ipa"},
+            @"failed": @{@"success": @NO, @"createdAt": @2000,
+                         @"archivePath": @"/tmp/fail.ipa",
+                         @"backupPath": @"/tmp/failback.ipa"},
+        };
+        NSDictionary *archDates =
+            LCUpdaterPendingOutcomeArchivePathDates(
+                splitRecords, 3000);
+        NSDictionary *backDates =
+            LCUpdaterPendingOutcomeBackupPathDates(
+                splitRecords, 3000);
+        CHECK([archDates[@"/tmp/arch.ipa"] doubleValue] == 2000 &&
+              archDates[@"/tmp/back.ipa"] == nil &&
+              archDates[@"/tmp/fail.ipa"] == nil,
+              "pending archive dates archive-only latest");
+        CHECK([backDates[@"/tmp/back.ipa"] doubleValue] == 1000 &&
+              backDates[@"/tmp/arch.ipa"] == nil &&
+              backDates[@"/tmp/failback.ipa"] == nil,
+              "pending backup dates backup-only");
         if (failures) { NSLog(@"%d background download test(s) failed", failures); return 1; }
         NSLog(@"background download policy tests passed");
     }

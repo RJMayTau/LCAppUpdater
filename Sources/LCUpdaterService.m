@@ -2603,7 +2603,24 @@ static NSString *LCUpdaterSourceKeyForBinding(NSDictionary *binding) {
     if (!binding) {
         return nil;
     }
+    NSString *boundAppName = [binding[@"appName"]
+        isKindOfClass:[NSString class]] ? binding[@"appName"] : @"";
     for (LCSourceApp *sourceApp in library) {
+        // An empty-name JSON binding (declared-bundle match
+        // at bind time) must not claim the source's first
+        // listing: only a listing declaring the installed
+        // bundle matches it.
+        if ([binding[@"kind"] isEqualToString:@"json"] &&
+            boundAppName.length == 0 &&
+            !(LCTrimmedBundleIdentifier(sourceApp.bundleIdentifier)
+                  .length &&
+              [LCTrimmedBundleIdentifier(sourceApp.bundleIdentifier)
+                  caseInsensitiveCompare:
+                      LCTrimmedBundleIdentifier(
+                          app.bundleIdentifier)] ==
+                  NSOrderedSame)) {
+            continue;
+        }
         if (LCUpdaterBindingMatchesSource(binding, sourceApp.isGitHub,
                                           sourceApp.gitHubFullName,
                                           sourceApp.sourceURL,
@@ -2660,8 +2677,8 @@ static NSString *LCUpdaterSourceKeyForBinding(NSDictionary *binding) {
                 BOOL bundleMatches = boundBundle.length &&
                     [LCTrimmedBundleIdentifier(sourceApp.bundleIdentifier)
                         .lowercaseString isEqualToString:boundBundle];
-                if (bundleMatches || boundName.length == 0 ||
-                    (sourceApp.name.length &&
+                if (bundleMatches ||
+                    (boundName.length > 0 && sourceApp.name.length &&
                      [sourceApp.name caseInsensitiveCompare:boundName] ==
                          NSOrderedSame)) {
                     return sourceApp;
@@ -4143,8 +4160,17 @@ static NSString *LCUpdaterSourceKeyForBinding(NSDictionary *binding) {
                 }
             }
             if (jsonAliasSources.count) {
-                NSTimeInterval bestJSONAt =
-                    aliasApp ? aliasRecordedAt : 0;
+                // One exact-asset evidence scan over every
+                // JSON listing/version: ranking (recordedAt,
+                // then source key) is policy, shared with the
+                // detail page, so a fresher JSON alias beats
+                // an older GitHub alias and vice versa, and
+                // the exact proven listing wins over another
+                // listing sharing the source.
+                NSMutableArray<NSDictionary *> *candidates =
+                    [NSMutableArray array];
+                NSMutableArray<LCSourceApp *> *candidateApps =
+                    [NSMutableArray array];
                 for (LCSourceApp *sourceApp in library) {
                     if (sourceApp.isGitHub) continue;
                     NSString *sourceKey =
@@ -4165,23 +4191,37 @@ static NSString *LCUpdaterSourceKeyForBinding(NSDictionary *binding) {
                             LCUpdaterCanonicalArchiveURLString(
                                 policy.resolvedURL ?:
                                     version.downloadURL);
-                        NSTimeInterval at =
-                            LCUpdaterInstalledReleaseAliasExactAssetRecordedAt(
-                                app.bundleIdentifier, sourceKey,
-                                version.version, version.buildVersion,
-                                assetKey);
-                        if (at > bestJSONAt ||
-                            (at > 0 && at == bestJSONAt &&
-                             aliasApp &&
-                             [sourceKey compare:
-                                 LCUpdaterTargetSourceKeyForSourceApp(
-                                     aliasApp)] ==
-                                 NSOrderedAscending)) {
-                            bestJSONAt = at;
-                            aliasApp = sourceApp;
-                            aliasSourceKey = sourceKey;
-                            aliasRecordedAt = at;
+                        if (!assetKey.length ||
+                            !version.version.length) {
+                            continue;
                         }
+                        [candidates addObject:@{
+                            @"sourceKey": sourceKey,
+                            @"declaredVersion": version.version,
+                            @"declaredBuild":
+                                version.buildVersion ?: @"",
+                            @"assetKey": assetKey,
+                        }];
+                        [candidateApps addObject:sourceApp];
+                    }
+                }
+                NSDictionary *evidence =
+                    LCUpdaterInstalledReleaseAliasExactAssetEvidence(
+                        app.bundleIdentifier, candidates);
+                if (evidence) {
+                    NSTimeInterval at =
+                        [evidence[@"recordedAt"] doubleValue];
+                    NSString *sourceKey = evidence[@"sourceKey"];
+                    BOOL wins = !aliasApp || at > aliasRecordedAt ||
+                        (at == aliasRecordedAt &&
+                         [sourceKey compare:aliasSourceKey] ==
+                             NSOrderedAscending);
+                    if (wins) {
+                        aliasApp = candidateApps[
+                            [evidence[@"index"]
+                                unsignedIntegerValue]];
+                        aliasSourceKey = sourceKey;
+                        aliasRecordedAt = at;
                     }
                 }
             }

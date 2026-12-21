@@ -247,5 +247,42 @@ int main(void){ @autoreleasepool{
   Expect(aliasChanges==2,@"alias clear posts change notification");
   Expect(!LCUpdaterInstalledReleaseAliasMatches(@"com.example.notify",@"gh:owner/repo",@"3.0.0",nil,notifyAsset,@"2.9.0",@"9"),@"cleared alias no longer matches");
   [[NSNotificationCenter defaultCenter] removeObserver:observer];
+  // JSON spelling normalization.
+  NSString *jsonBase=LCUpdaterReleaseAliasNormalizedSourceKey(@"https://example.com/apps.json");
+  Expect([jsonBase isEqualToString:LCUpdaterReleaseAliasNormalizedSourceKey(@"http://www.example.com/apps.json/")],@"json http/www/slash spelling");
+  Expect([jsonBase isEqualToString:LCUpdaterReleaseAliasNormalizedSourceKey(@"https://proxy.example.net/https://example.com/apps.json")],@"json proxy spelling");
+  Expect(![jsonBase isEqualToString:LCUpdaterReleaseAliasNormalizedSourceKey(@"https://example.com:8443/apps.json")],@"json non-default port distinct");
+  NSString *raw=LCUpdaterReleaseAliasNormalizedSourceKey(@"https://raw.githubusercontent.com/Owner/Repo/main/apps.json");
+  Expect([raw isEqualToString:LCUpdaterReleaseAliasNormalizedSourceKey(@"https://github.com/owner/repo/raw/refs/heads/main/apps.json")],@"raw vs github raw spelling");
+  Expect([raw isEqualToString:LCUpdaterReleaseAliasNormalizedSourceKey(@"https://cdn.jsdelivr.net/gh/owner/repo@main/apps.json")],@"raw vs jsdelivr spelling");
+  Expect([LCUpdaterReleaseAliasNormalizedSourceKey(@"https://example.com/a%2Bb.json") isEqualToString:LCUpdaterReleaseAliasNormalizedSourceKey(@"https://example.com/a+b.json")],@"json percent spelling");
+  // Legacy-spelling alias record still matches; recording supersedes it.
+  NSDictionary *legacy=LCUpdaterReleaseAliasDictionaryRecording(nil,@"com.example.legacy",@"http://www.example.com/apps.json",@"2.0",nil,@"https://example.com/app.ipa",@"1.9",nil,now);
+  Expect(LCUpdaterReleaseAliasDictionaryMatches(legacy,@"com.example.legacy",@"https://example.com/apps.json",@"2.0",nil,@"https://example.com/app.ipa",@"1.9",nil,now),@"legacy spelling alias matches normalized");
+  Expect(LCUpdaterReleaseAliasDictionaryHasSourceWithTombstones(legacy,nil,@"com.example.legacy",@"https://example.com/apps.json",now),@"legacy spelling has-source");
+  NSDictionary *tomb=LCUpdaterReleaseAliasTombstonesRecording(nil,@"com.example.legacy",@"http://www.example.com/apps.json",now);
+  Expect(LCUpdaterReleaseAliasTombstoneBlocks(tomb,@"com.example.legacy",@"https://example.com/apps.json"),@"legacy tombstone blocks normalized");
+  Expect(!LCUpdaterReleaseAliasTombstoneBlocks(LCUpdaterReleaseAliasTombstonesClearing(tomb,@"com.example.legacy",@"https://example.com/apps.json"),@"com.example.legacy",@"http://www.example.com/apps.json"),@"clearing normalized removes legacy tombstone");
+  // Exact-asset evidence ranking.
+  NSDictionary *evAliases=LCUpdaterReleaseAliasDictionaryRecording(nil,@"com.example.ev",@"https://a.example.com/apps.json",@"2.0",nil,@"https://a.example.com/app.ipa",@"1.9",nil,now);
+  evAliases=LCUpdaterReleaseAliasDictionaryRecording(evAliases,@"com.example.ev",@"https://b.example.com/apps.json",@"2.0",nil,@"https://b.example.com/app.ipa",@"1.9",nil,now+100);
+  NSDictionary *evidence=LCUpdaterReleaseAliasDictionaryExactAssetEvidence(evAliases,nil,@"com.example.ev",@[
+      @{@"sourceKey":@"https://a.example.com/apps.json",@"declaredVersion":@"2.0",@"declaredBuild":@"",@"assetKey":@"https://a.example.com/app.ipa"},
+      @{@"sourceKey":@"https://b.example.com/apps.json",@"declaredVersion":@"2.0",@"declaredBuild":@"",@"assetKey":@"https://b.example.com/app.ipa"}],now+200);
+  Expect([evidence[@"index"] unsignedIntegerValue]==1 && [evidence[@"recordedAt"] doubleValue]==now+100,@"exact asset evidence freshest wins");
+  // Self-heal eligibility/order.
+  Expect(LCUpdaterSelfHealCandidateEligible(100,200,NO,NO,NO,NO,0,NO,YES),@"self-heal archive predates marker");
+  Expect(!LCUpdaterSelfHealCandidateEligible(300,200,NO,NO,NO,NO,0,NO,YES),@"self-heal archive after marker rejected");
+  Expect(!LCUpdaterSelfHealCandidateEligible(100,200,NO,YES,YES,NO,150,NO,YES),@"self-heal newer auto binding not repointed back");
+  Expect(!LCUpdaterSelfHealCandidateEligible(100,200,NO,YES,NO,NO,0,NO,YES),@"self-heal manual binding never crossed");
+  Expect(!LCUpdaterSelfHealCandidateEligible(100,200,YES,NO,NO,NO,0,NO,YES),@"self-heal declared match no binding skipped");
+  Expect(LCUpdaterSelfHealCandidateEligible(100,200,YES,YES,YES,NO,50,NO,YES),@"self-heal declared match repoints auto");
+  Expect(!LCUpdaterSelfHealCandidateEligible(100,200,NO,NO,NO,NO,0,YES,YES),@"self-heal tombstone blocks");
+  Expect(!LCUpdaterSelfHealCandidateEligible(100,200,NO,NO,NO,NO,0,NO,NO),@"self-heal unbindable skipped");
+  NSArray *order=LCUpdaterSelfHealCandidateOrderIndexes(@[
+      @{@"bundle":@"app.x",@"sourceKey":@"gh:o/a",@"modifiedAt":@100,@"fileName":@"a.ipa"},
+      @{@"bundle":@"app.x",@"sourceKey":@"gh:o/b",@"modifiedAt":@200,@"fileName":@"b.ipa"},
+      @{@"bundle":@"app.y",@"sourceKey":@"gh:o/c",@"modifiedAt":@150,@"fileName":@"c.ipa"}]);
+  Expect(order.count==3 && [order[0] unsignedIntegerValue]==1,@"self-heal order newest first per bundle");
   if(failures) return 1; NSLog(@"alias tests passed"); return 0;
 }}

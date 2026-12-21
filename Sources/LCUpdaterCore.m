@@ -281,6 +281,12 @@ NSString *LCUpdaterHomePath(void) {
             }
             LCUpdaterAttachFallbackGestures();
             [[LCUpdaterUI sharedUI] installOverlay];
+            // Renew before reconciling: a suspension longer
+            // than the in-flight window must not let the
+            // foreground prune delete an IPA whose confirm
+            // registration is still queued on the main queue.
+            [[LCUpdaterAppDownloadManager sharedManager]
+                renewInFlightExemptionsForForeground];
             [[LCUpdaterAppDownloadManager sharedManager] reconcileInstallHandoffs];
             if (![name isEqualToString:UIWindowDidBecomeVisibleNotification]) {
                 [core refreshInBackground];
