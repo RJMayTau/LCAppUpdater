@@ -15,6 +15,25 @@ Chinese, kept in the language they were originally written in.
 - **1.5.25-beta.6**：可选原生标签页（设置 → 界面，默认关）：
   在 LiveContainer 自身标签栏加一个「更新」标签，插件完整界面
   在自己的安全区内显示；悬浮按钮照常保留。
+- **1.5.25-beta.6** — EN: Native Tab hardening: install from the
+  tab hands off directly and switches back to a LiveContainer
+  tab; selection re-assert expires after 1.5s so programmatic /
+  VoiceOver switches win; no modal stacking over the tab; turning
+  it off fully cleans up; if LiveContainer keeps stripping the
+  tab (4× in 10s) it gives up for the session and keeps the
+  floating button; a host growing to five tabs removes ours
+  instead of hiding it; language changes refresh the tab too.
+  Config backup/restore now actually carries Boolean toggles
+  (Native Tab, Beta Channel, Fallback Source, Multi-Thread
+  Download, Update Alerts) instead of dropping them.
+- **1.5.25-beta.6**：原生标签页加固：从标签内安装直接交接并
+  切回 LiveContainer 标签；选中重申 1.5 秒后过期，程序化 /
+  VoiceOver 切换优先；标签之上不再叠模态窗；关闭时彻底清理；
+  LiveContainer 反复剥离标签（10 秒内 4 次）则本会话放弃原生
+  标签、保留悬浮按钮；宿主涨到 5 个标签时移除我们的标签而非
+  隐藏；切换语言同步刷新原生标签。配置备份/恢复现在真正带上
+  布尔开关（原生标签、Beta 通道、备用源、多线程下载、更新
+  提醒），不再丢弃。
 
 - **1.5.25-beta.5** — EN: When a release tag differs from the
   installed IPA version, the detail header, Installed/Browse

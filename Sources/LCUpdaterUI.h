@@ -31,6 +31,20 @@ NS_ASSUME_NONNULL_BEGIN
 - (void)noteInstallHandoffForBundleIdentifier:(nullable NSString *)bundleIdentifier
                                 targetVersion:(nullable NSString *)targetVersion
                            targetBuildVersion:(nullable NSString *)targetBuildVersion;
+/// Install handoff from inside the native tab (no modal to
+/// dismiss): switch the host back to the previous LiveContainer
+/// tab so its install UI is what the user sees.
+- (void)switchHostTabAwayFromNativeTabForInstall;
+/// The user flipped the Native Tab toggle: forget any strip
+/// circuit-breaker state so re-enabling gets a fresh attempt.
+- (void)resetNativeTabCircuitBreaker;
+/// Language changed: replace the native-tab container (title +
+/// pages) in place. Without `replacingSelected`, a container the
+/// user is currently in is left alone (config restore from inside
+/// it keeps the relaunch-note behavior); a non-selected container
+/// is replaced without stealing the host selection.
+- (void)invalidateNativeTabContainerForLanguageChangeReplacingSelected:
+    (BOOL)replacingSelected;
 /// Force snapshot + tweak-update refresh and badge recompute now,
 /// bypassing the background throttles.
 - (void)refreshBadgeAfterInstall;

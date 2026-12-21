@@ -104,6 +104,8 @@ int main(void) {
         { YES, YES, 4, LCUpdaterNativeTabActionNone, @"native tab present is not duplicated" },
         { YES, NO, 0, LCUpdaterNativeTabActionNone, @"native tab waits for a host tab bar" },
         { YES, NO, 5, LCUpdaterNativeTabActionNone, @"native tab never becomes a hidden sixth tab" },
+        { YES, YES, 5, LCUpdaterNativeTabActionRemove, @"host growing to five removes our tab instead of orphaning it" },
+        { YES, YES, 6, LCUpdaterNativeTabActionRemove, @"host beyond five still removes our tab" },
     };
     for (NSUInteger i = 0; i < sizeof(reconcileCases) / sizeof(reconcileCases[0]); i++) {
         failures += LCUpdaterNativeTabReconcileAction(reconcileCases[i].enabled, reconcileCases[i].present, reconcileCases[i].host) == reconcileCases[i].expected
@@ -113,10 +115,21 @@ int main(void) {
     failures += LCUpdaterNativeTabRestoreIndex(9, 4) == 3 ? LCPass(@"native tab restore index clamps") : LCFail(@"native tab restore index clamps");
     failures += LCUpdaterNativeTabRestoreIndex(-1, 4) == 0 ? LCPass(@"native tab restore index defaults first") : LCFail(@"native tab restore index defaults first");
     failures += LCUpdaterNativeTabRestoreIndex(2, 0) == 0 ? LCPass(@"native tab restore index handles empty host") : LCFail(@"native tab restore index handles empty host");
-    failures += LCUpdaterNativeTabShouldReassertSelection(YES, YES, YES, NO) ? LCPass(@"native tab selection reasserts after SwiftUI reset") : LCFail(@"native tab selection reasserts after SwiftUI reset");
-    failures += !LCUpdaterNativeTabShouldReassertSelection(YES, YES, YES, YES) ? LCPass(@"native tab selection already selected needs no reassert") : LCFail(@"native tab selection already selected needs no reassert");
-    failures += !LCUpdaterNativeTabShouldReassertSelection(YES, YES, NO, NO) ? LCPass(@"native tab untapped selection is not forced") : LCFail(@"native tab untapped selection is not forced");
-    failures += !LCUpdaterNativeTabShouldReassertSelection(NO, YES, YES, NO) ? LCPass(@"native tab off never reasserts") : LCFail(@"native tab off never reasserts");
+    failures += LCUpdaterNativeTabShouldReassertSelection(YES, YES, YES, NO, 0.2) ? LCPass(@"native tab selection reasserts after SwiftUI reset") : LCFail(@"native tab selection reasserts after SwiftUI reset");
+    failures += LCUpdaterNativeTabShouldReassertSelection(YES, YES, YES, NO, 1.5) ? LCPass(@"native tab desire still fresh at window edge") : LCFail(@"native tab desire still fresh at window edge");
+    failures += !LCUpdaterNativeTabShouldReassertSelection(YES, YES, YES, NO, 1.6) ? LCPass(@"expired desire lets programmatic switch win") : LCFail(@"expired desire lets programmatic switch win");
+    failures += !LCUpdaterNativeTabShouldReassertSelection(YES, YES, YES, NO, 3600) ? LCPass(@"stale desire never reasserts") : LCFail(@"stale desire never reasserts");
+    failures += !LCUpdaterNativeTabShouldReassertSelection(YES, YES, YES, NO, -1) ? LCPass(@"future desire timestamp does not reassert") : LCFail(@"future desire timestamp does not reassert");
+    failures += !LCUpdaterNativeTabShouldReassertSelection(YES, YES, YES, YES, 0.2) ? LCPass(@"native tab selection already selected needs no reassert") : LCFail(@"native tab selection already selected needs no reassert");
+    failures += !LCUpdaterNativeTabShouldReassertSelection(YES, YES, NO, NO, 0.2) ? LCPass(@"native tab untapped selection is not forced") : LCFail(@"native tab untapped selection is not forced");
+    failures += !LCUpdaterNativeTabShouldReassertSelection(NO, YES, YES, NO, 0.2) ? LCPass(@"native tab off never reasserts") : LCFail(@"native tab off never reasserts");
+
+    failures += !LCUpdaterNativeTabStripBreakerTripped(@[], 100) ? LCPass(@"strip breaker quiet with no strips") : LCFail(@"strip breaker quiet with no strips");
+    failures += !LCUpdaterNativeTabStripBreakerTripped(@[@97, @98, @99], 100) ? LCPass(@"three strips in window do not trip breaker") : LCFail(@"three strips in window do not trip breaker");
+    failures += LCUpdaterNativeTabStripBreakerTripped(@[@97, @98, @99, @100], 100) ? LCPass(@"four strips in window trip breaker") : LCFail(@"four strips in window trip breaker");
+    failures += !LCUpdaterNativeTabStripBreakerTripped(@[@80, @85, @89, @100], 100) ? LCPass(@"strips spread beyond window do not trip breaker") : LCFail(@"strips spread beyond window do not trip breaker");
+    failures += LCUpdaterNativeTabStripBreakerTripped(@[@90, @95, @99, @100], 100) ? LCPass(@"strip at window edge still counts") : LCFail(@"strip at window edge still counts");
+    failures += !LCUpdaterNativeTabStripBreakerTripped(@[@101, @102, @103, @104], 100) ? LCPass(@"future strip timestamps do not trip breaker") : LCFail(@"future strip timestamps do not trip breaker");
 
     return failures == 0 ? 0 : 1;
 }

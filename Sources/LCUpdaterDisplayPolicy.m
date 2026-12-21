@@ -64,7 +64,13 @@ LCUpdaterNativeTabAction LCUpdaterNativeTabReconcileAction(
         return present ? LCUpdaterNativeTabActionRemove
                        : LCUpdaterNativeTabActionNone;
     }
-    if (present || hostTabCount == 0 || hostTabCount >= 5) {
+    if (present) {
+        // Host grew to fill the bar while ours was present: remove
+        // ours rather than orphan it behind More.
+        return hostTabCount >= 5 ? LCUpdaterNativeTabActionRemove
+                                 : LCUpdaterNativeTabActionNone;
+    }
+    if (hostTabCount == 0 || hostTabCount >= 5) {
         return LCUpdaterNativeTabActionNone;
     }
     return LCUpdaterNativeTabActionAdd;
@@ -81,6 +87,23 @@ NSUInteger LCUpdaterNativeTabRestoreIndex(NSInteger previousIndex,
 BOOL LCUpdaterNativeTabShouldReassertSelection(BOOL enabled,
                                                BOOL present,
                                                BOOL selectionDesired,
-                                               BOOL pluginSelected) {
-    return enabled && present && selectionDesired && !pluginSelected;
+                                               BOOL pluginSelected,
+                                               NSTimeInterval desireAge) {
+    return enabled && present && selectionDesired && !pluginSelected &&
+        desireAge >= 0 && desireAge <= 1.5;
+}
+
+BOOL LCUpdaterNativeTabStripBreakerTripped(NSArray<NSNumber *> *stripTimes,
+                                           NSTimeInterval now) {
+    NSUInteger recent = 0;
+    for (NSNumber *time in stripTimes) {
+        if (![time isKindOfClass:[NSNumber class]]) {
+            continue;
+        }
+        NSTimeInterval age = now - time.doubleValue;
+        if (age >= 0 && age <= 10.0) {
+            recent++;
+        }
+    }
+    return recent >= 4;
 }

@@ -2860,15 +2860,37 @@ static void LCDismissAndInstall(UIViewController *from, NSURL *url,
         }
         modal = presenter;
     }
-    UIViewController *toDismiss = modal.presentingViewController ? modal : from;
     [[LCUpdaterUI sharedUI] noteInstallHandoffForBundleIdentifier:bundleIdentifier
                                                     targetVersion:targetVersion
                                                targetBuildVersion:targetBuildVersion];
-    [toDismiss dismissViewControllerAnimated:YES completion:^{
+    void (^trigger)(void) = ^{
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.4 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
             [[LCUpdaterService sharedService] triggerInstallOfURL:url preferURLScheme:YES];
         });
-    }];
+    };
+    if (modal.presentingViewController) {
+        // Inside the floating-entry sheet (or a sheet above it):
+        // dismiss first, then hand off.
+        [modal dismissViewControllerAnimated:YES completion:trigger];
+        return;
+    }
+    // No modal above us. A sheet we presented ourselves (confirm /
+    // picker) still has to go first; dismissing that ancestor runs
+    // its completion.
+    for (UIViewController *ancestor = from; ancestor;
+         ancestor = ancestor.parentViewController) {
+        if (ancestor.presentedViewController) {
+            [ancestor dismissViewControllerAnimated:YES completion:trigger];
+            return;
+        }
+    }
+    // Native tab (or a plain host page): nothing is presented, so
+    // dismissViewControllerAnimated: on a non-presented controller
+    // may never run its completion and the install would silently
+    // not happen. Switch the host tab away from ours and trigger
+    // directly instead.
+    [[LCUpdaterUI sharedUI] switchHostTabAwayFromNativeTabForInstall];
+    trigger();
 }
 
 /// Redesigned install-confirmation sheet shared by app installs,
@@ -19536,6 +19558,28 @@ static NSDictionary<NSString *, Class> *LCConfigBackupWhitelist(void) {
     return map;
 }
 
+/// Whitelisted keys whose value is a Boolean toggle. They are
+/// stored as CFBoolean (@YES/@NO via setBool:) and JSON true/false
+/// decode the same way, so export/restore must normalize them via
+/// LCUpdaterConfigNormalizedBool — the numeric validator rejects
+/// CFBoolean and would silently drop every one of these keys.
+/// (kPillSideKey is setBool: too; same class, included.)
+static NSSet<NSString *> *LCConfigBackupBoolKeys(void) {
+    static NSSet<NSString *> *keys;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        keys = [NSSet setWithArray:@[
+            LCUpdaterNativeTabDefaultsKey,
+            LCUpdaterBetaChannelDefaultsKey,
+            LCUpdaterFallbackSourceDefaultsKey,
+            LCUpdaterMultiThreadDownloadDefaultsKey,
+            LCUpdaterNotifyUpdatesDefaultsKey,
+            kPillSideKey,
+        ]];
+    });
+    return keys;
+}
+
 /// Every exact secret value diagnostics redaction must remove:
 /// both stored GitHub token copies (Keychain + fallback), every
 /// translation provider's key (Keychain + fallback, plus legacy),
@@ -21063,6 +21107,9 @@ static NSArray<NSString *> *LCUpdaterDiagnosticsExactSecrets(void) {
 
 - (void)nativeTabToggled:(UISwitch *)toggle {
     LCUpdaterSetNativeTabEnabled(toggle.on);
+    // A manual flip is a fresh attempt: forget strip-breaker state
+    // from a previous give-up (sync also resets it while off).
+    [[LCUpdaterUI sharedUI] resetNativeTabCircuitBreaker];
     LCUpdaterLightHaptic();
     // Deferred: turning it off from inside the native tab removes
     // this very page; let the switch event finish first.
@@ -21401,7 +21448,11 @@ static NSArray<NSString *> *LCUpdaterDiagnosticsExactSecrets(void) {
         id value = [defaults objectForKey:key];
         Class expected = allowed[key];
         if (!value || ![value isKindOfClass:expected]) { continue; }
-        if (expected == [NSNumber class] && !LCUpdaterConfigNumberIsValid(value)) {
+        if ([LCConfigBackupBoolKeys() containsObject:key]) {
+            value = LCUpdaterConfigNormalizedBool(value);
+            if (!value) { continue; }
+        } else if (expected == [NSNumber class] &&
+                   !LCUpdaterConfigNumberIsValid(value)) {
             continue;
         }
         // NSString/NSNumber are always JSON-safe; containers are checked.
@@ -21483,6 +21534,8 @@ static NSArray<NSString *> *LCUpdaterDiagnosticsExactSecrets(void) {
     NSDictionary<NSString *, Class> *allowed = LCConfigBackupWhitelist();
     NSUInteger restored = 0;
     BOOL needsRelaunchNote = NO;
+    BOOL languageRestored = NO;
+    BOOL nativeTabRestored = NO;
     BOOL archiveKeepChanged = NO;
     // Follows + baselines restore as one reconciled pair, not
     // two independent keys (see LCUpdaterApplyRestoredFollowState).
@@ -21506,16 +21559,17 @@ static NSArray<NSString *> *LCUpdaterDiagnosticsExactSecrets(void) {
         id value = prefs[key];
         if (![value isKindOfClass:expected]) { continue; }
         if (expected == [NSNumber class]) {
-            if (!LCUpdaterConfigNumberIsValid(value)) { continue; }
-            if ([key isEqualToString:LCUpdaterBetaChannelDefaultsKey] ||
-                [key isEqualToString:LCUpdaterFallbackSourceDefaultsKey] ||
-                [key isEqualToString:LCUpdaterMultiThreadDownloadDefaultsKey] ||
-                [key isEqualToString:LCUpdaterNotifyUpdatesDefaultsKey]) {
-                // Bool toggles normalize to a real BOOL. Restoring
-                // notify=ON never requests permission here; the
-                // evaluator simply stays silent until the user
-                // grants it via the Settings toggle.
-                value = @([(NSNumber *)value boolValue]);
+            if ([LCConfigBackupBoolKeys() containsObject:key]) {
+                // Bool toggles (incl. Native Tab) normalize to a
+                // real BOOL; JSON true/false arrive as CFBoolean,
+                // which the numeric validator below would reject.
+                // Restoring notify=ON never requests permission
+                // here; the evaluator simply stays silent until
+                // the user grants it via the Settings toggle.
+                value = LCUpdaterConfigNormalizedBool(value);
+                if (!value) { continue; }
+            } else if (!LCUpdaterConfigNumberIsValid(value)) {
+                continue;
             } else if ([key isEqualToString:LCUpdaterAppArchiveKeepCountDefaultsKey]) {
                 value = @(LCUpdaterNormalizeAppArchiveKeepCount(value));
             } else if ([key isEqualToString:LCUpdaterSourceRefreshIntervalDefaultsKey]) {
@@ -21589,6 +21643,12 @@ static NSArray<NSString *> *LCUpdaterDiagnosticsExactSecrets(void) {
         if ([key isEqualToString:LCUpdaterLanguageDefaultsKey] || [key isEqualToString:kPillSideKey] || [key isEqualToString:kPillYKey]) {
             needsRelaunchNote = YES;
         }
+        if ([key isEqualToString:LCUpdaterLanguageDefaultsKey]) {
+            languageRestored = YES;
+        }
+        if ([key isEqualToString:LCUpdaterNativeTabDefaultsKey]) {
+            nativeTabRestored = YES;
+        }
     }
     if (restored == 0) {
         [self showConfigBackupAlertWithTitle:LCLocalized(@"Restore Failed") message:LCLocalized(@"Not a valid LCAppUpdater backup file") success:NO];
@@ -21648,7 +21708,19 @@ static NSArray<NSString *> *LCUpdaterDiagnosticsExactSecrets(void) {
     // Sources, tweak sources and bindings are read from defaults on
     // demand, so they take effect as soon as the snapshot refreshes.
     // Floating-button page mode applies now; language and the saved pill
-    // position apply on next launch.
+    // position apply on next launch. The native tab is the exception:
+    // unless this restore is running inside it, its container is
+    // replaced now so its title/pages do not stay in the old language.
+    if (languageRestored) {
+        [[LCUpdaterUI sharedUI]
+            invalidateNativeTabContainerForLanguageChangeReplacingSelected:NO];
+    }
+    if (nativeTabRestored) {
+        // A restored ON is a fresh attempt, like flipping the
+        // toggle: sync never saw an OFF state to reset the
+        // strip breaker from a previous give-up.
+        [[LCUpdaterUI sharedUI] resetNativeTabCircuitBreaker];
+    }
     [[LCUpdaterUI sharedUI] reloadOverlayPreference];
     // Restored tweak sources may re-identify cached check results.
     [[LCUpdaterTweakManager sharedManager] pruneStaleUpdateResults];
@@ -22900,6 +22972,9 @@ typedef NS_ENUM(NSInteger, LCUpdaterSourceManageRow) {
 @property (nonatomic, assign) NSTimeInterval nativeTabTapTime;
 @property (nonatomic, assign) BOOL nativeSyncInProgress;
 @property (nonatomic, assign) BOOL nativePreparedForSelection;
+@property (nonatomic, strong, nullable) NSMutableArray<NSNumber *> *nativeStripTimes;
+@property (nonatomic, assign) BOOL nativeTabGivenUp;
+@property (nonatomic, assign) BOOL nativeTabWasPresent;
 @property (nonatomic, assign) CGSize overlayHostBoundsSize;
 @end
 
@@ -23003,6 +23078,7 @@ typedef NS_ENUM(NSInteger, LCUpdaterSourceManageRow) {
     // LiveContainer's install flow owns the host UI now; do not
     // pull the selection back to the native tab during handoff.
     _nativeSelectionDesired = NO;
+    _nativeTabTapTime = 0;
     // Archived-IPAs carry the archive version string "8.0.60 (123)";
     // split it back into version + build for the landed check.
     if (!targetBuildVersion.length && [targetVersion hasSuffix:@")"]) {
@@ -23201,8 +23277,13 @@ typedef NS_ENUM(NSInteger, LCUpdaterSourceManageRow) {
     for (UIWindow *window in windows) {
         UITabBarController *tabs =
             [self findNativeHostTabBarControllerIn:window.rootViewController];
-        if (tabs && tabs.viewControllers.count > 0 &&
-            tabs.viewControllers.count <= 5 &&
+        // Five host tabs fill the bar. Six is accepted only when
+        // the sixth is ours (host grew while we were present) so
+        // sync can remove ours instead of orphaning it behind More.
+        BOOL countFits = tabs.viewControllers.count <= 5 ||
+            (tabs.viewControllers.count == 6 && _nativeTabContainer &&
+             [tabs.viewControllers containsObject:_nativeTabContainer]);
+        if (tabs && tabs.viewControllers.count > 0 && countFits &&
             [self isLiveContainerHostTabBarController:tabs]) {
             return tabs;
         }
@@ -23222,6 +23303,117 @@ typedef NS_ENUM(NSInteger, LCUpdaterSourceManageRow) {
     tap.delegate = self;
     tap.cancelsTouchesInView = NO;
     [tabs.tabBar addGestureRecognizer:tap];
+}
+
+- (void)detachNativeTabTapObserver:(UITabBarController *)tabs {
+    for (UIGestureRecognizer *recognizer in
+         [tabs.tabBar.gestureRecognizers copy]) {
+        if ([recognizer isKindOfClass:[UITapGestureRecognizer class]] &&
+            recognizer.delegate == self) {
+            [tabs.tabBar removeGestureRecognizer:recognizer];
+        }
+    }
+}
+
+/// Full native-tab teardown (toggle off, host filled up, strip
+/// breaker, overlay removal): tab out of the host bar, container
+/// dropped so re-enabling builds fresh title/pages/navigation in
+/// the current language, desire and tap observer cleared, host
+/// reference released. Nothing stale survives to steal selection
+/// or resurrect old pages on re-enable.
+- (void)teardownNativeTab {
+    if (_hostTabBarController) {
+        [self removeNativeTabFromHost:_hostTabBarController];
+        [self detachNativeTabTapObserver:_hostTabBarController];
+    }
+    _nativeTabContainer = nil;
+    _hostTabBarController = nil;
+    _nativeSelectionDesired = NO;
+    _nativeTabTapTime = 0;
+    _nativePreparedForSelection = NO;
+    _nativeTabWasPresent = NO;
+}
+
+- (void)resetNativeTabCircuitBreaker {
+    _nativeTabGivenUp = NO;
+    [_nativeStripTimes removeAllObjects];
+}
+
+- (void)switchHostTabAwayFromNativeTabForInstall {
+    _nativeSelectionDesired = NO;
+    _nativeTabTapTime = 0;
+    _nativePreparedForSelection = NO;
+    UITabBarController *host = _hostTabBarController;
+    if (!host || !_nativeTabContainer ||
+        host.selectedViewController != _nativeTabContainer) {
+        return;
+    }
+    NSMutableArray<UIViewController *> *controllers =
+        [host.viewControllers mutableCopy];
+    [controllers removeObject:_nativeTabContainer];
+    if (controllers.count > 0) {
+        NSUInteger restore = LCUpdaterNativeTabRestoreIndex(
+            _lastHostTabIndex, controllers.count);
+        host.selectedViewController = controllers[restore];
+    }
+}
+
+- (void)invalidateNativeTabContainerForLanguageChangeReplacingSelected:
+    (BOOL)replacingSelected {
+    if (![NSThread isMainThread]) {
+        dispatch_async(dispatch_get_main_queue(), ^{
+            [self invalidateNativeTabContainerForLanguageChangeReplacingSelected:
+                replacingSelected];
+        });
+        return;
+    }
+    if (!_nativeTabContainer) {
+        return;
+    }
+    UITabBarController *host = _hostTabBarController;
+    BOOL present = host &&
+        [host.viewControllers containsObject:_nativeTabContainer];
+    BOOL selected = present &&
+        host.selectedViewController == _nativeTabContainer;
+    if (selected && !replacingSelected) {
+        return; // user is in it; relaunch-note behavior stands
+    }
+    NSUInteger internalIndex = _nativeTabContainer.pluginTabs
+        ? _nativeTabContainer.pluginTabs.selectedIndex
+        : _nativeTabContainer.initialInternalIndex;
+    if (!present) {
+        // Not in any bar we know: drop it; sync re-adds a fresh
+        // container (new language) when a host fits again.
+        _nativeTabContainer = nil;
+        _nativeSelectionDesired = NO;
+        _nativeTabTapTime = 0;
+        _nativePreparedForSelection = NO;
+        _nativeTabWasPresent = NO;
+        return;
+    }
+    NSUInteger hostIndex =
+        [host.viewControllers indexOfObject:_nativeTabContainer];
+    LCUpdaterNativeTabViewController *replacement =
+        [self makeNativeTabContainer];
+    replacement.initialInternalIndex = internalIndex;
+    NSMutableArray<UIViewController *> *controllers =
+        [host.viewControllers mutableCopy];
+    controllers[hostIndex] = replacement;
+    _nativeTabContainer = replacement;
+    _nativePreparedForSelection = NO;
+    host.viewControllers = controllers;
+    if (selected) {
+        _nativeSelectionDesired = YES;
+        _nativeTabTapTime = [NSDate timeIntervalSinceReferenceDate];
+        host.selectedViewController = replacement;
+    } else {
+        // Replaced behind the modal / another host tab: do not
+        // steal the host selection for a language refresh.
+        _nativeSelectionDesired = NO;
+        _nativeTabTapTime = 0;
+    }
+    [self attachNativeTabTapObserver:host];
+    [self updateBadgeLabel];
 }
 
 - (BOOL)gestureRecognizer:(UIGestureRecognizer *)gestureRecognizer
@@ -23283,6 +23475,9 @@ typedef NS_ENUM(NSInteger, LCUpdaterSourceManageRow) {
     NSUInteger nativeIndex =
         [tabs.viewControllers indexOfObject:_nativeTabContainer];
     _nativeSelectionDesired = ((NSUInteger)segment == nativeIndex);
+    if (!_nativeSelectionDesired) {
+        _nativeTabTapTime = 0;
+    }
     if (_nativeSelectionDesired) {
         _nativeTabTapTime = [NSDate timeIntervalSinceReferenceDate];
         // SwiftUI may reset the selection after this tap; check
@@ -23355,7 +23550,9 @@ typedef NS_ENUM(NSInteger, LCUpdaterSourceManageRow) {
     }
     tabs.viewControllers = controllers;
     _nativeSelectionDesired = NO;
+    _nativeTabTapTime = 0;
     _nativePreparedForSelection = NO;
+    _nativeTabWasPresent = NO;
 }
 
 - (void)syncNativeTab {
@@ -23365,33 +23562,74 @@ typedef NS_ENUM(NSInteger, LCUpdaterSourceManageRow) {
     _nativeSyncInProgress = YES;
     @try {
         BOOL enabled = LCUpdaterNativeTabEnabled();
-        if (!enabled && !_nativeTabContainer) {
-            return; // default path: no host scan on the tick
+        if (!enabled) {
+            // Toggle off (or never on): full cleanup, and forget
+            // any strip-breaker give-up so re-enabling retries.
+            if (_nativeTabContainer || _hostTabBarController) {
+                [self teardownNativeTab];
+            }
+            [self resetNativeTabCircuitBreaker];
+            return;
+        }
+        if (_nativeTabGivenUp) {
+            return; // breaker tripped: floating entry only
         }
         UITabBarController *tabs = [self findNativeHostTabBarController];
         if (!tabs) {
-            if (!enabled && _hostTabBarController) {
-                [self removeNativeTabFromHost:_hostTabBarController];
-                _nativeTabContainer = nil;
-            }
+            // Host temporarily not identifiable (guest app, modal,
+            // rebuild): keep the container for re-adding, and do
+            // not count this as a strip.
+            _nativeTabWasPresent = NO;
             return;
         }
         if (_hostTabBarController && _hostTabBarController != tabs) {
             [self removeNativeTabFromHost:_hostTabBarController];
+            [self detachNativeTabTapObserver:_hostTabBarController];
+            _nativeTabWasPresent = NO;
         }
         _hostTabBarController = tabs;
         BOOL present = _nativeTabContainer &&
             [tabs.viewControllers containsObject:_nativeTabContainer];
+        if (!present && _nativeTabWasPresent && _nativeTabContainer) {
+            // We put it there and it vanished without our removal:
+            // SwiftUI stripped the unknown tab. Count strips in a
+            // trailing window; repeated stripping trips the
+            // breaker instead of add/strip fighting forever.
+            NSTimeInterval now = [NSDate timeIntervalSinceReferenceDate];
+            if (!_nativeStripTimes) {
+                _nativeStripTimes = [NSMutableArray array];
+            }
+            [_nativeStripTimes addObject:@(now)];
+            while (_nativeStripTimes.count > 0 &&
+                   now - _nativeStripTimes.firstObject.doubleValue > 10.0) {
+                [_nativeStripTimes removeObjectAtIndex:0];
+            }
+            if (LCUpdaterNativeTabStripBreakerTripped(_nativeStripTimes, now)) {
+                _nativeTabGivenUp = YES;
+                [self teardownNativeTab];
+                return;
+            }
+        }
         NSUInteger hostCount = tabs.viewControllers.count - (present ? 1 : 0);
         LCUpdaterNativeTabAction action =
             LCUpdaterNativeTabReconcileAction(enabled, present, hostCount);
         if (action == LCUpdaterNativeTabActionRemove) {
-            [self removeNativeTabFromHost:tabs];
-            _nativeTabContainer = nil;
-            present = NO;
+            // Host grew to five while ours was present (or the
+            // preference flipped between checks): remove ours
+            // cleanly instead of orphaning a hidden sixth tab.
+            [self teardownNativeTab];
+            return;
         } else if (action == LCUpdaterNativeTabActionAdd) {
-            if (!_nativeTabContainer) {
+            BOOL freshContainer = !_nativeTabContainer;
+            if (freshContainer) {
                 _nativeTabContainer = [self makeNativeTabContainer];
+                // A fresh container (enable / re-enable) never
+                // selects: no stale desire may steal selection.
+                // Re-adding an existing container after a strip
+                // keeps a still-fresh tap desire, expiry-guarded
+                // by the re-assert check below.
+                _nativeSelectionDesired = NO;
+                _nativeTabTapTime = 0;
             }
             NSMutableArray<UIViewController *> *controllers =
                 [tabs.viewControllers mutableCopy];
@@ -23400,12 +23638,17 @@ typedef NS_ENUM(NSInteger, LCUpdaterSourceManageRow) {
             present = YES;
             [self updateBadgeLabel];
         }
+        _nativeTabWasPresent = present;
         if (!present) {
             return;
         }
         [self attachNativeTabTapObserver:tabs];
         if (tabs.selectedViewController == _nativeTabContainer) {
-            _nativeSelectionDesired = YES;
+            // Desire is stamped only by an actual tap on our
+            // segment (or a language rebuild), never refreshed
+            // here: otherwise a later programmatic/VoiceOver
+            // switch away would look like a fresh tap and be
+            // fought. Arrival itself needs no re-assert.
             if (_nativeTabContainer.pluginTabs &&
                 !_nativePreparedForSelection) {
                 [self prepareManagerForDisplay:_nativeTabContainer.pluginTabs];
@@ -23417,9 +23660,16 @@ typedef NS_ENUM(NSInteger, LCUpdaterSourceManageRow) {
         if (tabs.selectedViewController) {
             _lastHostTabIndex = tabs.selectedIndex;
         }
+        NSTimeInterval desireAge =
+            [NSDate timeIntervalSinceReferenceDate] - _nativeTabTapTime;
         if (LCUpdaterNativeTabShouldReassertSelection(
-                enabled, present, _nativeSelectionDesired, NO)) {
+                enabled, present, _nativeSelectionDesired, NO, desireAge)) {
             tabs.selectedViewController = _nativeTabContainer;
+        } else if (_nativeSelectionDesired) {
+            // Desire expired: the switch away was programmatic or
+            // VoiceOver (no tap on our segment) and wins.
+            _nativeSelectionDesired = NO;
+            _nativeTabTapTime = 0;
         }
     } @finally {
         _nativeSyncInProgress = NO;
@@ -23461,6 +23711,7 @@ typedef NS_ENUM(NSInteger, LCUpdaterSourceManageRow) {
         [_hostTabBarController.viewControllers
             containsObject:_nativeTabContainer]) {
         _nativeSelectionDesired = NO;
+        _nativeTabTapTime = 0;
         _nativePreparedForSelection = NO;
         NSMutableArray<UIViewController *> *hostControllers =
             [_hostTabBarController.viewControllers mutableCopy];
@@ -23493,23 +23744,16 @@ typedef NS_ENUM(NSInteger, LCUpdaterSourceManageRow) {
         _hostTabBarController &&
         [_hostTabBarController.viewControllers
             containsObject:_nativeTabContainer]) {
-        NSUInteger internalIndex = tabs.selectedIndex;
-        NSUInteger hostIndex = [_hostTabBarController.viewControllers
-            indexOfObject:_nativeTabContainer];
-        LCUpdaterNativeTabViewController *replacement =
-            [self makeNativeTabContainer];
-        replacement.initialInternalIndex = internalIndex;
-        NSMutableArray<UIViewController *> *controllers =
-            [_hostTabBarController.viewControllers mutableCopy];
-        controllers[hostIndex] = replacement;
-        _nativeTabContainer = replacement;
-        _nativeSelectionDesired = YES;
-        _nativeTabTapTime = [NSDate timeIntervalSinceReferenceDate];
-        _nativePreparedForSelection = NO;
-        _hostTabBarController.viewControllers = controllers;
-        _hostTabBarController.selectedViewController = replacement;
-        [self attachNativeTabTapObserver:_hostTabBarController];
-        [self updateBadgeLabel];
+        [self invalidateNativeTabContainerForLanguageChangeReplacingSelected:YES];
+        return;
+    }
+    // Language changed from the modal sheet: the native tab (if
+    // built) still carries the old language title/pages. Replace
+    // its container in place without stealing host selection,
+    // then rebuild the modal as before.
+    [self invalidateNativeTabContainerForLanguageChangeReplacingSelected:NO];
+    if (!tabs) {
+        [self presentManager];
         return;
     }
     [tabs dismissViewControllerAnimated:YES completion:^{
@@ -23709,10 +23953,8 @@ typedef NS_ENUM(NSInteger, LCUpdaterSourceManageRow) {
 
 - (void)removeOverlay {
     [self stopVisibilityTimer];
-    if (_hostTabBarController) {
-        [self removeNativeTabFromHost:_hostTabBarController];
-    }
-    _nativeTabContainer = nil;
+    [self teardownNativeTab];
+    [self resetNativeTabCircuitBreaker];
     [_pill removeFromSuperview];
     _pill = nil;
     _badge = nil;
@@ -23923,6 +24165,18 @@ typedef NS_ENUM(NSInteger, LCUpdaterSourceManageRow) {
         return;
     }
     if (!LCUpdaterIsHostUI()) {
+        return;
+    }
+    // Direct guards, checked before any top-controller walk (the
+    // walk missed these): already in the plugin via the native
+    // tab, or the modal sheet is already up — never stack a
+    // second manager on either.
+    if (_nativeTabContainer && _hostTabBarController &&
+        _hostTabBarController.selectedViewController == _nativeTabContainer) {
+        return;
+    }
+    if (_modalTabController &&
+        _modalTabController.presentingViewController) {
         return;
     }
     UIViewController *host = LCUpdaterHostTopViewController();

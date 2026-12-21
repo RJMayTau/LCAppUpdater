@@ -15,6 +15,15 @@ FOUNDATION_EXPORT NSUInteger LCUpdaterNormalizeAppArchiveKeepCount(id _Nullable 
 /// for numeric configuration values.
 FOUNDATION_EXPORT BOOL LCUpdaterConfigNumberIsValid(id _Nullable value);
 
+/// Normalize a config-backup Boolean toggle: a genuine CFBoolean
+/// (@YES/@NO, what setBool: stores and JSON true/false decode to)
+/// or a legacy numeric 0/1 becomes @YES/@NO; anything else (2, 0.5,
+/// strings, nil) returns nil so the key is skipped. Bool keys must
+/// go through this, not LCUpdaterConfigNumberIsValid, which rejects
+/// CFBoolean by design.
+FOUNDATION_EXPORT NSNumber * _Nullable LCUpdaterConfigNormalizedBool(
+    id _Nullable value);
+
 /// YES only for a genuine persisted Boolean true (CFBoolean).
 /// NSNumber 1/@2 and NSString @"yes" are malformed for flags we
 /// only ever write as @YES (actualTarget, aliasRecorded) and must

@@ -53,7 +53,9 @@ typedef NS_ENUM(NSInteger, LCUpdaterNativeTabAction) {
 /// Reconcile the extra tab with the preference. `hostTabCount`
 /// excludes our tab; five host tabs already fill the bar, so adding
 /// a sixth (which iOS would hide behind More) is refused and the
-/// floating entry remains available.
+/// floating entry remains available. If the host grows to five
+/// while our tab is present, ours is removed instead of being
+/// orphaned as the hidden sixth tab.
 FOUNDATION_EXPORT LCUpdaterNativeTabAction LCUpdaterNativeTabReconcileAction(
     BOOL enabled,
     BOOL present,
@@ -67,13 +69,26 @@ FOUNDATION_EXPORT NSUInteger LCUpdaterNativeTabRestoreIndex(
 
 /// SwiftUI owns LiveContainer's TabView selection binding and may
 /// reset an unknown extra tab back to the previous tab on a body
-/// update. Re-assert while the user is in our tab; the desire is
-/// cleared by tapping another host tab, closing, toggling off, or
-/// an install handoff, so those switches always win.
+/// update. Re-assert only briefly after the tap that asked for our
+/// tab (`desireAge` seconds since that tap, window 1.5s): a later
+/// programmatic or VoiceOver switch away carries no tap on our
+/// segment, so once the window passes that switch wins instead of
+/// being fought forever. The desire is also cleared by tapping
+/// another host tab, closing, toggling off, or an install handoff.
 FOUNDATION_EXPORT BOOL LCUpdaterNativeTabShouldReassertSelection(
     BOOL enabled,
     BOOL present,
     BOOL selectionDesired,
-    BOOL pluginSelected);
+    BOOL pluginSelected,
+    NSTimeInterval desireAge);
+
+/// Circuit breaker for a host that keeps stripping our tab: YES
+/// when `stripTimes` (reference-date seconds) holds at least four
+/// strips inside the trailing ten seconds ending at `now`. The
+/// caller then gives up the native tab for the session and keeps
+/// the floating entry instead of add/strip fighting SwiftUI.
+FOUNDATION_EXPORT BOOL LCUpdaterNativeTabStripBreakerTripped(
+    NSArray<NSNumber *> *stripTimes,
+    NSTimeInterval now);
 
 NS_ASSUME_NONNULL_END

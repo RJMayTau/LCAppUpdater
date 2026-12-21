@@ -35,6 +35,23 @@ BOOL LCUpdaterConfigNumberIsValid(id stored) {
     return isfinite([(NSNumber *)stored doubleValue]);
 }
 
+NSNumber *LCUpdaterConfigNormalizedBool(id value) {
+    if (![value isKindOfClass:[NSNumber class]]) {
+        return nil;
+    }
+    if (CFGetTypeID((__bridge CFTypeRef)value) == CFBooleanGetTypeID()) {
+        return @([(NSNumber *)value boolValue]);
+    }
+    double number = [(NSNumber *)value doubleValue];
+    if (number == 0.0) {
+        return @NO;
+    }
+    if (number == 1.0) {
+        return @YES;
+    }
+    return nil;
+}
+
 BOOL LCUpdaterPersistedBoolIsTrue(id value) {
     return [value isKindOfClass:[NSNumber class]] &&
         CFGetTypeID((__bridge CFTypeRef)value) ==

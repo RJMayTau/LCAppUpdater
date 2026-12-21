@@ -114,6 +114,36 @@ int main(void) {
         failures += LCExpect(actual == numericCases[i].expected, numericCases[i].name);
     }
 
+    // Config-backup bool toggles: CFBoolean (setBool:/JSON) and
+    // legacy numeric 0/1 normalize; everything else is skipped.
+    failures += LCExpect(
+        [LCUpdaterConfigNormalizedBool(@YES) isEqual:@YES] &&
+        [LCUpdaterConfigNormalizedBool(@NO) isEqual:@NO],
+        @"config bool accepts genuine CFBoolean");
+    failures += LCExpect(
+        [LCUpdaterConfigNormalizedBool(@1) isEqual:@YES] &&
+        [LCUpdaterConfigNormalizedBool(@0) isEqual:@NO],
+        @"config bool accepts legacy numeric 0/1");
+    failures += LCExpect(
+        LCUpdaterConfigNormalizedBool(@2) == nil &&
+        LCUpdaterConfigNormalizedBool(@0.5) == nil &&
+        LCUpdaterConfigNormalizedBool(@"yes") == nil &&
+        LCUpdaterConfigNormalizedBool([NSNull null]) == nil &&
+        LCUpdaterConfigNormalizedBool(nil) == nil,
+        @"config bool rejects non-boolean values");
+    {
+        // JSON round-trip shape: true/false decode as CFBoolean and
+        // must survive normalize (the old numeric gate dropped them).
+        NSData *json = [@"{\"on\":true,\"off\":false}"
+            dataUsingEncoding:NSUTF8StringEncoding];
+        NSDictionary *decoded = [NSJSONSerialization
+            JSONObjectWithData:json options:0 error:nil];
+        failures += LCExpect(
+            [LCUpdaterConfigNormalizedBool(decoded[@"on"]) isEqual:@YES] &&
+            [LCUpdaterConfigNormalizedBool(decoded[@"off"]) isEqual:@NO],
+            @"config bool survives JSON true/false decode");
+    }
+
     NSArray<LCUpdaterArchivePlanEntry *> *twoPerApp = @[
         LCEntry(@"/a/v3.ipa", @"app.a", 100),
         LCEntry(@"/a/v2.ipa", @"app.a", 100),
