@@ -121,7 +121,7 @@ static void LCUpdaterConfigureSourceAppCellWithSourceLabel(
     cell.accessibilityHint = LCLocalized(@"Shows version history and app details");
 }
 
-static NSString *LCUpdaterSourceKeyForStatus(LCSourceStatus *status) {
+NSString *LCUpdaterSourceKeyForStatus(LCSourceStatus *status) {
     if (status.isGitHub) {
         return LCUpdaterGitHubSourceKey(status.gitHubFullName) ?: @"";
     }

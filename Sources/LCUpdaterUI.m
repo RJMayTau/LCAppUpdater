@@ -1775,8 +1775,6 @@ void LCUpdaterImportSourcesFromClipboard(UIViewController *host);
 void LCUpdaterOpenSourceManagement(UITabBarController *tabs);
 void LCUpdaterOpenSourceDetail(UITabBarController *tabs, LCSourceStatus *status);
 LCGitHubRepo *LCUpdaterRepoForStatus(LCSourceStatus *status);
-static BOOL LCUpdaterStringContainsQuery(NSString *value, NSString *query);
-static BOOL LCUpdaterMatchMatchesQuery(LCAppUpdateMatch *match, NSString *query);
 NSDictionary<NSString *, LCUpdaterSourceDisplayIdentity *> *
 LCUpdaterSourceDisplayMap(LCUpdaterSnapshot *snapshot);
 NSDictionary<NSString *, LCUpdaterSourceDisplayIdentity *> *
@@ -1784,7 +1782,6 @@ LCUpdaterSourceDisplayMapWithMeasuredSurfaces(
     LCUpdaterSnapshot *snapshot,
     NSArray<NSDictionary<NSString *, NSString *> *> * _Nullable measuredHeadsBySurface,
     NSDictionary<NSString *, NSNumber *> * _Nullable gridMarkerBudgets);
-static NSString *LCUpdaterSourceKeyForStatus(LCSourceStatus *status);
 LCUpdaterSourceDisplayIdentity *LCUpdaterDisplayIdentityForStatus(
     LCSourceStatus *status,
     NSDictionary<NSString *, LCUpdaterSourceDisplayIdentity *> *map);
@@ -9325,7 +9322,6 @@ CGFloat LCUpdaterGridCellHeight(void) {
 
 #pragma mark - Forward declarations
 
-static NSString *LCUpdaterSourceKeyForStatus(LCSourceStatus *status);
 
 NSArray<LCSourceStatus *> *LCUpdaterAllSourceStatuses(LCUpdaterSnapshot *snapshot) {
     NSMutableArray<LCSourceStatus *> *statuses = [NSMutableArray array];

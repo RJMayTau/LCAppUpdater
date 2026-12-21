@@ -303,6 +303,7 @@ void LCUpdaterRecordSearchQuery(NSString *query);
 
 NSDictionary<NSString *, LCUpdaterSourceDisplayIdentity *> *
 LCUpdaterSourceDisplayMap(LCUpdaterSnapshot *snapshot);
+NSString *LCUpdaterSourceKeyForStatus(LCSourceStatus *status);
 @interface LCUpdaterVersionsViewController : UITableViewController
 - (instancetype)initWithTitle:(NSString *)title
                     installed:(LCInstalledApp * _Nullable)installed
