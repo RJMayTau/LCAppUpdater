@@ -45,7 +45,10 @@ xcrun clang \
   "$ROOT/Sources/LCUpdaterVersionOrder.m" \
   "$ROOT/Sources/LCUpdaterArchivePolicy.m" \
   "$ROOT/Tests/LCUpdaterArchivePolicyTests.m" \
-  -o "$ARCHIVE_OUT"
+  -o "$ARCHIVE_OUT" 2>/tmp/lc-archive-compile.log || {
+    grep -m 5 "error:" /tmp/lc-archive-compile.log | sed 's/^/::error::/'
+    exit 1
+  }
 
 CURRENT="LCUpdaterArchivePolicy run"
 "$ARCHIVE_OUT"
