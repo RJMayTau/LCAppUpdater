@@ -479,6 +479,12 @@ BOOL LCUpdaterMatchOrSourcesAreSelfPlugin(
     NSArray<LCSourceApp *> *extraSourceApps,
     LCUpdaterSnapshot *snapshot,
     NSString *bundleIdentifier);
+@interface LCUpdaterSortLayoutControl : UIView
+@property (nonatomic, strong, readonly) UIButton *sortButton;
+@property (nonatomic, strong, readonly) UIButton *layoutButton;
+- (void)setSortSymbol:(NSString *)symbol value:(NSString *)value;
+- (void)setLayoutSymbol:(NSString *)symbol value:(NSString *)value;
+@end
 UIView *LCUpdaterPillRowWithControl(UIScrollView *pillScrollView,
                                            LCUpdaterSortLayoutControl *control);
 void LCUpdaterPushChoiceSelected(UIViewController *host, NSString *title,
@@ -500,12 +506,6 @@ NSString *LCUpdaterResolutionVersionString(LCUpdaterTargetResolution *resolution
 void LCUpdaterRestoreIgnoredBundle(NSString *bundleIdentifier);
 NSString *LCUpdaterSnapshotDisplaySignatureCached(
     LCUpdaterSnapshot *snapshot);
-@interface LCUpdaterSortLayoutControl : UIView
-@property (nonatomic, strong, readonly) UIButton *sortButton;
-@property (nonatomic, strong, readonly) UIButton *layoutButton;
-- (void)setSortSymbol:(NSString *)symbol value:(NSString *)value;
-- (void)setLayoutSymbol:(NSString *)symbol value:(NSString *)value;
-@end
 
 LCSourceVersion *LCUpdaterTargetVersionForResolution(LCUpdaterTargetResolution *resolution);
 void LCUpdaterToggleFollowApp(UIViewController *host,
@@ -534,3 +534,13 @@ void LCUpdaterToggleFollowApp(UIViewController *host,
 - (void)expandAnimated:(BOOL)animated;
 @end
 
+
+@interface LCUpdaterInstalledManageViewController : UITableViewController
+- (instancetype)initWithApp:(LCInstalledApp *)app match:(LCAppUpdateMatch * _Nullable)match;
+@end
+
+@interface LCUpdaterIgnoredAppsViewController : UITableViewController
+@end
+
+@interface LCUpdaterFollowedAppsViewController : UITableViewController
+@end

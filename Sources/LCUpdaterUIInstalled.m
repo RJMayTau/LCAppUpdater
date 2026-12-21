@@ -20,7 +20,6 @@ static BOOL LCUpdaterMatchMatchesQuery(LCAppUpdateMatch *match, NSString *query)
            LCUpdaterStringContainsQuery(match.sourceApp.sourceName, normalized);
 }
 
-static void LCApplyBrowseButtonFont(UIButtonConfiguration *config);
 
 typedef NS_ENUM(NSInteger, LCUpdaterInstalledFilter) {
     LCUpdaterInstalledFilterAll = 0,

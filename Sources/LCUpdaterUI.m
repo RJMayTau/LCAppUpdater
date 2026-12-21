@@ -1757,15 +1757,8 @@ NSString * const LCUpdaterSourcesDidChangeNotification = @"LCUpdaterSourcesDidCh
 NSString *LCUpdaterTweakSourceDescription(LCUpdaterTweakSource *source);
 UIImage *LCUpdaterTweakSymbol(LCUpdaterTweakItem *item);
 
-@interface LCUpdaterIgnoredAppsViewController : UITableViewController
-@end
 
-@interface LCUpdaterFollowedAppsViewController : UITableViewController
-@end
 
-@interface LCUpdaterInstalledManageViewController : UITableViewController
-- (instancetype)initWithApp:(LCInstalledApp *)app match:(LCAppUpdateMatch * _Nullable)match;
-@end
 
 @class LCUpdaterAddSourceViewController;
 @class LCUpdaterSourceDetailViewController;
