@@ -259,7 +259,10 @@ int main(void){ @autoreleasepool{
   // Legacy-spelling alias record still matches; recording supersedes it.
   NSDictionary *legacy=LCUpdaterReleaseAliasDictionaryRecording(nil,@"com.example.legacy",@"http://www.example.com/apps.json",@"2.0",nil,@"https://example.com/app.ipa",@"1.9",nil,now);
   Expect(LCUpdaterReleaseAliasDictionaryMatches(legacy,@"com.example.legacy",@"https://example.com/apps.json",@"2.0",nil,@"https://example.com/app.ipa",@"1.9",nil,now),@"legacy spelling alias matches normalized");
-  Expect(LCUpdaterReleaseAliasDictionaryHasSourceWithTombstones(legacy,nil,@"com.example.legacy",@"https://example.com/apps.json",now),@"legacy spelling has-source");
+  // HasSource is GitHub-only (JSON reverse-match would claim
+  // every listing); legacy gh spelling still has-source.
+  NSDictionary *legacyGh=LCUpdaterReleaseAliasDictionaryRecording(nil,@"com.example.legacy",@"gh:Owner/Repo/",@"2.0",nil,@"https://example.com/app.ipa",@"1.9",nil,now);
+  Expect(LCUpdaterReleaseAliasDictionaryHasSourceWithTombstones(legacyGh,nil,@"com.example.legacy",@"gh:owner/repo",now),@"legacy spelling has-source");
   NSDictionary *tomb=LCUpdaterReleaseAliasTombstonesRecording(nil,@"com.example.legacy",@"http://www.example.com/apps.json",now);
   Expect(LCUpdaterReleaseAliasTombstoneBlocks(tomb,@"com.example.legacy",@"https://example.com/apps.json"),@"legacy tombstone blocks normalized");
   Expect(!LCUpdaterReleaseAliasTombstoneBlocks(LCUpdaterReleaseAliasTombstonesClearing(tomb,@"com.example.legacy",@"https://example.com/apps.json"),@"com.example.legacy",@"http://www.example.com/apps.json"),@"clearing normalized removes legacy tombstone");
