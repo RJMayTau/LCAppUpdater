@@ -357,8 +357,9 @@ int main(void) {
         // Same host, downgraded scheme (backup-restore scenario):
         // the key must not be sent over http.
         LCUpdaterTranslationSetBaseURL(@"http://translate.example/v1");
-        CHECK(LCUpdaterTranslationAPIKeyRead() == nil,
-              "same-host https->http downgrade does not receive key");
+        CHECK([LCUpdaterTranslationBaseURL() hasPrefix:@"https://"] &&
+              LCUpdaterTranslationEndpoint(@"http://translate.example/v1") == nil,
+              "http non-loopback base rejected, https base kept");
         // Same host+scheme, different port.
         LCUpdaterTranslationSetBaseURL(@"https://translate.example:8443/v1");
         CHECK(LCUpdaterTranslationAPIKeyRead() == nil,
