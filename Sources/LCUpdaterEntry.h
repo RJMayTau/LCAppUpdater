@@ -30,6 +30,9 @@ BOOL LCUpdaterNativeTabEnabled(void);
 /// (Update / Apps / Settings).
 BOOL LCUpdaterReplaceSourcesTabEnabled(void);
 void LCUpdaterSetReplaceSourcesTabEnabled(BOOL enabled);
+/// Experimental Sources Overlay (beta.20): no tab injection;
+/// the plugin container covers the host Sources page.
+BOOL LCUpdaterSourcesOverlayEnabled(void);
 /// Primary entry mode (mutually exclusive). Getter migrates
 /// legacy Native/Replace bools on first read; setter keeps
 /// the legacy bools in sync for backup compatibility.

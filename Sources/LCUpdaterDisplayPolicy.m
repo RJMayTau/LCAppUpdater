@@ -20,6 +20,9 @@ LCUpdaterEntryMode LCUpdaterEntryModeFromStoredValue(
         if ([stored isEqualToString:@"replaceSources"]) {
             return LCUpdaterEntryModeReplaceSources;
         }
+        if ([stored isEqualToString:@"sourcesOverlay"]) {
+            return LCUpdaterEntryModeSourcesOverlay;
+        }
         if (((NSString *)stored).length > 0) {
             // Legacy "floating" / unknown stored mode: native,
             // never resurrect legacy replace flag.
@@ -38,6 +41,9 @@ NSString *LCUpdaterEntryModeStoredValue(LCUpdaterEntryMode mode) {
     }
     if (mode == LCUpdaterEntryModeReplaceSources) {
         return @"replaceSources";
+    }
+    if (mode == LCUpdaterEntryModeSourcesOverlay) {
+        return @"sourcesOverlay";
     }
     return @"nativeTab";
 }

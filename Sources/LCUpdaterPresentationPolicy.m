@@ -746,10 +746,12 @@ BOOL LCUpdaterDefaultsIndicateExistingUser(
         id value = defaults[key];
         // Entry-mode migration writes these automatically on
         // first launch (native default); only a non-default
-        // (Replace Sources) value proves prior use.
+        // (Replace Sources / Sources Overlay) value proves
+        // prior use.
         if ([key isEqualToString:@"LCAppUpdaterEntryMode"]) {
             if (![value isKindOfClass:[NSString class]] ||
-                ![value isEqualToString:@"replaceSources"]) {
+                (![value isEqualToString:@"replaceSources"] &&
+                 ![value isEqualToString:@"sourcesOverlay"])) {
                 continue;
             }
         }

@@ -153,10 +153,12 @@ install flow.
   重要 / 警告 / 修复 …) are highlighted in version rows, the confirmation
   sheet, and full release notes, original and translated alike.
 - **Native Tab entry** — an Update tab in LiveContainer's own tab bar
-  (Settings → Interface → Entry Mode: Native Tab, or Replace Sources
+  (Settings → Interface → Entry Mode: Native Tab, Replace Sources
   + Hide Tweaks experimental — Update / Apps / Settings, 3 tabs;
-  switching back restores Sources and Tweaks). If injection is not
-  rendered, a docked fallback button
+  switching back restores Sources and Tweaks — or Sources Overlay
+  experimental, where the plugin page covers LiveContainer's own
+  Sources page and no tab is injected). If injection is not
+  rendered (or no Sources page exists), a docked fallback button
   above the tab bar (and long-pressing the tab bar) still opens it.
 - **Self-update** — checks `RainHuih/LCAppUpdater` (fixed, not editable),
   verifies the downloaded dylib (arm64 Mach-O, size, SHA-256), replaces and
@@ -214,7 +216,7 @@ install flow.
 
 ### 1. Open the plugin
 
-Tap the Update tab in LiveContainer's tab bar (or long-press the tab bar). Settings → Interface → Entry Mode picks Native Tab / Replace Sources + Hide Tweaks (experimental, Update in the Sources slot and LiveContainer's Tweaks tab removed: Update / Apps / Settings, 3 tabs; switching back to Native Tab restores both, a failed replacement falls back to the plain fifth tab). It opens on Installed,
+Tap the Update tab in LiveContainer's tab bar (or long-press the tab bar). Settings → Interface → Entry Mode picks Native Tab / Replace Sources + Hide Tweaks (experimental, Update in the Sources slot and LiveContainer's Tweaks tab removed: Update / Apps / Settings, 3 tabs; switching back to Native Tab restores both, a failed replacement falls back to the plain fifth tab) / Sources Overlay (experimental, the plugin page covers LiveContainer's own Sources page — tap the Sources tab; switching back restores the native Sources page, and with no Sources page the dock fallback button opens it). It opens on Installed,
 switching to the Updates filter when updates are available.
 
 ### 2. Update an app

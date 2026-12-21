@@ -14,26 +14,33 @@ FOUNDATION_EXPORT NSString * const LCUpdaterEntryModeDefaultsKey;
 FOUNDATION_EXPORT BOOL LCUpdaterNativeTabEnabledFromStoredValue(
     id _Nullable stored);
 
-/// Entry mode: Native Tab (fifth tab) or Replace Sources
+/// Entry mode: Native Tab (fifth tab), Replace Sources
 /// (experimental, Update in the Sources slot and the host
-/// Tweaks tab removed: Update / Apps / Settings). The
-/// floating button was removed in beta.11; legacy
-/// "floating" values migrate to Native Tab.
+/// Tweaks tab removed: Update / Apps / Settings), or
+/// Sources Overlay (experimental, beta.20: no tab is
+/// injected; the plugin container covers the host's own
+/// Sources page as a child view controller, so the host
+/// keeps owning tab selection). The floating button was
+/// removed in beta.11; legacy "floating" values migrate
+/// to Native Tab.
 typedef NS_ENUM(NSInteger, LCUpdaterEntryMode) {
     LCUpdaterEntryModeNativeTab = 0,
-    LCUpdaterEntryModeReplaceSources
+    LCUpdaterEntryModeReplaceSources,
+    LCUpdaterEntryModeSourcesOverlay
 };
 
 /// Parse stored entry mode. "replaceSources" (or legacy
-/// Native+Replace) -> ReplaceSources; everything else
-/// (including legacy "floating"/missing) -> NativeTab.
+/// Native+Replace) -> ReplaceSources; "sourcesOverlay"
+/// -> SourcesOverlay; everything else (including legacy
+/// "floating"/unknown/missing) -> NativeTab.
 FOUNDATION_EXPORT LCUpdaterEntryMode LCUpdaterEntryModeFromStoredValue(
     id _Nullable stored,
     BOOL legacyNativeTab,
     BOOL legacyReplaceSources);
 
-/// Canonical stored value ("nativeTab" / "replaceSources").
-/// Unknown enum values normalize to "nativeTab".
+/// Canonical stored value ("nativeTab" / "replaceSources"
+/// / "sourcesOverlay"). Unknown enum values normalize to
+/// "nativeTab".
 FOUNDATION_EXPORT NSString *LCUpdaterEntryModeStoredValue(
     LCUpdaterEntryMode mode);
 

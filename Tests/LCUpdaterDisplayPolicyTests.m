@@ -201,6 +201,10 @@ int main(void) {
     failures += [LCUpdaterEntryModeStoredValue(LCUpdaterEntryModeNativeTab) isEqualToString:@"nativeTab"] ? LCPass(@"entry mode stored native") : LCFail(@"entry mode stored native");
     failures += [LCUpdaterEntryModeStoredValue(LCUpdaterEntryModeReplaceSources) isEqualToString:@"replaceSources"] ? LCPass(@"entry mode stored replace value") : LCFail(@"entry mode stored replace value");
     failures += [LCUpdaterEntryModeStoredValue((LCUpdaterEntryMode)99) isEqualToString:@"nativeTab"] ? LCPass(@"entry mode unknown normalizes native") : LCFail(@"entry mode unknown normalizes native");
+    failures += LCUpdaterEntryModeFromStoredValue(@"sourcesOverlay", NO, NO) == LCUpdaterEntryModeSourcesOverlay ? LCPass(@"entry mode stored sources overlay") : LCFail(@"entry mode stored sources overlay");
+    failures += LCUpdaterEntryModeFromStoredValue(@"sourcesOverlay", YES, YES) == LCUpdaterEntryModeSourcesOverlay ? LCPass(@"entry mode sources overlay beats legacy replace") : LCFail(@"entry mode sources overlay beats legacy replace");
+    failures += [LCUpdaterEntryModeStoredValue(LCUpdaterEntryModeSourcesOverlay) isEqualToString:@"sourcesOverlay"] ? LCPass(@"entry mode stored sources overlay value") : LCFail(@"entry mode stored sources overlay value");
+    failures += LCUpdaterEntryModeFromStoredValue(@"futureMode", YES, YES) == LCUpdaterEntryModeNativeTab ? LCPass(@"entry mode unknown future value migrates native") : LCFail(@"entry mode unknown future value migrates native");
 
     // Replace Sources Tab (experimental, default off).
     failures += !LCUpdaterReplaceSourcesTabEnabledFromStoredValue(nil) ? LCPass(@"replace sources defaults off") : LCFail(@"replace sources defaults off");

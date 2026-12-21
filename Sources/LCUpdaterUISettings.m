@@ -1583,7 +1583,8 @@ void LCUpdaterPushChoiceWhenFree(UIViewController *host,
     LCUpdaterEntryMode current = LCUpdaterEntryModeGet();
     NSArray<NSNumber *> *modes = @[
         @(LCUpdaterEntryModeNativeTab),
-        @(LCUpdaterEntryModeReplaceSources)
+        @(LCUpdaterEntryModeReplaceSources),
+        @(LCUpdaterEntryModeSourcesOverlay)
     ];
     NSMutableArray<NSString *> *labels = [NSMutableArray array];
     NSInteger selected = 0;

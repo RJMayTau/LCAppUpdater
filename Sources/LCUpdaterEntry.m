@@ -76,6 +76,11 @@ BOOL LCUpdaterReplaceSourcesTabEnabled(void) {
         LCUpdaterEntryModeReplaceSources;
 }
 
+BOOL LCUpdaterSourcesOverlayEnabled(void) {
+    return LCUpdaterEntryModeGet() ==
+        LCUpdaterEntryModeSourcesOverlay;
+}
+
 void LCUpdaterSetReplaceSourcesTabEnabled(BOOL enabled) {
     if (enabled) {
         LCUpdaterEntryModeSet(LCUpdaterEntryModeReplaceSources);

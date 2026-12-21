@@ -774,6 +774,7 @@ static NSDictionary<NSString *, NSString *> *LCUpdaterChineseStrings(void) {
             @"Tap to open or close LCAppUpdater above the tab bar.": @"轻触在标签栏上方打开或关闭 LCAppUpdater",
             @"Entry Mode": @"入口方式",
             @"Replace Sources + Hide Tweaks (Experimental)": @"替换软件源+隐藏模块（实验）",
+            @"Sources Overlay (Experimental)": @"覆盖软件源页（实验）",
             @"Refresh Interval": @"刷新间隔",
             @"Edit": @"编辑",
             @"Copy Sources": @"复制源列表",

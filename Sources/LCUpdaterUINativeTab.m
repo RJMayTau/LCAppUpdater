@@ -339,9 +339,66 @@ static void *LCUpdaterPluginTabsKVOContext =
 @property (nonatomic, assign) NSTimeInterval lastReplaceSourcesAttempt;
 @property (nonatomic, weak, nullable) id lastHostUITab;
 @property (nonatomic, assign) NSInteger lastHostUITabIndex;
+// Sources Overlay (beta.20, experimental): no tab injection.
+// The plugin container is a child of the host's own Sources
+// page controller, covering it; the host keeps owning tab
+// selection, so there is no selection guard to fight. The
+// dock fallback only shows when no Sources page can be
+// found (secondary LiveContainer) or discovery fails while
+// the Sources tab itself is selected.
+@property (nonatomic, assign) BOOL sourcesOverlayAttached;
+@property (nonatomic, weak, nullable)
+    UIViewController *sourcesOverlayHostController;
+@property (nonatomic, assign) BOOL sourcesOverlayFallbackActive;
+@property (nonatomic, assign) NSTimeInterval sourcesOverlayMissingSince;
+@property (nonatomic, assign) NSTimeInterval lastSourcesOverlayDiagLog;
+@property (nonatomic, copy, nullable) NSString *lastSourcesOverlayDiagSignature;
+@property (nonatomic, assign) BOOL entryModeSyncKnown;
+@property (nonatomic, assign) BOOL wasSourcesOverlayMode;
+@property (nonatomic, assign) NSTimeInterval sourcesOverlaySelectUntil;
+@property (nonatomic, assign) NSUInteger lastBadgeTotal;
+// Saved host Sources chrome, restored verbatim on detach.
+@property (nonatomic, weak, nullable)
+    UIViewController *sourcesOverlayNavItemOwner;
+@property (nonatomic, strong, nullable)
+    NSArray<UIBarButtonItem *> *savedSourcesLeftItems;
+@property (nonatomic, strong, nullable)
+    NSArray<UIBarButtonItem *> *savedSourcesRightItems;
+@property (nonatomic, strong, nullable)
+    UISearchController *savedSourcesSearchController;
+@property (nonatomic, assign) BOOL savedSourcesHidesBackButton;
+@property (nonatomic, weak, nullable)
+    UINavigationController *sourcesOverlayNavController;
+@property (nonatomic, assign) BOOL savedSourcesNavBarHidden;
+@property (nonatomic, assign) BOOL sourcesOverlayNavBarHiddenByUs;
+// Saved badge state of the native Sources tab item / UITab.
+@property (nonatomic, weak, nullable) UITabBarItem *sourcesBadgeItem;
+@property (nonatomic, copy, nullable) NSString *savedSourcesBadgeValue;
+@property (nonatomic, weak, nullable) id sourcesBadgeTab;
+@property (nonatomic, copy, nullable) NSString *savedSourcesTabBadgeValue;
+@property (nonatomic, assign) BOOL sourcesBadgeApplied;
 - (LCUpdaterNativeTabViewController *)makeNativeTabContainer;
 - (void)syncNativeTab;
 - (void)syncNativeDock;
+- (BOOL)sourcesOverlayMode;
+- (void)syncSourcesOverlay;
+- (void)detachSourcesOverlay;
+- (void)clearSourcesOverlayBadge;
+- (void)applySourcesOverlayBadge;
+- (NSUInteger)sourcesOverlayIndexForHost:(UITabBarController * _Nullable)host;
+- (NSInteger)sourcesOverlaySelectedIndexForHost:(UITabBarController * _Nullable)host;
+- (void)selectHostTabAwayFromSources;
+- (void)embedPluginTabsInNativeContainer:
+    (LCUpdaterNativeTabViewController *)container;
+- (void)prepareManagerForDisplay:(UIViewController *)tabs;
+- (UITabBarController * _Nullable)findNativeHostTabBarController;
+- (BOOL)isSourcesHostController:(UIViewController *)controller;
+- (void)removeNativeTabFromHost:(UITabBarController *)tabs;
+- (void)detachNativeTabTapObserver:(UITabBarController *)tabs;
+- (UITabBarController * _Nullable)actualNativeTabHost;
+- (NSString *)nativeTabDiagTitle:(NSString * _Nullable)title;
+- (void)restoreSourcesOverlayChrome;
+- (void)restoreSourcesOverlayNavBar;
 - (void)closeEmbeddedNativeTab;
 - (void)openEmbeddedNativeTabInRoot:(UIViewController *)root;
 - (BOOL)nativeRealTabVisible;
@@ -425,6 +482,11 @@ static LCUpdaterSetViewControllersAnimatedImp LCUpdaterOrigSetTabsAnimated;
 // (they bail to the original off-main), while syncNativeTab
 // writes this on the main thread.
 static _Atomic BOOL LCUpdaterNativeTabSwizzleActive;
+// Sources Overlay mode: the swizzled setters/guard must pass
+// through untouched (no injection, no selection redirect).
+// syncNativeTab keeps this in step; hot paths read the flag
+// instead of defaults.
+static _Atomic BOOL LCUpdaterSourcesOverlayActiveFlag;
 
 static void LCUpdaterSwizzledSetViewControllers(id self, SEL _cmd,
                                                 NSArray *controllers) {
@@ -962,6 +1024,12 @@ static void LCUpdaterInstallNativeTabSwizzle(void) {
     // Embedded overlay likewise closes so the host install UI
     // is what the user sees (dock returns on the next tick).
     [self closeEmbeddedNativeTab];
+    if (_sourcesOverlayAttached) {
+        // Overlay stays attached under the Sources page, but
+        // selection moves off Sources so the host install UI
+        // is what the user sees.
+        [self selectHostTabAwayFromSources];
+    }
     // Archived-IPAs carry the archive version string "8.0.60 (123)";
     // split it back into version + build for the landed check.
     if (!targetBuildVersion.length && [targetVersion hasSuffix:@")"]) {
@@ -1102,6 +1170,17 @@ static NSString * const kLCUpdaterWasSelectedAtKey =
     return nil;
 }
 - (void)applicationDidBecomeActive {
+    if ([self sourcesOverlayMode]) {
+        // Overlay: the host owns selection; no guard to arm.
+        // Just re-attach promptly if the host rebuilt its
+        // Sources page while backgrounded.
+        _lastOverlayFullSync = 0;
+        [self updateOverlayVisibility];
+        if (_badgeRefreshPending) {
+            [self badgePollTick];
+        }
+        return;
+    }
     // Last foreground stage: re-arm (extends the window past
     // activation) then clear the background record so a later
     // DidBecomeActive without a backgrounding (notification
@@ -1116,6 +1195,9 @@ static NSString * const kLCUpdaterWasSelectedAtKey =
     }
 }
 - (void)armNativeForegroundGuard {
+    if ([self sourcesOverlayMode]) {
+        return; // overlay: no selection guard, ever
+    }
     UITabBarController *host = [self actualNativeTabHost];
     if (host) {
         LCUpdaterInstallNativeTabSwizzle();
@@ -1189,6 +1271,8 @@ static NSString * const kLCUpdaterWasSelectedAtKey =
 
 - (BOOL)nativeForegroundGuardActiveForHost:(UITabBarController *)host {
     return _nativeForegroundGuardArmed && host &&
+        !atomic_load_explicit(&LCUpdaterSourcesOverlayActiveFlag,
+                              memory_order_relaxed) &&
         [NSDate timeIntervalSinceReferenceDate] <
             _nativeForegroundGuardUntil &&
         host == [self actualNativeTabHost] &&
@@ -1235,6 +1319,14 @@ static NSString * const kLCUpdaterWasSelectedAtKey =
 - (void)applicationDidEnterBackground {
     _nativeForegroundGuardArmed = NO;
     _nativeForegroundGuardUntil = 0;
+    if ([self sourcesOverlayMode]) {
+        // Overlay selection is the host's own state; never
+        // persist a was-selected record the guard could use
+        // after a later mode switch.
+        _nativeWasSelectedAtBackground = NO;
+        [self persistWasSelectedAtBackground:NO];
+        return;
+    }
     UITabBarController *host = [self actualNativeTabHost];
     id ours = host ? [self ourNativeUITabInTabs:
         [self nativeTabsOfHost:host]] : nil;
@@ -1248,6 +1340,11 @@ static NSString * const kLCUpdaterWasSelectedAtKey =
         _nativeWasSelectedAtBackground];
 }
 - (void)applicationWillEnterForeground {
+    if ([self sourcesOverlayMode]) {
+        _lastOverlayFullSync = 0;
+        [self updateOverlayVisibility];
+        return;
+    }
     if (![self restorePersistedWasSelected]) { return; }
     [self armNativeForegroundGuard];
 }
@@ -2488,7 +2585,9 @@ static NSString * const kLCUpdaterNativeTabIdentifier =
     // re-added it until the strip breaker gave up for the session
     // (beta.6 device: no tab at all). Append ours inside the
     // setter itself so a SwiftUI reset lands with the tab present.
-    if (_nativeTabSuppressReaddDepth > 0 || _embeddedOpen || !incoming ||
+    if (atomic_load_explicit(&LCUpdaterSourcesOverlayActiveFlag,
+                             memory_order_relaxed) ||
+        _nativeTabSuppressReaddDepth > 0 || _embeddedOpen || !incoming ||
         incoming.count < 2 || incoming.count > 5 ||
         (incoming.count == 5 &&
          !([self replaceSourcesWanted] &&
@@ -2671,6 +2770,10 @@ static NSString * const kLCUpdaterNativeTabIdentifier =
 /// in its viewControllers.
 - (NSArray *)augmentedNativeTabs:(NSArray *)incoming
                          forHost:(UITabBarController *)tabs {
+    if (atomic_load_explicit(&LCUpdaterSourcesOverlayActiveFlag,
+                             memory_order_relaxed)) {
+        return nil; // overlay mode: host tabs pass through
+    }
     if (_nativeTabSuppressReaddDepth > 0 || _embeddedOpen || !incoming ||
         incoming.count < 2 || incoming.count > 5 ||
         (incoming.count == 5 &&
@@ -2810,7 +2913,10 @@ static NSString * const kLCUpdaterNativeTabIdentifier =
     BOOL guardArmed = _nativeForegroundGuardArmed &&
         now < _nativeForegroundGuardUntil;
     id ourTab = nil;
-    if (!host) {
+    if (atomic_load_explicit(&LCUpdaterSourcesOverlayActiveFlag,
+                             memory_order_relaxed)) {
+        return; // overlay mode: selection is the host's
+    } else if (!host) {
         reason = @"no-host";
     } else if (host != _hostTabBarController) {
         reason = @"not-recorded-host";
@@ -2886,6 +2992,7 @@ static NSString * const kLCUpdaterNativeTabIdentifier =
 }
 
 - (void)teardownNativeTab {
+    [self detachSourcesOverlay];
     [self closeEmbeddedNativeTab];
     [_dockButton removeFromSuperview];
     _dockButton = nil;
@@ -2924,6 +3031,10 @@ static NSString * const kLCUpdaterNativeTabIdentifier =
 }
 
 - (void)resetNativeTabCircuitBreaker {
+    // Fresh entry-mode attempt: overlay fallback re-earns
+    // its grace period instead of showing the dock at once.
+    _sourcesOverlayMissingSince = 0;
+    _sourcesOverlayFallbackActive = NO;
     _nativeTabGivenUp = NO;
     _nativeTabGivenUpUntil = 0;
     _nativeTabGiveUpCount = 0;
@@ -2956,6 +3067,10 @@ static NSString * const kLCUpdaterNativeTabIdentifier =
     _nativeTabTapTime = 0;
     _nativePreparedForSelection = NO;
     [self closeEmbeddedNativeTab];
+    if (_sourcesOverlayAttached) {
+        [self selectHostTabAwayFromSources];
+        return;
+    }
     UITabBarController *host = [self actualNativeTabHost];
     if (!host) {
         return;
@@ -2996,6 +3111,33 @@ static NSString * const kLCUpdaterNativeTabIdentifier =
         return;
     }
     if (!_nativeTabContainer && !_nativeUITab) {
+        return;
+    }
+    if (_sourcesOverlayAttached) {
+        // Overlay rebuild in place: swap the container under
+        // the Sources page, preserving the internal page.
+        // Without replacingSelected, a visible overlay (the
+        // user is in it) keeps the relaunch-note behavior.
+        UITabBarController *overlayHost = _hostTabBarController;
+        BOOL visible = overlayHost &&
+            [self sourcesOverlaySelectedIndexForHost:overlayHost] ==
+                (NSInteger)[self
+                    sourcesOverlayIndexForHost:overlayHost];
+        if (visible && !replacingSelected) {
+            return;
+        }
+        NSUInteger internalIndex = _nativeTabContainer.pluginTabs
+            ? _nativeTabContainer.pluginTabs.selectedIndex
+            : _nativeTabContainer.initialInternalIndex;
+        [self detachSourcesOverlay];
+        _nativeTabContainer = nil;
+        _nativeUITab = nil;
+        LCUpdaterNativeTabViewController *replacement =
+            [self makeNativeTabContainer];
+        replacement.initialInternalIndex = internalIndex;
+        _nativeTabContainer = replacement;
+        [self syncSourcesOverlay];
+        [self updateBadgeLabel];
         return;
     }
     UITabBarController *host = [self actualNativeTabHost];
@@ -3384,7 +3526,9 @@ static NSString * const kLCUpdaterNativeTabIdentifier =
         // picked up within a second, flip OFF has a container).
         NSTimeInterval syncNow =
             [NSDate timeIntervalSinceReferenceDate];
-        if (!atomic_load_explicit(&LCUpdaterNativeTabSwizzleActive,
+        BOOL overlay = [self sourcesOverlayMode];
+        if (!overlay &&
+            !atomic_load_explicit(&LCUpdaterNativeTabSwizzleActive,
                                   memory_order_relaxed) &&
             !_nativeTabContainer && !_hostTabBarController &&
             !_embeddedOpen && !_dockButton &&
@@ -3393,8 +3537,28 @@ static NSString * const kLCUpdaterNativeTabIdentifier =
         }
         _lastNativeTabDisabledCheck = syncNow;
         BOOL enabled = LCUpdaterNativeTabEnabled();
-        atomic_store_explicit(&LCUpdaterNativeTabSwizzleActive, enabled,
+        // Overlay mode: swizzle gate OFF so host tab/selection
+        // setters pass through untouched; overlay flag ON so
+        // the augmented/guard entry points skip entirely.
+        atomic_store_explicit(&LCUpdaterSourcesOverlayActiveFlag,
+                              overlay, memory_order_relaxed);
+        atomic_store_explicit(&LCUpdaterNativeTabSwizzleActive,
+                              enabled && !overlay,
                               memory_order_relaxed);
+        if (_entryModeSyncKnown && overlay &&
+            !_wasSourcesOverlayMode) {
+            // Switched into overlay while running: land the
+            // user on the Sources page once the overlay
+            // attaches (not on cold start, where the host's
+            // own launch tab wins).
+            _sourcesOverlaySelectUntil = syncNow + 15.0;
+            LCUpdaterLog(@"Sources overlay mode entered");
+        } else if (_entryModeSyncKnown && !overlay &&
+                   _wasSourcesOverlayMode) {
+            LCUpdaterLog(@"Sources overlay mode left");
+        }
+        _entryModeSyncKnown = YES;
+        _wasSourcesOverlayMode = overlay;
         if (!enabled) {
             // Toggle off (or never on): full cleanup, and forget
             // any strip-breaker give-up so re-enabling retries.
@@ -3409,6 +3573,18 @@ static NSString * const kLCUpdaterNativeTabIdentifier =
             [self resetNativeTabCircuitBreaker];
             return;
         }
+        if (overlay) {
+            [self syncSourcesOverlay];
+            return;
+        }
+        if (_sourcesOverlayAttached ||
+            _sourcesOverlayHostController) {
+            // Left overlay mode: restore the native Sources
+            // page before normal tab injection resumes.
+            [self detachSourcesOverlay];
+        }
+        _sourcesOverlayFallbackActive = NO;
+        _sourcesOverlayMissingSince = 0;
         LCUpdaterInstallNativeTabSwizzle();
         if (_embeddedOpen) {
             // Dock overlay owns the container: sync must not
@@ -4052,6 +4228,934 @@ static NSString * const kLCUpdaterNativeTabIdentifier =
     }
 }
 
+#pragma mark - Sources Overlay entry (beta.20, experimental)
+
+// No tab is injected in this mode and no selection setter is
+// redirected: the plugin container becomes a child view
+// controller of the host's own Sources page, covering it
+// with an opaque view. The host (SwiftUI TabView) keeps
+// owning tab selection, so foreground return cannot flash
+// Apps the way the injected-tab modes could. Leaving the
+// mode detaches the container and restores the native
+// Sources page (nav items / search / badge) verbatim. If no
+// Sources page exists (secondary LiveContainer) the dock
+// fallback is the entry, exactly as in Native Tab mode.
+
+- (BOOL)sourcesOverlayMode {
+    return LCUpdaterSourcesOverlayEnabled();
+}
+
+/// Index of the host Sources tab across representations:
+/// [UITab] titles first (SwiftUI vc==0 host), then
+/// viewControllers, then tab-bar items. NSNotFound when no
+/// Sources tab is identifiable.
+- (NSUInteger)sourcesOverlayIndexForHost:
+    (UITabBarController *)host {
+    if (!host) {
+        return NSNotFound;
+    }
+    NSUInteger index =
+        [self sourcesIndexInNativeTabs:
+            [self nativeTabsOfHost:host]];
+    if (index != NSNotFound) {
+        return index;
+    }
+    index = [self sourcesIndexInControllers:
+        host.viewControllers];
+    if (index != NSNotFound) {
+        return index;
+    }
+    NSArray<UITabBarItem *> *items = host.tabBar.items;
+    for (NSUInteger i = 0; i < items.count; i++) {
+        if ([self isSourcesNativeTabTitle:items[i].title]) {
+            return i;
+        }
+    }
+    return NSNotFound;
+}
+
+/// Host selected tab index across representations, or -1.
+/// selectedTab (UITab) wins, then the tab bar's selected
+/// item, then selectedIndex for a real UIKit tab list
+/// (meaningless on a vc==0 SwiftUI host).
+- (NSInteger)sourcesOverlaySelectedIndexForHost:
+    (UITabBarController *)host {
+    if (!host) {
+        return -1;
+    }
+    NSArray *tabs = [self nativeTabsOfHost:host];
+    id selectedTab = [self selectedNativeTabOfHost:host];
+    if (selectedTab && tabs.count > 0) {
+        NSUInteger index = [tabs indexOfObject:selectedTab];
+        if (index != NSNotFound) {
+            return (NSInteger)index;
+        }
+    }
+    UITabBarItem *item = host.tabBar.selectedItem;
+    if (item && host.tabBar.items.count > 0) {
+        NSUInteger index =
+            [host.tabBar.items indexOfObject:item];
+        if (index != NSNotFound) {
+            return (NSInteger)index;
+        }
+    }
+    if (host.viewControllers.count > 0 &&
+        host.selectedIndex != NSNotFound) {
+        return (NSInteger)host.selectedIndex;
+    }
+    return -1;
+}
+
+/// Move host selection off the Sources tab (close / install
+/// handoff): first tab that is not Sources, preferring the
+/// previously recorded host tab when it is not Sources.
+- (void)selectHostTabAwayFromSources {
+    UITabBarController *host = _hostTabBarController;
+    if (!host) {
+        return;
+    }
+    NSUInteger sourcesIndex =
+        [self sourcesOverlayIndexForHost:host];
+    if ([self sourcesOverlaySelectedIndexForHost:host] !=
+        (NSInteger)sourcesIndex) {
+        return; // not on Sources (or index unknown)
+    }
+    NSArray *tabs = [self nativeTabsOfHost:host];
+    if (tabs.count > 1) {
+        id target = nil;
+        if (_lastHostUITab &&
+            [tabs containsObject:_lastHostUITab] &&
+            [tabs indexOfObject:_lastHostUITab] !=
+                sourcesIndex) {
+            target = _lastHostUITab;
+        } else {
+            for (NSUInteger i = 0; i < tabs.count; i++) {
+                if (i != sourcesIndex) {
+                    target = tabs[i];
+                    break;
+                }
+            }
+        }
+        if (target) {
+            [self setSelectedNativeTab:target forHost:host];
+        }
+        return;
+    }
+    if (host.viewControllers.count > 1) {
+        for (NSUInteger i = 0;
+             i < host.viewControllers.count; i++) {
+            if (i != sourcesIndex &&
+                host.viewControllers[i] !=
+                    (UIViewController *)_nativeTabContainer) {
+                host.selectedIndex = i;
+                return;
+            }
+        }
+    }
+}
+
+- (void)logSourcesOverlayDiag:(NSString *)signature {
+    NSTimeInterval now = [NSDate timeIntervalSinceReferenceDate];
+    if (now - _lastSourcesOverlayDiagLog < 10.0 ||
+        [signature isEqualToString:
+            _lastSourcesOverlayDiagSignature]) {
+        return;
+    }
+    _lastSourcesOverlayDiagLog = now;
+    _lastSourcesOverlayDiagSignature = signature;
+    LCUpdaterLog(@"Sources overlay diag: %@", signature);
+}
+
+/// Entering overlay with an injected tab still in the host
+/// (mode switch): remove it (restoring any Replace Sources
+/// cache), drop the UITab, clear desire/guard. The container
+/// object is kept so plugin page state survives the switch.
+- (void)teardownInjectedTabKeepingContainerForOverlay {
+    UITabBarController *actualHost = [self actualNativeTabHost];
+    BOOL injected = actualHost != nil ||
+        (_nativeTabContainer &&
+         _hostTabBarController &&
+         [_hostTabBarController.viewControllers
+             containsObject:_nativeTabContainer]) ||
+        [self nativeUITabPresentInHost:_hostTabBarController] ||
+        _replacedHostTabs.count > 0;
+    if (!injected && !_nativeUITab) {
+        return;
+    }
+    if (_hostTabBarController) {
+        [self removeNativeTabFromHost:_hostTabBarController];
+        [self detachNativeTabTapObserver:_hostTabBarController];
+    }
+    if (actualHost && actualHost != _hostTabBarController) {
+        [self removeNativeTabFromHost:actualHost];
+        [self detachNativeTabTapObserver:actualHost];
+    }
+    if (_nativeTabContainer.parentViewController &&
+        !_sourcesOverlayAttached) {
+        [_nativeTabContainer willMoveToParentViewController:nil];
+        [_nativeTabContainer.view removeFromSuperview];
+        [_nativeTabContainer removeFromParentViewController];
+    }
+    _nativeUITab = nil;
+    _replacedHostTabs = nil;
+    _replaceSourcesApplied = NO;
+    _replaceSourcesIneffective = NO;
+    _nativeSelectionDesired = NO;
+    _nativeTabTapTime = 0;
+    _nativeForegroundGuardArmed = NO;
+    _nativeForegroundGuardUntil = 0;
+    _nativeWasSelectedAtBackground = NO;
+    [self persistWasSelectedAtBackground:NO];
+    _nativeTabWasPresent = NO;
+    _nativeTabWasSelected = NO;
+    LCUpdaterLog(@"Sources overlay: injected tab removed");
+}
+
+/// Never attach to our own controllers, the modal manager,
+/// a tab bar controller, or a presented (sheet) subtree.
+- (BOOL)isOwnSourcesOverlayCandidate:
+    (UIViewController *)controller {
+    if (!controller ||
+        controller == (UIViewController *)_nativeTabContainer ||
+        controller == (UIViewController *)_modalTabController ||
+        [controller isKindOfClass:[UITabBarController class]] ||
+        [controller isKindOfClass:
+            [LCUpdaterNativeTabViewController class]] ||
+        [controller.restorationIdentifier
+            isEqualToString:@"LCUpdaterRoot"] ||
+        [controller.restorationIdentifier
+            isEqualToString:@"LCUpdaterNativeTab"]) {
+        return YES;
+    }
+    for (UIViewController *ancestor = controller;
+         ancestor; ancestor = ancestor.parentViewController) {
+        if (ancestor ==
+                (UIViewController *)_nativeTabContainer ||
+            ancestor == (UIViewController *)_modalTabController ||
+            ancestor.presentingViewController) {
+            return YES;
+        }
+    }
+    return NO;
+}
+
+/// Attach target for a tab-page controller: a navigation
+/// controller unwraps to its root page, so a pushed native
+/// detail still covers the overlay and Back returns to it.
+- (UIViewController *)sourcesOverlayAttachTargetFor:
+    (UIViewController *)controller {
+    if ([controller isKindOfClass:
+            [UINavigationController class]]) {
+        UIViewController *root =
+            ((UINavigationController *)controller)
+                .viewControllers.firstObject;
+        return root ?: controller;
+    }
+    return controller;
+}
+
+/// Bounded child-controller search for a title-identified
+/// Sources page (retained by SwiftUI even when another tab
+/// is selected, which lets us pre-attach with no flash on
+/// the first Sources tap). Prefer an in-window candidate,
+/// then the shallowest.
+- (void)collectSourcesOverlayCandidatesIn:
+    (UIViewController *)controller
+    into:(NSMutableArray<UIViewController *> *)out
+    depth:(NSUInteger)depth
+    budget:(NSUInteger *)budget {
+    if (!controller || depth > 12 || *budget == 0) {
+        return;
+    }
+    (*budget)--;
+    // Prune only our own subtree / presented sheets; tab
+    // bar and navigation controllers are containers to
+    // descend through, never candidates themselves.
+    if (controller ==
+            (UIViewController *)_nativeTabContainer ||
+        controller == (UIViewController *)_modalTabController ||
+        [controller.restorationIdentifier
+            isEqualToString:@"LCUpdaterRoot"] ||
+        [controller.restorationIdentifier
+            isEqualToString:@"LCUpdaterNativeTab"] ||
+        controller.presentingViewController) {
+        return;
+    }
+    if (![controller isKindOfClass:[UITabBarController class]] &&
+        ![controller isKindOfClass:
+            [UINavigationController class]] &&
+        [self isSourcesHostController:controller]) {
+        UIViewController *target =
+            [self sourcesOverlayAttachTargetFor:controller];
+        if (![self isOwnSourcesOverlayCandidate:target] &&
+            ![out containsObject:target]) {
+            [out addObject:target];
+        }
+    }
+    for (UIViewController *child in
+         controller.childViewControllers) {
+        [self collectSourcesOverlayCandidatesIn:child
+                                           into:out
+                                          depth:depth + 1
+                                         budget:budget];
+        if (*budget == 0) {
+            return;
+        }
+    }
+}
+
+/// Discover the host Sources page controller. Order:
+/// 1. viewControllers[sourcesIndex] (real UIKit tab list);
+/// 2. the selected page when Sources is selected (the
+///    selected hosting controller IS the Sources page even
+///    when its title is unreadable — SwiftUI vc==0 host);
+/// 3. title-identified retained page in the child tree.
+- (UIViewController *)findSourcesOverlayHostControllerForHost:
+    (UITabBarController *)host
+    sourcesIndex:(NSUInteger)sourcesIndex
+    selectedIndex:(NSInteger)selectedIndex {
+    if (sourcesIndex < host.viewControllers.count) {
+        UIViewController *target =
+            [self sourcesOverlayAttachTargetFor:
+                host.viewControllers[sourcesIndex]];
+        if (![self isOwnSourcesOverlayCandidate:target]) {
+            return target;
+        }
+    }
+    if (selectedIndex == (NSInteger)sourcesIndex) {
+        UIViewController *selected = host.selectedViewController;
+        if (selected && selected != host) {
+            UIViewController *target =
+                [self sourcesOverlayAttachTargetFor:selected];
+            if (![self isOwnSourcesOverlayCandidate:target] &&
+                target.isViewLoaded && target.view.window) {
+                return target;
+            }
+        }
+        UIWindowScene *scene = LCUpdaterActiveScene();
+        for (UIWindow *window in scene.windows) {
+            if (window.hidden || !window.rootViewController ||
+                window.windowLevel != UIWindowLevelNormal) {
+                continue;
+            }
+            UIViewController *hosting =
+                LCUpdaterFindSelectedHostingController(
+                    window.rootViewController, NULL);
+            if (hosting &&
+                ![self isOwnSourcesOverlayCandidate:hosting] &&
+                hosting.isViewLoaded && hosting.view.window) {
+                return hosting;
+            }
+        }
+    }
+    NSMutableArray<UIViewController *> *candidates =
+        [NSMutableArray array];
+    NSUInteger budget = 4096;
+    [self collectSourcesOverlayCandidatesIn:host
+                                       into:candidates
+                                      depth:0
+                                     budget:&budget];
+    if (candidates.count == 0) {
+        UIWindowScene *scene = LCUpdaterActiveScene();
+        for (UIWindow *window in scene.windows) {
+            if (window.hidden || !window.rootViewController ||
+                window.windowLevel != UIWindowLevelNormal) {
+                continue;
+            }
+            [self collectSourcesOverlayCandidatesIn:
+                      window.rootViewController
+                                               into:candidates
+                                              depth:0
+                                             budget:&budget];
+            if (candidates.count > 0 || budget == 0) {
+                break;
+            }
+        }
+    }
+    UIViewController *best = nil;
+    for (UIViewController *candidate in candidates) {
+        if (!candidate.isViewLoaded) {
+            continue;
+        }
+        if (candidate.view.window) {
+            return candidate; // in-window wins outright
+        }
+        if (!best) {
+            best = candidate;
+        }
+    }
+    return best;
+}
+
+/// Still the live Sources page: container parented to it,
+/// and it remains in the host subtree (controller ancestry
+/// or view ancestry under the host view) or in a normal
+/// window. A SwiftUI rebuild that discards the page breaks
+/// one of these and the next poll re-discovers.
+- (BOOL)sourcesOverlayCandidateStillValid:
+    (UIViewController *)candidate
+    host:(UITabBarController *)host {
+    if (!candidate || !_nativeTabContainer ||
+        _nativeTabContainer.parentViewController != candidate ||
+        !candidate.isViewLoaded) {
+        return NO;
+    }
+    for (UIViewController *ancestor = candidate;
+         ancestor; ancestor = ancestor.parentViewController) {
+        if (ancestor == host) {
+            return YES;
+        }
+        if (ancestor.presentingViewController) {
+            return NO;
+        }
+    }
+    if (host.isViewLoaded) {
+        for (UIView *view = candidate.view; view;
+             view = view.superview) {
+            if (view == host.view) {
+                return YES;
+            }
+        }
+    }
+    UIWindow *window = candidate.view.window;
+    if (window && !window.hidden &&
+        window.windowLevel == UIWindowLevelNormal) {
+        return YES;
+    }
+    // Retained off-window page (another tab selected) is
+    // valid only while the host itself is in a window; a
+    // rebuilt-away host takes its whole subtree off-window.
+    return host.isViewLoaded && host.view.window &&
+        !host.view.window.hidden &&
+        host.view.window.windowLevel == UIWindowLevelNormal;
+}
+
+/// First navigation controller at or below the candidate
+/// (SwiftUI NavigationStack inside the hosting controller),
+/// bounded. The candidate's own navigationController (an
+/// ancestor nav) is handled by the caller.
+- (UINavigationController *)sourcesOverlayNavControllerBelow:
+    (UIViewController *)controller
+    depth:(NSUInteger)depth {
+    if (!controller || depth > 6) {
+        return nil;
+    }
+    if ([controller isKindOfClass:
+            [UINavigationController class]]) {
+        return (UINavigationController *)controller;
+    }
+    for (UIViewController *child in
+         controller.childViewControllers) {
+        if (child ==
+            (UIViewController *)_nativeTabContainer) {
+            continue;
+        }
+        UINavigationController *found =
+            [self sourcesOverlayNavControllerBelow:child
+                                             depth:depth + 1];
+        if (found) {
+            return found;
+        }
+    }
+    return nil;
+}
+
+/// Hide the native Sources chrome above the overlay: nav
+/// bar items + search on the page's navigationItem, and the
+/// whole nav bar when it belongs to this tab's own stack
+/// (descendant of the host tab bar, single page showing).
+/// Originals are saved once per owner and restored verbatim
+/// on detach; SwiftUI re-adding items is re-cleared each
+/// poll without overwriting the saved originals. The title
+/// is left alone when the bar itself stays visible.
+- (void)hideSourcesOverlayChromeForController:
+    (UIViewController *)candidate
+    host:(UITabBarController *)host {
+    UINavigationController *nav =
+        candidate.navigationController ?:
+        [self sourcesOverlayNavControllerBelow:candidate
+                                         depth:0];
+    // SwiftUI toolbar/search attach to the nav stack's root
+    // page item, which may be below the hosting candidate.
+    UIViewController *owner = candidate;
+    if (nav && nav.viewControllers.count <= 1 &&
+        nav.topViewController &&
+        nav.topViewController != candidate) {
+        for (UIViewController *ancestor = nav;
+             ancestor; ancestor = ancestor.parentViewController) {
+            if (ancestor == candidate) {
+                owner = nav.topViewController;
+                break;
+            }
+        }
+    }
+    if (_sourcesOverlayNavItemOwner != owner) {
+        [self restoreSourcesOverlayChrome];
+        _sourcesOverlayNavItemOwner = owner;
+        UINavigationItem *item = owner.navigationItem;
+        _savedSourcesLeftItems = item.leftBarButtonItems;
+        _savedSourcesRightItems = item.rightBarButtonItems;
+        _savedSourcesSearchController = item.searchController;
+        _savedSourcesHidesBackButton = item.hidesBackButton;
+    }
+    UINavigationItem *item = owner.navigationItem;
+    if (item.leftBarButtonItems.count > 0) {
+        item.leftBarButtonItems = nil;
+    }
+    if (item.rightBarButtonItems.count > 0) {
+        item.rightBarButtonItems = nil;
+    }
+    if (item.searchController) {
+        item.searchController = nil;
+    }
+    item.hidesBackButton = YES;
+    BOOL navIsTabLocal = NO;
+    if (nav) {
+        for (UIViewController *ancestor = nav;
+             ancestor; ancestor = ancestor.parentViewController) {
+            if (ancestor == host) {
+                navIsTabLocal = YES;
+                break;
+            }
+        }
+        // Candidate inside the nav stack also proves locality
+        // when SwiftUI keeps the nav out of the child tree.
+        if (!navIsTabLocal &&
+            [nav.viewControllers containsObject:candidate]) {
+            navIsTabLocal = YES;
+        }
+    }
+    if (!nav || !navIsTabLocal) {
+        return;
+    }
+    if (_sourcesOverlayNavController != nav) {
+        [self restoreSourcesOverlayNavBar];
+        _sourcesOverlayNavController = nav;
+        _savedSourcesNavBarHidden = nav.isNavigationBarHidden;
+        _sourcesOverlayNavBarHiddenByUs = NO;
+    }
+    // Only while the root page shows: a pushed native detail
+    // needs its bar (and Back) back.
+    BOOL rootShowing = nav.viewControllers.count <= 1 ||
+        nav.topViewController == candidate ||
+        nav.topViewController == owner ||
+        nav.topViewController ==
+            nav.viewControllers.firstObject;
+    if (rootShowing && !nav.isNavigationBarHidden) {
+        [nav setNavigationBarHidden:YES animated:NO];
+        _sourcesOverlayNavBarHiddenByUs = YES;
+    } else if (!rootShowing &&
+               _sourcesOverlayNavBarHiddenByUs) {
+        [nav setNavigationBarHidden:_savedSourcesNavBarHidden
+                           animated:NO];
+        _sourcesOverlayNavBarHiddenByUs = NO;
+    }
+}
+
+- (void)restoreSourcesOverlayNavBar {
+    if (_sourcesOverlayNavController &&
+        _sourcesOverlayNavBarHiddenByUs) {
+        [_sourcesOverlayNavController
+            setNavigationBarHidden:_savedSourcesNavBarHidden
+                          animated:NO];
+    }
+    _sourcesOverlayNavController = nil;
+    _sourcesOverlayNavBarHiddenByUs = NO;
+    _savedSourcesNavBarHidden = NO;
+}
+
+- (void)restoreSourcesOverlayChrome {
+    UIViewController *owner = _sourcesOverlayNavItemOwner;
+    if (owner) {
+        UINavigationItem *item = owner.navigationItem;
+        item.leftBarButtonItems = _savedSourcesLeftItems;
+        item.rightBarButtonItems = _savedSourcesRightItems;
+        item.searchController = _savedSourcesSearchController;
+        item.hidesBackButton = _savedSourcesHidesBackButton;
+    }
+    _sourcesOverlayNavItemOwner = nil;
+    _savedSourcesLeftItems = nil;
+    _savedSourcesRightItems = nil;
+    _savedSourcesSearchController = nil;
+    _savedSourcesHidesBackButton = NO;
+    [self restoreSourcesOverlayNavBar];
+}
+
+/// Badge on the native Sources tab: tab-bar item and/or
+/// UITab, whichever the host exposes. Original values are
+/// saved per identity and restored on clear, so a host
+/// rebuild (new item/tab) never strands our badge on the
+/// old object or eats the host's own.
+- (void)applySourcesOverlayBadge {
+    if (_lastBadgeTotal == 0) {
+        // Nothing to show: restore once and stop touching
+        // the native item, so a host-set badge is never
+        // fought by the re-assert poll.
+        if (_sourcesBadgeApplied) {
+            [self clearSourcesOverlayBadge];
+        }
+        return;
+    }
+    UITabBarController *host = _hostTabBarController;
+    NSUInteger index = [self sourcesOverlayIndexForHost:host];
+    UITabBarItem *item = nil;
+    id tab = nil;
+    if (host && index != NSNotFound) {
+        if (index < host.tabBar.items.count) {
+            item = host.tabBar.items[index];
+        }
+        NSArray *tabs = [self nativeTabsOfHost:host];
+        if (index < tabs.count) {
+            tab = tabs[index];
+        }
+    }
+    NSString *badge = _lastBadgeTotal > 0
+        ? [NSString stringWithFormat:@"%lu",
+              (unsigned long)_lastBadgeTotal]
+        : nil;
+    if (_sourcesBadgeItem != item) {
+        if (_sourcesBadgeItem && _sourcesBadgeApplied) {
+            _sourcesBadgeItem.badgeValue =
+                _savedSourcesBadgeValue;
+        }
+        _sourcesBadgeItem = item;
+        _savedSourcesBadgeValue = item.badgeValue;
+    }
+    if (item) {
+        NSString *wanted = badge ?: _savedSourcesBadgeValue;
+        if (![item.badgeValue isEqualToString:wanted] &&
+            (item.badgeValue || wanted)) {
+            item.badgeValue = wanted;
+        }
+    }
+    SEL badgeGetter = NSSelectorFromString(@"badgeValue");
+    SEL badgeSetter = NSSelectorFromString(@"setBadgeValue:");
+    if (_sourcesBadgeTab != tab) {
+        if (_sourcesBadgeTab && _sourcesBadgeApplied &&
+            [_sourcesBadgeTab respondsToSelector:badgeSetter]) {
+            ((void (*)(id, SEL, id))objc_msgSend)(
+                _sourcesBadgeTab, badgeSetter,
+                _savedSourcesTabBadgeValue);
+        }
+        _sourcesBadgeTab = tab;
+        id current = tab && [tab respondsToSelector:badgeGetter]
+            ? ((id (*)(id, SEL))objc_msgSend)(tab, badgeGetter)
+            : nil;
+        _savedSourcesTabBadgeValue =
+            [current isKindOfClass:[NSString class]]
+                ? current : nil;
+    }
+    if (tab && [tab respondsToSelector:badgeSetter]) {
+        ((void (*)(id, SEL, id))objc_msgSend)(
+            tab, badgeSetter,
+            badge ?: _savedSourcesTabBadgeValue);
+    }
+    _sourcesBadgeApplied = item != nil || tab != nil;
+}
+
+- (void)clearSourcesOverlayBadge {
+    if (_sourcesBadgeItem && _sourcesBadgeApplied) {
+        _sourcesBadgeItem.badgeValue = _savedSourcesBadgeValue;
+    }
+    SEL badgeSetter = NSSelectorFromString(@"setBadgeValue:");
+    if (_sourcesBadgeTab && _sourcesBadgeApplied &&
+        [_sourcesBadgeTab respondsToSelector:badgeSetter]) {
+        ((void (*)(id, SEL, id))objc_msgSend)(
+            _sourcesBadgeTab, badgeSetter,
+            _savedSourcesTabBadgeValue);
+    }
+    _sourcesBadgeItem = nil;
+    _savedSourcesBadgeValue = nil;
+    _sourcesBadgeTab = nil;
+    _savedSourcesTabBadgeValue = nil;
+    _sourcesBadgeApplied = NO;
+}
+
+/// Attach (or re-assert) the plugin container over the
+/// Sources page: child VC filling the page view, opaque,
+/// frontmost. Sheets present from the container through
+/// the existing PresentFromHost ancestor walk (same
+/// restorationIdentifier as the native tab container).
+- (void)attachSourcesOverlayToController:
+    (UIViewController *)candidate
+    host:(UITabBarController *)host {
+    if (!_nativeTabContainer) {
+        _nativeTabContainer = [self makeNativeTabContainer];
+    }
+    LCUpdaterNativeTabViewController *container =
+        _nativeTabContainer;
+    BOOL alreadyAttached =
+        container.parentViewController == candidate &&
+        container.isViewLoaded &&
+        container.view.superview == candidate.view;
+    if (!alreadyAttached) {
+        if (container.parentViewController) {
+            [container willMoveToParentViewController:nil];
+            [container.view removeFromSuperview];
+            [container removeFromParentViewController];
+        }
+        container.view.backgroundColor =
+            [UIColor systemGroupedBackgroundColor];
+        container.view.opaque = YES;
+        container.view.layer.cornerRadius = 0;
+        container.view.clipsToBounds = NO;
+        [candidate addChildViewController:container];
+        container.view.translatesAutoresizingMaskIntoConstraints =
+            NO;
+        [candidate.view addSubview:container.view];
+        [NSLayoutConstraint activateConstraints:@[
+            [container.view.topAnchor
+                constraintEqualToAnchor:candidate.view.topAnchor],
+            [container.view.leadingAnchor
+                constraintEqualToAnchor:
+                    candidate.view.leadingAnchor],
+            [container.view.trailingAnchor
+                constraintEqualToAnchor:
+                    candidate.view.trailingAnchor],
+            [container.view.bottomAnchor
+                constraintEqualToAnchor:
+                    candidate.view.bottomAnchor],
+        ]];
+        [container didMoveToParentViewController:candidate];
+        if (!container.pluginTabs) {
+            [self embedPluginTabsInNativeContainer:container];
+        }
+        LCUpdaterLog(
+            @"Sources overlay attached: host=%@ title=%@",
+            NSStringFromClass([candidate class]),
+            [self nativeTabDiagTitle:
+                candidate.navigationItem.title ?:
+                    candidate.title]);
+    }
+    _sourcesOverlayHostController = candidate;
+    _sourcesOverlayAttached = YES;
+    // SwiftUI may add subviews above us on rebuild; stay
+    // frontmost so the native list/search never peeks out.
+    [candidate.view bringSubviewToFront:container.view];
+    [self hideSourcesOverlayChromeForController:candidate
+                                           host:host];
+    [self applySourcesOverlayBadge];
+}
+
+/// Detach cleanly: native Sources page restored (chrome,
+/// badge), container kept for reuse in another mode.
+- (void)detachSourcesOverlay {
+    BOOL wasAttached = _sourcesOverlayAttached;
+    [self restoreSourcesOverlayChrome];
+    [self clearSourcesOverlayBadge];
+    if (_nativeTabContainer.parentViewController ==
+            _sourcesOverlayHostController &&
+        _sourcesOverlayHostController) {
+        [_nativeTabContainer
+            willMoveToParentViewController:nil];
+        [_nativeTabContainer.view removeFromSuperview];
+        [_nativeTabContainer removeFromParentViewController];
+        _nativeTabContainer.view.layer.cornerRadius = 0;
+    } else if (wasAttached &&
+               !_nativeTabContainer.parentViewController) {
+        // Host page was discarded under us: drop the orphan
+        // view from its dead superview.
+        [_nativeTabContainer.view removeFromSuperview];
+        _nativeTabContainer.view.layer.cornerRadius = 0;
+    }
+    _sourcesOverlayAttached = NO;
+    _sourcesOverlayHostController = nil;
+    _nativePreparedForSelection = NO;
+    if (wasAttached) {
+        LCUpdaterLog(@"Sources overlay detached");
+    }
+}
+
+/// Overlay reconcile on the visibility tick. Fast (0.15s)
+/// while unattached so the first Sources tap attaches
+/// before the native list is readable; 1Hz once attached
+/// (updateOverlayVisibility backoff).
+- (void)syncSourcesOverlay {
+    if (_embeddedOpen) {
+        // Dock fallback overlay owns the container
+        // (single-container invariant); attach resumes
+        // after it closes.
+        return;
+    }
+    [self teardownInjectedTabKeepingContainerForOverlay];
+    NSTimeInterval now = [NSDate timeIntervalSinceReferenceDate];
+    if (!LCUpdaterIsHostUI()) {
+        if (_sourcesOverlayAttached) {
+            [self detachSourcesOverlay];
+        }
+        _sourcesOverlayFallbackActive = NO;
+        [self logSourcesOverlayDiag:@"not-host-ui"];
+        return;
+    }
+    // Steady state: attached to a still-valid page of the
+    // recorded host — re-assert without a discovery scan
+    // (also keeps the overlay up under its own sheets,
+    // when host discovery may transiently fail).
+    if (_sourcesOverlayAttached && _hostTabBarController &&
+        [self sourcesOverlayCandidateStillValid:
+                  _sourcesOverlayHostController
+                                           host:
+                                               _hostTabBarController]) {
+        UITabBarController *host = _hostTabBarController;
+        NSUInteger sourcesIndex =
+            [self sourcesOverlayIndexForHost:host];
+        NSInteger selectedIndex =
+            [self sourcesOverlaySelectedIndexForHost:host];
+        [self attachSourcesOverlayToController:
+                  _sourcesOverlayHostController
+                                          host:host];
+        if (selectedIndex == (NSInteger)sourcesIndex) {
+            if (_nativeTabContainer.pluginTabs &&
+                !_nativePreparedForSelection) {
+                [self prepareManagerForDisplay:
+                    _nativeTabContainer.pluginTabs];
+                _nativePreparedForSelection = YES;
+            }
+        } else {
+            _nativePreparedForSelection = NO;
+            if (selectedIndex >= 0) {
+                _lastHostUITabIndex = selectedIndex;
+                NSArray *tabs = [self nativeTabsOfHost:host];
+                if ((NSUInteger)selectedIndex < tabs.count) {
+                    _lastHostUITab = tabs[selectedIndex];
+                }
+                if ((NSUInteger)selectedIndex <
+                    host.viewControllers.count) {
+                    _lastHostTabIndex = selectedIndex;
+                    _lastHostTabController =
+                        host.viewControllers[selectedIndex];
+                }
+            }
+        }
+        return;
+    }
+    UITabBarController *host =
+        [self findNativeHostTabBarController];
+    if (host) {
+        _hostTabBarController = host;
+    }
+    NSUInteger sourcesIndex =
+        [self sourcesOverlayIndexForHost:host];
+    NSInteger selectedIndex =
+        [self sourcesOverlaySelectedIndexForHost:host];
+    UIViewController *candidate = nil;
+    if (host && sourcesIndex != NSNotFound) {
+        if (_sourcesOverlayAttached &&
+            [self sourcesOverlayCandidateStillValid:
+                      _sourcesOverlayHostController
+                                               host:host]) {
+            candidate = _sourcesOverlayHostController;
+        } else {
+            candidate =
+                [self findSourcesOverlayHostControllerForHost:host
+                                                 sourcesIndex:
+                                                     sourcesIndex
+                                                selectedIndex:
+                                                    selectedIndex];
+        }
+    }
+    if (candidate) {
+        _sourcesOverlayMissingSince = 0;
+        if (_sourcesOverlayFallbackActive) {
+            _sourcesOverlayFallbackActive = NO;
+            LCUpdaterLog(
+                @"Sources overlay fallback off: host found");
+        }
+        [self attachSourcesOverlayToController:candidate
+                                          host:host];
+        BOOL sourcesSelected =
+            selectedIndex == (NSInteger)sourcesIndex;
+        if (!sourcesSelected &&
+            _sourcesOverlaySelectUntil > now) {
+            // Mode-switch landing: select Sources once.
+            _sourcesOverlaySelectUntil = 0;
+            NSArray *tabs = [self nativeTabsOfHost:host];
+            if (sourcesIndex < tabs.count) {
+                [self setSelectedNativeTab:tabs[sourcesIndex]
+                                   forHost:host];
+            } else if (sourcesIndex <
+                       host.viewControllers.count) {
+                host.selectedIndex = sourcesIndex;
+            }
+            sourcesSelected = YES;
+        } else if (_sourcesOverlaySelectUntil > 0 &&
+                   _sourcesOverlaySelectUntil <= now) {
+            _sourcesOverlaySelectUntil = 0;
+        }
+        if (sourcesSelected) {
+            if (_nativeTabContainer.pluginTabs &&
+                !_nativePreparedForSelection) {
+                [self prepareManagerForDisplay:
+                    _nativeTabContainer.pluginTabs];
+                _nativePreparedForSelection = YES;
+            }
+        } else {
+            _nativePreparedForSelection = NO;
+            if (selectedIndex >= 0) {
+                _lastHostUITabIndex = selectedIndex;
+                NSArray *tabs = [self nativeTabsOfHost:host];
+                if ((NSUInteger)selectedIndex < tabs.count) {
+                    _lastHostUITab = tabs[selectedIndex];
+                }
+                if ((NSUInteger)selectedIndex <
+                    host.viewControllers.count) {
+                    _lastHostTabIndex = selectedIndex;
+                    _lastHostTabController =
+                        host.viewControllers[selectedIndex];
+                }
+            }
+        }
+        [self logSourcesOverlayDiag:[NSString stringWithFormat:
+            @"attached host=%@ sources=%lu selected=%ld",
+            NSStringFromClass([candidate class]),
+            (unsigned long)sourcesIndex, (long)selectedIndex]];
+        return;
+    }
+    // No Sources page controller right now.
+    if (_sourcesOverlayAttached) {
+        LCUpdaterLog(
+            @"Sources overlay host lost (rebuild?), detaching");
+        [self detachSourcesOverlay];
+    }
+    if (_sourcesOverlayMissingSince == 0) {
+        _sourcesOverlayMissingSince = now;
+    }
+    NSTimeInterval missingFor =
+        now - _sourcesOverlayMissingSince;
+    // Dock fallback only when there is no Sources entry to
+    // tap: no host / no Sources tab (secondary LC), or
+    // discovery keeps failing while Sources itself is
+    // selected. A Sources tab whose page simply has not
+    // been created yet keeps the dock hidden.
+    BOOL noSourcesEntry = !host || sourcesIndex == NSNotFound;
+    BOOL discoveryFailedOnSources =
+        sourcesIndex != NSNotFound &&
+        selectedIndex == (NSInteger)sourcesIndex;
+    BOOL fallback = missingFor > 2.5 &&
+        (noSourcesEntry || discoveryFailedOnSources);
+    if (fallback && !_sourcesOverlayFallbackActive) {
+        LCUpdaterLog(
+            @"Sources overlay fallback on: host=%@ "
+            @"sources=%@ selected=%ld missing=%.1fs",
+            host ? NSStringFromClass([host class]) : @"none",
+            sourcesIndex == NSNotFound
+                ? @"none"
+                : [NSString stringWithFormat:@"%lu",
+                      (unsigned long)sourcesIndex],
+            (long)selectedIndex, missingFor);
+    }
+    _sourcesOverlayFallbackActive = fallback;
+    [self logSourcesOverlayDiag:[NSString stringWithFormat:
+        @"no-host-page host=%@ sources=%@ selected=%ld "
+        @"fallback=%d",
+        host ? NSStringFromClass([host class]) : @"none",
+        sourcesIndex == NSNotFound
+            ? @"none"
+            : [NSString stringWithFormat:@"%lu",
+                  (unsigned long)sourcesIndex],
+        (long)selectedIndex, fallback]];
+}
+
 #pragma mark - Docked tab-accessory fallback
 
 /// Real injected tab visibly rendered: UITab present in the
@@ -4092,6 +5196,10 @@ static NSString * const kLCUpdaterNativeTabIdentifier =
 }
 
 - (BOOL)entryFallbackActive {
+    if ([self sourcesOverlayMode]) {
+        return _sourcesOverlayFallbackActive &&
+            !_sourcesOverlayAttached;
+    }
     return LCUpdaterNativeTabEnabled() &&
         ![self nativeRealTabVisible];
 }
@@ -4463,7 +5571,15 @@ static NSString * const kLCUpdaterNativeTabIdentifier =
         [self checkEmbeddedHostTabSwitch];
     }
     BOOL modal = root ? [self nativeModalPresentedForDock:root] : NO;
-    BOOL realVisible = [self nativeRealTabVisible];
+    // Overlay mode: the dock is only the no-Sources-page
+    // fallback. Attached (or Sources tab present but its
+    // page not created yet) hides it; fallback-active shows
+    // it. Embedded-open keeps it up via the policy.
+    BOOL overlay = [self sourcesOverlayMode];
+    BOOL realVisible = overlay
+        ? (_sourcesOverlayAttached ||
+           !_sourcesOverlayFallbackActive)
+        : [self nativeRealTabVisible];
     BOOL show = LCUpdaterNativeTabDockShouldShow(
         enabled, hostUI, modal, realVisible, _embeddedOpen) &&
         root && root.isViewLoaded;
@@ -4471,6 +5587,11 @@ static NSString * const kLCUpdaterNativeTabIdentifier =
         : !hostUI ? @"not-host-ui"
         : !root ? @"no-root"
         : modal ? @"modal"
+        : overlay && _sourcesOverlayAttached
+            ? @"sources-overlay-attached"
+        : overlay && !_sourcesOverlayFallbackActive
+            ? @"sources-overlay-pending"
+        : overlay ? @"show-sources-overlay-fallback"
         : realVisible ? @"real-tab-visible"
         : _nativeTabGivenUp ? @"show-breaker"
         : !_hostTabBarController ? @"show-no-host"
@@ -4558,6 +5679,12 @@ static NSString * const kLCUpdaterNativeTabIdentifier =
         [self closeEmbeddedNativeTab];
         return;
     }
+    if (_sourcesOverlayAttached && inNative) {
+        // Close = leave the Sources page; the overlay stays
+        // attached for the next visit.
+        [self selectHostTabAwayFromSources];
+        return;
+    }
     UITabBarController *actualHost = [self actualNativeTabHost];
     if (inNative && actualHost) {
         _nativeSelectionDesired = NO;
@@ -4605,7 +5732,8 @@ static NSString * const kLCUpdaterNativeTabIdentifier =
         (UIViewController *)LCUpdaterPluginContainer(controller);
     BOOL inNative = _nativeTabContainer && tabs ==
         (UIViewController *)_nativeTabContainer.pluginTabs;
-    if (inNative && (_embeddedOpen || [self actualNativeTabHost])) {
+    if (inNative && (_embeddedOpen || _sourcesOverlayAttached ||
+                     [self actualNativeTabHost])) {
         [self invalidateNativeTabContainerForLanguageChangeReplacingSelected:YES];
         return;
     }
@@ -4675,9 +5803,24 @@ static NSString * const kLCUpdaterNativeTabIdentifier =
     // sync; strip/modal changes are picked up within 1s.
     // Any fallback/embedded state keeps the 0.15s tick.
     NSTimeInterval now = [NSDate timeIntervalSinceReferenceDate];
+    BOOL steady = [self nativeRealTabVisible] ||
+        _sourcesOverlayAttached;
+    if (!steady && !_sourcesOverlayFallbackActive &&
+        _hostTabBarController && [self sourcesOverlayMode]) {
+        // Overlay pending (Sources page not created yet):
+        // 1Hz is enough while another tab shows; the tick
+        // after the user taps Sources sees it selected and
+        // syncs at once, so attach still lands within 0.15s.
+        NSUInteger sourcesIndex =
+            [self sourcesOverlayIndexForHost:
+                _hostTabBarController];
+        steady = sourcesIndex != NSNotFound &&
+            [self sourcesOverlaySelectedIndexForHost:
+                _hostTabBarController] !=
+                (NSInteger)sourcesIndex;
+    }
     if (!_embeddedOpen && (!_dockButton || _dockButton.hidden) &&
-        [self nativeRealTabVisible] &&
-        now - _lastOverlayFullSync < 1.0) {
+        steady && now - _lastOverlayFullSync < 1.0) {
         return;
     }
     _lastOverlayFullSync = now;
@@ -4756,6 +5899,14 @@ static NSString * const kLCUpdaterNativeTabIdentifier =
     }
     NSString *totalBadge = total > 0
         ? [NSString stringWithFormat:@"%lu", (unsigned long)total] : nil;
+    _lastBadgeTotal = total;
+    if ([self sourcesOverlayMode]) {
+        // Badge rides the native Sources tab item (dock
+        // badge below covers the fallback).
+        [self applySourcesOverlayBadge];
+    } else if (_sourcesBadgeApplied) {
+        [self clearSourcesOverlayBadge];
+    }
     if (_nativeTabContainer) {
         _nativeTabContainer.tabBarItem.badgeValue = totalBadge;
         [_nativeTabContainer syncPageSwitcher];
@@ -4812,6 +5963,13 @@ static NSString * const kLCUpdaterNativeTabIdentifier =
     // second manager on either.
     if (_embeddedOpen) {
         return; // already in the plugin via the dock overlay
+    }
+    if (_sourcesOverlayAttached && _hostTabBarController &&
+        [self sourcesOverlaySelectedIndexForHost:
+            _hostTabBarController] ==
+            (NSInteger)[self sourcesOverlayIndexForHost:
+                _hostTabBarController]) {
+        return; // already in the plugin via the Sources overlay
     }
     if (_nativeTabContainer && _hostTabBarController &&
         _hostTabBarController.selectedViewController == _nativeTabContainer) {

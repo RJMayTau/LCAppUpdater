@@ -529,6 +529,10 @@ int main(void) {
                         })),
                         @"replace-sources entry mode proves prior use");
     failures += LCCheck((LCUpdaterDefaultsIndicateExistingUser(@{
+                            @"LCAppUpdaterEntryMode": @"sourcesOverlay",
+                        })),
+                        @"sources-overlay entry mode proves prior use");
+    failures += LCCheck((LCUpdaterDefaultsIndicateExistingUser(@{
                             @"LCAppUpdaterBetaChannel": @YES,
                         })),
                         @"settings-only user (beta toggle) is existing");

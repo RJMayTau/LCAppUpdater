@@ -8,6 +8,27 @@ Chinese, kept in the language they were originally written in.
 
 ## Unreleased
 
+- **1.5.25-beta.20** — EN: New experimental Entry Mode,
+  Sources Overlay (Settings → Interface → Entry Mode).
+  No tab is injected and no selection is redirected: the
+  plugin page covers LiveContainer's own Sources page as
+  a child view controller, so LiveContainer keeps owning
+  tab selection and foreground return cannot flash Apps.
+  The native Sources nav buttons/search are hidden while
+  covered and restored when switching modes; the update
+  badge rides the native Sources tab. If no Sources page
+  exists (secondary LiveContainer), the dock fallback
+  button is the entry. Native Tab and Replace Sources
+  are unchanged.
+- **1.5.25-beta.20**：新增实验入口方式「覆盖软件源页」
+  （设置 → 界面 → 入口方式）。不注入标签、不劫持选中：
+  插件页面作为子控制器覆盖 LiveContainer 自身的软件源
+  页，标签选中完全由 LiveContainer 管理，回前台不再闪
+  Apps。覆盖期间隐藏原生软件源页导航按钮/搜索，切走
+  模式时原样恢复；更新角标挂在原生软件源标签上。没有
+  软件源页时（副 LiveContainer）用 dock 备用按钮进入。
+  原生标签页 / 替换软件源模式不变。
+
 - **1.5.25-beta.19** — EN: Tweaks native-root search header
   now sets an explicit tableHeaderView frame (60pt) and the
   first section header gets its own 34pt band; "Global

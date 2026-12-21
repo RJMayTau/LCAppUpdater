@@ -122,9 +122,14 @@ void LCUpdaterApplySolidSheetBackground(UIViewController *controller) {
 /// modal-in-presentation (no swipe bypass), handler runs after
 /// dismissal, cancel/destructive/preferred styling, text fields.
 NSString *LCUpdaterEntryModeLabel(LCUpdaterEntryMode mode) {
-    return mode == LCUpdaterEntryModeReplaceSources
-        ? LCLocalized(@"Replace Sources + Hide Tweaks (Experimental)")
-        : LCLocalized(@"Native Tab");
+    if (mode == LCUpdaterEntryModeReplaceSources) {
+        return LCLocalized(
+            @"Replace Sources + Hide Tweaks (Experimental)");
+    }
+    if (mode == LCUpdaterEntryModeSourcesOverlay) {
+        return LCLocalized(@"Sources Overlay (Experimental)");
+    }
+    return LCLocalized(@"Native Tab");
 }
 
 @implementation LCUpdaterCardAction
