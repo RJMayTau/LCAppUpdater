@@ -1,0 +1,227 @@
+// LCAppUpdater — internal UI declarations shared across split UI files.
+// Copyright (c) 2026 LCAppUpdater contributors. MIT License.
+#import "LCUpdaterUI.h"
+#import <stdatomic.h>
+#import "LCUpdaterBrowsePolicy.h"
+#import "LCUpdaterCollapsePolicy.h"
+#import "LCUpdaterHitPolicy.h"
+#import "LCUpdaterEntry.h"
+#import "LCUpdaterAppDownloads.h"
+#import "LCUpdaterAutoCheckPolicy.h"
+#import "LCUpdaterBatchPolicy.h"
+#import "LCUpdaterChangelogHighlightPolicy.h"
+#import "LCUpdaterArchiveProvenance.h"
+#import "LCUpdaterArchivePolicy.h"
+#import "LCUpdaterCore.h"
+#import "LCUpdaterDownloadURLPolicy.h"
+#import "LCUpdaterDiagnosticsPolicy.h"
+#import "LCUpdaterDownloadSpeedPolicy.h"
+#import "LCUpdaterFallbackPolicy.h"
+#import "LCUpdaterRangeDownloadPolicy.h"
+#import "LCUpdaterBadgePolicy.h"
+#import "LCUpdaterFollowPolicy.h"
+#import "LCUpdaterIPAInfo.h"
+#import "LCUpdaterLocalization.h"
+#import "LCUpdaterLog.h"
+#import "LCUpdaterNotifications.h"
+#import "LCUpdaterBackgroundDownloadPolicy.h"
+#import "LCUpdaterPresentationPolicy.h"
+#import "LCUpdaterRingPolicy.h"
+#import "LCUpdaterSwipeSwitchPolicy.h"
+#import "LCUpdaterTweakConflictPolicy.h"
+#import "LCUpdaterReleaseAliasPolicy.h"
+#import "LCUpdaterRollbackPolicy.h"
+#import "LCUpdaterStoragePolicy.h"
+#import "LCUpdaterPreferenceStorage.h"
+#import "LCUpdaterService.h"
+#import "LCUpdaterSelfUpdate.h"
+#import "LCUpdaterTargetAdapter.h"
+#import "LCUpdaterTokenStore.h"
+#import "LCUpdaterTranslation.h"
+#import "LCUpdaterUnlockPolicy.h"
+#import "LCUpdaterTweaks.h"
+#import "LCUpdaterUserDefaultsStorage.h"
+#import "LCUpdaterVersionOrder.h"
+#import <objc/runtime.h>
+#import <objc/message.h>
+#import <QuartzCore/QuartzCore.h>
+#import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
+#import <sys/stat.h>
+
+typedef NS_ENUM(NSInteger, LCPillStyle) {
+    LCPillStylePrimary = 0,
+    LCPillStyleSecondary,
+    LCPillStyleNeutral
+};
+extern const CGFloat kCellMargin;
+extern const CGFloat kCellPaddingY;
+extern const CGFloat kTextButtonGap;
+extern const CGFloat kActionPillWidth;
+extern const CGFloat kActionPillHeight;
+@interface LCUpdaterCardAction : NSObject
+@property (nonatomic, copy) NSString *title;
+@property (nonatomic, assign) UIAlertActionStyle style;
+@property (nonatomic, assign) BOOL enabled;
+@property (nonatomic, copy, nullable) void (^handler)(LCUpdaterCardAction *action);
++ (instancetype)actionWithTitle:(NSString *)title
+                          style:(UIAlertActionStyle)style
+                        handler:(void (^ _Nullable)(LCUpdaterCardAction *action))handler;
+@end
+@interface LCUpdaterCardAlertController : UIViewController
+@property (nonatomic, copy, nullable) NSString *message;
+@property (nonatomic, strong, readonly) NSArray<LCUpdaterCardAction *> *actions;
+@property (nonatomic, strong, readonly, nullable) NSArray<UITextField *> *textFields;
+@property (nonatomic, strong, nullable) LCUpdaterCardAction *preferredAction;
++ (instancetype)alertControllerWithTitle:(NSString *)title
+                                 message:(NSString *)message
+                          preferredStyle:(UIAlertControllerStyle)style;
+- (void)addAction:(LCUpdaterCardAction *)action;
+- (void)addTextFieldWithConfigurationHandler:(void (^)(UITextField *textField))handler;
+@end
+@interface LCUpdaterTweakSourceViewController : UITableViewController <UIAdaptivePresentationControllerDelegate>
+- (instancetype)initWithItem:(LCUpdaterTweakItem *)item
+                  presetKind:(nullable NSString *)kind
+                   presetURL:(nullable NSString *)url
+                  presetRepo:(nullable NSString *)repo;
+/// Version of the tweak just imported from this source (1.5.14): recorded
+/// on save so the first update check compares against it instead of
+/// treating the unknown version as an update.
+@property (nonatomic, copy, nullable) NSString *presetInstalledVersion;
+/// Asset the tweak was just imported from (unified GitHub
+/// import): prefilled so saving binds that exact .dylib/.deb
+/// instead of re-resolving by file name.
+@property (nonatomic, copy, nullable) NSString *presetAssetName;
+/// Sibling dylibs extracted from the same multi-dylib .deb:
+/// saving binds the same source to every one of them (one
+/// prompt for the whole package), instead of leaving all but
+/// the first unbound. Items that already have a source keep it.
+@property (nonatomic, copy, nullable) NSArray<LCUpdaterTweakItem *> *additionalItems;
+@property (nonatomic, copy, nullable) void (^onSaved)(void);
+/// Called when the editor is dismissed either way (1.5.15): the import
+/// flow chains its restart prompt behind this, so cancelling the editor
+/// does not swallow the prompt. 1.5.16: also fires when the sheet is
+/// dismissed interactively (swipe down), via the presentation controller
+/// delegate — that path used to skip every callback.
+@property (nonatomic, copy, nullable) void (^onDismissed)(void);
+@end
+@interface LCUpdaterTweakManageViewController : UITableViewController
+- (instancetype)initWithItem:(LCUpdaterTweakItem *)item onChange:(void (^)(void))onChange;
+- (void)refreshFromDisk;
+@end
+@interface LCUpdaterTweaksViewController : UITableViewController <UIDocumentPickerDelegate>
+- (instancetype)initWithFolder:(nullable NSString *)relativeFolderPath;
+/// Unified GitHub import entry (Issue #30): prompt for a repo,
+/// or run detection/routing for an already-entered one. The
+/// Tweaks + menu, the Add Source sheet, and the Import-as-Tweak
+/// actions all lead here, so there is one flow to learn.
+- (void)importFromGitHubTapped;
+- (void)importFromGitHubRepo:(NSString *)repo;
+@end
+@interface LCUpdaterEmptyCell : UITableViewCell
+@property (nonatomic, strong) UIImageView *iconView;
+@property (nonatomic, strong) UILabel *titleLabel;
+@property (nonatomic, strong) UILabel *detailLabel;
+@property (nonatomic, strong) UIButton *actionButton;
+@property (nonatomic, copy) void (^actionHandler)(void);
+@property (nonatomic, strong) UIButton *secondaryActionButton;
+@property (nonatomic, copy) void (^secondaryActionHandler)(void);
+- (void)setSecondaryActionTitle:(NSString * _Nullable)title
+                        handler:(void (^ _Nullable)(void))handler;
+/// Opt-in per configuration, like the secondary action: configure
+/// hides it again so a reused cell never leaks the list (or its
+/// callback) into an unrelated empty state.
+- (void)setRecommendedSourcesVisible:(BOOL)visible
+                    onSourcesChanged:(void (^ _Nullable)(void))handler;
+@end
+@interface LCUpdaterConfirmInstallViewController : UIViewController <UIAdaptivePresentationControllerDelegate>
+@property (nonatomic, copy) NSString *appName;
+@property (nonatomic, copy, nullable) NSString *subtitle;
+@property (nonatomic, copy, nullable) NSString *fromVersion;
+@property (nonatomic, copy, nullable) NSString *toVersion;
+@property (nonatomic, copy, nullable) NSString *metaLine;
+@property (nonatomic, copy, nullable) NSString *ipaInfoLine;
+@property (nonatomic, assign) BOOL ipaInfoWarning;
+@property (nonatomic, assign) BOOL confirmBlocked;
+/// Pre-update backup status (app/tweak/self update): whether the
+/// current version is kept for rollback, or honestly that no
+/// backup exists. Nil for fresh installs and reinstalls.
+@property (nonatomic, copy, nullable) NSString *backupStatus;
+@property (nonatomic, assign) BOOL backupStatusWarning;
+@property (nonatomic, strong, nullable) NSAttributedString *notesText;
+/// Raw (untranslated) notes behind notesText; when set, the sheet
+/// auto-translates them like detail/full-notes do (key configured +
+/// language differs), replacing the excerpt in place.
+@property (nonatomic, copy, nullable) NSString *notesRawText;
+@property (nonatomic, copy, nullable) NSString *footnote;
+@property (nonatomic, copy) NSString *confirmTitle;
+@property (nonatomic, strong, nullable) UIImage *iconImage;
+@property (nonatomic, strong, nullable) NSURL *iconURL;
+@property (nonatomic, copy, nullable) NSString *placeholderSymbol;
+@property (nonatomic, copy, nullable) void (^onConfirm)(void);
+@property (nonatomic, copy, nullable) void (^onCancel)(void);
+/// Presentation never happened (host busy / failed): resolve as a
+/// cancel exactly once, clearing the handlers before onCancel runs so
+/// a re-entrant presentation attempt cannot fire it a second time.
+- (void)resolveAsCancelledWithoutPresentation;
+@end
+
+#define UIAlertController LCUpdaterCardAlertController
+#define UIAlertAction LCUpdaterCardAction
+NSString *LCFormatDate(NSDate *date);
+NSString *LCFormatDateTime(NSDate *date);
+NSString *LCFormatSize(NSNumber *size);
+UIButton *LCMakePillButton(NSString *title, LCPillStyle style);
+UIFont *LCScaledFont(CGFloat size, UIFontWeight weight);
+UIFont *LCScaledMono(CGFloat size, UIFontWeight weight);
+void LCSizeTableHeader(UITableView *tableView, UIView *header);
+UIBarButtonItem *LCSymbolBarItem(NSString *symbol, NSString *fallbackTitle, id target, SEL action);
+BOOL LCUpdaterBeginWaitingOperation(NSString *key, id alert);
+void LCUpdaterConfirmEnableDespiteConflicts(
+    UIViewController *host,
+    NSArray<LCUpdaterTweakConflict *> *conflicts,
+    void (^proceed)(void), void (^onCancel)(void));
+NSAttributedString *LCUpdaterConfirmNotesText(NSString *rawNotes);
+void LCUpdaterDismissWaitingAlert(UIViewController *alert,
+                                         void (^completion)(void));
+void LCUpdaterEndWaitingOperation(id alert);
+BOOL LCUpdaterIsNativeEmbedded(UIViewController *controller);
+NSString *LCUpdaterJoinSentences(NSString *first, NSString *second);
+void LCUpdaterLightHaptic(void);
+UIViewController *LCUpdaterMakeTweakDownloadCard(
+    NSString *title, NSString *version, NSString *status);
+UIViewController *LCUpdaterMakeWaitingCard(NSString *title, NSString *message);
+void LCUpdaterNotifyHaptic(BOOL success);
+BOOL LCUpdaterOperationGuardBusy(NSString *key);
+void LCUpdaterPresentConfirmSheet(UIViewController *host,
+                                         LCUpdaterConfirmInstallViewController *sheet);
+void LCUpdaterPresentResult(UIViewController *host,
+                                   UIViewController *result);
+void LCUpdaterPresentWaitingAlert(UIViewController *host,
+                                         UIViewController *alert,
+                                         void (^start)(void),
+                                         void (^onFailure)(void));
+void LCUpdaterPushChoice(UIViewController *host, NSString *title,
+                                NSArray<NSString *> *options,
+                                void (^onSelect)(NSInteger index));
+void LCUpdaterPushChoiceWhenFree(UIViewController *host,
+                                        NSString *title,
+                                        NSArray<NSString *> *options,
+                                        void (^onSelect)(NSInteger index));
+void LCUpdaterRefreshAfterSourceChange(void);
+BOOL LCUpdaterShowRestartPrompt(UIViewController *host, NSString *message);
+void LCUpdaterStyleManageCell(UITableViewCell *cell,
+                                     NSString *symbol,
+                                     UIColor *tint,
+                                     UIColor *titleColor);
+void LCUpdaterApplySolidSheetBackground(UIViewController *controller);
+void LCUpdaterArmWaitingAlert(UIViewController *alert);
+UIViewController *LCUpdaterPresentableHost(UIViewController *host);
+void LCUpdaterPresentResultWithHandlers(UIViewController *host,
+                                               UIViewController *result,
+                                               void (^onPresented)(void),
+                                               void (^onDrop)(void));
+NSString *LCUpdaterTweakSourceDescription(LCUpdaterTweakSource *source);
+UIImage *LCUpdaterTweakSymbol(LCUpdaterTweakItem *item);
+void LCUpdaterOpenTweakGitHubImport(UITabBarController *tabs,
+                                           NSString * _Nullable repo);
+NSArray<LCUpdaterTweakItem *> *LCUpdaterAllTweakItemsOnDisk(void);
