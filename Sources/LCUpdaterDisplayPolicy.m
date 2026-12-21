@@ -93,6 +93,18 @@ BOOL LCUpdaterNativeTabShouldReassertSelection(BOOL enabled,
         desireAge >= 0 && desireAge <= 1.5;
 }
 
+BOOL LCUpdaterNativeTabTitleIsKnown(NSString *title) {
+    if (![title isKindOfClass:[NSString class]] || title.length == 0) {
+        return NO;
+    }
+    NSArray<NSString *> *known = @[
+        @"sources", @"apps", @"my apps", @"tweaks", @"settings",
+        @"\u6e90", @"app", @"\u6a21\u5757", @"\u8bbe\u7f6e",
+        @"\u4f86\u6e90", @"\u88dc\u4e01", @"\u8a2d\u5b9a",
+    ];
+    return [known containsObject:title.lowercaseString];
+}
+
 BOOL LCUpdaterNativeTabStripBreakerTripped(NSArray<NSNumber *> *stripTimes,
                                            NSTimeInterval now) {
     NSUInteger recent = 0;
@@ -105,5 +117,5 @@ BOOL LCUpdaterNativeTabStripBreakerTripped(NSArray<NSNumber *> *stripTimes,
             recent++;
         }
     }
-    return recent >= 4;
+    return recent >= 12;
 }

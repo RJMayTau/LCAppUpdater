@@ -87,6 +87,14 @@ FOUNDATION_EXPORT BOOL LCUpdaterNativeTabShouldReassertSelection(
 /// strips inside the trailing ten seconds ending at `now`. The
 /// caller then gives up the native tab for the session and keeps
 /// the floating entry instead of add/strip fighting SwiftUI.
+/// Known LiveContainer tab titles in the languages LiveContainer
+/// ships (English + Simplified/Traditional Chinese observed on
+/// device). Host-bundle localization is checked separately by the
+/// caller; this set keeps detection working when the host bundle
+/// lookup returns the key/fallback instead of the shown title.
+FOUNDATION_EXPORT BOOL LCUpdaterNativeTabTitleIsKnown(
+    NSString * _Nullable title);
+
 FOUNDATION_EXPORT BOOL LCUpdaterNativeTabStripBreakerTripped(
     NSArray<NSNumber *> *stripTimes,
     NSTimeInterval now);

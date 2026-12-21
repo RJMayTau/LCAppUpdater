@@ -126,10 +126,20 @@ int main(void) {
 
     failures += !LCUpdaterNativeTabStripBreakerTripped(@[], 100) ? LCPass(@"strip breaker quiet with no strips") : LCFail(@"strip breaker quiet with no strips");
     failures += !LCUpdaterNativeTabStripBreakerTripped(@[@97, @98, @99], 100) ? LCPass(@"three strips in window do not trip breaker") : LCFail(@"three strips in window do not trip breaker");
-    failures += LCUpdaterNativeTabStripBreakerTripped(@[@97, @98, @99, @100], 100) ? LCPass(@"four strips in window trip breaker") : LCFail(@"four strips in window trip breaker");
+    failures += !LCUpdaterNativeTabStripBreakerTripped(@[@97, @98, @99, @100], 100) ? LCPass(@"four strips in window do not trip breaker") : LCFail(@"four strips in window do not trip breaker");
+    failures += LCUpdaterNativeTabStripBreakerTripped(@[@91,@92,@93,@94,@95,@96,@97,@98,@99,@100,@100,@100], 100) ? LCPass(@"twelve strips in window trip breaker") : LCFail(@"twelve strips in window trip breaker");
     failures += !LCUpdaterNativeTabStripBreakerTripped(@[@80, @85, @89, @100], 100) ? LCPass(@"strips spread beyond window do not trip breaker") : LCFail(@"strips spread beyond window do not trip breaker");
-    failures += LCUpdaterNativeTabStripBreakerTripped(@[@90, @95, @99, @100], 100) ? LCPass(@"strip at window edge still counts") : LCFail(@"strip at window edge still counts");
+    failures += LCUpdaterNativeTabStripBreakerTripped(@[@90,@91,@92,@93,@94,@95,@96,@97,@98,@99,@100,@100], 100) ? LCPass(@"strip at window edge still counts") : LCFail(@"strip at window edge still counts");
     failures += !LCUpdaterNativeTabStripBreakerTripped(@[@101, @102, @103, @104], 100) ? LCPass(@"future strip timestamps do not trip breaker") : LCFail(@"future strip timestamps do not trip breaker");
+
+    failures += LCUpdaterNativeTabTitleIsKnown(@"Sources") ? LCPass(@"english sources title known") : LCFail(@"english sources title known");
+    failures += LCUpdaterNativeTabTitleIsKnown(@"\u6e90") ? LCPass(@"chinese sources title known") : LCFail(@"chinese sources title known");
+    failures += LCUpdaterNativeTabTitleIsKnown(@"App") ? LCPass(@"app title known") : LCFail(@"app title known");
+    failures += LCUpdaterNativeTabTitleIsKnown(@"\u6a21\u5757") ? LCPass(@"chinese tweaks title known") : LCFail(@"chinese tweaks title known");
+    failures += LCUpdaterNativeTabTitleIsKnown(@"\u8bbe\u7f6e") ? LCPass(@"chinese settings title known") : LCFail(@"chinese settings title known");
+    failures += !LCUpdaterNativeTabTitleIsKnown(@"Update") ? LCPass(@"own tab title not host-known") : LCFail(@"own tab title not host-known");
+    failures += !LCUpdaterNativeTabTitleIsKnown(nil) ? LCPass(@"nil title not host-known") : LCFail(@"nil title not host-known");
+    failures += !LCUpdaterNativeTabTitleIsKnown(@"") ? LCPass(@"empty title not host-known") : LCFail(@"empty title not host-known");
 
     return failures == 0 ? 0 : 1;
 }
