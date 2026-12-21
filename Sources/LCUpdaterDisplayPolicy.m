@@ -147,15 +147,21 @@ NSInteger LCUpdaterNativeTabHostCandidateScore(
         if (viewControllerCount > 6) {
             return -1;
         }
-        return (structurallyValid ? 5000 : 4500) +
-            (NSInteger)knownTabCount * 100 - depthPenalty;
+        // Non-structural (off-window / sheet-embedded) ranks
+        // below every structural candidate, incl. the known=0
+        // fallback, so a stale bar holding our tab cannot beat
+        // the live host.
+        return structurallyValid
+            ? 5000 + (NSInteger)knownTabCount * 100 - depthPenalty
+            : 1500 + (NSInteger)knownTabCount * 10 - depthPenalty;
     }
     if (viewControllerCount > 5) {
         return -1;
     }
     if (knownTabCount >= 2) {
-        return (structurallyValid ? 4000 : 3500) +
-            (NSInteger)knownTabCount * 100 - depthPenalty;
+        return structurallyValid
+            ? 4000 + (NSInteger)knownTabCount * 100 - depthPenalty
+            : 1000 + (NSInteger)knownTabCount * 10 - depthPenalty;
     }
     if (!structurallyValid) {
         return -1; // fallback paths require full structure
@@ -187,7 +193,7 @@ BOOL LCUpdaterNativeTabStripBreakerTripped(NSArray<NSNumber *> *stripTimes,
             recent++;
         }
     }
-    return recent >= 12;
+    return recent >= 8;
 }
 
 NSTimeInterval LCUpdaterNativeTabBreakerRetryDelay(NSUInteger giveUpCount) {

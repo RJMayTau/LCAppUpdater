@@ -22982,6 +22982,7 @@ typedef NS_ENUM(NSInteger, LCUpdaterSourceManageRow) {
 @property (nonatomic, copy, nullable) NSString *lastNativeTabDiagSignature;
 @property (nonatomic, assign) NSTimeInterval lastNativeTabSetterDiagLog;
 @property (nonatomic, assign) NSTimeInterval lastNativeTabViewScanTime;
+@property (nonatomic, assign) NSTimeInterval lastNativeTabRerankTime;
 @property (nonatomic, strong, nullable) NSHashTable<UITabBarController *> *nativeViewScanCandidates;
 @property (nonatomic, assign) NSUInteger nativeTabGiveUpCount;
 @property (nonatomic, assign) NSTimeInterval nativeTabLastStripTime;
@@ -23529,7 +23530,20 @@ static void LCUpdaterInstallNativeTabSwizzle(void) {
         [_hostTabBarController.viewControllers
             containsObject:_nativeTabContainer] &&
         [self isStructurallyValidNativeHost:_hostTabBarController]) {
-        return _hostTabBarController;
+        // A title-unknown recorded host may be a secondary bar
+        // adopted first by the setter; re-rank at most every 5s
+        // so a later-appearing identified host can win.
+        NSUInteger recordedKnown = [self
+            knownTopLevelHostTabCountForControllers:
+                _hostTabBarController.viewControllers
+            items:_hostTabBarController.tabBar.items];
+        NSTimeInterval rerankNow =
+            [NSDate timeIntervalSinceReferenceDate];
+        if (recordedKnown >= 2 ||
+            rerankNow - _lastNativeTabRerankTime < 5.0) {
+            return _hostTabBarController;
+        }
+        _lastNativeTabRerankTime = rerankNow;
     }
     NSMutableArray<UIWindow *> *windows = [NSMutableArray array];
     for (UIWindow *window in scene.windows) {
@@ -23620,6 +23634,12 @@ static void LCUpdaterInstallNativeTabSwizzle(void) {
              tabs.view.window.windowLevel != UIWindowLevelNormal ||
              tabs.view.window.windowScene != scene)) {
             excluded = YES;
+        }
+        if (!excluded && tabs.isViewLoaded && tabs.view.window &&
+            tabs.view.window.rootViewController.isViewLoaded &&
+            ![tabs.view isDescendantOfView:
+                tabs.view.window.rootViewController.view]) {
+            excluded = YES; // sheet-embedded, presenter not in chain
         }
         BOOL containsOurs = _nativeTabContainer &&
             [tabs.viewControllers containsObject:_nativeTabContainer];
@@ -23818,6 +23838,36 @@ static void LCUpdaterInstallNativeTabSwizzle(void) {
         _hostTabBarController != previousHost) {
         [self removeNativeTabFromHost:_hostTabBarController];
         [self detachNativeTabTapObserver:_hostTabBarController];
+    }
+    if (_nativeTabContainer && _nativeTabWasPresent &&
+        tabs == _hostTabBarController) {
+        // Setter re-add = host stripped us; count it so a
+        // rebuild loop trips the breaker instead of fighting
+        // invisibly (sync never sees the strip).
+        NSTimeInterval stripNow =
+            [NSDate timeIntervalSinceReferenceDate];
+        if (!_nativeStripTimes) {
+            _nativeStripTimes = [NSMutableArray array];
+        }
+        _nativeTabLastStripTime = stripNow;
+        [_nativeStripTimes addObject:@(stripNow)];
+        while (_nativeStripTimes.count > 0 &&
+               stripNow -
+                   _nativeStripTimes.firstObject.doubleValue > 10.0) {
+            [_nativeStripTimes removeObjectAtIndex:0];
+        }
+        if (LCUpdaterNativeTabStripBreakerTripped(_nativeStripTimes,
+                                                  stripNow)) {
+            _nativeTabGivenUp = YES;
+            _nativeTabGiveUpCount++;
+            _nativeTabGivenUpUntil = stripNow +
+                LCUpdaterNativeTabBreakerRetryDelay(
+                    _nativeTabGiveUpCount);
+            LCUpdaterLog(@"Native tab breaker tripped in setter, "
+                         @"retry in %.0fs",
+                         _nativeTabGivenUpUntil - stripNow);
+            return nil;
+        }
     }
     BOOL freshContainer = !_nativeTabContainer;
     if (freshContainer) {

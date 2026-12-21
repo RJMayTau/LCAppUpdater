@@ -16,22 +16,22 @@ Chinese, kept in the language they were originally written in.
   SwiftUI tab titles are unreadable. Throttled diagnostics now
   log candidate counts, known-title counts, tab counts and
   tab-bar item titles so a remaining failure is diagnosable
-  from the exported log. Device verification pending.
+  from the exported log. Strip breaker is 8 strips/10s. Device verification pending.
 - **1.5.25-beta.8**：beta.7 真机仍无第五个标签后，扩大原生
   标签宿主识别：候选也经视图层级（tab bar 响应链）与当前
   hosting controller 查找；结构合法的 2-4 标签宿主栏即使
   SwiftUI 标签标题读不到也接受。限流诊断日志记录候选数、
   已知标题数、标签数与 tabBar item 标题，剩余失败可从
-  导出日志定位。真机验证待确认。
+  导出日志定位。熔断为 10 秒内 8 次。真机验证待确认。
 
-- **1.5.25-beta.7** — EN: Native Tab actually appears: host
+- **1.5.25-beta.7** — EN: Native Tab host detection (device: still no tab): host
   detection now reads child-controller titles and the shipped
   English/Chinese tab titles (not only tab-bar item titles),
   our tab is appended inside the host's viewControllers setter
   so a SwiftUI reset cannot strip it, and the strip breaker
   retries with 30-240s backoff instead of giving up for the
   session.
-- **1.5.25-beta.7**：原生标签页真正出现：宿主识别改读子控制器
+- **1.5.25-beta.7**：原生标签宿主识别（真机仍未出现）：宿主识别改读子控制器
   标题与中英文标签名（不再只看 tabBar item 标题），在宿主
   viewControllers setter 内追加我们的标签，SwiftUI 重置剥不掉；
   熔断改为 30-240 秒退避重试，不再本会话放弃。

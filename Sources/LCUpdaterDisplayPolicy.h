@@ -116,7 +116,7 @@ FOUNDATION_EXPORT NSUInteger LCUpdaterNativeTabKnownTopLevelTabCount(
 /// sync keeps managing the bar our tab actually sits in. A
 /// title-identified candidate that is momentarily not structural
 /// (view not yet in the window during a SwiftUI rebuild) still
-/// ranks, below its structural self; `excluded` candidates (a
+/// ranks, below every structural candidate; `excluded` candidates (a
 /// presented ancestor, or a loaded view in a hidden / non-normal
 /// / other-scene window) never rank at all.
 FOUNDATION_EXPORT NSInteger LCUpdaterNativeTabHostCandidateScore(
@@ -130,7 +130,7 @@ FOUNDATION_EXPORT NSInteger LCUpdaterNativeTabHostCandidateScore(
 
 /// Circuit breaker for a host that keeps stripping our tab: YES
 /// when `stripTimes` (reference-date seconds) holds at least
-/// twelve strips inside the trailing ten seconds ending at
+/// eight strips inside the trailing ten seconds ending at
 /// `now`. The caller then pauses the native tab (floating entry
 /// only) and retries after LCUpdaterNativeTabBreakerRetryDelay
 /// instead of add/strip fighting SwiftUI or giving up for the

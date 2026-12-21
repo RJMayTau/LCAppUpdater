@@ -124,13 +124,15 @@ int main(void) {
     failures += !LCUpdaterNativeTabShouldReassertSelection(YES, YES, NO, NO, 0.2) ? LCPass(@"native tab untapped selection is not forced") : LCFail(@"native tab untapped selection is not forced");
     failures += !LCUpdaterNativeTabShouldReassertSelection(NO, YES, YES, NO, 0.2) ? LCPass(@"native tab off never reasserts") : LCFail(@"native tab off never reasserts");
 
+    failures += LCUpdaterNativeTabHostCandidateScore(0,4,4,NO,NO,YES,0) < LCUpdaterNativeTabHostCandidateScore(0,4,4,YES,NO,NO,0) ? LCPass(@"stale ours below structural fallback") : LCFail(@"stale ours below structural fallback");
+    failures += LCUpdaterNativeTabHostCandidateScore(4,4,4,NO,NO,NO,0) < LCUpdaterNativeTabHostCandidateScore(0,4,4,YES,NO,NO,0) ? LCPass(@"nonstructural identified below structural fallback") : LCFail(@"nonstructural identified below structural fallback");
     failures += !LCUpdaterNativeTabStripBreakerTripped(@[], 100) ? LCPass(@"strip breaker quiet with no strips") : LCFail(@"strip breaker quiet with no strips");
     failures += !LCUpdaterNativeTabStripBreakerTripped(@[@97, @98, @99], 100) ? LCPass(@"three strips in window do not trip breaker") : LCFail(@"three strips in window do not trip breaker");
     failures += !LCUpdaterNativeTabStripBreakerTripped(@[@97, @98, @99, @100], 100) ? LCPass(@"four strips in window do not trip breaker") : LCFail(@"four strips in window do not trip breaker");
-    failures += LCUpdaterNativeTabStripBreakerTripped(@[@91,@92,@93,@94,@95,@96,@97,@98,@99,@100,@100,@100], 100) ? LCPass(@"twelve strips in window trip breaker") : LCFail(@"twelve strips in window trip breaker");
-    failures += !LCUpdaterNativeTabStripBreakerTripped(@[@80, @85, @89, @100], 100) ? LCPass(@"strips spread beyond window do not trip breaker") : LCFail(@"strips spread beyond window do not trip breaker");
-    failures += LCUpdaterNativeTabStripBreakerTripped(@[@90,@91,@92,@93,@94,@95,@96,@97,@98,@99,@100,@100], 100) ? LCPass(@"strip at window edge still counts") : LCFail(@"strip at window edge still counts");
-    failures += !LCUpdaterNativeTabStripBreakerTripped(@[@101, @102, @103, @104], 100) ? LCPass(@"future strip timestamps do not trip breaker") : LCFail(@"future strip timestamps do not trip breaker");
+    failures += LCUpdaterNativeTabStripBreakerTripped(@[@93,@94,@95,@96,@97,@98,@99,@100], 100) ? LCPass(@"eight strips in window trip breaker") : LCFail(@"eight strips in window trip breaker");
+    failures += !LCUpdaterNativeTabStripBreakerTripped(@[@80,@82,@84,@86,@88,@89,@100,@100], 100) ? LCPass(@"strips spread beyond window do not trip breaker") : LCFail(@"strips spread beyond window do not trip breaker");
+    failures += LCUpdaterNativeTabStripBreakerTripped(@[@90,@95,@96,@97,@98,@99,@100,@100], 100) ? LCPass(@"strip at window edge still counts") : LCFail(@"strip at window edge still counts");
+    failures += !LCUpdaterNativeTabStripBreakerTripped(@[@101,@102,@103,@104,@105,@106,@107,@108], 100) ? LCPass(@"future strip timestamps do not trip breaker") : LCFail(@"future strip timestamps do not trip breaker");
 
     failures += LCUpdaterNativeTabTitleIsKnown(@"Sources") ? LCPass(@"english sources title known") : LCFail(@"english sources title known");
     failures += LCUpdaterNativeTabTitleIsKnown(@"\u6e90") ? LCPass(@"chinese sources title known") : LCFail(@"chinese sources title known");
