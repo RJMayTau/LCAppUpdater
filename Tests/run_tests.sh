@@ -138,8 +138,15 @@ ALIAS_OUT="${TMPDIR:-/tmp}/lcappupdater-release-alias-tests"
 CURRENT="LCUpdaterReleaseAliasPolicy"
 xcrun clang -fobjc-arc -framework Foundation -I "$ROOT/Sources" \
   "$ROOT/Sources/LCUpdaterReleaseAliasPolicy.m" \
-  "$ROOT/Tests/LCUpdaterReleaseAliasPolicyTests.m" -o "$ALIAS_OUT"
-"$ALIAS_OUT"
+  "$ROOT/Tests/LCUpdaterReleaseAliasPolicyTests.m" -o "$ALIAS_OUT" \
+  2>/tmp/lc-alias-compile.log || {
+    grep -m 5 "error:" /tmp/lc-alias-compile.log | sed 's/^/::error::/'
+    exit 1
+  }
+"$ALIAS_OUT" 2>/tmp/lc-alias-run.log || {
+  grep -m 5 "FAIL" /tmp/lc-alias-run.log | sed 's/^/::error::/'
+  exit 1
+}
 
 "$TARGET_POLICY_OUT"
 
