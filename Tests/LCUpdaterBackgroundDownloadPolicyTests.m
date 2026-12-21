@@ -3,7 +3,7 @@
 #import "LCUpdaterBackgroundDownloadPolicy.h"
 static int failures = 0;
 #define CHECK(cond, name) do { if (!(cond)) { failures++; \
-    fprintf(stderr,"::error::FAIL %s\n", name); } } while (0)
+    printf("::error::FAIL %s\n", name); } } while (0)
 int main(void) {
     @autoreleasepool {
         CHECK(LCUpdaterShouldNotifyDownloadOutcome(YES, LCUpdaterDownloadOutcomeSucceeded), "bg success notifies");

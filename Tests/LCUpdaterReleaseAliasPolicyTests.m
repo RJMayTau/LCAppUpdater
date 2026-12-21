@@ -1,7 +1,7 @@
 #import <Foundation/Foundation.h>
 #import "LCUpdaterReleaseAliasPolicy.h"
 static int failures=0;
-static void Expect(BOOL c, NSString *m){ if(!c){ failures++; NSLog(@"FAIL %@",m); fprintf(stderr,"::error::FAIL %s\n",m.UTF8String);} }
+static void Expect(BOOL c, NSString *m){ if(!c){ failures++; NSLog(@"FAIL %@",m); printf("::error::FAIL %s\n",m.UTF8String);} }
 int main(void){ @autoreleasepool{
   NSTimeInterval now=1000000;
   NSString *assetA=@"https://github.com/owner/repo/releases/download/v1.2.7/App-A.ipa";
