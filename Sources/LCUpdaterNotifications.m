@@ -580,6 +580,7 @@ static NSArray<NSString *> *LCUpdaterOrdinarySeenIdentifiers(void) {
 static void LCUpdaterStoreOrdinarySeenIdentifiers(
     NSArray<NSString *> *identifiers) {
     NSUserDefaults *defaults = [NSUserDefaults standardUserDefaults];
+    if (identifiers.count > 500) { identifiers = [identifiers subarrayWithRange:NSMakeRange(identifiers.count - 500, 500)]; }
     if (identifiers.count) {
         [defaults setObject:identifiers
                      forKey:kLastNotifiedFingerprintKey];
@@ -619,6 +620,7 @@ static void LCUpdaterRecordFollowNotifiedIdentifier(
         [LCUpdaterFollowNotifiedIdentifiers() mutableCopy];
     if (![identifiers containsObject:identifier]) {
         [identifiers addObject:identifier];
+        while (identifiers.count > 500) { [identifiers removeObjectAtIndex:0]; }
         [[NSUserDefaults standardUserDefaults] setObject:identifiers
             forKey:kFollowNotifiedIdentifiersKey];
     }

@@ -286,3 +286,6 @@ sh Tests/run_tests.sh    # 运行单元测试
 
 [MIT](LICENSE)。本项目为个人作品，公开主要用于备份与记录；使用前请自行
 备份数据并评估风险。
+
+
+> Note: the bundled XOR keystream for encrypted sources is obfuscation, not encryption. Default sources are trusted upstream JSON without content signatures. This branch is a preview (beta) line; stable releases are tagged separately.

@@ -352,3 +352,6 @@ Version history and release notes: [CHANGELOG.md](CHANGELOG.md).
 
 [MIT](LICENSE). This is a personal project shared for backup and reference;
 use at your own risk, and back up your data first.
+
+
+> Note: the bundled XOR keystream for encrypted sources is obfuscation, not encryption. Default sources are trusted upstream JSON without content signatures. This branch is a preview (beta) line; stable releases are tagged separately.

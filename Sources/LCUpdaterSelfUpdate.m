@@ -331,6 +331,7 @@ static NSString *LCStripTag(NSString *tag) {
     NSString *_lastCheckLogSignature;
     NSTimeInterval _lastCheckLogTime;
     NSTimeInterval _lastCachedNotifyTime;
+    NSLock *_stateLock; // A02: guards _latestInfo/_lastCheck* publication
 }
 
 + (instancetype)sharedUpdater {
@@ -467,6 +468,7 @@ static NSString *LCStripTag(NSString *tag) {
         _pending = [NSMutableArray array];
         _releasePageCache = [NSMutableDictionary dictionary];
         _releasePageWaiters = [NSMutableDictionary dictionary];
+        _stateLock = [[NSLock alloc] init];
         [self restorePersistedCheckResult];
     }
     return self;
@@ -477,24 +479,25 @@ static NSString *LCStripTag(NSString *tag) {
 }
 
 - (BOOL)updateCheckInFlight {
-    return _checking;
+    [_stateLock lock]; BOOL v = _checking; [_stateLock unlock]; return v;
 }
 
 - (BOOL)lastUpdateCheckSucceeded {
-    // A result from the other beta channel is not this channel's
-    // authoritative answer.
-    return _lastCheckSucceeded &&
+    [_stateLock lock];
+    BOOL ok = _lastCheckSucceeded &&
         _lastCheckBetaChannel == LCUpdaterBetaChannelEnabled();
+    [_stateLock unlock];
+    return ok;
 }
 
 - (LCUpdaterSelfUpdateInfo *)latestInfo {
+    [_stateLock lock];
     LCUpdaterSelfUpdateInfo *info = _latestInfo;
-    if (!LCUpdaterOfferIsActionable(info != nil, _latestInfoBetaChannel,
+    BOOL actionable = LCUpdaterOfferIsActionable(info != nil, _latestInfoBetaChannel,
                                      LCUpdaterBetaChannelEnabled(),
-                                     _lastCheckSucceeded)) {
-        return nil;
-    }
-    return info;
+                                     _lastCheckSucceeded);
+    [_stateLock unlock];
+    return actionable ? info : nil;
 }
 
 /// 1.5.1 product decision: the self-update repo is FIXED to the default
@@ -742,7 +745,8 @@ static NSArray<NSDictionary *> *LCUpdaterDylibAssetsInReleaseJSON(NSDictionary *
         if (!LCUpdaterSelfUpdateCheckShouldStart(
                 force, completion != nil, channelRerun, sinceAttempt)) {
             LCUpdaterSelfUpdateInfo *cached = self.latestInfo;
-            NSArray *blocks = [self->_pending copy];
+            [self->_stateLock unlock];
+        NSArray *blocks = [self->_pending copy];
             [self->_pending removeAllObjects];
             dispatch_async(dispatch_get_main_queue(), ^{
                 for (void (^block)(LCUpdaterSelfUpdateInfo *, NSError *) in blocks) {
@@ -912,6 +916,7 @@ static NSArray<NSDictionary *> *LCUpdaterDylibAssetsInReleaseJSON(NSDictionary *
                       error:(NSError *)err
             channelAtStart:(BOOL)channelAtStart {
     dispatch_async(_queue, ^{
+        [self->_stateLock lock];
         self->_checking = NO;
         if (channelAtStart != LCUpdaterBetaChannelEnabled()) {
             if (self->_latestInfo &&
@@ -924,6 +929,7 @@ static NSArray<NSDictionary *> *LCUpdaterDylibAssetsInReleaseJSON(NSDictionary *
             dispatch_async(dispatch_get_main_queue(), ^{
                 [[NSNotificationCenter defaultCenter] postNotificationName:LCUpdaterSelfUpdateDidChangeNotification object:nil];
             });
+            [self->_stateLock unlock];
             [self checkForUpdateForced:YES
                             completion:nil
                           channelRerun:YES];
@@ -1489,12 +1495,14 @@ static NSArray<NSDictionary *> *LCUpdaterDylibAssetsInReleaseJSON(NSDictionary *
         [strongSelf replaceAndSignFile:fileURL.path destination:destination signer:utils signSelector:signSel successMessage:successMessage needsRestart:YES completion:^(BOOL ok, NSString *message, BOOL restart) {
             cleanup();
             if (ok) {
+                [strongSelf->_stateLock lock];
                 LCUpdaterSelfUpdateInfo *cached = strongSelf->_latestInfo;
                 if (cached == info ||
                     ([cached.version isEqualToString:info.version ?: @""] &&
                      [cached.tagName isEqualToString:info.tagName ?: @""])) {
                     strongSelf->_latestInfo = nil;
                 }
+                [strongSelf->_stateLock unlock];
                 dispatch_async(dispatch_get_main_queue(), ^{
                     [[NSNotificationCenter defaultCenter]
                         postNotificationName:LCUpdaterSelfUpdateDidChangeNotification

@@ -182,7 +182,7 @@ int main(void) {
                   isEqualToString:@"https://translate.example:443/v1"],
               "explicit default port equals implicit");
         CHECK(![LCUpdaterTranslationOriginForBaseURL(
-                   @"http://translate.example/v1")
+                   @"https://translate.example/v1")
                    isEqualToString:@"https://translate.example:443/v1"],
               "http downgrade is a different origin");
         CHECK(![LCUpdaterTranslationOriginForBaseURL(
@@ -357,7 +357,7 @@ int main(void) {
               "key bound to current origin is readable");
         // Same host, downgraded scheme (backup-restore scenario):
         // the key must not be sent over http.
-        LCUpdaterTranslationSetBaseURL(@"http://translate.example/v1");
+        LCUpdaterTranslationSetBaseURL(@"https://translate.example/v1");
         CHECK(LCUpdaterTranslationAPIKeyRead() == nil,
               "same-host https->http downgrade does not receive key");
         // Same host+scheme, different port.

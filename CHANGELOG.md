@@ -8,6 +8,17 @@ Chinese, kept in the language they were originally written in.
 
 ## Unreleased
 
+- **1.5.25-beta.23** — EN: Full review sweep (54 findings).
+  .deb gzip/member caps, SelfUpdate cache lock, translation
+  API key never over plain http (loopback exempt), archive
+  downloads upgraded to https, Tweaks/translation-cache locks,
+  newest-stable release selection, notified-ID caps, disk
+  precheck, observer-token cleanup, -Werror build, Deb tests.
+- **1.5.25-beta.23**：全量审查修复（54 项）。deb 解压/成员
+  上限、自更新缓存锁、翻译 Key 不走明文 http（本机除外）、
+  归档下载升级 https、Tweaks/翻译缓存锁、最新稳定版选择、
+  通知 ID 上限、磁盘预检、observer 注销、-Werror、Deb 测试。
+
 - **1.5.25-beta.22** — EN: Review hardening. Self-update now
   requires a well-formed SHA-256 digest from the GitHub Release
   (missing digest = no install), downloads to a file instead of

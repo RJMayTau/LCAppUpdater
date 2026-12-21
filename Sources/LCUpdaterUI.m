@@ -49,6 +49,12 @@ void LCUpdaterPushChoiceWhenFree(UIViewController *host,
 /// dylib still builds against older SDKs. Call after the sheet's
 /// detents are assigned so per-detent effects are covered too.
 void LCUpdaterForceRedrawView(UIView *view);
+@interface LCUpdaterObserverTokenHolder : NSObject
+@property (nonatomic, strong) id token;
+@end
+@implementation LCUpdaterObserverTokenHolder
+- (void)dealloc { if (_token) { [[NSNotificationCenter defaultCenter] removeObserver:_token]; } }
+@end
 void LCUpdaterApplySolidSheetBackground(UIViewController *controller) {
     if (!controller) {
         return;
@@ -77,8 +83,10 @@ void LCUpdaterApplySolidSheetBackground(UIViewController *controller) {
                             LCUpdaterForceRedrawView(strong.view);
                         }
                     }];
+        LCUpdaterObserverTokenHolder *holder = [[LCUpdaterObserverTokenHolder alloc] init];
+        holder.token = token;
         objc_setAssociatedObject(controller, kForegroundRedrawKey,
-                                 token, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+                                 holder, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
     UISheetPresentationController *sheet =
         controller.sheetPresentationController;
@@ -327,6 +335,7 @@ NSString *LCUpdaterEntryModeLabel(LCUpdaterEntryMode mode) {
         selector:@selector(keyboardFrameChanged:)
             name:UIKeyboardWillChangeFrameNotification object:nil];
 }
+- (void)dealloc { [[NSNotificationCenter defaultCenter] removeObserver:self]; }
 - (void)keyboardFrameChanged:(NSNotification *)note {
     CGRect frame = [note.userInfo[UIKeyboardFrameEndUserInfoKey] CGRectValue];
     CGFloat overlap = MAX(0, CGRectGetMaxY(self.view.bounds) -

@@ -25,12 +25,24 @@ run_test() {
   # Prefix each file with $ROOT via positional rotation (paths may contain spaces).
   count=$#
   while [ "$count" -gt 0 ]; do set -- "$@" "$ROOT/$1"; shift; count=$((count - 1)); done
-  # shellcheck disable=SC2086
-  xcrun clang -Wall -Wextra -fobjc-arc -framework Foundation -I "$ROOT/Sources" $flags "$@" -o "$out"
+  # D10: no unquoted $flags expansion; whitelist known flag sets.
+  case "$flags" in
+    "") set -- -framework Foundation "$@" ;;
+    "-framework CoreGraphics") set -- -framework Foundation -framework CoreGraphics "$@" ;;
+    "-framework Security") set -- -framework Foundation -framework Security "$@" ;;
+    "-lz") set -- -framework Foundation -lz "$@" ;;
+    *) echo "unknown test flags: $flags" >&2; exit 1 ;;
+  esac
+  xcrun clang -Wall -Wextra -Werror -fobjc-arc -I "$ROOT/Sources" "$@" -o "$out"
   CURRENT="$CURRENT run"
   "$out"
 }
 
+# D11: policy tests must stay Foundation-only (no UIKit imports).
+if grep -l "UIKit" "$ROOT"/Tests/*.m >/dev/null 2>&1; then
+  echo "UIKit import in host tests" >&2; exit 1
+fi
+run_test LCUpdaterDeb "-lz" Sources/LCUpdaterDeb.m Sources/LCUpdaterLocalization.m Tests/LCUpdaterDebTests.m
 run_test LCUpdaterMachO "" Sources/LCUpdaterMachO.m Tests/LCUpdaterMachOTests.m
 run_test LCUpdaterReleaseSelection "" Sources/LCUpdaterVersionOrder.m Sources/LCUpdaterReleaseSelection.m Tests/LCUpdaterReleaseSelectionTests.m
 run_test LCUpdaterArchivePolicy "" Sources/LCUpdaterVersionOrder.m Sources/LCUpdaterArchivePolicy.m Tests/LCUpdaterArchivePolicyTests.m

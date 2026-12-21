@@ -167,6 +167,7 @@ static void LCTweakTryPatchRPath(NSString *path) {
     // until a real check in this launch replaces them.
     NSArray<NSString *> *_restoredTweakUpdateIdentifiers;
     BOOL _restoredTweakCheckResultLoaded;
+    NSRecursiveLock *_sharedStateLock; // B01
 }
 
 static NSString * const kLastTweakCheckResultKey =
@@ -259,6 +260,18 @@ static NSString * const kLastTweakCheckResultKey =
     return instance;
 }
 
+- (NSRecursiveLock *)sharedStateLock {
+    @synchronized (self) {
+        if (!_sharedStateLock) { _sharedStateLock = [[NSRecursiveLock alloc] init]; }
+        return _sharedStateLock;
+    }
+}
+- (NSDictionary<NSString *, LCUpdaterTweakUpdateInfo *> *)sharedUpdateResultsSnapshot {
+    [[self sharedStateLock] lock];
+    NSDictionary *copy = [self.sharedUpdateResults copy];
+    [[self sharedStateLock] unlock];
+    return copy;
+}
 - (NSMutableDictionary<NSString *, LCUpdaterTweakUpdateInfo *> *)sharedUpdateResults {
     if (!_sharedUpdateResults) {
         _sharedUpdateResults = [NSMutableDictionary dictionary];
@@ -371,15 +384,19 @@ static NSString * const kLastTweakCheckResultKey =
 }
 
 - (void)pinUpdateResult:(LCUpdaterTweakUpdateInfo *)info {
+    [[self sharedStateLock] lock];
     if (info) {
         [[self pinnedUpdateResults] addObject:info];
     }
+    [[self sharedStateLock] unlock];
 }
 
 - (void)unpinUpdateResult:(LCUpdaterTweakUpdateInfo *)info {
+    [[self sharedStateLock] lock];
     if (info) {
         [[self pinnedUpdateResults] removeObject:info];
     }
+    [[self sharedStateLock] unlock];
 }
 
 /// Removes the cached results for a path — and, for folders, every
@@ -395,6 +412,7 @@ static NSString * const kLastTweakCheckResultKey =
     if (!relativePath.length) {
         return;
     }
+    [[self sharedStateLock] lock];
     NSString *childPrefix = [relativePath stringByAppendingString:@"/"];
     NSMutableArray<NSString *> *keys = [NSMutableArray array];
     for (NSString *key in self.sharedUpdateResults) {
@@ -409,6 +427,7 @@ static NSString * const kLastTweakCheckResultKey =
         }
         [self.sharedUpdateResults removeObjectForKey:key];
     }
+    [[self sharedStateLock] unlock];
     if (notify && keys.count) {
         [[NSNotificationCenter defaultCenter]
             postNotificationName:LCUpdaterTweakUpdatesDidChangeNotification object:nil];
@@ -423,7 +442,9 @@ static NSString * const kLastTweakCheckResultKey =
         return;
     }
     [self discardCachedUpdateResultsForRelativePath:relativePath notify:NO];
+    [[self sharedStateLock] lock];
     self.sharedUpdateResults[relativePath] = info;
+    [[self sharedStateLock] unlock];
     [[NSNotificationCenter defaultCenter]
         postNotificationName:LCUpdaterTweakUpdatesDidChangeNotification object:nil];
 }

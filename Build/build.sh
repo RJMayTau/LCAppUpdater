@@ -27,7 +27,7 @@ fi
 
 mkdir -p "$(dirname "$OUT")"
 
-if ! xcrun clang -Wall -Wextra \
+if ! xcrun clang -Wall -Wextra -Werror -fstack-protector-strong \
   -arch arm64 \
   -isysroot "$SDK" \
   -miphoneos-version-min=15.0 \
@@ -57,6 +57,10 @@ if [ -s "$LOG" ]; then
   cat "$LOG" >&2
 fi
 
+# D12: checksum sidecar next to the dylib.
+if command -v shasum >/dev/null 2>&1; then
+  (cd "$(dirname "$OUT")" && shasum -a 256 "$(basename "$OUT")" > "$(basename "$OUT").sha256")
+fi
 echo "Built $OUT"
 file "$OUT"
 xcrun lipo -info "$OUT"

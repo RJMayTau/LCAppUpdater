@@ -96,8 +96,8 @@ static NSURL *LCValidatedBaseURL(NSString *baseURL) {
     }
     NSURL *url = [NSURL URLWithString:base];
     NSString *scheme = url.scheme.lowercaseString;
-    if (!url || !([scheme isEqualToString:@"https"] ||
-                  [scheme isEqualToString:@"http"]) ||
+    BOOL loopback = [url.host.lowercaseString isEqualToString:@"localhost"] || [url.host isEqualToString:@"127.0.0.1"] || [url.host isEqualToString:@"::1"];
+    if (!url || !([scheme isEqualToString:@"https"] || ([scheme isEqualToString:@"http"] && loopback)) ||
         !url.host.length || url.user.length || url.password.length ||
         url.query.length || url.fragment.length) {
         return nil;
@@ -774,7 +774,8 @@ static NSURL *LCCacheFileURL(void) {
         @"LCAppUpdaterTranslationCache.v2.json"];
 }
 
-static NSMutableDictionary<NSString *, NSString *> *LCLoadCache(void) {
+static NSLock *LCTranslationCacheLock(void) { static NSLock *lock; static dispatch_once_t once; dispatch_once(&once, ^{ lock = [[NSLock alloc] init]; }); return lock; }
+static NSMutableDictionary<NSString *, NSString *> *LCLoadCacheLocked(void) {
     NSData *data = [NSData dataWithContentsOfURL:LCCacheFileURL()];
     id parsed = data ? [NSJSONSerialization JSONObjectWithData:data
                                                         options:0 error:nil] : nil;
@@ -794,7 +795,7 @@ static NSMutableDictionary<NSString *, NSString *> *LCLoadCache(void) {
     return cache;
 }
 
-static void LCSaveCache(NSDictionary<NSString *, NSString *> *cache) {
+static void LCSaveCacheLocked(NSDictionary<NSString *, NSString *> *cache) {
     NSData *data = [NSJSONSerialization dataWithJSONObject:cache
                                                    options:0 error:nil];
     [data writeToURL:LCCacheFileURL() atomically:YES];
@@ -810,10 +811,14 @@ NSString *LCUpdaterTranslationCached(NSString *text, NSString *targetLanguage) {
     }
     NSString *key = LCUpdaterTranslationCacheKey(
         text, LCUpdaterTranslationProvider(), model, targetLanguage);
-    return LCTrimmed(LCLoadCache()[key]);
+    [LCTranslationCacheLock() lock];
+    NSString *hit = LCTrimmed(LCLoadCacheLocked()[key]);
+    [LCTranslationCacheLock() unlock];
+    return hit;
 }
 
 void LCUpdaterTranslationClearCache(void) {
+    [LCTranslationCacheLock() lock];
     NSFileManager *files = [NSFileManager defaultManager];
     [files removeItemAtURL:LCCacheFileURL() error:nil];
     // Also drop the unreachable pre-v2 cache file if present.
@@ -821,18 +826,21 @@ void LCUpdaterTranslationClearCache(void) {
                                   inDomains:NSUserDomainMask].firstObject;
     [files removeItemAtURL:[caches URLByAppendingPathComponent:
         @"LCAppUpdaterTranslationCache.json"] error:nil];
+    [LCTranslationCacheLock() unlock];
 }
 
 static void LCStoreTranslation(NSString *text, NSString *targetLanguage,
                                NSString *provider, NSString *model,
                                NSString *translated) {
-    NSMutableDictionary *cache = LCLoadCache();
+    [LCTranslationCacheLock() lock];
+    NSMutableDictionary *cache = LCLoadCacheLocked();
     cache[LCUpdaterTranslationCacheKey(text, provider, model,
                                        targetLanguage)] = translated;
     while (cache.count > kCacheLimit) {
         [cache removeObjectForKey:cache.allKeys.firstObject];
     }
-    LCSaveCache(cache);
+    LCSaveCacheLocked(cache);
+    [LCTranslationCacheLock() unlock];
 }
 
 #pragma mark - Translate
@@ -1022,8 +1030,10 @@ void LCUpdaterTranslateText(NSString *text, NSString *targetLanguage,
         finish(nil, LCLocalized(@"No model configured"));
         return;
     }
-    NSString *cached = LCTrimmed(LCLoadCache()[
+    [LCTranslationCacheLock() lock];
+    NSString *cached = LCTrimmed(LCLoadCacheLocked()[
         LCUpdaterTranslationCacheKey(text, provider, model, targetLanguage)]);
+    [LCTranslationCacheLock() unlock];
     if (cached) {
         finish(cached, nil);
         return;

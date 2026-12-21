@@ -25,11 +25,18 @@ static NSString *LCRSString(id value) {
 }
 
 static BOOL LCRSBool(id value) {
-    return [value respondsToSelector:@selector(boolValue)] ? [value boolValue] : NO;
+    // A04: only NSNumber/NSString booleans; malformed types are NO,
+    // except draft handling in LCRSIsRelease treats non-bool draft as draft.
+    if ([value isKindOfClass:[NSNumber class]]) { return [value boolValue]; }
+    if ([value isKindOfClass:[NSString class]]) { return [value boolValue]; }
+    return NO;
 }
 
 static BOOL LCRSIsRelease(NSDictionary *release) {
-    return [release isKindOfClass:[NSDictionary class]] && !LCRSBool(release[@"draft"]);
+    if (![release isKindOfClass:[NSDictionary class]]) { return NO; }
+    id draft = release[@"draft"];
+    if (draft && ![draft isKindOfClass:[NSNumber class]] && ![draft isKindOfClass:[NSString class]]) { return NO; }
+    return !LCRSBool(draft);
 }
 
 static NSArray<NSDictionary *> *LCRSDylibAssetsInRelease(NSDictionary *release) {
@@ -96,6 +103,11 @@ static NSDictionary * _Nullable LCRSAssetNamed(NSDictionary *release,
                                   name, caseInsensitive);
 }
 
+static BOOL LCRSIsNewerTag(NSString *tag, NSString *best) {
+    if (!best.length) { return YES; }
+    if (!tag.length) { return NO; }
+    return LCUpdaterVersionCompare(tag, nil, best, nil) == NSOrderedDescending;
+}
 NSArray<NSString *> *LCUpdaterDylibAssetNamesInReleases(NSArray<NSDictionary *> *releases) {
     NSMutableArray<NSString *> *names = [NSMutableArray array];
     NSMutableSet<NSString *> *seen = [NSMutableSet set];
@@ -147,6 +159,8 @@ LCUpdaterReleaseSelection * _Nullable LCUpdaterSelectReleaseForDylib(
     }
 
     LCUpdaterReleaseSelection *newestPrerelease = nil;
+    LCUpdaterReleaseSelection *newestStable = nil;
+    NSString *bestPreTag = nil, *bestStableTag = nil;
     for (id item in releases) {
         if (![item isKindOfClass:[NSDictionary class]]) {
             continue;
@@ -164,14 +178,14 @@ LCUpdaterReleaseSelection * _Nullable LCUpdaterSelectReleaseForDylib(
         selection.asset = asset;
         selection.assetName = LCRSString(asset[@"name"]) ?: wanted;
         selection.prerelease = LCRSBool(release[@"prerelease"]);
+        NSString *tag = LCRSString(release[@"tag_name"]);
         if (!selection.prerelease) {
-            return selection;
-        }
-        if (!newestPrerelease) {
-            newestPrerelease = selection;
+            if (LCRSIsNewerTag(tag, bestStableTag)) { newestStable = selection; bestStableTag = tag; }
+        } else if (LCRSIsNewerTag(tag, bestPreTag)) {
+            newestPrerelease = selection; bestPreTag = tag;
         }
     }
-    return newestPrerelease;
+    return newestStable ?: newestPrerelease;
 }
 
 LCUpdaterReleaseSelection * _Nullable LCUpdaterSelectReleaseForTweakAsset(
@@ -181,6 +195,8 @@ LCUpdaterReleaseSelection * _Nullable LCUpdaterSelectReleaseForTweakAsset(
         return nil;
     }
     LCUpdaterReleaseSelection *newestPrerelease = nil;
+    LCUpdaterReleaseSelection *newestStable = nil;
+    NSString *bestPreTag = nil, *bestStableTag = nil;
     for (id item in releases) {
         if (![item isKindOfClass:[NSDictionary class]]) {
             continue;
@@ -199,14 +215,14 @@ LCUpdaterReleaseSelection * _Nullable LCUpdaterSelectReleaseForTweakAsset(
         selection.asset = asset;
         selection.assetName = LCRSString(asset[@"name"]) ?: assetName;
         selection.prerelease = LCRSBool(release[@"prerelease"]);
+        NSString *tag = LCRSString(release[@"tag_name"]);
         if (!selection.prerelease) {
-            return selection;
-        }
-        if (!newestPrerelease) {
-            newestPrerelease = selection;
+            if (LCRSIsNewerTag(tag, bestStableTag)) { newestStable = selection; bestStableTag = tag; }
+        } else if (LCRSIsNewerTag(tag, bestPreTag)) {
+            newestPrerelease = selection; bestPreTag = tag;
         }
     }
-    return newestPrerelease;
+    return newestStable ?: newestPrerelease;
 }
 
 LCUpdaterReleaseSelection * _Nullable LCUpdaterSelectNewestRelease(

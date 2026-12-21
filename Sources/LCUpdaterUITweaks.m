@@ -130,7 +130,7 @@ static UIContextMenuConfiguration *LCUpdaterTweakSourceCopyMenu(LCUpdaterTweakSo
     NSArray<LCUpdaterTweakItem *> *_tweaks;
     NSArray<LCUpdaterTweakItem *> *_folders;
     NSDictionary<NSString *, NSNumber *> *_folderCounts;
-    NSMutableDictionary<NSString *, LCUpdaterTweakUpdateInfo *> *_updateResults;
+    NSDictionary<NSString *, LCUpdaterTweakUpdateInfo *> *_updateResults;
     BOOL _checkingAll;
     BOOL _didShowRestartPrompt; // 1.5.15/1.5.16: one restart prompt per page session, even for multi-file picks
     BOOL _didShowNextLaunchNote; // 1.5.16: folder-tweak note, tracked separately from the restart prompt
@@ -163,10 +163,11 @@ static UIContextMenuConfiguration *LCUpdaterTweakSourceCopyMenu(LCUpdaterTweakSo
         // All Tweaks controllers (root + folder drill-downs) share one
         // results cache, so a bulk check from the root is visible inside
         // a folder and vice versa.
-        _updateResults = [LCUpdaterTweakManager sharedManager].sharedUpdateResults;
+        _updateResults = [[LCUpdaterTweakManager sharedManager] sharedUpdateResultsSnapshot];
     }
     return self;
 }
+- (void)dealloc { [[NSNotificationCenter defaultCenter] removeObserver:self]; }
 - (UIMenu *)plusMenu {
     // Lazy: native container reads this before our view loads
     // (initial page is not Tweaks), so building only in
@@ -327,6 +328,7 @@ static UIContextMenuConfiguration *LCUpdaterTweakSourceCopyMenu(LCUpdaterTweakSo
     [[LCUpdaterUI sharedUI] closeManagerFromController:self];
 }
 - (void)reload {
+    _updateResults = [[LCUpdaterTweakManager sharedManager] sharedUpdateResultsSnapshot];
     // A reload re-reads sources from disk; prune warnings whose
     // source was fixed (re-identified) or removed on the Manage
     // page. A warning for the still-current source survives —
@@ -2977,6 +2979,7 @@ static UIView *LCMakeTweakSummaryHeader(CGFloat width,
     void (^_onChange)(void);
 }
 
+- (void)dealloc { _onChange = nil; [[NSNotificationCenter defaultCenter] removeObserver:self]; }
 - (instancetype)initWithItem:(LCUpdaterTweakItem *)item onChange:(void (^)(void))onChange {
     self = [super initWithStyle:UITableViewStyleInsetGrouped];
     if (self) {
@@ -3784,6 +3787,7 @@ static UIView *LCMakeTweakSummaryHeader(CGFloat width,
     // its restart prompt behind it).
     BOOL _didNotifyDismissed;
 }
+- (void)dealloc { _cancelled = YES; self.onDismissed = nil; [[NSNotificationCenter defaultCenter] removeObserver:self]; }
 - (instancetype)initWithItem:(LCUpdaterTweakItem *)item
                   presetKind:(NSString *)kind
                    presetURL:(NSString *)url
