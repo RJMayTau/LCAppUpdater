@@ -2499,6 +2499,13 @@ static NSString * const kSourceHealthDefaultsKey =
 }
 
 - (BOOL)saveAutoAppBinding:(NSDictionary *)binding forBundleIdentifier:(NSString *)bundleIdentifier {
+    return [self saveAutoAppBinding:binding
+                forBundleIdentifier:bundleIdentifier
+                            boundAt:0];
+}
+- (BOOL)saveAutoAppBinding:(NSDictionary *)binding
+       forBundleIdentifier:(NSString *)bundleIdentifier
+                   boundAt:(NSTimeInterval)boundAt {
     NSString *key = LCTrimmedBundleIdentifier(LCSafeString(bundleIdentifier)).lowercaseString;
     NSMutableDictionary *autoBinding =
         [LCUpdaterSanitizedAppBinding(binding) mutableCopy];
@@ -2530,7 +2537,8 @@ static NSString * const kSourceHealthDefaultsKey =
             return NO;
         }
     }
-    autoBinding[@"boundAt"] = @([NSDate date].timeIntervalSince1970);
+    autoBinding[@"boundAt"] = @(boundAt > 0 ? boundAt
+        : [NSDate date].timeIntervalSince1970);
     NSMutableDictionary *all = [[self sanitizedStoredAppBindings] mutableCopy];
     all[key] = autoBinding;
     [[self defaults] setObject:all forKey:LCUpdaterAppBindingsDefaultsKey];

@@ -264,6 +264,24 @@ static BOOL LCUpdaterCandidateAliasMatchesInstalled(
     NSString *installedBundleIdentifier,
     NSString *installedVersion,
     NSString *installedBuildVersion) {
+    // Repack: same asset URL re-uploaded with new bytes
+    // normally carries a newer release date than the alias
+    // recording; suppressing it forever would hide the
+    // repack. A date well after recording re-offers it
+    // (reinstall then overwrites/clears the alias).
+    NSTimeInterval aliasRecordedAt =
+        LCUpdaterInstalledReleaseAliasExactAssetRecordedAt(
+            installedBundleIdentifier,
+            LCUpdaterNormalizedTargetSourceKey(source),
+            candidate.version, candidate.buildVersion,
+            LCUpdaterCanonicalArchiveURLString(
+                LCUpdaterCandidateDownloadPolicy(candidate, source)
+                    .resolvedURL ?: candidate.downloadURL));
+    if (aliasRecordedAt > 0 && candidate.releaseDate &&
+        candidate.releaseDate.timeIntervalSince1970 >
+            aliasRecordedAt + 86400) {
+        return NO;
+    }
     return LCUpdaterInstalledReleaseAliasMatches(
         installedBundleIdentifier,
         LCUpdaterNormalizedTargetSourceKey(source),

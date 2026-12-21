@@ -720,6 +720,26 @@ int main(void) {
                  @[aliasA], @[aliasMarker], 3600)
                 containsObject:@"/a/alias-a.ipa"],
             @"unique proven handoff records alias");
+        // dontSign / signing-failed finish still proves origin
+        // for alias/bind (backup/delete keep succeeded gates).
+        aliasMarker.installationSucceeded = NO;
+        failures += LCExpect(
+            [LCUpdaterUniquelyProvenHandoffPaths(
+                 @[aliasA], @[aliasMarker], 3600)
+                containsObject:@"/a/alias-a.ipa"],
+            @"finished unsigned install still attributes origin");
+        aliasMarker.installationSucceeded = YES;
+        // doUseLCBundleId: marker observes rewritten bundle,
+        // alternate carries the original handoff identity.
+        aliasMarker.bundleIdentifier = @"app.alias.lc";
+        aliasMarker.alternateBundleIdentifier = @"app.alias";
+        failures += LCExpect(
+            [LCUpdaterUniquelyProvenHandoffPaths(
+                 @[aliasA], @[aliasMarker], 3600)
+                containsObject:@"/a/alias-a.ipa"],
+            @"alternate original bundle matches handoff");
+        aliasMarker.bundleIdentifier = @"app.alias";
+        aliasMarker.alternateBundleIdentifier = nil;
         // Same version installed days later (another route after
         // a cancelled handoff): outside the window, no alias.
         LCUpdaterInstalledAppMarker *lateMarker =

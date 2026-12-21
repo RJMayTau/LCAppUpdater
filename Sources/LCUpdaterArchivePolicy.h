@@ -88,6 +88,12 @@ FOUNDATION_EXPORT NSArray<LCUpdaterArchivePlanEntry *> *LCUpdaterPlanArchivePrun
 /// Installed-app metadata observed on disk for install-completion detection.
 @interface LCUpdaterInstalledAppMarker : NSObject
 @property (nonatomic, copy) NSString *bundleIdentifier;
+/// Original bundle ID when LiveContainer rewrote it
+/// (doUseLCBundleId / LCOrignalBundleIdentifier): handoffs
+/// key on the IPA's original bundle, markers observe the
+/// rewritten one. Matching accepts either; success still
+/// requires the signed-executable check.
+@property (nonatomic, copy, nullable) NSString *alternateBundleIdentifier;
 @property (nonatomic, strong, nullable) NSDate *installationDate;
 @property (nonatomic, copy, nullable) NSString *bundlePath;
 /// YES only when the installed bundle's actual regular main executable is a

@@ -220,6 +220,12 @@ targetWasLockedUndownloadable:(BOOL)targetWasLockedUndownloadable
 /// manual binding and never crosses an unlink tombstone.
 /// Returns YES when the stored binding changed.
 - (BOOL)saveAutoAppBinding:(NSDictionary *)binding forBundleIdentifier:(NSString *)bundleIdentifier;
+/// boundAt <= 0 stamps now. Self-heal passes the install
+/// marker date so a healed binding cannot outrank alias
+/// evidence recorded after the install it heals from.
+- (BOOL)saveAutoAppBinding:(NSDictionary *)binding
+       forBundleIdentifier:(NSString *)bundleIdentifier
+                   boundAt:(NSTimeInterval)boundAt;
 /// Unlink: deletes the binding and tombstones its source
 /// plus every alias source for the bundle, so alias
 /// reverse-matching cannot revive the link (not even via an

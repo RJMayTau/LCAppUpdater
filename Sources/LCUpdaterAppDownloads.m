@@ -128,8 +128,8 @@ static const NSTimeInterval LCUpdaterHandoffAmbiguityGraceInterval =
     30 * 60;
 /// Release-alias attribution window: a marker only records an
 /// alias for a handoff when the install finished within the
-/// protection + grace window after that handoff (the same
-/// window ambiguity decays over). A same-version install days
+/// 24h after that handoff (aligns with handoff prune
+/// protection: a replace prompt can wait that long). A same-version install days
 /// later, from another route after this handoff was cancelled,
 /// must not record an alias for a never-installed source; the
 /// handoff record is likewise retained for alias purposes only
@@ -137,6 +137,10 @@ static const NSTimeInterval LCUpdaterHandoffAmbiguityGraceInterval =
 /// still records, because the marker's own installation date is
 /// what is compared to the handoff.
 static const NSTimeInterval LCUpdaterAliasAttributionWindow =
+    24 * 60 * 60;
+/// Finished-delete ambiguity deferral stays short: keep 0
+/// deletes after this even if attribution is still ambiguous.
+static const NSTimeInterval LCUpdaterFinishedAmbiguityWindow =
     LCUpdaterPruneProtectionInterval +
     LCUpdaterHandoffAmbiguityGraceInterval;
 
@@ -433,8 +437,24 @@ static void LCUpdaterCollectInstalledMarkersAtRoot(
             close(bundleFd);
             continue;
         }
+        // doUseLCBundleId: LiveContainer rewrote the bundle
+        // ID; the original is the handoff's identity.
+        NSString *alternateBundle = nil;
+        id useLC = lcInfo[@"doUseLCBundleId"];
+        if ([useLC isKindOfClass:[NSNumber class]] &&
+            LCUpdaterPersistedBoolIsTrue(useLC)) {
+            alternateBundle = LCSafeString(
+                lcInfo[@"LCOrignalBundleIdentifier"]);
+            if ([alternateBundle caseInsensitiveCompare:bundle] ==
+                    NSOrderedSame) {
+                alternateBundle = nil;
+            }
+        }
         if (wantedBundleIDs.count > 0 &&
-            ![wantedBundleIDs containsObject:bundle.lowercaseString]) {
+            ![wantedBundleIDs containsObject:bundle.lowercaseString] &&
+            !(alternateBundle.length &&
+              [wantedBundleIDs containsObject:
+                  alternateBundle.lowercaseString])) {
             close(bundleFd);
             continue;
         }
@@ -451,6 +471,7 @@ static void LCUpdaterCollectInstalledMarkersAtRoot(
                                                   installationDate:installed
                                                         bundlePath:bundlePath
                                              installationSucceeded:installationSucceeded];
+        marker.alternateBundleIdentifier = alternateBundle;
         marker.installedBuild = LCSafeString(info[@"CFBundleVersion"]);
         // No CFBundleShortVersionString: fall back to the build,
         // mirroring LCUpdaterReadIPAInfo, so the handoff target
@@ -492,6 +513,33 @@ static NSArray<LCUpdaterInstalledAppMarker *> *LCUpdaterInstalledAppMarkers(
         LCUpdaterCollectInstalledMarkersAtRoot(root, wantedBundleIDs, modifiedAfter, markers);
     }
     return markers;
+}
+
+/// Declared bundle from an archive index entry, or nil when
+/// the entry is legacy (pre-schema-2 stamped the INSTALLED
+/// bundle, not the declared one) and its declared version
+/// differs from the actual: that stamp proves nothing and
+/// must not kill self-heal/auto-bind as a declared match.
+static NSString *LCUpdaterDeclaredBundleFromIndexEntry(
+    NSDictionary *entry, NSString *actualBundle,
+    NSString *actualVersion) {
+    NSString *declared = LCSafeString(entry[@"bundleIdentifier"]);
+    id schema = entry[LCUpdaterArchiveIndexSchemaKey];
+    BOOL legacyEntry =
+        ![schema isKindOfClass:[NSNumber class]] ||
+        [(NSNumber *)schema integerValue] <
+            LCUpdaterArchiveProvenanceSchemaVersion;
+    NSString *declaredVersion =
+        LCSafeString(entry[@"declaredVersion"]);
+    if (legacyEntry && declared.length && actualBundle.length &&
+        [declared caseInsensitiveCompare:actualBundle] ==
+            NSOrderedSame &&
+        declaredVersion.length && actualVersion.length &&
+        [declaredVersion caseInsensitiveCompare:actualVersion] !=
+            NSOrderedSame) {
+        return nil;
+    }
+    return declared;
 }
 
 @interface LCUpdaterInstallHandoff : NSObject
@@ -870,7 +918,8 @@ static NSError *LCUpdaterDownloadCancelledError(void); // defined with the deleg
 - (BOOL)autoBindProvenSourceKey:(nullable NSString *)sourceKey
               installedBundle:(nullable NSString *)installedBundle
                declaredBundle:(nullable NSString *)declaredBundle
-                      appName:(nullable NSString *)appName;
+                      appName:(nullable NSString *)appName
+                      boundAt:(NSTimeInterval)boundAt;
 @end
 
 static const char LCUpdaterAppDownloadsQueueSpecificKey;
@@ -1482,7 +1531,8 @@ static NSDictionary *LCUpdaterArchiveFileFingerprint(NSString *path);
 - (BOOL)autoBindProvenSourceKey:(nullable NSString *)sourceKey
               installedBundle:(nullable NSString *)installedBundle
                declaredBundle:(nullable NSString *)declaredBundle
-                      appName:(nullable NSString *)appName {
+                      appName:(nullable NSString *)appName
+                      boundAt:(NSTimeInterval)boundAt {
     LCUpdaterService *service = [LCUpdaterService sharedService];
     NSDictionary *existing =
         [service appBindingForBundleIdentifier:installedBundle];
@@ -1531,7 +1581,8 @@ static NSDictionary *LCUpdaterArchiveFileFingerprint(NSString *path);
         return NO;
     }
     BOOL changed = [service saveAutoAppBinding:binding
-                       forBundleIdentifier:installedBundle];
+                       forBundleIdentifier:installedBundle
+                                   boundAt:boundAt];
     if (changed) {
         LCUpdaterLog(@"Auto-bound %@ -> %@ (%@)",
                      installedBundle, label,
@@ -3315,30 +3366,9 @@ willPerformHTTPRedirection:(NSHTTPURLResponse *)response
                 continue;
             }
             NSString *declared =
-                LCSafeString(entry[@"bundleIdentifier"]);
-            // Legacy index entries (pre-schema-2) stamped the
-            // INSTALLED bundle into bundleIdentifier, not the
-            // source-declared one: when the declared version
-            // also differs from the actual, that bundle field
-            // proves nothing about the declaration, so treat
-            // it as unknown instead of skipping self-heal as
-            // a declared match forever.
-            id schema = entry[LCUpdaterArchiveIndexSchemaKey];
-            BOOL legacyEntry =
-                ![schema isKindOfClass:[NSNumber class]] ||
-                [(NSNumber *)schema integerValue] <
-                    LCUpdaterArchiveProvenanceSchemaVersion;
-            NSString *declaredVersion =
-                LCSafeString(entry[@"declaredVersion"]);
-            if (legacyEntry && declared.length &&
-                [declared caseInsensitiveCompare:
-                     item.actualBundleIdentifier] ==
-                    NSOrderedSame &&
-                declaredVersion.length &&
-                [declaredVersion caseInsensitiveCompare:
-                     item.actualVersion] != NSOrderedSame) {
-                declared = nil;
-            }
+                LCUpdaterDeclaredBundleFromIndexEntry(
+                    entry, item.actualBundleIdentifier,
+                    item.actualVersion);
             [candidates addObject:item];
             [candidateSourceKeys addObject:sourceKey];
             [candidateDeclared addObject:declared ?: @""];
@@ -3351,6 +3381,8 @@ willPerformHTTPRedirection:(NSHTTPURLResponse *)response
             NSMutableArray<NSDictionary *> *matching =
                 [NSMutableArray array];
             NSMutableArray<NSNumber *> *matchingIndexes =
+                [NSMutableArray array];
+            NSMutableArray<NSDate *> *matchingMarkerDates =
                 [NSMutableArray array];
             LCUpdaterService *service =
                 [LCUpdaterService sharedService];
@@ -3429,6 +3461,7 @@ willPerformHTTPRedirection:(NSHTTPURLResponse *)response
                     @"fileName": item.fileName ?: @"",
                 }];
                 [matchingIndexes addObject:@(i)];
+                [matchingMarkerDates addObject:markerDate];
             }
             NSMutableSet<NSString *> *healedBundles =
                 [NSMutableSet set];
@@ -3444,6 +3477,8 @@ willPerformHTTPRedirection:(NSHTTPURLResponse *)response
                 }
                 NSDictionary *entry =
                     indexByFileName[item.fileName];
+                NSDate *markerDate = matchingMarkerDates[
+                    pick.unsignedIntegerValue];
                 if ([self autoBindProvenSourceKey:
                             candidateSourceKeys[i]
                             installedBundle:
@@ -3452,8 +3487,32 @@ willPerformHTTPRedirection:(NSHTTPURLResponse *)response
                                  candidateDeclared[i].length
                                      ? candidateDeclared[i] : nil
                                       appName:
-                                 LCSafeString(entry[@"appName"])]) {
+                                 LCSafeString(entry[@"appName"])
+                                  boundAt:
+                                 markerDate.timeIntervalSince1970]) {
                     [healedBundles addObject:bundleKey];
+                    // Record the alias too: binding alone left
+                    // declared-vs-actual suppression unrecorded
+                    // for installs predating alias recording.
+                    NSString *declaredVersion =
+                        LCSafeString(entry[@"declaredVersion"]);
+                    NSString *assetKey =
+                        LCSafeString(entry[@"assetKey"]) ?:
+                        LCSafeString(
+                            entry[@"canonicalDownloadURL"]);
+                    if (declaredVersion.length && assetKey.length &&
+                        [declaredVersion
+                            caseInsensitiveCompare:
+                                item.actualVersion] !=
+                            NSOrderedSame) {
+                        LCUpdaterRecordInstalledReleaseAlias(
+                            item.actualBundleIdentifier,
+                            candidateSourceKeys[i],
+                            declaredVersion,
+                            LCSafeString(entry[@"declaredBuild"]),
+                            assetKey, item.actualVersion,
+                            item.actualBuild);
+                    }
                 }
             }
         }
@@ -3582,8 +3641,13 @@ willPerformHTTPRedirection:(NSHTTPURLResponse *)response
             [LCUpdaterPendingHandoffSummary summaryWithPath:path
                                            bundleIdentifier:handoff.bundleIdentifier
                                                 handoffDate:handoff.handoffDate];
-        summary.targetVersion = handoff.targetVersion;
-        summary.targetBuild = handoff.targetBuild;
+        // Unreadable IPA at handoff: declared version is the
+        // only target evidence; a marker matching it proves
+        // the install instead of missing attribution forever.
+        summary.targetVersion = handoff.targetVersion ?:
+            handoff.declaredVersion;
+        summary.targetBuild = handoff.targetVersion
+            ? handoff.targetBuild : handoff.declaredBuild;
         summary.backupFile = handoff.backupFile;
         summary.backupDesignation = handoff.backupDesignation;
         summary.ambiguousFinished = handoff.ambiguousFinished;
@@ -3846,7 +3910,10 @@ willPerformHTTPRedirection:(NSHTTPURLResponse *)response
             done.bundleIdentifier, done.sourceKey,
             done.declaredVersion, done.declaredBuild,
             done.assetKey,
-            done.targetVersion, done.targetBuild);
+            // Unreadable IPA: marker proved declared version.
+            done.targetVersion ?: done.declaredVersion,
+            done.targetVersion ? done.targetBuild
+                               : done.declaredBuild);
         done.aliasRecorded = YES;
         changed = YES;
     }
@@ -3868,12 +3935,21 @@ willPerformHTTPRedirection:(NSHTTPURLResponse *)response
         }
         NSDictionary *entry =
             indexByFileName[path.lastPathComponent];
+        // Explicit reinstall from a source after unlink is a
+        // relink: clear its tombstone, or auto-bind stays
+        // blocked forever. (Self-heal never clears: a merely
+        // downloaded archive must not bypass unlink.)
+        LCUpdaterClearInstalledReleaseAliasUnlink(
+            done.bundleIdentifier, done.sourceKey);
         if ([self autoBindProvenSourceKey:done.sourceKey
                         installedBundle:done.bundleIdentifier
                          declaredBundle:
-                             LCSafeString(entry[@"bundleIdentifier"])
+                             LCUpdaterDeclaredBundleFromIndexEntry(
+                                 entry, done.bundleIdentifier,
+                                 done.targetVersion)
                                   appName:
-                             LCSafeString(entry[@"appName"])]) {
+                             LCSafeString(entry[@"appName"])
+                                  boundAt:0]) {
             changed = YES;
         }
     }
@@ -3948,7 +4024,7 @@ willPerformHTTPRedirection:(NSHTTPURLResponse *)response
                 [finishedPaths containsObject:path] &&
                 [ambiguousFinishedPaths containsObject:path] &&
                 [now timeIntervalSinceDate:handoff.handoffDate] <
-                    LCUpdaterAliasAttributionWindow;
+                    LCUpdaterFinishedAmbiguityWindow;
             if (ambiguousNow != handoff.ambiguousFinished) {
                 if (wasAmbiguousFinished && !ambiguousNow &&
                     keep > 0 &&
@@ -3983,7 +4059,7 @@ willPerformHTTPRedirection:(NSHTTPURLResponse *)response
                         : handoff.ambiguousFinished,
                 NO,
                 handoff.handoffDate, handoff.bundleIdentifier, now,
-                LCUpdaterAliasAttributionWindow,
+                LCUpdaterFinishedAmbiguityWindow,
                 LCUpdaterHandoffAmbiguityGraceInterval,
                 blockerStillCounts);
         if (expired &&
@@ -4063,7 +4139,7 @@ willPerformHTTPRedirection:(NSHTTPURLResponse *)response
             }
             if (keep == 0 && ambiguousRetain &&
                 [now timeIntervalSinceDate:handoff.handoffDate] <
-                    LCUpdaterAliasAttributionWindow) {
+                    LCUpdaterFinishedAmbiguityWindow) {
                 // Finished, but the marker could belong to a
                 // concurrent handoff: defer the delete until
                 // the attribution window ends (bounded), then

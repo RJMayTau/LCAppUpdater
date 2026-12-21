@@ -1000,9 +1000,15 @@ static BOOL LCUpdaterMarkerBundleMatches(
     NSString *expected = LCUpdaterTrimmedBundleID(bundleIdentifier);
     NSString *observed =
         LCUpdaterTrimmedBundleID(marker.bundleIdentifier);
-    return expected.length > 0 && observed.length > 0 &&
-        [observed caseInsensitiveCompare:expected] ==
-            NSOrderedSame;
+    NSString *alternate =
+        LCUpdaterTrimmedBundleID(marker.alternateBundleIdentifier);
+    return expected.length > 0 &&
+        ((observed.length > 0 &&
+          [observed caseInsensitiveCompare:expected] ==
+              NSOrderedSame) ||
+         (alternate.length > 0 &&
+          [alternate caseInsensitiveCompare:expected] ==
+              NSOrderedSame));
 }
 
 NSSet<NSString *> *LCUpdaterFinishedHandoffPaths(
@@ -1251,17 +1257,20 @@ static NSSet<NSString *> *LCUpdaterUniquelyProvenPathsGroupedBy(
                               : summary.aliasKey.length == 0)) {
             continue;
         }
-        // Every marker that proves this handoff: succeeded,
-        // exact actual target, installed inside the attribution
-        // window. Any ONE unambiguous proof makes the handoff
+        // Every marker that proves this handoff's origin:
+        // finished (installationDate written; dontSign /
+        // signing-failed installs still came from this
+        // source, and alias/bind attribution is about origin,
+        // not usability — backup release and auto-delete
+        // keep their own succeeded-marker gates), exact
+        // actual target, inside the attribution window. Any ONE unambiguous proof makes the handoff
         // eligible — an earlier proof that another handoff
         // could also have produced must not block a later proof
         // only this handoff can explain (e.g. two installs of
         // the same version, the second after the other
         // handoff's window closed).
         for (LCUpdaterInstalledAppMarker *proof in markers ?: @[]) {
-            if (!proof.installationSucceeded ||
-                !proof.installationDate ||
+            if (!proof.installationDate ||
                 !LCUpdaterMarkerBundleMatches(
                     proof, summary.bundleIdentifier)) {
                 continue;

@@ -8213,9 +8213,21 @@ static LCInstalledApp *LCUpdaterInstalledAppForSourceApp(
     LCUpdaterSnapshot *snapshot, LCSourceApp *app) {
     LCAppUpdateMatch *match =
         LCUpdaterMatchForSourceApp(snapshot, app);
-    return match.installed ?:
-        LCUpdaterInstalledAppForBundleIdentifier(
-            snapshot, app.bundleIdentifier);
+    if (match.installed) {
+        return match.installed;
+    }
+    // No match for this listing: fall back to the declared
+    // bundle only when that installed app is not attributed
+    // to another source, or every source declaring the
+    // bundle would claim it on its detail page.
+    LCAppUpdateMatch *declared =
+        LCUpdaterMatchForBundleIdentifier(snapshot,
+                                          app.bundleIdentifier);
+    if (declared.bound) {
+        return nil;
+    }
+    return LCUpdaterInstalledAppForBundleIdentifier(
+        snapshot, app.bundleIdentifier);
 }
 
 /// Bundle identity to key an install/detail flow by for a
@@ -15092,7 +15104,10 @@ static BOOL LCManageHasDescription(LCAppUpdateMatch *match) {
 
 - (NSArray<NSNumber *> *)sourceRows {
     NSMutableArray<NSNumber *> *rows = [NSMutableArray arrayWithObject:@(LCUpdaterManageSourceStatus)];
-    BOOL bound = _match.bound || (!_match && _binding != nil);
+    // A stale binding whose source vanished still needs
+    // Change/Unlink entry even when a declared-bundle match
+    // exists: otherwise it can never be removed.
+    BOOL bound = _match.bound || _binding != nil;
     if (bound) {
         [rows addObject:@(LCUpdaterManageSourceChange)];
         [rows addObject:@(LCUpdaterManageSourceUnbind)];
@@ -15718,7 +15733,10 @@ static BOOL LCManageHasDescription(LCAppUpdateMatch *match) {
         BOOL sameID = sourceApp.bundleIdentifier.length &&
             [sourceApp.bundleIdentifier caseInsensitiveCompare:app.bundleIdentifier] == NSOrderedSame;
         BOOL sameName = wantedName.length && [LCBindNormalizedName(sourceApp.name) isEqualToString:wantedName];
-        if (sourceApp.bundleIdentifier.length && (sameID || sameName)) {
+        // Name-matched listings with no declared bundle are
+        // linkable by source+name; excluding them dead-ended
+        // relinking for nil-bundle listings.
+        if (sameID || sameName) {
             [candidates addObject:sourceApp];
         }
     }

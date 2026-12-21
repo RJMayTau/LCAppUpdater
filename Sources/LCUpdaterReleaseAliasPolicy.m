@@ -340,7 +340,8 @@ static NSString *LCUpdaterReleaseAliasKeyWithSource(
     NSString *source,
     NSString *declaredVersion,
     NSString *declaredBuild,
-    NSString *assetKey) {
+    NSString *assetKey,
+    BOOL normalizeAsset) {
     NSString *bundle = LCUpdaterAliasCleanField(installedBundleIdentifier);
     NSString *declared = nil;
     NSString *declaredBuildNormalized = nil;
@@ -351,7 +352,11 @@ static NSString *LCUpdaterReleaseAliasKeyWithSource(
     // release (same tag, different assets) would suppress each
     // other, and a legacy record keyed without it must never
     // match (fail closed).
-    NSString *asset = LCUpdaterAliasCleanField(assetKey);
+    // Asset URL spelling (proxy/http/www/percent/raw-mirror)
+    // must key alike, or a spelling change breaks the alias.
+    NSString *asset = normalizeAsset
+        ? LCUpdaterAliasCleanSourceKey(assetKey)
+        : LCUpdaterAliasCleanField(assetKey);
     if (!bundle.length || !source.length || !declared.length ||
         !asset.length) return nil;
     NSString *build = declaredBuildNormalized ?: @"";
@@ -374,7 +379,7 @@ NSString *LCUpdaterReleaseAliasKey(NSString *installedBundleIdentifier,
     return LCUpdaterReleaseAliasKeyWithSource(
         installedBundleIdentifier,
         LCUpdaterAliasCleanSourceKey(sourceKey),
-        declaredVersion, declaredBuild, assetKey);
+        declaredVersion, declaredBuild, assetKey, YES);
 }
 static NSString *LCUpdaterReleaseAliasLegacyKey(
     NSString *installedBundleIdentifier,
@@ -385,7 +390,7 @@ static NSString *LCUpdaterReleaseAliasLegacyKey(
     return LCUpdaterReleaseAliasKeyWithSource(
         installedBundleIdentifier,
         LCUpdaterAliasCleanSourceKeyLegacy(sourceKey),
-        declaredVersion, declaredBuild, assetKey);
+        declaredVersion, declaredBuild, assetKey, NO);
 }
 static BOOL LCUpdaterAliasRecordExpired(id record, NSTimeInterval now) {
     if (![record isKindOfClass:[NSDictionary class]]) return YES;
@@ -433,10 +438,56 @@ NSDictionary *LCUpdaterReleaseAliasDictionaryRecording(
         (!declaredBuildClean.length ||
          [declaredBuildClean isEqualToString:actualBuildClean])) {
         // The source now ships what it declares: any stale alias
-        // for this exact key must not hide a real update.
+        // for this exact key must not hide a real update. This
+        // proven install is also the freshest origin, so it
+        // supersedes older fork aliases for this bundle from
+        // other sources — otherwise reverse attribution keeps
+        // claiming the fork after switching to the official
+        // declared-match source (no new alias records here).
         [result removeObjectForKey:key];
         if (legacyKey.length) {
             [result removeObjectForKey:legacyKey];
+        }
+        NSString *bundleLower =
+            LCUpdaterAliasCleanField(installedBundleIdentifier)
+                .lowercaseString;
+        NSString *sourceNorm =
+            LCUpdaterAliasCleanSourceKey(sourceKey);
+        for (NSString *existing in [result.allKeys copy]) {
+            // Length-prefixed bundle|source|... fields.
+            NSRange c1 = [existing rangeOfString:@":"];
+            if (c1.location == NSNotFound) continue;
+            NSInteger blen = [[existing substringToIndex:
+                c1.location] integerValue];
+            NSUInteger bstart = c1.location + 1;
+            if (blen <= 0 || bstart + blen >= existing.length ||
+                [existing characterAtIndex:bstart + blen] != '|') {
+                continue;
+            }
+            NSString *fieldBundle = [existing substringWithRange:
+                NSMakeRange(bstart, blen)];
+            if (![fieldBundle isEqualToString:bundleLower]) {
+                continue;
+            }
+            NSUInteger sstart = bstart + blen + 1;
+            NSRange c2 = [existing rangeOfString:@":"
+                options:0
+                range:NSMakeRange(sstart,
+                                  existing.length - sstart)];
+            if (c2.location == NSNotFound) continue;
+            NSInteger slen = [[existing substringWithRange:
+                NSMakeRange(sstart, c2.location - sstart)]
+                integerValue];
+            NSUInteger vstart = c2.location + 1;
+            if (slen <= 0 || vstart + slen > existing.length) {
+                continue;
+            }
+            NSString *fieldSource = [existing substringWithRange:
+                NSMakeRange(vstart, slen)];
+            if (![LCUpdaterAliasCleanSourceKey(fieldSource)
+                    isEqualToString:sourceNorm]) {
+                [result removeObjectForKey:existing];
+            }
         }
         return [result copy];
     }

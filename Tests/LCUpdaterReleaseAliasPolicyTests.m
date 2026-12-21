@@ -284,5 +284,12 @@ int main(void){ @autoreleasepool{
       @{@"bundle":@"app.x",@"sourceKey":@"gh:o/b",@"modifiedAt":@200,@"fileName":@"b.ipa"},
       @{@"bundle":@"app.y",@"sourceKey":@"gh:o/c",@"modifiedAt":@150,@"fileName":@"c.ipa"}]);
   Expect(order.count==3 && [order[0] unsignedIntegerValue]==1,@"self-heal order newest first per bundle");
+  // B2: declared-match proven install supersedes fork alias.
+  NSDictionary *forkAlias=LCUpdaterReleaseAliasDictionaryRecording(nil,@"com.example.switch",@"gh:fork/repo",@"2.0",nil,@"https://example.com/fork.ipa",@"1.9",nil,now);
+  NSDictionary *afterSwitch=LCUpdaterReleaseAliasDictionaryRecording(forkAlias,@"com.example.switch",@"gh:official/repo",@"2.0",nil,@"https://example.com/official.ipa",@"2.0",nil,now+100);
+  Expect(!LCUpdaterReleaseAliasDictionaryHasSourceWithTombstones(afterSwitch,nil,@"com.example.switch",@"gh:fork/repo",now+200),@"declared-match install supersedes fork alias");
+  // B4: asset URL spelling keys alike.
+  Expect([LCUpdaterReleaseAliasKey(@"com.example.x",@"gh:o/r",@"2.0",nil,@"http://www.example.com/a%2Bb.ipa") isEqualToString:LCUpdaterReleaseAliasKey(@"com.example.x",@"gh:o/r",@"2.0",nil,@"https://example.com/a+b.ipa")],@"asset spelling alias key");
+  Expect([LCUpdaterReleaseAliasKey(@"com.example.x",@"gh:o/r",@"2.0",nil,@"https://proxy.example.net/https://example.com/a.ipa") isEqualToString:LCUpdaterReleaseAliasKey(@"com.example.x",@"gh:o/r",@"2.0",nil,@"https://example.com/a.ipa")],@"asset proxy spelling alias key");
   if(failures) return 1; NSLog(@"alias tests passed"); return 0;
 }}
