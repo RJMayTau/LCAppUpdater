@@ -82,21 +82,40 @@ FOUNDATION_EXPORT BOOL LCUpdaterNativeTabShouldReassertSelection(
     BOOL pluginSelected,
     NSTimeInterval desireAge);
 
-/// Circuit breaker for a host that keeps stripping our tab: YES
-/// when `stripTimes` (reference-date seconds) holds at least four
-/// strips inside the trailing ten seconds ending at `now`. The
-/// caller then gives up the native tab for the session and keeps
-/// the floating entry instead of add/strip fighting SwiftUI.
 /// Known LiveContainer tab titles in the languages LiveContainer
 /// ships (English + Simplified/Traditional Chinese observed on
 /// device). Host-bundle localization is checked separately by the
 /// caller; this set keeps detection working when the host bundle
 /// lookup returns the key/fallback instead of the shown title.
+/// Comparison trims surrounding whitespace and ignores case.
 FOUNDATION_EXPORT BOOL LCUpdaterNativeTabTitleIsKnown(
     NSString * _Nullable title);
 
+/// Count top-level tabs that look like LiveContainer host tabs.
+/// `titlesPerTopLevelTab` holds one title list per top-level tab
+/// (the tab's own titles plus any collected from its subtree);
+/// each top-level tab contributes at most one to the count, so a
+/// single tab whose subtree mentions several known titles (a
+/// generic app/settings screen) cannot reach the two-tab host
+/// threshold on its own.
+FOUNDATION_EXPORT NSUInteger LCUpdaterNativeTabKnownTopLevelTabCount(
+    NSArray<NSArray<NSString *> *> * _Nullable titlesPerTopLevelTab);
+
+/// Circuit breaker for a host that keeps stripping our tab: YES
+/// when `stripTimes` (reference-date seconds) holds at least
+/// twelve strips inside the trailing ten seconds ending at
+/// `now`. The caller then pauses the native tab (floating entry
+/// only) and retries after LCUpdaterNativeTabBreakerRetryDelay
+/// instead of add/strip fighting SwiftUI or giving up for the
+/// whole session.
 FOUNDATION_EXPORT BOOL LCUpdaterNativeTabStripBreakerTripped(
     NSArray<NSNumber *> *stripTimes,
     NSTimeInterval now);
+
+/// Retry delay after the `giveUpCount`-th breaker trip (1-based):
+/// 30s doubling per trip, capped at 240s. Zero when the breaker
+/// has not tripped.
+FOUNDATION_EXPORT NSTimeInterval LCUpdaterNativeTabBreakerRetryDelay(
+    NSUInteger giveUpCount);
 
 NS_ASSUME_NONNULL_END

@@ -97,12 +97,37 @@ BOOL LCUpdaterNativeTabTitleIsKnown(NSString *title) {
     if (![title isKindOfClass:[NSString class]] || title.length == 0) {
         return NO;
     }
+    NSString *normalized = [[title stringByTrimmingCharactersInSet:
+        [NSCharacterSet whitespaceAndNewlineCharacterSet]] lowercaseString];
+    if (normalized.length == 0) {
+        return NO;
+    }
     NSArray<NSString *> *known = @[
         @"sources", @"apps", @"my apps", @"tweaks", @"settings",
         @"\u6e90", @"app", @"\u6a21\u5757", @"\u8bbe\u7f6e",
         @"\u4f86\u6e90", @"\u88dc\u4e01", @"\u8a2d\u5b9a",
     ];
-    return [known containsObject:title.lowercaseString];
+    return [known containsObject:normalized];
+}
+
+NSUInteger LCUpdaterNativeTabKnownTopLevelTabCount(
+    NSArray<NSArray<NSString *> *> *titlesPerTopLevelTab) {
+    if (![titlesPerTopLevelTab isKindOfClass:[NSArray class]]) {
+        return 0;
+    }
+    NSUInteger count = 0;
+    for (NSArray<NSString *> *titles in titlesPerTopLevelTab) {
+        if (![titles isKindOfClass:[NSArray class]]) {
+            continue;
+        }
+        for (NSString *title in titles) {
+            if (LCUpdaterNativeTabTitleIsKnown(title)) {
+                count++; // at most one per top-level tab
+                break;
+            }
+        }
+    }
+    return count;
 }
 
 BOOL LCUpdaterNativeTabStripBreakerTripped(NSArray<NSNumber *> *stripTimes,
@@ -118,4 +143,14 @@ BOOL LCUpdaterNativeTabStripBreakerTripped(NSArray<NSNumber *> *stripTimes,
         }
     }
     return recent >= 12;
+}
+
+NSTimeInterval LCUpdaterNativeTabBreakerRetryDelay(NSUInteger giveUpCount) {
+    if (giveUpCount == 0) {
+        return 0;
+    }
+    // 30, 60, 120, then capped at 240 (the doubling formula's
+    // own ceiling at the fourth trip, kept flat after that).
+    NSUInteger doublings = MIN(giveUpCount - 1, (NSUInteger)3);
+    return MIN(30.0 * (NSTimeInterval)(1 << doublings), 240.0);
 }

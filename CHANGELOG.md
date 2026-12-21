@@ -13,11 +13,12 @@ Chinese, kept in the language they were originally written in.
   English/Chinese tab titles (not only tab-bar item titles),
   our tab is appended inside the host's viewControllers setter
   so a SwiftUI reset cannot strip it, and the strip breaker
-  retries after 30s instead of giving up for the session.
+  retries with 30-240s backoff instead of giving up for the
+  session.
 - **1.5.25-beta.7**：原生标签页真正出现：宿主识别改读子控制器
   标题与中英文标签名（不再只看 tabBar item 标题），在宿主
   viewControllers setter 内追加我们的标签，SwiftUI 重置剥不掉；
-  熔断改为 30 秒后重试，不再本会话放弃。
+  熔断改为 30-240 秒退避重试，不再本会话放弃。
 
 - **1.5.25-beta.6** — EN: Optional Native Tab (Settings →
   Interface, off by default): adds an Update tab to

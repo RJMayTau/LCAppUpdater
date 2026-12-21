@@ -23314,66 +23314,81 @@ static void LCUpdaterInstallNativeTabSwizzle(void) {
     }
 }
 
-- (void)collectKnownHostTitlesIn:(UIViewController *)controller
-                            into:(NSMutableSet<NSString *> *)out
-                           depth:(NSUInteger)depth {
-    if (!controller || depth > 3) {
+- (NSString *)canonicalNativeHostTitle:(NSString *)title {
+    // Map a shown title to a canonical known title, or nil. The
+    // shipped EN/zh set is checked directly; host-bundle
+    // localization covers other host languages.
+    if (LCUpdaterNativeTabTitleIsKnown(title)) {
+        return title;
+    }
+    if (LCUpdaterHostTitleIsSources(title)) {
+        return @"Sources";
+    }
+    if (LCUpdaterHostTitleIsAppList(title)) {
+        return @"Apps";
+    }
+    if (LCUpdaterHostTitleMatches(title, @"lc.tabView.tweaks", @"Tweaks")) {
+        return @"Tweaks";
+    }
+    if (LCUpdaterHostTitleMatches(title, @"lc.tabView.settings", @"Settings")) {
+        return @"Settings";
+    }
+    return nil;
+}
+
+- (void)collectNativeHostTitlesIn:(UIViewController *)controller
+                             into:(NSMutableArray<NSString *> *)out
+                            depth:(NSUInteger)depth {
+    if (!controller || depth > 3 ||
+        [controller.restorationIdentifier isEqualToString:@"LCUpdaterRoot"] ||
+        [controller isKindOfClass:[LCUpdaterNativeTabViewController class]]) {
         return;
     }
-    NSArray<NSString *> *titles = @[
-        controller.tabBarItem.title ?: @"",
-        controller.navigationItem.title ?: @"",
-        controller.title ?: @"",
-    ];
-    for (NSString *title in titles) {
-        if (LCUpdaterNativeTabTitleIsKnown(title) ||
-            LCUpdaterHostTitleIsSources(title) ||
-            LCUpdaterHostTitleIsAppList(title) ||
-            LCUpdaterHostTitleMatches(title, @"lc.tabView.tweaks", @"Tweaks") ||
-            LCUpdaterHostTitleMatches(title, @"lc.tabView.settings", @"Settings")) {
-            [out addObject:title.lowercaseString];
+    // A nested tab bar's tabs are not host tabs: do not descend
+    // into one (the top-level tab itself, depth 0, is the tab
+    // being classified and is always read).
+    if (depth > 0 &&
+        [controller isKindOfClass:[UITabBarController class]]) {
+        return;
+    }
+    for (NSString *title in @[controller.tabBarItem.title ?: @"",
+                              controller.navigationItem.title ?: @"",
+                              controller.title ?: @""]) {
+        NSString *canonical = [self canonicalNativeHostTitle:title];
+        if (canonical) {
+            [out addObject:canonical];
         }
     }
     for (UIViewController *child in controller.childViewControllers) {
-        [self collectKnownHostTitlesIn:child into:out depth:depth + 1];
+        [self collectNativeHostTitlesIn:child into:out depth:depth + 1];
     }
 }
 
-- (NSUInteger)knownHostTitleCountForControllers:
+/// Known host tabs among `controllers`, counted per top-level
+/// controller (max one each): one tab whose subtree mentions
+/// several known titles cannot identify a host on its own.
+/// `items`, when given, pairs with controllers by index.
+- (NSUInteger)knownTopLevelHostTabCountForControllers:
     (NSArray<UIViewController *> *)controllers
-                                         items:(NSArray<UITabBarItem *> *)items {
-    NSMutableSet<NSString *> *known = [NSMutableSet set];
-    for (UITabBarItem *item in items) {
-        NSString *title = item.title;
-        if (LCUpdaterNativeTabTitleIsKnown(title) ||
-            LCUpdaterHostTitleIsSources(title) ||
-            LCUpdaterHostTitleIsAppList(title) ||
-            LCUpdaterHostTitleMatches(title, @"lc.tabView.tweaks", @"Tweaks") ||
-            LCUpdaterHostTitleMatches(title, @"lc.tabView.settings", @"Settings")) {
-            [known addObject:title.lowercaseString];
-        }
-    }
+                                                items:(NSArray<UITabBarItem *> *)items {
+    NSMutableArray<NSArray<NSString *> *> *perTopLevel = [NSMutableArray array];
+    NSUInteger index = 0;
     for (UIViewController *controller in controllers) {
-        if ([controller isKindOfClass:[LCUpdaterNativeTabViewController class]]) {
-            continue;
+        NSMutableArray<NSString *> *titles = [NSMutableArray array];
+        if (![controller isKindOfClass:[LCUpdaterNativeTabViewController class]]) {
+            [self collectNativeHostTitlesIn:controller into:titles depth:0];
+            if (index < items.count) {
+                NSString *canonical =
+                    [self canonicalNativeHostTitle:items[index].title];
+                if (canonical) {
+                    [titles addObject:canonical];
+                }
+            }
         }
-        [self collectKnownHostTitlesIn:controller into:known depth:0];
+        [perTopLevel addObject:titles];
+        index++;
     }
-    return known.count;
-}
-
-- (BOOL)isLiveContainerHostTabBarController:(UITabBarController *)tabs {
-    // Beta.6 device report: toggle on, no fifth tab, in both
-    // Chinese and English host UI. Checking only tabBar.items
-    // titles was too narrow (SwiftUI does not always surface the
-    // Label titles there), so also read each child controller's
-    // tab/navigation titles, and accept the shipped EN/zh titles
-    // directly. IsHostUI already excludes guest processes.
-    NSUInteger known = [self knownHostTitleCountForControllers:tabs.viewControllers
-                                                          items:tabs.tabBar.items];
-    return known >= 2 ||
-        (known >= 1 && tabs.viewControllers.count >= 2 &&
-         tabs.viewControllers.count <= 4);
+    return LCUpdaterNativeTabKnownTopLevelTabCount(perTopLevel);
 }
 
 - (UITabBarController *)findNativeHostTabBarController {
@@ -23396,19 +23411,96 @@ static void LCUpdaterInstallNativeTabSwizzle(void) {
             [windows addObject:window];
         }
     }
+    // Candidates come only from a normal-level window's root
+    // subtree (a presented sheet is not in that subtree), so the
+    // one-known-tab fallback below cannot latch onto a sheet or
+    // secondary tab bar. Beta.6 device report: toggle on, no
+    // fifth tab in Chinese or English host UI — tab-bar item
+    // titles alone were unreadable, hence child-controller titles
+    // plus the shipped EN/zh set, and a one-known fallback for a
+    // host whose other titles stay unreadable. Prefer the
+    // candidate with the most known top-level tabs (key window
+    // first on ties); the fallback is used only when no candidate
+    // reaches two known tabs.
+    UITabBarController *best = nil;
+    NSUInteger bestKnown = 0;
     for (UIWindow *window in windows) {
         NSMutableArray<UITabBarController *> *candidates = [NSMutableArray array];
         [self collectNativeHostCandidatesIn:window.rootViewController
                                        into:candidates];
         for (UITabBarController *tabs in candidates) {
+            // Five host tabs fill the bar. Six is accepted only
+            // when the sixth is ours (host grew while we were
+            // present) so sync can remove ours instead of
+            // orphaning it behind More.
             BOOL countFits = tabs.viewControllers.count <= 5 ||
                 (tabs.viewControllers.count == 6 && _nativeTabContainer &&
                  [tabs.viewControllers containsObject:_nativeTabContainer]);
-            if (tabs.viewControllers.count > 0 && countFits &&
-                [self isLiveContainerHostTabBarController:tabs]) {
-                return tabs;
+            if (tabs.viewControllers.count == 0 || !countFits) {
+                continue;
+            }
+            NSUInteger known = [self
+                knownTopLevelHostTabCountForControllers:tabs.viewControllers
+                                                  items:tabs.tabBar.items];
+            BOOL identified = known >= 2 ||
+                (known == 1 && tabs.viewControllers.count >= 2 &&
+                 tabs.viewControllers.count <= 4);
+            if (identified && known > bestKnown) {
+                best = tabs;
+                bestKnown = known;
             }
         }
+    }
+    return best;
+}
+
+/// Structural host check for the setter path, where any tab bar
+/// controller in the process can call in: the candidate must sit
+/// in the active scene's normal-level window, with an ancestor
+/// chain reaching that window's root and no presented ancestor
+/// (a sheet/secondary tab bar never qualifies). Never touches
+/// `tabs.view` before the view is loaded — forcing loadView
+/// inside the host's own setter would run before the original
+/// setter stores the controllers.
+- (BOOL)isStructurallyValidNativeHost:(UITabBarController *)tabs {
+    if (!tabs || !tabs.isViewLoaded) {
+        return NO;
+    }
+    UIViewController *ancestor = tabs;
+    while (ancestor) {
+        if (ancestor.presentingViewController) {
+            return NO; // presented (sheet) subtree
+        }
+        if (!ancestor.parentViewController) {
+            break;
+        }
+        ancestor = ancestor.parentViewController;
+    }
+    UIWindow *window = tabs.view.window;
+    return window && window.windowLevel == UIWindowLevelNormal &&
+        window.windowScene == LCUpdaterActiveScene() &&
+        window.rootViewController == ancestor;
+}
+
+/// The tab bar actually containing our container right now: its
+/// real parent when that is a tab bar holding it, else the
+/// recorded host when it holds it, else nil. Teardown/language
+/// cleanup must follow the actual parent, not only the recorded
+/// host, or a container moved by the setter path is orphaned.
+- (UITabBarController *)actualNativeTabHost {
+    if (!_nativeTabContainer) {
+        return nil;
+    }
+    UIViewController *parent = _nativeTabContainer.parentViewController;
+    if ([parent isKindOfClass:[UITabBarController class]] &&
+        [((UITabBarController *)parent).viewControllers
+            containsObject:_nativeTabContainer]) {
+        return (UITabBarController *)parent;
+    }
+    if (_hostTabBarController &&
+        [_hostTabBarController.viewControllers
+            containsObject:_nativeTabContainer]) {
+        return _hostTabBarController;
     }
     return nil;
 }
@@ -23434,28 +23526,69 @@ static void LCUpdaterInstallNativeTabSwizzle(void) {
         [NSDate timeIntervalSinceReferenceDate] < _nativeTabGivenUpUntil) {
         return nil;
     }
+    if (![self isStructurallyValidNativeHost:tabs]) {
+        return nil;
+    }
+    // Single-container: while the recorded host is still a valid
+    // host, another tab bar must not steal the container (that
+    // ping-pongs with sync's most-known choice and orphans the
+    // tab). Adopt a new host only when the old one is gone.
+    if (_hostTabBarController && _hostTabBarController != tabs &&
+        [self isStructurallyValidNativeHost:_hostTabBarController]) {
+        return nil;
+    }
     BOOL knownHost = tabs == _hostTabBarController ||
-        (tabs.view.window &&
-         tabs.view.window.windowScene == LCUpdaterActiveScene() &&
-         [self knownHostTitleCountForControllers:incoming items:nil] >= 2);
+        [self knownTopLevelHostTabCountForControllers:incoming
+                                                items:nil] >= 2;
     if (!knownHost) {
         return nil;
     }
-    if (_nativeTabContainer &&
-        tabs.selectedViewController == _nativeTabContainer) {
-        // Host reset while the user is inside our tab: stamp
-        // desire so sync restores selection if SwiftUI's binding
-        // pulls it back to a host tab after this setter.
-        _nativeSelectionDesired = YES;
-        _nativeTabTapTime = [NSDate timeIntervalSinceReferenceDate];
+    // Remove from any previous host (actual parent or recorded)
+    // before appending here, so the container never sits in two
+    // bars. Removal is suppress-guarded inside removeNativeTab.
+    UITabBarController *previousHost = [self actualNativeTabHost];
+    if (previousHost && previousHost != tabs) {
+        [self removeNativeTabFromHost:previousHost];
+        [self detachNativeTabTapObserver:previousHost];
     }
-    if (!_nativeTabContainer) {
+    if (_hostTabBarController && _hostTabBarController != tabs &&
+        _hostTabBarController != previousHost) {
+        [self removeNativeTabFromHost:_hostTabBarController];
+        [self detachNativeTabTapObserver:_hostTabBarController];
+    }
+    BOOL freshContainer = !_nativeTabContainer;
+    if (freshContainer) {
         _nativeTabContainer = [self makeNativeTabContainer];
         _nativeSelectionDesired = NO;
         _nativeTabTapTime = 0;
+    } else if (tabs.selectedViewController == _nativeTabContainer) {
+        // Host reset while the user is inside our tab: stamp
+        // desire so sync restores selection if SwiftUI's binding
+        // pulls it back to a host tab after this setter. Never
+        // during an install handoff or under a modal: those own
+        // the host UI and cleared desire on purpose.
+        BOOL modalUp = tabs.presentedViewController ||
+            _nativeTabContainer.presentedViewController ||
+            (_modalTabController &&
+             _modalTabController.presentingViewController);
+        if (_badgeRefreshPending || modalUp) {
+            _nativeSelectionDesired = NO;
+            _nativeTabTapTime = 0;
+        } else {
+            _nativeSelectionDesired = YES;
+            _nativeTabTapTime = [NSDate timeIntervalSinceReferenceDate];
+        }
     }
+    BOOL hostChanged = _hostTabBarController != tabs;
     _hostTabBarController = tabs;
     _nativeTabWasPresent = YES;
+    if (freshContainer) {
+        [self updateBadgeLabel];
+    }
+    if (freshContainer || hostChanged) {
+        LCUpdaterLog(@"Native tab augmented in setter (host tabs %lu)",
+                     (unsigned long)incoming.count);
+    }
     return [incoming arrayByAddingObject:_nativeTabContainer];
 }
 
@@ -23490,9 +23623,21 @@ static void LCUpdaterInstallNativeTabSwizzle(void) {
 /// reference released. Nothing stale survives to steal selection
 /// or resurrect old pages on re-enable.
 - (void)teardownNativeTab {
+    // Clean the actual parent as well as the recorded host: if
+    // the setter path moved the container, clearing only the
+    // recorded host would leave a zombie tab behind.
+    UITabBarController *actualHost = [self actualNativeTabHost];
     if (_hostTabBarController) {
         [self removeNativeTabFromHost:_hostTabBarController];
         [self detachNativeTabTapObserver:_hostTabBarController];
+    }
+    if (actualHost && actualHost != _hostTabBarController) {
+        [self removeNativeTabFromHost:actualHost];
+        [self detachNativeTabTapObserver:actualHost];
+    }
+    if (_nativeTabContainer.parentViewController) {
+        [_nativeTabContainer willMoveToParentViewController:nil];
+        [_nativeTabContainer removeFromParentViewController];
     }
     _nativeTabContainer = nil;
     _hostTabBarController = nil;
@@ -23514,7 +23659,7 @@ static void LCUpdaterInstallNativeTabSwizzle(void) {
     _nativeSelectionDesired = NO;
     _nativeTabTapTime = 0;
     _nativePreparedForSelection = NO;
-    UITabBarController *host = _hostTabBarController;
+    UITabBarController *host = [self actualNativeTabHost];
     if (!host || !_nativeTabContainer ||
         host.selectedViewController != _nativeTabContainer) {
         return;
@@ -23541,9 +23686,8 @@ static void LCUpdaterInstallNativeTabSwizzle(void) {
     if (!_nativeTabContainer) {
         return;
     }
-    UITabBarController *host = _hostTabBarController;
-    BOOL present = host &&
-        [host.viewControllers containsObject:_nativeTabContainer];
+    UITabBarController *host = [self actualNativeTabHost];
+    BOOL present = host != nil;
     BOOL selected = present &&
         host.selectedViewController == _nativeTabContainer;
     if (selected && !replacingSelected) {
@@ -23555,6 +23699,10 @@ static void LCUpdaterInstallNativeTabSwizzle(void) {
     if (!present) {
         // Not in any bar we know: drop it; sync re-adds a fresh
         // container (new language) when a host fits again.
+        if (_nativeTabContainer.parentViewController) {
+            [_nativeTabContainer willMoveToParentViewController:nil];
+            [_nativeTabContainer removeFromParentViewController];
+        }
         _nativeTabContainer = nil;
         _nativeSelectionDesired = NO;
         _nativeTabTapTime = 0;
@@ -23571,6 +23719,7 @@ static void LCUpdaterInstallNativeTabSwizzle(void) {
         [host.viewControllers mutableCopy];
     controllers[hostIndex] = replacement;
     _nativeTabContainer = replacement;
+    _hostTabBarController = host; // adopt the actual parent
     _nativePreparedForSelection = NO;
     host.viewControllers = controllers;
     if (selected) {
@@ -23803,11 +23952,17 @@ static void LCUpdaterInstallNativeTabSwizzle(void) {
                    now - _nativeStripTimes.firstObject.doubleValue > 10.0) {
                 [_nativeStripTimes removeObjectAtIndex:0];
             }
-            if (_nativeTabWasSelected) {
+            if (_nativeTabWasSelected && !_badgeRefreshPending &&
+                !tabs.presentedViewController &&
+                !_nativeTabContainer.presentedViewController &&
+                !(_modalTabController &&
+                  _modalTabController.presentingViewController)) {
                 // Strip while the user was inside our tab is not a
                 // programmatic switch away: re-stamp desire so the
                 // re-added tab also restores selection instead of
                 // kicking the user back to the previous host tab.
+                // Not during an install handoff or under a modal:
+                // those cleared desire on purpose.
                 _nativeSelectionDesired = YES;
                 _nativeTabTapTime = now;
             }
@@ -23816,8 +23971,8 @@ static void LCUpdaterInstallNativeTabSwizzle(void) {
             if (LCUpdaterNativeTabStripBreakerTripped(_nativeStripTimes, now)) {
                 _nativeTabGivenUp = YES;
                 _nativeTabGiveUpCount++;
-                NSTimeInterval delay = MIN(30.0 * pow(2.0,
-                    (double)MIN(_nativeTabGiveUpCount - 1, 3)), 300.0);
+                NSTimeInterval delay =
+                    LCUpdaterNativeTabBreakerRetryDelay(_nativeTabGiveUpCount);
                 _nativeTabGivenUpUntil = now + delay;
                 LCUpdaterLog(@"Native tab breaker tripped, retry in %.0fs",
                              delay);
@@ -23845,6 +24000,17 @@ static void LCUpdaterInstallNativeTabSwizzle(void) {
                 // by the re-assert check below.
                 _nativeSelectionDesired = NO;
                 _nativeTabTapTime = 0;
+            }
+            UITabBarController *previousHost = [self actualNativeTabHost];
+            if (previousHost && previousHost != tabs) {
+                // Removal clears desire; a strip restamp from
+                // above must survive the move to the new host.
+                BOOL desired = _nativeSelectionDesired;
+                NSTimeInterval tapTime = _nativeTabTapTime;
+                [self removeNativeTabFromHost:previousHost];
+                [self detachNativeTabTapObserver:previousHost];
+                _nativeSelectionDesired = desired;
+                _nativeTabTapTime = tapTime;
             }
             NSMutableArray<UIViewController *> *controllers =
                 [tabs.viewControllers mutableCopy];
@@ -23936,21 +24102,19 @@ static void LCUpdaterInstallNativeTabSwizzle(void) {
         return;
     }
     UITabBarController *tabs = controller.tabBarController;
+    UITabBarController *actualHost = [self actualNativeTabHost];
     if (_nativeTabContainer && tabs == _nativeTabContainer.pluginTabs &&
-        _hostTabBarController &&
-        [_hostTabBarController.viewControllers
-            containsObject:_nativeTabContainer]) {
+        actualHost) {
         _nativeSelectionDesired = NO;
         _nativeTabTapTime = 0;
         _nativePreparedForSelection = NO;
         NSMutableArray<UIViewController *> *hostControllers =
-            [_hostTabBarController.viewControllers mutableCopy];
+            [actualHost.viewControllers mutableCopy];
         [hostControllers removeObject:_nativeTabContainer];
         if (hostControllers.count > 0) {
             NSUInteger restore = LCUpdaterNativeTabRestoreIndex(
                 _lastHostTabIndex, hostControllers.count);
-            _hostTabBarController.selectedViewController =
-                hostControllers[restore];
+            actualHost.selectedViewController = hostControllers[restore];
         }
         return;
     }
@@ -23971,9 +24135,7 @@ static void LCUpdaterInstallNativeTabSwizzle(void) {
     }
     UITabBarController *tabs = controller.tabBarController;
     if (_nativeTabContainer && tabs == _nativeTabContainer.pluginTabs &&
-        _hostTabBarController &&
-        [_hostTabBarController.viewControllers
-            containsObject:_nativeTabContainer]) {
+        [self actualNativeTabHost]) {
         [self invalidateNativeTabContainerForLanguageChangeReplacingSelected:YES];
         return;
     }

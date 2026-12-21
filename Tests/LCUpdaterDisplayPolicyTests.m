@@ -140,6 +140,24 @@ int main(void) {
     failures += !LCUpdaterNativeTabTitleIsKnown(@"Update") ? LCPass(@"own tab title not host-known") : LCFail(@"own tab title not host-known");
     failures += !LCUpdaterNativeTabTitleIsKnown(nil) ? LCPass(@"nil title not host-known") : LCFail(@"nil title not host-known");
     failures += !LCUpdaterNativeTabTitleIsKnown(@"") ? LCPass(@"empty title not host-known") : LCFail(@"empty title not host-known");
+    failures += LCUpdaterNativeTabTitleIsKnown(@" Sources ") ? LCPass(@"padded sources title known") : LCFail(@"padded sources title known");
+    failures += LCUpdaterNativeTabTitleIsKnown(@"SETTINGS") ? LCPass(@"uppercase settings title known") : LCFail(@"uppercase settings title known");
+    failures += LCUpdaterNativeTabTitleIsKnown(@"\tApp\n") ? LCPass(@"tab/newline padded app title known") : LCFail(@"tab/newline padded app title known");
+    failures += !LCUpdaterNativeTabTitleIsKnown(@"   ") ? LCPass(@"whitespace-only title not host-known") : LCFail(@"whitespace-only title not host-known");
+    failures += !LCUpdaterNativeTabTitleIsKnown(@"Sourcesx") ? LCPass(@"near-miss title not host-known") : LCFail(@"near-miss title not host-known");
+
+    failures += LCUpdaterNativeTabKnownTopLevelTabCount(@[@[@"Sources", @"Settings", @"Apps"]]) == 1 ? LCPass(@"one top-level tab counts once however many known titles") : LCFail(@"one top-level tab counts once however many known titles");
+    failures += LCUpdaterNativeTabKnownTopLevelTabCount(@[@[@"Sources"], @[@"Settings"], @[@"Update"]]) == 2 ? LCPass(@"two known top-level tabs count two") : LCFail(@"two known top-level tabs count two");
+    failures += LCUpdaterNativeTabKnownTopLevelTabCount(@[@[], @[@"Nope"], @[@" \u6e90 "]]) == 1 ? LCPass(@"empty and unknown top-level tabs do not count") : LCFail(@"empty and unknown top-level tabs do not count");
+    failures += LCUpdaterNativeTabKnownTopLevelTabCount(nil) == 0 ? LCPass(@"nil top-level titles count zero") : LCFail(@"nil top-level titles count zero");
+    failures += LCUpdaterNativeTabKnownTopLevelTabCount(@[@[@(1)], @"Sources"]) == 0 ? LCPass(@"non-string titles and groups are ignored") : LCFail(@"non-string titles and groups are ignored");
+
+    failures += LCUpdaterNativeTabBreakerRetryDelay(0) == 0 ? LCPass(@"no trip no retry delay") : LCFail(@"no trip no retry delay");
+    failures += LCUpdaterNativeTabBreakerRetryDelay(1) == 30 ? LCPass(@"first trip retries in 30s") : LCFail(@"first trip retries in 30s");
+    failures += LCUpdaterNativeTabBreakerRetryDelay(2) == 60 ? LCPass(@"second trip retries in 60s") : LCFail(@"second trip retries in 60s");
+    failures += LCUpdaterNativeTabBreakerRetryDelay(3) == 120 ? LCPass(@"third trip retries in 120s") : LCFail(@"third trip retries in 120s");
+    failures += LCUpdaterNativeTabBreakerRetryDelay(4) == 240 ? LCPass(@"fourth trip retries in 240s") : LCFail(@"fourth trip retries in 240s");
+    failures += LCUpdaterNativeTabBreakerRetryDelay(9) == 240 ? LCPass(@"retry delay capped at 240s") : LCFail(@"retry delay capped at 240s");
 
     return failures == 0 ? 0 : 1;
 }
