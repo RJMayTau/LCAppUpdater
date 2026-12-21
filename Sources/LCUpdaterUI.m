@@ -21467,10 +21467,6 @@ static NSArray<NSString *> *LCUpdaterDiagnosticsExactSecrets(void) {
     NSString *deviceModel = uname(&systemInfo) == 0
         ? [NSString stringWithUTF8String:systemInfo.machine] : nil;
     NSDictionary *hostInfo = [NSBundle mainBundle].infoDictionary;
-    // Entry mode always materialized (migration included) so
-    // restore never falls back to stale legacy bools.
-    prefs[LCUpdaterEntryModeDefaultsKey] =
-        LCUpdaterEntryModeStoredValue(LCUpdaterEntryModeGet());
     NSISO8601DateFormatter *iso = [[NSISO8601DateFormatter alloc] init];
     NSString *bundle = LCUpdaterDiagnosticsBundleText(@{
         @"pluginVersion": LCUpdaterVersion ?: @"",
@@ -21614,6 +21610,10 @@ static NSArray<NSString *> *LCUpdaterDiagnosticsExactSecrets(void) {
         }
         prefs[key] = value;
     }
+    // Entry mode always materialized (migration included) so
+    // restore never falls back to stale legacy bools.
+    prefs[LCUpdaterEntryModeDefaultsKey] =
+        LCUpdaterEntryModeStoredValue(LCUpdaterEntryModeGet());
     NSISO8601DateFormatter *iso = [[NSISO8601DateFormatter alloc] init];
     NSDictionary *doc = @{
         @"name": @"LCAppUpdater",
@@ -21803,12 +21803,16 @@ static NSArray<NSString *> *LCUpdaterDiagnosticsExactSecrets(void) {
         // (order-independent); a legacy-only backup derives
         // the mode from its bools. Either way legacy keys are
         // re-synced from the resulting mode.
+        // Derive from the backup itself, never local defaults:
+        // a legacy backup without Replace must not inherit a
+        // Replace value left on this device.
         BOOL legacyNative = LCUpdaterNativeTabEnabledFromStoredValue(
-            [defaults objectForKey:LCUpdaterNativeTabDefaultsKey]);
+            LCUpdaterConfigNormalizedBool(
+                prefs[LCUpdaterNativeTabDefaultsKey]));
         BOOL legacyReplace =
             LCUpdaterReplaceSourcesTabEnabledFromStoredValue(
-                [defaults objectForKey:
-                    LCUpdaterReplaceSourcesTabDefaultsKey]);
+                LCUpdaterConfigNormalizedBool(prefs[
+                    LCUpdaterReplaceSourcesTabDefaultsKey]));
         LCUpdaterEntryModeSet(LCUpdaterEntryModeFromStoredValue(
             restoredEntryMode, legacyNative, legacyReplace));
     }
@@ -23089,7 +23093,9 @@ typedef NS_ENUM(NSInteger, LCUpdaterSourceManageRow) {
 @property (nonatomic, strong, nullable) UISegmentedControl *pageSwitcher;
 @property (nonatomic, assign) NSUInteger initialInternalIndex;
 @property (nonatomic, copy, nullable) void (^onFirstAppear)(LCUpdaterNativeTabViewController *controller);
+@property (nonatomic, assign) BOOL observingPluginTabs;
 - (void)syncPageSwitcher;
+- (void)observePluginTabs;
 @end
 
 @implementation LCUpdaterNativeTabViewController
@@ -23141,23 +23147,36 @@ typedef NS_ENUM(NSInteger, LCUpdaterSourceManageRow) {
             _pluginTabs.viewControllers.count) {
         return;
     }
+    // Preserve each page's navigation stack across switches.
     _pluginTabs.selectedIndex = (NSUInteger)sender.selectedSegmentIndex;
-    UIViewController *page =
-        _pluginTabs.viewControllers[(NSUInteger)sender.selectedSegmentIndex];
-    if ([page isKindOfClass:[UINavigationController class]]) {
-        [(UINavigationController *)page
-            popToRootViewControllerAnimated:NO];
+}
+static void *LCUpdaterPluginTabsKVOContext =
+    &LCUpdaterPluginTabsKVOContext;
+- (void)observePluginTabs {
+    if (_observingPluginTabs || !_pluginTabs) {
+        return;
     }
+    [_pluginTabs addObserver:self forKeyPath:@"selectedIndex"
+                     options:NSKeyValueObservingOptionNew
+                     context:LCUpdaterPluginTabsKVOContext];
+    _observingPluginTabs = YES;
 }
 - (void)observeValueForKeyPath:(NSString *)keyPath
                       ofObject:(id)object
                         change:(NSDictionary *)change
                        context:(void *)context {
-    if ([keyPath isEqualToString:@"selectedIndex"]) {
+    if (context == LCUpdaterPluginTabsKVOContext) {
         [self syncPageSwitcher];
     } else {
         [super observeValueForKeyPath:keyPath ofObject:object
                                change:change context:context];
+    }
+}
+- (void)dealloc {
+    if (_observingPluginTabs) {
+        [_pluginTabs removeObserver:self
+                         forKeyPath:@"selectedIndex"
+                            context:LCUpdaterPluginTabsKVOContext];
     }
 }
 @end
@@ -25229,8 +25248,7 @@ static NSString * const kLCUpdaterNativeTabIdentifier =
         [tabs.view.bottomAnchor constraintEqualToAnchor:container.view.bottomAnchor],
     ]];
     [tabs didMoveToParentViewController:container];
-    [tabs addObserver:container forKeyPath:@"selectedIndex"
-              options:NSKeyValueObservingOptionNew context:NULL];
+    [container observePluginTabs];
     [container syncPageSwitcher];
     [self updateBadgeLabel];
     [self prepareManagerForDisplay:tabs];
