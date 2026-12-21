@@ -79,7 +79,7 @@ BOOL LCUpdaterNativeTabTitleIsTweaks(NSString *title) {
     NSString *normalized = [[title stringByTrimmingCharactersInSet:
         [NSCharacterSet whitespaceAndNewlineCharacterSet]] lowercaseString];
     NSArray<NSString *> *tweaks = @[
-        @"tweaks", @"\u6a21\u5757", @"\u88dc\u4e01",
+        @"tweaks", @"\u6a21\u5757", @"\u88dc\u4e01", @"\u8865\u4e01", @"\u6a21\u7d44",
     ];
     return [tweaks containsObject:normalized];
 }

@@ -220,6 +220,9 @@ int main(void) {
     failures += LCUpdaterNativeTabTitleIsTweaks(@" tweaks ") ? LCPass(@"tweaks title trimmed case") : LCFail(@"tweaks title trimmed case");
     failures += LCUpdaterNativeTabTitleIsTweaks(@"\u6a21\u5757") ? LCPass(@"tweaks title zh") : LCFail(@"tweaks title zh");
     failures += LCUpdaterNativeTabTitleIsTweaks(@"\u88dc\u4e01") ? LCPass(@"tweaks title zh-Hant") : LCFail(@"tweaks title zh-Hant");
+    failures += LCUpdaterNativeTabTitleIsTweaks(@"\u8865\u4e01") ? LCPass(@"tweaks title zh-Hans patch") : LCFail(@"tweaks title zh-Hans patch");
+    failures += LCUpdaterNativeTabTitleIsTweaks(@"\u6a21\u7d44") ? LCPass(@"tweaks title zh-Hant module") : LCFail(@"tweaks title zh-Hant module");
+    failures += LCUpdaterEntryModeFromStoredValue(@"bogus", YES, YES) == LCUpdaterEntryModeNativeTab ? LCPass(@"entry mode bogus never resurrects replace") : LCFail(@"entry mode bogus never resurrects replace");
     failures += !LCUpdaterNativeTabTitleIsTweaks(@"Sources") ? LCPass(@"sources is not tweaks") : LCFail(@"sources is not tweaks");
     failures += !LCUpdaterNativeTabTitleIsTweaks(nil) ? LCPass(@"nil is not tweaks") : LCFail(@"nil is not tweaks");
     failures += LCUpdaterReplaceSourcesTweaksTabIndex(@[@"Sources", @"Apps", @"Tweaks", @"Settings"]) == 2 ? LCPass(@"tweaks index host order") : LCFail(@"tweaks index host order");
