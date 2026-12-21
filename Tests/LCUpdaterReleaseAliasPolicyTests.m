@@ -1,7 +1,8 @@
 #import <Foundation/Foundation.h>
+#import <stdio.h>
 #import "LCUpdaterReleaseAliasPolicy.h"
 static int failures=0;
-static void Expect(BOOL c, NSString *m){ if(!c){ failures++; NSLog(@"FAIL %@",m); printf("::error::FAIL %s\n",m.UTF8String);} }
+static void Expect(BOOL c, NSString *m){ if(!c){ failures++; NSLog(@"FAIL %@",m); printf("::error::FAIL %s\n",m.UTF8String); fflush(stdout);} }
 int main(void){ @autoreleasepool{
   NSTimeInterval now=1000000;
   NSString *assetA=@"https://github.com/owner/repo/releases/download/v1.2.7/App-A.ipa";
@@ -247,6 +248,7 @@ int main(void){ @autoreleasepool{
   Expect(aliasChanges==2,@"alias clear posts change notification");
   Expect(!LCUpdaterInstalledReleaseAliasMatches(@"com.example.notify",@"gh:owner/repo",@"3.0.0",nil,notifyAsset,@"2.9.0",@"9"),@"cleared alias no longer matches");
   [[NSNotificationCenter defaultCenter] removeObserver:observer];
+  printf("::notice::alias checkpoint spelling\n"); fflush(stdout);
   // JSON spelling normalization.
   NSString *jsonBase=LCUpdaterReleaseAliasNormalizedSourceKey(@"https://example.com/apps.json");
   Expect([jsonBase isEqualToString:LCUpdaterReleaseAliasNormalizedSourceKey(@"http://www.example.com/apps.json/")],@"json http/www/slash spelling");
@@ -266,6 +268,7 @@ int main(void){ @autoreleasepool{
   NSDictionary *tomb=LCUpdaterReleaseAliasTombstonesRecording(nil,@"com.example.legacy",@"http://www.example.com/apps.json",now);
   Expect(LCUpdaterReleaseAliasTombstoneBlocks(tomb,@"com.example.legacy",@"https://example.com/apps.json"),@"legacy tombstone blocks normalized");
   Expect(!LCUpdaterReleaseAliasTombstoneBlocks(LCUpdaterReleaseAliasTombstonesClearing(tomb,@"com.example.legacy",@"https://example.com/apps.json"),@"com.example.legacy",@"http://www.example.com/apps.json"),@"clearing normalized removes legacy tombstone");
+  printf("::notice::alias checkpoint evidence\n"); fflush(stdout);
   // Exact-asset evidence ranking.
   NSDictionary *evAliases=LCUpdaterReleaseAliasDictionaryRecording(nil,@"com.example.ev",@"https://a.example.com/apps.json",@"2.0",nil,@"https://a.example.com/app.ipa",@"1.9",nil,now);
   evAliases=LCUpdaterReleaseAliasDictionaryRecording(evAliases,@"com.example.ev",@"https://b.example.com/apps.json",@"2.0",nil,@"https://b.example.com/app.ipa",@"1.9",nil,now+100);
@@ -287,6 +290,7 @@ int main(void){ @autoreleasepool{
       @{@"bundle":@"app.x",@"sourceKey":@"gh:o/b",@"modifiedAt":@200,@"fileName":@"b.ipa"},
       @{@"bundle":@"app.y",@"sourceKey":@"gh:o/c",@"modifiedAt":@150,@"fileName":@"c.ipa"}]);
   Expect(order.count==3 && [order[0] unsignedIntegerValue]==1,@"self-heal order newest first per bundle");
+  printf("::notice::alias checkpoint b2\n"); fflush(stdout);
   // B2: declared-match proven install supersedes fork alias.
   NSDictionary *forkAlias=LCUpdaterReleaseAliasDictionaryRecording(nil,@"com.example.switch",@"gh:fork/repo",@"2.0",nil,@"https://example.com/fork.ipa",@"1.9",nil,now);
   NSDictionary *afterSwitch=LCUpdaterReleaseAliasDictionaryRecording(forkAlias,@"com.example.switch",@"gh:official/repo",@"2.0",nil,@"https://example.com/official.ipa",@"2.0",nil,now+100);
