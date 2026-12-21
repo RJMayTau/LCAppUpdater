@@ -60,6 +60,7 @@ extern const CGFloat kTextButtonGap;
 extern const CGFloat kIconTextGap;
 extern const CGFloat kActionPillWidth;
 extern const CGFloat kActionPillHeight;
+extern const CGFloat kCurrentBadgeWidth;
 @interface LCUpdaterCardAction : NSObject
 @property (nonatomic, copy) NSString *title;
 @property (nonatomic, assign) UIAlertActionStyle style;
@@ -318,7 +319,41 @@ NSArray<NSString *> *LCUpdaterDiagnosticsExactSecrets(void);
 @end
 NSDictionary<NSString *, Class> *LCConfigBackupWhitelist(void);
 NSSet<NSString *> *LCConfigBackupBoolKeys(void);
-@class LCUpdaterDownloadProgressViewController;
+@interface LCUpdaterDownloadProgressViewController : UIViewController
+@property (nonatomic, strong, nullable) LCUpdaterAppDownload *download;
+/// Manual mode (plugin self-update): no download object, progress
+/// pushed in via updateManualReceived:expected:status:.
+@property (nonatomic, copy, nullable) NSString *manualTitle;
+@property (nonatomic, copy, nullable) NSString *manualVersion;
+@property (nonatomic, assign) BOOL showsPause;
+@property (nonatomic, copy) void (^onPause)(void);
+@property (nonatomic, copy) void (^onCancel)(void);
+/// Tweak/self-update cards: button only closes card, work continues.
+@property (nonatomic, assign) BOOL cancelDismissesCardOnly;
+/// Background: dismiss the card only; the download keeps
+/// running and its completion still reaches confirm/alert
+/// (plus a notification). Distinct from Pause/Cancel, which
+/// abandon the install flow.
+@property (nonatomic, copy) void (^onBackground)(void);
+@property (nonatomic, assign, readonly) BOOL backgrounded;
+@property (nonatomic, assign, readonly) BOOL userDismissed;
+/// Set the moment the download completes, before any dismissal:
+/// a host-busy presentation retry must never present a stale
+/// card after the download already finished.
+@property (nonatomic, assign, readonly) BOOL finished;
+- (void)markFinished;
+- (void)refreshProgress;
+- (void)updateManualReceived:(int64_t)received
+                    expected:(int64_t)expected
+                      status:(nullable NSString *)status;
+@end
+@interface LCUpdaterIconLoader : NSObject
++ (instancetype)sharedLoader;
+- (void)loadIconURL:(NSURL *)url completion:(void (^)(UIImage * _Nullable image))completion;
+/// Drop in-memory icons (storage page Icon Cache clean; the disk
+/// files are deleted by the page, next display re-fetches).
+- (void)clearMemoryCache;
+@end
 void LCDismissAndInstall(UIViewController *from, NSURL *url, NSString *bundleIdentifier, NSString *targetVersion, NSString *targetBuildVersion);
 NSString *LCUpdaterBackupStatusText(LCUpdaterArchivedIPA * _Nullable backup, BOOL protectedFlag, NSString * _Nullable currentVersion, BOOL * _Nullable outWarning);
 void LCUpdaterConfirmInstall(UIViewController *host, NSString *appName, NSString *fromVersion, NSString *toVersion, LCSourceVersion *version, LCUpdaterSourceDisplayIdentity * _Nullable sourceIdentity, NSString *confirmTitle, NSURL * _Nullable iconURL, UIImage * _Nullable iconImage, NSString * _Nullable ipaPath, NSString * _Nullable expectedBundleIdentifier, NSString * _Nullable backupStatus, BOOL backupStatusWarning, NSString * _Nullable declaredVersion, NSString * _Nullable declaredBuild, NSNumber * _Nullable declaredSize, BOOL strictIdentity, NSString * _Nullable installedBuild, void (^onConfirm)(NSString * _Nullable actualBundleIdentifier), void (^ _Nullable onCancel)(void));

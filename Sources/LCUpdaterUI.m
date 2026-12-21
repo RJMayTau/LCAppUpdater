@@ -1737,7 +1737,7 @@ const CGFloat kActionPillHeight = 30.0;
 static const CGFloat kActionPillRadius = 15.0;
 static const CGFloat kTypeBadgeWidth = 54.0;
 static const CGFloat kTypeBadgeHeight = 20.0;
-static const CGFloat kCurrentBadgeWidth = 40.0;
+const CGFloat kCurrentBadgeWidth = 40.0;
 static const CGFloat kCurrentBadgeHeight = 20.0;
 const CGFloat kAppIconSize = 48.0;
 const CGFloat kCellMargin = 16.0;
@@ -2421,13 +2421,6 @@ static void LCApplyIcon(UIImageView *view, UIImage *icon) {
 
 #pragma mark - Remote icon cache
 
-@interface LCUpdaterIconLoader : NSObject
-+ (instancetype)sharedLoader;
-- (void)loadIconURL:(NSURL *)url completion:(void (^)(UIImage * _Nullable image))completion;
-/// Drop in-memory icons (storage page Icon Cache clean; the disk
-/// files are deleted by the page, next display re-fetches).
-- (void)clearMemoryCache;
-@end
 
 @implementation LCUpdaterIconLoader {
     NSCache<NSString *, UIImage *> *_memory;
@@ -3888,34 +3881,6 @@ void LCUpdaterConfirmEnableDespiteConflicts(
     LCUpdaterPresentResult(host, card);
 }
 
-@interface LCUpdaterDownloadProgressViewController : UIViewController
-@property (nonatomic, strong, nullable) LCUpdaterAppDownload *download;
-/// Manual mode (plugin self-update): no download object, progress
-/// pushed in via updateManualReceived:expected:status:.
-@property (nonatomic, copy, nullable) NSString *manualTitle;
-@property (nonatomic, copy, nullable) NSString *manualVersion;
-@property (nonatomic, assign) BOOL showsPause;
-@property (nonatomic, copy) void (^onPause)(void);
-@property (nonatomic, copy) void (^onCancel)(void);
-/// Tweak/self-update cards: button only closes card, work continues.
-@property (nonatomic, assign) BOOL cancelDismissesCardOnly;
-/// Background: dismiss the card only; the download keeps
-/// running and its completion still reaches confirm/alert
-/// (plus a notification). Distinct from Pause/Cancel, which
-/// abandon the install flow.
-@property (nonatomic, copy) void (^onBackground)(void);
-@property (nonatomic, assign, readonly) BOOL backgrounded;
-@property (nonatomic, assign, readonly) BOOL userDismissed;
-/// Set the moment the download completes, before any dismissal:
-/// a host-busy presentation retry must never present a stale
-/// card after the download already finished.
-@property (nonatomic, assign, readonly) BOOL finished;
-- (void)markFinished;
-- (void)refreshProgress;
-- (void)updateManualReceived:(int64_t)received
-                    expected:(int64_t)expected
-                      status:(nullable NSString *)status;
-@end
 
 @implementation LCUpdaterDownloadProgressViewController {
     CAShapeLayer *_ringLayer;
