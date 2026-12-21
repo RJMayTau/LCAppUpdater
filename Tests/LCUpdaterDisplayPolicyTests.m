@@ -161,6 +161,22 @@ int main(void) {
     failures += LCUpdaterNativeTabBreakerRetryDelay(4) == 240 ? LCPass(@"fourth trip retries in 240s") : LCFail(@"fourth trip retries in 240s");
     failures += LCUpdaterNativeTabBreakerRetryDelay(9) == 240 ? LCPass(@"retry delay capped at 240s") : LCFail(@"retry delay capped at 240s");
 
+    {
+        NSMutableArray *storm = [NSMutableArray array];
+        for (int i = 0; i < 59; i++) { [storm addObject:@100]; }
+        failures += !LCUpdaterNativeTabRebuildStormTripped(storm, 100) ? LCPass(@"59 rebuilds in window do not trip storm breaker") : LCFail(@"59 rebuilds in window do not trip storm breaker");
+        [storm addObject:@100];
+        failures += LCUpdaterNativeTabRebuildStormTripped(storm, 100) ? LCPass(@"60 rebuilds in window trip storm breaker") : LCFail(@"60 rebuilds in window trip storm breaker");
+        failures += !LCUpdaterNativeTabRebuildStormTripped(storm, 111) ? LCPass(@"rebuild storm ages out of window") : LCFail(@"rebuild storm ages out of window");
+        failures += !LCUpdaterNativeTabRebuildStormTripped(@[@97,@98,@99,@100], 100) ? LCPass(@"normal host refreshes never trip storm breaker") : LCFail(@"normal host refreshes never trip storm breaker");
+    }
+    failures += LCUpdaterNativeTabFirstAdoptionAllowed(4, 0, 5) ? LCPass(@"four-tab bar first-adopts at any depth") : LCFail(@"four-tab bar first-adopts at any depth");
+    failures += LCUpdaterNativeTabFirstAdoptionAllowed(3, 2, 5) ? LCPass(@"title evidence first-adopts at any depth") : LCFail(@"title evidence first-adopts at any depth");
+    failures += LCUpdaterNativeTabFirstAdoptionAllowed(2, 0, 0) ? LCPass(@"root two-tab unreadable host first-adopts") : LCFail(@"root two-tab unreadable host first-adopts");
+    failures += LCUpdaterNativeTabFirstAdoptionAllowed(3, 0, 1) ? LCPass(@"direct-child three-tab unreadable host first-adopts") : LCFail(@"direct-child three-tab unreadable host first-adopts");
+    failures += !LCUpdaterNativeTabFirstAdoptionAllowed(3, 0, 2) ? LCPass(@"deep embedded unreadable bar waits for sync") : LCFail(@"deep embedded unreadable bar waits for sync");
+    failures += !LCUpdaterNativeTabFirstAdoptionAllowed(2, 1, 4) ? LCPass(@"deep bar with one known title waits for sync") : LCFail(@"deep bar with one known title waits for sync");
+
     // Host candidate scoring: known titles outrank the structural
     // fallback, shallow beats deep, invalid shapes never qualify.
     failures += LCUpdaterNativeTabHostCandidateScore(0, 4, 4, YES, NO, NO, 3) >= 0 ? LCPass(@"structural fallback accepts known-zero four-tab host") : LCFail(@"structural fallback accepts known-zero four-tab host");

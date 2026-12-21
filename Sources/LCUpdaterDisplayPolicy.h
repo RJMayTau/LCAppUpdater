@@ -145,4 +145,25 @@ FOUNDATION_EXPORT BOOL LCUpdaterNativeTabStripBreakerTripped(
 FOUNDATION_EXPORT NSTimeInterval LCUpdaterNativeTabBreakerRetryDelay(
     NSUInteger giveUpCount);
 
+/// Rebuild-storm breaker: YES when the host rebuilt its tab list
+/// (setter call lacking our tab, re-augmented in place) at least
+/// sixty times inside the trailing ten seconds. Normal SwiftUI
+/// refreshes stay far below this and never count as strips
+/// (Doubao N1); a sustained >6/s rebuild loop is pathological
+/// churn even though each re-add is invisible between ticks.
+FOUNDATION_EXPORT BOOL LCUpdaterNativeTabRebuildStormTripped(
+    NSArray<NSNumber *> *rebuildTimes,
+    NSTimeInterval now);
+
+/// Whether the setter may first-adopt a not-yet-recorded host:
+/// a 4-tab bar, title evidence (known >= 2), or a shallow bar
+/// (ancestorDepth <= 1: window root or its direct child, where
+/// a SwiftUI TabView's controller sits) qualify. A deeper
+/// embedded 2-3 tab secondary bar with unreadable titles must
+/// wait for sync discovery/rerank instead of claiming first.
+FOUNDATION_EXPORT BOOL LCUpdaterNativeTabFirstAdoptionAllowed(
+    NSUInteger incomingCount,
+    NSUInteger knownTabCount,
+    NSUInteger ancestorDepth);
+
 NS_ASSUME_NONNULL_END

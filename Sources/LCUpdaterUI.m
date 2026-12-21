@@ -2,6 +2,7 @@
 // Copyright (c) 2026 LCAppUpdater contributors. MIT License.
 
 #import "LCUpdaterUI.h"
+#import <stdatomic.h>
 #import "LCUpdaterBrowsePolicy.h"
 #import "LCUpdaterCollapsePolicy.h"
 #import "LCUpdaterHitPolicy.h"
@@ -23000,6 +23001,7 @@ typedef NS_ENUM(NSInteger, LCUpdaterSourceManageRow) {
 @property (nonatomic, assign) BOOL nativeSyncInProgress;
 @property (nonatomic, assign) BOOL nativePreparedForSelection;
 @property (nonatomic, strong, nullable) NSMutableArray<NSNumber *> *nativeStripTimes;
+@property (nonatomic, strong, nullable) NSMutableArray<NSNumber *> *nativeRebuildTimes;
 @property (nonatomic, assign) BOOL nativeTabGivenUp;
 @property (nonatomic, assign) BOOL nativeTabWasPresent;
 @property (nonatomic, assign) BOOL nativeTabWasSelected;
@@ -23049,12 +23051,17 @@ static LCUpdaterSetViewControllersAnimatedImp LCUpdaterOrigSetViewControllersAni
 // setters must not read defaults or walk incoming controllers
 // for every tab bar in the process. syncNativeTab (0.15s tick)
 // keeps this in step with the preference.
-static BOOL LCUpdaterNativeTabSwizzleActive;
+// Atomic: the swizzled setters can be entered from any thread
+// (they bail to the original off-main), while syncNativeTab
+// writes this on the main thread.
+static _Atomic BOOL LCUpdaterNativeTabSwizzleActive;
 
 static void LCUpdaterSwizzledSetViewControllers(id self, SEL _cmd,
                                                 NSArray *controllers) {
     NSArray *augmented = nil;
-    if (LCUpdaterNativeTabSwizzleActive && [NSThread isMainThread]) {
+    if (atomic_load_explicit(&LCUpdaterNativeTabSwizzleActive,
+                                 memory_order_relaxed) &&
+        [NSThread isMainThread]) {
         @try {
             augmented = [[LCUpdaterUI sharedUI]
                 augmentedNativeTabControllers:controllers
@@ -23070,7 +23077,9 @@ static void LCUpdaterSwizzledSetViewControllersAnimated(id self, SEL _cmd,
                                                         NSArray *controllers,
                                                         BOOL animated) {
     NSArray *augmented = nil;
-    if (LCUpdaterNativeTabSwizzleActive && [NSThread isMainThread]) {
+    if (atomic_load_explicit(&LCUpdaterNativeTabSwizzleActive,
+                                 memory_order_relaxed) &&
+        [NSThread isMainThread]) {
         @try {
             augmented = [[LCUpdaterUI sharedUI]
                 augmentedNativeTabControllers:controllers
@@ -23865,14 +23874,26 @@ static void LCUpdaterInstallNativeTabSwizzle(void) {
         return nil;
     }
     // First adoption through the setter (sync has not found a
-    // host yet) requires a 4-tab bar or title evidence: an
-    // embedded secondary 2-3 tab bar under the root must not
-    // claim the container in a startup race. Re-adding to the
-    // recorded host is unrestricted.
-    if (tabs != _hostTabBarController && incoming.count != 4 &&
-        [self knownTopLevelHostTabCountForControllers:incoming
-                                                items:nil] < 2) {
-        return nil;
+    // host yet) requires a 4-tab bar, title evidence, or a
+    // shallow bar (window root / direct child, where a SwiftUI
+    // TabView controller sits — including a genuine 2-3 tab
+    // host with unreadable titles). A deeper embedded secondary
+    // bar must not claim the container in a startup race; sync
+    // discovery + 5s rerank still protects a wrong adoption.
+    // Re-adding to the recorded host is unrestricted.
+    if (tabs != _hostTabBarController) {
+        NSUInteger ancestorDepth = 0;
+        for (UIViewController *ancestor = tabs.parentViewController;
+             ancestor; ancestor = ancestor.parentViewController) {
+            ancestorDepth++;
+        }
+        if (!LCUpdaterNativeTabFirstAdoptionAllowed(
+                incoming.count,
+                [self knownTopLevelHostTabCountForControllers:incoming
+                                                        items:nil],
+                ancestorDepth)) {
+            return nil;
+        }
     }
     // Single-container: while the recorded host is still a valid
     // host, another tab bar must not steal the container (that
@@ -23910,6 +23931,25 @@ static void LCUpdaterInstallNativeTabSwizzle(void) {
     // (Doubao N1) trips the breaker on normal SwiftUI refreshes
     // and removes a working tab. The breaker only counts strips
     // syncNativeTab actually observes (tab missing at tick time).
+    if (_nativeTabContainer && tabs == _hostTabBarController) {
+        // Host rebuilt its list without us and we re-augment in
+        // place: invisible between sync ticks, so it is not a
+        // strip (N1) — but timestamp it so a sustained rebuild
+        // storm (>6/s for 10s) still trips the breaker in sync.
+        NSTimeInterval rebuildNow =
+            [NSDate timeIntervalSinceReferenceDate];
+        if (!_nativeRebuildTimes) {
+            _nativeRebuildTimes = [NSMutableArray array];
+        }
+        if (_nativeRebuildTimes.count < 120) {
+            [_nativeRebuildTimes addObject:@(rebuildNow)];
+        }
+        while (_nativeRebuildTimes.count > 0 &&
+               rebuildNow -
+                   _nativeRebuildTimes.firstObject.doubleValue > 10.0) {
+            [_nativeRebuildTimes removeObjectAtIndex:0];
+        }
+    }
     BOOL freshContainer = !_nativeTabContainer;
     if (freshContainer) {
         _nativeTabContainer = [self makeNativeTabContainer];
@@ -24013,6 +24053,7 @@ static void LCUpdaterInstallNativeTabSwizzle(void) {
     _nativeTabLastStripTime = 0;
     _nativeTabPresentSince = 0;
     [_nativeStripTimes removeAllObjects];
+    [_nativeRebuildTimes removeAllObjects];
 }
 
 /// Previous host tab to reselect: identity first (weak ref,
@@ -24275,14 +24316,16 @@ static void LCUpdaterInstallNativeTabSwizzle(void) {
         // picked up within a second, flip OFF has a container).
         NSTimeInterval syncNow =
             [NSDate timeIntervalSinceReferenceDate];
-        if (!LCUpdaterNativeTabSwizzleActive &&
+        if (!atomic_load_explicit(&LCUpdaterNativeTabSwizzleActive,
+                                  memory_order_relaxed) &&
             !_nativeTabContainer && !_hostTabBarController &&
             syncNow - _lastNativeTabDisabledCheck < 1.0) {
             return;
         }
         _lastNativeTabDisabledCheck = syncNow;
         BOOL enabled = LCUpdaterNativeTabEnabled();
-        LCUpdaterNativeTabSwizzleActive = enabled;
+        atomic_store_explicit(&LCUpdaterNativeTabSwizzleActive, enabled,
+                              memory_order_relaxed);
         if (!enabled) {
             // Toggle off (or never on): full cleanup, and forget
             // any strip-breaker give-up so re-enabling retries.
@@ -24325,6 +24368,19 @@ static void LCUpdaterInstallNativeTabSwizzle(void) {
             [tabs.viewControllers containsObject:_nativeTabContainer];
         NSTimeInterval presentNow =
             [NSDate timeIntervalSinceReferenceDate];
+        if (LCUpdaterNativeTabRebuildStormTripped(_nativeRebuildTimes,
+                                                  presentNow)) {
+            _nativeTabGivenUp = YES;
+            _nativeTabGiveUpCount++;
+            NSTimeInterval delay =
+                LCUpdaterNativeTabBreakerRetryDelay(_nativeTabGiveUpCount);
+            _nativeTabGivenUpUntil = presentNow + delay;
+            LCUpdaterLog(@"Native tab rebuild storm breaker tripped, "
+                         @"retry in %.0fs", delay);
+            [_nativeRebuildTimes removeAllObjects];
+            [self teardownNativeTab];
+            return;
+        }
         if (present) {
             if (_nativeTabPresentSince == 0) {
                 _nativeTabPresentSince = presentNow;
@@ -24337,6 +24393,7 @@ static void LCUpdaterInstallNativeTabSwizzle(void) {
                 // tick back): backoff and strip history reset.
                 _nativeTabGiveUpCount = 0;
                 [_nativeStripTimes removeAllObjects];
+                [_nativeRebuildTimes removeAllObjects];
             }
         } else {
             _nativeTabPresentSince = 0;

@@ -20,14 +20,22 @@ Chinese, kept in the language they were originally written in.
   counts only strips observed missing at tick time — a host
   rebuild the setter successfully augments is not a strip;
   backoff resets after 60s continuously present. The setter
-  swizzle is gated off while Native Tab is disabled.
+  swizzle is gated off while Native Tab is disabled (atomic
+  gate). A sustained host rebuild storm (>6/s for 10s) trips
+  the same breaker even though each re-add is invisible
+  between ticks; normal refreshes never count. First setter
+  adoption also accepts a shallow 2-3 tab host with unreadable
+  titles.
   Device verification pending.
 - **1.5.25-beta.8**：beta.7 真机仍无第五个标签后，扩大原生
   标签宿主识别：候选也经视图层级（tab bar 响应链）与当前
   hosting controller 查找；结构合法的 2-4 标签宿主栏即使
   SwiftUI 标签标题读不到也接受。限流诊断日志记录候选数、
   已知标题数、标签数与 tabBar item 标题，剩余失败可从
-  导出日志定位。熔断为 10 秒内 8 次。真机验证待确认。
+  导出日志定位。熔断为 10 秒内 8 次；持续重建风暴
+  （10 秒内超过 6 次/秒）同样熔断，正常刷新不计。
+  浅层 2-3 标签且标题不可读的宿主也可首次接管。
+  真机验证待确认。
 
 - **1.5.25-beta.7** — EN: Native Tab host detection (device: still no tab): host
   detection now reads child-controller titles and the shipped

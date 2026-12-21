@@ -205,3 +205,25 @@ NSTimeInterval LCUpdaterNativeTabBreakerRetryDelay(NSUInteger giveUpCount) {
     NSUInteger doublings = MIN(giveUpCount - 1, (NSUInteger)3);
     return MIN(30.0 * (NSTimeInterval)(1 << doublings), 240.0);
 }
+
+BOOL LCUpdaterNativeTabRebuildStormTripped(
+    NSArray<NSNumber *> *rebuildTimes, NSTimeInterval now) {
+    NSUInteger recent = 0;
+    for (NSNumber *time in rebuildTimes) {
+        if (![time isKindOfClass:[NSNumber class]]) {
+            continue;
+        }
+        NSTimeInterval age = now - time.doubleValue;
+        if (age >= 0 && age <= 10.0) {
+            recent++;
+        }
+    }
+    return recent >= 60;
+}
+
+BOOL LCUpdaterNativeTabFirstAdoptionAllowed(NSUInteger incomingCount,
+                                           NSUInteger knownTabCount,
+                                           NSUInteger ancestorDepth) {
+    return incomingCount == 4 || knownTabCount >= 2 ||
+        ancestorDepth <= 1;
+}
