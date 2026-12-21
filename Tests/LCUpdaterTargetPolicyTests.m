@@ -456,16 +456,124 @@ int main(void) {
     }
 
     failures += LCCheck(
-        [LCUpdaterCurrentVersionDisplay(@"1.1.5", @"v1.2.7", @"v1.2.7")
+        [LCUpdaterCurrentVersionDisplay(@"1.1.5", nil, @"v1.2.7", nil,
+                                        @"v1.2.7")
             isEqualToString:@"1.1.5 (v1.2.7)"],
         @"alias current shows actual with tag");
     failures += LCCheck(
-        [LCUpdaterCurrentVersionDisplay(@"1.2.7", @"v1.2.7", @"v1.2.7")
+        [LCUpdaterCurrentVersionDisplay(@"1.2.7", nil, @"v1.2.7", nil,
+                                        @"v1.2.7")
             isEqualToString:@"v1.2.7"],
         @"equal current shows declared only");
     failures += LCCheck(
-        [LCUpdaterCurrentVersionDisplay(nil, @"1.2.7", nil)
+        [LCUpdaterCurrentVersionDisplay(nil, nil, @"1.2.7", nil, nil)
             isEqualToString:@"1.2.7"],
         @"unknown installed falls back to declared");
+    // Canonical equality: respellings Current treats as the
+    // same version must not render as an alias.
+    failures += LCCheck(
+        [LCUpdaterCurrentVersionDisplay(@"1.2", nil, @"1.2.0", nil,
+                                        @"1.2.0")
+            isEqualToString:@"1.2.0"],
+        @"trailing zero component is not an alias");
+    failures += LCCheck(
+        [LCUpdaterCurrentVersionDisplay(@"01.2.7", nil, @"1.2.7", nil,
+                                        @"1.2.7")
+            isEqualToString:@"1.2.7"],
+        @"leading zero component is not an alias");
+    failures += LCCheck(
+        [LCUpdaterCurrentVersionDisplay(@"v1.2.7", nil, @"1.2.7", nil,
+                                        @"1.2.7")
+            isEqualToString:@"1.2.7"],
+        @"installed v-prefix is not an alias");
+    failures += LCCheck(
+        [LCUpdaterCurrentVersionDisplay(@"2.0:beta", nil, @"2.0-Beta",
+                                        nil, @"2.0-Beta")
+            isEqualToString:@"2.0-Beta"],
+        @"suffix respelling is not an alias");
+    failures += LCCheck(
+        [LCUpdaterCurrentVersionDisplay(@"  ", nil, @"1.2.7", nil, nil)
+            isEqualToString:@"1.2.7"],
+        @"whitespace installed falls back to declared");
+    failures += LCCheck(
+        [LCUpdaterCurrentVersionDisplay(@" 1.1.5 ", nil, @" v1.2.7 ",
+                                        nil, @"v1.2.7")
+            isEqualToString:@"1.1.5 (v1.2.7)"],
+        @"alias display trims both sides");
+    // Bracket is the plain declared version, never the full
+    // displayVersion with nested build/asset/prerelease text.
+    failures += LCCheck(
+        [LCUpdaterCurrentVersionDisplay(
+            @"1.1.5", nil, @"v1.2.7", nil,
+            @"v1.2.7 (456) · App.ipa · Pre-release")
+            isEqualToString:@"1.1.5 (v1.2.7)"],
+        @"alias bracket is plain declared, not displayVersion");
+    // Build-only alias: the actual build is what is installed,
+    // the declared build must not pose as it.
+    failures += LCCheck(
+        [LCUpdaterCurrentVersionDisplay(@"1.2.7", @"100", @"v1.2.7",
+                                        @"456", @"v1.2.7 (456)")
+            isEqualToString:@"1.2.7 (100) [v1.2.7 (456)]"],
+        @"build-only alias shows actual build");
+    failures += LCCheck(
+        [LCUpdaterCurrentVersionDisplay(@"1.2.7", @"042", @"1.2.7",
+                                        @"42", @"1.2.7 (42)")
+            isEqualToString:@"1.2.7 (42)"],
+        @"canonically equal builds are not an alias");
+    failures += LCCheck(
+        [LCUpdaterCurrentVersionDisplay(@"1.2.7", @"20a", @"1.2.7",
+                                        @"20b", @"1.2.7 (20b)")
+            isEqualToString:@"1.2.7 (20b)"],
+        @"numeric build suffix respelling is not an alias");
+    failures += LCCheck(
+        [LCUpdaterCurrentVersionDisplay(@"1.2.7", nil, @"1.2.7",
+                                        @"456", @"1.2.7 (456)")
+            isEqualToString:@"1.2.7 (456)"],
+        @"unknown installed build falls back to declared");
+    failures += LCCheck(
+        [LCUpdaterCurrentVersionDisplay(@"1.1.5", @"42", @"v1.2.7",
+                                        @"456", @"v1.2.7 (456)")
+            isEqualToString:@"1.1.5 (42) [v1.2.7 (456)]"],
+        @"version and build alias shows both builds");
+    failures += LCCheck(
+        [LCUpdaterCurrentVersionDisplay(@"1.1.5", @"42", @"v1.2.7",
+                                        @"42", @"v1.2.7 (42)")
+            isEqualToString:@"1.1.5 (v1.2.7)"],
+        @"version alias with equal builds omits builds");
+    failures += LCCheck(
+        [LCUpdaterCurrentVersionDisplay(@"1.1.5", @"42", @"v1.2.7",
+                                        nil, @"v1.2.7")
+            isEqualToString:@"1.1.5 (42) (v1.2.7)"],
+        @"version alias shows one-sided actual build");
+
+    // Listing identity predicate behind the claim index.
+    failures += LCCheck(
+        LCUpdaterListingIdentityMatches(@"gh:owner/repo", @"App",
+                                        @"com.example.app",
+                                        @"gh:owner/repo", @"app",
+                                        @" COM.EXAMPLE.APP "),
+        @"listing identity matches name/bundle case-insensitively");
+    failures += LCCheck(
+        !LCUpdaterListingIdentityMatches(@"gh:owner/repo", @"App",
+                                         @"com.example.app",
+                                         @"gh:other/repo", @"App",
+                                         @"com.example.app"),
+        @"listing identity requires same source key");
+    failures += LCCheck(
+        !LCUpdaterListingIdentityMatches(@"", @"App", @"com.example.app",
+                                         @"", @"App", @"com.example.app"),
+        @"listing identity requires non-empty source key");
+    failures += LCCheck(
+        LCUpdaterListingIdentityMatches(@"https://example.com/s.json",
+                                        nil, nil,
+                                        @"https://example.com/s.json",
+                                        @"App", nil),
+        @"listing identity empty name/bundle wildcards");
+    failures += LCCheck(
+        !LCUpdaterListingIdentityMatches(@"https://example.com/s.json",
+                                         @"App", @"com.example.a",
+                                         @"https://example.com/s.json",
+                                         @"App", @"com.example.b"),
+        @"listing identity requires same bundle when present");
     return failures == 0 ? 0 : 1;
 }

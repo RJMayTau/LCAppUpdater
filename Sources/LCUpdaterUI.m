@@ -8032,91 +8032,65 @@ static void LCUpdaterToggleFollowApp(UIViewController *host,
     });
 }
 
-static LCAppUpdateMatch *LCUpdaterMatchForBundleIdentifier(LCUpdaterSnapshot *snapshot, NSString *bundleIdentifier) {
-    NSString *bundle = LCTrimmedBundleIdentifier(bundleIdentifier);
-    if (bundle.length == 0) {
-        return nil;
-    }
-    NSArray *matches = [(snapshot.updates ?: @[]) arrayByAddingObjectsFromArray:snapshot.upToDate ?: @[]];
-    for (LCAppUpdateMatch *match in matches) {
-        if ([LCTrimmedBundleIdentifier(match.installed.bundleIdentifier)
-                caseInsensitiveCompare:bundle] == NSOrderedSame) {
-            return match;
-        }
-    }
-    return nil;
-}
+/// Per-snapshot match index. Cell rendering calls
+/// MatchForSourceApp per listing; the linear form rebuilt the
+/// matches array and rescanned every bound match (recomputing
+/// both source keys per SameListing) for every listing —
+/// O(listings x matches) with heavy constants on each tab
+/// switch / scroll through a large source.
+///
+/// Two cache layers with different invalidation:
+/// - Snapshot layer (library candidates, first app per source
+///   key, first match / installed app per bundle): depends
+///   only on the snapshot's immutable library/matches, keyed
+///   by snapshot identity.
+/// - Claims layer (which listing each bound match attributes
+///   to, via binding + alias winner): depends on stored
+///   bindings/aliases, which change under a live snapshot
+///   during refresh (auto-bind, alias record, unlink, config
+///   restore). Keyed by snapshot identity AND the service
+///   state generation, which bumps on every such mutation;
+///   keying by snapshot alone kept attributing from stale
+///   state until the next snapshot published. The generation
+///   is captured before building, so a mutation mid-build
+///   leaves the stored generation behind the current one and
+///   the next lookup rebuilds instead of caching mixed state.
+static __weak LCUpdaterSnapshot *LCUpdaterMatchIndexSnapshot;
+static NSArray<NSDictionary *> *LCUpdaterMatchIndexCandidates;
+static NSArray<LCSourceApp *> *LCUpdaterMatchIndexCandidateApps;
+static NSDictionary<NSString *, LCSourceApp *>
+    *LCUpdaterMatchIndexFirstAppBySourceKey;
+static NSDictionary<NSString *, LCAppUpdateMatch *>
+    *LCUpdaterMatchIndexMatchByBundle;
+static NSDictionary<NSString *, LCInstalledApp *>
+    *LCUpdaterMatchIndexInstalledByBundle;
+static NSArray<LCAppUpdateMatch *> *LCUpdaterMatchIndexBoundMatches;
+static __weak LCUpdaterSnapshot *LCUpdaterClaimsSnapshot;
+static NSUInteger LCUpdaterClaimsGeneration;
+static NSDictionary<NSString *, NSArray<NSDictionary *> *>
+    *LCUpdaterClaimsBySourceKey;
+/// Exact-object claims (bound/winner listing pointer -> claim),
+/// preserving SameListing's pointer-identity shortcut for a
+/// listing whose source key is empty and so has no bucket.
+static NSMapTable<LCSourceApp *, NSDictionary *>
+    *LCUpdaterClaimsByListing;
 
-static LCInstalledApp *LCUpdaterInstalledAppForBundleIdentifier(LCUpdaterSnapshot *snapshot, NSString *bundleIdentifier) {
-    NSString *bundle = LCTrimmedBundleIdentifier(bundleIdentifier);
-    if (bundle.length == 0) {
-        return nil;
-    }
-    for (LCInstalledApp *app in snapshot.installedApps) {
-        if ([LCTrimmedBundleIdentifier(app.bundleIdentifier)
-                caseInsensitiveCompare:bundle] == NSOrderedSame) {
-            return app;
-        }
-    }
-    return nil;
-}
-
-/// Same source listing? Pointer identity first, then stable
-/// source key + app name + declared bundle (a status-page copy
-/// of a library app is the same listing, not a different app
-/// from the same source).
-static BOOL LCUpdaterSourceAppsSameListing(LCSourceApp *a,
-                                           LCSourceApp *b) {
-    if (!a || !b) {
-        return NO;
-    }
-    if (a == b) {
-        return YES;
-    }
-    NSString *keyA = LCUpdaterTargetSourceKeyForSourceApp(a);
-    NSString *keyB = LCUpdaterTargetSourceKeyForSourceApp(b);
-    if (!keyA.length || ![keyA isEqualToString:keyB]) {
-        return NO;
-    }
-    if (a.name.length && b.name.length &&
-        [a.name caseInsensitiveCompare:b.name] != NSOrderedSame) {
-        return NO;
-    }
-    NSString *bundleA =
-        LCTrimmedBundleIdentifier(a.bundleIdentifier).lowercaseString;
-    NSString *bundleB =
-        LCTrimmedBundleIdentifier(b.bundleIdentifier).lowercaseString;
-    return [bundleA ?: @"" isEqualToString:bundleB ?: @""];
-}
-
-/// Match for a source app (#32): binding/alias attribution
-/// first, declared bundle-ID last — mirroring Service
-/// matching. A fork declaring the correct bundle must not
-/// claim an app bound/aliased to the official source, and a
-/// JSON listing attributes by exact proven asset, never by
-/// its shared source key alone.
-// Per-snapshot memo for alias matching: building exact-asset
-// candidates scans the whole library, and cell rendering calls
-// MatchForSourceApp per listing — uncached that is O(listings x
-// matches x library) on every tab switch / scroll. Keyed by
-// snapshot identity; a new snapshot rebuilds once.
-static __weak LCUpdaterSnapshot *LCUpdaterAliasCacheSnapshot;
-static NSArray<NSDictionary *> *LCUpdaterAliasCacheCandidates;
-static NSArray<LCSourceApp *> *LCUpdaterAliasCacheCandidateApps;
-static NSMutableDictionary<NSString *, id> *LCUpdaterAliasCacheWinners;
-
-static void LCUpdaterAliasCacheEnsure(LCUpdaterSnapshot *snapshot) {
-    if (LCUpdaterAliasCacheSnapshot == snapshot &&
-        LCUpdaterAliasCacheCandidates) {
+static void LCUpdaterMatchIndexEnsure(LCUpdaterSnapshot *snapshot) {
+    if (LCUpdaterMatchIndexSnapshot == snapshot &&
+        LCUpdaterMatchIndexCandidates) {
         return;
     }
-    LCUpdaterAliasCacheSnapshot = snapshot;
-    LCUpdaterAliasCacheWinners = [NSMutableDictionary dictionary];
     NSMutableArray<NSDictionary *> *candidates = [NSMutableArray array];
     NSMutableArray<LCSourceApp *> *candidateApps = [NSMutableArray array];
+    NSMutableDictionary<NSString *, LCSourceApp *> *firstByKey =
+        [NSMutableDictionary dictionary];
     for (LCSourceApp *sourceApp in snapshot.library ?: @[]) {
+        NSString *sourceKey =
+            LCUpdaterTargetSourceKeyForSourceApp(sourceApp);
+        if (sourceKey.length && !firstByKey[sourceKey]) {
+            firstByKey[sourceKey] = sourceApp;
+        }
         if (sourceApp.isGitHub) continue;
-        NSString *sourceKey = LCUpdaterTargetSourceKeyForSourceApp(sourceApp);
         for (LCSourceVersion *version in sourceApp.versions ?: @[]) {
             if (!version.downloadURL || !version.version.length) continue;
             LCUpdaterDownloadURLPolicyResult *policy =
@@ -8136,38 +8110,186 @@ static void LCUpdaterAliasCacheEnsure(LCUpdaterSnapshot *snapshot) {
             [candidateApps addObject:sourceApp];
         }
     }
-    LCUpdaterAliasCacheCandidates = candidates;
-    LCUpdaterAliasCacheCandidateApps = candidateApps;
+    // First match per installed bundle, updates before
+    // up-to-date — the order the linear scan returned.
+    NSMutableDictionary<NSString *, LCAppUpdateMatch *> *matchByBundle =
+        [NSMutableDictionary dictionary];
+    NSMutableArray<LCAppUpdateMatch *> *boundMatches =
+        [NSMutableArray array];
+    for (NSArray<LCAppUpdateMatch *> *group in
+             @[snapshot.updates ?: @[], snapshot.upToDate ?: @[]]) {
+        for (LCAppUpdateMatch *match in group) {
+            NSString *bundle = LCTrimmedBundleIdentifier(
+                match.installed.bundleIdentifier).lowercaseString;
+            if (bundle.length && !matchByBundle[bundle]) {
+                matchByBundle[bundle] = match;
+            }
+            if (match.bound && match.installed) {
+                [boundMatches addObject:match];
+            }
+        }
+    }
+    NSMutableDictionary<NSString *, LCInstalledApp *>
+        *installedByBundle = [NSMutableDictionary dictionary];
+    for (LCInstalledApp *app in snapshot.installedApps ?: @[]) {
+        NSString *bundle = LCTrimmedBundleIdentifier(
+            app.bundleIdentifier).lowercaseString;
+        if (bundle.length && !installedByBundle[bundle]) {
+            installedByBundle[bundle] = app;
+        }
+    }
+    LCUpdaterMatchIndexSnapshot = snapshot;
+    LCUpdaterMatchIndexCandidates = candidates;
+    LCUpdaterMatchIndexCandidateApps = candidateApps;
+    LCUpdaterMatchIndexFirstAppBySourceKey = firstByKey;
+    LCUpdaterMatchIndexMatchByBundle = matchByBundle;
+    LCUpdaterMatchIndexInstalledByBundle = installedByBundle;
+    LCUpdaterMatchIndexBoundMatches = boundMatches;
+    // Claims belong to the previous snapshot; force rebuild.
+    LCUpdaterClaimsSnapshot = nil;
+    LCUpdaterClaimsBySourceKey = nil;
+    LCUpdaterClaimsByListing = nil;
 }
 
-static LCAppUpdateMatch *LCUpdaterMatchForSourceApp(
-    LCUpdaterSnapshot *snapshot, LCSourceApp *app) {
-    if (!snapshot || !app) {
+static LCAppUpdateMatch *LCUpdaterMatchForBundleIdentifier(LCUpdaterSnapshot *snapshot, NSString *bundleIdentifier) {
+    NSString *bundle = LCTrimmedBundleIdentifier(bundleIdentifier);
+    if (!snapshot || bundle.length == 0) {
         return nil;
     }
-    NSArray *matches = [(snapshot.updates ?: @[])
-        arrayByAddingObjectsFromArray:snapshot.upToDate ?: @[]];
-    for (LCAppUpdateMatch *match in matches) {
-        if (!match.bound || !match.installed) {
-            continue;
-        }
-        LCUpdaterAliasCacheEnsure(snapshot);
-        NSString *boundCacheKey = [@"bound:" stringByAppendingString:
-            match.installed.bundleIdentifier ?: @""];
-        id cachedBound = LCUpdaterAliasCacheWinners[boundCacheKey];
+    LCUpdaterMatchIndexEnsure(snapshot);
+    return LCUpdaterMatchIndexMatchByBundle[bundle.lowercaseString];
+}
+
+static LCInstalledApp *LCUpdaterInstalledAppForBundleIdentifier(LCUpdaterSnapshot *snapshot, NSString *bundleIdentifier) {
+    NSString *bundle = LCTrimmedBundleIdentifier(bundleIdentifier);
+    if (!snapshot || bundle.length == 0) {
+        return nil;
+    }
+    LCUpdaterMatchIndexEnsure(snapshot);
+    return LCUpdaterMatchIndexInstalledByBundle[bundle.lowercaseString];
+}
+
+/// Same source listing? Pointer identity first, then stable
+/// source key + app name + declared bundle (a status-page copy
+/// of a library app is the same listing, not a different app
+/// from the same source).
+static BOOL LCUpdaterSourceAppsSameListing(LCSourceApp *a,
+                                           LCSourceApp *b) {
+    if (!a || !b) {
+        return NO;
+    }
+    if (a == b) {
+        return YES;
+    }
+    return LCUpdaterListingIdentityMatches(
+        LCUpdaterTargetSourceKeyForSourceApp(a), a.name,
+        a.bundleIdentifier,
+        LCUpdaterTargetSourceKeyForSourceApp(b), b.name,
+        b.bundleIdentifier);
+}
+
+/// One claim entry: @{match, name, bundle} for a listing the
+/// match attributes to, bucketed under that listing's source
+/// key. A bound match claims its bound listing, and — when
+/// alias attribution wins — its alias-winner listing; entries
+/// stay in match order within each bucket, so the first
+/// claiming match for a listing is the one the linear scan
+/// returned.
+static void LCUpdaterClaimsAdd(
+    NSMutableDictionary<NSString *, NSMutableArray<NSDictionary *> *>
+        *claims,
+    NSMapTable<LCSourceApp *, NSDictionary *> *byListing,
+    LCAppUpdateMatch *match, NSUInteger order, LCSourceApp *listing) {
+    if (!listing) {
+        return;
+    }
+    NSDictionary *claim = @{
+        @"match": match,
+        @"order": @(order),
+        @"name": listing.name ?: @"",
+        @"bundle": listing.bundleIdentifier ?: @"",
+    };
+    if (![byListing objectForKey:listing]) {
+        [byListing setObject:claim forKey:listing];
+    }
+    NSString *sourceKey = LCUpdaterTargetSourceKeyForSourceApp(listing);
+    if (!sourceKey.length) {
+        return; // No bucket: SameListing matches empty keys
+                // only by pointer identity, handled above.
+    }
+    NSMutableArray<NSDictionary *> *bucket = claims[sourceKey];
+    if (!bucket) {
+        bucket = [NSMutableArray array];
+        claims[sourceKey] = bucket;
+    }
+    [bucket addObject:claim];
+}
+
+static void LCUpdaterClaimsEnsure(LCUpdaterSnapshot *snapshot) {
+    LCUpdaterMatchIndexEnsure(snapshot);
+    NSUInteger generation =
+        [[LCUpdaterService sharedService] stateGeneration];
+    if (LCUpdaterClaimsSnapshot == snapshot &&
+        LCUpdaterClaimsGeneration == generation &&
+        LCUpdaterClaimsBySourceKey) {
+        return;
+    }
+    // Resolution caches surviving claims rebuilds: the state
+    // generation also bumps for changes that cannot move
+    // attribution (ignore/follow/unlock), and rescanning the
+    // library + evidence candidates for every bound match on
+    // each such bump would reintroduce the hitch. Bound apps
+    // are reused while the stored binding is unchanged;
+    // alias winners while the alias generation is unchanged.
+    // Both are snapshot-scoped (listings come from its
+    // library) and captured before building, like the claims
+    // generation, so a mid-build mutation rebuilds next time.
+    static __weak LCUpdaterSnapshot *cacheSnapshot;
+    static NSUInteger cacheAliasGeneration;
+    static NSMutableDictionary<NSString *, NSDictionary *>
+        *boundCache;
+    static NSMutableDictionary<NSString *, NSDictionary *>
+        *winnerCache;
+    NSUInteger aliasGeneration =
+        LCUpdaterInstalledReleaseAliasGeneration();
+    if (cacheSnapshot != snapshot) {
+        cacheSnapshot = snapshot;
+        boundCache = [NSMutableDictionary dictionary];
+        winnerCache = [NSMutableDictionary dictionary];
+        cacheAliasGeneration = aliasGeneration;
+    } else if (cacheAliasGeneration != aliasGeneration) {
+        winnerCache = [NSMutableDictionary dictionary];
+        cacheAliasGeneration = aliasGeneration;
+    }
+    NSMutableDictionary<NSString *, NSMutableArray<NSDictionary *> *>
+        *claims = [NSMutableDictionary dictionary];
+    NSMapTable<LCSourceApp *, NSDictionary *> *byListing =
+        [NSMapTable weakToStrongObjectsMapTable];
+    NSUInteger order = 0;
+    for (LCAppUpdateMatch *match in LCUpdaterMatchIndexBoundMatches) {
+        order++;
+        NSString *bundleKey = match.installed.bundleIdentifier ?: @"";
+        NSDictionary *binding = [[LCUpdaterService sharedService]
+            appBindingForBundleIdentifier:
+                match.installed.bundleIdentifier];
+        NSDictionary *cachedBound = boundCache[bundleKey];
         LCSourceApp *bound = nil;
-        if (cachedBound) {
-            bound = cachedBound == [NSNull null] ? nil : cachedBound;
+        id cachedBinding = cachedBound[@"binding"];
+        if (cachedBound &&
+            ((cachedBinding == [NSNull null] && !binding) ||
+             [cachedBinding isEqual:binding])) {
+            bound = cachedBound[@"app"] == [NSNull null]
+                ? nil : cachedBound[@"app"];
         } else {
             bound = [[LCUpdaterService sharedService]
                 boundSourceAppForInstalledApp:match.installed
                                     inLibrary:snapshot.library ?: @[]];
-            LCUpdaterAliasCacheWinners[boundCacheKey] =
-                bound ?: [NSNull null];
+            boundCache[bundleKey] = @{
+                @"binding": binding ?: [NSNull null],
+                @"app": bound ?: [NSNull null],
+            };
         }
-        if (LCUpdaterSourceAppsSameListing(bound, app)) {
-            return match;
-        }
+        LCUpdaterClaimsAdd(claims, byListing, match, order, bound);
         // Alias-derived match: the single freshest proven
         // origin wins — most-recent GitHub alias vs freshest
         // JSON exact-asset evidence across the whole library,
@@ -8177,85 +8299,103 @@ static LCAppUpdateMatch *LCUpdaterMatchForSourceApp(
         // reverse-matches without the exact proven asset. A
         // manual binding, or a fresher auto binding to
         // another source, outranks alias evidence.
-        LCUpdaterAliasCacheEnsure(snapshot);
-        NSString *winnerCacheKey =
-            match.installed.bundleIdentifier ?: @"";
-        NSDictionary *cachedWinner =
-            LCUpdaterAliasCacheWinners[winnerCacheKey];
-        if (cachedWinner) {
-            LCSourceApp *cachedApp = cachedWinner[@"app"];
-            if (cachedApp != (id)[NSNull null] &&
-                LCUpdaterSourceAppsSameListing(cachedApp, app) &&
-                ([cachedWinner[@"boundKey"] isEqual:
-                     cachedWinner[@"winnerKey"]] ||
-                 LCUpdaterAttributionPrefersAlias(
-                     cachedWinner[@"binding"] == [NSNull null]
-                         ? nil : cachedWinner[@"binding"],
-                     cachedWinner[@"winnerKey"] == [NSNull null]
-                         ? nil : cachedWinner[@"winnerKey"],
-                     [cachedWinner[@"at"] doubleValue]))) {
-                return match;
-            }
-            continue;
-        }
-        NSDictionary *binding = [[LCUpdaterService sharedService]
-            appBindingForBundleIdentifier:
-                match.installed.bundleIdentifier];
-        NSString *boundSourceKey = LCUpdaterBindingSourceKey(binding);
-        NSTimeInterval winnerAt = 0;
-        NSString *winnerSourceKey =
-            LCUpdaterInstalledReleaseAliasMostRecentSourceKeyWithRecordedAt(
-                match.installed.bundleIdentifier, &winnerAt);
+        NSDictionary *cachedWinner = winnerCache[bundleKey];
         LCSourceApp *winnerApp = nil;
-        if (winnerSourceKey.length) {
-            for (LCSourceApp *sourceApp in snapshot.library ?: @[]) {
-                if ([LCUpdaterTargetSourceKeyForSourceApp(sourceApp)
-                        isEqualToString:winnerSourceKey]) {
-                    winnerApp = sourceApp;
-                    break;
+        NSString *winnerSourceKey = nil;
+        NSTimeInterval winnerAt = 0;
+        if (cachedWinner) {
+            winnerApp = cachedWinner[@"app"] == [NSNull null]
+                ? nil : cachedWinner[@"app"];
+            winnerSourceKey = cachedWinner[@"sourceKey"] == [NSNull null]
+                ? nil : cachedWinner[@"sourceKey"];
+            winnerAt = [cachedWinner[@"at"] doubleValue];
+        } else {
+            winnerSourceKey =
+                LCUpdaterInstalledReleaseAliasMostRecentSourceKeyWithRecordedAt(
+                    match.installed.bundleIdentifier, &winnerAt);
+            if (winnerSourceKey.length) {
+                winnerApp = LCUpdaterMatchIndexFirstAppBySourceKey[
+                    winnerSourceKey];
+                if (!winnerApp) {
+                    winnerSourceKey = nil;
+                    winnerAt = 0;
                 }
             }
-            if (!winnerApp) {
-                winnerSourceKey = nil;
-                winnerAt = 0;
+            NSDictionary *evidence =
+                LCUpdaterInstalledReleaseAliasExactAssetEvidence(
+                    match.installed.bundleIdentifier,
+                    LCUpdaterMatchIndexCandidates);
+            if (evidence) {
+                NSTimeInterval at =
+                    [evidence[@"recordedAt"] doubleValue];
+                NSString *sourceKey = evidence[@"sourceKey"];
+                if (!winnerApp || at > winnerAt ||
+                    (at == winnerAt &&
+                     [sourceKey compare:winnerSourceKey] ==
+                         NSOrderedAscending)) {
+                    winnerApp = LCUpdaterMatchIndexCandidateApps[
+                        [evidence[@"index"] unsignedIntegerValue]];
+                    winnerSourceKey = sourceKey;
+                    winnerAt = at;
+                }
             }
+            winnerCache[bundleKey] = @{
+                @"app": winnerApp ?: [NSNull null],
+                @"sourceKey": winnerSourceKey ?: [NSNull null],
+                @"at": @(winnerAt),
+            };
         }
-        LCUpdaterAliasCacheEnsure(snapshot);
-        NSArray<NSDictionary *> *candidates =
-            LCUpdaterAliasCacheCandidates;
-        NSArray<LCSourceApp *> *candidateApps =
-            LCUpdaterAliasCacheCandidateApps;
-        NSDictionary *evidence =
-            LCUpdaterInstalledReleaseAliasExactAssetEvidence(
-                match.installed.bundleIdentifier, candidates);
-        if (evidence) {
-            NSTimeInterval at =
-                [evidence[@"recordedAt"] doubleValue];
-            NSString *sourceKey = evidence[@"sourceKey"];
-            if (!winnerApp || at > winnerAt ||
-                (at == winnerAt &&
-                 [sourceKey compare:winnerSourceKey] ==
-                     NSOrderedAscending)) {
-                winnerApp = candidateApps[
-                    [evidence[@"index"] unsignedIntegerValue]];
-                winnerSourceKey = sourceKey;
-                winnerAt = at;
-            }
-        }
-        LCUpdaterAliasCacheWinners[winnerCacheKey] = @{
-            @"app": winnerApp ?: [NSNull null],
-            @"winnerKey": winnerSourceKey ?: [NSNull null],
-            @"boundKey": boundSourceKey ?: [NSNull null],
-            @"binding": binding ?: [NSNull null],
-            @"at": @(winnerAt),
-        };
-        if (winnerApp &&
-            LCUpdaterSourceAppsSameListing(winnerApp, app) &&
-            ([boundSourceKey isEqualToString:winnerSourceKey] ||
+        BOOL winnerClaims = winnerApp &&
+            ([LCUpdaterBindingSourceKey(binding)
+                 isEqualToString:winnerSourceKey] ||
              LCUpdaterAttributionPrefersAlias(
-                 binding, winnerSourceKey, winnerAt))) {
-            return match;
+                 binding, winnerSourceKey, winnerAt));
+        if (winnerClaims && winnerApp != bound) {
+            LCUpdaterClaimsAdd(claims, byListing, match, order, winnerApp);
         }
+    }
+    LCUpdaterClaimsSnapshot = snapshot;
+    LCUpdaterClaimsGeneration = generation;
+    LCUpdaterClaimsBySourceKey = claims;
+    LCUpdaterClaimsByListing = byListing;
+}
+
+/// Match for a source app (#32): binding/alias attribution
+/// first, declared bundle-ID last — mirroring Service
+/// matching. A fork declaring the correct bundle must not
+/// claim an app bound/aliased to the official source, and a
+/// JSON listing attributes by exact proven asset, never by
+/// its shared source key alone.
+static LCAppUpdateMatch *LCUpdaterMatchForSourceApp(
+    LCUpdaterSnapshot *snapshot, LCSourceApp *app) {
+    if (!snapshot || !app) {
+        return nil;
+    }
+    LCUpdaterClaimsEnsure(snapshot);
+    NSDictionary *pointerClaim =
+        [LCUpdaterClaimsByListing objectForKey:app];
+    NSString *sourceKey = LCUpdaterTargetSourceKeyForSourceApp(app);
+    if (sourceKey.length) {
+        for (NSDictionary *claim in
+                 LCUpdaterClaimsBySourceKey[sourceKey] ?: @[]) {
+            // Bucket already pins the source key; name/bundle
+            // decide, exactly as SameListing did. Bucket order
+            // is match order, but an exact-object claim from
+            // an earlier match outranks a later bucket claim.
+            if (pointerClaim &&
+                [pointerClaim[@"order"] unsignedIntegerValue] <
+                    [claim[@"order"] unsignedIntegerValue]) {
+                return pointerClaim[@"match"];
+            }
+            if (LCUpdaterListingIdentityMatches(
+                    sourceKey, claim[@"name"], claim[@"bundle"],
+                    sourceKey, app.name, app.bundleIdentifier)) {
+                return claim[@"match"];
+            }
+        }
+    }
+    if (pointerClaim) {
+        return pointerClaim[@"match"];
     }
     LCAppUpdateMatch *declared =
         LCUpdaterMatchForBundleIdentifier(snapshot,
@@ -9967,6 +10107,24 @@ static LCUpdaterTargetResolution *LCUpdaterResolutionForSingleVersion(LCSourceVe
     return LCUpdaterResolveSourceTargetForInstalledBundle(source, installed.bundleIdentifier, installed.version, installed.buildVersion);
 }
 
+/// Current-state version text for a resolution: actual
+/// installed version/build with the plain declared tag when
+/// they differ (release alias), declared display otherwise.
+/// Every surface that would otherwise print the tag alone for
+/// a Current target goes through here.
+static NSString *LCUpdaterResolutionCurrentVersionString(
+    LCUpdaterTargetResolution *resolution,
+    LCInstalledApp *installed) {
+    LCSourceVersion *target =
+        LCUpdaterTargetVersionForResolution(resolution);
+    return LCUpdaterCurrentVersionDisplay(
+        installed.version, installed.buildVersion,
+        resolution.targetCandidate.version,
+        resolution.targetCandidate.buildVersion,
+        target.displayVersion ?:
+            resolution.targetCandidate.version);
+}
+
 static NSString *LCUpdaterResolutionHeaderStatus(LCUpdaterTargetResolution *resolution,
                                                  LCInstalledApp *installed) {
     LCSourceVersion *target = LCUpdaterTargetVersionForResolution(resolution);
@@ -9982,8 +10140,8 @@ static NSString *LCUpdaterResolutionHeaderStatus(LCUpdaterTargetResolution *reso
             return LCLocalizedFormat(@"Update available: %@", version);
         case LCUpdaterTargetStateCurrent:
             return LCLocalizedFormat(@"Up to date: %@",
-                LCUpdaterCurrentVersionDisplay(installed.version,
-                    resolution.targetCandidate.version, version));
+                LCUpdaterResolutionCurrentVersionString(resolution,
+                                                        installed));
         case LCUpdaterTargetStateInstall:
         default:
             if (installed.version.length) {
@@ -9997,8 +10155,21 @@ static NSString *LCUpdaterResolutionHeaderStatus(LCUpdaterTargetResolution *reso
 // Grid cells are narrow: plain version only (no build/asset/prerelease
 // suffixes from displayVersion) and arrow-compact status.
 static NSString *LCUpdaterGridPlainVersion(LCUpdaterTargetResolution *resolution,
+                                           LCInstalledApp * _Nullable installed,
                                            NSString * _Nullable fallback) {
     LCSourceVersion *target = LCUpdaterTargetVersionForResolution(resolution);
+    // Current grid cells pair this with "Up to date": the tag
+    // alone would read as the installed version under an
+    // alias, and the full actual (tag) form is too wide for
+    // the fixed grid label, so show the actual plain version.
+    if (resolution.state == LCUpdaterTargetStateCurrent) {
+        NSString *actual = [installed.version
+            stringByTrimmingCharactersInSet:
+                [NSCharacterSet whitespaceAndNewlineCharacterSet]];
+        if (actual.length) {
+            return actual;
+        }
+    }
     // Plain display version: absoluteVersion when the source gave
     // one, matching displayVersion in list/detail (target.version
     // stays the bundle identity for comparison).
@@ -10010,7 +10181,7 @@ static NSString *LCUpdaterGridPlainVersion(LCUpdaterTargetResolution *resolution
 }
 static NSString *LCUpdaterResolutionGridStatus(LCUpdaterTargetResolution *resolution,
                                                LCInstalledApp *installed) {
-    NSString *version = LCUpdaterGridPlainVersion(resolution, nil);
+    NSString *version = LCUpdaterGridPlainVersion(resolution, installed, nil);
     switch (resolution.state) {
         case LCUpdaterTargetStateNoMatchedSource:
             return LCLocalized(@"No matching source");
@@ -10064,6 +10235,21 @@ static NSString *LCUpdaterResolutionVersionString(LCUpdaterTargetResolution *res
         version = fallback;
     }
     return version.length ? version : LCLocalized(@"No Version Available");
+}
+
+/// Version text for list rows: Current rows show actual (tag)
+/// under an alias instead of the tag alone; every other state
+/// keeps the target displayVersion (update/install rows name
+/// what would be installed, where the tag is correct).
+static NSString *LCUpdaterResolutionListVersionString(
+    LCUpdaterTargetResolution *resolution,
+    LCInstalledApp *installed,
+    NSString * _Nullable fallback) {
+    if (resolution.state == LCUpdaterTargetStateCurrent) {
+        return LCUpdaterResolutionCurrentVersionString(resolution,
+                                                       installed);
+    }
+    return LCUpdaterResolutionVersionString(resolution, fallback);
 }
 
 static UIColor *LCUpdaterResolutionStatusColor(LCUpdaterTargetResolution *resolution) {
@@ -14637,7 +14823,9 @@ static void LCUpdaterApplySearchSuggestions(UISearchController *search) {
         ? LCUpdaterDisplayIdentityForResolutionSource(resolution.targetSource, _displayMap) : nil;
     [cell configureTitle:installed.displayName
              versionFrom:isUpdate ? (installed.version ?: @"?") : nil
-               versionTo:match ? (LCUpdaterResolutionVersionString(resolution, installed.version) ?: @"?")
+               versionTo:match ? (LCUpdaterResolutionListVersionString(
+                                      resolution, installed,
+                                      installed.version) ?: @"?")
                                : (installed.version ?: @"?")
            emphasizeNew:isUpdate && !match.ignored
               secondary:match.ignored ? LCLocalized(@"Ignored") : nil
@@ -14656,6 +14844,11 @@ static void LCUpdaterApplySearchSuggestions(UISearchController *search) {
             installed.version ?: @"?",
             LCUpdaterResolutionVersionString(resolution,
                                              installed.version) ?: @"?"]];
+    } else if (match &&
+               resolution.state == LCUpdaterTargetStateCurrent) {
+        [accessibleParts addObject:
+            LCUpdaterResolutionCurrentVersionString(resolution,
+                                                    installed)];
     } else {
         [accessibleParts addObject:installed.version ?: @"?"];
     }
@@ -14692,10 +14885,12 @@ static void LCUpdaterApplySearchSuggestions(UISearchController *search) {
     NSString *status = [self statusTextOfItem:item];
     __weak typeof(self) weakSelf = self;
     NSString *gridStatus = status;
+    LCUpdaterTargetResolution *gridResolution = match
+        ? LCUpdaterResolutionForMatch(match) : nil;
     if ([self statusOfItem:item] == LCUpdaterInstalledFilterUpdates && match && !match.ignored) {
         gridStatus = [NSString stringWithFormat:@"→ %@",
-            LCUpdaterGridPlainVersion(LCUpdaterResolutionForMatch(match),
-                                      installed.version)];
+            LCUpdaterGridPlainVersion(gridResolution,
+                                      installed, installed.version)];
     }
     LCUpdaterBrowseGridCell *cell = [collectionView dequeueReusableCellWithReuseIdentifier:@"grid" forIndexPath:indexPath];
     [cell configureName:installed.displayName
@@ -14703,7 +14898,13 @@ static void LCUpdaterApplySearchSuggestions(UISearchController *search) {
                  status:gridStatus
                 iconURL:installed.icon ? nil : match.sourceApp.iconURL
                    icon:installed.icon];
-    [cell setDetailsAccessibilityLabel:LCLocalizedFormat(@"%@, %@", installed.displayName, status)];
+    NSString *gridVersion =
+        gridResolution.state == LCUpdaterTargetStateCurrent
+            ? LCUpdaterResolutionCurrentVersionString(gridResolution,
+                                                      installed)
+            : (installed.version ?: @"?");
+    [cell setDetailsAccessibilityLabel:LCLocalizedFormat(
+        @"%@, %@, %@", installed.displayName, status, gridVersion)];
     cell.detailsHandler = ^{ [weakSelf openVersionsForItem:item]; };
     return cell;
 }
@@ -16453,6 +16654,14 @@ static void LCUpdaterConfigureSourceAppCellWithSourceLabel(
     LCSourceVersion *target = LCUpdaterTargetVersionForResolution(resolution);
     NSString *versionTo = LCUpdaterResolutionVersionString(
         resolution, app.latestVersion.displayVersion ?: LCLocalized(@"No Version Available"));
+    // Row label only: Current rows name the actual version
+    // with its tag; accessibility/action text keep versionTo
+    // (the reinstall target) plus the header status, which
+    // already carries the actual (tag) form.
+    NSString *listVersion = LCUpdaterResolutionListVersionString(
+        resolution, installed,
+        app.latestVersion.displayVersion ?:
+            LCLocalized(@"No Version Available"));
     // In the merged All view the representative may not be the
     // locked member; the match preserves that identity.
     LCSourceApp *unlockApp = LCUpdaterAppNeedsUnlock(app) ? app
@@ -16475,7 +16684,7 @@ static void LCUpdaterConfigureSourceAppCellWithSourceLabel(
     [cell configureTitle:app.name
              versionFrom:resolution.state == LCUpdaterTargetStateUpdate
                 ? (installed.version ?: @"?") : nil
-               versionTo:versionTo
+               versionTo:listVersion
            emphasizeNew:resolution.state == LCUpdaterTargetStateUpdate
               secondary:secondary
                  source:showSourceName
@@ -18074,7 +18283,7 @@ measuredSourceHeadsForCurrentSurfacesWithViewport:(CGFloat)viewport {
     LCUpdaterBrowseGridCell *cell = [collectionView dequeueReusableCellWithReuseIdentifier:@"grid"
                                                                               forIndexPath:indexPath];
     [cell configureName:app.name
-                version:LCUpdaterGridPlainVersion(resolution, version)
+                version:LCUpdaterGridPlainVersion(resolution, installed, version)
                  status:(!resolution.hasAllowedDownload &&
                          (LCUpdaterAppNeedsUnlock(app) ||
                           (showSource &&
@@ -21139,6 +21348,7 @@ static NSArray<NSString *> *LCUpdaterDiagnosticsExactSecrets(void) {
     // Sources/bindings in the backup make the current snapshot
     // stale for seeding/evaluation until the refresh below.
     BOOL sourcesOrBindingsRestored = NO;
+    BOOL aliasesRestored = NO;
     // Ignored apps (including the legacy per-version store)
     // and follows/baselines are classification state a
     // snapshot build reads: restoring them must bump the
@@ -21212,8 +21422,19 @@ static NSArray<NSString *> *LCUpdaterDiagnosticsExactSecrets(void) {
         if ([key isEqualToString:LCUpdaterJSONSourceDefaultsKey] ||
             [key isEqualToString:LCUpdaterGitHubReposDefaultsKey] ||
             [key isEqualToString:LCUpdaterAppBindingsDefaultsKey] ||
+            // Alias/tombstone stores drive attribution exactly
+            // like bindings: restoring them alone must bump the
+            // state generation (deferred evaluation below), or
+            // classification and the match-claims cache keep
+            // attributing from the pre-restore aliases.
+            [key isEqualToString:@"LCAppUpdaterInstalledReleaseAliases"] ||
+            [key isEqualToString:@"LCAppUpdaterReleaseAliasUnlinked"] ||
             [key isEqualToString:@"LCAppUpdaterDisabledSources"]) {
             sourcesOrBindingsRestored = YES;
+        }
+        if ([key isEqualToString:@"LCAppUpdaterInstalledReleaseAliases"] ||
+            [key isEqualToString:@"LCAppUpdaterReleaseAliasUnlinked"]) {
+            aliasesRestored = YES;
         }
         if ([key isEqualToString:LCUpdaterIgnoredAppsDefaultsKey] ||
             [key isEqualToString:LCUpdaterLegacyIgnoredVersionsDefaultsKey]) {
@@ -21229,6 +21450,12 @@ static NSArray<NSString *> *LCUpdaterDiagnosticsExactSecrets(void) {
     if (restored == 0) {
         [self showConfigBackupAlertWithTitle:LCLocalized(@"Restore Failed") message:LCLocalized(@"Not a valid LCAppUpdater backup file") success:NO];
         return;
+    }
+    if (aliasesRestored) {
+        // Direct defaults writes bypass alias recording: post
+        // the change so alias-generation caches invalidate
+        // (the service observer also bumps state generation).
+        LCUpdaterPostInstalledReleaseAliasDidChange();
     }
     if (sourcesOrBindingsRestored) {
         // The snapshot still describes the pre-restore

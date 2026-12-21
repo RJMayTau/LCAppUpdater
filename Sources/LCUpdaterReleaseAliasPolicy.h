@@ -221,6 +221,13 @@ FOUNDATION_EXPORT BOOL LCUpdaterInstalledReleaseAliasUnlinkBlocks(
 /// snapshot classification.
 FOUNDATION_EXPORT void
 LCUpdaterPostInstalledReleaseAliasDidChange(void);
+/// Monotonic counter bumped on every alias/tombstone change
+/// (the same events that post the did-change notification).
+/// Caches of alias-derived attribution key by this so an
+/// unrelated state change does not force an evidence rescan,
+/// while an alias change always invalidates them.
+FOUNDATION_EXPORT NSUInteger
+LCUpdaterInstalledReleaseAliasGeneration(void);
 /// Auto-binding decision for a proven install (GitHub repo
 /// or JSON source). Create only when the source's declared
 /// bundle is nil/mismatched (a declared match needs no

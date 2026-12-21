@@ -1121,7 +1121,14 @@ static NSDictionary *LCUpdaterStoredAliasDictionary(NSString *key) {
     return [stored isKindOfClass:[NSDictionary class]]
         ? stored : nil;
 }
+static NSUInteger LCUpdaterAliasGenerationCounter;
+NSUInteger LCUpdaterInstalledReleaseAliasGeneration(void) {
+    return __atomic_load_n(&LCUpdaterAliasGenerationCounter,
+                           __ATOMIC_RELAXED);
+}
 void LCUpdaterPostInstalledReleaseAliasDidChange(void) {
+    __atomic_add_fetch(&LCUpdaterAliasGenerationCounter, 1,
+                       __ATOMIC_RELAXED);
     [[NSNotificationCenter defaultCenter]
         postNotificationName:
             LCUpdaterInstalledReleaseAliasDidChangeNotification
@@ -1152,10 +1159,7 @@ void LCUpdaterRecordInstalledReleaseAlias(
     NSDictionary *previous =
         [stored isKindOfClass:[NSDictionary class]] ? stored : @{};
     if (![updated isEqualToDictionary:previous]) {
-        [[NSNotificationCenter defaultCenter]
-            postNotificationName:
-                LCUpdaterInstalledReleaseAliasDidChangeNotification
-                          object:nil];
+        LCUpdaterPostInstalledReleaseAliasDidChange();
     }
 }
 BOOL LCUpdaterInstalledReleaseAliasMatches(

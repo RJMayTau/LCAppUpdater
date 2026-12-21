@@ -43,6 +43,12 @@ NSTimeInterval LCUpdaterSourceCacheTTL(void);
 /// deferred gate, needed when sources/bindings changed)
 /// is the caller's decision.
 - (NSUInteger)noteRestoredConfiguration;
+/// Current state generation (see noteRestoredConfiguration):
+/// bumps on every binding/alias/classification mutation, so
+/// caches keyed by snapshot identity must also key by this or
+/// they keep attributing from pre-mutation state until the
+/// next snapshot publishes.
+- (NSUInteger)stateGeneration;
 
 - (NSArray<LCInstalledApp *> *)scanInstalledApps;
 

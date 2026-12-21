@@ -21,25 +21,89 @@ static NSString *LCUpdaterTrimmedBundleID(NSString *bundleIdentifier) {
 @implementation LCUpdaterTargetCandidate
 @end
 
+static NSString *LCUpdaterTrimmedDisplayField(NSString *value) {
+    if (![value isKindOfClass:[NSString class]]) {
+        return @"";
+    }
+    return [value stringByTrimmingCharactersInSet:
+        [NSCharacterSet whitespaceAndNewlineCharacterSet]];
+}
+
 NSString *LCUpdaterCurrentVersionDisplay(NSString *installedVersion,
+                                        NSString *installedBuild,
                                         NSString *declaredVersion,
+                                        NSString *declaredBuild,
                                         NSString *declaredDisplayVersion) {
-    NSString *declared = declaredDisplayVersion.length ? declaredDisplayVersion
-        : (declaredVersion.length ? declaredVersion : @"?");
-    if (!installedVersion.length || !declaredVersion.length) {
-        return declared;
+    NSString *installed = LCUpdaterTrimmedDisplayField(installedVersion);
+    NSString *declared = LCUpdaterTrimmedDisplayField(declaredVersion);
+    NSString *display = LCUpdaterTrimmedDisplayField(declaredDisplayVersion);
+    NSString *fallback = display.length ? display
+        : (declared.length ? declared : @"?");
+    if (!installed.length || !declared.length) {
+        return fallback;
     }
-    NSString *normInstalled = [installedVersion stringByTrimmingCharactersInSet:
-        [NSCharacterSet whitespaceAndNewlineCharacterSet]];
-    NSString *normDeclared = [declaredVersion stringByTrimmingCharactersInSet:
-        [NSCharacterSet whitespaceAndNewlineCharacterSet]];
-    if ([normDeclared hasPrefix:@"v"] || [normDeclared hasPrefix:@"V"]) {
-        normDeclared = [normDeclared substringFromIndex:1];
+    NSString *actualBuild = LCUpdaterTrimmedDisplayField(installedBuild);
+    NSString *tagBuild = LCUpdaterTrimmedDisplayField(declaredBuild);
+    // Canonical equality, the same comparison that classified
+    // the target Current: respellings (1.2 vs 1.2.0, leading
+    // zeros, v-prefix on either side, suffix separators) are
+    // the same version and must not render as an alias.
+    BOOL versionDiffers = LCUpdaterVersionCompare(
+        installed, nil, declared, nil) != NSOrderedSame;
+    // Builds differ only when both are known and canonically
+    // unequal; an unknown build on either side proves nothing
+    // (that is exactly how a build-unknown target is Current).
+    BOOL buildsDiffer = actualBuild.length && tagBuild.length &&
+        LCUpdaterVersionCompare(@"0", actualBuild,
+                                @"0", tagBuild) != NSOrderedSame;
+    if (!versionDiffers && !buildsDiffer) {
+        return fallback;
     }
-    if ([normInstalled caseInsensitiveCompare:normDeclared] == NSOrderedSame) {
-        return declared;
+    // Show each build when the builds are not known-equal: a
+    // build-only alias must name the actual build, and a
+    // version alias with a one-sided build still says which
+    // build is installed/declared. Known-equal builds are
+    // noise and stay out, keeping "1.1.5 (v1.2.7)".
+    BOOL buildsKnownEqual = actualBuild.length && tagBuild.length &&
+        !buildsDiffer;
+    NSString *actual = installed;
+    if (actualBuild.length && !buildsKnownEqual) {
+        actual = [NSString stringWithFormat:@"%@ (%@)",
+            installed, actualBuild];
     }
-    return [NSString stringWithFormat:@"%@ (%@)", normInstalled, declared];
+    // Plain declared in the bracket, never displayVersion:
+    // its build/asset/prerelease suffixes nested inside the
+    // alias parentheses ("1.1.5 (v1.2.7 (456) · App.ipa)").
+    NSString *tag = declared;
+    if (tagBuild.length && !buildsKnownEqual) {
+        tag = [NSString stringWithFormat:@"%@ (%@)",
+            declared, tagBuild];
+    }
+    // Square brackets when the tag itself carries a build
+    // parenthesis, so the nesting stays readable.
+    return [tag containsString:@"("]
+        ? [NSString stringWithFormat:@"%@ [%@]", actual, tag]
+        : [NSString stringWithFormat:@"%@ (%@)", actual, tag];
+}
+
+BOOL LCUpdaterListingIdentityMatches(NSString *sourceKeyA,
+                                     NSString *nameA,
+                                     NSString *bundleIdentifierA,
+                                     NSString *sourceKeyB,
+                                     NSString *nameB,
+                                     NSString *bundleIdentifierB) {
+    if (!sourceKeyA.length || ![sourceKeyA isEqualToString:sourceKeyB]) {
+        return NO;
+    }
+    if (nameA.length && nameB.length &&
+        [nameA caseInsensitiveCompare:nameB] != NSOrderedSame) {
+        return NO;
+    }
+    NSString *bundleA =
+        LCUpdaterTrimmedBundleID(bundleIdentifierA).lowercaseString;
+    NSString *bundleB =
+        LCUpdaterTrimmedBundleID(bundleIdentifierB).lowercaseString;
+    return [bundleA ?: @"" isEqualToString:bundleB ?: @""];
 }
 
 @implementation LCUpdaterTargetSource

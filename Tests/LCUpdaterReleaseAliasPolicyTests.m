@@ -239,11 +239,14 @@ int main(void){ @autoreleasepool{
       object:nil queue:nil
       usingBlock:^(__unused NSNotification *note){ aliasChanges++; }];
   NSString *notifyAsset=@"https://github.com/owner/repo/releases/download/v3.0.0/App-notify.ipa";
+  NSUInteger aliasGeneration=LCUpdaterInstalledReleaseAliasGeneration();
   LCUpdaterRecordInstalledReleaseAlias(@"com.example.notify",@"gh:owner/repo",@"3.0.0",nil,notifyAsset,@"2.9.0",@"9");
   Expect(aliasChanges==1,@"alias record posts change notification");
+  Expect(LCUpdaterInstalledReleaseAliasGeneration()==aliasGeneration+1,@"alias record bumps alias generation");
   Expect(LCUpdaterInstalledReleaseAliasMatches(@"com.example.notify",@"gh:owner/repo",@"3.0.0",nil,notifyAsset,@"2.9.0",@"9"),@"recorded alias matches");
   LCUpdaterRecordInstalledReleaseAlias(@"com.example.notify",@"gh:owner/repo",@"3.0.0",nil,nil,@"2.9.0",@"9");
   Expect(aliasChanges==1,@"no-op alias record posts nothing");
+  Expect(LCUpdaterInstalledReleaseAliasGeneration()==aliasGeneration+1,@"no-op alias record keeps alias generation");
   LCUpdaterRecordInstalledReleaseAlias(@"com.example.notify",@"gh:owner/repo",@"3.0.0",nil,notifyAsset,@"3.0.0",nil);
   Expect(aliasChanges==2,@"alias clear posts change notification");
   Expect(!LCUpdaterInstalledReleaseAliasMatches(@"com.example.notify",@"gh:owner/repo",@"3.0.0",nil,notifyAsset,@"2.9.0",@"9"),@"cleared alias no longer matches");

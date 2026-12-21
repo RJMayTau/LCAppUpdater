@@ -126,10 +126,34 @@ LCUpdaterSynthesizeAggregateDisplay(LCUpdaterTargetResolution *resolution,
 /// Display for a Current target: when the declared (tag) version
 /// differs from the installed actual version (release alias),
 /// show "actual (declared)" so "Up to date" never reads as the
-/// tag being installed. Equal/unknown falls back to declared.
+/// tag being installed. Equality is the canonical version
+/// comparison Current itself uses (1.2 == 1.2.0, 01.2.7 ==
+/// v1.2.7, suffix respellings equal), never string equality, and
+/// a build-only alias shows the actual build too:
+/// "1.2.7 (100) [v1.2.7 (456)]". The bracket carries the plain
+/// declared version (plus its build when builds differ), never
+/// the full displayVersion with asset/prerelease suffixes.
+/// Canonically equal/unknown falls back to declaredDisplayVersion.
 FOUNDATION_EXPORT NSString *LCUpdaterCurrentVersionDisplay(
     NSString * _Nullable installedVersion,
+    NSString * _Nullable installedBuild,
     NSString * _Nullable declaredVersion,
+    NSString * _Nullable declaredBuild,
     NSString * _Nullable declaredDisplayVersion);
+
+/// Same-listing predicate for source-app attribution, on already
+/// computed identity fields: source keys must be non-empty and
+/// equal, names must match case-insensitively when both are
+/// present, and trimmed bundle IDs must match lowercased
+/// (empty == empty). Extracted so the per-snapshot claim index
+/// and its tests share exactly the semantics the linear scan
+/// used.
+FOUNDATION_EXPORT BOOL LCUpdaterListingIdentityMatches(
+    NSString * _Nullable sourceKeyA,
+    NSString * _Nullable nameA,
+    NSString * _Nullable bundleIdentifierA,
+    NSString * _Nullable sourceKeyB,
+    NSString * _Nullable nameB,
+    NSString * _Nullable bundleIdentifierB);
 
 NS_ASSUME_NONNULL_END

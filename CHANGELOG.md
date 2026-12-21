@@ -9,15 +9,19 @@ Chinese, kept in the language they were originally written in.
 ## Unreleased
 
 - **1.5.25-beta.5** — EN: When a release tag differs from the
-  installed IPA version, the detail header now shows the actual
-  version with the tag, e.g. "Up to date: 1.1.5 (v1.2.7)".
+  installed IPA version, the detail header, Installed/Browse
+  lists and grid now show the actual version with the tag,
+  e.g. "Up to date: 1.1.5 (v1.2.7)"; a build-only difference
+  shows the actual build too.
 - **1.5.25-beta.5** — EN: Faster tab switching with large
-  sources: alias matching is memoized per snapshot instead of
-  rescanning the whole library for every listing.
-- **1.5.25-beta.5**：大源切换标签更快：alias 匹配按快照缓存，
-  不再为每条 listing 重扫整个库。
-- **1.5.25-beta.5**：发布标签与已安装 IPA 版本不一致时，详情页
-  显示实际版本加标签，如「已是最新版本 1.1.5 (v1.2.7)」。
+  sources: alias matching is indexed per snapshot instead of
+  rescanning the whole library for every listing, and the
+  index invalidates when bindings/aliases change.
+- **1.5.25-beta.5**：大源切换标签更快：alias 匹配按快照建索引，
+  不再为每条 listing 重扫整个库；绑定/alias 变化时索引失效重建。
+- **1.5.25-beta.5**：发布标签与已安装 IPA 版本不一致时，详情页、
+  已安装/浏览列表与网格显示实际版本加标签，如「已是最新版本
+  1.1.5 (v1.2.7)」；仅 build 不一致时也显示实际 build。
 
 - **1.5.25-beta.4** — EN: A GitHub source whose declared bundle
   ID is unknown (name-based suggestion failed) now matches the
