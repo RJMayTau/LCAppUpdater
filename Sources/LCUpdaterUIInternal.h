@@ -304,6 +304,8 @@ void LCUpdaterRecordSearchQuery(NSString *query);
 NSDictionary<NSString *, LCUpdaterSourceDisplayIdentity *> *
 LCUpdaterSourceDisplayMap(LCUpdaterSnapshot *snapshot);
 NSString *LCUpdaterSourceKeyForStatus(LCSourceStatus *status);
+void LCUpdaterPresentFullNotes(UIViewController *host, NSString *title, NSString *notes, BOOL markdown);
+void LCUpdaterPresentPluginUpdate(UIViewController *host);
 @interface LCUpdaterVersionsViewController : UITableViewController
 - (instancetype)initWithTitle:(NSString *)title
                     installed:(LCInstalledApp * _Nullable)installed
@@ -364,6 +366,8 @@ BOOL LCUpdaterHostTitleMatches(NSString *title, NSString *key, NSString *fallbac
 @end
 
 void LCUpdaterRegisterPendingDownloadOutcomes(void);
+@interface LCUpdaterTranslationSettingsViewController : UITableViewController
+@end
 @interface LCUpdaterTokenViewController : UITableViewController <UIDocumentPickerDelegate>
 @end
 
