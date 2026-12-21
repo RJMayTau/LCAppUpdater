@@ -259,6 +259,19 @@ int main(void) {
     failures += LCUpdaterSceneFallbackRank(2, NO, NO) < 0 ? LCPass(@"background windowless scene refused") : LCFail(@"background windowless scene refused");
     failures += LCUpdaterSceneFallbackRank(1, NO, YES) < 0 ? LCPass(@"inactive windowless scene refused") : LCFail(@"inactive windowless scene refused");
 
+    // Entry mode + legacy migration (mutually exclusive).
+    failures += LCUpdaterEntryModeFromStoredValue(nil, NO, NO) == LCUpdaterEntryModeFloating ? LCPass(@"entry mode defaults floating") : LCFail(@"entry mode defaults floating");
+    failures += LCUpdaterEntryModeFromStoredValue(nil, YES, NO) == LCUpdaterEntryModeNativeTab ? LCPass(@"entry mode migrates native") : LCFail(@"entry mode migrates native");
+    failures += LCUpdaterEntryModeFromStoredValue(nil, YES, YES) == LCUpdaterEntryModeReplaceSources ? LCPass(@"entry mode migrates native+replace") : LCFail(@"entry mode migrates native+replace");
+    failures += LCUpdaterEntryModeFromStoredValue(nil, NO, YES) == LCUpdaterEntryModeFloating ? LCPass(@"entry mode replace alone ineffective") : LCFail(@"entry mode replace alone ineffective");
+    failures += LCUpdaterEntryModeFromStoredValue(@"floating", YES, YES) == LCUpdaterEntryModeFloating ? LCPass(@"entry mode stored wins over legacy") : LCFail(@"entry mode stored wins over legacy");
+    failures += LCUpdaterEntryModeFromStoredValue(@"replaceSources", NO, NO) == LCUpdaterEntryModeReplaceSources ? LCPass(@"entry mode stored replace") : LCFail(@"entry mode stored replace");
+    failures += LCUpdaterEntryModeFromStoredValue(@"bogus", YES, NO) == LCUpdaterEntryModeNativeTab ? LCFass(@"entry mode bogus falls back legacy") : LCFail(@"entry mode bogus falls back legacy");
+    failures += [LCUpdaterEntryModeStoredValue(LCUpdaterEntryModeFloating) isEqualToString:@"floating"] ? LCPass(@"entry mode stored floating") : LCFail(@"entry mode stored floating");
+    failures += [LCUpdaterEntryModeStoredValue(LCUpdaterEntryModeNativeTab) isEqualToString:@"nativeTab"] ? LCPass(@"entry mode stored native") : LCFail(@"entry mode stored native");
+    failures += [LCUpdaterEntryModeStoredValue(LCUpdaterEntryModeReplaceSources) isEqualToString:@"replaceSources"] ? LCPass(@"entry mode stored replace value") : LCFail(@"entry mode stored replace value");
+    failures += [LCUpdaterEntryModeStoredValue((LCUpdaterEntryMode)99) isEqualToString:@"floating"] ? LCPass(@"entry mode unknown normalizes floating") : LCFail(@"entry mode unknown normalizes floating");
+
     // Replace Sources Tab (experimental, default off).
     failures += !LCUpdaterReplaceSourcesTabEnabledFromStoredValue(nil) ? LCPass(@"replace sources defaults off") : LCFail(@"replace sources defaults off");
     failures += LCUpdaterReplaceSourcesTabEnabledFromStoredValue(@YES) ? LCPass(@"replace sources on stored") : LCFail(@"replace sources on stored");
