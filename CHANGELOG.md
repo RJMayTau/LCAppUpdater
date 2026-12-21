@@ -16,9 +16,14 @@ Chinese, kept in the language they were originally written in.
 - **1.5.25-beta.5** — EN: Faster tab switching with large
   sources: alias matching is indexed per snapshot instead of
   rescanning the whole library for every listing, and the
-  index invalidates when bindings/aliases change.
+  index invalidates when bindings/aliases change. Indexes
+  for the last few snapshots stay cached (LRU), so switching
+  back and forth between tabs no longer rebuilds them, and
+  the display signature is cached per snapshot too.
 - **1.5.25-beta.5**：大源切换标签更快：alias 匹配按快照建索引，
   不再为每条 listing 重扫整个库；绑定/alias 变化时索引失效重建。
+  最近几个快照的索引 LRU 缓存，标签来回切换不再重建；显示签名
+  也按快照缓存。
 - **1.5.25-beta.5**：发布标签与已安装 IPA 版本不一致时，详情页、
   已安装/浏览列表与网格显示实际版本加标签，如「已是最新版本
   1.1.5 (v1.2.7)」；仅 build 不一致时也显示实际 build。

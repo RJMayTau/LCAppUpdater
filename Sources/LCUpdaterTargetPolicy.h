@@ -156,4 +156,15 @@ FOUNDATION_EXPORT BOOL LCUpdaterListingIdentityMatches(
     NSString * _Nullable nameB,
     NSString * _Nullable bundleIdentifierB);
 
+/// LRU order for per-snapshot match indexes: touching `key`
+/// moves it to the front (most recent), duplicates collapse,
+/// and entries past `capacity` (0 = keep none) are evicted.
+/// Two tabs alternating between two snapshots must both stay
+/// cached; a single-slot cache rebuilt the whole index on
+/// every tab switch.
+FOUNDATION_EXPORT NSArray<NSNumber *> *LCUpdaterLRUTouchedOrder(
+    NSArray<NSNumber *> * _Nullable order,
+    NSNumber *key,
+    NSUInteger capacity);
+
 NS_ASSUME_NONNULL_END

@@ -575,5 +575,25 @@ int main(void) {
                                          @"https://example.com/s.json",
                                          @"App", @"com.example.b"),
         @"listing identity requires same bundle when present");
+    // LRU order behind per-snapshot match indexes: alternating
+    // two snapshots keeps both, no rebuild thrash.
+    NSArray<NSNumber *> *order = LCUpdaterLRUTouchedOrder(nil, @1, 4);
+    order = LCUpdaterLRUTouchedOrder(order, @2, 4);
+    order = LCUpdaterLRUTouchedOrder(order, @1, 4);
+    failures += LCCheck([order isEqual:@[@1, @2]],
+                        @"lru alternating keeps both snapshots");
+    order = LCUpdaterLRUTouchedOrder(order, @2, 4);
+    failures += LCCheck([order isEqual:@[@2, @1]],
+                        @"lru touch moves to front");
+    order = LCUpdaterLRUTouchedOrder(@[@1, @2, @3, @4], @5, 4);
+    failures += LCCheck([order isEqual:@[@5, @1, @2, @3]],
+                        @"lru evicts least recent past capacity");
+    failures += LCCheck(
+        [LCUpdaterLRUTouchedOrder(@[@1, @1, @2], @2, 4)
+            isEqual:@[@2, @1]],
+        @"lru collapses duplicates");
+    failures += LCCheck(
+        LCUpdaterLRUTouchedOrder(@[@1], @2, 0).count == 0,
+        @"lru zero capacity keeps none");
     return failures == 0 ? 0 : 1;
 }

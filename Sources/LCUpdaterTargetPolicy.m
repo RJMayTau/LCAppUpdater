@@ -558,3 +558,23 @@ LCUpdaterSynthesizeAggregateDisplay(LCUpdaterTargetResolution *resolution,
     display.gitHubFullName = resolution.metadataGitHubFullName;
     return display;
 }
+
+NSArray<NSNumber *> *LCUpdaterLRUTouchedOrder(
+    NSArray<NSNumber *> *order, NSNumber *key, NSUInteger capacity) {
+    if (!key || capacity == 0) {
+        return @[];
+    }
+    NSMutableArray<NSNumber *> *next =
+        [NSMutableArray arrayWithObject:key];
+    for (NSNumber *existing in order ?: @[]) {
+        if (![existing isEqual:key] &&
+            ![next containsObject:existing]) {
+            [next addObject:existing];
+        }
+    }
+    if (next.count > capacity) {
+        [next removeObjectsInRange:
+            NSMakeRange(capacity, next.count - capacity)];
+    }
+    return [next copy];
+}
