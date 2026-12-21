@@ -98,7 +98,7 @@ void LCUpdaterApplySolidSheetBackground(UIViewController *controller) {
 /// the system alert's giant stacked rows. Semantics preserved:
 /// modal-in-presentation (no swipe bypass), handler runs after
 /// dismissal, cancel/destructive/preferred styling, text fields.
-static NSString *LCUpdaterEntryModeLabel(LCUpdaterEntryMode mode) {
+NSString *LCUpdaterEntryModeLabel(LCUpdaterEntryMode mode) {
     return mode == LCUpdaterEntryModeReplaceSources
         ? LCLocalized(@"Replace Sources + Hide Tweaks (Experimental)")
         : LCLocalized(@"Native Tab");
@@ -11613,7 +11613,7 @@ typedef NS_ENUM(NSInteger, LCUpdaterVersionsSectionKind) {
 /// Compact right-side text for the Settings Downloads row: just the
 /// stored size ("5 MB"), prefixed by active counts when present
 /// ("下载中 1 · 5 MB"); "暂无下载" when empty.
-static NSString *LCUpdaterDownloadsCompactSummary(void) {
+NSString *LCUpdaterDownloadsCompactSummary(void) {
     LCUpdaterAppDownloadManager *manager = [LCUpdaterAppDownloadManager sharedManager];
     NSUInteger downloading = 0;
     NSUInteger paused = 0;
@@ -13710,7 +13710,7 @@ static NSSet<NSString *> *LCConfigBackupBoolKeys(void) {
 /// translation provider's key (Keychain + fallback, plus legacy),
 /// and the device UDID under every defaults key it may live in.
 /// Removal only; never rendered or logged.
-static NSArray<NSString *> *LCUpdaterDiagnosticsExactSecrets(void) {
+NSArray<NSString *> *LCUpdaterDiagnosticsExactSecrets(void) {
     NSMutableArray<NSString *> *secrets = [NSMutableArray array];
     LCUpdaterService *service = [LCUpdaterService sharedService];
     NSMutableArray<NSString *> *candidates = [NSMutableArray array];

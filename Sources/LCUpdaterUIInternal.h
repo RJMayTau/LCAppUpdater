@@ -306,6 +306,11 @@ LCUpdaterSourceDisplayMap(LCUpdaterSnapshot *snapshot);
 NSString *LCUpdaterSourceKeyForStatus(LCSourceStatus *status);
 void LCUpdaterPresentFullNotes(UIViewController *host, NSString *title, NSString *notes, BOOL markdown);
 void LCUpdaterPresentPluginUpdate(UIViewController *host);
+NSString *LCUpdaterEntryModeLabel(LCUpdaterEntryMode mode);
+NSString *LCUpdaterDownloadsCompactSummary(void);
+NSArray<NSString *> *LCUpdaterDiagnosticsExactSecrets(void);
+@interface LCUpdaterLogViewController : UIViewController
+@end
 @interface LCUpdaterVersionsViewController : UITableViewController
 - (instancetype)initWithTitle:(NSString *)title
                     installed:(LCInstalledApp * _Nullable)installed
