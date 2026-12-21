@@ -15,11 +15,17 @@ Chinese, kept in the language they were originally written in.
   window after activation. Sync re-assert also stands down
   during install handoff (badge poll pending) instead of
   pulling selection back to Update over the install UI.
+  Host tab rebuilds (ours=0) now inject and reselect our
+  tab synchronously inside setTabs:, including when the
+  SwiftUI host subclass overrides setTabs: without super;
+  diagnostics log the setTabs IMP-owning class.
 - **1.5.25-beta.17**：回前台选中保护不再自毁：改用独立
   armed 标志，不再依赖 DidBecomeActive 会清掉的后台记录，
   激活后整个 1 秒窗口内 setter 级拦截持续有效。安装交接
   期间（badge 轮询中）sync 也不再把选中拉回 Update 压住
-  安装界面。
+  安装界面。宿主重建 tab 列表（ours=0）时在 setTabs: 内
+  同步注入并重新选中，包括 SwiftUI 宿主子类覆写 setTabs:
+  不调 super 的情况；诊断日志记录 setTabs IMP 所属类。
 
 - **1.5.25-beta.16** — EN: Sheets presented from inside the
   native Update tab (download card, install confirm, Add

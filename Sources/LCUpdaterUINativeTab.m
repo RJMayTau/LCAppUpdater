@@ -408,6 +408,7 @@ static void *LCUpdaterPluginTabsKVOContext =
 - (UIViewController * _Nullable)guardedSelectedViewController:
     (UIViewController * _Nullable)controller
     forHost:(UITabBarController *)host;
+- (void)selectOurNativeTabAfterSetTabsForHost:(UITabBarController *)host;
 @end
 
 typedef void (*LCUpdaterSetViewControllersImp)(id, SEL, NSArray *);
@@ -465,39 +466,62 @@ static void LCUpdaterSwizzledSetViewControllersAnimated(id self, SEL _cmd,
 // [UITab] through setTabs:animated: (viewControllers stays
 // empty), so augment there exactly like the viewControllers
 // setter. Selectors resolved dynamically: pre-iOS18 systems
-// simply have no such methods to swizzle.
+// simply have no such methods to swizzle. A host subclass
+// overriding setTabs: without calling super bypasses the
+// base swizzle (host rebuild lands ours=0), so subclass
+// overrides are hooked too and originals resolved per class
+// through the same registry as the selection setters.
+static IMP LCUpdaterResolveSelectionOrigImp(id object, SEL sel, IMP fallback);
+static void LCUpdaterCallSelectionOrig(id object, SEL sel, IMP imp,
+                                       void (^call)(IMP));
+static NSArray *LCUpdaterAugmentedTabsForSetTabs(id self, NSArray *tabs) {
+    if (!atomic_load_explicit(&LCUpdaterNativeTabSwizzleActive,
+                              memory_order_relaxed) ||
+        ![NSThread isMainThread]) {
+        return nil;
+    }
+    @try {
+        return [[LCUpdaterUI sharedUI]
+            augmentedNativeTabs:tabs
+                        forHost:(UITabBarController *)self];
+    } @catch (__unused NSException *exception) {
+        return nil;
+    }
+}
+static void LCUpdaterSelectAfterSetTabs(id self, NSArray *augmented) {
+    if (!augmented) { return; }
+    @try {
+        [[LCUpdaterUI sharedUI]
+            selectOurNativeTabAfterSetTabsForHost:
+                (UITabBarController *)self];
+    } @catch (__unused NSException *exception) {}
+}
 static void LCUpdaterSwizzledSetTabs(id self, SEL _cmd,
                                      NSArray *tabs) {
-    NSArray *augmented = nil;
-    if (atomic_load_explicit(&LCUpdaterNativeTabSwizzleActive,
-                                 memory_order_relaxed) &&
-        [NSThread isMainThread]) {
-        @try {
-            augmented = [[LCUpdaterUI sharedUI]
-                augmentedNativeTabs:tabs
-                            forHost:(UITabBarController *)self];
-        } @catch (__unused NSException *exception) {
-            augmented = nil;
-        }
-    }
-    LCUpdaterOrigSetTabs(self, _cmd, augmented ?: tabs);
+    NSArray *augmented = LCUpdaterAugmentedTabsForSetTabs(self, tabs);
+    IMP orig = LCUpdaterResolveSelectionOrigImp(
+        self, _cmd, (IMP)LCUpdaterOrigSetTabs);
+    LCUpdaterCallSelectionOrig(self, _cmd, orig, ^(IMP imp) {
+        ((LCUpdaterSetViewControllersImp)imp)(self, _cmd,
+                                              augmented ?: tabs);
+    });
+    // Host rebuilt its tabs without us (ours=0) and we just
+    // injected synchronously; if selection was desired, select
+    // ours in the same runloop turn — no Apps flash frame
+    // waiting for the 0.15s sync tick.
+    LCUpdaterSelectAfterSetTabs(self, augmented);
 }
 
 static void LCUpdaterSwizzledSetTabsAnimated(id self, SEL _cmd,
                                              NSArray *tabs, BOOL animated) {
-    NSArray *augmented = nil;
-    if (atomic_load_explicit(&LCUpdaterNativeTabSwizzleActive,
-                                 memory_order_relaxed) &&
-        [NSThread isMainThread]) {
-        @try {
-            augmented = [[LCUpdaterUI sharedUI]
-                augmentedNativeTabs:tabs
-                            forHost:(UITabBarController *)self];
-        } @catch (__unused NSException *exception) {
-            augmented = nil;
-        }
-    }
-    LCUpdaterOrigSetTabsAnimated(self, _cmd, augmented ?: tabs, animated);
+    NSArray *augmented = LCUpdaterAugmentedTabsForSetTabs(self, tabs);
+    IMP orig = LCUpdaterResolveSelectionOrigImp(
+        self, _cmd, (IMP)LCUpdaterOrigSetTabsAnimated);
+    LCUpdaterCallSelectionOrig(self, _cmd, orig, ^(IMP imp) {
+        ((LCUpdaterSetViewControllersAnimatedImp)imp)(
+            self, _cmd, augmented ?: tabs, animated);
+    });
+    LCUpdaterSelectAfterSetTabs(self, augmented);
 }
 
 typedef void (*LCUpdaterSetSelectedTabImp)(id, SEL, id);
@@ -655,17 +679,25 @@ static void LCUpdaterInstallSelectionGuardForHostClass(Class hostClass) {
                         method_getName(methods[i]));
                     if ([name isEqualToString:@"setSelectedTab:"] ||
                         [name isEqualToString:@"setSelectedIndex:"] ||
-                        [name isEqualToString:@"setSelectedViewController:"]) {
+                        [name isEqualToString:@"setSelectedViewController:"] ||
+                        [name isEqualToString:@"setTabs:"] ||
+                        [name isEqualToString:@"setTabs:animated:"]) {
                         [overrides addObject:[NSString stringWithFormat:
                             @"%@.%@", NSStringFromClass(cls), name]];
                     }
                 }
                 free(methods);
             }
+            // IMP-owning class per selector: diagnostics show
+            // whether setTabs:/selection setters live on the
+            // SwiftUI subclass (base swizzle bypassed) or base.
             LCUpdaterLog(@"Native tab host class %@ selection overrides: %@",
                 NSStringFromClass(hostClass),
                 overrides.count ? [overrides componentsJoinedByString:@", "]
                                 : @"none");
+            LCUpdaterLog(@"Native tab setTabs IMP class: %@",
+                overrides.count ? [overrides componentsJoinedByString:@", "]
+                                : @"UITabBarController (base)");
         }
     }
     struct { SEL sel; IMP swizzled; } hooks[] = {
@@ -675,6 +707,10 @@ static void LCUpdaterInstallSelectionGuardForHostClass(Class hostClass) {
           (IMP)LCUpdaterSwizzledSetSelectedIndex },
         { @selector(setSelectedViewController:),
           (IMP)LCUpdaterSwizzledSetSelectedViewController },
+        { NSSelectorFromString(@"setTabs:"),
+          (IMP)LCUpdaterSwizzledSetTabs },
+        { NSSelectorFromString(@"setTabs:animated:"),
+          (IMP)LCUpdaterSwizzledSetTabsAnimated },
     };
     for (Class cls = hostClass;
          cls && cls != [UITabBarController class];
@@ -683,7 +719,8 @@ static void LCUpdaterInstallSelectionGuardForHostClass(Class hostClass) {
         Method *methods = class_copyMethodList(cls, &count);
         for (unsigned int i = 0; i < count; i++) {
             SEL sel = method_getName(methods[i]);
-            for (unsigned int h = 0; h < 3; h++) {
+            for (unsigned int h = 0;
+                 h < sizeof(hooks) / sizeof(hooks[0]); h++) {
                 if (sel != hooks[h].sel) { continue; }
                 IMP current = method_getImplementation(methods[i]);
                 if (current == hooks[h].swizzled) { continue; }
@@ -716,10 +753,10 @@ static void LCUpdaterInstallNativeTabSwizzle(void) {
             method_setImplementation(
                 animated, (IMP)LCUpdaterSwizzledSetViewControllersAnimated);
         }
-        // Base-class swizzle only: a subclass overriding
-        // setTabs: without calling super bypasses augmentation,
-        // but the 0.15s syncNativeTab tick re-adds the tab and
-        // the dock covers any gap, so no per-subclass hook.
+        // Base swizzle + per-subclass hooks (installed with
+        // the selection guard): a subclass overriding setTabs:
+        // without calling super otherwise rebuilds the host
+        // tabs with ours=0 and augmentation never runs.
         Method tabsPlain = class_getInstanceMethod(
             [UITabBarController class],
             NSSelectorFromString(@"setTabs:"));
@@ -730,6 +767,10 @@ static void LCUpdaterInstallNativeTabSwizzle(void) {
             LCUpdaterOrigSetTabs =
                 (LCUpdaterSetViewControllersImp)
                     method_getImplementation(tabsPlain);
+            LCUpdaterRegisterSelectionOrigImp(
+                [UITabBarController class],
+                NSSelectorFromString(@"setTabs:"),
+                (IMP)LCUpdaterOrigSetTabs);
             method_setImplementation(
                 tabsPlain, (IMP)LCUpdaterSwizzledSetTabs);
         }
@@ -737,6 +778,10 @@ static void LCUpdaterInstallNativeTabSwizzle(void) {
             LCUpdaterOrigSetTabsAnimated =
                 (LCUpdaterSetViewControllersAnimatedImp)
                     method_getImplementation(tabsAnimated);
+            LCUpdaterRegisterSelectionOrigImp(
+                [UITabBarController class],
+                NSSelectorFromString(@"setTabs:animated:"),
+                (IMP)LCUpdaterOrigSetTabsAnimated);
             method_setImplementation(
                 tabsAnimated, (IMP)LCUpdaterSwizzledSetTabsAnimated);
         }
@@ -2687,6 +2732,34 @@ static NSString * const kLCUpdaterNativeTabIdentifier =
     return [self nativeTabsByInstallingOurTab:ourTab
                                     intoTabs:incoming
                                      forHost:tabs];
+}
+
+/// Called synchronously from the setTabs: swizzle right after
+/// the original setter lands an augmented tab list (host had
+/// rebuilt without us, ours=0). If the user was in Update
+/// (fresh desire or foreground guard armed), select ours now
+/// instead of flashing Apps until the next sync tick. Never
+/// during install handoff or under an external modal.
+- (void)selectOurNativeTabAfterSetTabsForHost:(UITabBarController *)host {
+    if (!host || host != _hostTabBarController ||
+        _badgeRefreshPending ||
+        [self externalModalUpForHost:host]) {
+        return;
+    }
+    NSTimeInterval now = [NSDate timeIntervalSinceReferenceDate];
+    BOOL desired = _nativeSelectionDesired &&
+        now - _nativeTabTapTime <= 1.5;
+    BOOL guardArmed = _nativeForegroundGuardArmed &&
+        now < _nativeForegroundGuardUntil;
+    if (!desired && !guardArmed) { return; }
+    id ourTab = [self ourNativeUITabInTabs:
+        [self nativeTabsOfHost:host]];
+    if (!ourTab ||
+        [self selectedNativeTabOfHost:host] == ourTab) {
+        return;
+    }
+    [self setSelectedNativeTab:ourTab forHost:host];
+    _nativeTabWasSelected = YES;
 }
 
 - (void)attachNativeTabTapObserver:(UITabBarController *)tabs {
