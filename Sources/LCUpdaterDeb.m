@@ -9,6 +9,9 @@
 #import <sys/stat.h>
 
 NSString * const LCUpdaterDebErrorDomain = @"LCAppUpdater.Deb";
+// A01/A09: hard caps so a malicious .deb cannot exhaust memory/disk.
+static const NSUInteger kLCDebMaxMemberBytes = 256 * 1024 * 1024;
+static const NSUInteger kLCDebMaxGunzipBytes = 256 * 1024 * 1024;
 
 static NSError *LCDebError(LCUpdaterDebError code, NSString *message) {
     // Callers pass the English key; localize here so every .deb error
@@ -66,7 +69,7 @@ static NSData * _Nullable LCDebDataMember(NSData *debData, NSError **error) {
             rawName = [rawName substringToIndex:rawName.length - 1];
         }
         long long size = strtoll([LCDebTrimField(header + 48, 10) UTF8String], NULL, 10);
-        if (size < 0 || offset + 60 + (NSUInteger)size > length) {
+        if (size < 0 || (NSUInteger)size > kLCDebMaxMemberBytes || offset + 60 + (NSUInteger)size > length) {
             if (error) {
                 *error = LCDebError(LCUpdaterDebErrorCorruptArchive,
                                     @"Corrupt .deb file.");
@@ -167,6 +170,11 @@ static NSData * _Nullable LCDebGunzip(NSData *data, NSError **error) {
             return nil;
         }
         NSUInteger produced = sizeof(buffer) - stream.avail_out;
+        if (out.length + produced > kLCDebMaxGunzipBytes) {
+            inflateEnd(&stream);
+            if (error) { *error = LCDebError(LCUpdaterDebErrorCorruptArchive, @"Could not decompress the .deb data."); }
+            return nil;
+        }
         if (produced > 0) {
             [out appendBytes:buffer length:produced];
         }
@@ -282,6 +290,13 @@ static NSArray<NSString *> * _Nullable LCDebExtractTar(NSData *tarData,
                 }
                 [usedNames addObject:candidate.lowercaseString];
                 NSString *destination = [directory stringByAppendingPathComponent:candidate];
+                // A03: containment re-check after standardization.
+                NSString *stdDir = [directory stringByStandardizingPath];
+                NSString *stdDest = [destination stringByStandardizingPath];
+                if (![stdDest hasPrefix:[stdDir stringByAppendingString:@"/"]]) {
+                    if (error) { *error = LCDebError(LCUpdaterDebErrorCorruptArchive, @"Corrupt .deb file."); }
+                    return nil;
+                }
                 NSData *content = [NSData dataWithBytes:bytes + dataOffset
                                                   length:(NSUInteger)size];
                 NSError *writeError = nil;

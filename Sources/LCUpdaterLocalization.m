@@ -1013,7 +1013,17 @@ NSString *LCLocalized(NSString *key) {
     if (!key.length || LCUpdaterUsesEnglish()) {
         return key;
     }
-    return LCUpdaterChineseStrings()[key] ?: key;
+    NSString *value = LCUpdaterChineseStrings()[key];
+    if (!value) {
+        static NSMutableSet<NSString *> *logged;
+        static dispatch_once_t once;
+        dispatch_once(&once, ^{ logged = [NSMutableSet set]; });
+        @synchronized (logged) {
+            if (![logged containsObject:key]) { [logged addObject:key]; NSLog(@"LCAppUpdater missing localization: %@", key); }
+        }
+        return key;
+    }
+    return value;
 }
 
 NSLocale *LCUpdaterUILocale(void) {

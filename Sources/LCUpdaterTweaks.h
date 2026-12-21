@@ -84,6 +84,8 @@ FOUNDATION_EXPORT NSString * const LCUpdaterTweakUpdatesDidChangeNotification;
 /// Update-check results shared by every Tweaks controller (root + folder
 /// drill-downs), keyed by relative path. Mutated on the main queue only.
 @property (nonatomic, strong, readonly) NSMutableDictionary<NSString *, LCUpdaterTweakUpdateInfo *> *sharedUpdateResults;
+/// C07: immutable snapshot for UI reads (thread-safe).
+- (NSDictionary<NSString *, LCUpdaterTweakUpdateInfo *> *)sharedUpdateResultsSnapshot;
 
 /// Stable identity of a source (kind + repo/url + asset), used to detect
 /// a cached check result that predates a source change.

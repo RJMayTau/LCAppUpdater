@@ -25,6 +25,11 @@ static NSString *LCUpdaterLogRedacted(NSString *line) {
     if (token.length > 5) {
         redacted = [redacted stringByReplacingOccurrencesOfString:token withString:@"***"];
     }
+    // D07: generic credential shapes (translation keys, UDID, unlock codes).
+    for (NSString *pattern in @[@"Bearer\\s+\\S+", @"sk-[A-Za-z0-9_-]{8,}", @"(?i)(udid|code)=[^&\\s]+", @"[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}"]) {
+        NSRegularExpression *re = [NSRegularExpression regularExpressionWithPattern:pattern options:0 error:nil];
+        redacted = [re stringByReplacingMatchesInString:redacted options:0 range:NSMakeRange(0, redacted.length) withTemplate:@"***"];
+    }
     NSString *home = LCUpdaterHomePath();
     if (home.length) {
         redacted = [redacted stringByReplacingOccurrencesOfString:home withString:@"~"];

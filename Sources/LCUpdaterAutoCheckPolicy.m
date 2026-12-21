@@ -7,6 +7,9 @@ NSString * const LCUpdaterAutoCheckIntervalDefaultsKey = @"LCAppUpdaterAutoCheck
 
 const NSTimeInterval LCUpdaterAutoCheckManualInterval = -1;
 const NSTimeInterval LCUpdaterAutoCheckDefaultInterval = 60 * 60;
+static const NSTimeInterval kAutoCheckForcedFloorSeconds = 5;
+static const NSTimeInterval kAutoCheckManualFloorSeconds = 120;
+static const NSTimeInterval kAutoCheckAutomaticFloorSeconds = 60;
 
 NSArray<NSNumber *> *LCUpdaterAutoCheckIntervalChoices(void) {
     return @[@(1 * 60 * 60), @(3 * 60 * 60), @(6 * 60 * 60),
@@ -114,10 +117,10 @@ BOOL LCUpdaterSelfUpdateCheckShouldStart(BOOL forced,
         return YES;
     }
     if (forced && hasCompletion) {
-        return secondsSinceLastAttempt >= 5.0;
+        return secondsSinceLastAttempt >= kAutoCheckForcedFloorSeconds;
     }
     if (forced) {
-        return secondsSinceLastAttempt >= 120.0;
+        return secondsSinceLastAttempt >= kAutoCheckManualFloorSeconds;
     }
-    return secondsSinceLastAttempt >= 60.0;
+    return secondsSinceLastAttempt >= kAutoCheckAutomaticFloorSeconds;
 }

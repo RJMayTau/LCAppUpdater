@@ -5290,6 +5290,15 @@ willPerformHTTPRedirection:(NSHTTPURLResponse *)response
                              redactedURL:NO];
         return;
     }
+    // A05: free-disk precheck before preallocating the partial file.
+    NSDictionary *fsAttrs = [fm attributesOfFileSystemForPath:dir error:nil];
+    int64_t freeBytes = [fsAttrs[NSFileSystemFreeSize] longLongValue];
+    if (freeBytes > 0 && freeBytes < totalBytes) {
+        LCUpdaterLog(@"Download range disk precheck failed: %@ free %lld need %lld", download.appName, freeBytes, totalBytes);
+        [fm removeItemAtPath:path error:nil];
+        [self startSingleTaskForDownload:download resumeData:nil provenanceKey:[self provenanceKeyForIdentity:[self identityForDownload:download]] redactedURL:NO];
+        return;
+    }
     NSFileHandle *handle = [NSFileHandle fileHandleForWritingAtPath:path];
     @try {
         [handle truncateFileAtOffset:(unsigned long long)totalBytes];
