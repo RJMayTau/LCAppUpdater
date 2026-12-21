@@ -1901,13 +1901,15 @@ int main(void) {
             @"completed delete pending-stale parity");
         NSDate *expiry = [t0 dateByAddingTimeInterval:60];
         failures += LCExpect(
-            [[LCUpdaterExemptionRenewedExpiry(
-                expiry, t10, 120, YES)
-                description] isEqualToString:
-                [[t10 dateByAddingTimeInterval:120]
-                    description]] &&
             [LCUpdaterExemptionRenewedExpiry(
-                expiry, t0, 120, YES) isEqualToDate:expiry] &&
+                expiry, t10, 120, YES)
+                isEqualToDate:[t10 dateByAddingTimeInterval:120]] &&
+            [LCUpdaterExemptionRenewedExpiry(
+                expiry, t0, 120, YES)
+                isEqualToDate:[t0 dateByAddingTimeInterval:120]] &&
+            [LCUpdaterExemptionRenewedExpiry(
+                [t0 dateByAddingTimeInterval:3600], t0, 120, YES)
+                isEqualToDate:[t0 dateByAddingTimeInterval:3600]] &&
             [LCUpdaterExemptionRenewedExpiry(
                 expiry, t10, 120, NO) isEqualToDate:expiry],
             @"exemption renewal grace");
