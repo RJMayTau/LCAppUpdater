@@ -47,6 +47,7 @@
 #import <QuartzCore/QuartzCore.h>
 #import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
 #import <sys/stat.h>
+#import <sys/utsname.h>
 
 typedef NS_ENUM(NSInteger, LCPillStyle) {
     LCPillStylePrimary = 0,
@@ -316,6 +317,7 @@ NSArray<NSString *> *LCUpdaterDiagnosticsExactSecrets(void);
 @interface LCUpdaterStorageViewController : UITableViewController
 @end
 NSDictionary<NSString *, Class> *LCConfigBackupWhitelist(void);
+NSSet<NSString *> *LCConfigBackupBoolKeys(void);
 @interface LCUpdaterVersionsViewController : UITableViewController
 - (instancetype)initWithTitle:(NSString *)title
                     installed:(LCInstalledApp * _Nullable)installed

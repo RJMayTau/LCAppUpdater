@@ -13685,7 +13685,7 @@ NSDictionary<NSString *, Class> *LCConfigBackupWhitelist(void) {
 /// decode the same way, so export/restore must normalize them via
 /// LCUpdaterConfigNormalizedBool — the numeric validator rejects
 /// CFBoolean and would silently drop every one of these keys.
-static NSSet<NSString *> *LCConfigBackupBoolKeys(void) {
+NSSet<NSString *> *LCConfigBackupBoolKeys(void) {
     static NSSet<NSString *> *keys;
     static dispatch_once_t once;
     dispatch_once(&once, ^{
