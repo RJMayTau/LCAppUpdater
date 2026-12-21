@@ -61,6 +61,7 @@ extern const CGFloat kIconTextGap;
 extern const CGFloat kActionPillWidth;
 extern const CGFloat kActionPillHeight;
 extern const CGFloat kCurrentBadgeWidth;
+extern const CGFloat kCurrentBadgeHeight;
 @interface LCUpdaterCardAction : NSObject
 @property (nonatomic, copy) NSString *title;
 @property (nonatomic, assign) UIAlertActionStyle style;
