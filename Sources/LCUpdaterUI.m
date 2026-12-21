@@ -153,6 +153,12 @@ static void LCUpdaterApplySolidSheetBackground(UIViewController *controller) {
                           style:(UIAlertActionStyle)style
                         handler:(void (^ _Nullable)(LCUpdaterCardAction *action))handler;
 @end
+static NSString *LCUpdaterEntryModeLabel(LCUpdaterEntryMode mode) {
+    return mode == LCUpdaterEntryModeReplaceSources
+        ? LCLocalized(@"Replace Sources + Hide Tweaks (Experimental)")
+        : LCLocalized(@"Native Tab");
+}
+
 @implementation LCUpdaterCardAction
 + (instancetype)actionWithTitle:(NSString *)title
                           style:(UIAlertActionStyle)style
@@ -21024,12 +21030,6 @@ static NSArray<NSString *> *LCUpdaterDiagnosticsExactSecrets(void) {
         [[LCUpdaterUI sharedUI]
             rebuildManagerForLanguageFromController:weakSelf];
     });
-}
-
-static NSString *LCUpdaterEntryModeLabel(LCUpdaterEntryMode mode) {
-    return mode == LCUpdaterEntryModeReplaceSources
-        ? LCLocalized(@"Replace Sources + Hide Tweaks (Experimental)")
-        : LCLocalized(@"Native Tab");
 }
 
 - (void)pickEntryMode {
