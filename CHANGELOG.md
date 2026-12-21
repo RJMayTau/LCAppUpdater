@@ -8,6 +8,19 @@ Chinese, kept in the language they were originally written in.
 
 ## Unreleased
 
+- **1.5.25-beta.16** — EN: Sheets presented from inside the
+  native Update tab (download card, install confirm, Add
+  Source) no longer clear selection protection: internal
+  sheets keep Update selected behind them, only external
+  modals (floating-entry manager, host sheets) release it.
+  Fixes sheet backgrounds dropping to the host Apps page
+  when SwiftUI rebuilt underneath a sheet.
+- **1.5.25-beta.16**：原生 Update 页内弹出的 sheet（下载
+  卡片、安装确认、添加软件源）不再清掉选中保护：内部
+  sheet 期间 Update 保持选中，只有外部弹窗（悬浮入口
+  管理器、宿主 sheet）才释放。修复 SwiftUI 在 sheet 下
+  重建时背景掉回宿主 Apps 页。
+
 - **1.5.25-beta.15** — EN: Foreground flash fix, round 2:
   selection guard is continuous for its 1s window (SwiftUI
   writes selection twice; one-shot let the second write land

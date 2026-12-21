@@ -1048,13 +1048,49 @@ static void LCUpdaterInstallNativeTabSwizzle(void) {
     });
 }
 
+/// Sheet presented from inside the native Update tab (download
+/// card, confirm, Add Source — all present from the native
+/// container since beta.15). The user is inside Update, so
+/// selection protection must stay: clearing it let a SwiftUI
+/// rebuild drop the background to the host Apps page.
+- (BOOL)internalNativeSheetUp {
+    if (!_nativeTabContainer) { return NO; }
+    if (_nativeTabContainer.presentedViewController ||
+        _nativeTabContainer.pluginTabs.presentedViewController) {
+        return YES;
+    }
+    for (UIViewController *child in
+         _nativeTabContainer.childViewControllers) {
+        if (child.presentedViewController) { return YES; }
+        for (UIViewController *grand in child.childViewControllers) {
+            if (grand.presentedViewController) { return YES; }
+        }
+    }
+    return NO;
+}
+
+/// Modal that owns the host UI from outside the native tab:
+/// the floating-entry modal manager, or a sheet the host
+/// itself presents (not our internal sheet hoisted to the
+/// host). Only this clears selection protection.
+- (BOOL)externalModalUpForHost:(UITabBarController *)host {
+    if (_modalTabController &&
+        _modalTabController.presentingViewController) {
+        return YES;
+    }
+    if (host.presentedViewController &&
+        ![self internalNativeSheetUp]) {
+        return YES;
+    }
+    return NO;
+}
+
 - (BOOL)nativeForegroundGuardActiveForHost:(UITabBarController *)host {
     return _nativeWasSelectedAtBackground && host &&
         [NSDate timeIntervalSinceReferenceDate] <
             _nativeForegroundGuardUntil &&
         host == [self actualNativeTabHost] &&
-        !host.presentedViewController &&
-        !_nativeTabContainer.presentedViewController;
+        ![self externalModalUpForHost:host];
 }
 - (id)guardedSelectedTab:(id)tab forHost:(UITabBarController *)host {
     if (![self nativeForegroundGuardActiveForHost:host]) { return tab; }
@@ -2485,10 +2521,7 @@ static NSString * const kLCUpdaterNativeTabIdentifier =
         // pulls it back to a host tab after this setter. Never
         // during an install handoff or under a modal: those own
         // the host UI and cleared desire on purpose.
-        BOOL modalUp = tabs.presentedViewController ||
-            _nativeTabContainer.presentedViewController ||
-            (_modalTabController &&
-             _modalTabController.presentingViewController);
+        BOOL modalUp = [self externalModalUpForHost:tabs];
         if (_badgeRefreshPending || modalUp) {
             _nativeSelectionDesired = NO;
             _nativeTabTapTime = 0;
@@ -2623,10 +2656,7 @@ static NSString * const kLCUpdaterNativeTabIdentifier =
     if (selected &&
         [[self nativeTabIdentifierOfTab:selected]
             isEqualToString:kLCUpdaterNativeTabIdentifier]) {
-        BOOL modalUp = tabs.presentedViewController ||
-            _nativeTabContainer.presentedViewController ||
-            (_modalTabController &&
-             _modalTabController.presentingViewController);
+        BOOL modalUp = [self externalModalUpForHost:tabs];
         if (_badgeRefreshPending || modalUp) {
             _nativeSelectionDesired = NO;
             _nativeTabTapTime = 0;
@@ -3564,10 +3594,7 @@ static NSString * const kLCUpdaterNativeTabIdentifier =
                 [_nativeStripTimes removeObjectAtIndex:0];
             }
             if (_nativeTabWasSelected && !_badgeRefreshPending &&
-                !tabs.presentedViewController &&
-                !_nativeTabContainer.presentedViewController &&
-                !(_modalTabController &&
-                  _modalTabController.presentingViewController)) {
+                ![self externalModalUpForHost:tabs]) {
                 // Strip while the user was inside our tab is not a
                 // programmatic switch away: re-stamp desire so the
                 // re-added tab also restores selection instead of
@@ -3815,16 +3842,25 @@ static NSString * const kLCUpdaterNativeTabIdentifier =
                 _lastHostUITabIndex = (NSInteger)selectedIndex;
             }
         }
-        if (tabs.presentedViewController ||
-            _nativeTabContainer.presentedViewController ||
-            (_modalTabController &&
-             _modalTabController.presentingViewController)) {
-            // A modal (floating-entry sheet / confirm) is up:
-            // never move host selection underneath it. The modal
-            // open wins over a still-fresh tap desire.
+        if ([self externalModalUpForHost:tabs]) {
+            // An external modal (floating-entry sheet / host
+            // sheet) owns the UI: never move host selection
+            // underneath it. It wins over a fresh tap desire.
+            // An internal sheet (presented from the native
+            // container) is NOT external: the user is inside
+            // Update, so protection stays and selection is
+            // re-asserted behind the sheet instead of dropping
+            // to Apps.
             _nativeSelectionDesired = NO;
             _nativeTabTapTime = 0;
             return;
+        }
+        if ([self internalNativeSheetUp] && !_badgeRefreshPending) {
+            // Internal sheet up proves the user is in Update;
+            // keep desire fresh so a SwiftUI reset behind the
+            // sheet is pulled back, however old the last tap is.
+            _nativeSelectionDesired = YES;
+            _nativeTabTapTime = [NSDate timeIntervalSinceReferenceDate];
         }
         NSTimeInterval desireAge =
             [NSDate timeIntervalSinceReferenceDate] - _nativeTabTapTime;
