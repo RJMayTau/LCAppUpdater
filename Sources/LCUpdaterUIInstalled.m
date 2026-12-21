@@ -751,7 +751,7 @@ void LCUpdaterApplySearchSuggestions(UISearchController *search) {
     confirm.enabled = plan.links.count > 0;
     [alert addAction:confirm];
     alert.preferredAction = confirm.enabled ? confirm : nil;
-    [self presentViewController:alert animated:YES completion:nil];
+    LCUpdaterPresentFromHost(self, alert);
 }
 - (void)selectFilter:(LCUpdaterInstalledFilter)filter {
     if (filter == _filter) { return; }
@@ -2334,7 +2334,7 @@ static BOOL LCManageHasDescription(LCAppUpdateMatch *match) {
             [controller bindApp:app toSourceApp:sourceApp];
         }
     }]];
-    [self presentViewController:confirm animated:YES completion:nil];
+    LCUpdaterPresentFromHost(self, confirm);
 }
 
 - (void)bindApp:(LCInstalledApp *)app toSourceApp:(LCSourceApp *)sourceApp {
@@ -2404,7 +2404,7 @@ static BOOL LCManageHasDescription(LCAppUpdateMatch *match) {
         [service saveAppBinding:binding forBundleIdentifier:app.bundleIdentifier];
         [controller refreshAfterSourceChange];
     }]];
-    [self presentViewController:alert animated:YES completion:nil];
+    LCUpdaterPresentFromHost(self, alert);
 }
 
 #pragma mark - Search GitHub (unmatched apps)
@@ -2562,7 +2562,7 @@ static BOOL LCManageHasDescription(LCAppUpdateMatch *match) {
             [controller bindApp:app toGitHubCandidate:candidate];
         }
     }]];
-    [self presentViewController:confirm animated:YES completion:nil];
+    LCUpdaterPresentFromHost(self, confirm);
 }
 
 /// Same binding mechanism as manual entry: add the repo as a GitHub
@@ -2629,7 +2629,7 @@ static BOOL LCManageHasDescription(LCAppUpdateMatch *match) {
         }]];
         LCUpdaterPresentResult(controller, data);
     }]];
-    [self presentViewController:confirm animated:YES completion:nil];
+    LCUpdaterPresentFromHost(self, confirm);
 }
 
 - (void)runUninstallApp:(LCInstalledApp *)app deleteData:(BOOL)deleteData {
@@ -2710,7 +2710,7 @@ static BOOL LCManageHasDescription(LCAppUpdateMatch *match) {
             LCUpdaterRefreshAfterIgnoreChange();
             [weakSelf reloadEntries];
         }]];
-    [self presentViewController:alert animated:YES completion:nil];
+    LCUpdaterPresentFromHost(self, alert);
 }
 - (NSInteger)tableView:(UITableView *)tableView
  numberOfRowsInSection:(NSInteger)section {
@@ -2829,7 +2829,7 @@ static BOOL LCManageHasDescription(LCAppUpdateMatch *match) {
             LCUpdaterNotifyHaptic(YES);
             [weakSelf reloadEntries];
         }]];
-    [self presentViewController:alert animated:YES completion:nil];
+    LCUpdaterPresentFromHost(self, alert);
 }
 - (NSInteger)tableView:(UITableView *)tableView
  numberOfRowsInSection:(NSInteger)section {

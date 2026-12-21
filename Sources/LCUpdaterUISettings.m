@@ -121,7 +121,7 @@ static void LCUpdaterPushChoiceAttempt(UIViewController *host, NSString *title,
         choice.showsCancelButton = YES;
         UINavigationController *navigation =
             [[UINavigationController alloc] initWithRootViewController:choice];
-        [visible presentViewController:navigation animated:YES completion:nil];
+        LCUpdaterPresentFromHost(visible, navigation);
     }
 }
 void LCUpdaterPushChoice(UIViewController *host, NSString *title,
@@ -391,7 +391,7 @@ void LCUpdaterPushChoiceWhenFree(UIViewController *host,
         save(alert.textFields.firstObject.text ?: @"");
         [weakSelf.tableView reloadData];
     }]];
-    [self presentViewController:alert animated:YES completion:nil];
+    LCUpdaterPresentFromHost(self, alert);
 }
 
 /// Fetch /models with the saved key and let the user pick; falls
@@ -424,7 +424,7 @@ void LCUpdaterPushChoiceWhenFree(UIViewController *host,
         [alert addAction:[UIAlertAction
             actionWithTitle:LCLocalized(@"Cancel")
                       style:UIAlertActionStyleCancel handler:nil]];
-        [self presentViewController:alert animated:YES completion:nil];
+        LCUpdaterPresentFromHost(self, alert);
         return;
     }
     _fetchingModels = YES;
@@ -1872,7 +1872,7 @@ void LCUpdaterPushChoiceWhenFree(UIViewController *host,
     share.popoverPresentationController.sourceView = self.tableView;
     share.popoverPresentationController.sourceRect =
         [self.tableView rectForRowAtIndexPath:rowPath];
-    [self presentViewController:share animated:YES completion:nil];
+    LCUpdaterPresentFromHost(self, share);
 }
 /// Config backup (1.5.6): explain first, then pick a file. The old
 /// subtitles said the same thing on every visit; now the explanation
@@ -1889,7 +1889,7 @@ void LCUpdaterPushChoiceWhenFree(UIViewController *host,
     }];
     [alert addAction:export];
     alert.preferredAction = export;
-    [self presentViewController:alert animated:YES completion:nil];
+    LCUpdaterPresentFromHost(self, alert);
 }
 - (void)confirmImportConfigBackup {
     UIAlertController *alert = [UIAlertController alertControllerWithTitle:LCLocalized(@"Restore")
@@ -1902,7 +1902,7 @@ void LCUpdaterPushChoiceWhenFree(UIViewController *host,
     }];
     [alert addAction:choose];
     alert.preferredAction = choose;
-    [self presentViewController:alert animated:YES completion:nil];
+    LCUpdaterPresentFromHost(self, alert);
 }
 /// Config backup (1.5.1): collect the whitelisted preferences, write a
 /// {name, version, exportTime, preferences} JSON document to a temp file,
@@ -1991,7 +1991,7 @@ void LCUpdaterPushChoiceWhenFree(UIViewController *host,
     UIDocumentPickerViewController *picker = [[UIDocumentPickerViewController alloc] initForExportingURLs:@[fileURL] asCopy:YES];
     _configBackupMode = 1;
     picker.delegate = self;
-    [self presentViewController:picker animated:YES completion:nil];
+    LCUpdaterPresentFromHost(self, picker);
 }
 
 /// Config restore (1.5.1): pick a .json backup file and apply it.
@@ -2001,7 +2001,7 @@ void LCUpdaterPushChoiceWhenFree(UIViewController *host,
     UIDocumentPickerViewController *picker = [[UIDocumentPickerViewController alloc] initForOpeningContentTypes:@[jsonType] asCopy:YES];
     _configBackupMode = 2;
     picker.delegate = self;
-    [self presentViewController:picker animated:YES completion:nil];
+    LCUpdaterPresentFromHost(self, picker);
 }
 
 - (void)restoreConfigFromURL:(NSURL *)url {
@@ -2365,7 +2365,7 @@ void LCUpdaterPushChoiceWhenFree(UIViewController *host,
         controller->_rateLimitText = nil;
         [controller.tableView reloadData];
     }]];
-    [self presentViewController:alert animated:YES completion:nil];
+    LCUpdaterPresentFromHost(self, alert);
 }
 - (void)clearGitHubCredentials {
     if (self.presentedViewController) { return; }
@@ -2383,7 +2383,7 @@ void LCUpdaterPushChoiceWhenFree(UIViewController *host,
         controller->_rateLimitText = nil;
         [controller.tableView reloadData];
     }]];
-    [self presentViewController:alert animated:YES completion:nil];
+    LCUpdaterPresentFromHost(self, alert);
 }
 - (void)verifyGitHubConnection {
     if (_verifyingGitHub || self.presentedViewController) { return; }

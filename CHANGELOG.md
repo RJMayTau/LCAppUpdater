@@ -8,6 +8,29 @@ Chinese, kept in the language they were originally written in.
 
 ## Unreleased
 
+- **1.5.25-beta.15** — EN: Foreground flash fix, round 2:
+  selection guard is continuous for its 1s window (SwiftUI
+  writes selection twice; one-shot let the second write land
+  on Apps), arms at scene-level foreground/background and
+  re-arms on DidBecomeActive, and hooks selection setters on
+  the actual host class chain when a subclass overrides them
+  without calling super (host class + overrides logged once
+  to diagnostics). A real user tap still cancels instantly.
+  Tweaks native root gets a search row with "+" beside it,
+  aligned with Sources (search filters tweaks/folders); the
+  switcher-row "+" is gone. All sheets/alerts present from
+  the native container in native mode, so sheet backgrounds
+  show the Update page instead of the host Apps page.
+- **1.5.25-beta.15**：回前台闪 Apps 第二轮修复：选中保护
+  在 1 秒窗口内持续拦截（SwiftUI 连写两次选中，一次性保护
+  放过了第二次）；scene 级前台/后台即布防，DidBecomeActive
+  兜底续期；宿主子类覆写选中 setter 且不调 super 时直接
+  hook 子类（宿主类与覆写清单记入诊断日志一次）。用户真点
+  仍立即取消保护。Tweaks 原生根页新增搜索行、「+」在搜索
+  旁，与 Sources 对齐（搜索过滤插件/文件夹）；段选行「+」
+  移除。原生模式所有 sheet/弹窗改从原生容器呈现，背景
+  显示 Update 页，不再透出宿主 Apps 页。
+
 - **1.5.25-beta.14** — EN: Review fixes: Tweaks "+" menu
   builds lazily (was nil when Tweaks was not the initial
   page); badge sync types the native page container by its

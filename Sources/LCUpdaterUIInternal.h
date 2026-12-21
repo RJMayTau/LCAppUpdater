@@ -112,14 +112,14 @@ extern const CGFloat kCurrentBadgeHeight;
 - (instancetype)initWithItem:(LCUpdaterTweakItem *)item onChange:(void (^)(void))onChange;
 - (void)refreshFromDisk;
 @end
-@interface LCUpdaterTweaksViewController : UITableViewController <UIDocumentPickerDelegate>
+@interface LCUpdaterTweaksViewController : UITableViewController <UIDocumentPickerDelegate, UISearchBarDelegate>
 - (instancetype)initWithFolder:(nullable NSString *)relativeFolderPath;
 /// Unified GitHub import entry (Issue #30): prompt for a repo,
 /// or run detection/routing for an already-entered one. The
 /// Tweaks + menu, the Add Source sheet, and the Import-as-Tweak
 /// actions all lead here, so there is one flow to learn.
-/// Root "+" menu; native container puts the button in the
-/// segmented-switcher row (beta.13), modal uses nav bar item.
+/// Root "+" menu; native root puts the button beside its
+/// search field (beta.15, like Sources), modal uses nav item.
 @property (nonatomic, readonly, nullable) UIMenu *plusMenu;
 - (void)importFromGitHubTapped;
 - (void)importFromGitHubRepo:(NSString *)repo;
@@ -227,6 +227,7 @@ void LCUpdaterStyleManageCell(UITableViewCell *cell,
 void LCUpdaterApplySolidSheetBackground(UIViewController *controller);
 void LCUpdaterArmWaitingAlert(UIViewController *alert);
 UIViewController *LCUpdaterPresentableHost(UIViewController *host);
+void LCUpdaterPresentFromHost(UIViewController *host, UIViewController *controller);
 void LCUpdaterPresentResultWithHandlers(UIViewController *host,
                                                UIViewController *result,
                                                void (^onPresented)(void),

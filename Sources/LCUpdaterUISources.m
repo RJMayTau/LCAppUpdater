@@ -53,7 +53,7 @@ static void LCUpdaterConfirmSourceDeletion(UIViewController *host,
             completion();
         }
     }]];
-    [host presentViewController:alert animated:YES completion:nil];
+    LCUpdaterPresentFromHost(host, alert);
 }
 
 @interface LCUpdaterSourceDetailViewController : UITableViewController
@@ -414,7 +414,7 @@ static void LCUpdaterConfirmSourceDeletion(UIViewController *host,
                     UITableViewCell *cell = [tableView cellForRowAtIndexPath:indexPath];
                     activity.popoverPresentationController.sourceView = cell ?: tableView;
                     activity.popoverPresentationController.sourceRect = (cell ?: tableView).bounds;
-                    [controller presentViewController:activity animated:YES completion:nil];
+                    LCUpdaterPresentFromHost(controller, activity);
                 }];
             return [UIMenu menuWithTitle:@"" children:@[copy, share]];
         }];
@@ -970,7 +970,7 @@ typedef NS_ENUM(NSInteger, LCUpdaterSourceManageRow) {
                                                                                message:LCLocalized(@"This GitHub repository is no longer in the source list. Go back and refresh.")
                                                                         preferredStyle:UIAlertControllerStyleAlert];
                 [alert addAction:[UIAlertAction actionWithTitle:LCLocalized(@"OK") style:UIAlertActionStyleDefault handler:nil]];
-                [self presentViewController:alert animated:YES completion:nil];
+                LCUpdaterPresentFromHost(self, alert);
             }
             return;
         }

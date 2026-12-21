@@ -151,6 +151,10 @@ static UIContextMenuConfiguration *LCUpdaterTweakSourceCopyMenu(LCUpdaterTweakSo
     // warnings, and the error re-renders in the new language.
     NSMutableArray<NSURL *> *_pendingLocalImports; // serialized multi-file picks
     BOOL _localImportInFlight;
+    NSArray<LCUpdaterTweakItem *> *_visibleTweaks;
+    NSArray<LCUpdaterTweakItem *> *_visibleFolders;
+    NSString *_searchQuery;
+    UISearchBar *_searchBar;
 }
 - (instancetype)initWithFolder:(NSString *)relativeFolderPath {
     self = [super initWithStyle:UITableViewStyleInsetGrouped];
@@ -240,9 +244,40 @@ static UIContextMenuConfiguration *LCUpdaterTweakSourceCopyMenu(LCUpdaterTweakSo
     if (!nativeRoot) {
         self.navigationItem.rightBarButtonItems =
             @[_checkAllItem, _menuItem];
+    } else {
+        // Native root: search row with "+" beside it, aligned
+        // with Sources (beta.15; switcher-row "+" read as
+        // misplaced). Menu is the same plus menu.
+        _searchBar = [[UISearchBar alloc] init];
+        _searchBar.delegate = self;
+        _searchBar.placeholder = LCLocalized(@"Search tweaks");
+        _searchBar.searchBarStyle = UISearchBarStyleMinimal;
+        _searchBar.translatesAutoresizingMaskIntoConstraints = NO;
+        UIButton *plus = LCUpdaterMakePlusButton(LCLocalized(@"Add"));
+        plus.menu = _plusMenu;
+        plus.showsMenuAsPrimaryAction = YES;
+        UIStackView *searchRow = [[UIStackView alloc]
+            initWithArrangedSubviews:@[_searchBar, plus]];
+        searchRow.axis = UILayoutConstraintAxisHorizontal;
+        searchRow.alignment = UIStackViewAlignmentCenter;
+        searchRow.spacing = 8;
+        searchRow.directionalLayoutMargins =
+            NSDirectionalEdgeInsetsMake(0, 8, 0, 16);
+        searchRow.isLayoutMarginsRelativeArrangement = YES;
+        searchRow.translatesAutoresizingMaskIntoConstraints = NO;
+        UIView *header = [[UIView alloc] init];
+        header.backgroundColor = [UIColor systemGroupedBackgroundColor];
+        [header addSubview:searchRow];
+        [NSLayoutConstraint activateConstraints:@[
+            [searchRow.topAnchor constraintEqualToAnchor:header.topAnchor
+                                                constant:2],
+            [searchRow.leadingAnchor constraintEqualToAnchor:header.leadingAnchor],
+            [searchRow.trailingAnchor constraintEqualToAnchor:header.trailingAnchor],
+            [searchRow.bottomAnchor constraintEqualToAnchor:header.bottomAnchor],
+            [header.heightAnchor constraintEqualToConstant:54],
+        ]];
+        self.tableView.tableHeaderView = header;
     }
-    // Native root: "+" lives in the container's switcher row
-    // (beta.13; floating over the list read as misplaced).
     _refresh = [[UIRefreshControl alloc] init];
     [_refresh addTarget:self action:@selector(reload) forControlEvents:UIControlEventValueChanged];
     self.tableView.refreshControl = _refresh;
@@ -254,6 +289,16 @@ static UIContextMenuConfiguration *LCUpdaterTweakSourceCopyMenu(LCUpdaterTweakSo
     self.tableView.rowHeight = UITableViewAutomaticDimension;
     self.tableView.estimatedRowHeight = 72;
     [self reload];
+}
+- (void)viewDidLayoutSubviews {
+    [super viewDidLayoutSubviews];
+    UIView *header = self.tableView.tableHeaderView;
+    CGFloat width = self.tableView.bounds.size.width;
+    if (header && width > 0 &&
+        fabs(header.frame.size.width - width) > 0.5) {
+        header.frame = CGRectMake(0, 0, width, 54);
+        self.tableView.tableHeaderView = header;
+    }
 }
 - (void)viewWillAppear:(BOOL)animated {
     [super viewWillAppear:animated];
@@ -315,6 +360,7 @@ static UIContextMenuConfiguration *LCUpdaterTweakSourceCopyMenu(LCUpdaterTweakSo
         }
         _folderCounts = counts;
     }
+    [self applySearchFilter];
     [_refresh endRefreshing];
     [self.tableView reloadData];
     [self refreshSelectActionAvailability];
@@ -324,6 +370,35 @@ static UIContextMenuConfiguration *LCUpdaterTweakSourceCopyMenu(LCUpdaterTweakSo
     if (self.isEditing) {
         [self updateBatchControls];
     }
+}
+- (void)applySearchFilter {
+    NSString *query = [_searchQuery stringByTrimmingCharactersInSet:
+        [NSCharacterSet whitespaceAndNewlineCharacterSet]].lowercaseString;
+    if (!query.length) {
+        _visibleTweaks = _tweaks ?: @[];
+        _visibleFolders = _folders ?: @[];
+        return;
+    }
+    _visibleTweaks = [_tweaks filteredArrayUsingPredicate:
+        [NSPredicate predicateWithBlock:^BOOL(LCUpdaterTweakItem *item,
+                                              NSDictionary *bindings) {
+            return [item.displayName.lowercaseString containsString:query] ||
+                [item.relativePath.lowercaseString containsString:query];
+        }]];
+    _visibleFolders = [_folders filteredArrayUsingPredicate:
+        [NSPredicate predicateWithBlock:^BOOL(LCUpdaterTweakItem *item,
+                                              NSDictionary *bindings) {
+            return [item.displayName.lowercaseString containsString:query] ||
+                [item.relativePath.lowercaseString containsString:query];
+        }]];
+}
+- (void)searchBar:(UISearchBar *)searchBar textDidChange:(NSString *)searchText {
+    _searchQuery = searchText;
+    [self applySearchFilter];
+    [self.tableView reloadData];
+}
+- (void)searchBarSearchButtonClicked:(UISearchBar *)searchBar {
+    [searchBar resignFirstResponder];
 }
 /// Select is meaningless with nothing selectable (empty folder, or
 /// only the built-in TweakLoader): disable the menu entry instead
@@ -344,22 +419,22 @@ static UIContextMenuConfiguration *LCUpdaterTweakSourceCopyMenu(LCUpdaterTweakSo
     if (_folder.length) {
         return 1;
     }
-    return _folders.count > 0 ? 2 : 1;
+    return _visibleFolders.count > 0 ? 2 : 1;
 }
 - (NSInteger)tableView:(UITableView *)tableView numberOfRowsInSection:(NSInteger)section {
     if (!_folder.length && section == 1) {
-        return (NSInteger)_folders.count;
+        return (NSInteger)_visibleFolders.count;
     }
-    if (_tweaks.count == 0) {
+    if (_visibleTweaks.count == 0) {
         return 1; // Empty state.
     }
-    return (NSInteger)_tweaks.count;
+    return (NSInteger)_visibleTweaks.count;
 }
 - (NSString *)tableView:(UITableView *)tableView titleForHeaderInSection:(NSInteger)section {
     if (!_folder.length && section == 1) {
         return LCLocalized(@"Grouped by App");
     }
-    if (_folder.length || _tweaks.count > 0) {
+    if (_folder.length || _visibleTweaks.count > 0) {
         return _folder.length ? nil : LCLocalized(@"Global Tweaks");
     }
     return nil;
@@ -419,23 +494,24 @@ static UIContextMenuConfiguration *LCUpdaterTweakSourceCopyMenu(LCUpdaterTweakSo
             cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleSubtitle reuseIdentifier:@"folder"];
             cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
         }
-        LCUpdaterTweakItem *folder = _folders[indexPath.row];
+        LCUpdaterTweakItem *folder = _visibleFolders[indexPath.row];
         cell.textLabel.text = folder.displayName;
         cell.detailTextLabel.text = LCLocalizedFormat(@"Tweaks: %lu", (unsigned long)[_folderCounts[folder.relativePath] unsignedIntegerValue]);
         cell.imageView.image = [UIImage systemImageNamed:@"folder.fill"];
         cell.imageView.tintColor = [UIColor systemBlueColor];
         return cell;
     }
-    if (_tweaks.count == 0) {
+    if (_visibleTweaks.count == 0) {
         LCUpdaterEmptyCell *cell = [tableView dequeueReusableCellWithIdentifier:@"empty" forIndexPath:indexPath];
         cell.iconView.image = [UIImage systemImageNamed:@"puzzlepiece"];
-        cell.titleLabel.text = LCLocalized(@"No Tweaks Yet");
-        cell.detailLabel.text = LCLocalized(@"Tap + at the top right to import a .dylib, .deb or .framework from files, a URL, or a GitHub repo.");
+        BOOL searching = _searchQuery.length > 0;
+        cell.titleLabel.text = LCLocalized(searching ? @"No Results" : @"No Tweaks Yet");
+        cell.detailLabel.text = searching ? nil : LCLocalized(@"Tap + at the top right to import a .dylib, .deb or .framework from files, a URL, or a GitHub repo.");
         cell.actionButton.hidden = YES;
         return cell;
     }
     LCUpdaterTweakCell *cell = [tableView dequeueReusableCellWithIdentifier:@"tweak" forIndexPath:indexPath];
-    LCUpdaterTweakItem *item = _tweaks[indexPath.row];
+    LCUpdaterTweakItem *item = _visibleTweaks[indexPath.row];
     LCUpdaterTweakSource *source = [[LCUpdaterTweakManager sharedManager] sourceForRelativePath:item.relativePath];
     cell.titleLabel.text = item.displayName;
     cell.detailLabel.text = [self detailTextForItem:item source:source];
@@ -462,8 +538,8 @@ static UIContextMenuConfiguration *LCUpdaterTweakSourceCopyMenu(LCUpdaterTweakSo
     // Batch selection only applies to real tweaks: folders and the
     // built-in TweakLoader cannot be enabled/disabled.
     if (tableView.isEditing &&
-        (indexPath.section != 0 || indexPath.row >= (NSInteger)_tweaks.count ||
-         _tweaks[(NSUInteger)indexPath.row].isTweakLoader)) {
+        (indexPath.section != 0 || indexPath.row >= (NSInteger)_visibleTweaks.count ||
+         _visibleTweaks[(NSUInteger)indexPath.row].isTweakLoader)) {
         return nil;
     }
     return indexPath;
@@ -475,15 +551,15 @@ static UIContextMenuConfiguration *LCUpdaterTweakSourceCopyMenu(LCUpdaterTweakSo
     }
     [tableView deselectRowAtIndexPath:indexPath animated:YES];
     if (!_folder.length && indexPath.section == 1) {
-        LCUpdaterTweakItem *folder = _folders[indexPath.row];
+        LCUpdaterTweakItem *folder = _visibleFolders[indexPath.row];
         LCUpdaterTweaksViewController *page = [[LCUpdaterTweaksViewController alloc] initWithFolder:folder.relativePath];
         [self.navigationController pushViewController:page animated:YES];
         return;
     }
-    if (_tweaks.count == 0) {
+    if (_visibleTweaks.count == 0) {
         return;
     }
-    LCUpdaterTweakItem *item = _tweaks[indexPath.row];
+    LCUpdaterTweakItem *item = _visibleTweaks[indexPath.row];
     __weak typeof(self) weakSelf = self;
     LCUpdaterTweakManageViewController *page =
         [[LCUpdaterTweakManageViewController alloc] initWithItem:item onChange:^{
@@ -496,8 +572,8 @@ static UIContextMenuConfiguration *LCUpdaterTweakSourceCopyMenu(LCUpdaterTweakSo
     // folders, the empty-state row, and the built-in TweakLoader
     // (which cannot be enabled/disabled) must not offer a dead one.
     return indexPath.section == 0 &&
-        indexPath.row < (NSInteger)_tweaks.count &&
-        !_tweaks[(NSUInteger)indexPath.row].isTweakLoader;
+        indexPath.row < (NSInteger)_visibleTweaks.count &&
+        !_visibleTweaks[(NSUInteger)indexPath.row].isTweakLoader;
 }
 - (UITableViewCellEditingStyle)tableView:(UITableView *)tableView editingStyleForRowAtIndexPath:(NSIndexPath *)indexPath {
     return UITableViewCellEditingStyleNone;
@@ -514,8 +590,8 @@ static UIContextMenuConfiguration *LCUpdaterTweakSourceCopyMenu(LCUpdaterTweakSo
     BOOL canEnable = NO;
     BOOL canDisable = NO;
     for (NSIndexPath *ip in self.tableView.indexPathsForSelectedRows ?: @[]) {
-        if (ip.section != 0 || ip.row >= (NSInteger)_tweaks.count) continue;
-        LCUpdaterTweakItem *item = _tweaks[(NSUInteger)ip.row];
+        if (ip.section != 0 || ip.row >= (NSInteger)_visibleTweaks.count) continue;
+        LCUpdaterTweakItem *item = _visibleTweaks[(NSUInteger)ip.row];
         if (item.isTweakLoader) continue;
         if (item.isEnabled) { canDisable = YES; } else { canEnable = YES; }
     }
@@ -523,8 +599,8 @@ static UIContextMenuConfiguration *LCUpdaterTweakSourceCopyMenu(LCUpdaterTweakSo
     _batchDisableButton.enabled = canDisable;
     NSUInteger selected = 0;
     for (NSIndexPath *ip in self.tableView.indexPathsForSelectedRows ?: @[]) {
-        if (ip.section == 0 && ip.row < (NSInteger)_tweaks.count &&
-            !_tweaks[(NSUInteger)ip.row].isTweakLoader) {
+        if (ip.section == 0 && ip.row < (NSInteger)_visibleTweaks.count &&
+            !_visibleTweaks[(NSUInteger)ip.row].isTweakLoader) {
             selected++;
         }
     }
@@ -540,12 +616,12 @@ static UIContextMenuConfiguration *LCUpdaterTweakSourceCopyMenu(LCUpdaterTweakSo
         return;
     }
     NSIndexPath *indexPath = [self.tableView indexPathForRowAtPoint:[gesture locationInView:self.tableView]];
-    if (!indexPath || indexPath.section != 1 || indexPath.row >= (NSInteger)_folders.count) {
+    if (!indexPath || indexPath.section != 1 || indexPath.row >= (NSInteger)_visibleFolders.count) {
         return;
     }
     __weak typeof(self) weakSelf = self;
     LCUpdaterTweakManageViewController *page =
-        [[LCUpdaterTweakManageViewController alloc] initWithItem:_folders[indexPath.row] onChange:^{
+        [[LCUpdaterTweakManageViewController alloc] initWithItem:_visibleFolders[indexPath.row] onChange:^{
             [weakSelf reload];
         }];
     [self.navigationController pushViewController:page animated:YES];
@@ -555,10 +631,10 @@ static UIContextMenuConfiguration *LCUpdaterTweakSourceCopyMenu(LCUpdaterTweakSo
                                         point:(CGPoint)point {
     (void)point;
     if (tableView.isEditing || indexPath.section != 0 ||
-        indexPath.row >= (NSInteger)_tweaks.count) {
+        indexPath.row >= (NSInteger)_visibleTweaks.count) {
         return nil;
     }
-    LCUpdaterTweakItem *item = _tweaks[(NSUInteger)indexPath.row];
+    LCUpdaterTweakItem *item = _visibleTweaks[(NSUInteger)indexPath.row];
     LCUpdaterTweakSource *source =
         [[LCUpdaterTweakManager sharedManager] sourceForRelativePath:item.relativePath];
     return LCUpdaterTweakSourceCopyMenu(source);
@@ -747,8 +823,8 @@ static UIContextMenuConfiguration *LCUpdaterTweakSourceCopyMenu(LCUpdaterTweakSo
 - (void)batchSetEnabled:(BOOL)enabled {
     NSMutableArray<LCUpdaterTweakItem *> *targets = [NSMutableArray array];
     for (NSIndexPath *ip in self.tableView.indexPathsForSelectedRows ?: @[]) {
-        if (ip.section != 0 || ip.row >= (NSInteger)_tweaks.count) continue;
-        LCUpdaterTweakItem *item = _tweaks[(NSUInteger)ip.row];
+        if (ip.section != 0 || ip.row >= (NSInteger)_visibleTweaks.count) continue;
+        LCUpdaterTweakItem *item = _visibleTweaks[(NSUInteger)ip.row];
         if (item.isTweakLoader || item.isEnabled == enabled) continue;
         [targets addObject:item];
     }
@@ -1059,7 +1135,7 @@ static UIContextMenuConfiguration *LCUpdaterTweakSourceCopyMenu(LCUpdaterTweakSo
         LCUpdaterNotifyHaptic(YES);
         [controller reload];
     }]];
-    [self presentViewController:alert animated:YES completion:nil];
+    LCUpdaterPresentFromHost(self, alert);
 }
 /// Drops a cached check result, deleting the temp dir of a .deb
 /// extraction it owns. Safe to call when the dir was already removed
@@ -1353,7 +1429,7 @@ static UIContextMenuConfiguration *LCUpdaterTweakSourceCopyMenu(LCUpdaterTweakSo
     UIDocumentPickerViewController *picker = [[UIDocumentPickerViewController alloc] initForOpeningContentTypes:types asCopy:YES];
     picker.delegate = self;
     picker.allowsMultipleSelection = YES;
-    [self presentViewController:picker animated:YES completion:nil];
+    LCUpdaterPresentFromHost(self, picker);
 }
 - (void)documentPicker:(UIDocumentPickerViewController *)controller didPickDocumentsAtURLs:(NSArray<NSURL *> *)urls {
     for (NSURL *url in urls) {
@@ -1724,7 +1800,7 @@ static UIContextMenuConfiguration *LCUpdaterTweakSourceCopyMenu(LCUpdaterTweakSo
         }
         [weakSelf importFromURLGuarded:url];
     }]];
-    [self presentViewController:alert animated:YES completion:nil];
+    LCUpdaterPresentFromHost(self, alert);
 }
 - (void)importFromGitHubTapped {
     UIAlertController *alert = [UIAlertController alertControllerWithTitle:LCLocalized(@"Import from GitHub Repo")
@@ -1748,7 +1824,7 @@ static UIContextMenuConfiguration *LCUpdaterTweakSourceCopyMenu(LCUpdaterTweakSo
         }
         [weakSelf importFromGitHubRepo:[NSString stringWithFormat:@"%@/%@", owner, repo]];
     }]];
-    [self presentViewController:alert animated:YES completion:nil];
+    LCUpdaterPresentFromHost(self, alert);
 }
 - (void)importFromGitHubRepo:(NSString *)repo {
     UIViewController *wait = LCUpdaterMakeWaitingCard(LCLocalized(@"Importing"), LCLocalized(@"Fetching releases…"));
@@ -3398,7 +3474,7 @@ static UIView *LCMakeTweakSummaryHeader(CGFloat width,
                                                  handler:^(__unused UIAlertAction *action) {
             [weakSelf checkForUpdates];
         }]];
-        [self presentViewController:changed animated:YES completion:nil];
+        LCUpdaterPresentFromHost(self, changed);
         return;
     }
     // Download first, confirm after, then replace — same flow as
@@ -3536,7 +3612,7 @@ static UIView *LCMakeTweakSummaryHeader(CGFloat width,
                                            handler:^(__unused UIAlertAction *action) {
         [weakSelf startRollbackForItem:item];
     }]];
-    [self presentViewController:alert animated:YES completion:nil];
+    LCUpdaterPresentFromHost(self, alert);
 }
 
 - (void)startRollbackForItem:(LCUpdaterTweakItem *)item {
@@ -3596,7 +3672,7 @@ static UIView *LCMakeTweakSummaryHeader(CGFloat width,
         [controller checkForUpdates];
     };
     UINavigationController *nav = [[UINavigationController alloc] initWithRootViewController:page];
-    [self presentViewController:nav animated:YES completion:nil];
+    LCUpdaterPresentFromHost(self, nav);
 }
 
 - (void)renameCurrentItem {
@@ -3636,7 +3712,7 @@ static UIView *LCMakeTweakSummaryHeader(CGFloat width,
         [controller notifyChange];
         [controller.navigationController popViewControllerAnimated:YES];
     }]];
-    [self presentViewController:alert animated:YES completion:nil];
+    LCUpdaterPresentFromHost(self, alert);
 }
 
 - (void)deleteCurrentItem {
@@ -3671,7 +3747,7 @@ static UIView *LCMakeTweakSummaryHeader(CGFloat width,
         [controller notifyChange];
         [controller.navigationController popViewControllerAnimated:YES];
     }]];
-    [self presentViewController:alert animated:YES completion:nil];
+    LCUpdaterPresentFromHost(self, alert);
 }
 
 @end

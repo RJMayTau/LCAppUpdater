@@ -296,7 +296,7 @@ static void LCUpdaterPresentAlertRetrying(UIViewController *preferred,
         LCUpdaterLog(@"Delete result alert skipped (another modal is presented)");
         return;
     }
-    [presenter presentViewController:alert animated:YES completion:nil];
+    LCUpdaterPresentFromHost(presenter, alert);
 }
 
 static void LCUpdaterPresentAlertFromController(UIViewController *preferred, UIAlertController *alert) {
@@ -921,7 +921,7 @@ void LCUpdaterInstallArchivedIPA(
     activity.popoverPresentationController.sourceView = sourceView ?: self.view;
     activity.popoverPresentationController.sourceRect =
         (sourceView ?: self.view).bounds;
-    [self presentViewController:activity animated:YES completion:nil];
+    LCUpdaterPresentFromHost(self, activity);
 }
 - (void)clearDeletingPath:(NSString *)path {
     if (path.length) {
@@ -1028,7 +1028,7 @@ void LCUpdaterInstallArchivedIPA(
             }
         }];
     }]];
-    [self presentViewController:alert animated:YES completion:nil];
+    LCUpdaterPresentFromHost(self, alert);
 }
 @end
 

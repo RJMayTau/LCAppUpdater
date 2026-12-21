@@ -107,9 +107,6 @@ typedef NS_ENUM(NSInteger, LCUpdaterReplacedHostTabKind) {
 
 @interface LCUpdaterNativeTabViewController : UIViewController
 @property (nonatomic, strong, nullable) LCUpdaterPageContainerViewController *pluginTabs;
-@property (nonatomic, strong, nullable) UIButton *tweaksPlusButton;
-@property (nonatomic, strong, nullable) NSLayoutConstraint *switcherTrailingFull;
-@property (nonatomic, strong, nullable) NSLayoutConstraint *switcherTrailingPlus;
 @property (nonatomic, strong, nullable) UISegmentedControl *pageSwitcher;
 @property (nonatomic, assign) NSUInteger initialInternalIndex;
 @property (nonatomic, copy, nullable) void (^onFirstAppear)(LCUpdaterNativeTabViewController *controller);
@@ -199,22 +196,6 @@ typedef NS_ENUM(NSInteger, LCUpdaterReplacedHostTabKind) {
         _pageSwitcher.selectedSegmentIndex != (NSInteger)index) {
         _pageSwitcher.selectedSegmentIndex = (NSInteger)index;
     }
-    BOOL tweaksSelected = index == 2;
-    if (tweaksSelected && _tweaksPlusButton && !_tweaksPlusButton.menu &&
-        _pluginTabs.viewControllers.count > 2) {
-        UIViewController *root = [(UINavigationController *)
-            _pluginTabs.viewControllers[2] viewControllers].firstObject;
-        if ([root isKindOfClass:[LCUpdaterTweaksViewController class]]) {
-            _tweaksPlusButton.menu =
-                [(LCUpdaterTweaksViewController *)root plusMenu];
-            _tweaksPlusButton.showsMenuAsPrimaryAction = YES;
-        }
-    }
-    if (_tweaksPlusButton && _tweaksPlusButton.hidden == tweaksSelected) {
-        _tweaksPlusButton.hidden = !tweaksSelected;
-        _switcherTrailingFull.active = !tweaksSelected;
-        _switcherTrailingPlus.active = tweaksSelected;
-    }
     // Badge counts ride in the segment titles (no tab bar items
     // to badge in native mode).
     NSArray<UIViewController *> *pages = _pluginTabs.viewControllers;
@@ -272,6 +253,8 @@ static void *LCUpdaterPluginTabsKVOContext =
 @end
 
 @interface LCUpdaterUI () <UIGestureRecognizerDelegate>
+- (void)armNativeForegroundGuard;
+- (void)syncNativeTab;
 @property (nonatomic, strong) NSTimer *visibilityTimer;
 @property (nonatomic, assign) NSTimeInterval lastOverlayFullSync;
 @property (nonatomic, assign) NSUInteger badgeCount;
@@ -521,6 +504,77 @@ typedef void (*LCUpdaterSetSelectedIndexImp)(id, SEL, NSUInteger);
 static LCUpdaterSetSelectedTabImp LCUpdaterOrigSetSelectedTab;
 static LCUpdaterSetSelectedIndexImp LCUpdaterOrigSetSelectedIndex;
 static LCUpdaterSetSelectedTabImp LCUpdaterOrigSetSelectedViewController;
+// Original IMPs per class (base + any host subclass that
+// overrides a selection setter without calling super, e.g.
+// SwiftUI.UIKitTabBarController): a base-only swizzle is
+// bypassed entirely by such an override, so the foreground
+// guard never sees the reset. Keyed by class pointer ->
+// selector name -> IMP. In-progress entries let a subclass
+// original that calls super fall through to the next
+// registered IMP instead of recursing into itself.
+static NSMutableDictionary<NSValue *, NSMutableDictionary<NSString *, NSValue *> *> *
+    LCUpdaterSelectionOrigImps;
+static NSMutableArray<NSArray *> *LCUpdaterSelectionImpsInProgress;
+static void LCUpdaterRegisterSelectionOrigImp(Class cls, SEL sel, IMP imp) {
+    if (!cls || !sel || !imp) { return; }
+    @synchronized ([UITabBarController class]) {
+        if (!LCUpdaterSelectionOrigImps) {
+            LCUpdaterSelectionOrigImps = [NSMutableDictionary dictionary];
+            LCUpdaterSelectionImpsInProgress = [NSMutableArray array];
+        }
+        NSValue *key = [NSValue valueWithPointer:(void *)cls];
+        NSMutableDictionary<NSString *, NSValue *> *bySelector =
+            LCUpdaterSelectionOrigImps[key];
+        if (!bySelector) {
+            bySelector = [NSMutableDictionary dictionary];
+            LCUpdaterSelectionOrigImps[key] = bySelector;
+        }
+        bySelector[NSStringFromSelector(sel)] =
+            [NSValue valueWithPointer:(void *)imp];
+    }
+}
+static IMP LCUpdaterResolveSelectionOrigImp(id object, SEL sel, IMP fallback) {
+    @synchronized ([UITabBarController class]) {
+        for (Class cls = [object class]; cls;
+             cls = class_getSuperclass(cls)) {
+            NSValue *value = LCUpdaterSelectionOrigImps[
+                [NSValue valueWithPointer:(void *)cls]][
+                NSStringFromSelector(sel)];
+            if (!value) { continue; }
+            IMP imp = (IMP)[value pointerValue];
+            BOOL inProgress = NO;
+            for (NSArray *entry in LCUpdaterSelectionImpsInProgress) {
+                if ([entry[0] pointerValue] == (__bridge void *)object &&
+                    [entry[1] pointerValue] == (void *)sel &&
+                    [entry[2] pointerValue] == (void *)imp) {
+                    inProgress = YES;
+                    break;
+                }
+            }
+            if (!inProgress) { return imp; }
+        }
+    }
+    return fallback;
+}
+static void LCUpdaterCallSelectionOrig(id object, SEL sel, IMP imp,
+                                       void (^call)(IMP)) {
+    if (!imp) { return; }
+    NSArray *entry = @[
+        [NSValue valueWithPointer:(__bridge void *)object],
+        [NSValue valueWithPointer:(void *)sel],
+        [NSValue valueWithPointer:(void *)imp]];
+    @synchronized ([UITabBarController class]) {
+        if (!LCUpdaterSelectionImpsInProgress) {
+            LCUpdaterSelectionImpsInProgress = [NSMutableArray array];
+        }
+        [LCUpdaterSelectionImpsInProgress addObject:entry];
+    }
+    @try { call(imp); } @finally {
+        @synchronized ([UITabBarController class]) {
+            [LCUpdaterSelectionImpsInProgress removeObject:entry];
+        }
+    }
+}
 static BOOL LCUpdaterSelectionGuardActive(void) {
     return atomic_load_explicit(&LCUpdaterNativeTabSwizzleActive,
                                 memory_order_relaxed) &&
@@ -534,7 +588,11 @@ static void LCUpdaterSwizzledSetSelectedTab(id self, SEL _cmd, id tab) {
                 forHost:(UITabBarController *)self];
         } @catch (__unused NSException *exception) { guarded = tab; }
     }
-    LCUpdaterOrigSetSelectedTab(self, _cmd, guarded);
+    IMP orig = LCUpdaterResolveSelectionOrigImp(
+        self, _cmd, (IMP)LCUpdaterOrigSetSelectedTab);
+    LCUpdaterCallSelectionOrig(self, _cmd, orig, ^(IMP imp) {
+        ((LCUpdaterSetSelectedTabImp)imp)(self, _cmd, guarded);
+    });
 }
 static void LCUpdaterSwizzledSetSelectedIndex(id self, SEL _cmd,
                                               NSUInteger index) {
@@ -545,7 +603,11 @@ static void LCUpdaterSwizzledSetSelectedIndex(id self, SEL _cmd,
                 forHost:(UITabBarController *)self];
         } @catch (__unused NSException *exception) { guarded = index; }
     }
-    LCUpdaterOrigSetSelectedIndex(self, _cmd, guarded);
+    IMP orig = LCUpdaterResolveSelectionOrigImp(
+        self, _cmd, (IMP)LCUpdaterOrigSetSelectedIndex);
+    LCUpdaterCallSelectionOrig(self, _cmd, orig, ^(IMP imp) {
+        ((LCUpdaterSetSelectedIndexImp)imp)(self, _cmd, guarded);
+    });
 }
 static void LCUpdaterSwizzledSetSelectedViewController(id self, SEL _cmd,
                                                        id controller) {
@@ -557,7 +619,79 @@ static void LCUpdaterSwizzledSetSelectedViewController(id self, SEL _cmd,
                 forHost:(UITabBarController *)self];
         } @catch (__unused NSException *exception) { guarded = controller; }
     }
-    LCUpdaterOrigSetSelectedViewController(self, _cmd, guarded);
+    IMP orig = LCUpdaterResolveSelectionOrigImp(
+        self, _cmd, (IMP)LCUpdaterOrigSetSelectedViewController);
+    LCUpdaterCallSelectionOrig(self, _cmd, orig, ^(IMP imp) {
+        ((LCUpdaterSetSelectedTabImp)imp)(self, _cmd, guarded);
+    });
+}
+/// Hook selection setters on the actual host class chain when
+/// a subclass overrides them (base swizzle bypassed). Logs the
+/// host class + overridden selectors once per class so device
+/// diagnostics show whether SwiftUI's controller overrides.
+static void LCUpdaterInstallSelectionGuardForHostClass(Class hostClass) {
+    if (!hostClass ||
+        ![hostClass isSubclassOfClass:[UITabBarController class]]) {
+        return;
+    }
+    static NSMutableSet<NSValue *> *loggedClasses;
+    @synchronized ([UITabBarController class]) {
+        if (!loggedClasses) { loggedClasses = [NSMutableSet set]; }
+        NSValue *hostKey = [NSValue valueWithPointer:(void *)hostClass];
+        if ([loggedClasses containsObject:hostKey]) {
+            return; // already logged + hooked (sync ticks at 0.15s)
+        }
+        {
+            [loggedClasses addObject:hostKey];
+            NSMutableArray<NSString *> *overrides = [NSMutableArray array];
+            for (Class cls = hostClass;
+                 cls && cls != [UITabBarController class];
+                 cls = class_getSuperclass(cls)) {
+                unsigned int count = 0;
+                Method *methods = class_copyMethodList(cls, &count);
+                for (unsigned int i = 0; i < count; i++) {
+                    NSString *name = NSStringFromSelector(
+                        method_getName(methods[i]));
+                    if ([name isEqualToString:@"setSelectedTab:"] ||
+                        [name isEqualToString:@"setSelectedIndex:"] ||
+                        [name isEqualToString:@"setSelectedViewController:"]) {
+                        [overrides addObject:[NSString stringWithFormat:
+                            @"%@.%@", NSStringFromClass(cls), name]];
+                    }
+                }
+                free(methods);
+            }
+            LCUpdaterLog(@"Native tab host class %@ selection overrides: %@",
+                NSStringFromClass(hostClass),
+                overrides.count ? [overrides componentsJoinedByString:@", "]
+                                : @"none");
+        }
+    }
+    struct { SEL sel; IMP swizzled; } hooks[] = {
+        { NSSelectorFromString(@"setSelectedTab:"),
+          (IMP)LCUpdaterSwizzledSetSelectedTab },
+        { @selector(setSelectedIndex:),
+          (IMP)LCUpdaterSwizzledSetSelectedIndex },
+        { @selector(setSelectedViewController:),
+          (IMP)LCUpdaterSwizzledSetSelectedViewController },
+    };
+    for (Class cls = hostClass;
+         cls && cls != [UITabBarController class];
+         cls = class_getSuperclass(cls)) {
+        unsigned int count = 0;
+        Method *methods = class_copyMethodList(cls, &count);
+        for (unsigned int i = 0; i < count; i++) {
+            SEL sel = method_getName(methods[i]);
+            for (unsigned int h = 0; h < 3; h++) {
+                if (sel != hooks[h].sel) { continue; }
+                IMP current = method_getImplementation(methods[i]);
+                if (current == hooks[h].swizzled) { continue; }
+                LCUpdaterRegisterSelectionOrigImp(cls, sel, current);
+                method_setImplementation(methods[i], hooks[h].swizzled);
+            }
+        }
+        free(methods);
+    }
 }
 
 static void LCUpdaterInstallNativeTabSwizzle(void) {
@@ -612,6 +746,10 @@ static void LCUpdaterInstallNativeTabSwizzle(void) {
             LCUpdaterOrigSetSelectedTab =
                 (LCUpdaterSetSelectedTabImp)
                     method_getImplementation(selTab);
+            LCUpdaterRegisterSelectionOrigImp(
+                [UITabBarController class],
+                NSSelectorFromString(@"setSelectedTab:"),
+                (IMP)LCUpdaterOrigSetSelectedTab);
             method_setImplementation(
                 selTab, (IMP)LCUpdaterSwizzledSetSelectedTab);
         }
@@ -621,6 +759,9 @@ static void LCUpdaterInstallNativeTabSwizzle(void) {
             LCUpdaterOrigSetSelectedIndex =
                 (LCUpdaterSetSelectedIndexImp)
                     method_getImplementation(selIndex);
+            LCUpdaterRegisterSelectionOrigImp(
+                [UITabBarController class], @selector(setSelectedIndex:),
+                (IMP)LCUpdaterOrigSetSelectedIndex);
             method_setImplementation(
                 selIndex, (IMP)LCUpdaterSwizzledSetSelectedIndex);
         }
@@ -631,6 +772,10 @@ static void LCUpdaterInstallNativeTabSwizzle(void) {
             LCUpdaterOrigSetSelectedViewController =
                 (LCUpdaterSetSelectedTabImp)
                     method_getImplementation(selVC);
+            LCUpdaterRegisterSelectionOrigImp(
+                [UITabBarController class],
+                @selector(setSelectedViewController:),
+                (IMP)LCUpdaterOrigSetSelectedViewController);
             method_setImplementation(
                 selVC, (IMP)LCUpdaterSwizzledSetSelectedViewController);
         }
@@ -671,6 +816,18 @@ static void LCUpdaterInstallNativeTabSwizzle(void) {
         [[NSNotificationCenter defaultCenter] addObserver:instance
             selector:@selector(applicationWillEnterForeground)
                 name:UIApplicationWillEnterForegroundNotification
+              object:nil];
+        // Scene lifecycle fires before the app-level foreground
+        // notification; SwiftUI can reset host selection in
+        // sceneWillEnterForeground, before an app-only guard
+        // window opens. Arm/record at scene level too.
+        [[NSNotificationCenter defaultCenter] addObserver:instance
+            selector:@selector(applicationWillEnterForeground)
+                name:UISceneWillEnterForegroundNotification
+              object:nil];
+        [[NSNotificationCenter defaultCenter] addObserver:instance
+            selector:@selector(applicationDidEnterBackground)
+                name:UISceneDidEnterBackgroundNotification
               object:nil];
         // A recorded release alias (#32) changes snapshot
         // classification: refresh badge + snapshot at once so
@@ -859,9 +1016,36 @@ static void LCUpdaterInstallNativeTabSwizzle(void) {
 }
 
 - (void)applicationDidBecomeActive {
+    // Last foreground stage: re-arm (extends the window past
+    // activation) then clear the background record so a later
+    // DidBecomeActive without a backgrounding (notification
+    // shade, app-switcher peek) never re-arms the guard.
+    if (_nativeWasSelectedAtBackground) {
+        [self armNativeForegroundGuard];
+        _nativeWasSelectedAtBackground = NO;
+    }
     if (_badgeRefreshPending) {
         [self badgePollTick];
     }
+}
+- (void)armNativeForegroundGuard {
+    UITabBarController *host = [self actualNativeTabHost];
+    if (host) {
+        LCUpdaterInstallNativeTabSwizzle();
+        LCUpdaterInstallSelectionGuardForHostClass([host class]);
+    }
+    // Guard window: redirect SwiftUI's selection reset to our
+    // tab synchronously in the setter, before any flash frame.
+    // Continuous for 1s (multiple writes); a real user tap on
+    // another segment cancels (tap observer).
+    _nativeForegroundGuardUntil =
+        [NSDate timeIntervalSinceReferenceDate] + 1.0;
+    _nativeSelectionDesired = YES;
+    _nativeTabTapTime = [NSDate timeIntervalSinceReferenceDate];
+    [self syncNativeTab];
+    dispatch_async(dispatch_get_main_queue(), ^{
+        [self syncNativeTab];
+    });
 }
 
 - (BOOL)nativeForegroundGuardActiveForHost:(UITabBarController *)host {
@@ -876,9 +1060,11 @@ static void LCUpdaterInstallNativeTabSwizzle(void) {
     if (![self nativeForegroundGuardActiveForHost:host]) { return tab; }
     id ours = [self ourNativeUITabInTabs:[self nativeTabsOfHost:host]];
     if (ours && ours != tab) {
-        // One-shot: SwiftUI resets once; disarm so a user tap /
-        // deep link right after is never redirected.
-        _nativeForegroundGuardUntil = 0;
+        // Continuous for the whole window: SwiftUI/UIKit can
+        // write selection twice (setSelectedIndex: then
+        // setSelectedTab:); one-shot let the second write land
+        // on Apps. A real user tap clears the guard (tap
+        // observer), so taps are never redirected.
         return ours;
     }
     return tab;
@@ -891,15 +1077,11 @@ static void LCUpdaterInstallNativeTabSwizzle(void) {
     NSUInteger oursIndex = ours ? [hostTabs indexOfObject:ours]
                                 : NSNotFound;
     if (oursIndex != NSNotFound) {
-        if (oursIndex != index) { _nativeForegroundGuardUntil = 0; }
         return oursIndex;
     }
     NSUInteger vcIndex = _nativeTabContainer
         ? [host.viewControllers indexOfObject:_nativeTabContainer]
         : NSNotFound;
-    if (vcIndex != NSNotFound && vcIndex != index) {
-        _nativeForegroundGuardUntil = 0;
-    }
     return vcIndex != NSNotFound ? vcIndex : index;
 }
 - (UIViewController *)guardedSelectedViewController:
@@ -909,9 +1091,6 @@ static void LCUpdaterInstallNativeTabSwizzle(void) {
         !_nativeTabContainer ||
         ![host.viewControllers containsObject:_nativeTabContainer]) {
         return controller;
-    }
-    if (controller != _nativeTabContainer) {
-        _nativeForegroundGuardUntil = 0;
     }
     return _nativeTabContainer;
 }
@@ -926,17 +1105,7 @@ static void LCUpdaterInstallNativeTabSwizzle(void) {
 }
 - (void)applicationWillEnterForeground {
     if (!_nativeWasSelectedAtBackground) { return; }
-    // Guard window: redirect SwiftUI's selection reset to our
-    // tab synchronously in the setter, before any flash frame.
-    // A real user tap on another segment cancels (tap observer).
-    _nativeForegroundGuardUntil =
-        [NSDate timeIntervalSinceReferenceDate] + 1.0;
-    _nativeSelectionDesired = YES;
-    _nativeTabTapTime = [NSDate timeIntervalSinceReferenceDate];
-    [self syncNativeTab];
-    dispatch_async(dispatch_get_main_queue(), ^{
-        [self syncNativeTab];
-    });
+    [self armNativeForegroundGuard];
 }
 
 - (void)dealloc {
@@ -2884,40 +3053,21 @@ static NSString * const kLCUpdaterNativeTabIdentifier =
                  action:@selector(pageSwitcherChanged:)
        forControlEvents:UIControlEventValueChanged];
     container.pageSwitcher = switcher;
-    // Tweaks "+" in the switcher row, only on the Tweaks page
-    // (beta.13; floating over the list read as misplaced).
-    UIButton *plus = LCUpdaterMakePlusButton(LCLocalized(@"Add"));
-    UIViewController *tweaksRoot =
-        [(UINavigationController *)tabs.viewControllers[2]
-            viewControllers].firstObject;
-    if ([tweaksRoot isKindOfClass:[LCUpdaterTweaksViewController class]]) {
-        plus.menu = [(LCUpdaterTweaksViewController *)tweaksRoot plusMenu];
-        plus.showsMenuAsPrimaryAction = YES;
-    }
-    plus.hidden = YES;
-    container.tweaksPlusButton = plus;
+    // Tweaks "+" lives beside its search field (beta.15, like
+    // Sources), not in the switcher row.
     [container addChildViewController:tabs];
     tabs.view.translatesAutoresizingMaskIntoConstraints = NO;
     [container.view addSubview:tabs.view];
     [container.view addSubview:switcher];
-    [container.view addSubview:plus];
     UILayoutGuide *safe = container.view.safeAreaLayoutGuide;
-    container.switcherTrailingFull =
-        [switcher.trailingAnchor constraintEqualToAnchor:safe.trailingAnchor
-                                                constant:-16];
-    container.switcherTrailingPlus =
-        [switcher.trailingAnchor constraintEqualToAnchor:plus.leadingAnchor
-                                                constant:-8];
     [NSLayoutConstraint activateConstraints:@[
         [switcher.topAnchor constraintEqualToAnchor:safe.topAnchor
                                             constant:8],
         [switcher.leadingAnchor constraintEqualToAnchor:safe.leadingAnchor
                                                 constant:16],
-        container.switcherTrailingFull,
+        [switcher.trailingAnchor constraintEqualToAnchor:safe.trailingAnchor
+                                                 constant:-16],
         [switcher.heightAnchor constraintEqualToConstant:36],
-        [plus.centerYAnchor constraintEqualToAnchor:switcher.centerYAnchor],
-        [plus.trailingAnchor constraintEqualToAnchor:safe.trailingAnchor
-                                            constant:-16],
         [tabs.view.topAnchor constraintEqualToAnchor:switcher.bottomAnchor
                                             constant:8],
         [tabs.view.leadingAnchor constraintEqualToAnchor:container.view.leadingAnchor],
@@ -3087,6 +3237,9 @@ static NSString * const kLCUpdaterNativeTabIdentifier =
             [_nativeStripTimes removeAllObjects];
         }
         UITabBarController *tabs = [self findNativeHostTabBarController];
+        if (tabs) {
+            LCUpdaterInstallSelectionGuardForHostClass([tabs class]);
+        }
         if (!tabs) {
             // findNativeHostTabBarController logs the throttled
             // candidate picture (counts, known, titles, breaker).

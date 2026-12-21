@@ -1277,7 +1277,7 @@ typedef NS_ENUM(NSInteger, LCUpdaterVersionsSectionKind) {
                                                                       : shown
                                                            preferredStyle:UIAlertControllerStyleAlert];
     [done addAction:[UIAlertAction actionWithTitle:LCLocalized(@"OK") style:UIAlertActionStyleDefault handler:nil]];
-    [self presentViewController:done animated:YES completion:nil];
+    LCUpdaterPresentFromHost(self, done);
 }
 - (void)copyText:(NSString *)text {
     [self copyText:text context:nil];

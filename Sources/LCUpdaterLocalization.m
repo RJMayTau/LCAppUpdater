@@ -259,6 +259,8 @@ static NSDictionary<NSString *, NSString *> *LCUpdaterChineseStrings(void) {
             @"Retry This Source": @"重试此软件源",
             @"Retrying…": @"正在重试…",
             @"Search apps, bundle IDs, or sources": @"搜索应用、包名或软件源",
+            @"Search tweaks": @"搜索插件",
+            @"No Results": @"无结果",
             @"Selected": @"已选择",
             @"Shows version history and app details": @"显示版本历史与应用详情",
             @"Sort": @"排序",

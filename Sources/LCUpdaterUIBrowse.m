@@ -383,6 +383,11 @@ static NSString *LCUpdaterBrowseEntryStableKey(LCSourceApp *app) {
         searchRow.axis = UILayoutConstraintAxisHorizontal;
         searchRow.alignment = UIStackViewAlignmentCenter;
         searchRow.spacing = 8;
+        // Align with Tweaks search row + segmented row: search
+        // field leading ~16, "+" trailing 16 (was flush right).
+        searchRow.directionalLayoutMargins =
+            NSDirectionalEdgeInsetsMake(0, 8, 0, 16);
+        searchRow.isLayoutMarginsRelativeArrangement = YES;
         searchRow.translatesAutoresizingMaskIntoConstraints = NO;
         [topRows addObject:searchRow];
     }
@@ -2245,7 +2250,7 @@ LCUpdaterDetectSourcesInText(NSString *text) {
             actionWithTitle:LCLocalized(@"OK")
                       style:UIAlertActionStyleCancel
                     handler:nil]];
-        [controller presentViewController:card animated:YES completion:nil];
+        LCUpdaterPresentFromHost(controller, card);
     }];
 }
 /// Route card for a repo that is not (only) an app source.
@@ -2296,7 +2301,7 @@ LCUpdaterDetectSourcesInText(NSString *text) {
     [card addAction:[UIAlertAction actionWithTitle:LCLocalized(@"Cancel")
                                              style:UIAlertActionStyleCancel
                                            handler:nil]];
-    [self presentViewController:card animated:YES completion:nil];
+    LCUpdaterPresentFromHost(self, card);
 }
 - (void)addEntries:(NSArray<NSDictionary *> *)entries {
     NSUInteger added = 0;
@@ -2342,13 +2347,15 @@ void LCUpdaterPresentAddSource(UIViewController *host) {
     UINavigationController *nav =
         [[UINavigationController alloc] initWithRootViewController:page];
     nav.modalPresentationStyle = UIModalPresentationPageSheet;
+    nav.view.backgroundColor = [UIColor systemGroupedBackgroundColor];
+    nav.view.opaque = YES;
     if (@available(iOS 15.0, *)) {
         UISheetPresentationController *sheet = nav.sheetPresentationController;
         sheet.detents = @[UISheetPresentationControllerDetent.largeDetent,
                           UISheetPresentationControllerDetent.mediumDetent];
         sheet.prefersGrabberVisible = YES;
     }
-    [host presentViewController:nav animated:YES completion:nil];
+    LCUpdaterPresentFromHost(host, nav);
 }
 
 #pragma mark - Source list clipboard import / export
@@ -2491,6 +2498,6 @@ void LCUpdaterImportSourcesFromClipboard(UIViewController *host) {
     confirm.enabled = classified.addedEntries.count > 0;
     [alert addAction:confirm];
     alert.preferredAction = confirm.enabled ? confirm : nil;
-    [host presentViewController:alert animated:YES completion:nil];
+    LCUpdaterPresentFromHost(host, alert);
 }
 

@@ -411,7 +411,37 @@ UIViewController *LCUpdaterPresentableHost(UIViewController *host) {
         controller.isBeingDismissed) {
         return nil;
     }
+    // Native mode: present from the native container, not the
+    // leaf page. Leaf pages define their own presentation
+    // context (for search) and sit below the segmented row, so
+    // a page sheet's background showed the host page behind
+    // (Apps) around/through the leaf. The container is the
+    // full Update page; as presentation context the sheet
+    // background is Update. A sheet already up was descended
+    // into above and has no native ancestor, so sheet-on-sheet
+    // and busy/transient detection are unchanged.
+    for (UIViewController *ancestor = controller; ancestor;
+         ancestor = ancestor.parentViewController) {
+        if ([ancestor.restorationIdentifier
+                isEqualToString:@"LCUpdaterNativeTab"]) {
+            ancestor.definesPresentationContext = YES;
+            return ancestor;
+        }
+    }
     return controller;
+}
+
+/// Present a sheet/alert from the correct presenter for the
+/// host (native container in native mode, else the resolved
+/// visible page). Direct [leaf presentViewController:] made
+/// every sheet's background the host Apps page in native mode.
+void LCUpdaterPresentFromHost(UIViewController *host,
+                              UIViewController *controller) {
+    if (!controller) { return; }
+    UIViewController *presenter = LCUpdaterPresentableHost(host) ?: host;
+    if (!presenter || presenter.presentedViewController) { return; }
+    [presenter presentViewController:controller animated:YES
+                          completion:nil];
 }
 
 /// In-flight registry for waiting-alert operations. The waiting alert

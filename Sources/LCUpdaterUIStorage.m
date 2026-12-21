@@ -587,7 +587,7 @@ static void LCUpdaterStorageDeleteItems(
                 handler:^(__unused UIAlertAction *action) {
                     [weakSelf cleanCategory:category];
                 }]];
-    [self presentViewController:alert animated:YES completion:nil];
+    LCUpdaterPresentFromHost(self, alert);
 }
 
 - (void)cleanCategory:(LCUpdaterStorageCategory)category {
@@ -636,9 +636,7 @@ static void LCUpdaterStorageDeleteItems(
                 actionWithTitle:LCLocalized(@"OK")
                           style:UIAlertActionStyleDefault
                         handler:nil]];
-            [controller presentViewController:done
-                                     animated:YES
-                                   completion:nil];
+            LCUpdaterPresentFromHost(controller, done);
             [controller reloadSnapshot];
         };
     if (category == LCUpdaterStorageCategoryDownloadedIPAs ||
@@ -1149,7 +1147,7 @@ NSArray<NSString *> *LCUpdaterDiagnosticsExactSecrets(void) {
                                                                        message:LCLocalized(@"There is no log to export yet.")
                                                                 preferredStyle:UIAlertControllerStyleAlert];
         [alert addAction:[UIAlertAction actionWithTitle:LCLocalized(@"OK") style:UIAlertActionStyleDefault handler:nil]];
-        [self presentViewController:alert animated:YES completion:nil];
+        LCUpdaterPresentFromHost(self, alert);
         return;
     }
     // Share a scrubbed copy, never the raw log file: credentials,
@@ -1165,12 +1163,12 @@ NSArray<NSString *> *LCUpdaterDiagnosticsExactSecrets(void) {
                                                                        message:LCLocalized(@"There is no log to export yet.")
                                                                 preferredStyle:UIAlertControllerStyleAlert];
         [alert addAction:[UIAlertAction actionWithTitle:LCLocalized(@"OK") style:UIAlertActionStyleDefault handler:nil]];
-        [self presentViewController:alert animated:YES completion:nil];
+        LCUpdaterPresentFromHost(self, alert);
         return;
     }
     UIActivityViewController *share = [[UIActivityViewController alloc] initWithActivityItems:@[[NSURL fileURLWithPath:path]] applicationActivities:nil];
     share.popoverPresentationController.barButtonItem = self.navigationItem.rightBarButtonItems.lastObject;
-    [self presentViewController:share animated:YES completion:nil];
+    LCUpdaterPresentFromHost(self, share);
 }
 - (void)confirmClearLog {
     UIAlertController *alert = [UIAlertController alertControllerWithTitle:LCLocalized(@"Clear Log")
@@ -1182,7 +1180,7 @@ NSArray<NSString *> *LCUpdaterDiagnosticsExactSecrets(void) {
         LCUpdaterLogClear();
         [weakSelf reloadLog];
     }]];
-    [self presentViewController:alert animated:YES completion:nil];
+    LCUpdaterPresentFromHost(self, alert);
 }
 @end
 
