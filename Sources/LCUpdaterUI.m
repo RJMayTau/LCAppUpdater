@@ -59,6 +59,10 @@ static NSString * const kPillYKey = @"LCAppUpdater.pillY";
 // Forward declarations: both helpers are called from pages defined
 // earlier in this file than their definitions (LCUpdaterPushChoice
 // needs LCUpdaterChoiceViewController, declared further down).
+static void LCUpdaterPushChoiceSelected(UIViewController *host, NSString *title,
+                                        NSArray<NSString *> *options,
+                                        NSInteger selectedIndex,
+                                        void (^onSelect)(NSInteger index));
 static void LCUpdaterPushChoice(UIViewController *host, NSString *title,
                                 NSArray<NSString *> *options,
                                 void (^onSelect)(NSInteger index));
@@ -1673,6 +1677,16 @@ static BOOL LCUpdaterFloatingPageAllows(LCUpdaterHostPageKind page, BOOL sources
         return NO;
     }
     return LCUpdaterFloatingPageShouldShow(LCUpdaterFloatingPageModeGet(), page, sourcesAvailable);
+}
+
+static NSString *LCUpdaterEntryModeLabel(LCUpdaterEntryMode mode) {
+    if (mode == LCUpdaterEntryModeNativeTab) {
+        return LCLocalized(@"Native Tab");
+    }
+    if (mode == LCUpdaterEntryModeReplaceSources) {
+        return LCLocalized(@"Replace Sources (Experimental)");
+    }
+    return LCLocalized(@"Floating");
 }
 
 static NSString *LCUpdaterFloatingPageModeLabel(LCUpdaterFloatingPageMode mode) {
@@ -10488,6 +10502,10 @@ static NSString *LCUpdaterInstallAccessibilityLabel(LCUpdaterTargetResolution *r
 /// Modal fallback (no navigation controller to pop): show a Cancel
 /// button so the page is never a dead end.
 @property (nonatomic) BOOL showsCancelButton;
+/// Push-style choice: tapping the already-checked row still
+/// fires onSelect (which pops/dismisses) instead of doing
+/// nothing. Settings-style pages leave this off.
+@property (nonatomic) BOOL allowsReselect;
 /// Clears the selection (a cancelled pop must leave the page usable).
 - (void)resetSelection;
 - (instancetype)initWithTitle:(NSString *)title
@@ -10509,6 +10527,7 @@ static NSString *LCUpdaterInstallAccessibilityLabel(LCUpdaterTargetResolution *r
 /// modal presentation when the host has no navigation controller.
 static void LCUpdaterPushChoiceAttempt(UIViewController *host, NSString *title,
                                        NSArray<NSString *> *options,
+                                       NSInteger selectedIndex,
                                        void (^onSelect)(NSInteger index),
                                        NSUInteger attempt,
                                        NSUInteger maxAttempts) {
@@ -10538,7 +10557,8 @@ static void LCUpdaterPushChoiceAttempt(UIViewController *host, NSString *title,
             dispatch_after(dispatch_time(DISPATCH_TIME_NOW,
                                          (int64_t)(0.3 * NSEC_PER_SEC)),
                            dispatch_get_main_queue(), ^{
-                LCUpdaterPushChoiceAttempt(host, title, options, onSelect,
+                LCUpdaterPushChoiceAttempt(host, title, options,
+                                           selectedIndex, onSelect,
                                            attempt + 1, maxAttempts);
             });
         } else if (maxAttempts > 10) {
@@ -10552,7 +10572,7 @@ static void LCUpdaterPushChoiceAttempt(UIViewController *host, NSString *title,
         initWithTitle:title
                footer:nil
               options:options
-        selectedIndex:-1
+        selectedIndex:selectedIndex
              onSelect:^(NSInteger index) {
                  if (handled) {
                      return;
@@ -10589,6 +10609,7 @@ static void LCUpdaterPushChoiceAttempt(UIViewController *host, NSString *title,
                  }
                  onSelect(index);
              }];
+    choice.allowsReselect = YES;
     weakChoice = choice;
     if (host.navigationController) {
         [host.navigationController pushViewController:choice animated:YES];
@@ -10602,13 +10623,23 @@ static void LCUpdaterPushChoiceAttempt(UIViewController *host, NSString *title,
 static void LCUpdaterPushChoice(UIViewController *host, NSString *title,
                                 NSArray<NSString *> *options,
                                 void (^onSelect)(NSInteger index)) {
-    LCUpdaterPushChoiceAttempt(host, title, options, onSelect, 0, 3);
+    LCUpdaterPushChoiceAttempt(host, title, options, -1, onSelect, 0, 3);
+}
+/// Choice page with a current value: checkmark on
+/// `selectedIndex` (Language / Provider / Model / bound
+/// source). Action-only choices keep the -1 variant.
+static void LCUpdaterPushChoiceSelected(UIViewController *host, NSString *title,
+                                        NSArray<NSString *> *options,
+                                        NSInteger selectedIndex,
+                                        void (^onSelect)(NSInteger index)) {
+    LCUpdaterPushChoiceAttempt(host, title, options, selectedIndex,
+                               onSelect, 0, 3);
 }
 static void LCUpdaterPushChoiceWhenFree(UIViewController *host,
                                         NSString *title,
                                         NSArray<NSString *> *options,
                                         void (^onSelect)(NSInteger index)) {
-    LCUpdaterPushChoiceAttempt(host, title, options, onSelect, 0, 100);
+    LCUpdaterPushChoiceAttempt(host, title, options, -1, onSelect, 0, 100);
 }
 
 
@@ -16168,8 +16199,30 @@ static BOOL LCManageHasDescription(LCAppUpdateMatch *match) {
             : (candidate.name ?: @"")];
     }
     [titles addObject:LCLocalized(@"Enter manually…")];
+    NSInteger boundIndex = -1;
+    if (hasBinding) {
+        NSString *boundRepo = LCSafeString(_binding[@"repo"]);
+        NSString *boundURL = LCSafeString(_binding[@"url"]);
+        for (NSUInteger i = 0; i < candidates.count; i++) {
+            LCSourceApp *candidate = candidates[i];
+            BOOL repoMatch = boundRepo.length &&
+                candidate.gitHubFullName.length &&
+                [boundRepo caseInsensitiveCompare:
+                    candidate.gitHubFullName] == NSOrderedSame;
+            BOOL urlMatch = boundURL.length &&
+                candidate.sourceURL &&
+                [boundURL isEqualToString:
+                    candidate.sourceURL.absoluteString];
+            if (repoMatch || urlMatch) {
+                boundIndex = (NSInteger)i;
+                break;
+            }
+        }
+    }
     __weak typeof(self) weakSelf = self;
-    LCUpdaterPushChoice(self, LCLocalized(@"Link Update Source"), titles, ^(NSInteger index) {
+    LCUpdaterPushChoiceSelected(self,
+        LCLocalized(@"Link Update Source"), titles, boundIndex,
+        ^(NSInteger index) {
         LCUpdaterInstalledManageViewController *controller = weakSelf;
         if (!controller) return;
         if (index >= (NSInteger)candidates.count) [controller showManualBindEntryForApp:app];
@@ -19533,6 +19586,7 @@ static NSDictionary<NSString *, Class> *LCConfigBackupWhitelist(void) {
             LCUpdaterFloatingPageModeDefaultsKey: [NSString class],
             LCUpdaterNativeTabDefaultsKey: [NSNumber class],
             LCUpdaterReplaceSourcesTabDefaultsKey: [NSNumber class],
+            LCUpdaterEntryModeDefaultsKey: [NSString class],
             // 1.5.20: browse-page layout and sort preferences.
             LCUpdaterBrowseLayoutDefaultsKey: [NSString class],
             LCUpdaterBrowseSortDefaultsKey: [NSString class],
@@ -19716,6 +19770,7 @@ static NSArray<NSString *> *LCUpdaterDiagnosticsExactSecrets(void) {
     NSString *_footer;
     NSArray<NSString *> *_options;
     NSInteger _selectedIndex;
+    NSInteger _initialSelectedIndex;
     void (^_onSelect)(NSInteger index);
 }
 
@@ -19730,6 +19785,7 @@ static NSArray<NSString *> *LCUpdaterDiagnosticsExactSecrets(void) {
         _footer = [footer copy];
         _options = [options copy];
         _selectedIndex = selectedIndex;
+        _initialSelectedIndex = selectedIndex;
         _onSelect = [onSelect copy];
     }
     return self;
@@ -19761,7 +19817,8 @@ static NSArray<NSString *> *LCUpdaterDiagnosticsExactSecrets(void) {
     [self dismissViewControllerAnimated:YES completion:nil];
 }
 - (void)resetSelection {
-    _selectedIndex = -1;
+    // Back to the current value's checkmark, not blank.
+    _selectedIndex = _initialSelectedIndex;
     if (self.isViewLoaded) {
         [self.tableView reloadData];
     }
@@ -19810,6 +19867,9 @@ static NSArray<NSString *> *LCUpdaterDiagnosticsExactSecrets(void) {
 - (void)tableView:(UITableView *)tableView didSelectRowAtIndexPath:(NSIndexPath *)indexPath {
     [tableView deselectRowAtIndexPath:indexPath animated:YES];
     if (indexPath.row == _selectedIndex) {
+        if (_allowsReselect && _onSelect) {
+            _onSelect(indexPath.row);
+        }
         return;
     }
     NSInteger previousIndex = _selectedIndex;
@@ -20015,7 +20075,11 @@ static NSArray<NSString *> *LCUpdaterDiagnosticsExactSecrets(void) {
         }
         NSMutableArray<NSString *> *options = [models mutableCopy];
         [options addObject:LCLocalized(@"Custom…")];
-        LCUpdaterPushChoice(controller, LCLocalized(@"Model"), options,
+        NSUInteger modelIndex = [models
+            indexOfObject:LCUpdaterTranslationModel() ?: @""];
+        LCUpdaterPushChoiceSelected(controller, LCLocalized(@"Model"),
+            options,
+            modelIndex == NSNotFound ? -1 : (NSInteger)modelIndex,
             ^(NSInteger index) {
             if (index < (NSInteger)models.count) {
                 LCUpdaterTranslationSetModel(models[(NSUInteger)index]);
@@ -20100,8 +20164,10 @@ static NSArray<NSString *> *LCUpdaterDiagnosticsExactSecrets(void) {
             [names addObject:[self providerDisplayName:provider]];
         }
         __weak typeof(self) weakSelf = self;
-        LCUpdaterPushChoice(self, LCLocalized(@"Provider"), names,
-            ^(NSInteger index) {
+        NSInteger current = (NSInteger)[providers
+            indexOfObject:LCUpdaterTranslationProvider()];
+        LCUpdaterPushChoiceSelected(self, LCLocalized(@"Provider"),
+            names, current, ^(NSInteger index) {
             LCUpdaterTranslationSetProvider(providers[(NSUInteger)index]);
             [weakSelf.tableView reloadData];
         });
@@ -20329,7 +20395,7 @@ static NSArray<NSString *> *LCUpdaterDiagnosticsExactSecrets(void) {
         case 0: { NSInteger logical[] = {9, 7, 12, 8}; section = logical[MIN(row, 3)]; row = 0; break; }
         case 1: section = 0; break;
         case 2: section = 3; break;
-        case 3: { NSInteger logical[] = {4, 13, 14, 10, 11}; section = logical[MIN(row, 4)]; row = 0; break; }
+        case 3: { NSInteger logical[] = {4, 13, 10, 11}; section = logical[MIN(row, 3)]; row = 0; break; }
         case 4: section = 1; break;
         case 5: section = 2; break;
         default: if (row < 2) { section = 5; } else { section = 6; row -= 2; } break;
@@ -20342,7 +20408,7 @@ static NSArray<NSString *> *LCUpdaterDiagnosticsExactSecrets(void) {
         case 0: return 4;
         case 1: return 5;
         case 2: return 3;
-        case 3: return 5;
+        case 3: return 4;
         case 4: {
             LCUpdaterSelfUpdateInfo *info = [LCUpdaterSelfUpdate sharedUpdater].latestInfo;
             return ((info.isNewer && info.notes.length) ? 2 : 1) + 1;
@@ -20674,44 +20740,16 @@ static NSArray<NSString *> *LCUpdaterDiagnosticsExactSecrets(void) {
         return cell;
     }
     if (indexPath.section == 13) {
-        UITableViewCell *cell = [tableView dequeueReusableCellWithIdentifier:@"nativetab"];
+        UITableViewCell *cell = [tableView dequeueReusableCellWithIdentifier:@"entrymode"];
         if (!cell) {
-            cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleSubtitle reuseIdentifier:@"nativetab"];
+            cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleValue1 reuseIdentifier:@"entrymode"];
         }
         [self styleSettingsCell:cell];
         [self setSettingsRowIcon:cell symbol:@"arrow.down.circle.fill" tint:[UIColor systemBlueColor]];
-        cell.textLabel.text = LCLocalized(@"Native Tab");
-        cell.detailTextLabel.text = LCLocalized(
-            @"Adds an Update tab to LiveContainer and hides the floating button.");
-        UISwitch *toggle = [[UISwitch alloc] init];
-        toggle.on = LCUpdaterNativeTabEnabled();
-        toggle.accessibilityLabel = LCLocalized(@"Native Tab");
-        [toggle addTarget:self action:@selector(nativeTabToggled:)
-         forControlEvents:UIControlEventValueChanged];
-        cell.accessoryView = toggle;
-        cell.selectionStyle = UITableViewCellSelectionStyleNone;
-        return cell;
-    }
-    if (indexPath.section == 14) {
-        UITableViewCell *cell = [tableView dequeueReusableCellWithIdentifier:@"replacesources"];
-        if (!cell) {
-            cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleSubtitle reuseIdentifier:@"replacesources"];
-        }
-        [self styleSettingsCell:cell];
-        [self setSettingsRowIcon:cell symbol:@"arrow.triangle.2.circlepath" tint:[UIColor systemBlueColor]];
-        cell.textLabel.text = LCLocalized(@"Replace Sources Tab");
-        cell.detailTextLabel.text = LCLocalized(
-            @"Experimental: Update takes the place of LiveContainer's Sources tab (4 tabs). Requires Native Tab.");
-        UISwitch *toggle = [[UISwitch alloc] init];
-        toggle.on = LCUpdaterReplaceSourcesTabEnabled();
-        // Only effective with Native Tab on: greyed out otherwise
-        // (stored value kept for when Native Tab returns).
-        toggle.enabled = LCUpdaterNativeTabEnabled();
-        toggle.accessibilityLabel = LCLocalized(@"Replace Sources Tab");
-        [toggle addTarget:self action:@selector(replaceSourcesTabToggled:)
-         forControlEvents:UIControlEventValueChanged];
-        cell.accessoryView = toggle;
-        cell.selectionStyle = UITableViewCellSelectionStyleNone;
+        cell.textLabel.text = LCLocalized(@"Entry Mode");
+        cell.detailTextLabel.text =
+            LCUpdaterEntryModeLabel(LCUpdaterEntryModeGet());
+        cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
         return cell;
     }
     if (indexPath.section == 10) {
@@ -20900,11 +20938,7 @@ static NSArray<NSString *> *LCUpdaterDiagnosticsExactSecrets(void) {
         return;
     }
     if (indexPath.section == 13) {
-        // Native Tab toggle row: the switch handles it.
-        return;
-    }
-    if (indexPath.section == 14) {
-        // Replace Sources Tab toggle row: the switch handles it.
+        [self pickEntryMode];
         return;
     }
     if (indexPath.section == 11) {
@@ -21123,9 +21157,16 @@ static NSArray<NSString *> *LCUpdaterDiagnosticsExactSecrets(void) {
 }
 - (void)pickLanguage {
     NSArray<NSString *> *options = @[LCLocalized(@"System"), @"English", @"中文"];
+    NSString *override = [[NSUserDefaults standardUserDefaults]
+        stringForKey:LCUpdaterLanguageDefaultsKey];
+    NSInteger current = !override.length ? 0
+        : ([override.lowercaseString hasPrefix:@"en"] ? 1 : 2);
     __weak typeof(self) weakSelf = self;
-    LCUpdaterPushChoice(self, LCLocalized(@"Language"), options,
-        ^(NSInteger index) {
+    LCUpdaterPushChoiceSelected(self, LCLocalized(@"Language"),
+        options, current, ^(NSInteger index) {
+        if (index == current) {
+            return; // reselect: no rebuild
+        }
         NSUserDefaults *defaults = [NSUserDefaults standardUserDefaults];
         if (index == 0) {
             [defaults removeObjectForKey:LCUpdaterLanguageDefaultsKey];
@@ -21145,28 +21186,51 @@ static NSArray<NSString *> *LCUpdaterDiagnosticsExactSecrets(void) {
     });
 }
 
-- (void)nativeTabToggled:(UISwitch *)toggle {
-    LCUpdaterSetNativeTabEnabled(toggle.on);
-    // A manual flip is a fresh attempt: forget strip-breaker state
-    // from a previous give-up (sync also resets it while off).
-    [[LCUpdaterUI sharedUI] resetNativeTabCircuitBreaker];
-    LCUpdaterLightHaptic();
-    [self.tableView reloadData];
-    // Deferred: turning it off from inside the native tab removes
-    // this very page; let the switch event finish first.
-    dispatch_async(dispatch_get_main_queue(), ^{
-        [[LCUpdaterUI sharedUI] reloadOverlayPreference];
-    });
-}
-- (void)replaceSourcesTabToggled:(UISwitch *)toggle {
-    LCUpdaterSetReplaceSourcesTabEnabled(toggle.on);
-    // Fresh attempt: clear breaker + replace-ineffective latch.
-    [[LCUpdaterUI sharedUI] resetNativeTabCircuitBreaker];
-    LCUpdaterLightHaptic();
-    [self.tableView reloadData];
-    dispatch_async(dispatch_get_main_queue(), ^{
-        [[LCUpdaterUI sharedUI] reloadOverlayPreference];
-    });
+- (void)pickEntryMode {
+    if (self.navigationController.topViewController != self ||
+        self.presentedViewController) return;
+    LCUpdaterEntryMode current = LCUpdaterEntryModeGet();
+    NSArray<NSNumber *> *modes = @[
+        @(LCUpdaterEntryModeFloating),
+        @(LCUpdaterEntryModeNativeTab),
+        @(LCUpdaterEntryModeReplaceSources)
+    ];
+    NSMutableArray<NSString *> *labels = [NSMutableArray array];
+    NSInteger selected = 0;
+    for (NSUInteger i = 0; i < modes.count; i++) {
+        LCUpdaterEntryMode mode =
+            (LCUpdaterEntryMode)modes[i].integerValue;
+        [labels addObject:LCUpdaterEntryModeLabel(mode)];
+        if (mode == current) {
+            selected = (NSInteger)i;
+        }
+    }
+    __weak typeof(self) weakSelf = self;
+    LCUpdaterChoiceViewController *choice =
+        [[LCUpdaterChoiceViewController alloc]
+            initWithTitle:LCLocalized(@"Entry Mode")
+                   footer:nil
+                  options:labels
+            selectedIndex:selected
+                 onSelect:^(NSInteger index) {
+                     LCUpdaterEntryModeSet(
+                         (LCUpdaterEntryMode)
+                             modes[(NSUInteger)index].integerValue);
+                     // Fresh attempt: forget breaker /
+                     // replace-ineffective latch.
+                     [[LCUpdaterUI sharedUI]
+                         resetNativeTabCircuitBreaker];
+                     LCUpdaterLightHaptic();
+                     [weakSelf.tableView reloadData];
+                     // Deferred: leaving a native mode from
+                     // inside it removes this very page.
+                     dispatch_async(dispatch_get_main_queue(), ^{
+                         [[LCUpdaterUI sharedUI]
+                             reloadOverlayPreference];
+                     });
+                 }];
+    [self.navigationController pushViewController:choice
+                                         animated:YES];
 }
 - (void)pickFloatingPageMode {
     if (self.navigationController.topViewController != self ||
@@ -21403,6 +21467,10 @@ static NSArray<NSString *> *LCUpdaterDiagnosticsExactSecrets(void) {
     NSString *deviceModel = uname(&systemInfo) == 0
         ? [NSString stringWithUTF8String:systemInfo.machine] : nil;
     NSDictionary *hostInfo = [NSBundle mainBundle].infoDictionary;
+    // Entry mode always materialized (migration included) so
+    // restore never falls back to stale legacy bools.
+    prefs[LCUpdaterEntryModeDefaultsKey] =
+        LCUpdaterEntryModeStoredValue(LCUpdaterEntryModeGet());
     NSISO8601DateFormatter *iso = [[NSISO8601DateFormatter alloc] init];
     NSString *bundle = LCUpdaterDiagnosticsBundleText(@{
         @"pluginVersion": LCUpdaterVersion ?: @"",
@@ -21492,6 +21560,9 @@ static NSArray<NSString *> *LCUpdaterDiagnosticsExactSecrets(void) {
     // Migrate any legacy per-version ignores before collecting, so
     // the backup carries per-app ignores only.
     (void)[[LCUpdaterService sharedService] ignoredApps];
+    // Migrate entry mode first so legacy bools collected below
+    // already match it.
+    (void)LCUpdaterEntryModeGet();
     for (NSString *key in allowed) {
         if ([key isEqualToString:LCUpdaterLegacyIgnoredVersionsDefaultsKey]) {
             continue;
@@ -21602,6 +21673,7 @@ static NSArray<NSString *> *LCUpdaterDiagnosticsExactSecrets(void) {
     BOOL needsRelaunchNote = NO;
     BOOL languageRestored = NO;
     BOOL nativeTabRestored = NO;
+    NSString *restoredEntryMode = nil;
     BOOL archiveKeepChanged = NO;
     // Follows + baselines restore as one reconciled pair, not
     // two independent keys (see LCUpdaterApplyRestoredFollowState).
@@ -21717,10 +21789,28 @@ static NSArray<NSString *> *LCUpdaterDiagnosticsExactSecrets(void) {
                 LCUpdaterReplaceSourcesTabDefaultsKey]) {
             nativeTabRestored = YES;
         }
+        if ([key isEqualToString:LCUpdaterEntryModeDefaultsKey]) {
+            restoredEntryMode = value;
+            nativeTabRestored = YES;
+        }
     }
     if (restored == 0) {
         [self showConfigBackupAlertWithTitle:LCLocalized(@"Restore Failed") message:LCLocalized(@"Not a valid LCAppUpdater backup file") success:NO];
         return;
+    }
+    if (nativeTabRestored) {
+        // Entry mode in the backup wins over legacy bools
+        // (order-independent); a legacy-only backup derives
+        // the mode from its bools. Either way legacy keys are
+        // re-synced from the resulting mode.
+        BOOL legacyNative = LCUpdaterNativeTabEnabledFromStoredValue(
+            [defaults objectForKey:LCUpdaterNativeTabDefaultsKey]);
+        BOOL legacyReplace =
+            LCUpdaterReplaceSourcesTabEnabledFromStoredValue(
+                [defaults objectForKey:
+                    LCUpdaterReplaceSourcesTabDefaultsKey]);
+        LCUpdaterEntryModeSet(LCUpdaterEntryModeFromStoredValue(
+            restoredEntryMode, legacyNative, legacyReplace));
     }
     if (aliasesRestored) {
         // Direct defaults writes bypass alias recording: post
@@ -23069,9 +23159,6 @@ typedef NS_ENUM(NSInteger, LCUpdaterSourceManageRow) {
         [super observeValueForKeyPath:keyPath ofObject:object
                                change:change context:context];
     }
-}
-- (void)dealloc {
-    [_pluginTabs removeObserver:self forKeyPath:@"selectedIndex"];
 }
 @end
 
@@ -25489,7 +25576,11 @@ static NSString * const kLCUpdaterNativeTabIdentifier =
                         [fallback addObject:ourTab];
                         [self applyNativeTabs:fallback
                                       forHost:tabs animated:NO];
-                        _replacedSourcesUITab = nil;
+                        if ([self sourcesIndexInNativeTabs:
+                                [self nativeTabsOfHost:tabs]] !=
+                            NSNotFound) {
+                            _replacedSourcesUITab = nil;
+                        }
                         if (wasSelected) {
                             [self setSelectedNativeTab:ourTab
                                                forHost:tabs];
@@ -25552,11 +25643,14 @@ static NSString * const kLCUpdaterNativeTabIdentifier =
                     _lastReplaceSourcesAttempt = syncNow;
                     BOOL wasSelected = tabs.selectedViewController ==
                         _nativeTabContainer;
-                    tabs.viewControllers =
-                        [self controllersByInstallingContainer:
-                            _nativeTabContainer
-                            intoControllers:tabs.viewControllers
-                                    forHost:tabs];
+                    _nativeTabSuppressReaddDepth++;
+                    @try {
+                        tabs.viewControllers =
+                            [self controllersByInstallingContainer:
+                                _nativeTabContainer
+                                intoControllers:tabs.viewControllers
+                                        forHost:tabs];
+                    } @finally { _nativeTabSuppressReaddDepth--; }
                     if ([self sourcesIndexInControllers:
                             tabs.viewControllers] != NSNotFound ||
                         ![tabs.viewControllers
@@ -25579,8 +25673,13 @@ static NSString * const kLCUpdaterNativeTabIdentifier =
                                            atIndex:at];
                         }
                         [fallback addObject:_nativeTabContainer];
-                        tabs.viewControllers = fallback;
-                        _replacedSourcesController = nil;
+                        _nativeTabSuppressReaddDepth++;
+                        @try { tabs.viewControllers = fallback; }
+                        @finally { _nativeTabSuppressReaddDepth--; }
+                        if ([self sourcesIndexInControllers:
+                                tabs.viewControllers] != NSNotFound) {
+                            _replacedSourcesController = nil;
+                        }
                         LCUpdaterLog(@"Replace Sources Tab failed "
                                      @"(vc), falling back");
                     } else if (wasSelected) {
@@ -25604,7 +25703,9 @@ static NSString * const kLCUpdaterNativeTabIdentifier =
                     [restored insertObject:_replacedSourcesController
                                    atIndex:at];
                     [restored addObject:_nativeTabContainer];
-                    tabs.viewControllers = restored;
+                    _nativeTabSuppressReaddDepth++;
+                    @try { tabs.viewControllers = restored; }
+                    @finally { _nativeTabSuppressReaddDepth--; }
                     if ([self sourcesIndexInControllers:
                             tabs.viewControllers] != NSNotFound) {
                         _replaceSourcesApplied = NO;
@@ -25613,6 +25714,8 @@ static NSString * const kLCUpdaterNativeTabIdentifier =
                             tabs.selectedViewController =
                                 _nativeTabContainer;
                         }
+                    } else {
+                        _lastReplaceSourcesAttempt = syncNow + 4.0;
                     }
                     present = [tabs.viewControllers
                         containsObject:_nativeTabContainer];
@@ -25677,6 +25780,10 @@ static NSString * const kLCUpdaterNativeTabIdentifier =
             [self teardownNativeTab];
             return;
         } else if (action == LCUpdaterNativeTabActionAdd) {
+            if (_lastReplaceSourcesAttempt > syncNow) {
+                _nativeTabWasPresent = NO;
+                return;
+            }
             BOOL freshContainer = !_nativeTabContainer;
             if (freshContainer) {
                 _nativeTabContainer = [self makeNativeTabContainer];
@@ -25735,26 +25842,33 @@ static NSString * const kLCUpdaterNativeTabIdentifier =
                     if ([self sourcesIndexInNativeTabs:fallback] ==
                             NSNotFound &&
                         _replacedSourcesUITab) {
+                        NSUInteger at = _replacedSourcesIndex < 0 ? 0
+                            : MIN((NSUInteger)_replacedSourcesIndex,
+                                  fallback.count);
                         [fallback insertObject:_replacedSourcesUITab
-                                       atIndex:0];
+                                       atIndex:at];
                     }
                     [fallback addObject:tab];
                     kept = [self applyNativeTabs:fallback
                                          forHost:tabs animated:NO];
-                    _replacedSourcesUITab = nil;
+                    if ([self sourcesIndexInNativeTabs:
+                            [self nativeTabsOfHost:tabs]] != NSNotFound) {
+                        _replacedSourcesUITab = nil;
+                    }
                     if (kept) {
                         LCUpdaterLog(@"Replace Sources Tab failed "
                                      @"on add, fifth tab fallback");
                     }
                 }
                 if (!kept) {
-                    // Host silently dropped the external tab:
-                    // not present, not a strip. Dock fallback
-                    // stays visible; next tick retries.
                     _nativeTabWasPresent = NO;
-                    LCUpdaterLog(@"Native tab UITab dropped by host "
-                                 @"on apply (host tabs %lu)",
-                                 (unsigned long)hostCount);
+                    _lastReplaceSourcesAttempt = syncNow + 4.0;
+                    if (syncNow - _lastVc0DiagLog >= 30.0) {
+                        _lastVc0DiagLog = syncNow;
+                        LCUpdaterLog(@"Native tab UITab dropped by host "
+                                     @"on apply (host tabs %lu)",
+                                     (unsigned long)hostCount);
+                    }
                     return;
                 }
                 ourTab = tab;
@@ -25762,11 +25876,14 @@ static NSString * const kLCUpdaterNativeTabIdentifier =
                              @"(host tabs %lu)",
                              (unsigned long)hostCount);
             } else {
-                tabs.viewControllers =
-                    [self controllersByInstallingContainer:
-                        _nativeTabContainer
-                        intoControllers:tabs.viewControllers
-                                forHost:tabs];
+                _nativeTabSuppressReaddDepth++;
+                @try {
+                    tabs.viewControllers =
+                        [self controllersByInstallingContainer:
+                            _nativeTabContainer
+                            intoControllers:tabs.viewControllers
+                                    forHost:tabs];
+                } @finally { _nativeTabSuppressReaddDepth--; }
                 if (_replaceSourcesApplied &&
                     [self sourcesIndexInControllers:
                         tabs.viewControllers] != NSNotFound) {

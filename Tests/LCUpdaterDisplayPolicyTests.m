@@ -266,7 +266,7 @@ int main(void) {
     failures += LCUpdaterEntryModeFromStoredValue(nil, NO, YES) == LCUpdaterEntryModeFloating ? LCPass(@"entry mode replace alone ineffective") : LCFail(@"entry mode replace alone ineffective");
     failures += LCUpdaterEntryModeFromStoredValue(@"floating", YES, YES) == LCUpdaterEntryModeFloating ? LCPass(@"entry mode stored wins over legacy") : LCFail(@"entry mode stored wins over legacy");
     failures += LCUpdaterEntryModeFromStoredValue(@"replaceSources", NO, NO) == LCUpdaterEntryModeReplaceSources ? LCPass(@"entry mode stored replace") : LCFail(@"entry mode stored replace");
-    failures += LCUpdaterEntryModeFromStoredValue(@"bogus", YES, NO) == LCUpdaterEntryModeNativeTab ? LCFass(@"entry mode bogus falls back legacy") : LCFail(@"entry mode bogus falls back legacy");
+    failures += LCUpdaterEntryModeFromStoredValue(@"bogus", YES, NO) == LCUpdaterEntryModeNativeTab ? LCPass(@"entry mode bogus falls back legacy") : LCFail(@"entry mode bogus falls back legacy");
     failures += [LCUpdaterEntryModeStoredValue(LCUpdaterEntryModeFloating) isEqualToString:@"floating"] ? LCPass(@"entry mode stored floating") : LCFail(@"entry mode stored floating");
     failures += [LCUpdaterEntryModeStoredValue(LCUpdaterEntryModeNativeTab) isEqualToString:@"nativeTab"] ? LCPass(@"entry mode stored native") : LCFail(@"entry mode stored native");
     failures += [LCUpdaterEntryModeStoredValue(LCUpdaterEntryModeReplaceSources) isEqualToString:@"replaceSources"] ? LCPass(@"entry mode stored replace value") : LCFail(@"entry mode stored replace value");
