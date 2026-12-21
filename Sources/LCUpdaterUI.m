@@ -2654,7 +2654,7 @@ static void LCDismissAndInstall(UIViewController *from, NSURL *url,
 /// dismissal so callers can present progress / hand off.
 #pragma mark - First-use onboarding
 
-static NSString * const kOnboardingSeenKey = @"LCAppUpdaterOnboardingSeen";
+NSString * const kOnboardingSeenKey = @"LCAppUpdaterOnboardingSeen";
 
 /// Three steps (add source / link apps / update), skippable, shown
 /// once on the first manager presentation. Existing users (bindings,

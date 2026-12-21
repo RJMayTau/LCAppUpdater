@@ -366,3 +366,5 @@ void LCUpdaterRegisterPendingDownloadOutcomes(void);
 @interface LCUpdaterTokenViewController : UITableViewController <UIDocumentPickerDelegate>
 @end
 
+
+extern NSString * const kOnboardingSeenKey;
