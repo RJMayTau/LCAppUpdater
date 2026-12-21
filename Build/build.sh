@@ -37,7 +37,7 @@ xcrun clang \
   -install_name '@rpath/LCAppUpdater.dylib' \
   "$ROOT"/Sources/*.m \
   -o "$OUT" 2>/tmp/lc-build.log || {
-    grep -m 8 "error:" /tmp/lc-build.log | sed 's/^/::error::/'
+    grep -m 8 -E "error:|Undefined|undefined" /tmp/lc-build.log | sed 's/^/::error::/'
     exit 1
   }
 
