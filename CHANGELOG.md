@@ -8,6 +8,14 @@ Chinese, kept in the language they were originally written in.
 
 ## Unreleased
 
+- **1.5.25-beta.19** — EN: Tweaks native-root search header
+  now sets an explicit tableHeaderView frame (60pt) and the
+  first section header gets its own 34pt band; "Global
+  Tweaks" no longer overlaps the search row.
+- **1.5.25-beta.19**：Tweaks 原生根页搜索头显式设置
+  tableHeaderView frame（60pt），首个 section 标题有
+  独立 34pt 高度，「Global Tweaks」不再与搜索框重叠。
+
 - **1.5.25-beta.18** — EN: Diagnostics setTabs IMP log now
   lists only setTabs:/setTabs:animated: overrides (it reused
   the full selection-override list). Internal-sheet

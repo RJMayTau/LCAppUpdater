@@ -270,12 +270,18 @@ static UIContextMenuConfiguration *LCUpdaterTweakSourceCopyMenu(LCUpdaterTweakSo
         [header addSubview:searchRow];
         [NSLayoutConstraint activateConstraints:@[
             [searchRow.topAnchor constraintEqualToAnchor:header.topAnchor
-                                                constant:2],
+                                                constant:4],
             [searchRow.leadingAnchor constraintEqualToAnchor:header.leadingAnchor],
             [searchRow.trailingAnchor constraintEqualToAnchor:header.trailingAnchor],
-            [searchRow.bottomAnchor constraintEqualToAnchor:header.bottomAnchor],
-            [header.heightAnchor constraintEqualToConstant:54],
+            [searchRow.bottomAnchor constraintEqualToAnchor:header.bottomAnchor
+                                                   constant:-4],
+            [header.heightAnchor constraintEqualToConstant:60],
         ]];
+        // tableHeaderView sizes from frame, not constraints:
+        // a zero frame let the first section header ("Global
+        // Tweaks") slide up over the search row (beta.18).
+        header.frame = CGRectMake(0, 0,
+            MAX(self.tableView.bounds.size.width, 320), 60);
         self.tableView.tableHeaderView = header;
     }
     _refresh = [[UIRefreshControl alloc] init];
@@ -428,6 +434,12 @@ static UIContextMenuConfiguration *LCUpdaterTweakSourceCopyMenu(LCUpdaterTweakSo
         return _folder.length ? nil : LCLocalized(@"Global Tweaks");
     }
     return nil;
+}
+- (CGFloat)tableView:(UITableView *)tableView heightForHeaderInSection:(NSInteger)section {
+    // Native root search header: give the first section title
+    // its own band so it cannot overlap the search row.
+    if (_searchBar && section == 0) { return 34; }
+    return UITableViewAutomaticDimension;
 }
 - (NSString *)tableView:(UITableView *)tableView titleForFooterInSection:(NSInteger)section {
     (void)tableView; (void)section;
@@ -763,9 +775,10 @@ static UIContextMenuConfiguration *LCUpdaterTweakSourceCopyMenu(LCUpdaterTweakSo
     // Native-root search header tracks table width (rotation).
     UIView *header = self.tableView.tableHeaderView;
     CGFloat width = self.tableView.bounds.size.width;
-    if (header && width > 0 &&
-        fabs(header.frame.size.width - width) > 0.5) {
-        header.frame = CGRectMake(0, 0, width, 54);
+    if (header && _searchBar && width > 0 &&
+        (fabs(header.frame.size.width - width) > 0.5 ||
+         fabs(header.frame.size.height - 60) > 0.5)) {
+        header.frame = CGRectMake(0, 0, width, 60);
         self.tableView.tableHeaderView = header;
     }
     // Rotation / Dynamic Type while selecting: bar height changes.
@@ -3169,6 +3182,12 @@ static UIView *LCMakeTweakSummaryHeader(CGFloat width,
     return nil;
 }
 
+- (CGFloat)tableView:(UITableView *)tableView heightForHeaderInSection:(NSInteger)section {
+    // Native root search header: give the first section title
+    // its own band so it cannot overlap the search row.
+    if (_searchBar && section == 0) { return 34; }
+    return UITableViewAutomaticDimension;
+}
 - (NSString *)tableView:(UITableView *)tableView titleForFooterInSection:(NSInteger)section {
     (void)tableView; (void)section;
     return nil;
@@ -3872,6 +3891,12 @@ static UIView *LCMakeTweakSummaryHeader(CGFloat width,
         return _kindIndex == 0 ? LCLocalized(@"GitHub Repository") : LCLocalized(@"Download URL");
     }
     return LCLocalized(@"Preview");
+}
+- (CGFloat)tableView:(UITableView *)tableView heightForHeaderInSection:(NSInteger)section {
+    // Native root search header: give the first section title
+    // its own band so it cannot overlap the search row.
+    if (_searchBar && section == 0) { return 34; }
+    return UITableViewAutomaticDimension;
 }
 - (NSString *)tableView:(UITableView *)tableView titleForFooterInSection:(NSInteger)section {
     (void)tableView; (void)section;
