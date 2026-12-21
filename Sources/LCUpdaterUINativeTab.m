@@ -1071,14 +1071,45 @@ static void LCUpdaterInstallNativeTabSwizzle(void) {
     }];
 }
 
+static NSString * const kLCUpdaterWasSelectedKey =
+    @"LCAppUpdaterNativeTabWasSelectedAtBackground";
+static NSString * const kLCUpdaterWasSelectedAtKey =
+    @"LCAppUpdaterNativeTabWasSelectedAt";
+- (void)persistWasSelectedAtBackground:(BOOL)selected {
+    NSUserDefaults *defaults = [NSUserDefaults standardUserDefaults];
+    [defaults setBool:selected forKey:kLCUpdaterWasSelectedKey];
+    [defaults setDouble:selected
+        ? [NSDate timeIntervalSinceReferenceDate] : 0
+                 forKey:kLCUpdaterWasSelectedAtKey];
+}
+- (BOOL)restorePersistedWasSelected {
+    if (_nativeWasSelectedAtBackground) { return YES; }
+    NSUserDefaults *defaults = [NSUserDefaults standardUserDefaults];
+    NSTimeInterval at = [defaults doubleForKey:kLCUpdaterWasSelectedAtKey];
+    BOOL selected = [defaults boolForKey:kLCUpdaterWasSelectedKey] &&
+        at > 0 &&
+        [NSDate timeIntervalSinceReferenceDate] - at < 7 * 24 * 3600;
+    if (selected) { _nativeWasSelectedAtBackground = YES; }
+    return selected;
+}
+- (id)logAugmentedNil:(NSString *)reason {
+    static NSTimeInterval lastLog = 0;
+    NSTimeInterval now = [NSDate timeIntervalSinceReferenceDate];
+    if (now - lastLog >= 1.0) {
+        lastLog = now;
+        LCUpdaterLog(@"Native tab augmented nil: %@", reason);
+    }
+    return nil;
+}
 - (void)applicationDidBecomeActive {
     // Last foreground stage: re-arm (extends the window past
     // activation) then clear the background record so a later
     // DidBecomeActive without a backgrounding (notification
     // shade, app-switcher peek) never re-arms the guard.
-    if (_nativeWasSelectedAtBackground) {
+    if ([self restorePersistedWasSelected]) {
         [self armNativeForegroundGuard];
         _nativeWasSelectedAtBackground = NO;
+        [self persistWasSelectedAtBackground:NO];
     }
     if (_badgeRefreshPending) {
         [self badgePollTick];
@@ -1211,9 +1242,13 @@ static void LCUpdaterInstallNativeTabSwizzle(void) {
         ((ours && [self selectedNativeTabOfHost:host] == ours) ||
          (_nativeTabContainer &&
           host.selectedViewController == _nativeTabContainer));
+    // Persist: process may be killed in background; cold
+    // relaunch must still restore Update selection.
+    [self persistWasSelectedAtBackground:
+        _nativeWasSelectedAtBackground];
 }
 - (void)applicationWillEnterForeground {
-    if (!_nativeWasSelectedAtBackground) { return; }
+    if (![self restorePersistedWasSelected]) { return; }
     [self armNativeForegroundGuard];
 }
 
@@ -2533,7 +2568,7 @@ static NSString * const kLCUpdaterNativeTabIdentifier =
     // ping-pongs with sync's most-known choice and orphans the
     // tab). Adopt a new host only when the old one is gone.
     if (_hostTabBarController && _hostTabBarController != tabs &&
-        [self isStructurallyValidNativeHost:_hostTabBarController]) &&
+        [self isStructurallyValidNativeHost:_hostTabBarController] &&
         !(_nativeForegroundGuardArmed &&
           [NSDate timeIntervalSinceReferenceDate] <
               _nativeForegroundGuardUntil &&
@@ -2651,11 +2686,11 @@ static NSString * const kLCUpdaterNativeTabIdentifier =
         (_nativeTabContainer &&
          [tabs.viewControllers containsObject:_nativeTabContainer]) ||
         [self ourNativeUITabInTabs:incoming]) {
-        return nil;
+        return [self logAugmentedNil:@"tabs-gate"];
     }
     if (_nativeTabGivenUp &&
         [NSDate timeIntervalSinceReferenceDate] < _nativeTabGivenUpUntil) {
-        return nil;
+        return [self logAugmentedNil:@"given-up"];
     }
     if (![self isStructurallyValidNativeHost:tabs] &&
         tabs != _hostTabBarController) {
@@ -2691,16 +2726,16 @@ static NSString * const kLCUpdaterNativeTabIdentifier =
             LCUpdaterNativeTabKnownItemTitleCount(titles), canonical);
         if (!LCUpdaterNativeTabFirstAdoptionAllowed(
                 incoming.count, known, ancestorDepth)) {
-            return nil;
+            return [self logAugmentedNil:@"first-adoption"];
         }
     }
     if (_hostTabBarController && _hostTabBarController != tabs &&
-        [self isStructurallyValidNativeHost:_hostTabBarController]) &&
+        [self isStructurallyValidNativeHost:_hostTabBarController] &&
         !(_nativeForegroundGuardArmed &&
           [NSDate timeIntervalSinceReferenceDate] <
               _nativeForegroundGuardUntil &&
           [self isStructurallyValidNativeHost:tabs]) {
-        return nil; // single-container: recorded host still valid
+        return [self logAugmentedNil:@"single-container"];
     }
     UITabBarController *previousHost = [self actualNativeTabHost];
     if (previousHost && previousHost != tabs) {
@@ -2748,7 +2783,7 @@ static NSString * const kLCUpdaterNativeTabIdentifier =
     }
     id ourTab = [self makeNativeUITab];
     if (!ourTab) {
-        return nil;
+        return [self logAugmentedNil:@"make-tab-failed"];
     }
     BOOL hostChanged = _hostTabBarController != tabs;
     _hostTabBarController = tabs;
@@ -3147,6 +3182,7 @@ static NSString * const kLCUpdaterNativeTabIdentifier =
     if (!_nativeSelectionDesired) {
         _nativeTabTapTime = 0;
         _nativeWasSelectedAtBackground = NO;
+        [self persistWasSelectedAtBackground:NO];
         _nativeForegroundGuardArmed = NO;
         _nativeForegroundGuardUntil = 0;
     }
