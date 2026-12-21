@@ -159,5 +159,32 @@ int main(void) {
     failures += LCUpdaterNativeTabBreakerRetryDelay(4) == 240 ? LCPass(@"fourth trip retries in 240s") : LCFail(@"fourth trip retries in 240s");
     failures += LCUpdaterNativeTabBreakerRetryDelay(9) == 240 ? LCPass(@"retry delay capped at 240s") : LCFail(@"retry delay capped at 240s");
 
+    // Host candidate scoring: known titles outrank the structural
+    // fallback, shallow beats deep, invalid shapes never qualify.
+    failures += LCUpdaterNativeTabHostCandidateScore(0, 4, 4, YES, NO, NO, 3) >= 0 ? LCPass(@"structural fallback accepts known-zero four-tab host") : LCFail(@"structural fallback accepts known-zero four-tab host");
+    failures += LCUpdaterNativeTabHostCandidateScore(0, 2, 2, YES, NO, NO, 3) >= 0 ? LCPass(@"structural fallback accepts two-tab host") : LCFail(@"structural fallback accepts two-tab host");
+    failures += LCUpdaterNativeTabHostCandidateScore(0, 4, 0, YES, NO, NO, 3) < 0 ? LCPass(@"structural fallback needs tab-bar items") : LCFail(@"structural fallback needs tab-bar items");
+    failures += LCUpdaterNativeTabHostCandidateScore(0, 4, 4, NO, NO, NO, 3) < 0 ? LCPass(@"non-structural candidate never qualifies") : LCFail(@"non-structural candidate never qualifies");
+    failures += LCUpdaterNativeTabHostCandidateScore(4, 4, 4, NO, NO, NO, 3) >= 0 ? LCPass(@"identified candidate ranks while view off-window") : LCFail(@"identified candidate ranks while view off-window");
+    failures += LCUpdaterNativeTabHostCandidateScore(0, 5, 5, YES, NO, NO, 3) < 0 ? LCPass(@"known-zero five-tab host refused") : LCFail(@"known-zero five-tab host refused");
+    failures += LCUpdaterNativeTabHostCandidateScore(1, 5, 5, YES, NO, NO, 3) < 0 ? LCPass(@"one-known five-tab host refused") : LCFail(@"one-known five-tab host refused");
+    failures += LCUpdaterNativeTabHostCandidateScore(2, 5, 5, YES, NO, NO, 3) >= 0 ? LCPass(@"identified five-tab host accepted for reconcile") : LCFail(@"identified five-tab host accepted for reconcile");
+    failures += LCUpdaterNativeTabHostCandidateScore(0, 1, 1, YES, NO, NO, 3) < 0 ? LCPass(@"single-tab candidate refused") : LCFail(@"single-tab candidate refused");
+    failures += LCUpdaterNativeTabHostCandidateScore(0, 0, 0, YES, NO, NO, 3) < 0 ? LCPass(@"empty candidate refused") : LCFail(@"empty candidate refused");
+    failures += LCUpdaterNativeTabHostCandidateScore(0, 6, 6, YES, NO, NO, 3) < 0 ? LCPass(@"six tabs without ours refused") : LCFail(@"six tabs without ours refused");
+    failures += LCUpdaterNativeTabHostCandidateScore(0, 5, 5, YES, NO, YES, 3) >= 0 ? LCPass(@"bar already containing ours accepted known-zero") : LCFail(@"bar already containing ours accepted known-zero");
+    failures += LCUpdaterNativeTabHostCandidateScore(0, 6, 6, YES, NO, YES, 3) >= 0 ? LCPass(@"host grew to five plus ours still managed") : LCFail(@"host grew to five plus ours still managed");
+    failures += LCUpdaterNativeTabHostCandidateScore(0, 7, 7, YES, NO, YES, 3) < 0 ? LCPass(@"seven tabs refused even with ours") : LCFail(@"seven tabs refused even with ours");
+    failures += LCUpdaterNativeTabHostCandidateScore(2, 4, 4, YES, NO, NO, 20) > LCUpdaterNativeTabHostCandidateScore(0, 4, 4, YES, NO, NO, 1) ? LCPass(@"identified host outranks shallow fallback") : LCFail(@"identified host outranks shallow fallback");
+    failures += LCUpdaterNativeTabHostCandidateScore(1, 4, 4, YES, NO, NO, 20) > LCUpdaterNativeTabHostCandidateScore(0, 4, 4, YES, NO, NO, 1) ? LCPass(@"one-known host outranks fallback") : LCFail(@"one-known host outranks fallback");
+    failures += LCUpdaterNativeTabHostCandidateScore(0, 4, 4, YES, NO, NO, 2) > LCUpdaterNativeTabHostCandidateScore(0, 4, 4, YES, NO, NO, 9) ? LCPass(@"shallower fallback candidate wins") : LCFail(@"shallower fallback candidate wins");
+    failures += LCUpdaterNativeTabHostCandidateScore(0, 5, 5, YES, NO, YES, 20) > LCUpdaterNativeTabHostCandidateScore(4, 4, 4, YES, NO, NO, 1) ? LCPass(@"bar containing ours outranks identified rival") : LCFail(@"bar containing ours outranks identified rival");
+    failures += LCUpdaterNativeTabHostCandidateScore(4, 4, 4, YES, NO, NO, 1) > LCUpdaterNativeTabHostCandidateScore(2, 4, 4, YES, NO, NO, 1) ? LCPass(@"more known tabs rank higher") : LCFail(@"more known tabs rank higher");
+    failures += LCUpdaterNativeTabHostCandidateScore(0, 4, 4, YES, NO, NO, 10000) >= 0 ? LCPass(@"depth penalty is capped") : LCFail(@"depth penalty is capped");
+    failures += LCUpdaterNativeTabHostCandidateScore(4, 4, 4, YES, YES, NO, 1) < 0 ? LCPass(@"excluded candidate never ranks") : LCFail(@"excluded candidate never ranks");
+    failures += LCUpdaterNativeTabHostCandidateScore(0, 5, 5, YES, YES, YES, 1) < 0 ? LCPass(@"excluded bar refused even containing ours") : LCFail(@"excluded bar refused even containing ours");
+    failures += LCUpdaterNativeTabHostCandidateScore(2, 4, 4, YES, NO, NO, 20) > LCUpdaterNativeTabHostCandidateScore(2, 4, 4, NO, NO, NO, 1) ? LCPass(@"structural identified beats off-window identified") : LCFail(@"structural identified beats off-window identified");
+    failures += LCUpdaterNativeTabHostCandidateScore(1, 4, 4, NO, NO, NO, 1) < 0 ? LCPass(@"one-known off-window candidate refused") : LCFail(@"one-known off-window candidate refused");
+
     return failures == 0 ? 0 : 1;
 }

@@ -8,6 +8,22 @@ Chinese, kept in the language they were originally written in.
 
 ## Unreleased
 
+- **1.5.25-beta.8** — EN: Native Tab host detection widened
+  after beta.7 still showed no fifth tab on device: candidates
+  are also found through the view hierarchy (tab bar responder
+  chain) and the selected hosting controller, and a
+  structurally valid 2-4 tab host bar is accepted even when
+  SwiftUI tab titles are unreadable. Throttled diagnostics now
+  log candidate counts, known-title counts, tab counts and
+  tab-bar item titles so a remaining failure is diagnosable
+  from the exported log. Device verification pending.
+- **1.5.25-beta.8**：beta.7 真机仍无第五个标签后，扩大原生
+  标签宿主识别：候选也经视图层级（tab bar 响应链）与当前
+  hosting controller 查找；结构合法的 2-4 标签宿主栏即使
+  SwiftUI 标签标题读不到也接受。限流诊断日志记录候选数、
+  已知标题数、标签数与 tabBar item 标题，剩余失败可从
+  导出日志定位。真机验证待确认。
+
 - **1.5.25-beta.7** — EN: Native Tab actually appears: host
   detection now reads child-controller titles and the shipped
   English/Chinese tab titles (not only tab-bar item titles),

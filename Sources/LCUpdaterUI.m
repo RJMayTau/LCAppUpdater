@@ -22979,11 +22979,25 @@ typedef NS_ENUM(NSInteger, LCUpdaterSourceManageRow) {
 @property (nonatomic, assign) BOOL nativeTabSuppressReadd;
 @property (nonatomic, assign) NSTimeInterval nativeTabGivenUpUntil;
 @property (nonatomic, assign) NSTimeInterval lastNativeTabDiagLog;
+@property (nonatomic, copy, nullable) NSString *lastNativeTabDiagSignature;
+@property (nonatomic, assign) NSTimeInterval lastNativeTabSetterDiagLog;
+@property (nonatomic, assign) NSTimeInterval lastNativeTabViewScanTime;
+@property (nonatomic, strong, nullable) NSHashTable<UITabBarController *> *nativeViewScanCandidates;
 @property (nonatomic, assign) NSUInteger nativeTabGiveUpCount;
 @property (nonatomic, assign) NSTimeInterval nativeTabLastStripTime;
 @property (nonatomic, assign) CGSize overlayHostBoundsSize;
 - (LCUpdaterNativeTabViewController *)makeNativeTabContainer;
 - (void)syncNativeTab;
+- (BOOL)isStructurallyValidNativeHost:(UITabBarController *)tabs;
+- (BOOL)isOwnNativeTabCandidate:(UITabBarController *)tabs;
+- (void)addNativeHostCandidate:(UITabBarController *)tabs
+                          into:(NSMutableArray<UITabBarController *> *)out;
+- (void)collectNativeHostCandidatesInView:(UIView *)view
+                                     into:(NSMutableArray<UITabBarController *> *)out
+                                    depth:(NSUInteger)depth
+                                   budget:(NSUInteger *)budget;
+- (NSUInteger)nativeTabCandidateDepth:(UITabBarController *)tabs;
+- (NSString *)nativeTabDiagTitle:(NSString *)title;
 - (NSArray<UIViewController *> * _Nullable)augmentedNativeTabControllers:
     (NSArray<UIViewController *> * _Nullable)incoming
     forHost:(UITabBarController *)tabs;
@@ -23300,18 +23314,125 @@ static void LCUpdaterInstallNativeTabSwizzle(void) {
                                  into:(NSMutableArray<UITabBarController *> *)out {
     if (!controller ||
         [controller.restorationIdentifier isEqualToString:@"LCUpdaterRoot"] ||
-        [controller isKindOfClass:[LCUpdaterNativeTabViewController class]]) {
+        [controller isKindOfClass:[LCUpdaterNativeTabViewController class]] ||
+        controller == _modalTabController ||
+        (_nativeTabContainer &&
+         controller == _nativeTabContainer.pluginTabs)) {
         return;
     }
-    if ([controller isKindOfClass:[UITabBarController class]] &&
-        controller != _modalTabController &&
-        !(_nativeTabContainer &&
-          controller == _nativeTabContainer.pluginTabs)) {
-        [out addObject:(UITabBarController *)controller];
+    if ([controller isKindOfClass:[UITabBarController class]]) {
+        [self addNativeHostCandidate:(UITabBarController *)controller
+                                into:out];
     }
     for (UIViewController *child in controller.childViewControllers) {
         [self collectNativeHostCandidatesIn:child into:out];
     }
+}
+
+/// Our own tab bars (modal sheet, plugin tabs inside the native
+/// container) and anything nested under them / the plugin root
+/// must never be mistaken for the LiveContainer host, whichever
+/// discovery path surfaced them.
+- (BOOL)isOwnNativeTabCandidate:(UITabBarController *)tabs {
+    if (!tabs || tabs == _modalTabController ||
+        (_nativeTabContainer && tabs == _nativeTabContainer.pluginTabs) ||
+        [tabs.restorationIdentifier isEqualToString:@"LCUpdaterRoot"]) {
+        return YES;
+    }
+    for (UIViewController *ancestor = tabs.parentViewController;
+         ancestor; ancestor = ancestor.parentViewController) {
+        if (ancestor == _nativeTabContainer ||
+            ancestor == _modalTabController ||
+            [ancestor.restorationIdentifier
+                isEqualToString:@"LCUpdaterRoot"]) {
+            return YES;
+        }
+    }
+    return NO;
+}
+
+- (void)addNativeHostCandidate:(UITabBarController *)tabs
+                          into:(NSMutableArray<UITabBarController *> *)out {
+    if (!tabs || [self isOwnNativeTabCandidate:tabs] ||
+        [out containsObject:tabs]) {
+        return;
+    }
+    [out addObject:tabs];
+}
+
+/// View-hierarchy discovery: SwiftUI's TabView tab bar controller
+/// is not guaranteed to appear in the root's childViewControllers
+/// recursion, but its UITabBar is in the window's view tree and
+/// the responder chain from that tab bar reaches its controller.
+/// Bounded (depth + node budget, cells pruned: a host tab bar
+/// never lives inside a collection/table cell) because this runs
+/// on the 0.15s visibility tick, throttled by the caller.
+- (void)collectNativeHostCandidatesInView:(UIView *)view
+                                     into:(NSMutableArray<UITabBarController *> *)out
+                                    depth:(NSUInteger)depth
+                                   budget:(NSUInteger *)budget {
+    if (!view || depth > 64 || *budget == 0) {
+        return;
+    }
+    (*budget)--;
+    if ([view isKindOfClass:[UITabBar class]]) {
+        for (UIResponder *responder = view; responder;
+             responder = responder.nextResponder) {
+            if ([responder isKindOfClass:[UITabBarController class]]) {
+                [self addNativeHostCandidate:
+                    (UITabBarController *)responder into:out];
+                break;
+            }
+        }
+        return; // tab-bar buttons hold no host candidate
+    }
+    if ([view isKindOfClass:[UICollectionViewCell class]] ||
+        [view isKindOfClass:[UITableViewCell class]] ||
+        (_nativeTabContainer.isViewLoaded &&
+         view == _nativeTabContainer.view) ||
+        (_modalTabController.isViewLoaded &&
+         view == _modalTabController.view)) {
+        return;
+    }
+    for (UIView *subview in view.subviews) {
+        [self collectNativeHostCandidatesInView:subview
+                                           into:out
+                                          depth:depth + 1
+                                         budget:budget];
+        if (*budget == 0) {
+            return;
+        }
+    }
+}
+
+/// Depth below the window (view superview chain), for ranking:
+/// the host bar sits shallower than any nested secondary bar.
+- (NSUInteger)nativeTabCandidateDepth:(UITabBarController *)tabs {
+    if (!tabs.isViewLoaded) {
+        return 99;
+    }
+    NSUInteger depth = 0;
+    for (UIView *view = tabs.view; view.superview && depth < 99;
+         view = view.superview) {
+        depth++;
+    }
+    return depth;
+}
+
+/// One tab-bar item title for diagnostics: nil/empty marked,
+/// control characters flattened, length capped. Host tab titles
+/// are UI labels, not personal data.
+- (NSString *)nativeTabDiagTitle:(NSString *)title {
+    if (!title) {
+        return @"<nil>";
+    }
+    if (title.length == 0) {
+        return @"<empty>";
+    }
+    NSString *flat = [[title componentsSeparatedByCharactersInSet:
+        [NSCharacterSet controlCharacterSet]]
+        componentsJoinedByString:@" "];
+    return flat.length > 32 ? [flat substringToIndex:32] : flat;
 }
 
 - (NSString *)canonicalNativeHostTitle:(NSString *)title {
@@ -23399,6 +23520,17 @@ static void LCUpdaterInstallNativeTabSwizzle(void) {
     if (!scene) {
         return nil;
     }
+    // Steady state: our tab already sits in the recorded host and
+    // that host is still structurally the root bar — no rescan.
+    // A SwiftUI rebuild that replaces the host takes the old bar
+    // out of the window, which fails the structural check and
+    // falls through to full discovery.
+    if (_hostTabBarController && _nativeTabContainer &&
+        [_hostTabBarController.viewControllers
+            containsObject:_nativeTabContainer] &&
+        [self isStructurallyValidNativeHost:_hostTabBarController]) {
+        return _hostTabBarController;
+    }
     NSMutableArray<UIWindow *> *windows = [NSMutableArray array];
     for (UIWindow *window in scene.windows) {
         if (window.hidden || !window.rootViewController ||
@@ -23411,59 +23543,147 @@ static void LCUpdaterInstallNativeTabSwizzle(void) {
             [windows addObject:window];
         }
     }
-    // Candidates come only from a normal-level window's root
-    // subtree (a presented sheet is not in that subtree), so the
-    // one-known-tab fallback below cannot latch onto a sheet or
-    // secondary tab bar. Beta.6 device report: toggle on, no
-    // fifth tab in Chinese or English host UI — tab-bar item
-    // titles alone were unreadable, hence child-controller titles
-    // plus the shipped EN/zh set, and a one-known fallback for a
-    // host whose other titles stay unreadable. Prefer the
-    // candidate with the most known top-level tabs (key window
-    // first on ties); the fallback is used only when no candidate
-    // reaches two known tabs.
-    UITabBarController *best = nil;
-    NSUInteger bestKnown = 0;
+    // Discovery, merged and deduped, key window first:
+    // 1. controller-tree recursion from each window root;
+    // 2. the selected hosting controller's tabBarController (the
+    //    fallback the floating pill already relied on — the
+    //    native path lacked it, a beta.7 failure candidate);
+    // 3. view-hierarchy scan for UITabBar + responder chain,
+    //    throttled to ~1s with weak caching between scans,
+    //    because SwiftUI's tab controller may not be a child
+    //    controller of the root at all.
+    NSMutableArray<UITabBarController *> *candidates =
+        [NSMutableArray array];
     for (UIWindow *window in windows) {
-        NSMutableArray<UITabBarController *> *candidates = [NSMutableArray array];
         [self collectNativeHostCandidatesIn:window.rootViewController
                                        into:candidates];
-        for (UITabBarController *tabs in candidates) {
-            // Five host tabs fill the bar. Six is accepted only
-            // when the sixth is ours (host grew while we were
-            // present) so sync can remove ours instead of
-            // orphaning it behind More.
-            BOOL countFits = tabs.viewControllers.count <= 5 ||
-                (tabs.viewControllers.count == 6 && _nativeTabContainer &&
-                 [tabs.viewControllers containsObject:_nativeTabContainer]);
-            if (tabs.viewControllers.count == 0 || !countFits) {
-                continue;
-            }
-            NSUInteger known = [self
-                knownTopLevelHostTabCountForControllers:tabs.viewControllers
-                                                  items:tabs.tabBar.items];
-            BOOL identified = known >= 2 ||
-                (known == 1 && tabs.viewControllers.count >= 2 &&
-                 tabs.viewControllers.count <= 4);
-            if (identified && known > bestKnown) {
-                best = tabs;
-                bestKnown = known;
+        UIViewController *hosting =
+            LCUpdaterFindSelectedHostingController(
+                window.rootViewController, NULL);
+        [self addNativeHostCandidate:hosting.tabBarController
+                                into:candidates];
+    }
+    NSTimeInterval now = [NSDate timeIntervalSinceReferenceDate];
+    if (!_nativeViewScanCandidates ||
+        now - _lastNativeTabViewScanTime >= 0.9) {
+        _lastNativeTabViewScanTime = now;
+        NSMutableArray<UITabBarController *> *scanned =
+            [NSMutableArray array];
+        for (UIWindow *window in windows) {
+            NSUInteger budget = 30000;
+            [self collectNativeHostCandidatesInView:window
+                                               into:scanned
+                                              depth:0
+                                             budget:&budget];
+        }
+        _nativeViewScanCandidates =
+            [NSHashTable weakObjectsHashTable];
+        for (UITabBarController *tabs in scanned) {
+            [_nativeViewScanCandidates addObject:tabs];
+        }
+    }
+    for (UITabBarController *tabs in _nativeViewScanCandidates) {
+        [self addNativeHostCandidate:tabs into:candidates];
+    }
+    // Identification: known titles rank highest; a structurally
+    // valid 2-4 tab bar with real tab-bar items is accepted even
+    // with zero known titles (SwiftUI Label titles unreadable —
+    // the other beta.7 failure candidate), best/shallowest such
+    // candidate winning. Guest processes never reach here
+    // (IsHostUI gate) and sheets fail the structural check.
+    UITabBarController *best = nil;
+    NSInteger bestScore = -1;
+    NSMutableArray<NSString *> *diag = [NSMutableArray array];
+    NSUInteger index = 0;
+    for (UITabBarController *tabs in candidates) {
+        NSUInteger vcCount = tabs.viewControllers.count;
+        NSUInteger itemCount = tabs.tabBar.items.count;
+        NSUInteger known = [self
+            knownTopLevelHostTabCountForControllers:tabs.viewControllers
+                                              items:tabs.tabBar.items];
+        BOOL structural = [self isStructurallyValidNativeHost:tabs];
+        // Excluded outright: presented ancestor (sheet), or a
+        // loaded view in a hidden / non-normal / other-scene
+        // window (stale cache entry). Merely off-window during a
+        // rebuild is not excluded; title identification can
+        // still rank it, below any structural candidate.
+        BOOL excluded = NO;
+        for (UIViewController *ancestor = tabs; ancestor;
+             ancestor = ancestor.parentViewController) {
+            if (ancestor.presentingViewController) {
+                excluded = YES;
+                break;
             }
         }
+        if (!excluded && tabs.isViewLoaded && tabs.view.window &&
+            (tabs.view.window.hidden ||
+             tabs.view.window.windowLevel != UIWindowLevelNormal ||
+             tabs.view.window.windowScene != scene)) {
+            excluded = YES;
+        }
+        BOOL containsOurs = _nativeTabContainer &&
+            [tabs.viewControllers containsObject:_nativeTabContainer];
+        NSUInteger depth = [self nativeTabCandidateDepth:tabs];
+        NSInteger score = LCUpdaterNativeTabHostCandidateScore(
+            known, vcCount, itemCount, structural, excluded,
+            containsOurs, depth);
+        if (score > bestScore) {
+            bestScore = score;
+            best = tabs;
+        }
+        NSMutableArray<NSString *> *titles = [NSMutableArray array];
+        for (UITabBarItem *item in tabs.tabBar.items) {
+            if (titles.count >= 6) {
+                break;
+            }
+            [titles addObject:[self nativeTabDiagTitle:item.title]];
+        }
+        [diag addObject:[NSString stringWithFormat:
+            @"#%lu vc=%lu items=%lu known=%lu structural=%d "
+            @"excluded=%d ours=%d depth=%lu score=%ld titles=[%@]",
+            (unsigned long)index, (unsigned long)vcCount,
+            (unsigned long)itemCount, (unsigned long)known,
+            structural, excluded, containsOurs, (unsigned long)depth,
+            (long)score, [titles componentsJoinedByString:@","]]];
+        index++;
+    }
+    if (bestScore < 0) {
+        best = nil;
+    }
+    // Throttled diagnostics: log when the picture changes, at
+    // most every 10s, so an exported log shows why no tab (or
+    // which bar) was chosen without flooding on the 0.15s tick.
+    NSString *signature = [NSString stringWithFormat:
+        @"candidates=%lu chosen=%@ strips=%lu givenUp=%d trips=%lu | %@",
+        (unsigned long)candidates.count,
+        best ? [NSString stringWithFormat:@"#%lu",
+                (unsigned long)[candidates indexOfObject:best]]
+             : @"none",
+        (unsigned long)_nativeStripTimes.count, _nativeTabGivenUp,
+        (unsigned long)_nativeTabGiveUpCount,
+        [diag componentsJoinedByString:@"; "]];
+    if (![signature isEqualToString:_lastNativeTabDiagSignature] &&
+        now - _lastNativeTabDiagLog >= 10.0) {
+        _lastNativeTabDiagLog = now;
+        _lastNativeTabDiagSignature = signature;
+        LCUpdaterLog(@"Native tab host diag: %@", signature);
     }
     return best;
 }
 
-/// Structural host check for the setter path, where any tab bar
-/// controller in the process can call in: the candidate must sit
-/// in the active scene's normal-level window, with an ancestor
-/// chain reaching that window's root and no presented ancestor
-/// (a sheet/secondary tab bar never qualifies). Never touches
-/// `tabs.view` before the view is loaded — forcing loadView
-/// inside the host's own setter would run before the original
-/// setter stores the controllers.
+/// Structural host check: the candidate must sit in the active
+/// scene's normal-level window under that window's root — by
+/// controller ancestry or, when SwiftUI keeps its tab controller
+/// out of the child-controller tree, by view ancestry under the
+/// root's view — with no presented ancestor (a sheet/secondary
+/// presented bar never qualifies; its view is not under the
+/// root's view and its controller chain carries a presenter).
+/// Never touches `tabs.view` before the view is loaded — forcing
+/// loadView inside the host's own setter would run before the
+/// original setter stores the controllers.
 - (BOOL)isStructurallyValidNativeHost:(UITabBarController *)tabs {
-    if (!tabs || !tabs.isViewLoaded) {
+    if (!tabs || !tabs.isViewLoaded ||
+        [self isOwnNativeTabCandidate:tabs]) {
         return NO;
     }
     UIViewController *ancestor = tabs;
@@ -23477,9 +23697,25 @@ static void LCUpdaterInstallNativeTabSwizzle(void) {
         ancestor = ancestor.parentViewController;
     }
     UIWindow *window = tabs.view.window;
-    return window && window.windowLevel == UIWindowLevelNormal &&
-        window.windowScene == LCUpdaterActiveScene() &&
-        window.rootViewController == ancestor;
+    if (!window || window.hidden ||
+        window.windowLevel != UIWindowLevelNormal ||
+        window.windowScene != LCUpdaterActiveScene() ||
+        !window.rootViewController) {
+        return NO;
+    }
+    if (window.rootViewController == ancestor) {
+        return YES;
+    }
+    UIViewController *root = window.rootViewController;
+    if (!root.isViewLoaded) {
+        return NO;
+    }
+    for (UIView *view = tabs.view; view; view = view.superview) {
+        if (view == root.view) {
+            return YES;
+        }
+    }
+    return NO;
 }
 
 /// The tab bar actually containing our container right now: its
@@ -23522,11 +23758,35 @@ static void LCUpdaterInstallNativeTabSwizzle(void) {
         (_nativeTabContainer && [incoming containsObject:_nativeTabContainer])) {
         return nil;
     }
+    for (UIViewController *controller in incoming) {
+        if ([controller.restorationIdentifier
+                isEqualToString:@"LCUpdaterRoot"] ||
+            [controller isKindOfClass:
+                [LCUpdaterNativeTabViewController class]]) {
+            return nil; // our own bar rebuilding, not the host
+        }
+    }
     if (_nativeTabGivenUp &&
         [NSDate timeIntervalSinceReferenceDate] < _nativeTabGivenUpUntil) {
         return nil;
     }
-    if (![self isStructurallyValidNativeHost:tabs]) {
+    if (![self isStructurallyValidNativeHost:tabs] &&
+        tabs != _hostTabBarController) {
+        // The recorded host is exempt: a SwiftUI rebuild can call
+        // the setter while its view is momentarily off-window,
+        // and it is already our chosen bar. Any other bar must
+        // prove structure before it can be augmented.
+        NSTimeInterval now = [NSDate timeIntervalSinceReferenceDate];
+        if (now - _lastNativeTabSetterDiagLog >= 30.0) {
+            _lastNativeTabSetterDiagLog = now;
+            LCUpdaterLog(@"Native tab setter rejected: incoming=%lu "
+                         @"known=%lu structural=0 recorded=%d",
+                         (unsigned long)incoming.count,
+                         (unsigned long)[self
+                             knownTopLevelHostTabCountForControllers:incoming
+                                                               items:nil],
+                         tabs == _hostTabBarController);
+        }
         return nil;
     }
     // Single-container: while the recorded host is still a valid
@@ -23537,12 +23797,15 @@ static void LCUpdaterInstallNativeTabSwizzle(void) {
         [self isStructurallyValidNativeHost:_hostTabBarController]) {
         return nil;
     }
-    BOOL knownHost = tabs == _hostTabBarController ||
-        [self knownTopLevelHostTabCountForControllers:incoming
-                                                items:nil] >= 2;
-    if (!knownHost) {
-        return nil;
-    }
+    // Identification no longer gates the setter beyond structure:
+    // beta.7 showed SwiftUI tab titles can be entirely unreadable
+    // (known == 0 in EN and zh), so a structurally valid host bar
+    // receiving 2-4 controllers inside the IsHostUI-gated process
+    // is augmented whether it is the recorded host, title-known,
+    // or title-unknown. Sheets/guest bars already failed the
+    // structural and host gates above, and the single-container
+    // guard above keeps a secondary bar from stealing the tab
+    // while the recorded host is still valid.
     // Remove from any previous host (actual parent or recorded)
     // before appending here, so the container never sits in two
     // bars. Removal is suppress-guarded inside removeNativeTab.
@@ -23586,8 +23849,12 @@ static void LCUpdaterInstallNativeTabSwizzle(void) {
         [self updateBadgeLabel];
     }
     if (freshContainer || hostChanged) {
-        LCUpdaterLog(@"Native tab augmented in setter (host tabs %lu)",
-                     (unsigned long)incoming.count);
+        LCUpdaterLog(@"Native tab augmented in setter (host tabs %lu "
+                     @"known %lu)",
+                     (unsigned long)incoming.count,
+                     (unsigned long)[self
+                         knownTopLevelHostTabCountForControllers:incoming
+                                                           items:nil]);
     }
     return [incoming arrayByAddingObject:_nativeTabContainer];
 }
@@ -23912,11 +24179,8 @@ static void LCUpdaterInstallNativeTabSwizzle(void) {
         }
         UITabBarController *tabs = [self findNativeHostTabBarController];
         if (!tabs) {
-            NSTimeInterval now = [NSDate timeIntervalSinceReferenceDate];
-            if (now - _lastNativeTabDiagLog > 30.0) {
-                _lastNativeTabDiagLog = now;
-                LCUpdaterLog(@"Native tab enabled but host tab bar not identified");
-            }
+            // findNativeHostTabBarController logs the throttled
+            // candidate picture (counts, known, titles, breaker).
             // Host temporarily not identifiable (guest app, modal,
             // rebuild): keep the container for re-adding, and do
             // not count this as a strip.
@@ -23966,8 +24230,11 @@ static void LCUpdaterInstallNativeTabSwizzle(void) {
                 _nativeSelectionDesired = YES;
                 _nativeTabTapTime = now;
             }
-            LCUpdaterLog(@"Native tab stripped by host (%lu in window)",
-                         (unsigned long)_nativeStripTimes.count);
+            LCUpdaterLog(@"Native tab stripped by host (%lu in window, "
+                         @"host tabs %lu, breaker trips %lu)",
+                         (unsigned long)_nativeStripTimes.count,
+                         (unsigned long)tabs.viewControllers.count,
+                         (unsigned long)_nativeTabGiveUpCount);
             if (LCUpdaterNativeTabStripBreakerTripped(_nativeStripTimes, now)) {
                 _nativeTabGivenUp = YES;
                 _nativeTabGiveUpCount++;

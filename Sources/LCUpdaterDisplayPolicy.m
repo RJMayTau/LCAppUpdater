@@ -130,6 +130,51 @@ NSUInteger LCUpdaterNativeTabKnownTopLevelTabCount(
     return count;
 }
 
+NSInteger LCUpdaterNativeTabHostCandidateScore(
+    NSUInteger knownTabCount,
+    NSUInteger viewControllerCount,
+    NSUInteger tabBarItemCount,
+    BOOL structurallyValid,
+    BOOL excluded,
+    BOOL containsOurTab,
+    NSUInteger depth) {
+    if (excluded || viewControllerCount < 2) {
+        return -1;
+    }
+    NSInteger depthPenalty = (NSInteger)MIN(depth, (NSUInteger)99);
+    if (containsOurTab) {
+        // Ours plus up to five host tabs (host grew while present).
+        if (viewControllerCount > 6) {
+            return -1;
+        }
+        return (structurallyValid ? 5000 : 4500) +
+            (NSInteger)knownTabCount * 100 - depthPenalty;
+    }
+    if (viewControllerCount > 5) {
+        return -1;
+    }
+    if (knownTabCount >= 2) {
+        return (structurallyValid ? 4000 : 3500) +
+            (NSInteger)knownTabCount * 100 - depthPenalty;
+    }
+    if (!structurallyValid) {
+        return -1; // fallback paths require full structure
+    }
+    if (viewControllerCount > 4) {
+        return -1; // five host tabs fill the bar; never a sixth
+    }
+    if (knownTabCount == 1) {
+        return 3000 - depthPenalty;
+    }
+    // Structural fallback: no readable title at all. Require a
+    // real tab bar (items present) so an empty placeholder
+    // controller cannot qualify on shape alone.
+    if (tabBarItemCount == 0) {
+        return -1;
+    }
+    return 2000 - depthPenalty;
+}
+
 BOOL LCUpdaterNativeTabStripBreakerTripped(NSArray<NSNumber *> *stripTimes,
                                            NSTimeInterval now) {
     NSUInteger recent = 0;

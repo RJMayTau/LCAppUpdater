@@ -101,6 +101,33 @@ FOUNDATION_EXPORT BOOL LCUpdaterNativeTabTitleIsKnown(
 FOUNDATION_EXPORT NSUInteger LCUpdaterNativeTabKnownTopLevelTabCount(
     NSArray<NSArray<NSString *> *> * _Nullable titlesPerTopLevelTab);
 
+/// Ranking score for a native-tab host candidate, or -1 when the
+/// candidate must not be used. Identification by known titles
+/// outranks the structural fallback: SwiftUI `Label` titles are
+/// not always readable through tab-bar items or child controllers
+/// (beta.7 device: toggle on, no fifth tab, EN and zh), so inside
+/// the already host-gated process a structurally valid candidate
+/// (normal window, active scene, root ancestor, no presented
+/// ancestor — all judged by the caller) with 2-4 tabs and at
+/// least one tab-bar item is accepted even when no title is
+/// known. Shallower candidates (closer to the window root) win
+/// ties, so a nested secondary tab bar does not beat the host.
+/// A candidate already containing our tab outranks all others so
+/// sync keeps managing the bar our tab actually sits in. A
+/// title-identified candidate that is momentarily not structural
+/// (view not yet in the window during a SwiftUI rebuild) still
+/// ranks, below its structural self; `excluded` candidates (a
+/// presented ancestor, or a loaded view in a hidden / non-normal
+/// / other-scene window) never rank at all.
+FOUNDATION_EXPORT NSInteger LCUpdaterNativeTabHostCandidateScore(
+    NSUInteger knownTabCount,
+    NSUInteger viewControllerCount,
+    NSUInteger tabBarItemCount,
+    BOOL structurallyValid,
+    BOOL excluded,
+    BOOL containsOurTab,
+    NSUInteger depth);
+
 /// Circuit breaker for a host that keeps stripping our tab: YES
 /// when `stripTimes` (reference-date seconds) holds at least
 /// twelve strips inside the trailing ten seconds ending at
