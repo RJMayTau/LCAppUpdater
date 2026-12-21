@@ -119,6 +119,12 @@ FOUNDATION_EXPORT NSUInteger LCUpdaterNativeTabKnownTopLevelTabCount(
 /// ranks, below every structural candidate; `excluded` candidates (a
 /// presented ancestor, or a loaded view in a hidden / non-normal
 /// / other-scene window) never rank at all.
+/// Beta.9 device root cause: SwiftUI's UIKitTabBarController
+/// reports viewControllers == [] with 4 real tab-bar items, so
+/// a vc==0 candidate with 2-5 items is accepted as the host
+/// (for dock anchoring/diagnostics; injection into it is
+/// refused separately) when structural — ranked just below an
+/// otherwise equal injectable host so a real UIKit bar wins.
 FOUNDATION_EXPORT NSInteger LCUpdaterNativeTabHostCandidateScore(
     NSUInteger knownTabCount,
     NSUInteger viewControllerCount,
@@ -165,5 +171,66 @@ FOUNDATION_EXPORT BOOL LCUpdaterNativeTabFirstAdoptionAllowed(
     NSUInteger incomingCount,
     NSUInteger knownTabCount,
     NSUInteger ancestorDepth);
+
+/// Known host titles among tab-bar item titles, counted per
+/// item. Device beta.8: SwiftUI's UIKitTabBarController exposes
+/// viewControllers == [] while tabBar.items carries the real
+/// titles ([Sources, Apps, Tweaks, Settings]), so counting
+/// known titles only from child view controllers yields 0 and
+/// the real host is rejected. Items are the primary evidence;
+/// child-controller titles remain a supplement for bars whose
+/// items are unreadable.
+FOUNDATION_EXPORT NSUInteger LCUpdaterNativeTabKnownItemTitleCount(
+    NSArray<NSString *> * _Nullable itemTitles);
+
+/// Host tab count for reconcile: SwiftUI may report zero view
+/// controllers for a bar with real items, so the count is the
+/// larger of the two, minus our tab when present. Never
+/// negative.
+FOUNDATION_EXPORT NSUInteger LCUpdaterNativeTabHostTabCount(
+    NSUInteger viewControllerCount,
+    NSUInteger tabBarItemCount,
+    BOOL ourTabPresent);
+
+/// Whether appending our container to the host's
+/// viewControllers is supported at all. A SwiftUI
+/// UIKitTabBarController with zero view controllers manages
+/// its content outside UIKit: installing @[container] there
+/// could hijack/replace the SwiftUI tabs, so injection is
+/// refused and the docked fallback is the visible entry.
+/// Injection requires a real UIKit tab list (>= 2).
+FOUNDATION_EXPORT BOOL LCUpdaterNativeTabInjectionSupported(
+    NSUInteger viewControllerCount);
+
+/// Docked tab-accessory visibility: shown whenever Native Tab
+/// is on, we are in the host UI, no modal covers the host, and
+/// the real injected tab is not visibly rendered (host found,
+/// container in its viewControllers, and its tab-bar item in
+/// the bar's items — judged by the caller). It stays visible
+/// while the embedded plugin overlay is open, because tapping
+/// it again is how the overlay closes. Breaker give-up / no
+/// host found do not hide it: that is exactly when it is the
+/// only native-tab entry.
+FOUNDATION_EXPORT BOOL LCUpdaterNativeTabDockShouldShow(
+    BOOL enabled,
+    BOOL hostUI,
+    BOOL modalPresented,
+    BOOL realTabVisible,
+    BOOL embeddedOpen);
+
+/// Window-scene fallback ranking for LCUpdaterActiveScene.
+/// `activationState` mirrors UISceneActivationState raw values
+/// (0 foreground-active, 1 foreground-inactive, 2 background,
+/// -1 unattached) so this policy stays Foundation-only.
+/// Returns -1 for a scene that must not be chosen: a
+/// non-active scene with no windows carries no host UI.
+/// Active always wins; among the rest, a key window outranks
+/// activation state alone, and any connected scene with
+/// windows (even background — device beta.8 logged
+/// no-active-scene while the host was on screen) beats nil.
+FOUNDATION_EXPORT NSInteger LCUpdaterSceneFallbackRank(
+    NSInteger activationState,
+    BOOL hasWindows,
+    BOOL hasKeyWindow);
 
 NS_ASSUME_NONNULL_END

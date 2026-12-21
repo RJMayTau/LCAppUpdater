@@ -876,6 +876,29 @@ int main(void) {
                                       @"2.0", @"beta1") ==
                   NSOrderedSame,
               "comparator equates the same respellings");
+        // Self-update same-version guard (beta.8 log claimed a
+        // newer version at the installed version): identical
+        // beta versions are never older, in any spelling; the
+        // next beta and the release are.
+        CHECK(LCUpdaterVersionCompare(@"1.5.25-beta.8", nil,
+                                      @"1.5.25-beta.8", nil) ==
+                  NSOrderedSame &&
+              !LCUpdaterVersionIsOlder(@"1.5.25-beta.8", nil,
+                                       @"1.5.25-beta.8", nil) &&
+              !LCUpdaterVersionIsOlder(@"1.5.25-beta.8", nil,
+                                       @"v1.5.25-beta8", nil) &&
+              !LCUpdaterVersionIsOlder(@"1.5.25-beta.9", nil,
+                                       @"1.5.25-beta.8", nil),
+              "same beta version is not newer");
+        CHECK(LCUpdaterVersionIsOlder(@"1.5.25-beta.8", nil,
+                                      @"1.5.25-beta.9", nil) &&
+              LCUpdaterVersionIsOlder(@"1.5.25-beta.9", nil,
+                                      @"1.5.25-beta.10", nil) &&
+              LCUpdaterVersionIsOlder(@"1.5.25-beta.8", nil,
+                                      @"1.5.25", nil) &&
+              !LCUpdaterVersionIsOlder(@"1.5.25", nil,
+                                       @"1.5.25-beta.9", nil),
+              "next beta and release are newer, beta is not newer than release");
         // Baseline seeded in one spelling, source respells:
         // no source-only alert. Dedupe mark in one spelling,
         // candidate in the other: no re-alert.

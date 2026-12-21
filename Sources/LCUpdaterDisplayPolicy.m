@@ -138,10 +138,49 @@ NSInteger LCUpdaterNativeTabHostCandidateScore(
     BOOL excluded,
     BOOL containsOurTab,
     NSUInteger depth) {
-    if (excluded || viewControllerCount < 2) {
+    if (excluded) {
         return -1;
     }
     NSInteger depthPenalty = (NSInteger)MIN(depth, (NSUInteger)99);
+    if (viewControllerCount == 0 && containsOurTab) {
+        // Our UITab already sits in this vc==0 host: it must
+        // outrank every rival so sync keeps managing it
+        // (mirrors the contains-ours vc path below).
+        if (tabBarItemCount > 6) {
+            return -1;
+        }
+        return structurallyValid
+            ? 5000 + (NSInteger)knownTabCount * 100 - depthPenalty
+            : 1500 + (NSInteger)knownTabCount * 10 - depthPenalty;
+    }
+    if (viewControllerCount == 0 && !containsOurTab) {
+        // SwiftUI UIKitTabBarController (beta.9 device root
+        // cause): no UIKit view controllers, real tab-bar
+        // items. Accept as host for dock anchoring and
+        // diagnostics only; LCUpdaterNativeTabInjectionSupported
+        // refuses appending into it. Structural is mandatory —
+        // an off-window vc==0 bar proves nothing. Ranked 50
+        // below the injectable equivalent so a real UIKit host
+        // always wins when both exist.
+        if (!structurallyValid || tabBarItemCount < 2 ||
+            tabBarItemCount > 5) {
+            return -1;
+        }
+        if (knownTabCount >= 2) {
+            return 4000 + (NSInteger)knownTabCount * 100 - 50 -
+                depthPenalty;
+        }
+        if (tabBarItemCount > 4) {
+            return -1; // five unreadable tabs: not identifiable
+        }
+        if (knownTabCount == 1) {
+            return 3000 - 50 - depthPenalty;
+        }
+        return 2000 - 50 - depthPenalty;
+    }
+    if (viewControllerCount < 2) {
+        return -1;
+    }
     if (containsOurTab) {
         // Ours plus up to five host tabs (host grew while present).
         if (viewControllerCount > 6) {
@@ -226,4 +265,65 @@ BOOL LCUpdaterNativeTabFirstAdoptionAllowed(NSUInteger incomingCount,
                                            NSUInteger ancestorDepth) {
     return incomingCount == 4 || knownTabCount >= 2 ||
         ancestorDepth <= 1;
+}
+
+NSUInteger LCUpdaterNativeTabKnownItemTitleCount(
+    NSArray<NSString *> *itemTitles) {
+    if (![itemTitles isKindOfClass:[NSArray class]]) {
+        return 0;
+    }
+    NSUInteger count = 0;
+    for (NSString *title in itemTitles) {
+        if (LCUpdaterNativeTabTitleIsKnown(title)) {
+            count++;
+        }
+    }
+    return count;
+}
+
+NSUInteger LCUpdaterNativeTabHostTabCount(
+    NSUInteger viewControllerCount,
+    NSUInteger tabBarItemCount,
+    BOOL ourTabPresent) {
+    NSUInteger count = MAX(viewControllerCount, tabBarItemCount);
+    if (ourTabPresent && count > 0) {
+        count--;
+    }
+    return count;
+}
+
+BOOL LCUpdaterNativeTabInjectionSupported(
+    NSUInteger viewControllerCount) {
+    return viewControllerCount >= 2;
+}
+
+BOOL LCUpdaterNativeTabDockShouldShow(BOOL enabled,
+                                      BOOL hostUI,
+                                      BOOL modalPresented,
+                                      BOOL realTabVisible,
+                                      BOOL embeddedOpen) {
+    (void)embeddedOpen; // stays up: tap again closes the overlay
+    return enabled && hostUI && !modalPresented && !realTabVisible;
+}
+
+NSInteger LCUpdaterSceneFallbackRank(NSInteger activationState,
+                                     BOOL hasWindows,
+                                     BOOL hasKeyWindow) {
+    if (activationState == 0) {
+        // Foreground-active wins even before its windows exist
+        // (launch transient); callers already handle empty.
+        return 400 + (hasKeyWindow ? 50 : 0) + (hasWindows ? 10 : 0);
+    }
+    if (!hasWindows) {
+        return -1;
+    }
+    NSInteger base;
+    if (activationState == 1) {
+        base = 300; // foreground-inactive
+    } else if (activationState == 2) {
+        base = 200; // background
+    } else {
+        base = 100; // unattached / unknown
+    }
+    return base + (hasKeyWindow ? 50 : 0) + 10;
 }

@@ -8,6 +8,38 @@ Chinese, kept in the language they were originally written in.
 
 ## Unreleased
 
+- **1.5.25-beta.9** — EN: Native Tab root cause found from
+  device diagnostics: LiveContainer's SwiftUI
+  UIKitTabBarController reports viewControllers == [] with
+  four real tab-bar items, so the host scored -1 and no tab
+  was ever added (beta.6-8). Known titles are now counted
+  from tab-bar items / UITab titles directly, a vc==0 host
+  is accepted, and the Update tab is injected as a real
+  iOS 18+ UITab (setTabs: augmentation, identifier-matched,
+  badge on the tab) instead of a view controller. When
+  UITab injection is unavailable or the tab is not visibly
+  rendered, a docked Update button above the host tab bar
+  toggles the plugin embedded over the host page instead;
+  it hides under modals, outside the host UI, and when the
+  real tab is present. Scene lookup falls back to any
+  connected scene with windows. Plugin self-update checks
+  are throttled in memory (no per-second check/log spam)
+  and the same version is never reported as newer.
+  Device verification pending.
+- **1.5.25-beta.9**：真机诊断定位原生标签根因：
+  LiveContainer 的 SwiftUI UIKitTabBarController 的
+  viewControllers 为空、tabBar items 有 4 个真实标签，
+  宿主评分 -1 被拒，beta.6-8 从未加上标签。现在已知
+  标题直接从 tabBar items / UITab 标题计数，接受 vc=0
+  宿主，并以 iOS 18+ 真 UITab 注入「更新」标签
+  （setTabs: 追加、identifier 匹配、角标在标签上）。
+  UITab 注入不可用或标签未实际渲染时，标签栏上方显示
+  停靠「更新」按钮，点按在宿主页上嵌入打开插件；
+  模态窗下、宿主 UI 外、真标签已出现时自动隐藏。
+  Scene 查找回退到任意带窗口的已连接 scene。
+  插件自更新检查加内存节流（不再每秒刷检查/日志），
+  同版本永不报「有新版」。真机验证待确认。
+
 - **1.5.25-beta.8** — EN: Native Tab host detection widened
   after beta.7 still showed no fifth tab on device: candidates
   are also found through the view hierarchy (tab bar responder

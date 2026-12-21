@@ -80,4 +80,23 @@ void LCUpdaterAutoCheckMarkFailed(LCUpdaterAutoCheckLeg leg);
 /// Whether a leg's automatic check is due right now.
 BOOL LCUpdaterAutoCheckDueForLeg(LCUpdaterAutoCheckLeg leg);
 
+/// In-memory floor between plugin self-update network attempts,
+/// independent of the persisted interval: device beta.8 logged
+/// a check (and its result line) about every second, so no
+/// trigger path — foreground notifications, badge poll,
+/// refresh-after-install, visibility tick — may start network
+/// checks back-to-back even when it asks forced. A forced
+/// check with a completion (manual Settings tap) may retry
+/// after 5s; a forced fire-and-forget check (nil completion,
+/// the badge/refresh paths) only after 120s; an automatic
+/// check after 60s (the persisted interval still applies on
+/// top). `secondsSinceLastAttempt` < 0 means never attempted.
+/// `channelRerun` (beta channel flipped mid-check, result
+/// discarded) always starts: it is one bounded re-run, and
+/// the attempt stamp it sets re-arms the floor.
+BOOL LCUpdaterSelfUpdateCheckShouldStart(BOOL forced,
+                                         BOOL hasCompletion,
+                                         BOOL channelRerun,
+                                         NSTimeInterval secondsSinceLastAttempt);
+
 NS_ASSUME_NONNULL_END

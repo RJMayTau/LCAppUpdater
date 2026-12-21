@@ -105,3 +105,19 @@ BOOL LCUpdaterAutoCheckDueForLeg(LCUpdaterAutoCheckLeg leg) {
                                    LCUpdaterAutoCheckLastCheckDate(leg),
                                    [NSDate date]);
 }
+
+BOOL LCUpdaterSelfUpdateCheckShouldStart(BOOL forced,
+                                         BOOL hasCompletion,
+                                         BOOL channelRerun,
+                                         NSTimeInterval secondsSinceLastAttempt) {
+    if (channelRerun || secondsSinceLastAttempt < 0) {
+        return YES;
+    }
+    if (forced && hasCompletion) {
+        return secondsSinceLastAttempt >= 5.0;
+    }
+    if (forced) {
+        return secondsSinceLastAttempt >= 120.0;
+    }
+    return secondsSinceLastAttempt >= 60.0;
+}

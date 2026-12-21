@@ -769,6 +769,8 @@ static NSDictionary<NSString *, NSString *> *LCUpdaterChineseStrings(void) {
             @"Multi-Thread Download": @"多线程下载",
             @"Floating Button": @"悬浮按钮",
             @"Native Tab": @"原生标签页",
+            @"Tap to open or close LCAppUpdater above the tab bar.": @"轻触在标签栏上方打开或关闭 LCAppUpdater",
+            @"Adds an Update entry above LiveContainer's tab bar when its SwiftUI tab bar cannot take an extra tab.": @"LiveContainer 的 SwiftUI 标签栏加不了额外标签时，在标签栏上方显示「更新」入口",
             @"Sources Only": @"仅软件源",
             @"Apps Only": @"仅应用",
             @"Apps & Sources": @"应用和软件源",

@@ -204,5 +204,60 @@ int main(void) {
     failures += LCUpdaterNativeTabHostCandidateScore(2, 4, 4, YES, NO, NO, 20) > LCUpdaterNativeTabHostCandidateScore(2, 4, 4, NO, NO, NO, 1) ? LCPass(@"structural identified beats off-window identified") : LCFail(@"structural identified beats off-window identified");
     failures += LCUpdaterNativeTabHostCandidateScore(1, 4, 4, NO, NO, NO, 1) < 0 ? LCPass(@"one-known off-window candidate refused") : LCFail(@"one-known off-window candidate refused");
 
+    // Beta.9 device root cause: SwiftUI UIKitTabBarController
+    // vc=0 items=4 known=4 structural=1 depth=5 was score=-1.
+    failures += LCUpdaterNativeTabHostCandidateScore(4, 0, 4, YES, NO, NO, 5) >= 0 ? LCPass(@"swiftui vc0 items4 known4 host accepted") : LCFail(@"swiftui vc0 items4 known4 host accepted");
+    failures += LCUpdaterNativeTabHostCandidateScore(4, 0, 4, YES, NO, NO, 5) < LCUpdaterNativeTabHostCandidateScore(4, 4, 4, YES, NO, NO, 5) ? LCPass(@"injectable host outranks vc0 host") : LCFail(@"injectable host outranks vc0 host");
+    failures += LCUpdaterNativeTabHostCandidateScore(4, 0, 4, YES, NO, NO, 5) > LCUpdaterNativeTabHostCandidateScore(0, 4, 4, YES, NO, NO, 1) ? LCPass(@"identified vc0 host outranks fallback rival") : LCFail(@"identified vc0 host outranks fallback rival");
+    failures += LCUpdaterNativeTabHostCandidateScore(0, 0, 4, YES, NO, NO, 5) >= 0 ? LCPass(@"vc0 structural fallback accepts items4 known0") : LCFail(@"vc0 structural fallback accepts items4 known0");
+    failures += LCUpdaterNativeTabHostCandidateScore(0, 0, 2, YES, NO, NO, 5) >= 0 ? LCPass(@"vc0 structural fallback accepts items2") : LCFail(@"vc0 structural fallback accepts items2");
+    failures += LCUpdaterNativeTabHostCandidateScore(1, 0, 4, YES, NO, NO, 5) > LCUpdaterNativeTabHostCandidateScore(0, 0, 4, YES, NO, NO, 5) ? LCPass(@"vc0 one-known outranks vc0 fallback") : LCFail(@"vc0 one-known outranks vc0 fallback");
+    failures += LCUpdaterNativeTabHostCandidateScore(2, 0, 5, YES, NO, NO, 5) >= 0 ? LCPass(@"identified vc0 five-item host accepted for anchoring") : LCFail(@"identified vc0 five-item host accepted for anchoring");
+    failures += LCUpdaterNativeTabHostCandidateScore(0, 0, 5, YES, NO, NO, 5) < 0 ? LCPass(@"unreadable vc0 five-item bar refused") : LCFail(@"unreadable vc0 five-item bar refused");
+    failures += LCUpdaterNativeTabHostCandidateScore(4, 0, 6, YES, NO, NO, 5) < 0 ? LCPass(@"vc0 six-item bar refused") : LCFail(@"vc0 six-item bar refused");
+    failures += LCUpdaterNativeTabHostCandidateScore(4, 0, 1, YES, NO, NO, 5) < 0 ? LCPass(@"vc0 single-item bar refused") : LCFail(@"vc0 single-item bar refused");
+    failures += LCUpdaterNativeTabHostCandidateScore(4, 0, 0, YES, NO, NO, 5) < 0 ? LCPass(@"vc0 itemless bar refused") : LCFail(@"vc0 itemless bar refused");
+    failures += LCUpdaterNativeTabHostCandidateScore(4, 0, 4, NO, NO, NO, 5) < 0 ? LCPass(@"vc0 non-structural host refused") : LCFail(@"vc0 non-structural host refused");
+    failures += LCUpdaterNativeTabHostCandidateScore(4, 0, 4, YES, YES, NO, 5) < 0 ? LCPass(@"vc0 excluded host refused") : LCFail(@"vc0 excluded host refused");
+    failures += LCUpdaterNativeTabHostCandidateScore(4, 1, 4, YES, NO, NO, 5) < 0 ? LCPass(@"single view controller candidate still refused") : LCFail(@"single view controller candidate still refused");
+    failures += LCUpdaterNativeTabHostCandidateScore(4, 0, 5, YES, NO, YES, 5) > LCUpdaterNativeTabHostCandidateScore(4, 4, 4, YES, NO, NO, 1) ? LCPass(@"vc0 host containing our UITab outranks rivals") : LCFail(@"vc0 host containing our UITab outranks rivals");
+    failures += LCUpdaterNativeTabHostCandidateScore(4, 0, 5, NO, NO, YES, 5) >= 0 ? LCPass(@"vc0 host containing ours ranks off-window") : LCFail(@"vc0 host containing ours ranks off-window");
+    failures += LCUpdaterNativeTabHostCandidateScore(4, 0, 7, YES, NO, YES, 5) < 0 ? LCPass(@"vc0 seven items refused even containing ours") : LCFail(@"vc0 seven items refused even containing ours");
+
+    // Known titles counted from tab-bar items directly.
+    failures += LCUpdaterNativeTabKnownItemTitleCount(@[@"Sources", @"Apps", @"Tweaks", @"Settings"]) == 4 ? LCPass(@"known titles counted from items") : LCFail(@"known titles counted from items");
+    failures += LCUpdaterNativeTabKnownItemTitleCount(@[@"\u6e90", @"App", @"\u6a21\u5757", @"\u8bbe\u7f6e"]) == 4 ? LCPass(@"chinese item titles counted") : LCFail(@"chinese item titles counted");
+    failures += LCUpdaterNativeTabKnownItemTitleCount(@[@"Sources", @"Nope", @"Update"]) == 1 ? LCPass(@"unknown and own item titles not counted") : LCFail(@"unknown and own item titles not counted");
+    failures += LCUpdaterNativeTabKnownItemTitleCount(nil) == 0 ? LCPass(@"nil item titles count zero") : LCFail(@"nil item titles count zero");
+    failures += LCUpdaterNativeTabKnownItemTitleCount(@[@(1), @"Apps"]) == 1 ? LCPass(@"non-string item titles ignored") : LCFail(@"non-string item titles ignored");
+
+    // Host tab count / injection support.
+    failures += LCUpdaterNativeTabHostTabCount(0, 4, NO) == 4 ? LCPass(@"host count uses items when vc empty") : LCFail(@"host count uses items when vc empty");
+    failures += LCUpdaterNativeTabHostTabCount(5, 5, YES) == 4 ? LCPass(@"host count excludes our tab") : LCFail(@"host count excludes our tab");
+    failures += LCUpdaterNativeTabHostTabCount(4, 0, NO) == 4 ? LCPass(@"host count uses vc when items unreadable") : LCFail(@"host count uses vc when items unreadable");
+    failures += LCUpdaterNativeTabHostTabCount(0, 0, YES) == 0 ? LCPass(@"host count never negative") : LCFail(@"host count never negative");
+    failures += !LCUpdaterNativeTabInjectionSupported(0) ? LCPass(@"injection refused into vc0 swiftui host") : LCFail(@"injection refused into vc0 swiftui host");
+    failures += !LCUpdaterNativeTabInjectionSupported(1) ? LCPass(@"injection refused into single-tab host") : LCFail(@"injection refused into single-tab host");
+    failures += LCUpdaterNativeTabInjectionSupported(2) ? LCPass(@"injection supported with real tab list") : LCFail(@"injection supported with real tab list");
+
+    // Dock visibility decision.
+    failures += LCUpdaterNativeTabDockShouldShow(YES, YES, NO, NO, NO) ? LCPass(@"dock shows when real tab not visible") : LCFail(@"dock shows when real tab not visible");
+    failures += LCUpdaterNativeTabDockShouldShow(YES, YES, NO, NO, YES) ? LCPass(@"dock stays while embedded open for tap-to-close") : LCFail(@"dock stays while embedded open for tap-to-close");
+    failures += !LCUpdaterNativeTabDockShouldShow(NO, YES, NO, NO, NO) ? LCPass(@"dock hidden when toggle off") : LCFail(@"dock hidden when toggle off");
+    failures += !LCUpdaterNativeTabDockShouldShow(YES, NO, NO, NO, NO) ? LCPass(@"dock hidden outside host UI") : LCFail(@"dock hidden outside host UI");
+    failures += !LCUpdaterNativeTabDockShouldShow(YES, YES, YES, NO, NO) ? LCPass(@"dock hidden under modal") : LCFail(@"dock hidden under modal");
+    failures += !LCUpdaterNativeTabDockShouldShow(YES, YES, YES, NO, YES) ? LCPass(@"dock hidden under modal even embedded") : LCFail(@"dock hidden under modal even embedded");
+    failures += !LCUpdaterNativeTabDockShouldShow(YES, YES, NO, YES, NO) ? LCPass(@"dock hidden when real tab visible") : LCFail(@"dock hidden when real tab visible");
+
+    // Scene fallback ranking (0 active, 1 inactive, 2 background, -1 unattached).
+    failures += LCUpdaterSceneFallbackRank(0, YES, YES) > LCUpdaterSceneFallbackRank(1, YES, YES) ? LCPass(@"active scene outranks inactive") : LCFail(@"active scene outranks inactive");
+    failures += LCUpdaterSceneFallbackRank(0, NO, NO) > LCUpdaterSceneFallbackRank(2, YES, YES) ? LCPass(@"active windowless scene still wins at launch") : LCFail(@"active windowless scene still wins at launch");
+    failures += LCUpdaterSceneFallbackRank(1, YES, NO) > LCUpdaterSceneFallbackRank(2, YES, NO) ? LCPass(@"inactive outranks background") : LCFail(@"inactive outranks background");
+    failures += LCUpdaterSceneFallbackRank(2, YES, YES) > LCUpdaterSceneFallbackRank(2, YES, NO) ? LCPass(@"key window scene preferred") : LCFail(@"key window scene preferred");
+    failures += LCUpdaterSceneFallbackRank(2, YES, NO) >= 0 ? LCPass(@"background scene with windows is a fallback") : LCFail(@"background scene with windows is a fallback");
+    failures += LCUpdaterSceneFallbackRank(-1, YES, NO) >= 0 ? LCPass(@"unattached scene with windows is a fallback") : LCFail(@"unattached scene with windows is a fallback");
+    failures += LCUpdaterSceneFallbackRank(2, NO, NO) < 0 ? LCPass(@"background windowless scene refused") : LCFail(@"background windowless scene refused");
+    failures += LCUpdaterSceneFallbackRank(1, NO, YES) < 0 ? LCPass(@"inactive windowless scene refused") : LCFail(@"inactive windowless scene refused");
+
     return failures == 0 ? 0 : 1;
 }

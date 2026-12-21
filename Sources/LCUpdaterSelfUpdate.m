@@ -10,6 +10,7 @@
 #import "LCUpdaterReleaseSelection.h"
 #import "LCUpdaterService.h"
 #import "LCUpdaterTweaks.h"
+#import "LCUpdaterVersionOrder.h"
 #import <objc/message.h>
 #import <objc/runtime.h>
 #import <dlfcn.h>
@@ -27,6 +28,28 @@ NSString * const LCUpdaterBetaChannelDefaultsKey = @"LCAppUpdaterBetaChannel";
 BOOL LCUpdaterBetaChannelEnabled(void) {
     return [[NSUserDefaults standardUserDefaults]
         boolForKey:LCUpdaterBetaChannelDefaultsKey];
+}
+
+/// Newer-than-installed for the plugin itself, with an explicit
+/// same-version guard: beta.8 device logs claimed "newer
+/// version" at the installed version, so equality (any
+/// spelling: v-prefix, beta8 vs beta.8) is never newer,
+/// whatever path produced the candidate version.
+static BOOL LCUpdaterSelfUpdateIsNewer(NSString *installedVersion,
+                                       NSString *candidateVersion) {
+    if (!candidateVersion.length) {
+        return NO;
+    }
+    if (!installedVersion.length) {
+        return YES; // unknown installed: latest counts as available
+    }
+    if (LCUpdaterVersionCompare(installedVersion, nil,
+                                candidateVersion, nil) ==
+        NSOrderedSame) {
+        return NO;
+    }
+    return LCVersionIsOlder(installedVersion, nil,
+                            candidateVersion, nil);
 }
 
 typedef id (*LCIdImp)(id, SEL);
@@ -249,6 +272,13 @@ static NSString *LCStripTag(NSString *tag) {
     // names or pagination stop rules still make their own decisions.
     NSMutableDictionary<NSString *, NSDictionary *> *_releasePageCache;
     NSMutableDictionary<NSString *, NSMutableArray<LCUpdaterReleasePageCompletion> *> *_releasePageWaiters;
+    // Beta.9 anti-spam: last network attempt (reference-date
+    // seconds, 0 = never) for the in-memory check floor, and
+    // the last logged result signature/time so an unchanged
+    // result does not re-log every check. Queue-confined.
+    NSTimeInterval _lastCheckAttemptTime;
+    NSString *_lastCheckLogSignature;
+    NSTimeInterval _lastCheckLogTime;
 }
 
 + (instancetype)sharedUpdater {
@@ -340,8 +370,8 @@ static NSString *LCStripTag(NSString *tag) {
         isKindOfClass:[NSString class]] ? stored[@"assetSHA256"] : nil;
     // Recompute against the now-installed version: the plugin may
     // have been updated since the result was persisted.
-    info.isNewer = LCVersionIsOlder(self.installedVersion, nil,
-                                    version, nil);
+    info.isNewer = LCUpdaterSelfUpdateIsNewer(self.installedVersion,
+                                              version);
     _latestInfo = info;
     _latestInfoBetaChannel = _lastCheckBetaChannel;
 }
@@ -608,9 +638,8 @@ static NSArray<NSDictionary *> *LCUpdaterDylibAssetsInReleaseJSON(NSDictionary *
     }
     // An empty installed version means "unknown": the latest Release counts
     // as available and the UI says so instead of claiming an upgrade.
-    info.isNewer = installedVersion.length == 0
-        ? YES
-        : LCVersionIsOlder(installedVersion, nil, info.version, nil);
+    info.isNewer = LCUpdaterSelfUpdateIsNewer(installedVersion,
+                                              info.version);
     info.isPrerelease = [json[@"prerelease"] respondsToSelector:@selector(boolValue)]
         && [json[@"prerelease"] boolValue];
     return info;
@@ -620,13 +649,58 @@ static NSArray<NSDictionary *> *LCUpdaterDylibAssetsInReleaseJSON(NSDictionary *
     [self checkForUpdateForced:YES completion:completion];
 }
 
+/// Log a check result at most once per distinct outcome per
+/// 10 minutes: beta.8 diagnostics repeated the same
+/// "Plugin update check" line about every second.
+- (void)logCheckResult:(NSString *)line signature:(NSString *)signature {
+    dispatch_async(_queue, ^{
+        NSTimeInterval now = [NSDate timeIntervalSinceReferenceDate];
+        if ([signature isEqualToString:self->_lastCheckLogSignature] &&
+            now - self->_lastCheckLogTime < 600.0) {
+            return;
+        }
+        self->_lastCheckLogSignature = [signature copy];
+        self->_lastCheckLogTime = now;
+        LCUpdaterLog(@"%@", line);
+    });
+}
+
 - (void)checkForUpdateForced:(BOOL)force
                   completion:(void (^)(LCUpdaterSelfUpdateInfo *, NSError *))completion {
+    [self checkForUpdateForced:force
+                    completion:completion
+                  channelRerun:NO];
+}
+
+- (void)checkForUpdateForced:(BOOL)force
+                  completion:(void (^)(LCUpdaterSelfUpdateInfo *, NSError *))completion
+                channelRerun:(BOOL)channelRerun {
     dispatch_async(_queue, ^{
         if (completion) {
             [self->_pending addObject:[completion copy]];
         }
         if (self->_checking) {
+            return;
+        }
+        // In-memory attempt floor (see
+        // LCUpdaterSelfUpdateCheckShouldStart): no trigger
+        // path may network-check back-to-back, forced or not.
+        // Throttled callers get the cached offer, no log, no
+        // notification storm.
+        NSTimeInterval attemptNow =
+            [NSDate timeIntervalSinceReferenceDate];
+        NSTimeInterval sinceAttempt = self->_lastCheckAttemptTime > 0
+            ? attemptNow - self->_lastCheckAttemptTime : -1;
+        if (!LCUpdaterSelfUpdateCheckShouldStart(
+                force, completion != nil, channelRerun, sinceAttempt)) {
+            LCUpdaterSelfUpdateInfo *cached = self.latestInfo;
+            NSArray *blocks = [self->_pending copy];
+            [self->_pending removeAllObjects];
+            dispatch_async(dispatch_get_main_queue(), ^{
+                for (void (^block)(LCUpdaterSelfUpdateInfo *, NSError *) in blocks) {
+                    block(cached, nil);
+                }
+            });
             return;
         }
         // Automatic checks obey the Settings auto-check interval
@@ -636,8 +710,17 @@ static NSArray<NSDictionary *> *LCUpdaterDylibAssetsInReleaseJSON(NSDictionary *
             LCUpdaterSelfUpdateInfo *cached = self.latestInfo;
             NSArray *blocks = [self->_pending copy];
             [self->_pending removeAllObjects];
+            // Re-notifying the same cached offer on every
+            // automatic call is badge churn, not news: at most
+            // once per 10 minutes (a finished check always
+            // notifies immediately in finishCheck).
+            BOOL notifyCached = cached.isNewer &&
+                attemptNow - self->_lastCheckLogTime >= 600.0;
+            if (notifyCached) {
+                self->_lastCheckLogTime = attemptNow;
+            }
             dispatch_async(dispatch_get_main_queue(), ^{
-                if (cached.isNewer) {
+                if (notifyCached) {
                     [[NSNotificationCenter defaultCenter] postNotificationName:LCUpdaterSelfUpdateDidChangeNotification object:cached];
                 }
                 for (void (^block)(LCUpdaterSelfUpdateInfo *, NSError *) in blocks) {
@@ -660,6 +743,8 @@ static NSArray<NSDictionary *> *LCUpdaterDylibAssetsInReleaseJSON(NSDictionary *
             return;
         }
         self->_checking = YES;
+        self->_lastCheckAttemptTime =
+            [NSDate timeIntervalSinceReferenceDate];
         LCUpdaterAutoCheckMarkChecked(LCUpdaterAutoCheckLegSelfUpdate);
         NSString *repo = self.repositoryFullName;
         BOOL channelAtStart = LCUpdaterBetaChannelEnabled();
@@ -687,10 +772,18 @@ static NSArray<NSDictionary *> *LCUpdaterDylibAssetsInReleaseJSON(NSDictionary *
                     }
                 }
                 if (info) {
-                    LCUpdaterLog(@"Plugin update check (beta): %@",
-                                 info.isNewer ? [NSString stringWithFormat:@"newer version %@", info.version] : @"up to date");
+                    [self logCheckResult:[NSString stringWithFormat:
+                        @"Plugin update check (beta): %@ (installed %@)",
+                        info.isNewer ? [NSString stringWithFormat:@"newer version %@", info.version] : @"up to date",
+                        self.installedVersion]
+                        signature:[NSString stringWithFormat:@"beta|%@|%d",
+                                   info.version, info.isNewer]];
                 } else if (err) {
-                    LCUpdaterLog(@"Plugin update check (beta) failed: %@", LCUpdaterLocalizedErrorMessage(err));
+                    [self logCheckResult:[NSString stringWithFormat:
+                        @"Plugin update check (beta) failed: %@",
+                        LCUpdaterLocalizedErrorMessage(err)]
+                        signature:[NSString stringWithFormat:@"beta-err|%@",
+                                   LCUpdaterLocalizedErrorMessage(err)]];
                 }
                 [self finishCheckWithInfo:info error:err channelAtStart:channelAtStart];
             }];
@@ -700,9 +793,18 @@ static NSArray<NSDictionary *> *LCUpdaterDylibAssetsInReleaseJSON(NSDictionary *
         [self fetchJSON:url completion:^(id json, NSInteger status, NSError *error) {
             void (^finish)(LCUpdaterSelfUpdateInfo *, NSError *) = ^(LCUpdaterSelfUpdateInfo *info, NSError *err) {
                 if (info) {
-                    LCUpdaterLog(@"Plugin update check: %@", info.isNewer ? [NSString stringWithFormat:@"newer version %@", info.version] : @"up to date");
+                    [self logCheckResult:[NSString stringWithFormat:
+                        @"Plugin update check: %@ (installed %@)",
+                        info.isNewer ? [NSString stringWithFormat:@"newer version %@", info.version] : @"up to date",
+                        self.installedVersion]
+                        signature:[NSString stringWithFormat:@"stable|%@|%d",
+                                   info.version, info.isNewer]];
                 } else if (err) {
-                    LCUpdaterLog(@"Plugin update check failed: %@", LCUpdaterLocalizedErrorMessage(err));
+                    [self logCheckResult:[NSString stringWithFormat:
+                        @"Plugin update check failed: %@",
+                        LCUpdaterLocalizedErrorMessage(err)]
+                        signature:[NSString stringWithFormat:@"stable-err|%@",
+                                   LCUpdaterLocalizedErrorMessage(err)]];
                 }
                 [self finishCheckWithInfo:info error:err channelAtStart:channelAtStart];
             };
@@ -774,7 +876,9 @@ static NSArray<NSDictionary *> *LCUpdaterDylibAssetsInReleaseJSON(NSDictionary *
             dispatch_async(dispatch_get_main_queue(), ^{
                 [[NSNotificationCenter defaultCenter] postNotificationName:LCUpdaterSelfUpdateDidChangeNotification object:nil];
             });
-            [self checkForUpdateForced:YES completion:nil];
+            [self checkForUpdateForced:YES
+                            completion:nil
+                          channelRerun:YES];
             return;
         }
         if (info) {
@@ -916,9 +1020,8 @@ static NSArray<NSDictionary *> *LCUpdaterDylibAssetsInReleaseJSON(NSDictionary *
     if ([digest hasPrefix:@"sha256:"]) {
         info.assetSHA256 = [digest substringFromIndex:@"sha256:".length];
     }
-    info.isNewer = installedVersion.length == 0
-        ? YES
-        : LCVersionIsOlder(installedVersion, nil, info.version, nil);
+    info.isNewer = LCUpdaterSelfUpdateIsNewer(installedVersion,
+                                              info.version);
     info.isPrerelease = selection.isPrerelease;
     return info;
 }
