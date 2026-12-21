@@ -234,7 +234,7 @@ int main(void) {
     failures += !LCUpdaterReplaceSourcesTabShouldApply(YES, YES, NO, YES, 4) ? LCPass(@"replace needs sources found") : LCFail(@"replace needs sources found");
     failures += !LCUpdaterReplaceSourcesTabShouldApply(YES, YES, YES, NO, 4) ? LCPass(@"replace needs tweaks found") : LCFail(@"replace needs tweaks found");
     failures += !LCUpdaterReplaceSourcesTabShouldApply(YES, YES, YES, YES, 3) ? LCPass(@"replace refused 3-tab host") : LCFail(@"replace refused 3-tab host");
-    failures += !LCUpdaterReplaceSourcesTabShouldApply(YES, YES, YES, YES, 2) ? LCFass(@"replace refused 2-tab host") : LCFail(@"replace refused 2-tab host");
+    failures += !LCUpdaterReplaceSourcesTabShouldApply(YES, YES, YES, YES, 2) ? LCPass(@"replace refused 2-tab host") : LCFail(@"replace refused 2-tab host");
     failures += !LCUpdaterReplaceSourcesTabShouldApply(YES, YES, YES, YES, 6) ? LCPass(@"replace refused 6-tab host") : LCFail(@"replace refused 6-tab host");
     // Effective count = host tabs remaining after transform.
     failures += LCUpdaterReplaceSourcesEffectiveHostCount(4, 2) == 2 ? LCPass(@"effective host count pre-transform") : LCFail(@"effective host count pre-transform");
