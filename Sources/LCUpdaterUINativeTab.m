@@ -2572,7 +2572,7 @@ static NSString * const kLCUpdaterNativeTabIdentifier =
         !(_nativeForegroundGuardArmed &&
           [NSDate timeIntervalSinceReferenceDate] <
               _nativeForegroundGuardUntil &&
-          [self isStructurallyValidNativeHost:tabs]) {
+          [self isStructurallyValidNativeHost:tabs])) {
         return nil;
     }
     // Identification no longer gates the setter beyond structure:
@@ -2734,7 +2734,7 @@ static NSString * const kLCUpdaterNativeTabIdentifier =
         !(_nativeForegroundGuardArmed &&
           [NSDate timeIntervalSinceReferenceDate] <
               _nativeForegroundGuardUntil &&
-          [self isStructurallyValidNativeHost:tabs]) {
+          [self isStructurallyValidNativeHost:tabs])) {
         return [self logAugmentedNil:@"single-container"];
     }
     UITabBarController *previousHost = [self actualNativeTabHost];
