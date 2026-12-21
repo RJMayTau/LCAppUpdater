@@ -745,8 +745,7 @@ static NSArray<NSDictionary *> *LCUpdaterDylibAssetsInReleaseJSON(NSDictionary *
         if (!LCUpdaterSelfUpdateCheckShouldStart(
                 force, completion != nil, channelRerun, sinceAttempt)) {
             LCUpdaterSelfUpdateInfo *cached = self.latestInfo;
-            [self->_stateLock unlock];
-        NSArray *blocks = [self->_pending copy];
+            NSArray *blocks = [self->_pending copy];
             [self->_pending removeAllObjects];
             dispatch_async(dispatch_get_main_queue(), ^{
                 for (void (^block)(LCUpdaterSelfUpdateInfo *, NSError *) in blocks) {
@@ -956,6 +955,7 @@ static NSArray<NSDictionary *> *LCUpdaterDylibAssetsInReleaseJSON(NSDictionary *
             // for the full Settings interval.
             LCUpdaterAutoCheckMarkFailed(LCUpdaterAutoCheckLegSelfUpdate);
         }
+        [self->_stateLock unlock];
         NSArray *blocks = [self->_pending copy];
         [self->_pending removeAllObjects];
         dispatch_async(dispatch_get_main_queue(), ^{
