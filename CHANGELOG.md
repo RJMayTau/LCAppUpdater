@@ -20,7 +20,11 @@ Chinese, kept in the language they were originally written in.
   (and long-press tab bar) remain so there is no dead
   end. Native root pages drop the X / title / refresh
   header row (segmented switcher names the page;
-  pull-to-refresh stays).
+  pull-to-refresh stays). Hardening: token/API-key
+  plaintext fallback (Keychain unavailable) is now
+  labelled "Saved (not in Keychain)" in settings instead
+  of silent; host private-selector calls gained
+  exception guards; builds compile with -Wall -Wextra.
 - **1.5.25-beta.11**：去掉悬浮按钮，原生标签页为唯一入口。
   「入口方式」只剩原生标签页 / 替换软件源+隐藏模块（实验）；
   旧悬浮设置自动迁移到原生标签页。替换软件源同时去掉
@@ -28,7 +32,10 @@ Chinese, kept in the language they were originally written in.
   标签）；切回原生标签页恢复软件源和模块，替换失败回退
   普通第五标签。原生注入未显示时保留停靠入口（及长按
   底栏），不留死胡同。原生根页去掉 X / 标题 / 刷新行
-  （段选已标明页面，下拉刷新保留）。
+  （段选已标明页面，下拉刷新保留）。加固：钥匙串不可用时
+  Token/API Key 明文回退在设置里标「已保存（未存入钥匙串）」，
+  不再静默；宿主私有选择器调用加异常守卫；编译开
+  -Wall -Wextra。
 
 - **1.5.25-beta.10** — EN: Native Tab UI rewritten: the
   plugin's inner tab bar is gone in native mode (no double

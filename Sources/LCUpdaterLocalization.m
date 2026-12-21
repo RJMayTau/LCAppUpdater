@@ -909,6 +909,7 @@ static NSDictionary<NSString *, NSString *> *LCUpdaterChineseStrings(void) {
             @"GitHub API rate-limited. Minutes until retry: %ld.": @"GitHub API 限流中。距可重试（分钟）：%ld。",
             @"GitHub API request was denied. Check the token permissions.": @"GitHub API 被拒绝，请检查 Token 权限。",
             @"LiveContainer's signing API raised an exception.": @"LiveContainer 签名接口执行异常。",
+            @"LiveContainer's signing API is unavailable.": @"LiveContainer 签名接口不可用。",
             @"No installable update is available. Check for an update first.": @"没有可安装的新版本。请先检查更新。",
             @"That is not a valid URL.": @"不是有效的 URL。",
             @"The GitHub token is invalid or lacks permission. Use a token with Contents: Read access in Settings.": @"GitHub Token 无效或权限不足。请在设置中更换一个具备 Contents: Read 权限的 Token。",

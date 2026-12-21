@@ -19814,8 +19814,16 @@ static NSArray<NSString *> *LCUpdaterDiagnosticsExactSecrets(void) {
             [self providerDisplayName:LCUpdaterTranslationProvider()];
     } else if (indexPath.row == 1) {
         cell.textLabel.text = @"API Key";
-        cell.detailTextLabel.text = LCUpdaterTranslationAPIKeyRead()
-            ? LCLocalized(@"Saved") : LCLocalized(@"Not configured");
+        BOOL keyFallback = LCUpdaterTranslationAPIKeyRead() &&
+            LCUpdaterTranslationAPIKeyStoredInFallback();
+        cell.detailTextLabel.text = keyFallback
+            ? LCLocalized(@"Saved (not in Keychain)")
+            : (LCUpdaterTranslationAPIKeyRead()
+                   ? LCLocalized(@"Saved")
+                   : LCLocalized(@"Not configured"));
+        if (keyFallback) {
+            cell.detailTextLabel.textColor = [UIColor systemOrangeColor];
+        }
     } else if (indexPath.row == 2) {
         cell.textLabel.text = LCLocalized(@"API Base URL");
         cell.detailTextLabel.text = LCUpdaterTranslationBaseURL()
@@ -24139,6 +24147,8 @@ static NSString * const kLCUpdaterNativeTabIdentifier =
             ((void (*)(id, SEL, id))objc_msgSend)(
                 host, plainSel, tabs);
         }
+    } @catch (__unused NSException *exception) {
+        LCUpdaterLog(@"Native tab setTabs raised; treating as not kept");
     } @finally {
         _nativeTabSuppressReaddDepth--;
     }

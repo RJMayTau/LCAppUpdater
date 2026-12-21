@@ -22,7 +22,22 @@ static id LCCallClass(Class cls, SEL sel) {
     if (!cls || !sel || ![cls respondsToSelector:sel]) {
         return nil;
     }
-    return ((LCIdImp)objc_msgSend)(cls, sel);
+    @try {
+        return ((LCIdImp)objc_msgSend)(cls, sel);
+    } @catch (__unused NSException *exception) {
+        return nil;
+    }
+}
+
+static BOOL LCCallClassBool(Class cls, SEL sel) {
+    if (!cls || !sel || ![cls respondsToSelector:sel]) {
+        return NO;
+    }
+    @try {
+        return ((LCBoolImp)objc_msgSend)(cls, sel);
+    } @catch (__unused NSException *exception) {
+        return NO;
+    }
 }
 
 LCUpdaterSigningReadiness LCUpdaterSigningReadinessForUtils(Class utils, Class shared, SEL *outSelector) {
@@ -82,11 +97,11 @@ BOOL LCUpdaterIsHostUI(void) {
     if (![defaults respondsToSelector:liveSel]) {
         return NO;
     }
-    if (((LCBoolImp)objc_msgSend)(defaults, liveSel)) {
+    if (LCCallClassBool(defaults, liveSel)) {
         return NO;
     }
     SEL sideSel = NSSelectorFromString(@"isSideStore");
-    if ([defaults respondsToSelector:sideSel] && ((LCBoolImp)objc_msgSend)(defaults, sideSel)) {
+    if (LCCallClassBool(defaults, sideSel)) {
         return NO;
     }
     id guest = LCCallClass(defaults, NSSelectorFromString(@"guestAppInfo"));

@@ -64,6 +64,10 @@ NSString * _Nullable LCUpdaterTranslationAPIKeyRead(void);
 /// once a base URL exists.
 void LCUpdaterTranslationAPIKeyWrite(NSString * _Nullable key);
 
+/// YES when the API key sits in plaintext UserDefaults because the
+/// Keychain was unavailable. Surfaced in settings, never silent.
+BOOL LCUpdaterTranslationAPIKeyStoredInFallback(void);
+
 /// Every stored translation key: all four providers, Keychain and
 /// UserDefaults fallback copies, plus legacy single-account
 /// storage. For diagnostics exact-secret removal only; origin

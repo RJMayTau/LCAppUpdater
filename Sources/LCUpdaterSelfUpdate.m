@@ -1570,6 +1570,10 @@ static NSArray<NSDictionary *> *LCUpdaterDylibAssetsInReleaseJSON(NSDictionary *
             completion(NO, LCLocalizedFormat(@"Automatic signing failed. The old plugin was restored. %@", LCUpdaterLocalizedErrorMessage(signError) ?: LCLocalized(@"Check LiveContainer's signing certificate.")), NO);
         });
     };
+    if (!utils || !signSel || ![utils respondsToSelector:signSel]) {
+        signedResult(NO, LCUpdateError(LCLocalized(@"LiveContainer's signing API is unavailable.")));
+        return;
+    }
     @try {
         ((LCSignFilesImp)objc_msgSend)(utils, signSel, @[[NSURL fileURLWithPath:destination]], signedResult);
     } @catch (NSException *exception) {
