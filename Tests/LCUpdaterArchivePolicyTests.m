@@ -1689,7 +1689,8 @@ int main(void) {
     // malformed entries drop, next expiry is the earliest
     // future one, expired detection is exact.
     {
-        NSDictionary *exempt = LCUpdaterArchiveExemptionsByPath(@{
+        NSDictionary<NSString *, NSNumber *> *exempt =
+            LCUpdaterArchiveExemptionsByPath(@{
             @(LCUpdaterArchiveExemptionBackup):
                 [NSSet setWithObjects:@"/a.ipa", @"/b.ipa", nil],
             @(LCUpdaterArchiveExemptionConfirm):
