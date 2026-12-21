@@ -22994,6 +22994,9 @@ typedef NS_ENUM(NSInteger, LCUpdaterSourceManageRow) {
 @property (nonatomic, strong, nullable) NSHashTable<UITabBarController *> *nativeViewScanCandidates;
 @property (nonatomic, assign) NSUInteger nativeTabGiveUpCount;
 @property (nonatomic, assign) NSTimeInterval nativeTabLastStripTime;
+@property (nonatomic, assign) NSTimeInterval nativeTabPresentSince;
+@property (nonatomic, assign) NSTimeInterval lastNativeTabDisabledCheck;
+@property (nonatomic, weak, nullable) UIViewController *lastHostTabController;
 @property (nonatomic, assign) CGSize overlayHostBoundsSize;
 - (LCUpdaterNativeTabViewController *)makeNativeTabContainer;
 - (void)syncNativeTab;
@@ -23022,11 +23025,16 @@ typedef void (*LCUpdaterSetViewControllersImp)(id, SEL, NSArray *);
 typedef void (*LCUpdaterSetViewControllersAnimatedImp)(id, SEL, NSArray *, BOOL);
 static LCUpdaterSetViewControllersImp LCUpdaterOrigSetViewControllers;
 static LCUpdaterSetViewControllersAnimatedImp LCUpdaterOrigSetViewControllersAnimated;
+// Cheap hot-path gate: while Native Tab is off the swizzled
+// setters must not read defaults or walk incoming controllers
+// for every tab bar in the process. syncNativeTab (0.15s tick)
+// keeps this in step with the preference.
+static BOOL LCUpdaterNativeTabSwizzleActive;
 
 static void LCUpdaterSwizzledSetViewControllers(id self, SEL _cmd,
                                                 NSArray *controllers) {
     NSArray *augmented = nil;
-    if ([NSThread isMainThread]) {
+    if (LCUpdaterNativeTabSwizzleActive && [NSThread isMainThread]) {
         @try {
             augmented = [[LCUpdaterUI sharedUI]
                 augmentedNativeTabControllers:controllers
@@ -23042,7 +23050,7 @@ static void LCUpdaterSwizzledSetViewControllersAnimated(id self, SEL _cmd,
                                                         NSArray *controllers,
                                                         BOOL animated) {
     NSArray *augmented = nil;
-    if ([NSThread isMainThread]) {
+    if (LCUpdaterNativeTabSwizzleActive && [NSThread isMainThread]) {
         @try {
             augmented = [[LCUpdaterUI sharedUI]
                 augmentedNativeTabControllers:controllers
@@ -23863,40 +23871,12 @@ static void LCUpdaterInstallNativeTabSwizzle(void) {
         [self removeNativeTabFromHost:_hostTabBarController];
         [self detachNativeTabTapObserver:_hostTabBarController];
     }
-    if (_nativeTabContainer && _nativeTabWasPresent &&
-        tabs == _hostTabBarController) {
-        // Setter re-add = host stripped us; count it so a
-        // rebuild loop trips the breaker instead of fighting
-        // invisibly (sync never sees the strip).
-        NSTimeInterval stripNow =
-            [NSDate timeIntervalSinceReferenceDate];
-        if (!_nativeStripTimes) {
-            _nativeStripTimes = [NSMutableArray array];
-        }
-        _nativeTabLastStripTime = stripNow;
-        [_nativeStripTimes addObject:@(stripNow)];
-        while (_nativeStripTimes.count > 0 &&
-               stripNow -
-                   _nativeStripTimes.firstObject.doubleValue > 10.0) {
-            [_nativeStripTimes removeObjectAtIndex:0];
-        }
-        if (LCUpdaterNativeTabStripBreakerTripped(_nativeStripTimes,
-                                                  stripNow)) {
-            _nativeTabGivenUp = YES;
-            _nativeTabGiveUpCount++;
-            _nativeTabGivenUpUntil = stripNow +
-                LCUpdaterNativeTabBreakerRetryDelay(
-                    _nativeTabGiveUpCount);
-            LCUpdaterLog(@"Native tab breaker tripped in setter, "
-                         @"retry in %.0fs",
-                         _nativeTabGivenUpUntil - stripNow);
-            // This strip is already counted; clear wasPresent so
-            // sync does not count the same strip a second time.
-            // nil = caller falls back to the incoming array.
-            _nativeTabWasPresent = NO;
-            return nil;
-        }
-    }
+    // A setter call we successfully augment is NOT a strip: the
+    // tab lands in the same array the host is installing, so the
+    // user never sees it vanish. Counting host rebuilds here
+    // (Doubao N1) trips the breaker on normal SwiftUI refreshes
+    // and removes a working tab. The breaker only counts strips
+    // syncNativeTab actually observes (tab missing at tick time).
     BOOL freshContainer = !_nativeTabContainer;
     if (freshContainer) {
         _nativeTabContainer = [self makeNativeTabContainer];
@@ -23997,7 +23977,26 @@ static void LCUpdaterInstallNativeTabSwizzle(void) {
     _nativeTabGivenUp = NO;
     _nativeTabGivenUpUntil = 0;
     _nativeTabGiveUpCount = 0;
+    _nativeTabLastStripTime = 0;
+    _nativeTabPresentSince = 0;
     [_nativeStripTimes removeAllObjects];
+}
+
+/// Previous host tab to reselect: identity first (weak ref,
+/// still in the bar), index only as fallback when the recorded
+/// controller is gone — index alone selects the wrong tab after
+/// the host adds/removes tabs (Doubao N5).
+- (UIViewController *)nativeTabRestoreControllerIn:
+    (NSArray<UIViewController *> *)controllers {
+    if (_lastHostTabController &&
+        [controllers containsObject:_lastHostTabController]) {
+        return _lastHostTabController;
+    }
+    if (controllers.count == 0) {
+        return nil;
+    }
+    return controllers[LCUpdaterNativeTabRestoreIndex(
+        _lastHostTabIndex, controllers.count)];
 }
 
 - (void)switchHostTabAwayFromNativeTabForInstall {
@@ -24013,9 +24012,8 @@ static void LCUpdaterInstallNativeTabSwizzle(void) {
         [host.viewControllers mutableCopy];
     [controllers removeObject:_nativeTabContainer];
     if (controllers.count > 0) {
-        NSUInteger restore = LCUpdaterNativeTabRestoreIndex(
-            _lastHostTabIndex, controllers.count);
-        host.selectedViewController = controllers[restore];
+        host.selectedViewController =
+            [self nativeTabRestoreControllerIn:controllers];
     }
 }
 
@@ -24120,7 +24118,12 @@ static void LCUpdaterInstallNativeTabSwizzle(void) {
         CGFloat bestDistance = CGFLOAT_MAX;
         for (NSUInteger i = 0; i < buttons.count; i++) {
             CGFloat distance = fabs(CGRectGetMidX(buttons[i].frame) - x);
-            if (distance < bestDistance) {
+            // Inside the button's frame only: nearest-center
+            // alone misfires on taps just outside the bar's
+            // inset buttons (adjacent host tab boundary).
+            if (x >= CGRectGetMinX(buttons[i].frame) &&
+                x <= CGRectGetMaxX(buttons[i].frame) &&
+                distance < bestDistance) {
                 bestDistance = distance;
                 segment = (NSInteger)i;
             }
@@ -24209,9 +24212,8 @@ static void LCUpdaterInstallNativeTabSwizzle(void) {
     if (wasSelected && controllers.count > 0) {
         // Select the previous host tab before removing ours so the
         // host never sits on a vanished selection.
-        NSUInteger restore = LCUpdaterNativeTabRestoreIndex(
-            _lastHostTabIndex, controllers.count);
-        tabs.selectedViewController = controllers[restore];
+        tabs.selectedViewController =
+            [self nativeTabRestoreControllerIn:controllers];
     }
     _nativeTabSuppressReadd = YES;
     @try {
@@ -24232,7 +24234,22 @@ static void LCUpdaterInstallNativeTabSwizzle(void) {
     }
     _nativeSyncInProgress = YES;
     @try {
+        // Disabled steady state: preference re-read at 1Hz is
+        // enough (toggle flip also calls reloadOverlayPreference
+        // -> sync, but that path must not be throttled away, so
+        // only throttle when nothing is installed to clean up
+        // and the swizzle gate is already off; a flip ON is
+        // picked up within a second, flip OFF has a container).
+        NSTimeInterval syncNow =
+            [NSDate timeIntervalSinceReferenceDate];
+        if (!LCUpdaterNativeTabSwizzleActive &&
+            !_nativeTabContainer && !_hostTabBarController &&
+            syncNow - _lastNativeTabDisabledCheck < 1.0) {
+            return;
+        }
+        _lastNativeTabDisabledCheck = syncNow;
         BOOL enabled = LCUpdaterNativeTabEnabled();
+        LCUpdaterNativeTabSwizzleActive = enabled;
         if (!enabled) {
             // Toggle off (or never on): full cleanup, and forget
             // any strip-breaker give-up so re-enabling retries.
@@ -24273,10 +24290,23 @@ static void LCUpdaterInstallNativeTabSwizzle(void) {
         _hostTabBarController = tabs;
         BOOL present = _nativeTabContainer &&
             [tabs.viewControllers containsObject:_nativeTabContainer];
-        if (present && _nativeTabGiveUpCount > 0 &&
-            [NSDate timeIntervalSinceReferenceDate] -
-                _nativeTabLastStripTime > 60.0) {
-            _nativeTabGiveUpCount = 0; // stable again: reset backoff
+        NSTimeInterval presentNow =
+            [NSDate timeIntervalSinceReferenceDate];
+        if (present) {
+            if (_nativeTabPresentSince == 0) {
+                _nativeTabPresentSince = presentNow;
+            } else if (presentNow - _nativeTabPresentSince > 60.0 &&
+                       (_nativeTabGiveUpCount > 0 ||
+                        _nativeStripTimes.count > 0)) {
+                // Continuously present for 60s (not merely 60s
+                // since the last strip, which a cooldown or a
+                // guest-app detour would satisfy on the first
+                // tick back): backoff and strip history reset.
+                _nativeTabGiveUpCount = 0;
+                [_nativeStripTimes removeAllObjects];
+            }
+        } else {
+            _nativeTabPresentSince = 0;
         }
         if (!present && _nativeTabWasPresent && _nativeTabContainer &&
             tabs.viewControllers.count < 5) {
@@ -24389,6 +24419,7 @@ static void LCUpdaterInstallNativeTabSwizzle(void) {
         _nativePreparedForSelection = NO;
         if (tabs.selectedViewController) {
             _lastHostTabIndex = tabs.selectedIndex;
+            _lastHostTabController = tabs.selectedViewController;
         }
         if (tabs.presentedViewController ||
             _nativeTabContainer.presentedViewController ||
@@ -24457,9 +24488,8 @@ static void LCUpdaterInstallNativeTabSwizzle(void) {
             [actualHost.viewControllers mutableCopy];
         [hostControllers removeObject:_nativeTabContainer];
         if (hostControllers.count > 0) {
-            NSUInteger restore = LCUpdaterNativeTabRestoreIndex(
-                _lastHostTabIndex, hostControllers.count);
-            actualHost.selectedViewController = hostControllers[restore];
+            actualHost.selectedViewController =
+                [self nativeTabRestoreControllerIn:hostControllers];
         }
         return;
     }

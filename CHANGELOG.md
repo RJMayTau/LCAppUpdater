@@ -16,7 +16,12 @@ Chinese, kept in the language they were originally written in.
   SwiftUI tab titles are unreadable. Throttled diagnostics now
   log candidate counts, known-title counts, tab counts and
   tab-bar item titles so a remaining failure is diagnosable
-  from the exported log. Strip breaker is 8 strips/10s. Device verification pending.
+  from the exported log. Strip breaker is 8 strips/10s and
+  counts only strips observed missing at tick time — a host
+  rebuild the setter successfully augments is not a strip;
+  backoff resets after 60s continuously present. The setter
+  swizzle is gated off while Native Tab is disabled.
+  Device verification pending.
 - **1.5.25-beta.8**：beta.7 真机仍无第五个标签后，扩大原生
   标签宿主识别：候选也经视图层级（tab bar 响应链）与当前
   hosting controller 查找；结构合法的 2-4 标签宿主栏即使
