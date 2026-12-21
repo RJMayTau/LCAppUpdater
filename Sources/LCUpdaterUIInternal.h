@@ -336,3 +336,33 @@ void LCUpdaterOpenSourceManagement(UITabBarController *tabs);
 void LCUpdaterOpenSourceDetail(UITabBarController *tabs, LCSourceStatus *status);
 
 LCGitHubRepo *LCUpdaterRepoForStatus(LCSourceStatus *status);
+
+@interface LCUpdaterBrowseViewController : UIViewController <UISearchResultsUpdating, UISearchBarDelegate, UISearchControllerDelegate,
+    UITableViewDataSource, UITableViewDelegate,
+    UICollectionViewDataSource, UICollectionViewDelegateFlowLayout>
+@end
+
+@interface LCUpdaterDockButton : UIButton
+@end
+
+UIViewController *LCUpdaterFindSelectedHostingController(UIViewController *controller,
+                                                                 BOOL *outPushedDetail);
+BOOL LCUpdaterHostTitleIsAppList(NSString *title);
+BOOL LCUpdaterHostTitleIsSources(NSString *title);
+BOOL LCUpdaterHostTitleIsTweaks(NSString *title);
+BOOL LCUpdaterHostTitleMatches(NSString *title, NSString *key, NSString *fallback);
+@interface LCUpdaterInstalledViewController : UIViewController <UISearchResultsUpdating, UISearchBarDelegate, UISearchControllerDelegate,
+    UITableViewDataSource, UITableViewDelegate,
+    UICollectionViewDataSource, UICollectionViewDelegateFlowLayout>
+/// Entry: land on the Updates filter when updates exist.
+- (void)showUpdatesFilter;
+@end
+
+@interface LCUpdaterOnboardingViewController : UIViewController
+@property (nonatomic, copy, nullable) void (^onFinish)(BOOL goToSources);
+@end
+
+void LCUpdaterRegisterPendingDownloadOutcomes(void);
+@interface LCUpdaterTokenViewController : UITableViewController <UIDocumentPickerDelegate>
+@end
+
