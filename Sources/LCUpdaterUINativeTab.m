@@ -278,6 +278,7 @@ static void *LCUpdaterPluginTabsKVOContext =
 @property (nonatomic, assign) NSInteger lastHostTabIndex;
 @property (nonatomic, assign) BOOL nativeSelectionDesired;
 @property (nonatomic, assign) BOOL nativeWasSelectedAtBackground;
+@property (nonatomic, assign) BOOL nativeForegroundGuardArmed;
 @property (nonatomic, assign) NSTimeInterval nativeForegroundGuardUntil;
 @property (nonatomic, assign) NSTimeInterval nativeTabTapTime;
 @property (nonatomic, assign) BOOL nativeSyncInProgress;
@@ -1038,6 +1039,11 @@ static void LCUpdaterInstallNativeTabSwizzle(void) {
     // tab synchronously in the setter, before any flash frame.
     // Continuous for 1s (multiple writes); a real user tap on
     // another segment cancels (tap observer).
+    // Armed is independent of nativeWasSelectedAtBackground:
+    // DidBecomeActive clears the background record right after
+    // re-arming, and the guard must survive that (beta.16
+    // self-defeat: guard required the cleared flag).
+    _nativeForegroundGuardArmed = YES;
     _nativeForegroundGuardUntil =
         [NSDate timeIntervalSinceReferenceDate] + 1.0;
     _nativeSelectionDesired = YES;
@@ -1086,7 +1092,7 @@ static void LCUpdaterInstallNativeTabSwizzle(void) {
 }
 
 - (BOOL)nativeForegroundGuardActiveForHost:(UITabBarController *)host {
-    return _nativeWasSelectedAtBackground && host &&
+    return _nativeForegroundGuardArmed && host &&
         [NSDate timeIntervalSinceReferenceDate] <
             _nativeForegroundGuardUntil &&
         host == [self actualNativeTabHost] &&
@@ -1131,6 +1137,8 @@ static void LCUpdaterInstallNativeTabSwizzle(void) {
     return _nativeTabContainer;
 }
 - (void)applicationDidEnterBackground {
+    _nativeForegroundGuardArmed = NO;
+    _nativeForegroundGuardUntil = 0;
     UITabBarController *host = [self actualNativeTabHost];
     id ours = host ? [self ourNativeUITabInTabs:
         [self nativeTabsOfHost:host]] : nil;
@@ -3021,6 +3029,7 @@ static NSString * const kLCUpdaterNativeTabIdentifier =
     if (!_nativeSelectionDesired) {
         _nativeTabTapTime = 0;
         _nativeWasSelectedAtBackground = NO;
+        _nativeForegroundGuardArmed = NO;
         _nativeForegroundGuardUntil = 0;
     }
     if (_nativeSelectionDesired) {
@@ -3864,7 +3873,14 @@ static NSString * const kLCUpdaterNativeTabIdentifier =
         }
         NSTimeInterval desireAge =
             [NSDate timeIntervalSinceReferenceDate] - _nativeTabTapTime;
-        if (LCUpdaterNativeTabShouldReassertSelection(
+        if (_badgeRefreshPending) {
+            // Install handoff owns the host selection (Apps /
+            // install UI); never pull back to Update behind it.
+            // Desire is dropped, not deferred: after the install
+            // lands the user stays where LiveContainer put them.
+            _nativeSelectionDesired = NO;
+            _nativeTabTapTime = 0;
+        } else if (LCUpdaterNativeTabShouldReassertSelection(
                 enabled, present, _nativeSelectionDesired, NO, desireAge)) {
             if (ourTab) {
                 [self setSelectedNativeTab:ourTab forHost:tabs];

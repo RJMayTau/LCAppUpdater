@@ -8,6 +8,19 @@ Chinese, kept in the language they were originally written in.
 
 ## Unreleased
 
+- **1.5.25-beta.17** — EN: Foreground selection guard no
+  longer self-defeats: it uses its own armed flag instead
+  of the background record that DidBecomeActive clears, so
+  setter-level interception stays live for the whole 1s
+  window after activation. Sync re-assert also stands down
+  during install handoff (badge poll pending) instead of
+  pulling selection back to Update over the install UI.
+- **1.5.25-beta.17**：回前台选中保护不再自毁：改用独立
+  armed 标志，不再依赖 DidBecomeActive 会清掉的后台记录，
+  激活后整个 1 秒窗口内 setter 级拦截持续有效。安装交接
+  期间（badge 轮询中）sync 也不再把选中拉回 Update 压住
+  安装界面。
+
 - **1.5.25-beta.16** — EN: Sheets presented from inside the
   native Update tab (download card, install confirm, Add
   Source) no longer clear selection protection: internal
