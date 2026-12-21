@@ -8,6 +8,7 @@ NS_ASSUME_NONNULL_BEGIN
 FOUNDATION_EXPORT NSString * const LCUpdaterFloatingPageModeDefaultsKey;
 FOUNDATION_EXPORT NSString * const LCUpdaterNativeTabDefaultsKey;
 FOUNDATION_EXPORT NSString * const LCUpdaterReplaceSourcesTabDefaultsKey;
+FOUNDATION_EXPORT NSString * const LCUpdaterEntryModeDefaultsKey;
 
 typedef NS_ENUM(NSInteger, LCUpdaterFloatingPageMode) {
     LCUpdaterFloatingPageModeAppsOnly = 0,
@@ -44,6 +45,31 @@ FOUNDATION_EXPORT BOOL LCUpdaterFloatingPageShouldShow(
 /// floating button remains the primary entry until the user opts in.
 FOUNDATION_EXPORT BOOL LCUpdaterNativeTabEnabledFromStoredValue(
     id _Nullable stored);
+
+/// Entry mode: exactly one primary entry. Floating button,
+/// Native Tab (fifth tab), or Replace Sources (experimental,
+/// Update in the Sources slot). Mutually exclusive by design;
+/// the legacy Native/Replace bools are derived from this.
+typedef NS_ENUM(NSInteger, LCUpdaterEntryMode) {
+    LCUpdaterEntryModeFloating = 0,
+    LCUpdaterEntryModeNativeTab,
+    LCUpdaterEntryModeReplaceSources
+};
+
+/// Parse stored entry mode, migrating legacy bools when the
+/// stored value is missing/unknown: Native+Replace ->
+/// ReplaceSources, Native alone -> NativeTab, else Floating
+/// (Replace alone was ineffective without Native).
+FOUNDATION_EXPORT LCUpdaterEntryMode LCUpdaterEntryModeFromStoredValue(
+    id _Nullable stored,
+    BOOL legacyNativeTab,
+    BOOL legacyReplaceSources);
+
+/// Canonical stored value ("floating" / "nativeTab" /
+/// "replaceSources"). Unknown enum values normalize to
+/// "floating".
+FOUNDATION_EXPORT NSString *LCUpdaterEntryModeStoredValue(
+    LCUpdaterEntryMode mode);
 
 /// Experimental: replace LiveContainer's Sources tab with the
 /// Update tab (4 tabs total) instead of appending a fifth.

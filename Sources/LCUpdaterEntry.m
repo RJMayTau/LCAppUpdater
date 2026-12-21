@@ -58,26 +58,61 @@ void LCUpdaterFloatingPageModeSet(LCUpdaterFloatingPageMode mode) {
                                               forKey:LCUpdaterFloatingPageModeDefaultsKey];
 }
 
+LCUpdaterEntryMode LCUpdaterEntryModeGet(void) {
+    NSUserDefaults *defaults = [NSUserDefaults standardUserDefaults];
+    id stored = [defaults objectForKey:LCUpdaterEntryModeDefaultsKey];
+    BOOL legacyNative = LCUpdaterNativeTabEnabledFromStoredValue(
+        [defaults objectForKey:LCUpdaterNativeTabDefaultsKey]);
+    BOOL legacyReplace =
+        LCUpdaterReplaceSourcesTabEnabledFromStoredValue(
+            [defaults objectForKey:
+                LCUpdaterReplaceSourcesTabDefaultsKey]);
+    LCUpdaterEntryMode mode = LCUpdaterEntryModeFromStoredValue(
+        stored, legacyNative, legacyReplace);
+    if (![stored isKindOfClass:[NSString class]] ||
+        ![stored isEqualToString:
+            LCUpdaterEntryModeStoredValue(mode)]) {
+        // Migration / normalization: persist once, sync legacy.
+        LCUpdaterEntryModeSet(mode);
+    }
+    return mode;
+}
+
+void LCUpdaterEntryModeSet(LCUpdaterEntryMode mode) {
+    NSUserDefaults *defaults = [NSUserDefaults standardUserDefaults];
+    [defaults setObject:LCUpdaterEntryModeStoredValue(mode)
+                 forKey:LCUpdaterEntryModeDefaultsKey];
+    [defaults setBool:mode != LCUpdaterEntryModeFloating
+               forKey:LCUpdaterNativeTabDefaultsKey];
+    [defaults setBool:mode == LCUpdaterEntryModeReplaceSources
+               forKey:LCUpdaterReplaceSourcesTabDefaultsKey];
+}
+
 BOOL LCUpdaterNativeTabEnabled(void) {
-    id stored = [[NSUserDefaults standardUserDefaults]
-        objectForKey:LCUpdaterNativeTabDefaultsKey];
-    return LCUpdaterNativeTabEnabledFromStoredValue(stored);
+    return LCUpdaterEntryModeGet() != LCUpdaterEntryModeFloating;
 }
 
 void LCUpdaterSetNativeTabEnabled(BOOL enabled) {
-    [[NSUserDefaults standardUserDefaults] setBool:enabled
-                                            forKey:LCUpdaterNativeTabDefaultsKey];
+    if (!enabled) {
+        LCUpdaterEntryModeSet(LCUpdaterEntryModeFloating);
+    } else if (LCUpdaterEntryModeGet() ==
+               LCUpdaterEntryModeFloating) {
+        LCUpdaterEntryModeSet(LCUpdaterEntryModeNativeTab);
+    }
 }
 
 BOOL LCUpdaterReplaceSourcesTabEnabled(void) {
-    id stored = [[NSUserDefaults standardUserDefaults]
-        objectForKey:LCUpdaterReplaceSourcesTabDefaultsKey];
-    return LCUpdaterReplaceSourcesTabEnabledFromStoredValue(stored);
+    return LCUpdaterEntryModeGet() ==
+        LCUpdaterEntryModeReplaceSources;
 }
 
 void LCUpdaterSetReplaceSourcesTabEnabled(BOOL enabled) {
-    [[NSUserDefaults standardUserDefaults] setBool:enabled
-        forKey:LCUpdaterReplaceSourcesTabDefaultsKey];
+    if (enabled) {
+        LCUpdaterEntryModeSet(LCUpdaterEntryModeReplaceSources);
+    } else if (LCUpdaterEntryModeGet() ==
+               LCUpdaterEntryModeReplaceSources) {
+        LCUpdaterEntryModeSet(LCUpdaterEntryModeNativeTab);
+    }
 }
 
 void LCUpdaterRemoveLegacyEntryApp(void) {

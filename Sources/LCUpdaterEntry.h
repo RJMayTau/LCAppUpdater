@@ -34,6 +34,11 @@ void LCUpdaterSetNativeTabEnabled(BOOL enabled);
 /// effective while Native Tab is on).
 BOOL LCUpdaterReplaceSourcesTabEnabled(void);
 void LCUpdaterSetReplaceSourcesTabEnabled(BOOL enabled);
+/// Primary entry mode (mutually exclusive). Getter migrates
+/// legacy Native/Replace bools on first read; setter keeps
+/// the legacy bools in sync for backup compatibility.
+LCUpdaterEntryMode LCUpdaterEntryModeGet(void);
+void LCUpdaterEntryModeSet(LCUpdaterEntryMode mode);
 
 /// Diagnostic state for the long-press fallback entry (Settings shows this).
 /// tabBarFound = a real UITabBar was found and got a recognizer; windowAttached

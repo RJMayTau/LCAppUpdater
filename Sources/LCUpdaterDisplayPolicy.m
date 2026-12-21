@@ -6,6 +6,7 @@
 NSString * const LCUpdaterFloatingPageModeDefaultsKey = @"LCAppUpdaterFloatingPageMode";
 NSString * const LCUpdaterNativeTabDefaultsKey = @"LCAppUpdaterNativeTab";
 NSString * const LCUpdaterReplaceSourcesTabDefaultsKey = @"LCAppUpdaterReplaceSourcesTab";
+NSString * const LCUpdaterEntryModeDefaultsKey = @"LCAppUpdaterEntryMode";
 static NSString * const kLCUpdaterFloatingPageApps = @"apps";
 static NSString * const kLCUpdaterFloatingPageSources = @"sources";
 static NSString * const kLCUpdaterFloatingPageBoth = @"both";
@@ -57,6 +58,38 @@ BOOL LCUpdaterFloatingPageShouldShow(LCUpdaterFloatingPageMode mode,
 
 BOOL LCUpdaterNativeTabEnabledFromStoredValue(id stored) {
     return [stored isKindOfClass:[NSNumber class]] && [stored boolValue];
+}
+
+LCUpdaterEntryMode LCUpdaterEntryModeFromStoredValue(
+    id stored, BOOL legacyNativeTab, BOOL legacyReplaceSources) {
+    if ([stored isKindOfClass:[NSString class]]) {
+        if ([stored isEqualToString:@"nativeTab"]) {
+            return LCUpdaterEntryModeNativeTab;
+        }
+        if ([stored isEqualToString:@"replaceSources"]) {
+            return LCUpdaterEntryModeReplaceSources;
+        }
+        if ([stored isEqualToString:@"floating"]) {
+            return LCUpdaterEntryModeFloating;
+        }
+    }
+    if (legacyNativeTab && legacyReplaceSources) {
+        return LCUpdaterEntryModeReplaceSources;
+    }
+    if (legacyNativeTab) {
+        return LCUpdaterEntryModeNativeTab;
+    }
+    return LCUpdaterEntryModeFloating;
+}
+
+NSString *LCUpdaterEntryModeStoredValue(LCUpdaterEntryMode mode) {
+    if (mode == LCUpdaterEntryModeNativeTab) {
+        return @"nativeTab";
+    }
+    if (mode == LCUpdaterEntryModeReplaceSources) {
+        return @"replaceSources";
+    }
+    return @"floating";
 }
 
 BOOL LCUpdaterReplaceSourcesTabEnabledFromStoredValue(id stored) {
