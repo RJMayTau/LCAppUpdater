@@ -8,6 +8,24 @@ Chinese, kept in the language they were originally written in.
 
 ## Unreleased
 
+- **1.5.25-beta.13** — EN: Native mode pages now live in a
+  plain page container (only the selected page's view is in
+  the hierarchy; the nested hidden-bar tab controller ghosted
+  stale pages on foreground return and segment switch).
+  Collapsing-header backdrop is solid grouped color instead
+  of blur material (no stale blur snapshot, no gray band
+  split from the page in dark mode). Tweaks "+" moved into
+  the segmented-switcher row. Foreground return no longer
+  flashes the Apps page: host selection resets during the
+  foreground guard window are redirected to the Update tab
+  synchronously.
+- **1.5.25-beta.13**：原生模式页面改普通页面容器（只有
+  选中页视图在层级里；嵌套隐藏底栏的 tab controller
+  会在回前台/切页时残影）。折叠头背板改实色分组背景
+  （无模糊快照残影，深色下不再与页面背景割裂）。
+  Tweaks「+」移到段选行。回前台不再闪 Apps 页：前台
+  保护窗口内宿主选中重置同步重定向回 Update 标签。
+
 - **1.5.25-beta.12** — EN: UI ghosting fixes from device
   videos: blur backdrop behind the collapsing pill header
   (content no longer shows through the gaps), opaque

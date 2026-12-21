@@ -259,12 +259,12 @@ static UIViewController *LCUpdaterPluginPresentableController(UIViewController *
     if (!preferred) {
         return nil;
     }
-    UIViewController *root = preferred.tabBarController ?: preferred.navigationController ?: preferred;
+    UIViewController *root = (UIViewController *)LCUpdaterPluginContainer(preferred) ?: preferred.navigationController ?: preferred;
     if (!root.isViewLoaded || !root.view.window) {
         return nil;
     }
-    if ([root isKindOfClass:[UITabBarController class]]) {
-        UIViewController *selected = ((UITabBarController *)root).selectedViewController;
+    if ([root conformsToProtocol:@protocol(LCUpdaterPageContainer)]) {
+        UIViewController *selected = ((id<LCUpdaterPageContainer>)root).selectedViewController;
         UINavigationController *nav = [selected isKindOfClass:[UINavigationController class]]
             ? (UINavigationController *)selected
             : selected.navigationController;

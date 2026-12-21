@@ -641,7 +641,7 @@ static NSString *LCUpdaterBrowseEntryStableKey(LCSourceApp *app) {
     CGFloat width = MAX(self.view.bounds.size.width, 1.0);
     __weak typeof(self) weakSelf = self;
     UIView *header = LCMakeTabHeader(width, _snapshot, _displayMap,
-        ^(LCSourceStatus *status) { LCUpdaterOpenSourceDetail(weakSelf.tabBarController, status); },
+        ^(LCSourceStatus *status) { LCUpdaterOpenSourceDetail(LCUpdaterPluginContainer(weakSelf), status); },
         NO);
     if (!header) {
         _headerContainer.hidden = YES;
@@ -1630,7 +1630,7 @@ measuredSourceHeadsForCurrentSurfacesWithViewport:(CGFloat)viewport {
                         if (controller) {
                             LCUpdaterLightHaptic();
                             LCUpdaterOpenTweakGitHubImport(
-                                controller.tabBarController, repo);
+                                LCUpdaterPluginContainer(controller), repo);
                         }
                     }];
             }
@@ -2235,7 +2235,7 @@ LCUpdaterDetectSourcesInText(NSString *text) {
                           style:UIAlertActionStyleDefault
                         handler:^(__unused UIAlertAction *action) {
                 LCUpdaterAddSourceViewController *host = weakSelf;
-                UITabBarController *tabs = host.hostTabs;
+                id<LCUpdaterPageContainer> tabs = host.hostTabs;
                 [host dismissViewControllerAnimated:YES completion:^{
                     LCUpdaterOpenTweakGitHubImport(tabs, repo);
                 }];
@@ -2279,7 +2279,7 @@ LCUpdaterDetectSourcesInText(NSString *text) {
                       style:UIAlertActionStyleDefault
                     handler:^(__unused UIAlertAction *action) {
             LCUpdaterAddSourceViewController *controller = weakSelf;
-            UITabBarController *tabs = controller.hostTabs;
+            id<LCUpdaterPageContainer> tabs = controller.hostTabs;
             [controller dismissViewControllerAnimated:YES completion:^{
                 LCUpdaterOpenTweakGitHubImport(tabs, repo);
             }];
@@ -2338,9 +2338,7 @@ void LCUpdaterPresentAddSource(UIViewController *host) {
     }
     LCUpdaterAddSourceViewController *page =
         [[LCUpdaterAddSourceViewController alloc] init];
-    page.hostTabs = host.tabBarController ?:
-        ([host isKindOfClass:[UITabBarController class]]
-             ? (UITabBarController *)host : nil);
+    page.hostTabs = LCUpdaterPluginContainer(host);
     UINavigationController *nav =
         [[UINavigationController alloc] initWithRootViewController:page];
     nav.modalPresentationStyle = UIModalPresentationPageSheet;

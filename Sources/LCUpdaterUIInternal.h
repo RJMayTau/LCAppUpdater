@@ -118,6 +118,9 @@ extern const CGFloat kCurrentBadgeHeight;
 /// or run detection/routing for an already-entered one. The
 /// Tweaks + menu, the Add Source sheet, and the Import-as-Tweak
 /// actions all lead here, so there is one flow to learn.
+/// Root "+" menu; native container puts the button in the
+/// segmented-switcher row (beta.13), modal uses nav bar item.
+@property (nonatomic, readonly, nullable) UIMenu *plusMenu;
 - (void)importFromGitHubTapped;
 - (void)importFromGitHubRepo:(NSString *)repo;
 @end
@@ -230,7 +233,22 @@ void LCUpdaterPresentResultWithHandlers(UIViewController *host,
                                                void (^onDrop)(void));
 NSString *LCUpdaterTweakSourceDescription(LCUpdaterTweakSource *source);
 UIImage *LCUpdaterTweakSymbol(LCUpdaterTweakItem *item);
-void LCUpdaterOpenTweakGitHubImport(UITabBarController *tabs,
+/// Plugin page container: modal sheet uses UITabBarController,
+/// native tab uses LCUpdaterPageContainerViewController (plain
+/// container, only the selected page's view is in the hierarchy —
+/// a nested UITabBarController with hidden bar ghosted stale
+/// pages on foreground return / segment switch, beta.12 video).
+@protocol LCUpdaterPageContainer <NSObject>
+@property (nonatomic, assign) NSUInteger selectedIndex;
+@property (nonatomic, strong, nullable) NSArray<UIViewController *> *viewControllers;
+@property (nonatomic, readonly, nullable) UIViewController *selectedViewController;
+@end
+@interface LCUpdaterPageContainerViewController : UIViewController <LCUpdaterPageContainer>
+@end
+/// Nearest plugin page container above controller (modal tab
+/// controller or native page container), never the host's.
+id<LCUpdaterPageContainer> LCUpdaterPluginContainer(UIViewController *controller);
+void LCUpdaterOpenTweakGitHubImport(id<LCUpdaterPageContainer> tabs,
                                            NSString * _Nullable repo);
 NSArray<LCUpdaterTweakItem *> *LCUpdaterAllTweakItemsOnDisk(void);
 
@@ -405,8 +423,8 @@ extern NSString * const kLCUpdaterSourceDetailSortKey;
 
 extern NSString * const LCUpdaterSnapshotDidRefreshNotification;
 
-void LCUpdaterOpenSourceManagement(UITabBarController *tabs);
-void LCUpdaterOpenSourceDetail(UITabBarController *tabs, LCSourceStatus *status);
+void LCUpdaterOpenSourceManagement(id<LCUpdaterPageContainer> tabs);
+void LCUpdaterOpenSourceDetail(id<LCUpdaterPageContainer> tabs, LCSourceStatus *status);
 
 LCGitHubRepo *LCUpdaterRepoForStatus(LCSourceStatus *status);
 
@@ -664,5 +682,5 @@ extern const CGFloat kAppIconSize;
 /// time: routing a tweak repo dismisses the sheet and opens
 /// the unified import on the Tweaks tab, and a dismissed sheet
 /// can no longer reach the tabs through its presenter chain.
-@property (nonatomic, weak, nullable) UITabBarController *hostTabs;
+@property (nonatomic, weak, nullable) id<LCUpdaterPageContainer> hostTabs;
 @end

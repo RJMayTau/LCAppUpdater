@@ -34,8 +34,78 @@ typedef NS_ENUM(NSInteger, LCUpdaterReplacedHostTabKind) {
 /// controller already insets this view / propagates the bottom
 /// safe area, and the plugin tab bar then sits above the native
 /// one instead of overlapping it.
+/// Plain page container for native mode. Only the selected
+/// page is a child with its view in the hierarchy; switching
+/// removes the old page entirely. A nested UITabBarController
+/// with a hidden bar (beta.10-12) kept stale page layers that
+/// ghosted on foreground return and segment switch.
+@implementation LCUpdaterPageContainerViewController {
+    NSArray<UIViewController *> *_pages;
+    NSUInteger _selectedIndex;
+}
+- (void)viewDidLoad {
+    [super viewDidLoad];
+    self.view.backgroundColor = [UIColor systemGroupedBackgroundColor];
+    self.view.opaque = YES;
+    [self installSelectedPage];
+}
+- (NSArray<UIViewController *> *)viewControllers { return _pages; }
+- (void)setViewControllers:(NSArray<UIViewController *> *)pages {
+    UIViewController *old = self.selectedViewController;
+    if (old) {
+        [old willMoveToParentViewController:nil];
+        [old.view removeFromSuperview];
+        [old removeFromParentViewController];
+    }
+    _pages = [pages copy];
+    if (_selectedIndex >= _pages.count) { _selectedIndex = 0; }
+    if (self.isViewLoaded) { [self installSelectedPage]; }
+}
+- (NSUInteger)selectedIndex { return _selectedIndex; }
+- (UIViewController *)selectedViewController {
+    return _selectedIndex < _pages.count ? _pages[_selectedIndex] : nil;
+}
+- (void)setSelectedIndex:(NSUInteger)index {
+    if (index >= _pages.count || index == _selectedIndex) {
+        if (index == _selectedIndex && self.isViewLoaded &&
+            self.selectedViewController.view.superview != self.view) {
+            [self installSelectedPage];
+        }
+        return;
+    }
+    UIViewController *old = self.selectedViewController;
+    [self willChangeValueForKey:@"selectedIndex"];
+    _selectedIndex = index;
+    [self didChangeValueForKey:@"selectedIndex"];
+    if (!self.isViewLoaded) { return; }
+    if (old) {
+        [old willMoveToParentViewController:nil];
+        [old.view removeFromSuperview];
+        [old removeFromParentViewController];
+    }
+    [self installSelectedPage];
+}
+- (void)installSelectedPage {
+    UIViewController *page = self.selectedViewController;
+    if (!page || page.parentViewController == self) { return; }
+    [self addChildViewController:page];
+    page.view.translatesAutoresizingMaskIntoConstraints = NO;
+    [self.view addSubview:page.view];
+    [NSLayoutConstraint activateConstraints:@[
+        [page.view.topAnchor constraintEqualToAnchor:self.view.topAnchor],
+        [page.view.leadingAnchor constraintEqualToAnchor:self.view.leadingAnchor],
+        [page.view.trailingAnchor constraintEqualToAnchor:self.view.trailingAnchor],
+        [page.view.bottomAnchor constraintEqualToAnchor:self.view.bottomAnchor],
+    ]];
+    [page didMoveToParentViewController:self];
+}
+@end
+
 @interface LCUpdaterNativeTabViewController : UIViewController
-@property (nonatomic, strong, nullable) UITabBarController *pluginTabs;
+@property (nonatomic, strong, nullable) LCUpdaterPageContainerViewController *pluginTabs;
+@property (nonatomic, strong, nullable) UIButton *tweaksPlusButton;
+@property (nonatomic, strong, nullable) NSLayoutConstraint *switcherTrailingFull;
+@property (nonatomic, strong, nullable) NSLayoutConstraint *switcherTrailingPlus;
 @property (nonatomic, strong, nullable) UISegmentedControl *pageSwitcher;
 @property (nonatomic, assign) NSUInteger initialInternalIndex;
 @property (nonatomic, copy, nullable) void (^onFirstAppear)(LCUpdaterNativeTabViewController *controller);
@@ -88,7 +158,7 @@ typedef NS_ENUM(NSInteger, LCUpdaterReplacedHostTabKind) {
             [queue removeObjectAtIndex:0];
             if ([view isKindOfClass:[UITabBar class]] &&
                 !view.hidden && view.alpha > 0.01 &&
-                view != _pluginTabs.tabBar) {
+                ![view isDescendantOfView:_pluginTabs.view]) {
                 CGRect bar = [view convertRect:view.bounds
                                         toView:self.view];
                 overlap = CGRectGetHeight(self.view.bounds) -
@@ -125,6 +195,12 @@ typedef NS_ENUM(NSInteger, LCUpdaterReplacedHostTabKind) {
         _pageSwitcher.selectedSegmentIndex != (NSInteger)index) {
         _pageSwitcher.selectedSegmentIndex = (NSInteger)index;
     }
+    BOOL tweaksSelected = index == 2;
+    if (_tweaksPlusButton && _tweaksPlusButton.hidden == tweaksSelected) {
+        _tweaksPlusButton.hidden = !tweaksSelected;
+        _switcherTrailingFull.active = !tweaksSelected;
+        _switcherTrailingPlus.active = tweaksSelected;
+    }
     // Badge counts ride in the segment titles (no tab bar items
     // to badge in native mode).
     NSArray<UIViewController *> *pages = _pluginTabs.viewControllers;
@@ -152,20 +228,10 @@ typedef NS_ENUM(NSInteger, LCUpdaterReplacedHostTabKind) {
         return;
     }
     // Preserve each page's navigation stack across switches.
+    // The page container removes the old page's view outright,
+    // so nothing stale can ghost over the incoming page.
     _pluginTabs.selectedIndex = (NSUInteger)sender.selectedSegmentIndex;
-    // Ghosting guard: no non-selected page view may linger in
-    // the hierarchy, and the incoming page redraws fully.
-    UIViewController *selected = _pluginTabs.selectedViewController;
-    for (UIViewController *page in _pluginTabs.viewControllers) {
-        if (page != selected && page.isViewLoaded &&
-            page.view.superview == _pluginTabs.view) {
-            [page.view removeFromSuperview];
-        }
-    }
-    if (selected.isViewLoaded) {
-        [_pluginTabs.view bringSubviewToFront:selected.view];
-        LCUpdaterForceRedrawView(selected.view);
-    }
+    [self syncPageSwitcher];
 }
 static void *LCUpdaterPluginTabsKVOContext =
     &LCUpdaterPluginTabsKVOContext;
@@ -214,6 +280,8 @@ static void *LCUpdaterPluginTabsKVOContext =
 @property (nonatomic, weak, nullable) UITabBarController *modalTabController;
 @property (nonatomic, assign) NSInteger lastHostTabIndex;
 @property (nonatomic, assign) BOOL nativeSelectionDesired;
+@property (nonatomic, assign) BOOL nativeWasSelectedAtBackground;
+@property (nonatomic, assign) NSTimeInterval nativeForegroundGuardUntil;
 @property (nonatomic, assign) NSTimeInterval nativeTabTapTime;
 @property (nonatomic, assign) BOOL nativeSyncInProgress;
 @property (nonatomic, assign) BOOL nativePreparedForSelection;
@@ -330,6 +398,18 @@ static void *LCUpdaterPluginTabsKVOContext =
     forHost:(UITabBarController *)tabs;
 - (NSArray * _Nullable)augmentedNativeTabs:(NSArray * _Nullable)incoming
                                    forHost:(UITabBarController *)tabs;
+/// Foreground selection guard (beta.13): SwiftUI resets host
+/// selection to Apps on foreground return, flashing it before
+/// sync restores Update. While the guard window is open and
+/// our tab was selected at background, host selection setters
+/// are redirected to our tab synchronously — no flash frame.
+- (id _Nullable)guardedSelectedTab:(id _Nullable)tab
+                           forHost:(UITabBarController *)host;
+- (NSUInteger)guardedSelectedIndex:(NSUInteger)index
+                           forHost:(UITabBarController *)host;
+- (UIViewController * _Nullable)guardedSelectedViewController:
+    (UIViewController * _Nullable)controller
+    forHost:(UITabBarController *)host;
 @end
 
 typedef void (*LCUpdaterSetViewControllersImp)(id, SEL, NSArray *);
@@ -422,6 +502,50 @@ static void LCUpdaterSwizzledSetTabsAnimated(id self, SEL _cmd,
     LCUpdaterOrigSetTabsAnimated(self, _cmd, augmented ?: tabs, animated);
 }
 
+typedef void (*LCUpdaterSetSelectedTabImp)(id, SEL, id);
+typedef void (*LCUpdaterSetSelectedIndexImp)(id, SEL, NSUInteger);
+static LCUpdaterSetSelectedTabImp LCUpdaterOrigSetSelectedTab;
+static LCUpdaterSetSelectedIndexImp LCUpdaterOrigSetSelectedIndex;
+static LCUpdaterSetSelectedTabImp LCUpdaterOrigSetSelectedViewController;
+static BOOL LCUpdaterSelectionGuardActive(void) {
+    return atomic_load_explicit(&LCUpdaterNativeTabSwizzleActive,
+                                memory_order_relaxed) &&
+        [NSThread isMainThread];
+}
+static void LCUpdaterSwizzledSetSelectedTab(id self, SEL _cmd, id tab) {
+    id guarded = tab;
+    if (LCUpdaterSelectionGuardActive()) {
+        @try {
+            guarded = [[LCUpdaterUI sharedUI] guardedSelectedTab:tab
+                forHost:(UITabBarController *)self];
+        } @catch (__unused NSException *exception) { guarded = tab; }
+    }
+    LCUpdaterOrigSetSelectedTab(self, _cmd, guarded);
+}
+static void LCUpdaterSwizzledSetSelectedIndex(id self, SEL _cmd,
+                                              NSUInteger index) {
+    NSUInteger guarded = index;
+    if (LCUpdaterSelectionGuardActive()) {
+        @try {
+            guarded = [[LCUpdaterUI sharedUI] guardedSelectedIndex:index
+                forHost:(UITabBarController *)self];
+        } @catch (__unused NSException *exception) { guarded = index; }
+    }
+    LCUpdaterOrigSetSelectedIndex(self, _cmd, guarded);
+}
+static void LCUpdaterSwizzledSetSelectedViewController(id self, SEL _cmd,
+                                                       id controller) {
+    id guarded = controller;
+    if (LCUpdaterSelectionGuardActive()) {
+        @try {
+            guarded = [[LCUpdaterUI sharedUI]
+                guardedSelectedViewController:controller
+                forHost:(UITabBarController *)self];
+        } @catch (__unused NSException *exception) { guarded = controller; }
+    }
+    LCUpdaterOrigSetSelectedViewController(self, _cmd, guarded);
+}
+
 static void LCUpdaterInstallNativeTabSwizzle(void) {
     static dispatch_once_t once;
     dispatch_once(&once, ^{
@@ -467,6 +591,35 @@ static void LCUpdaterInstallNativeTabSwizzle(void) {
             method_setImplementation(
                 tabsAnimated, (IMP)LCUpdaterSwizzledSetTabsAnimated);
         }
+        Method selTab = class_getInstanceMethod(
+            [UITabBarController class],
+            NSSelectorFromString(@"setSelectedTab:"));
+        if (selTab) {
+            LCUpdaterOrigSetSelectedTab =
+                (LCUpdaterSetSelectedTabImp)
+                    method_getImplementation(selTab);
+            method_setImplementation(
+                selTab, (IMP)LCUpdaterSwizzledSetSelectedTab);
+        }
+        Method selIndex = class_getInstanceMethod(
+            [UITabBarController class], @selector(setSelectedIndex:));
+        if (selIndex) {
+            LCUpdaterOrigSetSelectedIndex =
+                (LCUpdaterSetSelectedIndexImp)
+                    method_getImplementation(selIndex);
+            method_setImplementation(
+                selIndex, (IMP)LCUpdaterSwizzledSetSelectedIndex);
+        }
+        Method selVC = class_getInstanceMethod(
+            [UITabBarController class],
+            @selector(setSelectedViewController:));
+        if (selVC) {
+            LCUpdaterOrigSetSelectedViewController =
+                (LCUpdaterSetSelectedTabImp)
+                    method_getImplementation(selVC);
+            method_setImplementation(
+                selVC, (IMP)LCUpdaterSwizzledSetSelectedViewController);
+        }
     });
 }
 
@@ -497,6 +650,14 @@ static void LCUpdaterInstallNativeTabSwizzle(void) {
                                                  selector:@selector(applicationDidBecomeActive)
                                                      name:UIApplicationDidBecomeActiveNotification
                                                    object:nil];
+        [[NSNotificationCenter defaultCenter] addObserver:instance
+            selector:@selector(applicationDidEnterBackground)
+                name:UIApplicationDidEnterBackgroundNotification
+              object:nil];
+        [[NSNotificationCenter defaultCenter] addObserver:instance
+            selector:@selector(applicationWillEnterForeground)
+                name:UIApplicationWillEnterForegroundNotification
+              object:nil];
         // A recorded release alias (#32) changes snapshot
         // classification: refresh badge + snapshot at once so
         // the detail stops showing "Update available" for the
@@ -687,6 +848,67 @@ static void LCUpdaterInstallNativeTabSwizzle(void) {
     if (_badgeRefreshPending) {
         [self badgePollTick];
     }
+}
+
+- (BOOL)nativeForegroundGuardActiveForHost:(UITabBarController *)host {
+    return _nativeWasSelectedAtBackground && host &&
+        [NSDate timeIntervalSinceReferenceDate] <
+            _nativeForegroundGuardUntil &&
+        host == [self actualNativeTabHost] &&
+        !_badgeRefreshPending &&
+        !host.presentedViewController &&
+        !_nativeTabContainer.presentedViewController;
+}
+- (id)guardedSelectedTab:(id)tab forHost:(UITabBarController *)host {
+    if (![self nativeForegroundGuardActiveForHost:host]) { return tab; }
+    id ours = [self ourNativeUITabInTabs:[self nativeTabsOfHost:host]];
+    return ours ?: tab;
+}
+- (NSUInteger)guardedSelectedIndex:(NSUInteger)index
+                           forHost:(UITabBarController *)host {
+    if (![self nativeForegroundGuardActiveForHost:host]) { return index; }
+    NSArray *hostTabs = [self nativeTabsOfHost:host];
+    id ours = [self ourNativeUITabInTabs:hostTabs];
+    NSUInteger oursIndex = ours ? [hostTabs indexOfObject:ours]
+                                : NSNotFound;
+    if (oursIndex != NSNotFound) { return oursIndex; }
+    NSUInteger vcIndex = _nativeTabContainer
+        ? [host.viewControllers indexOfObject:_nativeTabContainer]
+        : NSNotFound;
+    return vcIndex != NSNotFound ? vcIndex : index;
+}
+- (UIViewController *)guardedSelectedViewController:
+    (UIViewController *)controller
+    forHost:(UITabBarController *)host {
+    if (![self nativeForegroundGuardActiveForHost:host] ||
+        !_nativeTabContainer ||
+        ![host.viewControllers containsObject:_nativeTabContainer]) {
+        return controller;
+    }
+    return _nativeTabContainer;
+}
+- (void)applicationDidEnterBackground {
+    UITabBarController *host = [self actualNativeTabHost];
+    id ours = host ? [self ourNativeUITabInTabs:
+        [self nativeTabsOfHost:host]] : nil;
+    _nativeWasSelectedAtBackground = host &&
+        ((ours && [self selectedNativeTabOfHost:host] == ours) ||
+         (_nativeTabContainer &&
+          host.selectedViewController == _nativeTabContainer));
+}
+- (void)applicationWillEnterForeground {
+    if (!_nativeWasSelectedAtBackground) { return; }
+    // Guard window: redirect SwiftUI's selection reset to our
+    // tab synchronously in the setter, before any flash frame.
+    // A real user tap on another segment cancels (tap observer).
+    _nativeForegroundGuardUntil =
+        [NSDate timeIntervalSinceReferenceDate] + 2.0;
+    _nativeSelectionDesired = YES;
+    _nativeTabTapTime = [NSDate timeIntervalSinceReferenceDate];
+    [self syncNativeTab];
+    dispatch_async(dispatch_get_main_queue(), ^{
+        [self syncNativeTab];
+    });
 }
 
 - (void)dealloc {
@@ -1385,7 +1607,7 @@ static NSString * const kLCUpdaterNativeTabIdentifier =
         [controller isKindOfClass:[LCUpdaterNativeTabViewController class]] ||
         controller == _modalTabController ||
         (_nativeTabContainer &&
-         controller == _nativeTabContainer.pluginTabs)) {
+         controller == (UIViewController *)_nativeTabContainer.pluginTabs)) {
         return;
     }
     if ([controller isKindOfClass:[UITabBarController class]]) {
@@ -1403,7 +1625,7 @@ static NSString * const kLCUpdaterNativeTabIdentifier =
 /// discovery path surfaced them.
 - (BOOL)isOwnNativeTabCandidate:(UITabBarController *)tabs {
     if (!tabs || tabs == _modalTabController ||
-        (_nativeTabContainer && tabs == _nativeTabContainer.pluginTabs) ||
+        (_nativeTabContainer && tabs == (UITabBarController *)_nativeTabContainer.pluginTabs) ||
         [tabs.restorationIdentifier isEqualToString:@"LCUpdaterRoot"]) {
         return YES;
     }
@@ -1934,7 +2156,7 @@ static NSString * const kLCUpdaterNativeTabIdentifier =
         !LCUpdaterNativeTabEnabled() || !LCUpdaterIsHostUI() ||
         [tabs.restorationIdentifier isEqualToString:@"LCUpdaterRoot"] ||
         tabs == _modalTabController ||
-        (_nativeTabContainer && tabs == _nativeTabContainer.pluginTabs) ||
+        (_nativeTabContainer && tabs == (UITabBarController *)_nativeTabContainer.pluginTabs) ||
         (_nativeTabContainer && [incoming containsObject:_nativeTabContainer]) ||
         // UITab path already owns this host: appending the
         // container as a view controller too would put the
@@ -2116,7 +2338,7 @@ static NSString * const kLCUpdaterNativeTabIdentifier =
         !LCUpdaterNativeTabEnabled() || !LCUpdaterIsHostUI() ||
         [tabs.restorationIdentifier isEqualToString:@"LCUpdaterRoot"] ||
         tabs == _modalTabController ||
-        (_nativeTabContainer && tabs == _nativeTabContainer.pluginTabs) ||
+        (_nativeTabContainer && tabs == (UITabBarController *)_nativeTabContainer.pluginTabs) ||
         [self isOwnNativeTabCandidate:tabs] ||
         tabs.viewControllers.count >= 2 ||
         (_nativeTabContainer &&
@@ -2571,6 +2793,8 @@ static NSString * const kLCUpdaterNativeTabIdentifier =
     _nativeSelectionDesired = ((NSUInteger)segment == nativeIndex);
     if (!_nativeSelectionDesired) {
         _nativeTabTapTime = 0;
+        _nativeWasSelectedAtBackground = NO;
+        _nativeForegroundGuardUntil = 0;
     }
     if (_nativeSelectionDesired) {
         _nativeTabTapTime = [NSDate timeIntervalSinceReferenceDate];
@@ -2603,13 +2827,16 @@ static NSString * const kLCUpdaterNativeTabIdentifier =
     if (container.pluginTabs) {
         return;
     }
-    UITabBarController *tabs = [self makeTabBar];
-    // Native mode (beta.10): no inner tab bar — the host bar is
-    // the only bottom bar. The four pages switch via a top
-    // segmented control; content pins to the container bottom
-    // (host safe area already excludes the native tab bar).
+    // Native mode: plain page container, no inner tab bar
+    // controller at all (beta.13; nested hidden-bar tab
+    // controller ghosted stale pages). Four pages switch via
+    // a top segmented control; content pins to the container
+    // bottom (host safe area excludes the native tab bar).
+    LCUpdaterPageContainerViewController *tabs =
+        [[LCUpdaterPageContainerViewController alloc] init];
+    tabs.restorationIdentifier = @"LCUpdaterRoot";
+    tabs.viewControllers = [self makePages];
     tabs.additionalSafeAreaInsets = UIEdgeInsetsZero;
-    tabs.tabBar.hidden = YES;
     if (container.initialInternalIndex < tabs.viewControllers.count) {
         tabs.selectedIndex = container.initialInternalIndex;
     }
@@ -2629,19 +2856,40 @@ static NSString * const kLCUpdaterNativeTabIdentifier =
                  action:@selector(pageSwitcherChanged:)
        forControlEvents:UIControlEventValueChanged];
     container.pageSwitcher = switcher;
+    // Tweaks "+" in the switcher row, only on the Tweaks page
+    // (beta.13; floating over the list read as misplaced).
+    UIButton *plus = LCUpdaterMakePlusButton(LCLocalized(@"Add"));
+    UIViewController *tweaksRoot =
+        [(UINavigationController *)tabs.viewControllers[2]
+            viewControllers].firstObject;
+    if ([tweaksRoot isKindOfClass:[LCUpdaterTweaksViewController class]]) {
+        plus.menu = [(LCUpdaterTweaksViewController *)tweaksRoot plusMenu];
+        plus.showsMenuAsPrimaryAction = YES;
+    }
+    plus.hidden = YES;
+    container.tweaksPlusButton = plus;
     [container addChildViewController:tabs];
     tabs.view.translatesAutoresizingMaskIntoConstraints = NO;
     [container.view addSubview:tabs.view];
     [container.view addSubview:switcher];
+    [container.view addSubview:plus];
     UILayoutGuide *safe = container.view.safeAreaLayoutGuide;
+    container.switcherTrailingFull =
+        [switcher.trailingAnchor constraintEqualToAnchor:safe.trailingAnchor
+                                                constant:-16];
+    container.switcherTrailingPlus =
+        [switcher.trailingAnchor constraintEqualToAnchor:plus.leadingAnchor
+                                                constant:-8];
     [NSLayoutConstraint activateConstraints:@[
         [switcher.topAnchor constraintEqualToAnchor:safe.topAnchor
                                             constant:8],
         [switcher.leadingAnchor constraintEqualToAnchor:safe.leadingAnchor
                                                 constant:16],
-        [switcher.trailingAnchor constraintEqualToAnchor:safe.trailingAnchor
-                                                 constant:-16],
+        container.switcherTrailingFull,
         [switcher.heightAnchor constraintEqualToConstant:36],
+        [plus.centerYAnchor constraintEqualToAnchor:switcher.centerYAnchor],
+        [plus.trailingAnchor constraintEqualToAnchor:safe.trailingAnchor
+                                            constant:-16],
         [tabs.view.topAnchor constraintEqualToAnchor:switcher.bottomAnchor
                                             constant:8],
         [tabs.view.leadingAnchor constraintEqualToAnchor:container.view.leadingAnchor],
@@ -3886,7 +4134,7 @@ static NSString * const kLCUpdaterNativeTabIdentifier =
     [root.view bringSubviewToFront:_dockButton];
 }
 
-- (void)prepareManagerForDisplay:(UITabBarController *)tabs {
+- (void)prepareManagerForDisplay:(UIViewController *)tabs {
     [self presentOnboardingIfNeededFrom:tabs];
     if (_badgeRefreshPending &&
         _badgePollPresentForcedGeneration != _badgePollGeneration) {
@@ -3916,14 +4164,15 @@ static NSString * const kLCUpdaterNativeTabIdentifier =
         return;
     }
     UITabBarController *tabs = controller.tabBarController;
-    if (_embeddedOpen && _nativeTabContainer &&
-        tabs == _nativeTabContainer.pluginTabs) {
+    BOOL inNative = _nativeTabContainer &&
+        LCUpdaterPluginContainer(controller) ==
+            (id<LCUpdaterPageContainer>)_nativeTabContainer.pluginTabs;
+    if (_embeddedOpen && inNative) {
         [self closeEmbeddedNativeTab];
         return;
     }
     UITabBarController *actualHost = [self actualNativeTabHost];
-    if (_nativeTabContainer && tabs == _nativeTabContainer.pluginTabs &&
-        actualHost) {
+    if (inNative && actualHost) {
         _nativeSelectionDesired = NO;
         _nativeTabTapTime = 0;
         _nativePreparedForSelection = NO;
@@ -3949,8 +4198,9 @@ static NSString * const kLCUpdaterNativeTabIdentifier =
         }
         return;
     }
-    if (tabs) {
-        [tabs dismissViewControllerAnimated:YES completion:nil];
+    if (LCUpdaterPluginContainer(controller)) {
+        [(UIViewController *)LCUpdaterPluginContainer(controller)
+            dismissViewControllerAnimated:YES completion:nil];
     } else {
         [controller dismissViewControllerAnimated:YES completion:nil];
     }
@@ -3964,9 +4214,11 @@ static NSString * const kLCUpdaterNativeTabIdentifier =
         });
         return;
     }
-    UITabBarController *tabs = controller.tabBarController;
-    if (_nativeTabContainer && tabs == _nativeTabContainer.pluginTabs &&
-        (_embeddedOpen || [self actualNativeTabHost])) {
+    UIViewController *tabs =
+        (UIViewController *)LCUpdaterPluginContainer(controller);
+    BOOL inNative = _nativeTabContainer && tabs ==
+        (UIViewController *)_nativeTabContainer.pluginTabs;
+    if (inNative && (_embeddedOpen || [self actualNativeTabHost])) {
         [self invalidateNativeTabContainerForLanguageChangeReplacingSelected:YES];
         return;
     }
@@ -4091,7 +4343,7 @@ static NSString * const kLCUpdaterNativeTabIdentifier =
     NSMutableArray<UITabBarController *> *managers = [NSMutableArray array];
     if (_modalTabController) { [managers addObject:_modalTabController]; }
     if (_nativeTabContainer.pluginTabs &&
-        _nativeTabContainer.pluginTabs != _modalTabController) {
+        (UIViewController *)_nativeTabContainer.pluginTabs != _modalTabController) {
         [managers addObject:_nativeTabContainer.pluginTabs];
     }
     for (UITabBarController *manager in managers) {
@@ -4224,7 +4476,7 @@ static NSString * const kLCUpdaterNativeTabIdentifier =
     }];
 }
 
-- (void)presentOnboardingIfNeededFrom:(UITabBarController *)tabs {
+- (void)presentOnboardingIfNeededFrom:(UIViewController *)tabs {
     NSUserDefaults *defaults = [NSUserDefaults standardUserDefaults];
     if ([defaults boolForKey:kOnboardingSeenKey]) {
         return;
@@ -4257,18 +4509,16 @@ static NSString * const kLCUpdaterNativeTabIdentifier =
             @[UISheetPresentationControllerDetent.largeDetent];
         onboarding.sheetPresentationController.prefersGrabberVisible = YES;
     }
-    __weak UITabBarController *weakTabs = tabs;
+    __weak UIViewController *weakTabs = tabs;
     onboarding.onFinish = ^(BOOL goToSources) {
         if (goToSources) {
-            weakTabs.selectedIndex = 1; // Sources: add the first source
+            LCUpdaterPluginContainer(weakTabs).selectedIndex = 1; // Sources
         }
     };
     [tabs presentViewController:onboarding animated:YES completion:nil];
 }
 
-- (UITabBarController *)makeTabBar {
-    UITabBarController *tabs = [[UITabBarController alloc] init];
-    tabs.restorationIdentifier = @"LCUpdaterRoot";
+- (NSArray<UIViewController *> *)makePages {
     LCUpdaterInstalledViewController *installed = [[LCUpdaterInstalledViewController alloc] init];
     LCUpdaterBrowseViewController *browse = [[LCUpdaterBrowseViewController alloc] init];
     LCUpdaterTweaksViewController *tweaks = [[LCUpdaterTweaksViewController alloc] initWithFolder:nil];
@@ -4289,8 +4539,6 @@ static NSString * const kLCUpdaterNativeTabIdentifier =
     n3.navigationBar.prefersLargeTitles = YES;
     n4.navigationBar.prefersLargeTitles = YES;
     n5.navigationBar.prefersLargeTitles = YES;
-    tabs.view.backgroundColor = [UIColor systemGroupedBackgroundColor];
-    tabs.view.opaque = YES;
     // Opaque navigation bars: transparent bars let the
     // previous page ghost through during push/pop.
     UINavigationBarAppearance *appearance =
@@ -4304,10 +4552,6 @@ static NSString * const kLCUpdaterNativeTabIdentifier =
         nav.navigationBar.scrollEdgeAppearance = appearance;
         nav.navigationBar.compactAppearance = appearance;
     }
-    tabs.viewControllers = @[n2, n3, n4, n5];
-    // 1.5.1: the shared UI singleton owns the tab bar for as long as it
-    // exists, so it is the delegate (see didSelectViewController: below).
-    tabs.delegate = self;
     _installedTabItem = installed.tabBarItem;
     if (_badgeCount > 0) {
         installed.tabBarItem.badgeValue = [NSString stringWithFormat:@"%lu", (unsigned long)_badgeCount];
@@ -4319,6 +4563,16 @@ static NSString * const kLCUpdaterNativeTabIdentifier =
     if (tweakBadge > 0) {
         tweaks.tabBarItem.badgeValue = [NSString stringWithFormat:@"%lu", (unsigned long)tweakBadge];
     }
+    return @[n2, n3, n4, n5];
+}
+
+- (UITabBarController *)makeTabBar {
+    UITabBarController *tabs = [[UITabBarController alloc] init];
+    tabs.restorationIdentifier = @"LCUpdaterRoot";
+    tabs.view.backgroundColor = [UIColor systemGroupedBackgroundColor];
+    tabs.view.opaque = YES;
+    tabs.viewControllers = [self makePages];
+    tabs.delegate = self;
     return tabs;
 }
 

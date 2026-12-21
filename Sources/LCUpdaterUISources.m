@@ -446,7 +446,7 @@ static void LCUpdaterConfirmSourceDeletion(UIViewController *host,
 // Open one specific source's detail page (used by the warning banner, which
 // names the failing source). Pushing the detail is deferred a tick so it does
 // not race the Source Management push animation.
-void LCUpdaterOpenSourceDetail(UITabBarController *tabs, LCSourceStatus *status) {
+void LCUpdaterOpenSourceDetail(id<LCUpdaterPageContainer> tabs, LCSourceStatus *status) {
     if (!tabs) { return; }
     if (!status) {
         LCUpdaterOpenSourceManagement(tabs);
@@ -463,7 +463,7 @@ void LCUpdaterOpenSourceDetail(UITabBarController *tabs, LCSourceStatus *status)
     });
 }
 
-void LCUpdaterOpenSourceManagement(UITabBarController *tabs) {
+void LCUpdaterOpenSourceManagement(id<LCUpdaterPageContainer> tabs) {
     if (!tabs) {
         return;
     }
@@ -951,7 +951,7 @@ typedef NS_ENUM(NSInteger, LCUpdaterSourceManageRow) {
         }
         if (rowKind == LCUpdaterSourceManageRowImportTweak) {
             LCUpdaterLightHaptic();
-            LCUpdaterOpenTweakGitHubImport(self.tabBarController,
+            LCUpdaterOpenTweakGitHubImport(LCUpdaterPluginContainer(self),
                                            _status.gitHubFullName);
             return;
         }

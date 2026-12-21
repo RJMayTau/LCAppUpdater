@@ -136,7 +136,7 @@ static UIContextMenuConfiguration *LCUpdaterTweakSourceCopyMenu(LCUpdaterTweakSo
     BOOL _didShowNextLaunchNote; // 1.5.16: folder-tweak note, tracked separately from the restart prompt
     UIBarButtonItem *_checkAllItem;
     UIBarButtonItem *_menuItem;
-    UIButton *_nativeAddButton;
+    UIMenu *_plusMenu;
     UIView *_batchBar;
     UIButton *_batchEnableButton;
     UIButton *_batchDisableButton;
@@ -163,6 +163,7 @@ static UIContextMenuConfiguration *LCUpdaterTweakSourceCopyMenu(LCUpdaterTweakSo
     }
     return self;
 }
+- (UIMenu *)plusMenu { return _plusMenu; }
 - (void)viewDidLoad {
     [super viewDidLoad];
     self.title = _folder.length ? [_folder lastPathComponent]
@@ -226,24 +227,14 @@ static UIContextMenuConfiguration *LCUpdaterTweakSourceCopyMenu(LCUpdaterTweakSo
     }
     UIMenu *menu = [UIMenu menuWithTitle:@"" children:menuChildren];
     _menuItem = [[UIBarButtonItem alloc] initWithImage:[UIImage systemImageNamed:@"plus"] menu:menu];
+    _plusMenu = menu;
     BOOL nativeRoot = !_folder.length && LCUpdaterIsNativeEmbedded(self);
     if (!nativeRoot) {
         self.navigationItem.rightBarButtonItems =
             @[_checkAllItem, _menuItem];
-    } else {
-        // Navigation bar hidden in native mode: "+" menu lives
-        // in the header area, top-right above the list.
-        // Attached to the navigation controller's view in
-        // viewWillAppear (self.view is the table itself; a
-        // subview there would scroll with the content).
-        _nativeAddButton = LCUpdaterMakePlusButton(LCLocalized(@"Add"));
-        _nativeAddButton.menu = menu;
-        _nativeAddButton.showsMenuAsPrimaryAction = YES;
-        UIEdgeInsets inset = self.tableView.contentInset;
-        inset.top = 52;
-        self.tableView.contentInset = inset;
-        self.tableView.scrollIndicatorInsets = inset;
     }
+    // Native root: "+" lives in the container's switcher row
+    // (beta.13; floating over the list read as misplaced).
     _refresh = [[UIRefreshControl alloc] init];
     [_refresh addTarget:self action:@selector(reload) forControlEvents:UIControlEventValueChanged];
     self.tableView.refreshControl = _refresh;
@@ -260,22 +251,6 @@ static UIContextMenuConfiguration *LCUpdaterTweakSourceCopyMenu(LCUpdaterTweakSo
     [super viewWillAppear:animated];
     if (!_folder.length) {
         LCUpdaterSyncRootNavigationBar(self, YES, animated);
-        if (_nativeAddButton &&
-            _nativeAddButton.superview != self.navigationController.view) {
-            [_nativeAddButton removeFromSuperview];
-            [self.navigationController.view addSubview:_nativeAddButton];
-            UILayoutGuide *safe =
-                self.navigationController.view.safeAreaLayoutGuide;
-            [NSLayoutConstraint activateConstraints:@[
-                [_nativeAddButton.topAnchor
-                    constraintEqualToAnchor:safe.topAnchor constant:8],
-                [_nativeAddButton.trailingAnchor
-                    constraintEqualToAnchor:safe.trailingAnchor
-                                   constant:-16],
-            ]];
-        }
-        [self.navigationController.view
-            bringSubviewToFront:_nativeAddButton];
     }
     // The results cache is shared with the other Tweaks controllers; a
     // bulk check that finished elsewhere shows up on appear.
@@ -285,7 +260,6 @@ static UIContextMenuConfiguration *LCUpdaterTweakSourceCopyMenu(LCUpdaterTweakSo
     [super viewWillDisappear:animated];
     if (!_folder.length) {
         LCUpdaterSyncRootNavigationBar(self, NO, animated);
-        [_nativeAddButton removeFromSuperview];
     }
     // Leaving the page (drill-down, tab switch, close) ends batch
     // selection: the toolbar belongs to this page's navigation
@@ -626,7 +600,7 @@ static UIContextMenuConfiguration *LCUpdaterTweakSourceCopyMenu(LCUpdaterTweakSo
 /// batch actions live in our own bar pinned above the tab bar.
 - (void)showBatchBar {
     [self removeBatchBar];
-    UIView *host = self.tabBarController.view ?: self.navigationController.view;
+    UIView *host = ((UIViewController *)LCUpdaterPluginContainer(self)).view ?: self.navigationController.view;
     if (!host) {
         return;
     }
@@ -662,7 +636,13 @@ static UIContextMenuConfiguration *LCUpdaterTweakSourceCopyMenu(LCUpdaterTweakSo
     [bar addSubview:stack];
     [host addSubview:bar];
     _batchBar = bar;
-    UITabBar *tabBar = self.tabBarController.tabBar;
+    // Modal sheet: plugin tab bar visible, bar sits above it.
+    // Native container: no inner bar; host safe area (fed by
+    // the native container's overlap inset) is the bottom.
+    UITabBar *tabBar = [LCUpdaterPluginContainer(self)
+        isKindOfClass:[UITabBarController class]]
+        ? ((UITabBarController *)LCUpdaterPluginContainer(self)).tabBar
+        : nil;
     NSLayoutYAxisAnchor *bottomAnchor =
         (tabBar && !tabBar.hidden) ? tabBar.topAnchor : host.safeAreaLayoutGuide.bottomAnchor;
     [NSLayoutConstraint activateConstraints:@[
@@ -2115,7 +2095,7 @@ static UIContextMenuConfiguration *LCUpdaterTweakSourceCopyMenu(LCUpdaterTweakSo
     }
     LCUpdaterNotifyHaptic(YES);
     LCUpdaterRefreshAfterSourceChange();
-    self.tabBarController.selectedIndex = 1; // Sources
+    LCUpdaterPluginContainer(self).selectedIndex = 1; // Sources
 }
 - (void)pickGitHubAsset:(NSArray<NSString *> *)names repo:(NSString *)repo {
     // Mark assets already in this folder, so the duplicate
@@ -2688,7 +2668,7 @@ static UIContextMenuConfiguration *LCUpdaterTweakSourceCopyMenu(LCUpdaterTweakSo
 /// Programmatic tab selection does not fire the tab delegate's
 /// pop-to-root, so pop here; the import itself starts on the
 /// next runloop turn, after the switch settles.
-void LCUpdaterOpenTweakGitHubImport(UITabBarController *tabs,
+void LCUpdaterOpenTweakGitHubImport(id<LCUpdaterPageContainer> tabs,
                                            NSString *repo) {
     if (!tabs || tabs.viewControllers.count <= 2) {
         LCUpdaterLog(@"Unified GitHub import: no Tweaks tab to open");

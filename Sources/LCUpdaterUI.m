@@ -925,7 +925,7 @@ UIView *LCUpdaterPillRowWithControl(UIScrollView *pillScrollView,
 @implementation LCUpdaterTopBarCollapser {
     __weak UIView *_stack;
     __weak UIView *_hostView;
-    UIVisualEffectView *_backdrop;
+    UIView *_backdrop;
     NSLayoutConstraint *_backdropBottom;
     NSHashTable<UIScrollView *> *_scrollViews;
     __weak UIScrollView *_trackedScrollView;
@@ -945,14 +945,18 @@ UIView *LCUpdaterPillRowWithControl(UIScrollView *pillScrollView,
         _hostView = hostView;
         _scrollViews = [NSHashTable weakObjectsHashTable];
         stack.backgroundColor = [UIColor clearColor];
-        // Blur backdrop behind the stack: content scrolling
-        // under the transparent header gaps otherwise shows
-        // through as ghost text between the pills (beta.11
-        // videos). Material, not opaque, so the pull-to-refresh
-        // spinner in the top inset region stays visible.
-        _backdrop = [[UIVisualEffectView alloc]
-            initWithEffect:[UIBlurEffect
-                effectWithStyle:UIBlurEffectStyleSystemMaterial]];
+        // Solid backdrop behind the stack, same color as the
+        // page: content scrolling under the transparent header
+        // gaps otherwise shows through as ghost text between
+        // the pills (beta.11 videos). Blur material (beta.12)
+        // ghosted its stale snapshot on foreground return and
+        // read as a gray band split from the black page below
+        // in dark mode (beta.12 video) — solid grouped matches
+        // top and bottom exactly.
+        _backdrop = [[UIView alloc] init];
+        _backdrop.backgroundColor =
+            [UIColor systemGroupedBackgroundColor];
+        _backdrop.opaque = YES;
         _backdrop.translatesAutoresizingMaskIntoConstraints = NO;
         _backdrop.userInteractionEnabled = NO;
         [hostView insertSubview:_backdrop belowSubview:stack];
@@ -1506,6 +1510,18 @@ BOOL LCUpdaterControllerHasPresentedModal(UIViewController *controller) {
 /// Native-tab embedded root pages: segmented switcher already
 /// names the page, so no X / title / refresh header row
 /// (pull-to-refresh stays). Modal sheet keeps them.
+id<LCUpdaterPageContainer> LCUpdaterPluginContainer(UIViewController *controller) {
+    for (UIViewController *current = controller; current;
+         current = current.parentViewController) {
+        if ([current.restorationIdentifier
+                isEqualToString:@"LCUpdaterRoot"] &&
+            [current conformsToProtocol:@protocol(LCUpdaterPageContainer)]) {
+            return (id<LCUpdaterPageContainer>)current;
+        }
+    }
+    return nil;
+}
+
 BOOL LCUpdaterIsNativeEmbedded(UIViewController *controller) {
     for (UIViewController *current = controller; current;
          current = current.parentViewController) {
@@ -1879,12 +1895,12 @@ void LCUpdaterPresentAddSource(UIViewController *host);
 /// GitHub import there (repo prefilled when given, prompt
 /// otherwise). The caller dismisses any sheet covering the
 /// tabs first.
-void LCUpdaterOpenTweakGitHubImport(UITabBarController *tabs,
+void LCUpdaterOpenTweakGitHubImport(id<LCUpdaterPageContainer> tabs,
                                            NSString * _Nullable repo);
 void LCUpdaterCopySourceListToClipboard(UIViewController *host);
 void LCUpdaterImportSourcesFromClipboard(UIViewController *host);
-void LCUpdaterOpenSourceManagement(UITabBarController *tabs);
-void LCUpdaterOpenSourceDetail(UITabBarController *tabs, LCSourceStatus *status);
+void LCUpdaterOpenSourceManagement(id<LCUpdaterPageContainer> tabs);
+void LCUpdaterOpenSourceDetail(id<LCUpdaterPageContainer> tabs, LCSourceStatus *status);
 LCGitHubRepo *LCUpdaterRepoForStatus(LCSourceStatus *status);
 NSDictionary<NSString *, LCUpdaterSourceDisplayIdentity *> *
 LCUpdaterSourceDisplayMap(LCUpdaterSnapshot *snapshot);

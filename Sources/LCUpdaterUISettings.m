@@ -1312,7 +1312,7 @@ void LCUpdaterPushChoiceWhenFree(UIViewController *host,
         return;
     }
     if (indexPath.section == 0) {
-        LCUpdaterOpenSourceManagement(self.tabBarController);
+        LCUpdaterOpenSourceManagement(LCUpdaterPluginContainer(self));
         return;
     }
     if (indexPath.section == 3 && indexPath.row == 0) {

@@ -443,7 +443,7 @@ void LCUpdaterApplySearchSuggestions(UISearchController *search) {
     }
     __weak typeof(self) weakSelf = self;
     UIView *header = LCMakeTabHeader(self.view.bounds.size.width, _snapshot, nil,
-        ^(LCSourceStatus *status) { LCUpdaterOpenSourceDetail(weakSelf.tabBarController, status); },
+        ^(LCSourceStatus *status) { LCUpdaterOpenSourceDetail(LCUpdaterPluginContainer(weakSelf), status); },
         NO);
     if (!header) {
         _headerContainer.hidden = YES;
@@ -2550,7 +2550,7 @@ static BOOL LCManageHasDescription(LCAppUpdateMatch *match) {
             LCUpdaterInstalledManageViewController *controller = weakSelf;
             if (controller) {
                 LCUpdaterOpenTweakGitHubImport(
-                    controller.tabBarController, candidate.fullName);
+                    LCUpdaterPluginContainer(controller), candidate.fullName);
             }
         }]];
     }
