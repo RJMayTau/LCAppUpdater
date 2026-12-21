@@ -45,4 +45,9 @@ void LCUpdaterGitHubTokenWrite(NSString * _Nullable token);
 /// diagnostics exact-secret removal only. Never rendered.
 NSArray<NSString *> *LCUpdaterGitHubTokenAllStoredCopies(void);
 
+/// YES when a plaintext UserDefaults copy of the token exists because
+/// the Keychain was unavailable. The settings UI surfaces this
+/// explicitly — fallback storage must never be silent.
+BOOL LCUpdaterGitHubTokenStoredInFallback(void);
+
 NS_ASSUME_NONNULL_END

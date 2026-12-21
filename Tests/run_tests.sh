@@ -15,7 +15,7 @@ DISPLAY_OUT="${TMPDIR:-/tmp}/lcappupdater-display-tests"
 STATE_OUT="${TMPDIR:-/tmp}/lcappupdater-tweak-state-tests"
 
 CURRENT="LCUpdaterMachO"
-xcrun clang \
+xcrun clang -Wall -Wextra \
   -fobjc-arc \
   -framework Foundation \
   -I "$ROOT/Sources" \
@@ -26,7 +26,7 @@ xcrun clang \
 "$MACHO_OUT"
 
 CURRENT="LCUpdaterReleaseSelection"
-xcrun clang \
+xcrun clang -Wall -Wextra \
   -fobjc-arc \
   -framework Foundation \
   -I "$ROOT/Sources" \
@@ -38,7 +38,7 @@ xcrun clang \
 "$RELEASE_OUT"
 
 CURRENT="LCUpdaterArchivePolicy"
-xcrun clang \
+xcrun clang -Wall -Wextra \
   -fobjc-arc \
   -framework Foundation \
   -I "$ROOT/Sources" \
@@ -54,7 +54,7 @@ CURRENT="LCUpdaterArchivePolicy run"
 "$ARCHIVE_OUT"
 
 CURRENT="LCUpdaterDisplayPolicy"
-xcrun clang \
+xcrun clang -Wall -Wextra \
   -fobjc-arc \
   -framework Foundation \
   -I "$ROOT/Sources" \
@@ -65,7 +65,7 @@ xcrun clang \
 "$DISPLAY_OUT"
 
 CURRENT="LCUpdaterTweakState"
-xcrun clang \
+xcrun clang -Wall -Wextra \
   -fobjc-arc \
   -framework Foundation \
   -I "$ROOT/Sources" \
@@ -78,7 +78,7 @@ xcrun clang \
 BROWSE_OUT="${TMPDIR:-/tmp}/lcappupdater-browse-policy-tests"
 
 CURRENT="LCUpdaterBrowsePolicy"
-xcrun clang \
+xcrun clang -Wall -Wextra \
   -fobjc-arc \
   -framework Foundation \
   -I "$ROOT/Sources" \
@@ -91,7 +91,7 @@ xcrun clang \
 DOWNLOAD_URL_POLICY_OUT="${TMPDIR:-/tmp}/lcappupdater-download-url-policy-tests"
 
 CURRENT="LCUpdaterDownloadURLPolicy"
-xcrun clang \
+xcrun clang -Wall -Wextra \
   -fobjc-arc \
   -framework Foundation \
   -I "$ROOT/Sources" \
@@ -104,7 +104,7 @@ xcrun clang \
 ARCHIVE_PROVENANCE_OUT="${TMPDIR:-/tmp}/lcappupdater-archive-provenance-tests"
 
 CURRENT="LCUpdaterArchiveProvenance"
-xcrun clang \
+xcrun clang -Wall -Wextra \
   -fobjc-arc \
   -framework Foundation \
   -I "$ROOT/Sources" \
@@ -121,7 +121,7 @@ xcrun clang \
 TARGET_POLICY_OUT="${TMPDIR:-/tmp}/lcappupdater-target-policy-tests"
 
 CURRENT="LCUpdaterTargetPolicy"
-xcrun clang \
+xcrun clang -Wall -Wextra \
   -fobjc-arc \
   -framework Foundation \
   -I "$ROOT/Sources" \
@@ -136,7 +136,7 @@ xcrun clang \
 
 ALIAS_OUT="${TMPDIR:-/tmp}/lcappupdater-release-alias-tests"
 CURRENT="LCUpdaterReleaseAliasPolicy"
-xcrun clang -fobjc-arc -framework Foundation -I "$ROOT/Sources" \
+xcrun clang -Wall -Wextra -fobjc-arc -framework Foundation -I "$ROOT/Sources" \
   "$ROOT/Sources/LCUpdaterReleaseAliasPolicy.m" \
   "$ROOT/Tests/LCUpdaterReleaseAliasPolicyTests.m" -o "$ALIAS_OUT" \
   2>/tmp/lc-alias-compile.log || {
@@ -153,7 +153,7 @@ xcrun clang -fobjc-arc -framework Foundation -I "$ROOT/Sources" \
 PRESENTATION_POLICY_OUT="${TMPDIR:-/tmp}/lcappupdater-presentation-policy-tests"
 
 CURRENT="LCUpdaterPresentationPolicy"
-xcrun clang \
+xcrun clang -Wall -Wextra \
   -fobjc-arc \
   -framework Foundation \
   -I "$ROOT/Sources" \
@@ -166,7 +166,7 @@ xcrun clang \
 BADGE_POLICY_OUT="${TMPDIR:-/tmp}/lcappupdater-badge-policy-tests"
 
 CURRENT="LCUpdaterBadgePolicy"
-xcrun clang \
+xcrun clang -Wall -Wextra \
   -fobjc-arc \
   -framework Foundation \
   -I "$ROOT/Sources" \
@@ -179,7 +179,7 @@ xcrun clang \
 HIT_POLICY_OUT="${TMPDIR:-/tmp}/lcappupdater-hit-policy-tests"
 
 CURRENT="LCUpdaterHitPolicy"
-xcrun clang \
+xcrun clang -Wall -Wextra \
   -fobjc-arc \
   -framework Foundation \
   -framework CoreGraphics \
@@ -193,7 +193,7 @@ xcrun clang \
 COLLAPSE_POLICY_OUT="${TMPDIR:-/tmp}/lcappupdater-collapse-policy-tests"
 
 CURRENT="LCUpdaterCollapsePolicy"
-xcrun clang \
+xcrun clang -Wall -Wextra \
   -fobjc-arc \
   -framework Foundation \
   -framework CoreGraphics \
@@ -207,7 +207,7 @@ xcrun clang \
 BATCH_POLICY_OUT="${TMPDIR:-/tmp}/lcappupdater-batch-policy-tests"
 
 CURRENT="LCUpdaterBatchPolicy"
-xcrun clang \
+xcrun clang -Wall -Wextra \
   -fobjc-arc \
   -framework Foundation \
   -I "$ROOT/Sources" \
@@ -219,7 +219,7 @@ xcrun clang \
 "$BATCH_POLICY_OUT"
 
 CURRENT="LCUpdaterSourceDecode"
-xcrun clang -fobjc-arc -framework Foundation -I "$ROOT/Sources" \
+xcrun clang -Wall -Wextra -fobjc-arc -framework Foundation -I "$ROOT/Sources" \
   "$ROOT/Sources/LCUpdaterSourceDecode.m" "$ROOT/Sources/LCUpdaterBundledKeystream.m" "$ROOT/Sources/LCUpdaterLocalization.m" \
   "$ROOT/Tests/LCUpdaterSourceDecodeTests.m" -o "${TMPDIR:-/tmp}/lcappupdater-decode-tests"
 "${TMPDIR:-/tmp}/lcappupdater-decode-tests"
@@ -227,7 +227,7 @@ xcrun clang -fobjc-arc -framework Foundation -I "$ROOT/Sources" \
 AUTO_CHECK_OUT="${TMPDIR:-/tmp}/lcappupdater-auto-check-policy-tests"
 
 CURRENT="LCUpdaterAutoCheckPolicy"
-xcrun clang \
+xcrun clang -Wall -Wextra \
   -fobjc-arc \
   -framework Foundation \
   -I "$ROOT/Sources" \
@@ -240,7 +240,7 @@ xcrun clang \
 GITHUB_SEARCH_OUT="${TMPDIR:-/tmp}/lcappupdater-github-search-tests"
 
 CURRENT="LCUpdaterGitHubSearchPolicy"
-xcrun clang \
+xcrun clang -Wall -Wextra \
   -fobjc-arc \
   -framework Foundation \
   -I "$ROOT/Sources" \
@@ -253,7 +253,7 @@ xcrun clang \
 TRANSLATION_OUT="${TMPDIR:-/tmp}/lcappupdater-translation-tests"
 
 CURRENT="LCUpdaterTranslation"
-xcrun clang \
+xcrun clang -Wall -Wextra \
   -fobjc-arc \
   -framework Foundation \
   -framework Security \
@@ -267,7 +267,7 @@ xcrun clang \
 UNLOCK_POLICY_OUT="${TMPDIR:-/tmp}/lcappupdater-unlock-policy-tests"
 
 CURRENT="LCUpdaterUnlockPolicy"
-xcrun clang \
+xcrun clang -Wall -Wextra \
   -fobjc-arc \
   -framework Foundation \
   -I "$ROOT/Sources" \
@@ -279,35 +279,35 @@ xcrun clang \
 
 SPEED_IPA_OUT="${TMPDIR:-/tmp}/lcappupdater-speed-ipa-tests"
 CURRENT="LCUpdaterSpeedIPAInfo"
-xcrun clang -fobjc-arc -framework Foundation -I "$ROOT/Sources" \
+xcrun clang -Wall -Wextra -fobjc-arc -framework Foundation -I "$ROOT/Sources" \
   "$ROOT/Sources/LCUpdaterDownloadSpeedPolicy.m" "$ROOT/Sources/LCUpdaterVersionOrder.m" "$ROOT/Sources/LCUpdaterIPAInfo.m" \
   "$ROOT/Tests/LCUpdaterSpeedIPAInfoTests.m" -lz -o "$SPEED_IPA_OUT"
 "$SPEED_IPA_OUT"
 
 REPO_IMPORT_OUT="${TMPDIR:-/tmp}/lcappupdater-repo-import-policy-tests"
 CURRENT="LCUpdaterRepoImportPolicy"
-xcrun clang -fobjc-arc -framework Foundation -I "$ROOT/Sources" \
+xcrun clang -Wall -Wextra -fobjc-arc -framework Foundation -I "$ROOT/Sources" \
   "$ROOT/Sources/LCUpdaterRepoImportPolicy.m" \
   "$ROOT/Tests/LCUpdaterRepoImportPolicyTests.m" -o "$REPO_IMPORT_OUT"
 "$REPO_IMPORT_OUT"
 
 LOCALIZATION_OUT="${TMPDIR:-/tmp}/lcappupdater-localization-tests"
 CURRENT="LCUpdaterLocalization"
-xcrun clang -fobjc-arc -framework Foundation -I "$ROOT/Sources" \
+xcrun clang -Wall -Wextra -fobjc-arc -framework Foundation -I "$ROOT/Sources" \
   "$ROOT/Sources/LCUpdaterLocalization.m" \
   "$ROOT/Tests/LCUpdaterLocalizationTests.m" -o "$LOCALIZATION_OUT"
 "$LOCALIZATION_OUT"
 
 FALLBACK_POLICY_OUT="${TMPDIR:-/tmp}/lcappupdater-fallback-policy-tests"
 CURRENT="LCUpdaterFallbackPolicy"
-xcrun clang -fobjc-arc -framework Foundation -I "$ROOT/Sources" \
+xcrun clang -Wall -Wextra -fobjc-arc -framework Foundation -I "$ROOT/Sources" \
   "$ROOT/Sources/LCUpdaterFallbackPolicy.m" \
   "$ROOT/Tests/LCUpdaterFallbackPolicyTests.m" -o "$FALLBACK_POLICY_OUT"
 "$FALLBACK_POLICY_OUT"
 
 ROLLBACK_POLICY_OUT="${TMPDIR:-/tmp}/lcappupdater-rollback-policy-tests"
 CURRENT="LCUpdaterRollbackPolicy"
-xcrun clang -fobjc-arc -framework Foundation -I "$ROOT/Sources" \
+xcrun clang -Wall -Wextra -fobjc-arc -framework Foundation -I "$ROOT/Sources" \
   "$ROOT/Sources/LCUpdaterVersionOrder.m" \
   "$ROOT/Sources/LCUpdaterArchivePolicy.m" \
   "$ROOT/Sources/LCUpdaterRollbackPolicy.m" \
@@ -316,7 +316,7 @@ xcrun clang -fobjc-arc -framework Foundation -I "$ROOT/Sources" \
 
 CHANGELOG_HIGHLIGHT_OUT="${TMPDIR:-/tmp}/lcappupdater-changelog-highlight-policy-tests"
 CURRENT="LCUpdaterChangelogHighlightPolicy"
-xcrun clang -fobjc-arc -framework Foundation -I "$ROOT/Sources" \
+xcrun clang -Wall -Wextra -fobjc-arc -framework Foundation -I "$ROOT/Sources" \
   "$ROOT/Sources/LCUpdaterChangelogHighlightPolicy.m" \
   "$ROOT/Tests/LCUpdaterChangelogHighlightPolicyTests.m" \
   -o "$CHANGELOG_HIGHLIGHT_OUT"
@@ -324,7 +324,7 @@ xcrun clang -fobjc-arc -framework Foundation -I "$ROOT/Sources" \
 
 DIAGNOSTICS_POLICY_OUT="${TMPDIR:-/tmp}/lcappupdater-diagnostics-policy-tests"
 CURRENT="LCUpdaterDiagnosticsPolicy"
-xcrun clang -fobjc-arc -framework Foundation -I "$ROOT/Sources" \
+xcrun clang -Wall -Wextra -fobjc-arc -framework Foundation -I "$ROOT/Sources" \
   "$ROOT/Sources/LCUpdaterDiagnosticsPolicy.m" \
   "$ROOT/Tests/LCUpdaterDiagnosticsPolicyTests.m" \
   -o "$DIAGNOSTICS_POLICY_OUT"
@@ -332,7 +332,7 @@ xcrun clang -fobjc-arc -framework Foundation -I "$ROOT/Sources" \
 
 STORAGE_POLICY_OUT="${TMPDIR:-/tmp}/lcappupdater-storage-policy-tests"
 CURRENT="LCUpdaterStoragePolicy"
-xcrun clang -fobjc-arc -framework Foundation -I "$ROOT/Sources" \
+xcrun clang -Wall -Wextra -fobjc-arc -framework Foundation -I "$ROOT/Sources" \
   "$ROOT/Sources/LCUpdaterStoragePolicy.m" \
   "$ROOT/Tests/LCUpdaterStoragePolicyTests.m" \
   -o "$STORAGE_POLICY_OUT"
@@ -340,7 +340,7 @@ xcrun clang -fobjc-arc -framework Foundation -I "$ROOT/Sources" \
 
 FOLLOW_POLICY_OUT="${TMPDIR:-/tmp}/lcappupdater-follow-policy-tests"
 CURRENT="LCUpdaterFollowPolicy"
-xcrun clang -fobjc-arc -framework Foundation -I "$ROOT/Sources" \
+xcrun clang -Wall -Wextra -fobjc-arc -framework Foundation -I "$ROOT/Sources" \
   "$ROOT/Sources/LCUpdaterFollowPolicy.m" \
   "$ROOT/Sources/LCUpdaterVersionOrder.m" \
   "$ROOT/Tests/LCUpdaterFollowPolicyTests.m" \
@@ -348,7 +348,7 @@ xcrun clang -fobjc-arc -framework Foundation -I "$ROOT/Sources" \
 
 RING_POLICY_OUT="${TMPDIR:-/tmp}/lcappupdater-ring-policy-tests"
 CURRENT="LCUpdaterRingPolicy"
-xcrun clang -fobjc-arc -framework Foundation -framework CoreGraphics -I "$ROOT/Sources" \
+xcrun clang -Wall -Wextra -fobjc-arc -framework Foundation -framework CoreGraphics -I "$ROOT/Sources" \
   "$ROOT/Sources/LCUpdaterRingPolicy.m" \
   "$ROOT/Tests/LCUpdaterRingPolicyTests.m" \
   -o "$RING_POLICY_OUT"
@@ -357,7 +357,7 @@ xcrun clang -fobjc-arc -framework Foundation -framework CoreGraphics -I "$ROOT/S
 
 RANGE_DOWNLOAD_OUT="${TMPDIR:-/tmp}/lcappupdater-range-download-policy-tests"
 CURRENT="LCUpdaterRangeDownloadPolicy"
-xcrun clang -fobjc-arc -framework Foundation -I "$ROOT/Sources" \
+xcrun clang -Wall -Wextra -fobjc-arc -framework Foundation -I "$ROOT/Sources" \
   "$ROOT/Sources/LCUpdaterRangeDownloadPolicy.m" \
   "$ROOT/Tests/LCUpdaterRangeDownloadPolicyTests.m" \
   -o "$RANGE_DOWNLOAD_OUT"
@@ -365,14 +365,14 @@ xcrun clang -fobjc-arc -framework Foundation -I "$ROOT/Sources" \
 
 BG_OUT="${TMPDIR:-/tmp}/lcappupdater-background-download-tests"
 CURRENT="LCUpdaterBackgroundDownloadPolicy"
-xcrun clang -fobjc-arc -framework Foundation -I "$ROOT/Sources" \
+xcrun clang -Wall -Wextra -fobjc-arc -framework Foundation -I "$ROOT/Sources" \
   "$ROOT/Sources/LCUpdaterBackgroundDownloadPolicy.m" \
   "$ROOT/Tests/LCUpdaterBackgroundDownloadPolicyTests.m" -o "$BG_OUT"
 "$BG_OUT"
 
 TWEAK_CONFLICT_OUT="${TMPDIR:-/tmp}/lcappupdater-tweak-conflict-policy-tests"
 CURRENT="LCUpdaterTweakConflictPolicy"
-xcrun clang -fobjc-arc -framework Foundation -I "$ROOT/Sources" \
+xcrun clang -Wall -Wextra -fobjc-arc -framework Foundation -I "$ROOT/Sources" \
   "$ROOT/Sources/LCUpdaterTweakConflictPolicy.m" \
   "$ROOT/Tests/LCUpdaterTweakConflictPolicyTests.m" \
   -o "$TWEAK_CONFLICT_OUT"
@@ -380,7 +380,7 @@ xcrun clang -fobjc-arc -framework Foundation -I "$ROOT/Sources" \
 
 SWIPE_SWITCH_OUT="${TMPDIR:-/tmp}/lcappupdater-swipe-switch-policy-tests"
 CURRENT="LCUpdaterSwipeSwitchPolicy"
-xcrun clang -fobjc-arc -framework Foundation -I "$ROOT/Sources" \
+xcrun clang -Wall -Wextra -fobjc-arc -framework Foundation -I "$ROOT/Sources" \
   "$ROOT/Sources/LCUpdaterSwipeSwitchPolicy.m" \
   "$ROOT/Tests/LCUpdaterSwipeSwitchPolicyTests.m" \
   -o "$SWIPE_SWITCH_OUT"

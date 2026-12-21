@@ -19,7 +19,7 @@ fi
 mkdir -p "$(dirname "$OUT")"
 
 # shellcheck disable=SC2046
-xcrun clang \
+xcrun clang -Wall -Wextra \
   -arch arm64 \
   -isysroot "$SDK" \
   -miphoneos-version-min=15.0 \

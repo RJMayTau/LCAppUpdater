@@ -19475,8 +19475,6 @@ static NSDictionary<NSString *, Class> *LCConfigBackupWhitelist(void) {
             @"LCAppUpdaterTranslationModel.deepseek": [NSString class],
             @"LCAppUpdaterTranslationModel.qwen": [NSString class],
             @"LCAppUpdaterTranslationModel.custom": [NSString class],
-            kPillSideKey: [NSNumber class],
-            kPillYKey: [NSNumber class],
         };
     });
     return map;
@@ -19487,7 +19485,6 @@ static NSDictionary<NSString *, Class> *LCConfigBackupWhitelist(void) {
 /// decode the same way, so export/restore must normalize them via
 /// LCUpdaterConfigNormalizedBool — the numeric validator rejects
 /// CFBoolean and would silently drop every one of these keys.
-/// (kPillSideKey is setBool: too; same class, included.)
 static NSSet<NSString *> *LCConfigBackupBoolKeys(void) {
     static NSSet<NSString *> *keys;
     static dispatch_once_t once;
@@ -19499,7 +19496,6 @@ static NSSet<NSString *> *LCConfigBackupBoolKeys(void) {
             LCUpdaterFallbackSourceDefaultsKey,
             LCUpdaterMultiThreadDownloadDefaultsKey,
             LCUpdaterNotifyUpdatesDefaultsKey,
-            kPillSideKey,
         ]];
     });
     return keys;
@@ -20485,7 +20481,12 @@ static NSArray<NSString *> *LCUpdaterDiagnosticsExactSecrets(void) {
             [self setSettingsRowIcon:cell symbol:@"lock" tint:[UIColor systemBlueColor]];
             cell.textLabel.text = LCLocalized(@"Token");
             BOOL hasToken = [[LCUpdaterService sharedService] gitHubToken].length > 0;
-            cell.detailTextLabel.text = hasToken ? LCLocalized(@"Saved") : LCLocalized(@"Not configured");
+            BOOL tokenFallback = hasToken && LCUpdaterGitHubTokenStoredInFallback();
+            cell.detailTextLabel.text = tokenFallback
+                ? LCLocalized(@"Saved (not in Keychain)")
+                : (hasToken ? LCLocalized(@"Saved") : LCLocalized(@"Not configured"));
+            cell.detailTextLabel.textColor = tokenFallback
+                ? [UIColor systemOrangeColor] : [UIColor secondaryLabelColor];
             cell.selectionStyle = UITableViewCellSelectionStyleNone;
             return cell;
         }
@@ -21390,8 +21391,7 @@ static NSArray<NSString *> *LCUpdaterDiagnosticsExactSecrets(void) {
                 [key isEqualToString:
                     LCUpdaterFallbackSourceDefaultsKey] ||
                 [key isEqualToString:
-                    LCUpdaterMultiThreadDownloadDefaultsKey] ||
-                [key isEqualToString:kPillSideKey];
+                    LCUpdaterMultiThreadDownloadDefaultsKey];
             prefs[key] = @(defaultOn);
             continue;
         }
@@ -21593,7 +21593,7 @@ static NSArray<NSString *> *LCUpdaterDiagnosticsExactSecrets(void) {
         if ([key isEqualToString:LCUpdaterAppArchiveKeepCountDefaultsKey]) {
             archiveKeepChanged = YES;
         }
-        if ([key isEqualToString:LCUpdaterLanguageDefaultsKey] || [key isEqualToString:kPillSideKey] || [key isEqualToString:kPillYKey]) {
+        if ([key isEqualToString:LCUpdaterLanguageDefaultsKey]) {
             needsRelaunchNote = YES;
         }
         if ([key isEqualToString:LCUpdaterLanguageDefaultsKey]) {

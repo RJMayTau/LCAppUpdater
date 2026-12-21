@@ -259,3 +259,14 @@ NSArray<NSString *> *LCUpdaterGitHubTokenAllStoredCopies(void) {
     }
     return [copies allObjects];
 }
+
+BOOL LCUpdaterGitHubTokenStoredInFallback(void) {
+    // Trigger migration first: a legacy copy that can move to the
+    // Keychain is removed by the read, so only a copy that truly
+    // could not migrate (or a fallback save) remains plaintext.
+    (void)LCUpdaterGitHubTokenRead();
+    id raw = [[NSUserDefaults standardUserDefaults]
+        objectForKey:LCUpdaterGitHubTokenDefaultsKey];
+    return LCTokenTrimmed(
+        [raw isKindOfClass:[NSString class]] ? raw : nil) != nil;
+}

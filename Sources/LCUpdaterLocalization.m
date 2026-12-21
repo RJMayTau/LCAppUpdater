@@ -763,6 +763,7 @@ static NSDictionary<NSString *, NSString *> *LCUpdaterChineseStrings(void) {
             @"Restore Failed": @"恢复失败",
             @"Restores sources, tweak update sources, links, ignored apps and followed apps from a backup JSON file. Backups never include the token, so your token stays unchanged.": @"从备份 JSON 文件恢复软件源、插件更新源、关联、已忽略应用与已关注应用。备份中不含 Token，恢复后 Token 不变。",
             @"Saved": @"已保存",
+            @"Saved (not in Keychain)": @"已保存（未存入钥匙串）",
             @"Settings": @"设置",
             @"%lu detected · %lu new · %lu duplicate · %lu invalid": @"检测 %lu · 新增 %lu · 重复 %lu · 无效 %lu",
             @"Keep IPAs": @"保留 IPA",
