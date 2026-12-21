@@ -387,7 +387,7 @@ static NSString *LCUpdaterBrowseEntryStableKey(LCSourceApp *app) {
         // field leading ~16, "+" trailing 16 (was flush right).
         searchRow.directionalLayoutMargins =
             NSDirectionalEdgeInsetsMake(0, 8, 0, 16);
-        searchRow.isLayoutMarginsRelativeArrangement = YES;
+        searchRow.layoutMarginsRelativeArrangement = YES;
         searchRow.translatesAutoresizingMaskIntoConstraints = NO;
         [topRows addObject:searchRow];
     }

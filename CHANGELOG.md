@@ -21,6 +21,8 @@ Chinese, kept in the language they were originally written in.
   switcher-row "+" is gone. All sheets/alerts present from
   the native container in native mode, so sheet backgrounds
   show the Update page instead of the host Apps page.
+  Tweak download ring is the same fixed ring as app
+  downloads (fixed quarter arc, no spin).
 - **1.5.25-beta.15**：回前台闪 Apps 第二轮修复：选中保护
   在 1 秒窗口内持续拦截（SwiftUI 连写两次选中，一次性保护
   放过了第二次）；scene 级前台/后台即布防，DidBecomeActive
@@ -29,7 +31,8 @@ Chinese, kept in the language they were originally written in.
   仍立即取消保护。Tweaks 原生根页新增搜索行、「+」在搜索
   旁，与 Sources 对齐（搜索过滤插件/文件夹）；段选行「+」
   移除。原生模式所有 sheet/弹窗改从原生容器呈现，背景
-  显示 Update 页，不再透出宿主 Apps 页。
+  显示 Update 页，不再透出宿主 Apps 页。Tweak 下载环与
+  App 下载环一致（固定四分之一弧，不旋转）。
 
 - **1.5.25-beta.14** — EN: Review fixes: Tweaks "+" menu
   builds lazily (was nil when Tweaks was not the initial

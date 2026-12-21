@@ -263,7 +263,7 @@ static UIContextMenuConfiguration *LCUpdaterTweakSourceCopyMenu(LCUpdaterTweakSo
         searchRow.spacing = 8;
         searchRow.directionalLayoutMargins =
             NSDirectionalEdgeInsetsMake(0, 8, 0, 16);
-        searchRow.isLayoutMarginsRelativeArrangement = YES;
+        searchRow.layoutMarginsRelativeArrangement = YES;
         searchRow.translatesAutoresizingMaskIntoConstraints = NO;
         UIView *header = [[UIView alloc] init];
         header.backgroundColor = [UIColor systemGroupedBackgroundColor];
@@ -289,16 +289,6 @@ static UIContextMenuConfiguration *LCUpdaterTweakSourceCopyMenu(LCUpdaterTweakSo
     self.tableView.rowHeight = UITableViewAutomaticDimension;
     self.tableView.estimatedRowHeight = 72;
     [self reload];
-}
-- (void)viewDidLayoutSubviews {
-    [super viewDidLayoutSubviews];
-    UIView *header = self.tableView.tableHeaderView;
-    CGFloat width = self.tableView.bounds.size.width;
-    if (header && width > 0 &&
-        fabs(header.frame.size.width - width) > 0.5) {
-        header.frame = CGRectMake(0, 0, width, 54);
-        self.tableView.tableHeaderView = header;
-    }
 }
 - (void)viewWillAppear:(BOOL)animated {
     [super viewWillAppear:animated];
@@ -770,6 +760,14 @@ static UIContextMenuConfiguration *LCUpdaterTweakSourceCopyMenu(LCUpdaterTweakSo
 }
 - (void)viewDidLayoutSubviews {
     [super viewDidLayoutSubviews];
+    // Native-root search header tracks table width (rotation).
+    UIView *header = self.tableView.tableHeaderView;
+    CGFloat width = self.tableView.bounds.size.width;
+    if (header && width > 0 &&
+        fabs(header.frame.size.width - width) > 0.5) {
+        header.frame = CGRectMake(0, 0, width, 54);
+        self.tableView.tableHeaderView = header;
+    }
     // Rotation / Dynamic Type while selecting: bar height changes.
     if (_batchBar) {
         [self updateBatchBarInset];

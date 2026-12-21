@@ -4455,8 +4455,10 @@ void LCUpdaterConfirmEnableDespiteConflicts(
             // The next determinate value is a fresh start again:
             // it must snap from the spinning arc, not sweep.
             _ringHasDeterminateValue = NO;
-            // Quarter arc starting exactly at 12 o'clock, set
-            // without implicit animation, then spun from 0.
+            // Fixed quarter arc starting exactly at 12
+            // o'clock, same fixed ring as app downloads (no
+            // spin: the rotating arc read as a different,
+            // unfixed ring next to the app download card).
             [CATransaction begin];
             [CATransaction setDisableActions:YES];
             _ringLayer.hidden = NO;
@@ -4471,13 +4473,7 @@ void LCUpdaterConfirmEnableDespiteConflicts(
                             CGRectGetMidY(ring.bounds))
                                       radius:radius];
             [CATransaction commit];
-            CABasicAnimation *spin =
-                [CABasicAnimation animationWithKeyPath:@"transform.rotation.z"];
-            spin.fromValue = @0;
-            spin.toValue = @(2 * M_PI);
-            spin.duration = 1.0;
-            spin.repeatCount = HUGE_VALF;
-            [_ringSpinLayer addAnimation:spin forKey:@"spin"];
+            [_ringSpinLayer removeAnimationForKey:@"spin"];
         }
     }
 }
@@ -4519,7 +4515,7 @@ void LCUpdaterConfirmEnableDespiteConflicts(
 
 /// Ring download card in manual/indeterminate mode for tweak
 /// download/update/import work, which has no byte counts: the
-/// quarter arc starts at 12 o'clock and spins (same ring as app
+/// fixed quarter arc starts at 12 o'clock (same ring as app
 /// downloads and plugin self-update; Hui 2026-12-20: the tweak
 /// path still showed the spinner waiting card). No pause /
 /// background buttons; Cancel dismisses the card only and the
