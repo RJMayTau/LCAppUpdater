@@ -368,3 +368,169 @@ void LCUpdaterRegisterPendingDownloadOutcomes(void);
 
 
 extern NSString * const kOnboardingSeenKey;
+
+void LCApplyBrowseButtonFont(UIButtonConfiguration *config);
+NSAttributedString *LCDescriptionAttributedString(NSString *description);
+UIView *LCMakeAppSummaryHeader(CGFloat width,
+                                      NSString *name,
+                                      LCInstalledApp *installed,
+                                      LCAppUpdateMatch *match,
+                                      LCUpdaterTargetResolution *resolution,
+                                      BOOL directSource,
+                                      NSString *bundleIdentifier,
+                                      NSURL *iconURL,
+                                      NSArray<LCSourceVersion *> *versions,
+                                      NSString *subtitle,
+                                      NSDictionary<NSString *, LCUpdaterSourceDisplayIdentity *> *displayMap,
+                                      void (^manageHandler)(void),
+                                      NSString *primaryTitle,
+                                      void (^primaryHandler)(void),
+                                      NSString *latestLine,
+                                      NSString *fileSizeLine);
+UIView *LCMakeTabHeader(CGFloat width,
+                               LCUpdaterSnapshot *snapshot,
+                               NSDictionary<NSString *, LCUpdaterSourceDisplayIdentity *> * _Nullable displayMap,
+                               void (^warningHandler)(LCSourceStatus *status),
+                               BOOL showReopenHint);
+BOOL LCTableHeaderNeedsRefresh(UITableView *tableView, CGFloat width);
+NSArray<LCSourceStatus *> *LCUpdaterAllSourceStatuses(LCUpdaterSnapshot *snapshot);
+@interface LCUpdaterBrowseGridCell : UICollectionViewCell
+@property (nonatomic, copy, nullable) NSString *iconToken;
+@property (nonatomic, copy, nullable) void (^detailsHandler)(void);
+- (void)configureName:(NSString *)name
+              version:(NSString *)version
+               status:(NSString * _Nullable)status
+              iconURL:(NSURL * _Nullable)iconURL
+                 icon:(UIImage * _Nullable)icon;
+- (void)setDetailsAccessibilityLabel:(nullable NSString *)label;
+- (UIView *)detailsControl;
+@end
+
+@interface LCUpdaterDescriptionTranslator : NSObject
+/// Point at the current originals; a change (source switch, refresh,
+/// UI language change) drops any translation of the old text.
+- (void)setDescription:(NSString * _Nullable)description
+              subtitle:(NSString * _Nullable)subtitle;
+@property (nonatomic, readonly) NSString * _Nullable displayDescription;
+@property (nonatomic, readonly) NSString * _Nullable displaySubtitle;
+/// Toggle row visibility: needs translation, showing it, or busy.
+@property (nonatomic, readonly) BOOL showsToggle;
+@property (nonatomic, readonly) NSString *toggleTitle;
+/// Translate once on its own when eligible; failure is silent and
+/// leaves the manual toggle for retry.
+- (void)autoTranslateWithReload:(void (^)(void))reload;
+- (void)toggleFromHost:(UIViewController *)host
+                reload:(void (^)(void))reload;
+@end
+
+LCUpdaterSourceDisplayIdentity *LCUpdaterDisplayIdentityForResolutionSource(
+    LCUpdaterTargetSource *source,
+    NSDictionary<NSString *, LCUpdaterSourceDisplayIdentity *> *map);
+LCUpdaterSourceDisplayIdentity *LCUpdaterDisplayIdentityForSourceApp(
+    LCSourceApp *app,
+    NSDictionary<NSString *, LCUpdaterSourceDisplayIdentity *> *map);
+LCUpdaterSourceDisplayIdentity *LCUpdaterDisplayIdentityForSourceKey(
+    NSDictionary<NSString *, LCUpdaterSourceDisplayIdentity *> *map,
+    NSString *key,
+    NSString *fallbackName,
+    NSURL *sourceURL,
+    BOOL isGitHub,
+    NSString *gitHubFullName);
+NSNumber *LCUpdaterDisplaySizeForVersion(
+    LCSourceVersion *version,
+    NSString *bundleIdentifier,
+    NSArray<LCUpdaterArchivedIPA *> *archives);
+void LCUpdaterDownloadThenInstallWithSourceIdentity(
+    UIViewController *host,
+    NSString *appName,
+    NSString *fromVersion,
+    NSString *toVersion,
+    LCSourceVersion *version,
+    NSString *bundleIdentifier,
+    NSString *confirmTitle,
+    LCUpdaterSourceDisplayIdentity * _Nullable sourceIdentity,
+    NSURL * _Nullable iconURL, UIImage * _Nullable iconImage);
+@interface LCUpdaterExpandedHitButton : UIButton
+@end
+
+@interface LCUpdaterExpandedHitRootView : UIView
+@end
+
+NSString *LCUpdaterFileSizeLine(NSNumber *size);
+NSArray<NSString *> *LCUpdaterFollowEquivalentKeysForBundle(
+    NSString *bundleIdentifier, LCUpdaterSnapshot *snapshot);
+NSString *LCUpdaterFollowedKeyForBundle(
+    NSString *bundleIdentifier, LCUpdaterSnapshot *snapshot);
+CGFloat LCUpdaterGridCellHeight(void);
+NSString *LCUpdaterGridPlainVersion(LCUpdaterTargetResolution *resolution,
+                                           LCInstalledApp * _Nullable installed,
+                                           NSString * _Nullable fallback);
+BOOL LCUpdaterIgnoreApp(NSString *appName, NSString *bundleIdentifier);
+BOOL LCUpdaterIgnoreMatch(LCAppUpdateMatch *match);
+void LCUpdaterInstallArchivedIPA(
+    UIViewController *host, LCUpdaterArchivedIPA *archived,
+    NSString * _Nullable installedVersion,
+    NSString * _Nullable installedBuild,
+    UIImage * _Nullable installedIcon,
+    void (^ _Nullable onArchivesChanged)(void));
+void LCUpdaterInstallSwipeSwitch(UIView *view, id target, SEL action);
+BOOL LCUpdaterMatchOrSourcesAreSelfPlugin(
+    LCAppUpdateMatch *match,
+    NSArray<LCSourceApp *> *extraSourceApps,
+    LCUpdaterSnapshot *snapshot,
+    NSString *bundleIdentifier);
+UIView *LCUpdaterPillRowWithControl(UIScrollView *pillScrollView,
+                                           LCUpdaterSortLayoutControl *control);
+void LCUpdaterPushChoiceSelected(UIViewController *host, NSString *title,
+                                        NSArray<NSString *> *options,
+                                        NSInteger selectedIndex,
+                                        void (^onSelect)(NSInteger index));
+void LCUpdaterRefreshAfterIgnoreChange(void);
+NSString *LCUpdaterResolutionActionTitle(LCUpdaterTargetResolution *resolution);
+NSString *LCUpdaterResolutionCurrentVersionString(
+    LCUpdaterTargetResolution *resolution,
+    LCInstalledApp *installed);
+LCUpdaterTargetResolution *LCUpdaterResolutionForMatch(LCAppUpdateMatch *match);
+NSString *LCUpdaterResolutionListVersionString(
+    LCUpdaterTargetResolution *resolution,
+    LCInstalledApp *installed,
+    NSString * _Nullable fallback);
+NSString *LCUpdaterResolutionVersionString(LCUpdaterTargetResolution *resolution,
+                                                  NSString * _Nullable fallback);
+void LCUpdaterRestoreIgnoredBundle(NSString *bundleIdentifier);
+NSString *LCUpdaterSnapshotDisplaySignatureCached(
+    LCUpdaterSnapshot *snapshot);
+@interface LCUpdaterSortLayoutControl : UIView
+@property (nonatomic, strong, readonly) UIButton *sortButton;
+@property (nonatomic, strong, readonly) UIButton *layoutButton;
+- (void)setSortSymbol:(NSString *)symbol value:(NSString *)value;
+- (void)setLayoutSymbol:(NSString *)symbol value:(NSString *)value;
+@end
+
+LCSourceVersion *LCUpdaterTargetVersionForResolution(LCUpdaterTargetResolution *resolution);
+void LCUpdaterToggleFollowApp(UIViewController *host,
+                                     NSString *appName,
+                                     NSString *bundleIdentifier,
+                                     NSArray<NSString *> *equivalentKeys,
+                                     void (^refresh)(void));
+@interface LCUpdaterTopBarCollapser : NSObject
+- (instancetype)initWithStack:(UIView *)stack hostView:(UIView *)hostView;
+/// Content scroll views (table + collection): both get the top
+/// content inset so content rests below the expanded header and
+/// scrolls under it when collapsed, and a bottom inset clearing
+/// the floating tab bar (and the search keyboard while it is up):
+/// the scroll views pin to the view bottom with automatic inset
+/// adjustment off, so nothing else reserves that space and the
+/// last row would rest underneath the bar / keyboard.
+- (void)registerScrollView:(UIScrollView *)scrollView;
+/// Re-measure the expanded height after layout (header rows appear
+/// and disappear) and refresh content insets if it changed.
+- (void)refreshMetrics;
+- (void)handleScrollView:(UIScrollView *)scrollView;
+- (void)scrollViewDidEndDragging:(UIScrollView *)scrollView
+                    willDecelerate:(BOOL)decelerate
+                         velocity:(CGPoint)velocity;
+- (void)scrollViewDidEndDecelerating:(UIScrollView *)scrollView;
+- (void)expandAnimated:(BOOL)animated;
+@end
+
