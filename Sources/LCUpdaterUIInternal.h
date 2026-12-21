@@ -544,3 +544,42 @@ void LCUpdaterToggleFollowApp(UIViewController *host,
 
 @interface LCUpdaterFollowedAppsViewController : UITableViewController
 @end
+
+BOOL LCUpdaterAppNeedsUnlock(LCSourceApp *app);
+NSString *LCUpdaterDetailsAccessibilityLabel(NSString *appName,
+                                                    NSString *version,
+                                                    LCUpdaterTargetResolution *resolution,
+                                                    LCInstalledApp * _Nullable installed,
+                                                    NSString * _Nullable subtitle,
+                                                    LCUpdaterSourceDisplayIdentity * _Nullable sourceIdentity);
+NSString *LCUpdaterInstallAccessibilityLabel(LCUpdaterTargetResolution *resolution,
+                                                    NSString *appName,
+                                                    NSString *version,
+                                                    LCUpdaterSourceDisplayIdentity * _Nullable sourceIdentity);
+NSUInteger LCUpdaterMeasuredGridMarkerBudget(UIFont *font, CGFloat width, NSUInteger lines);
+NSDictionary<NSString *, NSString *> *
+LCUpdaterMeasuredSourceHeads(LCUpdaterSnapshot *snapshot, UIFont *font, CGFloat width);
+void LCUpdaterPresentUnlock(UIViewController *host,
+                                   LCSourceApp *app,
+                                   NSString *installedVersion,
+                                   NSString *bundleIdentifier,
+                                   NSURL *iconURL, UIImage *iconImage,
+                                   LCSourceVersion *preferredVersion);
+@interface LCUpdaterRecommendedSourcesView : UIView <UIGestureRecognizerDelegate>
+@property (nonatomic, copy, nullable) void (^onSourcesChanged)(void);
+- (void)refreshState;
+@end
+
+LCPillStyle LCUpdaterResolutionActionStyle(LCUpdaterTargetResolution *resolution);
+LCUpdaterTargetResolution *LCUpdaterResolutionForSourceApp(LCSourceApp *app,
+                                                                  LCUpdaterSnapshot *snapshot);
+NSString *LCUpdaterResolutionGridStatus(LCUpdaterTargetResolution *resolution,
+                                               LCInstalledApp *installed);
+NSString *LCUpdaterResolutionHeaderStatus(LCUpdaterTargetResolution *resolution,
+                                                 LCInstalledApp *installed);
+NSDictionary<NSString *, LCUpdaterSourceDisplayIdentity *> *
+LCUpdaterSourceDisplayMapWithMeasuredSurfaces(
+    LCUpdaterSnapshot *snapshot,
+    NSArray<NSDictionary<NSString *, NSString *> *> * _Nullable measuredHeadsBySurface,
+    NSDictionary<NSString *, NSNumber *> * _Nullable gridMarkerBudgets);
+extern const CGFloat kAppIconSize;
