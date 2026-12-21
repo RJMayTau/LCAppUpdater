@@ -496,14 +496,32 @@ static void LCUpdaterPinNativeSheetBackdrop(
 /// host (native container in native mode, else the resolved
 /// visible page). Direct [leaf presentViewController:] made
 /// every sheet's background the host Apps page in native mode.
-void LCUpdaterPresentFromHost(UIViewController *host,
-                              UIViewController *controller) {
+static void LCUpdaterPresentFromHostInternal(
+    UIViewController *host, UIViewController *controller,
+    BOOL pinBackdrop) {
     if (!controller) { return; }
     UIViewController *presenter = LCUpdaterPresentableHost(host) ?: host;
     if (!presenter || presenter.presentedViewController) { return; }
-    LCUpdaterPinNativeSheetBackdrop(presenter, controller);
+    if (pinBackdrop) {
+        LCUpdaterPinNativeSheetBackdrop(presenter, controller);
+    }
     [presenter presentViewController:controller animated:YES
                           completion:nil];
+}
+
+void LCUpdaterPresentFromHost(UIViewController *host,
+                              UIViewController *controller) {
+    LCUpdaterPresentFromHostInternal(host, controller, YES);
+}
+
+/// No snapshot backdrop: full-page snapshotView compositing
+/// during the sheet animation stuttered present/cancel for
+/// the Add Source sheet (beta.18). Its exposed background
+/// may show the host page after a SwiftUI rebuild; selection
+/// protection still keeps Update selected underneath.
+void LCUpdaterPresentFromHostWithoutBackdrop(
+    UIViewController *host, UIViewController *controller) {
+    LCUpdaterPresentFromHostInternal(host, controller, NO);
 }
 
 /// In-flight registry for waiting-alert operations. The waiting alert

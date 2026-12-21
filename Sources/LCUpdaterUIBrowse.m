@@ -2341,6 +2341,13 @@ void LCUpdaterPresentAddSource(UIViewController *host) {
     if (!host) {
         return;
     }
+    // Next runloop: let the tap / menu dismissal finish
+    // before building and presenting the sheet, and skip
+    // the snapshot backdrop (present/cancel stutter).
+    __weak UIViewController *weakHost = host;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        UIViewController *host = weakHost;
+        if (!host) { return; }
     LCUpdaterAddSourceViewController *page =
         [[LCUpdaterAddSourceViewController alloc] init];
     page.hostTabs = LCUpdaterPluginContainer(host);
@@ -2355,7 +2362,8 @@ void LCUpdaterPresentAddSource(UIViewController *host) {
                           UISheetPresentationControllerDetent.mediumDetent];
         sheet.prefersGrabberVisible = YES;
     }
-    LCUpdaterPresentFromHost(host, nav);
+    LCUpdaterPresentFromHostWithoutBackdrop(host, nav);
+    });
 }
 
 #pragma mark - Source list clipboard import / export

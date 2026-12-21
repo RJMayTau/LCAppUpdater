@@ -228,6 +228,7 @@ void LCUpdaterApplySolidSheetBackground(UIViewController *controller);
 void LCUpdaterArmWaitingAlert(UIViewController *alert);
 UIViewController *LCUpdaterPresentableHost(UIViewController *host);
 void LCUpdaterPresentFromHost(UIViewController *host, UIViewController *controller);
+void LCUpdaterPresentFromHostWithoutBackdrop(UIViewController *host, UIViewController *controller);
 void LCUpdaterPresentResultWithHandlers(UIViewController *host,
                                                UIViewController *result,
                                                void (^onPresented)(void),
