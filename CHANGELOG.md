@@ -8,6 +8,28 @@ Chinese, kept in the language they were originally written in.
 
 ## Unreleased
 
+- **1.5.25-beta.11** — EN: Floating button removed; the
+  native tab is the only entry. Entry Mode is now Native
+  Tab / Replace Sources + Hide Tweaks (experimental);
+  legacy floating settings migrate to Native Tab. Replace
+  Sources now also removes LiveContainer's Tweaks tab
+  (Update / Apps / Settings, 3 tabs); switching back to
+  Native Tab restores Sources and Tweaks, and a failed
+  replacement falls back to the plain fifth tab. If
+  native-tab injection is not rendered, the dock fallback
+  (and long-press tab bar) remain so there is no dead
+  end. Native root pages drop the X / title / refresh
+  header row (segmented switcher names the page;
+  pull-to-refresh stays).
+- **1.5.25-beta.11**：去掉悬浮按钮，原生标签页为唯一入口。
+  「入口方式」只剩原生标签页 / 替换软件源+隐藏模块（实验）；
+  旧悬浮设置自动迁移到原生标签页。替换软件源同时去掉
+  LiveContainer 的「模块」标签（更新 / App / 设置，共 3 个
+  标签）；切回原生标签页恢复软件源和模块，替换失败回退
+  普通第五标签。原生注入未显示时保留停靠入口（及长按
+  底栏），不留死胡同。原生根页去掉 X / 标题 / 刷新行
+  （段选已标明页面，下拉刷新保留）。
+
 - **1.5.25-beta.10** — EN: Native Tab UI rewritten: the
   plugin's inner tab bar is gone in native mode (no double
   bottom bar); Installed / Sources / Tweaks / Settings

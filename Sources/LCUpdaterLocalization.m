@@ -737,7 +737,7 @@ static NSDictionary<NSString *, NSString *> *LCUpdaterChineseStrings(void) {
             @"Interface & Display": @"界面与显示",
             @"Items restored: %lu.": @"已恢复配置项：%lu。",
             @"JSON: %lu · GitHub: %lu": @"JSON 软件源：%lu · GitHub 仓库：%lu",
-            @"Language and floating-button position apply the next time the plugin is opened.": @"语言与悬浮按钮位置在下次打开插件时生效。",
+            @"Language applies the next time the plugin is opened.": @"语言在下次打开插件时生效。",
             @"Later": @"稍后",
             @"LCAppUpdater Update": @"本插件更新",
             @"LCAppUpdater Update Available": @"发现 LCAppUpdater 更新",
@@ -767,16 +767,10 @@ static NSDictionary<NSString *, NSString *> *LCUpdaterChineseStrings(void) {
             @"%lu detected · %lu new · %lu duplicate · %lu invalid": @"检测 %lu · 新增 %lu · 重复 %lu · 无效 %lu",
             @"Keep IPAs": @"保留 IPA",
             @"Multi-Thread Download": @"多线程下载",
-            @"Floating Button": @"悬浮按钮",
             @"Native Tab": @"原生标签页",
             @"Tap to open or close LCAppUpdater above the tab bar.": @"轻触在标签栏上方打开或关闭 LCAppUpdater",
-            @"Off (Native Tab)": @"关（原生标签页）",
             @"Entry Mode": @"入口方式",
-            @"Floating": @"悬浮按钮",
-            @"Replace Sources (Experimental)": @"替换软件源（实验）",
-            @"Sources Only": @"仅软件源",
-            @"Apps Only": @"仅应用",
-            @"Apps & Sources": @"应用和软件源",
+            @"Replace Sources + Hide Tweaks (Experimental)": @"替换软件源+隐藏模块（实验）",
             @"Refresh Interval": @"刷新间隔",
             @"Edit": @"编辑",
             @"Copy Sources": @"复制源列表",
@@ -898,7 +892,7 @@ static NSDictionary<NSString *, NSString *> *LCUpdaterChineseStrings(void) {
             @"This IPA is still protected while LiveContainer may be using it. Wait for the installation to finish, then try again; protection is automatically released no later than %@.": @"该 IPA 仍处于安装保护期，LiveContainer 可能还在使用它。请等安装完成后重试；保护最晚于 %@ 自动解除。",
             @"This IPA no longer matches its download record, and it could not be deleted: %@": @"该 IPA 文件与下载记录不一致，且未能删除：%@",
             // 1.5.18: install-completion handoff, deletion feedback, keep=0
-            // and floating-button page selection.
+            // and entry mode.
             @"Unable to Delete IPA": @"无法删除 IPA",
             @"You do not have permission to delete this IPA file. Check its permissions and try again.": @"没有权限删除该 IPA 文件。请检查文件权限后重试。",
 

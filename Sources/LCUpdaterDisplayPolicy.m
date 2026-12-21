@@ -1,60 +1,11 @@
-// LCAppUpdater — pure floating-button page visibility policy.
+// LCAppUpdater — pure entry/native-tab policy.
 // Copyright (c) 2026 LCAppUpdater contributors. MIT License.
 
 #import "LCUpdaterDisplayPolicy.h"
 
-NSString * const LCUpdaterFloatingPageModeDefaultsKey = @"LCAppUpdaterFloatingPageMode";
-NSString * const LCUpdaterNativeTabDefaultsKey = @"LCAppUpdaterNativeTab";
+NSNSString * const LCUpdaterNativeTabDefaultsKey = @"LCAppUpdaterNativeTab";
 NSString * const LCUpdaterReplaceSourcesTabDefaultsKey = @"LCAppUpdaterReplaceSourcesTab";
 NSString * const LCUpdaterEntryModeDefaultsKey = @"LCAppUpdaterEntryMode";
-static NSString * const kLCUpdaterFloatingPageApps = @"apps";
-static NSString * const kLCUpdaterFloatingPageSources = @"sources";
-static NSString * const kLCUpdaterFloatingPageBoth = @"both";
-
-LCUpdaterFloatingPageMode LCUpdaterFloatingPageModeFromStoredValue(id stored) {
-    if (![stored isKindOfClass:[NSString class]]) {
-        return LCUpdaterFloatingPageModeAppsOnly;
-    }
-    NSString *value = (NSString *)stored;
-    if ([value isEqualToString:kLCUpdaterFloatingPageSources]) {
-        return LCUpdaterFloatingPageModeSourcesOnly;
-    }
-    if ([value isEqualToString:kLCUpdaterFloatingPageBoth]) {
-        return LCUpdaterFloatingPageModeBoth;
-    }
-    return LCUpdaterFloatingPageModeAppsOnly;
-}
-
-NSString *LCUpdaterFloatingPageModeStoredValue(LCUpdaterFloatingPageMode mode) {
-    if (mode == LCUpdaterFloatingPageModeSourcesOnly) {
-        return kLCUpdaterFloatingPageSources;
-    }
-    if (mode == LCUpdaterFloatingPageModeBoth) {
-        return kLCUpdaterFloatingPageBoth;
-    }
-    return kLCUpdaterFloatingPageApps;
-}
-
-BOOL LCUpdaterFloatingPageShouldShow(LCUpdaterFloatingPageMode mode,
-                                     LCUpdaterHostPageKind page,
-                                     BOOL sourcesAvailable) {
-    if (mode != LCUpdaterFloatingPageModeSourcesOnly &&
-        mode != LCUpdaterFloatingPageModeBoth) {
-        mode = LCUpdaterFloatingPageModeAppsOnly;
-    }
-    if (page == LCUpdaterHostPageKindSources) {
-        return mode == LCUpdaterFloatingPageModeSourcesOnly ||
-               mode == LCUpdaterFloatingPageModeBoth;
-    }
-    if (page == LCUpdaterHostPageKindApps) {
-        if (mode == LCUpdaterFloatingPageModeAppsOnly ||
-            mode == LCUpdaterFloatingPageModeBoth) {
-            return YES;
-        }
-        return !sourcesAvailable;
-    }
-    return NO;
-}
 
 BOOL LCUpdaterNativeTabEnabledFromStoredValue(id stored) {
     return [stored isKindOfClass:[NSNumber class]] && [stored boolValue];
@@ -69,17 +20,11 @@ LCUpdaterEntryMode LCUpdaterEntryModeFromStoredValue(
         if ([stored isEqualToString:@"replaceSources"]) {
             return LCUpdaterEntryModeReplaceSources;
         }
-        if ([stored isEqualToString:@"floating"]) {
-            return LCUpdaterEntryModeFloating;
-        }
     }
     if (legacyNativeTab && legacyReplaceSources) {
         return LCUpdaterEntryModeReplaceSources;
     }
-    if (legacyNativeTab) {
-        return LCUpdaterEntryModeNativeTab;
-    }
-    return LCUpdaterEntryModeFloating;
+    return LCUpdaterEntryModeNativeTab;
 }
 
 NSString *LCUpdaterEntryModeStoredValue(LCUpdaterEntryMode mode) {
@@ -89,7 +34,7 @@ NSString *LCUpdaterEntryModeStoredValue(LCUpdaterEntryMode mode) {
     if (mode == LCUpdaterEntryModeReplaceSources) {
         return @"replaceSources";
     }
-    return @"floating";
+    return @"nativeTab";
 }
 
 BOOL LCUpdaterReplaceSourcesTabEnabledFromStoredValue(id stored) {
@@ -122,19 +67,45 @@ NSUInteger LCUpdaterReplaceSourcesTabIndex(
     return NSNotFound;
 }
 
+BOOL LCUpdaterNativeTabTitleIsTweaks(NSString *title) {
+    if (![title isKindOfClass:[NSString class]] || title.length == 0) {
+        return NO;
+    }
+    NSString *normalized = [[title stringByTrimmingCharactersInSet:
+        [NSCharacterSet whitespaceAndNewlineCharacterSet]] lowercaseString];
+    NSArray<NSString *> *tweaks = @[
+        @"tweaks", @"\u6a21\u5757", @"\u88dc\u4e01",
+    ];
+    return [tweaks containsObject:normalized];
+}
+
+NSUInteger LCUpdaterReplaceSourcesTweaksTabIndex(
+    NSArray<NSString *> *canonicalTitles) {
+    if (![canonicalTitles isKindOfClass:[NSArray class]]) {
+        return NSNotFound;
+    }
+    for (NSUInteger i = 0; i < canonicalTitles.count; i++) {
+        if (LCUpdaterNativeTabTitleIsTweaks(canonicalTitles[i])) {
+            return i;
+        }
+    }
+    return NSNotFound;
+}
+
 BOOL LCUpdaterReplaceSourcesTabShouldApply(
     BOOL nativeTabEnabled, BOOL replaceEnabled,
-    BOOL sourcesFound, NSUInteger hostTabCount) {
+    BOOL sourcesFound, BOOL tweaksFound,
+    NSUInteger hostTabCount) {
     return nativeTabEnabled && replaceEnabled && sourcesFound &&
-        hostTabCount >= 3 && hostTabCount <= 5;
+        tweaksFound && hostTabCount >= 4 && hostTabCount <= 5;
 }
 
 NSUInteger LCUpdaterReplaceSourcesEffectiveHostCount(
-    NSUInteger hostTabCount, BOOL replacementInEffect) {
-    if (replacementInEffect && hostTabCount > 0) {
-        return hostTabCount - 1;
+    NSUInteger hostTabCount, NSUInteger removablePresentCount) {
+    if (removablePresentCount >= hostTabCount) {
+        return 0;
     }
-    return hostTabCount;
+    return hostTabCount - removablePresentCount;
 }
 
 LCUpdaterNativeTabAction LCUpdaterNativeTabReconcileAction(

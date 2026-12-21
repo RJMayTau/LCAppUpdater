@@ -1,4 +1,4 @@
-// LCAppUpdater — floating-button preference, legacy cleanup, and fallback gesture.
+// LCAppUpdater — entry preference, legacy cleanup, and fallback gesture.
 // Copyright (c) 2026 LCAppUpdater contributors. MIT License.
 
 #import <Foundation/Foundation.h>
@@ -21,17 +21,15 @@ void LCUpdaterClearStaleEntrySelection(void);
 /// Attach a long-press on the host tab bar as a fallback entry.
 void LCUpdaterAttachFallbackGestures(void);
 
-BOOL LCUpdaterFloatingButtonEnabled(void);
-void LCUpdaterSetFloatingButtonEnabled(BOOL enabled);
 void LCUpdaterClearLegacyFloatingButtonPreference(void);
-LCUpdaterFloatingPageMode LCUpdaterFloatingPageModeGet(void);
-void LCUpdaterFloatingPageModeSet(LCUpdaterFloatingPageMode mode);
-/// Optional extra tab in LiveContainer's native tab bar (default off;
-/// the floating button stays either way).
+/// Native tab entry (always on since beta.11; setter kept
+/// for compatibility, disabling is a no-op).
 BOOL LCUpdaterNativeTabEnabled(void);
 void LCUpdaterSetNativeTabEnabled(BOOL enabled);
 /// Experimental Replace Sources Tab (default off; only
-/// effective while Native Tab is on).
+/// effective while Native Tab is on): Update replaces the
+/// host Sources tab and the host Tweaks tab is removed
+/// (Update / Apps / Settings).
 BOOL LCUpdaterReplaceSourcesTabEnabled(void);
 void LCUpdaterSetReplaceSourcesTabEnabled(BOOL enabled);
 /// Primary entry mode (mutually exclusive). Getter migrates
@@ -47,15 +45,10 @@ void LCUpdaterEntryModeSet(LCUpdaterEntryMode mode);
 BOOL LCUpdaterFallbackTabBarFound(void);
 BOOL LCUpdaterFallbackWindowAttached(void);
 
-/// Product decision (1.3.0): the floating pill is always enabled and cannot
-/// be hidden. Since 1.5.18 it can be shown on LC's Apps page (default), its
-/// Sources page, or both. There is deliberately no hidden mode: the
-/// long-press tab-bar fallback is not reliable on every LC version/device.
-/// LCUpdaterFloatingButtonEnabled() therefore always returns YES; the old
-/// LCAppUpdaterShowFloatingButton default is ignored and deleted at startup
-/// (see LCUpdaterClearLegacyFloatingButtonPreference).
-/// LCUpdaterSetFloatingButtonEnabled() is kept as a no-op for source
-/// compatibility only. The long-press tab-bar entry remains as a backup.
+/// Beta.11: the floating button is removed; the native tab
+/// is the only entry mode (plus Replace Sources). Legacy
+/// floating preferences are deleted/migrated at startup, and
+/// the dock + long-press fallbacks remain if injection fails.
 
 #ifdef __cplusplus
 }

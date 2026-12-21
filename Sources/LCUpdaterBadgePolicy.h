@@ -1,6 +1,6 @@
 // LCAppUpdater — badge aggregation policy (Foundation only, testable).
 //
-// Decides which cached tweak-update results count toward the floating
+// Decides which cached tweak-update results count toward the entry
 // badge and which are stale. Kept free of UIKit/UserDefaults so the
 // delete/rename/restore and nested same-name cases have executable
 // coverage (Tests/LCUpdaterBadgePolicyTests.m).

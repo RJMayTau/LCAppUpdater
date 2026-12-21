@@ -402,7 +402,7 @@ static void LCAppUpdaterEntry(void) {
         return;
     }
     // Remove the old virtual .app before LiveContainer scans Documents/Applications.
-    // The always-on floating button is the entry now (1.3.0; page selection
+    // Native tab is the only entry (beta.11)
     // was added in 1.5.18).
     LCUpdaterClearLegacyFloatingButtonPreference();
     LCUpdaterClearStaleEntrySelection();

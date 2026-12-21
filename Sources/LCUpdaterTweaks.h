@@ -17,7 +17,7 @@ NS_ASSUME_NONNULL_BEGIN
 
 FOUNDATION_EXPORT NSString * const LCUpdaterTweakSourcesDefaultsKey; // LCAppUpdaterTweakSources
 /// Posted (main queue) whenever cached tweak update results change, so
-/// the floating-button badge can recount (1.5.21, Issue #26).
+/// the entry badge can recount (1.5.21, Issue #26).
 FOUNDATION_EXPORT NSString * const LCUpdaterTweakUpdatesDidChangeNotification;
 
 @interface LCUpdaterTweakItem : NSObject
@@ -180,7 +180,7 @@ FOUNDATION_EXPORT NSString * const LCUpdaterTweakUpdatesDidChangeNotification;
 @property (nonatomic, readonly) BOOL backgroundUpdateCheckRunning;
 @property (nonatomic, readonly) BOOL backgroundUpdateCheckCompleted;
 /// Background check of every registered tweak (root + folders) for the
-/// floating-button badge (1.5.21, Issue #26). Throttled by the
+/// entry badge (1.5.21, Issue #26). Throttled by the
 /// Settings auto-check interval (manual = no automatic run) and never
 /// overlapping; results land in sharedUpdateResults
 /// exactly like a manual "check all", so the Tweaks tab shows them too.

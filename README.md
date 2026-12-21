@@ -152,12 +152,12 @@ install flow.
 - Release-note keywords (**breaking change**, **security**, **fix**,
   重要 / 警告 / 修复 …) are highlighted in version rows, the confirmation
   sheet, and full release notes, original and translated alike.
-- **Floating button** — a compact icon button on LiveContainer's Apps page
-  (optionally the Sources page, or both), draggable and edge-snapping, with
-  a combined update-count badge. It cannot be hidden; long-press it for a
-  quick update check, and long-pressing LiveContainer's tab bar is a
-  fallback entry. On iOS 26 it uses a Liquid Glass (`UIGlassEffect`)
-  backdrop; earlier systems keep the solid style.
+- **Native Tab entry** — an Update tab in LiveContainer's own tab bar
+  (Settings → Interface → Entry Mode: Native Tab, or Replace Sources
+  + Hide Tweaks experimental — Update / Apps / Settings, 3 tabs;
+  switching back restores Sources and Tweaks). If injection is not
+  rendered, a docked fallback button
+  above the tab bar (and long-pressing the tab bar) still opens it.
 - **Self-update** — checks `RainHuih/LCAppUpdater` (fixed, not editable),
   verifies the downloaded dylib (arm64 Mach-O, size, SHA-256), replaces and
   re-signs it, then prompts to restart LiveContainer.
@@ -190,8 +190,8 @@ install flow.
 4. Open LiveContainer **Settings**, tap the version number at the bottom
    **5 times** to enter Developer Settings, and enable
    **Load Tweaks to LiveContainer Itself** (`LCLoadTweaksToSelf`).
-5. Force-quit LiveContainer and reopen it. The floating button should appear
-   on the Apps page; tap it to open the four-tab interface.
+5. Force-quit LiveContainer and reopen it. An Update tab should appear
+   in LiveContainer's tab bar; tap it to open the interface.
 
 > With "Load Tweaks to LiveContainer Itself" on, **every** eligible global
 > tweak loads into LiveContainer's own UI. An incompatible tweak can prevent
@@ -214,7 +214,7 @@ install flow.
 
 ### 1. Open the plugin
 
-Tap the floating button (or long-press the tab bar). With Settings → Interface → Native Tab on, an Update tab also appears in LiveContainer's own tab bar (the floating button hides). Settings → Interface → Entry Mode picks Floating / Native Tab / Replace Sources (experimental, Update in the Sources slot, 4 tabs). It opens on Installed,
+Tap the Update tab in LiveContainer's tab bar (or long-press the tab bar). Settings → Interface → Entry Mode picks Native Tab / Replace Sources + Hide Tweaks (experimental, Update in the Sources slot and LiveContainer's Tweaks tab removed: Update / Apps / Settings, 3 tabs; switching back to Native Tab restores both, a failed replacement falls back to the plain fifth tab). It opens on Installed,
 switching to the Updates filter when updates are available.
 
 ### 2. Update an app

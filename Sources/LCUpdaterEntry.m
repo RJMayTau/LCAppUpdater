@@ -1,4 +1,4 @@
-// LCAppUpdater — floating-button preference, legacy cleanup, and fallback gesture.
+// LCAppUpdater — entry preference, legacy cleanup, and fallback gesture.
 // Copyright (c) 2026 LCAppUpdater contributors. MIT License.
 
 #import "LCUpdaterEntry.h"
@@ -29,33 +29,12 @@ static BOOL LCUpdaterIsLegacyEntryIdentifier(id value) {
     return last.length && [last caseInsensitiveCompare:LCUpdaterLegacyEntryFolderName] == NSOrderedSame;
 }
 
-// 1.3.0 product decision: the pill is always on. The old switch lived in
-// NSUserDefaults, so reinstalling 1.2.5 could never reset it — a user who had
-// turned it off was locked out (reinstall restored the same OFF). Returning
-// YES unconditionally is the deadlock fix: installing 1.3.0 always brings
-// the pill back, whatever the old value was.
-BOOL LCUpdaterFloatingButtonEnabled(void) {
-    return YES;
-}
-
-void LCUpdaterSetFloatingButtonEnabled(BOOL enabled) {
-    // No-op since 1.3.0: there is no longer a setting to change.
-    (void)enabled;
-}
-
 void LCUpdaterClearLegacyFloatingButtonPreference(void) {
-    // Delete the stale key so no old NO can ever take effect again.
-    [[NSUserDefaults standardUserDefaults] removeObjectForKey:LCUpdaterShowFloatingButtonDefaultsKey];
-}
-
-LCUpdaterFloatingPageMode LCUpdaterFloatingPageModeGet(void) {
-    id stored = [[NSUserDefaults standardUserDefaults] objectForKey:LCUpdaterFloatingPageModeDefaultsKey];
-    return LCUpdaterFloatingPageModeFromStoredValue(stored);
-}
-
-void LCUpdaterFloatingPageModeSet(LCUpdaterFloatingPageMode mode) {
-    [[NSUserDefaults standardUserDefaults] setObject:LCUpdaterFloatingPageModeStoredValue(mode)
-                                              forKey:LCUpdaterFloatingPageModeDefaultsKey];
+    NSUserDefaults *defaults = [NSUserDefaults standardUserDefaults];
+    [defaults removeObjectForKey:LCUpdaterShowFloatingButtonDefaultsKey];
+    [defaults removeObjectForKey:@"LCAppUpdaterFloatingPageMode"];
+    [defaults removeObjectForKey:@"LCAppUpdater.pillSnapRight"];
+    [defaults removeObjectForKey:@"LCAppUpdater.pillY"];
 }
 
 LCUpdaterEntryMode LCUpdaterEntryModeGet(void) {
@@ -82,21 +61,20 @@ void LCUpdaterEntryModeSet(LCUpdaterEntryMode mode) {
     NSUserDefaults *defaults = [NSUserDefaults standardUserDefaults];
     [defaults setObject:LCUpdaterEntryModeStoredValue(mode)
                  forKey:LCUpdaterEntryModeDefaultsKey];
-    [defaults setBool:mode != LCUpdaterEntryModeFloating
-               forKey:LCUpdaterNativeTabDefaultsKey];
+    [defaults setBool:YES forKey:LCUpdaterNativeTabDefaultsKey];
     [defaults setBool:mode == LCUpdaterEntryModeReplaceSources
                forKey:LCUpdaterReplaceSourcesTabDefaultsKey];
 }
 
 BOOL LCUpdaterNativeTabEnabled(void) {
-    return LCUpdaterEntryModeGet() != LCUpdaterEntryModeFloating;
+    (void)LCUpdaterEntryModeGet(); // migrate legacy floating
+    return YES;
 }
 
 void LCUpdaterSetNativeTabEnabled(BOOL enabled) {
-    if (!enabled) {
-        LCUpdaterEntryModeSet(LCUpdaterEntryModeFloating);
-    } else if (LCUpdaterEntryModeGet() ==
-               LCUpdaterEntryModeFloating) {
+    // Native is the only entry since beta.11; disabling is a no-op.
+    if (enabled && LCUpdaterEntryModeGet() !=
+            LCUpdaterEntryModeReplaceSources) {
         LCUpdaterEntryModeSet(LCUpdaterEntryModeNativeTab);
     }
 }

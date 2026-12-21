@@ -1,4 +1,4 @@
-// LCAppUpdater — macOS tests for floating-button page visibility policy.
+// LCAppUpdater — macOS tests for entry/native-tab policy.
 // Copyright (c) 2026 LCAppUpdater contributors. MIT License.
 
 #import <Foundation/Foundation.h>
@@ -16,75 +16,6 @@ static int LCPass(NSString *name) {
 
 int main(void) {
     int failures = 0;
-
-    struct { id value; LCUpdaterFloatingPageMode expected; NSString *name; } parseCases[] = {
-        { nil, LCUpdaterFloatingPageModeAppsOnly, @"missing page mode defaults to Apps only" },
-        { @"apps", LCUpdaterFloatingPageModeAppsOnly, @"apps page mode is accepted" },
-        { @"sources", LCUpdaterFloatingPageModeSourcesOnly, @"sources page mode is accepted" },
-        { @"both", LCUpdaterFloatingPageModeBoth, @"both page mode is accepted" },
-        { @"unknown", LCUpdaterFloatingPageModeAppsOnly, @"unknown page mode falls back to Apps only" },
-        { @(2), LCUpdaterFloatingPageModeAppsOnly, @"non-string stored value falls back to Apps only" },
-    };
-    for (NSUInteger i = 0; i < sizeof(parseCases) / sizeof(parseCases[0]); i++) {
-        LCUpdaterFloatingPageMode actual = LCUpdaterFloatingPageModeFromStoredValue(parseCases[i].value);
-        if (actual != parseCases[i].expected) {
-            failures += LCFail(parseCases[i].name);
-        } else {
-            failures += LCPass(parseCases[i].name);
-        }
-    }
-
-    if (![LCUpdaterFloatingPageModeStoredValue(LCUpdaterFloatingPageModeAppsOnly) isEqualToString:@"apps"] ||
-        ![LCUpdaterFloatingPageModeStoredValue(LCUpdaterFloatingPageModeSourcesOnly) isEqualToString:@"sources"] ||
-        ![LCUpdaterFloatingPageModeStoredValue(LCUpdaterFloatingPageModeBoth) isEqualToString:@"both"] ||
-        ![LCUpdaterFloatingPageModeStoredValue((LCUpdaterFloatingPageMode)99) isEqualToString:@"apps"]) {
-        failures += LCFail(@"stored values round-trip and normalize unknowns");
-    } else {
-        failures += LCPass(@"stored values round-trip and normalize unknowns");
-    }
-
-    struct {
-        LCUpdaterFloatingPageMode mode;
-        LCUpdaterHostPageKind page;
-        BOOL sourcesAvailable;
-        BOOL expected;
-        NSString *name;
-    } visibilityCases[] = {
-        { LCUpdaterFloatingPageModeAppsOnly, LCUpdaterHostPageKindApps, YES, YES,
-          @"Apps-only shows on Apps page" },
-        { LCUpdaterFloatingPageModeAppsOnly, LCUpdaterHostPageKindSources, YES, NO,
-          @"Apps-only hides on Sources page" },
-        { LCUpdaterFloatingPageModeAppsOnly, LCUpdaterHostPageKindOther, YES, NO,
-          @"Apps-only hides on other pages" },
-        { LCUpdaterFloatingPageModeSourcesOnly, LCUpdaterHostPageKindSources, YES, YES,
-          @"Sources-only shows on Sources page" },
-        { LCUpdaterFloatingPageModeSourcesOnly, LCUpdaterHostPageKindApps, YES, NO,
-          @"Sources-only hides on Apps page when Sources exists" },
-        { LCUpdaterFloatingPageModeSourcesOnly, LCUpdaterHostPageKindApps, NO, YES,
-          @"Sources-only falls back to Apps when Sources is unavailable" },
-        { LCUpdaterFloatingPageModeSourcesOnly, LCUpdaterHostPageKindOther, NO, NO,
-          @"Sources-only fallback never shows on other pages" },
-        { LCUpdaterFloatingPageModeBoth, LCUpdaterHostPageKindApps, YES, YES,
-          @"Both shows on Apps page" },
-        { LCUpdaterFloatingPageModeBoth, LCUpdaterHostPageKindSources, YES, YES,
-          @"Both shows on Sources page" },
-        { LCUpdaterFloatingPageModeBoth, LCUpdaterHostPageKindOther, YES, NO,
-          @"Both hides on other pages" },
-        { (LCUpdaterFloatingPageMode)99, LCUpdaterHostPageKindApps, YES, YES,
-          @"unknown page mode behaves as Apps only" },
-    };
-    for (NSUInteger i = 0; i < sizeof(visibilityCases) / sizeof(visibilityCases[0]); i++) {
-        BOOL actual = LCUpdaterFloatingPageShouldShow(
-            visibilityCases[i].mode,
-            visibilityCases[i].page,
-            visibilityCases[i].sourcesAvailable);
-        if (actual != visibilityCases[i].expected) {
-            failures += LCFail(visibilityCases[i].name);
-        } else {
-            failures += LCPass(visibilityCases[i].name);
-        }
-    }
-
 
     struct { id value; BOOL expected; NSString *name; } nativeCases[] = {
         { nil, NO, @"native tab defaults off" },
@@ -260,17 +191,16 @@ int main(void) {
     failures += LCUpdaterSceneFallbackRank(1, NO, YES) < 0 ? LCPass(@"inactive windowless scene refused") : LCFail(@"inactive windowless scene refused");
 
     // Entry mode + legacy migration (mutually exclusive).
-    failures += LCUpdaterEntryModeFromStoredValue(nil, NO, NO) == LCUpdaterEntryModeFloating ? LCPass(@"entry mode defaults floating") : LCFail(@"entry mode defaults floating");
+    failures += LCUpdaterEntryModeFromStoredValue(nil, NO, NO) == LCUpdaterEntryModeNativeTab ? LCPass(@"entry mode defaults native") : LCFail(@"entry mode defaults native");
     failures += LCUpdaterEntryModeFromStoredValue(nil, YES, NO) == LCUpdaterEntryModeNativeTab ? LCPass(@"entry mode migrates native") : LCFail(@"entry mode migrates native");
     failures += LCUpdaterEntryModeFromStoredValue(nil, YES, YES) == LCUpdaterEntryModeReplaceSources ? LCPass(@"entry mode migrates native+replace") : LCFail(@"entry mode migrates native+replace");
-    failures += LCUpdaterEntryModeFromStoredValue(nil, NO, YES) == LCUpdaterEntryModeFloating ? LCPass(@"entry mode replace alone ineffective") : LCFail(@"entry mode replace alone ineffective");
-    failures += LCUpdaterEntryModeFromStoredValue(@"floating", YES, YES) == LCUpdaterEntryModeFloating ? LCPass(@"entry mode stored wins over legacy") : LCFail(@"entry mode stored wins over legacy");
+    failures += LCUpdaterEntryModeFromStoredValue(nil, NO, YES) == LCUpdaterEntryModeNativeTab ? LCPass(@"entry mode replace alone defaults native") : LCFail(@"entry mode replace alone defaults native");
+    failures += LCUpdaterEntryModeFromStoredValue(@"floating", YES, YES) == LCUpdaterEntryModeNativeTab ? LCPass(@"entry mode legacy floating migrates native") : LCFail(@"entry mode legacy floating migrates native");
     failures += LCUpdaterEntryModeFromStoredValue(@"replaceSources", NO, NO) == LCUpdaterEntryModeReplaceSources ? LCPass(@"entry mode stored replace") : LCFail(@"entry mode stored replace");
     failures += LCUpdaterEntryModeFromStoredValue(@"bogus", YES, NO) == LCUpdaterEntryModeNativeTab ? LCPass(@"entry mode bogus falls back legacy") : LCFail(@"entry mode bogus falls back legacy");
-    failures += [LCUpdaterEntryModeStoredValue(LCUpdaterEntryModeFloating) isEqualToString:@"floating"] ? LCPass(@"entry mode stored floating") : LCFail(@"entry mode stored floating");
     failures += [LCUpdaterEntryModeStoredValue(LCUpdaterEntryModeNativeTab) isEqualToString:@"nativeTab"] ? LCPass(@"entry mode stored native") : LCFail(@"entry mode stored native");
     failures += [LCUpdaterEntryModeStoredValue(LCUpdaterEntryModeReplaceSources) isEqualToString:@"replaceSources"] ? LCPass(@"entry mode stored replace value") : LCFail(@"entry mode stored replace value");
-    failures += [LCUpdaterEntryModeStoredValue((LCUpdaterEntryMode)99) isEqualToString:@"floating"] ? LCPass(@"entry mode unknown normalizes floating") : LCFail(@"entry mode unknown normalizes floating");
+    failures += [LCUpdaterEntryModeStoredValue((LCUpdaterEntryMode)99) isEqualToString:@"nativeTab"] ? LCPass(@"entry mode unknown normalizes native") : LCFail(@"entry mode unknown normalizes native");
 
     // Replace Sources Tab (experimental, default off).
     failures += !LCUpdaterReplaceSourcesTabEnabledFromStoredValue(nil) ? LCPass(@"replace sources defaults off") : LCFail(@"replace sources defaults off");
@@ -286,16 +216,32 @@ int main(void) {
     failures += LCUpdaterReplaceSourcesTabIndex(@[@"Apps", @"Sources"]) == 1 ? LCPass(@"sources index later") : LCFail(@"sources index later");
     failures += LCUpdaterReplaceSourcesTabIndex(@[@"Apps", @"Tweaks"]) == NSNotFound ? LCPass(@"sources index missing") : LCFail(@"sources index missing");
     failures += LCUpdaterReplaceSourcesTabIndex(nil) == NSNotFound ? LCPass(@"sources index nil") : LCFail(@"sources index nil");
-    failures += LCUpdaterReplaceSourcesTabShouldApply(YES, YES, YES, 4) ? LCPass(@"replace applies 4-tab host") : LCFail(@"replace applies 4-tab host");
-    failures += LCUpdaterReplaceSourcesTabShouldApply(YES, YES, YES, 5) ? LCPass(@"replace applies 5-tab host") : LCFail(@"replace applies 5-tab host");
-    failures += !LCUpdaterReplaceSourcesTabShouldApply(NO, YES, YES, 4) ? LCPass(@"replace needs native tab") : LCFail(@"replace needs native tab");
-    failures += !LCUpdaterReplaceSourcesTabShouldApply(YES, NO, YES, 4) ? LCPass(@"replace needs experiment on") : LCFail(@"replace needs experiment on");
-    failures += !LCUpdaterReplaceSourcesTabShouldApply(YES, YES, NO, 4) ? LCPass(@"replace needs sources found") : LCFail(@"replace needs sources found");
-    failures += !LCUpdaterReplaceSourcesTabShouldApply(YES, YES, YES, 2) ? LCPass(@"replace refused 2-tab host") : LCFail(@"replace refused 2-tab host");
-    failures += !LCUpdaterReplaceSourcesTabShouldApply(YES, YES, YES, 6) ? LCPass(@"replace refused 6-tab host") : LCFail(@"replace refused 6-tab host");
-    failures += LCUpdaterReplaceSourcesEffectiveHostCount(4, YES) == 3 ? LCPass(@"effective host count replaced") : LCFail(@"effective host count replaced");
-    failures += LCUpdaterReplaceSourcesEffectiveHostCount(4, NO) == 4 ? LCPass(@"effective host count plain") : LCFail(@"effective host count plain");
-    failures += LCUpdaterReplaceSourcesEffectiveHostCount(0, YES) == 0 ? LCPass(@"effective host count never negative") : LCFail(@"effective host count never negative");
+    failures += LCUpdaterNativeTabTitleIsTweaks(@"Tweaks") ? LCPass(@"tweaks title EN") : LCFail(@"tweaks title EN");
+    failures += LCUpdaterNativeTabTitleIsTweaks(@" tweaks ") ? LCPass(@"tweaks title trimmed case") : LCFail(@"tweaks title trimmed case");
+    failures += LCUpdaterNativeTabTitleIsTweaks(@"\u6a21\u5757") ? LCPass(@"tweaks title zh") : LCFail(@"tweaks title zh");
+    failures += LCUpdaterNativeTabTitleIsTweaks(@"\u88dc\u4e01") ? LCPass(@"tweaks title zh-Hant") : LCFail(@"tweaks title zh-Hant");
+    failures += !LCUpdaterNativeTabTitleIsTweaks(@"Sources") ? LCPass(@"sources is not tweaks") : LCFail(@"sources is not tweaks");
+    failures += !LCUpdaterNativeTabTitleIsTweaks(nil) ? LCPass(@"nil is not tweaks") : LCFail(@"nil is not tweaks");
+    failures += LCUpdaterReplaceSourcesTweaksTabIndex(@[@"Sources", @"Apps", @"Tweaks", @"Settings"]) == 2 ? LCPass(@"tweaks index host order") : LCFail(@"tweaks index host order");
+    failures += LCUpdaterReplaceSourcesTweaksTabIndex(@[@"Tweaks", @"Sources"]) == 0 ? LCPass(@"tweaks index first") : LCFail(@"tweaks index first");
+    failures += LCUpdaterReplaceSourcesTweaksTabIndex(@[@"Apps", @"Settings"]) == NSNotFound ? LCPass(@"tweaks index missing") : LCFail(@"tweaks index missing");
+    failures += LCUpdaterReplaceSourcesTweaksTabIndex(nil) == NSNotFound ? LCPass(@"tweaks index nil") : LCFail(@"tweaks index nil");
+    // Atomic transform: Sources replaced + Tweaks removed.
+    failures += LCUpdaterReplaceSourcesTabShouldApply(YES, YES, YES, YES, 4) ? LCPass(@"replace applies 4-tab host") : LCFail(@"replace applies 4-tab host");
+    failures += LCUpdaterReplaceSourcesTabShouldApply(YES, YES, YES, YES, 5) ? LCPass(@"replace applies 5-tab host") : LCFail(@"replace applies 5-tab host");
+    failures += !LCUpdaterReplaceSourcesTabShouldApply(NO, YES, YES, YES, 4) ? LCPass(@"replace needs native tab") : LCFail(@"replace needs native tab");
+    failures += !LCUpdaterReplaceSourcesTabShouldApply(YES, NO, YES, YES, 4) ? LCPass(@"replace needs experiment on") : LCFail(@"replace needs experiment on");
+    failures += !LCUpdaterReplaceSourcesTabShouldApply(YES, YES, NO, YES, 4) ? LCPass(@"replace needs sources found") : LCFail(@"replace needs sources found");
+    failures += !LCUpdaterReplaceSourcesTabShouldApply(YES, YES, YES, NO, 4) ? LCPass(@"replace needs tweaks found") : LCFail(@"replace needs tweaks found");
+    failures += !LCUpdaterReplaceSourcesTabShouldApply(YES, YES, YES, YES, 3) ? LCPass(@"replace refused 3-tab host") : LCFail(@"replace refused 3-tab host");
+    failures += !LCUpdaterReplaceSourcesTabShouldApply(YES, YES, YES, YES, 2) ? LCFass(@"replace refused 2-tab host") : LCFail(@"replace refused 2-tab host");
+    failures += !LCUpdaterReplaceSourcesTabShouldApply(YES, YES, YES, YES, 6) ? LCPass(@"replace refused 6-tab host") : LCFail(@"replace refused 6-tab host");
+    // Effective count = host tabs remaining after transform.
+    failures += LCUpdaterReplaceSourcesEffectiveHostCount(4, 2) == 2 ? LCPass(@"effective host count pre-transform") : LCFail(@"effective host count pre-transform");
+    failures += LCUpdaterReplaceSourcesEffectiveHostCount(2, 0) == 2 ? LCPass(@"effective host count post-transform") : LCFail(@"effective host count post-transform");
+    failures += LCUpdaterReplaceSourcesEffectiveHostCount(5, 2) == 3 ? LCPass(@"effective host count 5-tab host") : LCFail(@"effective host count 5-tab host");
+    failures += LCUpdaterReplaceSourcesEffectiveHostCount(4, 0) == 4 ? LCPass(@"effective host count plain") : LCFail(@"effective host count plain");
+    failures += LCUpdaterReplaceSourcesEffectiveHostCount(0, 2) == 0 ? LCPass(@"effective host count never negative") : LCFail(@"effective host count never negative");
 
     return failures == 0 ? 0 : 1;
 }

@@ -1,79 +1,46 @@
-// LCAppUpdater — pure floating-button page visibility policy.
+// LCAppUpdater — pure entry/native-tab policy.
 // Copyright (c) 2026 LCAppUpdater contributors. MIT License.
 
 #import <Foundation/Foundation.h>
 
 NS_ASSUME_NONNULL_BEGIN
 
-FOUNDATION_EXPORT NSString * const LCUpdaterFloatingPageModeDefaultsKey;
 FOUNDATION_EXPORT NSString * const LCUpdaterNativeTabDefaultsKey;
 FOUNDATION_EXPORT NSString * const LCUpdaterReplaceSourcesTabDefaultsKey;
 FOUNDATION_EXPORT NSString * const LCUpdaterEntryModeDefaultsKey;
 
-typedef NS_ENUM(NSInteger, LCUpdaterFloatingPageMode) {
-    LCUpdaterFloatingPageModeAppsOnly = 0,
-    LCUpdaterFloatingPageModeSourcesOnly,
-    LCUpdaterFloatingPageModeBoth
-};
-
-typedef NS_ENUM(NSInteger, LCUpdaterHostPageKind) {
-    LCUpdaterHostPageKindOther = 0,
-    LCUpdaterHostPageKindApps,
-    LCUpdaterHostPageKindSources
-};
-
-/// Parse a stored preference. Missing or unknown values safely fall back to
-/// the historical default: Apps page only.
-FOUNDATION_EXPORT LCUpdaterFloatingPageMode LCUpdaterFloatingPageModeFromStoredValue(
-    id _Nullable stored);
-
-/// Canonical stored value ("apps", "sources", or "both"). Unknown enum values
-/// normalize to "apps".
-FOUNDATION_EXPORT NSString *LCUpdaterFloatingPageModeStoredValue(
-    LCUpdaterFloatingPageMode mode);
-
-/// Whether the pill should be visible on `page` for `mode`. The pill is never
-/// shown on other pages. When the user chose Sources-only but LiveContainer
-/// exposes no identifiable Sources tab, fall back to the Apps page so there is
-/// still a visible primary entry point.
-FOUNDATION_EXPORT BOOL LCUpdaterFloatingPageShouldShow(
-    LCUpdaterFloatingPageMode mode,
-    LCUpdaterHostPageKind page,
-    BOOL sourcesAvailable);
-
-/// Optional LiveContainer native-tab entry. Default OFF: the
-/// floating button remains the primary entry until the user opts in.
+/// Legacy native-tab bool (derived from Entry Mode; native
+/// is always on since beta.11).
 FOUNDATION_EXPORT BOOL LCUpdaterNativeTabEnabledFromStoredValue(
     id _Nullable stored);
 
-/// Entry mode: exactly one primary entry. Floating button,
-/// Native Tab (fifth tab), or Replace Sources (experimental,
-/// Update in the Sources slot). Mutually exclusive by design;
-/// the legacy Native/Replace bools are derived from this.
+/// Entry mode: Native Tab (fifth tab) or Replace Sources
+/// (experimental, Update in the Sources slot and the host
+/// Tweaks tab removed: Update / Apps / Settings). The
+/// floating button was removed in beta.11; legacy
+/// "floating" values migrate to Native Tab.
 typedef NS_ENUM(NSInteger, LCUpdaterEntryMode) {
-    LCUpdaterEntryModeFloating = 0,
-    LCUpdaterEntryModeNativeTab,
+    LCUpdaterEntryModeNativeTab = 0,
     LCUpdaterEntryModeReplaceSources
 };
 
-/// Parse stored entry mode, migrating legacy bools when the
-/// stored value is missing/unknown: Native+Replace ->
-/// ReplaceSources, Native alone -> NativeTab, else Floating
-/// (Replace alone was ineffective without Native).
+/// Parse stored entry mode. "replaceSources" (or legacy
+/// Native+Replace) -> ReplaceSources; everything else
+/// (including legacy "floating"/missing) -> NativeTab.
 FOUNDATION_EXPORT LCUpdaterEntryMode LCUpdaterEntryModeFromStoredValue(
     id _Nullable stored,
     BOOL legacyNativeTab,
     BOOL legacyReplaceSources);
 
-/// Canonical stored value ("floating" / "nativeTab" /
-/// "replaceSources"). Unknown enum values normalize to
-/// "floating".
+/// Canonical stored value ("nativeTab" / "replaceSources").
+/// Unknown enum values normalize to "nativeTab".
 FOUNDATION_EXPORT NSString *LCUpdaterEntryModeStoredValue(
     LCUpdaterEntryMode mode);
 
-/// Experimental: replace LiveContainer's Sources tab with the
-/// Update tab (4 tabs total) instead of appending a fifth.
-/// Default OFF; only effective while Native Tab is on.
+/// Experimental: replace LiveContainer's Sources tab with
+/// the Update tab and remove its Tweaks tab (Update / Apps /
+/// Settings) instead of appending a fifth. Default OFF;
+/// only effective while Native Tab is on.
 FOUNDATION_EXPORT BOOL LCUpdaterReplaceSourcesTabEnabledFromStoredValue(
     id _Nullable stored);
 
@@ -88,22 +55,45 @@ FOUNDATION_EXPORT BOOL LCUpdaterNativeTabTitleIsSources(
 FOUNDATION_EXPORT NSUInteger LCUpdaterReplaceSourcesTabIndex(
     NSArray<NSString *> * _Nullable canonicalTitles);
 
-/// Replace applies only with Native Tab on, the experiment on,
-/// a found Sources tab, and at least 3 host tabs (replacing in
-/// a 2-tab bar would leave almost no host UI). A 5-tab host is
-/// allowed: replacement keeps the total at five instead of
-/// refusing a hidden sixth.
+/// Whether a canonical host tab title is the Tweaks tab
+/// (EN/zh variants; host-bundle localization is
+/// canonicalized by the caller before this check).
+FOUNDATION_EXPORT BOOL LCUpdaterNativeTabTitleIsTweaks(
+    NSString * _Nullable title);
+
+/// Index of the Tweaks tab among canonical titles, or
+/// NSNotFound. First match wins.
+FOUNDATION_EXPORT NSUInteger LCUpdaterReplaceSourcesTweaksTabIndex(
+    NSArray<NSString *> * _Nullable canonicalTitles);
+
+/// The Replace Sources transform is atomic: Update takes
+/// the Sources slot AND the host Tweaks tab is removed, so
+/// it applies only with Native Tab on, the experiment on,
+/// both tabs found (present or retained in the caller's
+/// replaced-tab cache), and 4-5 host tabs. Fewer would
+/// leave a 2-tab bar (removing two of three); a 5-tab host
+/// is allowed because the transform shrinks the total to
+/// four instead of refusing a hidden sixth. When either
+/// tab cannot be identified the caller falls back to the
+/// plain appended tab rather than half-applying.
 FOUNDATION_EXPORT BOOL LCUpdaterReplaceSourcesTabShouldApply(
     BOOL nativeTabEnabled,
     BOOL replaceEnabled,
     BOOL sourcesFound,
+    BOOL tweaksFound,
     NSUInteger hostTabCount);
 
-/// Host count reconcile should use: one less when replacement
-/// is in effect (Sources slot occupied by our tab).
+/// Host count reconcile should use: the host tabs that
+/// remain once the transform has run, i.e. `hostTabCount`
+/// minus the removable tabs (Sources / Tweaks) currently
+/// present in it. Pre-transform 4-tab host: 4-2=2;
+/// post-transform (Update / Apps / Settings, ours
+/// excluded): 2-0=2; ours stripped post-transform: still
+/// 2, so re-adding is never refused as an empty bar.
+/// Never negative.
 FOUNDATION_EXPORT NSUInteger LCUpdaterReplaceSourcesEffectiveHostCount(
     NSUInteger hostTabCount,
-    BOOL replacementInEffect);
+    NSUInteger removablePresentCount);
 
 typedef NS_ENUM(NSInteger, LCUpdaterNativeTabAction) {
     LCUpdaterNativeTabActionNone = 0,
@@ -114,7 +104,7 @@ typedef NS_ENUM(NSInteger, LCUpdaterNativeTabAction) {
 /// Reconcile the extra tab with the preference. `hostTabCount`
 /// excludes our tab; five host tabs already fill the bar, so adding
 /// a sixth (which iOS would hide behind More) is refused and the
-/// floating entry remains available. If the host grows to five
+/// dock fallback entry remains available. If the host grows to five
 /// while our tab is present, ours is removed instead of being
 /// orphaned as the hidden sixth tab.
 FOUNDATION_EXPORT LCUpdaterNativeTabAction LCUpdaterNativeTabReconcileAction(
@@ -198,7 +188,7 @@ FOUNDATION_EXPORT NSInteger LCUpdaterNativeTabHostCandidateScore(
 /// Circuit breaker for a host that keeps stripping our tab: YES
 /// when `stripTimes` (reference-date seconds) holds at least
 /// eight strips inside the trailing ten seconds ending at
-/// `now`. The caller then pauses the native tab (floating entry
+/// `now`. The caller then pauses the native tab (dock entry
 /// only) and retries after LCUpdaterNativeTabBreakerRetryDelay
 /// instead of add/strip fighting SwiftUI or giving up for the
 /// whole session.

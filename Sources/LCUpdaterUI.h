@@ -14,7 +14,7 @@ NS_ASSUME_NONNULL_BEGIN
 - (void)reloadOverlayPreference;
 - (void)updateBadgeWithSnapshot:(nullable LCUpdaterSnapshot *)snapshot;
 - (void)presentManager;
-/// Close from a plugin root page: dismiss the floating-entry sheet,
+/// Close from a plugin root page: dismiss the fallback sheet,
 /// or switch back to the previous LiveContainer tab when the plugin
 /// is embedded as the optional native tab.
 - (void)closeManagerFromController:(UIViewController *)controller;
