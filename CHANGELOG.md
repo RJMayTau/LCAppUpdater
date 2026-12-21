@@ -23,7 +23,10 @@ Chinese, kept in the language they were originally written in.
   Sources options removed, old values migrate to Overlay)
   plus a Sources Overlay + Hide Tweaks variant that hides
   LiveContainer's Tweaks tab and restores it on switch
-  back.
+  back. Settings regrouped from seven sections to six
+  (plugin Beta channel + release notes moved into Update
+  Checks) with compact spacing: tighter section headers,
+  footers, cell margins and header card.
 - **1.5.25-beta.21**：段选标题不再带角标计数
   （「Installed (1)」看着怪且会截断）；总数仍挂宿主
   标签。原生/覆盖模式底部 inset 改为取所有可见
@@ -34,7 +37,9 @@ Chinese, kept in the language they were originally written in.
   更紧凑。入口方式改为默认覆盖软件源页（去掉实验
   标记；删除原生标签页与替换软件源两项，旧值自动
   迁移），新增「覆盖软件源页+隐藏模块」，隐藏
-  LiveContainer 的模块标签，切回时恢复。
+  LiveContainer 的模块标签，切回时恢复。设置页由七组
+  并为六组（插件 Beta 通道与更新日志并入更新检查），
+  组头、组尾、行边距与头部卡间距全面收紧。
 
 - **1.5.25-beta.20** — EN: New experimental Entry Mode,
   Sources Overlay (Settings → Interface → Entry Mode).

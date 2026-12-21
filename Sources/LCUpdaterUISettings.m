@@ -605,9 +605,11 @@ void LCUpdaterPushChoiceWhenFree(UIViewController *host,
     // 1.3.0: no Save button. Settings save instantly, so closing with X
     // can never silently lose an edit.
     self.tableView.rowHeight = UITableViewAutomaticDimension;
-    self.tableView.estimatedRowHeight = 52;
+    self.tableView.estimatedRowHeight = 44;
     if (@available(iOS 15.0, *)) {
-        self.tableView.sectionHeaderTopPadding = 6;
+        // Compact grouping: inset-grouped defaults leave
+        // large gaps between the six sections.
+        self.tableView.sectionHeaderTopPadding = 2;
     }
     [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(selfUpdateChanged) name:LCUpdaterSelfUpdateDidChangeNotification object:nil];
     [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(selfUpdateChanged) name:LCUpdaterSourcesDidChangeNotification object:nil];
@@ -751,15 +753,15 @@ void LCUpdaterPushChoiceWhenFree(UIViewController *host,
     NSMutableArray<NSLayoutConstraint *> *constraints = [NSMutableArray arrayWithArray:@[
         [icon.leadingAnchor constraintEqualToAnchor:card.leadingAnchor constant:kCellMargin],
         [icon.centerYAnchor constraintEqualToAnchor:card.centerYAnchor],
-        [icon.widthAnchor constraintEqualToConstant:56],
-        [icon.heightAnchor constraintEqualToConstant:56],
+        [icon.widthAnchor constraintEqualToConstant:50],
+        [icon.heightAnchor constraintEqualToConstant:50],
         [text.leadingAnchor constraintEqualToAnchor:icon.trailingAnchor constant:kIconTextGap],
-        [text.topAnchor constraintEqualToAnchor:card.topAnchor constant:12],
-        [text.bottomAnchor constraintEqualToAnchor:card.bottomAnchor constant:-12],
+        [text.topAnchor constraintEqualToAnchor:card.topAnchor constant:10],
+        [text.bottomAnchor constraintEqualToAnchor:card.bottomAnchor constant:-10],
         [card.leadingAnchor constraintEqualToAnchor:wrap.leadingAnchor constant:20],
         [card.trailingAnchor constraintEqualToAnchor:wrap.trailingAnchor constant:-20],
-        [card.topAnchor constraintEqualToAnchor:wrap.topAnchor constant:8],
-        [card.bottomAnchor constraintEqualToAnchor:wrap.bottomAnchor constant:-8]
+        [card.topAnchor constraintEqualToAnchor:wrap.topAnchor constant:4],
+        [card.bottomAnchor constraintEqualToAnchor:wrap.bottomAnchor constant:-4]
     ]];
     // Check / Update lives on the header card's right side; no
     // separate Check row in the LCAppUpdater section below.
@@ -789,37 +791,46 @@ void LCUpdaterPushChoiceWhenFree(UIViewController *host,
 - (void)close {
     [[LCUpdaterUI sharedUI] closeManagerFromController:self];
 }
-/// Display sections (logical grouping, clean inset grouped):
-/// 0 Update Checks (interval / alerts / followed / ignored),
-/// 1 Sources,
-/// 2 Downloads, 3 Interface, 4 LCAppUpdater, 5 GitHub, 6 Data.
-/// Row rendering/selection key off original logical section numbers
-/// via settingsLogicalIndexPath:.
+/// Display sections (beta.21 regroup, six compact groups):
+/// 0 Update Checks (interval / alerts / followed / ignored /
+/// plugin Beta channel + release notes — plugin update
+/// settings live with update checks, no separate
+/// LCAppUpdater group), 1 Sources, 2 Downloads,
+/// 3 Interface, 4 GitHub, 5 Data.
+/// Row rendering/selection key off original logical section
+/// numbers via settingsLogicalIndexPath:.
 - (NSIndexPath *)settingsLogicalIndexPath:(NSIndexPath *)display {
     NSInteger section = display.section, row = display.row;
     switch (section) {
-        case 0: { NSInteger logical[] = {9, 7, 12, 8}; section = logical[MIN(row, 3)]; row = 0; break; }
+        case 0:
+            if (row < 4) {
+                NSInteger logical[] = {9, 7, 12, 8};
+                section = logical[row];
+                row = 0;
+            } else {
+                section = 1;
+                row -= 4;
+            }
+            break;
         case 1: section = 0; break;
         case 2: section = 3; break;
         case 3: { NSInteger logical[] = {13, 10, 11}; section = logical[MIN(row, 2)]; row = 0; break; }
-        case 4: section = 1; break;
-        case 5: section = 2; break;
+        case 4: section = 2; break;
         default: if (row < 2) { section = 5; } else { section = 6; row -= 2; } break;
     }
     return [NSIndexPath indexPathForRow:row inSection:section];
 }
-- (NSInteger)numberOfSectionsInTableView:(UITableView *)tableView { return 7; }
+- (NSInteger)numberOfSectionsInTableView:(UITableView *)tableView { return 6; }
 - (NSInteger)tableView:(UITableView *)tableView numberOfRowsInSection:(NSInteger)section {
     switch (section) {
-        case 0: return 4;
+        case 0: {
+            LCUpdaterSelfUpdateInfo *info = [LCUpdaterSelfUpdate sharedUpdater].latestInfo;
+            return 4 + ((info.isNewer && info.notes.length) ? 1 : 0) + 1;
+        }
         case 1: return 5;
         case 2: return 3;
         case 3: return 3;
-        case 4: {
-            LCUpdaterSelfUpdateInfo *info = [LCUpdaterSelfUpdate sharedUpdater].latestInfo;
-            return ((info.isNewer && info.notes.length) ? 1 : 0) + 1;
-        }
-        case 5: return 6;
+        case 4: return 6;
         // Data: config backup/import + log/diagnostics/storage.
         default: return 5;
     }
@@ -830,25 +841,34 @@ void LCUpdaterPushChoiceWhenFree(UIViewController *host,
         case 1: return LCLocalized(@"Sources");
         case 2: return LCLocalized(@"Downloads");
         case 3: return LCLocalized(@"Interface");
-        case 4: return @"LCAppUpdater";
-        case 5: return @"GitHub";
+        case 4: return @"GitHub";
         default: return LCLocalized(@"Data");
     }
 }
 - (NSString *)tableView:(UITableView *)tableView titleForFooterInSection:(NSInteger)section {
-    if (section == 5 && _rateLimitText.length) return _rateLimitText;
+    if (section == 4 && _rateLimitText.length) return _rateLimitText;
     return nil;
 }
 - (CGFloat)tableView:(UITableView *)tableView heightForHeaderInSection:(NSInteger)section {
-    return UITableViewAutomaticDimension;
+    return 24;
 }
 - (CGFloat)tableView:(UITableView *)tableView estimatedHeightForHeaderInSection:(NSInteger)section {
-    return 28;
+    return 24;
 }
 - (CGFloat)tableView:(UITableView *)tableView heightForFooterInSection:(NSInteger)section {
-    return [self tableView:tableView titleForFooterInSection:section].length ? UITableViewAutomaticDimension : 4;
+    return [self tableView:tableView titleForFooterInSection:section].length ? UITableViewAutomaticDimension : 2;
 }
 - (void)styleSettingsCell:(UITableViewCell *)cell {
+    // Compact rows: default cell margins made every row
+    // ~56pt; 5pt vertical margins keep Dynamic Type
+    // growth while tightening the list.
+    cell.preservesSuperviewLayoutMargins = NO;
+    cell.contentView.preservesSuperviewLayoutMargins = NO;
+    UIEdgeInsets margins = cell.contentView.layoutMargins;
+    margins.top = 5;
+    margins.bottom = 5;
+    cell.contentView.layoutMargins = margins;
+    cell.layoutMargins = margins;
     cell.textLabel.font = LCScaledFont(16, UIFontWeightRegular);
     cell.textLabel.adjustsFontForContentSizeCategory = YES;
     cell.detailTextLabel.font = LCScaledFont(13, UIFontWeightRegular);
@@ -1849,7 +1869,7 @@ void LCUpdaterPushChoiceWhenFree(UIViewController *host,
         initWithActivityItems:@[[NSURL fileURLWithPath:path]]
         applicationActivities:nil];
     // iPad popover anchor: the Export Diagnostics row (Data, row 3).
-    NSIndexPath *rowPath = [NSIndexPath indexPathForRow:3 inSection:6];
+    NSIndexPath *rowPath = [NSIndexPath indexPathForRow:3 inSection:5];
     share.popoverPresentationController.sourceView = self.tableView;
     share.popoverPresentationController.sourceRect =
         [self.tableView rectForRowAtIndexPath:rowPath];
