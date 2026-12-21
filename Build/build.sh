@@ -36,7 +36,10 @@ xcrun clang \
   -lz \
   -install_name '@rpath/LCAppUpdater.dylib' \
   "$ROOT"/Sources/*.m \
-  -o "$OUT"
+  -o "$OUT" 2>/tmp/lc-build.log || {
+    grep -m 8 "error:" /tmp/lc-build.log | sed 's/^/::error::/'
+    exit 1
+  }
 
 echo "Built $OUT"
 file "$OUT"
