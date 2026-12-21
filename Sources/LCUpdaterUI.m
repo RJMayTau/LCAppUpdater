@@ -21443,6 +21443,7 @@ static NSArray<NSString *> *LCUpdaterDiagnosticsExactSecrets(void) {
     NSDictionary<NSString *, Class> *whitelist = LCConfigBackupWhitelist();
     NSMutableDictionary *rawSettings = [NSMutableDictionary dictionary];
     (void)[service ignoredApps]; // migrate legacy ignores first
+    (void)LCUpdaterEntryModeGet(); // migrate entry mode first
     for (NSString *key in whitelist) {
         if ([key isEqualToString:LCUpdaterLegacyIgnoredVersionsDefaultsKey]) {
             continue;
@@ -23250,6 +23251,7 @@ static void *LCUpdaterPluginTabsKVOContext =
 @property (nonatomic, assign) NSTimeInterval lastDockDiagLog;
 @property (nonatomic, copy, nullable) NSString *lastDockDiagReason;
 @property (nonatomic, assign) NSTimeInterval lastVc0DiagLog;
+@property (nonatomic, assign) NSTimeInterval lastNativeDropLog;
 // iOS 18+ UITab injection (beta.9 primary path): SwiftUI's
 // UIKitTabBarController keeps viewControllers empty and owns
 // [UITab]; our tab is a real UITab whose provider returns the
@@ -25881,8 +25883,8 @@ static NSString * const kLCUpdaterNativeTabIdentifier =
                 if (!kept) {
                     _nativeTabWasPresent = NO;
                     _lastReplaceSourcesAttempt = syncNow + 4.0;
-                    if (syncNow - _lastVc0DiagLog >= 30.0) {
-                        _lastVc0DiagLog = syncNow;
+                    if (syncNow - _lastNativeDropLog >= 30.0) {
+                        _lastNativeDropLog = syncNow;
                         LCUpdaterLog(@"Native tab UITab dropped by host "
                                      @"on apply (host tabs %lu)",
                                      (unsigned long)hostCount);
@@ -25910,6 +25912,18 @@ static NSString * const kLCUpdaterNativeTabIdentifier =
                     _replacedSourcesController = nil;
                     LCUpdaterLog(@"Replace Sources Tab ignored by "
                                  @"host (vc), keeping fifth tab");
+                }
+                if (![tabs.viewControllers
+                        containsObject:_nativeTabContainer]) {
+                    _nativeTabWasPresent = NO;
+                    _lastReplaceSourcesAttempt = syncNow + 4.0;
+                    if (syncNow - _lastNativeDropLog >= 30.0) {
+                        _lastNativeDropLog = syncNow;
+                        LCUpdaterLog(@"Native tab dropped by host "
+                                     @"on add (host tabs %lu)",
+                                     (unsigned long)hostCount);
+                    }
+                    return;
                 }
                 LCUpdaterLog(@"Native tab added (host tabs %lu)",
                              (unsigned long)hostCount);
