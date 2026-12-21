@@ -58,7 +58,11 @@ typedef NS_ENUM(NSInteger, LCUpdaterReplacedHostTabKind) {
         [old removeFromParentViewController];
     }
     _pages = [pages copy];
-    if (_selectedIndex >= _pages.count) { _selectedIndex = 0; }
+    if (_selectedIndex >= _pages.count && _selectedIndex != 0) {
+        [self willChangeValueForKey:@"selectedIndex"];
+        _selectedIndex = 0;
+        [self didChangeValueForKey:@"selectedIndex"];
+    }
     if (self.isViewLoaded) { [self installSelectedPage]; }
 }
 - (NSUInteger)selectedIndex { return _selectedIndex; }
@@ -196,6 +200,16 @@ typedef NS_ENUM(NSInteger, LCUpdaterReplacedHostTabKind) {
         _pageSwitcher.selectedSegmentIndex = (NSInteger)index;
     }
     BOOL tweaksSelected = index == 2;
+    if (tweaksSelected && _tweaksPlusButton && !_tweaksPlusButton.menu &&
+        _pluginTabs.viewControllers.count > 2) {
+        UIViewController *root = [(UINavigationController *)
+            _pluginTabs.viewControllers[2] viewControllers].firstObject;
+        if ([root isKindOfClass:[LCUpdaterTweaksViewController class]]) {
+            _tweaksPlusButton.menu =
+                [(LCUpdaterTweaksViewController *)root plusMenu];
+            _tweaksPlusButton.showsMenuAsPrimaryAction = YES;
+        }
+    }
     if (_tweaksPlusButton && _tweaksPlusButton.hidden == tweaksSelected) {
         _tweaksPlusButton.hidden = !tweaksSelected;
         _switcherTrailingFull.active = !tweaksSelected;
@@ -855,14 +869,19 @@ static void LCUpdaterInstallNativeTabSwizzle(void) {
         [NSDate timeIntervalSinceReferenceDate] <
             _nativeForegroundGuardUntil &&
         host == [self actualNativeTabHost] &&
-        !_badgeRefreshPending &&
         !host.presentedViewController &&
         !_nativeTabContainer.presentedViewController;
 }
 - (id)guardedSelectedTab:(id)tab forHost:(UITabBarController *)host {
     if (![self nativeForegroundGuardActiveForHost:host]) { return tab; }
     id ours = [self ourNativeUITabInTabs:[self nativeTabsOfHost:host]];
-    return ours ?: tab;
+    if (ours && ours != tab) {
+        // One-shot: SwiftUI resets once; disarm so a user tap /
+        // deep link right after is never redirected.
+        _nativeForegroundGuardUntil = 0;
+        return ours;
+    }
+    return tab;
 }
 - (NSUInteger)guardedSelectedIndex:(NSUInteger)index
                            forHost:(UITabBarController *)host {
@@ -871,10 +890,16 @@ static void LCUpdaterInstallNativeTabSwizzle(void) {
     id ours = [self ourNativeUITabInTabs:hostTabs];
     NSUInteger oursIndex = ours ? [hostTabs indexOfObject:ours]
                                 : NSNotFound;
-    if (oursIndex != NSNotFound) { return oursIndex; }
+    if (oursIndex != NSNotFound) {
+        if (oursIndex != index) { _nativeForegroundGuardUntil = 0; }
+        return oursIndex;
+    }
     NSUInteger vcIndex = _nativeTabContainer
         ? [host.viewControllers indexOfObject:_nativeTabContainer]
         : NSNotFound;
+    if (vcIndex != NSNotFound && vcIndex != index) {
+        _nativeForegroundGuardUntil = 0;
+    }
     return vcIndex != NSNotFound ? vcIndex : index;
 }
 - (UIViewController *)guardedSelectedViewController:
@@ -884,6 +909,9 @@ static void LCUpdaterInstallNativeTabSwizzle(void) {
         !_nativeTabContainer ||
         ![host.viewControllers containsObject:_nativeTabContainer]) {
         return controller;
+    }
+    if (controller != _nativeTabContainer) {
+        _nativeForegroundGuardUntil = 0;
     }
     return _nativeTabContainer;
 }
@@ -902,7 +930,7 @@ static void LCUpdaterInstallNativeTabSwizzle(void) {
     // tab synchronously in the setter, before any flash frame.
     // A real user tap on another segment cancels (tap observer).
     _nativeForegroundGuardUntil =
-        [NSDate timeIntervalSinceReferenceDate] + 2.0;
+        [NSDate timeIntervalSinceReferenceDate] + 1.0;
     _nativeSelectionDesired = YES;
     _nativeTabTapTime = [NSDate timeIntervalSinceReferenceDate];
     [self syncNativeTab];
@@ -4340,13 +4368,19 @@ static NSString * const kLCUpdaterNativeTabIdentifier =
     NSUInteger total = _badgeCount + tweakCount + (pluginUpdate ? 1 : 0);
     // Keep every live manager instance in sync: the fallback
     // sheet and the native tab can both exist.
-    NSMutableArray<UITabBarController *> *managers = [NSMutableArray array];
-    if (_modalTabController) { [managers addObject:_modalTabController]; }
+    // Native pluginTabs is a plain page container, NOT a
+    // UITabBarController: type as the shared protocol so no
+    // tabBar/delegate selector can be sent to it.
+    NSMutableArray<id<LCUpdaterPageContainer>> *managers =
+        [NSMutableArray array];
+    if (_modalTabController) {
+        [managers addObject:(id<LCUpdaterPageContainer>)_modalTabController];
+    }
     if (_nativeTabContainer.pluginTabs &&
         (UIViewController *)_nativeTabContainer.pluginTabs != _modalTabController) {
         [managers addObject:_nativeTabContainer.pluginTabs];
     }
-    for (UITabBarController *manager in managers) {
+    for (id<LCUpdaterPageContainer> manager in managers) {
         for (UIViewController *child in manager.viewControllers) {
             UIViewController *root = child;
             if ([child isKindOfClass:[UINavigationController class]]) {

@@ -163,28 +163,16 @@ static UIContextMenuConfiguration *LCUpdaterTweakSourceCopyMenu(LCUpdaterTweakSo
     }
     return self;
 }
-- (UIMenu *)plusMenu { return _plusMenu; }
-- (void)viewDidLoad {
-    [super viewDidLoad];
-    self.title = _folder.length ? [_folder lastPathComponent]
-        : (LCUpdaterIsNativeEmbedded(self)
-            ? nil : LCLocalized(@"Tweaks"));
-    self.view.backgroundColor = [UIColor systemGroupedBackgroundColor];
-    // Unify with Installed/Sources (Hui 2026-12-17): inline title.
-    self.navigationItem.largeTitleDisplayMode = UINavigationItemLargeTitleDisplayModeNever;
-    if (!_folder.length && !LCUpdaterIsNativeEmbedded(self)) {
-        self.navigationItem.leftBarButtonItem = LCSymbolBarItem(@"xmark", LCLocalized(@"Close"), self, @selector(close));
-    }
-    // 1.5.1: text button -> arrow.clockwise icon (same action, same
-    // enabled/disabled toggling); accessibility label keeps the name.
-    _checkAllItem = [[UIBarButtonItem alloc] initWithImage:[UIImage systemImageNamed:@"arrow.clockwise"]
-                                                     style:UIBarButtonItemStylePlain
-                                                    target:self
-                                                    action:@selector(checkAllTapped)];
-    _checkAllItem.accessibilityLabel = LCLocalized(@"Check for Updates");
+- (UIMenu *)plusMenu {
+    // Lazy: native container reads this before our view loads
+    // (initial page is not Tweaks), so building only in
+    // viewDidLoad left the switcher-row "+" menu nil.
+    if (!_plusMenu) { [self buildPlusMenu]; }
+    return _plusMenu;
+}
+- (void)buildPlusMenu {
+    if (_plusMenu) { return; }
     __weak typeof(self) weakSelf = self;
-    // 1.5.1: "新建文件夹" is root-only — LC has top-level per-app
-    // folders only, and nested folders are not a thing there either.
     UIAction *createFolderAction = nil;
     if (!_folder.length) {
         createFolderAction = [UIAction actionWithTitle:LCLocalized(@"New Folder")
@@ -225,9 +213,29 @@ static UIContextMenuConfiguration *LCUpdaterTweakSourceCopyMenu(LCUpdaterTweakSo
     if (createFolderAction) {
         [menuChildren insertObject:createFolderAction atIndex:0];
     }
-    UIMenu *menu = [UIMenu menuWithTitle:@"" children:menuChildren];
-    _menuItem = [[UIBarButtonItem alloc] initWithImage:[UIImage systemImageNamed:@"plus"] menu:menu];
-    _plusMenu = menu;
+    _plusMenu = [UIMenu menuWithTitle:@"" children:menuChildren];
+}
+- (void)viewDidLoad {
+    [super viewDidLoad];
+    self.title = _folder.length ? [_folder lastPathComponent]
+        : (LCUpdaterIsNativeEmbedded(self)
+            ? nil : LCLocalized(@"Tweaks"));
+    self.view.backgroundColor = [UIColor systemGroupedBackgroundColor];
+    // Unify with Installed/Sources (Hui 2026-12-17): inline title.
+    self.navigationItem.largeTitleDisplayMode = UINavigationItemLargeTitleDisplayModeNever;
+    if (!_folder.length && !LCUpdaterIsNativeEmbedded(self)) {
+        self.navigationItem.leftBarButtonItem = LCSymbolBarItem(@"xmark", LCLocalized(@"Close"), self, @selector(close));
+    }
+    // 1.5.1: text button -> arrow.clockwise icon (same action, same
+    // enabled/disabled toggling); accessibility label keeps the name.
+    _checkAllItem = [[UIBarButtonItem alloc] initWithImage:[UIImage systemImageNamed:@"arrow.clockwise"]
+                                                     style:UIBarButtonItemStylePlain
+                                                    target:self
+                                                    action:@selector(checkAllTapped)];
+    _checkAllItem.accessibilityLabel = LCLocalized(@"Check for Updates");
+    [self buildPlusMenu];
+    _menuItem = [[UIBarButtonItem alloc]
+        initWithImage:[UIImage systemImageNamed:@"plus"] menu:_plusMenu];
     BOOL nativeRoot = !_folder.length && LCUpdaterIsNativeEmbedded(self);
     if (!nativeRoot) {
         self.navigationItem.rightBarButtonItems =

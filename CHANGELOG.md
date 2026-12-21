@@ -8,6 +8,22 @@ Chinese, kept in the language they were originally written in.
 
 ## Unreleased
 
+- **1.5.25-beta.14** — EN: Review fixes: Tweaks "+" menu
+  builds lazily (was nil when Tweaks was not the initial
+  page); badge sync types the native page container by its
+  protocol, not UITabBarController; foreground selection
+  guard is one-shot / 1s (user tap or deep link after the
+  reset is never redirected) and no longer disabled by a
+  pending badge refresh; collapsing backdrop fades during
+  pull-to-refresh overscroll so the spinner shows; page
+  container emits selectedIndex KVO on reset.
+- **1.5.25-beta.14**：Review 修复：Tweaks「+」菜单懒构造
+  （初始页不是 Tweaks 时原为 nil）；角标同步按协议类型
+  处理原生页面容器；前台选中保护改一次性/1 秒（重置后
+  用户点按/深链不再被重定向），且不再被待刷新角标禁用；
+  下拉刷新过滚时背板淡出露出 spinner；页面容器重置
+  selectedIndex 发 KVO。
+
 - **1.5.25-beta.13** — EN: Native mode pages now live in a
   plain page container (only the selected page's view is in
   the hierarchy; the nested hidden-bar tab controller ghosted

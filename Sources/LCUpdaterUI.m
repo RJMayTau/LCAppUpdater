@@ -1262,6 +1262,14 @@ UIView *LCUpdaterPillRowWithControl(UIScrollView *pillScrollView,
         return;
     }
     CGFloat offset = [self offsetOf:scrollView];
+    // Pull-to-refresh spinner sits in the scroll view under the
+    // opaque backdrop; fade the backdrop out while overscrolled
+    // past the top so the spinner is visible, restore at rest.
+    if (offset < -8) {
+        _backdrop.alpha = MAX(0, 1 + offset / 60.0);
+    } else if (!_snapping) {
+        _backdrop.alpha = _stack.alpha;
+    }
     if (_snapping) {
         if (scrollView.isDragging) {
             // User grabbed mid-snap: cancel and resume from the
