@@ -1696,7 +1696,13 @@ int main(void) {
                     [handed dateByAddingTimeInterval:10 * 60],
                     30 * 60, 30 * 60, NO) &&
                 !LCUpdaterHandoffArchivePruneProtected(
-                    nil, NO, NO, NO, handed, 30 * 60, 30 * 60),
+                    nil, NO, NO, NO, handed, 30 * 60, 30 * 60, NO) &&
+                // Reinstall in progress re-protects even a
+                // completed handoff inside the window.
+                LCUpdaterHandoffArchivePruneProtected(
+                    handed, YES, NO, NO,
+                    [handed dateByAddingTimeInterval:10 * 60],
+                    30 * 60, 30 * 60, YES),
                 @"handed archive prune protection window");
         }
         failures += LCExpect(
