@@ -56,6 +56,7 @@ typedef NS_ENUM(NSInteger, LCPillStyle) {
 extern const CGFloat kCellMargin;
 extern const CGFloat kCellPaddingY;
 extern const CGFloat kTextButtonGap;
+extern const CGFloat kIconTextGap;
 extern const CGFloat kActionPillWidth;
 extern const CGFloat kActionPillHeight;
 @interface LCUpdaterCardAction : NSObject
@@ -225,3 +226,5 @@ UIImage *LCUpdaterTweakSymbol(LCUpdaterTweakItem *item);
 void LCUpdaterOpenTweakGitHubImport(UITabBarController *tabs,
                                            NSString * _Nullable repo);
 NSArray<LCUpdaterTweakItem *> *LCUpdaterAllTweakItemsOnDisk(void);
+
+NSArray<LCUpdaterTweakConflict *> *LCUpdaterConflictsForEnablingItems(NSArray<LCUpdaterTweakItem *> *items);

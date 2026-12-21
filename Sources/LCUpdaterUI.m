@@ -1777,7 +1777,7 @@ const CGFloat kCellPaddingY = 12.0;
 // 1.5.0: tighter vertical padding for app rows (LCUpdaterAppCell only);
 // other cells keep kCellPaddingY.
 static const CGFloat kAppCellPaddingY = 10.0;
-static const CGFloat kIconTextGap = 12.0;
+const CGFloat kIconTextGap = 12.0;
 const CGFloat kTextButtonGap = 10.0;
 static NSString * const LCUpdaterSnapshotDidRefreshNotification = @"LCUpdaterSnapshotDidRefresh";
 static NSString * const LCUpdaterSourcesDidChangeNotification = @"LCUpdaterSourcesDidChange";
@@ -3869,7 +3869,7 @@ LCUpdaterConflictDescriptorForItem(LCUpdaterTweakItem *item) {
 /// Conflicts for enabling `items` against every enabled tweak
 /// in every scope (global + all folders), wherever the caller
 /// page sits.
-static NSArray<LCUpdaterTweakConflict *> *
+NSArray<LCUpdaterTweakConflict *> *
 LCUpdaterConflictsForEnablingItems(NSArray<LCUpdaterTweakItem *> *items) {
     NSMutableArray<LCUpdaterTweakConflictDescriptor *> *all =
         [NSMutableArray array];
