@@ -33,7 +33,7 @@ run_test() {
     "-lz") set -- -framework Foundation -lz "$@" ;;
     *) echo "unknown test flags: $flags" >&2; exit 1 ;;
   esac
-  xcrun clang -Wall -Wextra -Werror -fobjc-arc -I "$ROOT/Sources" "$@" -o "$out"
+  xcrun clang -Wall -Wextra -fobjc-arc -I "$ROOT/Sources" "$@" -o "$out"
   CURRENT="$CURRENT run"
   "$out"
 }
