@@ -13,11 +13,16 @@ Chinese, kept in the language they were originally written in.
   bottom bar); Installed / Sources / Tweaks / Settings
   switch via a top segmented control with badge counts in
   the titles, and content pins to the host safe area.
-  Floating/sheet entry unchanged.
+  Floating/sheet entry unchanged. Floating button and
+  Native Tab are mutually exclusive: the pill hides while
+  the native tab is rendered; if injection fails the dock
+  fallback (and pill) remain so there is no dead end.
 - **1.5.25-beta.10**：原生标签页界面重写：原生模式去掉
   插件内层底栏（不再双层 tab bar），已安装 / 软件源 /
   插件 / 设置改顶部段选切换（角标数在标题里），内容区
-  贴宿主 safe area。悬浮/sheet 入口不变。
+  贴宿主 safe area。悬浮/sheet 入口不变。悬浮按钮与原生标签互斥：原生
+  标签实际显示时悬浮按钮隐藏；注入失败时保留停靠入口
+  （及悬浮按钮），不留死胡同。
 
 - **1.5.25-beta.9** — EN: Native Tab root cause found from
   device diagnostics: LiveContainer's SwiftUI

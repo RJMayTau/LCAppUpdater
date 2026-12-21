@@ -20665,7 +20665,9 @@ static NSArray<NSString *> *LCUpdaterDiagnosticsExactSecrets(void) {
         [self styleSettingsCell:cell];
         [self setSettingsRowIcon:cell symbol:@"square.on.square" tint:[UIColor systemBlueColor]];
         cell.textLabel.text = LCLocalized(@"Floating Button");
-        cell.detailTextLabel.text = LCUpdaterFloatingPageModeLabel(LCUpdaterFloatingPageModeGet());
+        cell.detailTextLabel.text = LCUpdaterNativeTabEnabled()
+            ? LCLocalized(@"Off (Native Tab)")
+            : LCUpdaterFloatingPageModeLabel(LCUpdaterFloatingPageModeGet());
         cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
         return cell;
     }
@@ -20678,7 +20680,7 @@ static NSArray<NSString *> *LCUpdaterDiagnosticsExactSecrets(void) {
         [self setSettingsRowIcon:cell symbol:@"arrow.down.circle.fill" tint:[UIColor systemBlueColor]];
         cell.textLabel.text = LCLocalized(@"Native Tab");
         cell.detailTextLabel.text = LCLocalized(
-            @"Adds an Update entry above LiveContainer's tab bar when its SwiftUI tab bar cannot take an extra tab.");
+            @"Adds an Update tab to LiveContainer and hides the floating button.");
         UISwitch *toggle = [[UISwitch alloc] init];
         toggle.on = LCUpdaterNativeTabEnabled();
         toggle.accessibilityLabel = LCLocalized(@"Native Tab");
@@ -21121,6 +21123,7 @@ static NSArray<NSString *> *LCUpdaterDiagnosticsExactSecrets(void) {
     // from a previous give-up (sync also resets it while off).
     [[LCUpdaterUI sharedUI] resetNativeTabCircuitBreaker];
     LCUpdaterLightHaptic();
+    [self.tableView reloadData];
     // Deferred: turning it off from inside the native tab removes
     // this very page; let the switch event finish first.
     dispatch_async(dispatch_get_main_queue(), ^{
@@ -26150,6 +26153,14 @@ static NSString * const kLCUpdaterNativeTabIdentifier =
     BOOL sourcesAvailable = page == LCUpdaterHostPageKindSources ||
         LCUpdaterHostHasSourcesTab(tabs);
     BOOL allowed = LCUpdaterFloatingPageAllows(page, sourcesAvailable);
+    // Mutual exclusivity (Hui 2026-12-21): when the native tab
+    // is actually rendered, the floating button hides. If
+    // injection fails / is not rendered, the dock fallback
+    // (syncNativeDock) is the entry, and the pill stays as a
+    // last-resort entry so there is never a dead end.
+    if (LCUpdaterNativeTabEnabled() && [self nativeRealTabVisible]) {
+        allowed = NO;
+    }
     BOOL attachChanged = NO;
     if (!_pill) {
         if (allowed) {
