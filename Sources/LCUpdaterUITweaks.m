@@ -3182,12 +3182,6 @@ static UIView *LCMakeTweakSummaryHeader(CGFloat width,
     return nil;
 }
 
-- (CGFloat)tableView:(UITableView *)tableView heightForHeaderInSection:(NSInteger)section {
-    // Native root search header: give the first section title
-    // its own band so it cannot overlap the search row.
-    if (_searchBar && section == 0) { return 34; }
-    return UITableViewAutomaticDimension;
-}
 - (NSString *)tableView:(UITableView *)tableView titleForFooterInSection:(NSInteger)section {
     (void)tableView; (void)section;
     return nil;
@@ -3891,12 +3885,6 @@ static UIView *LCMakeTweakSummaryHeader(CGFloat width,
         return _kindIndex == 0 ? LCLocalized(@"GitHub Repository") : LCLocalized(@"Download URL");
     }
     return LCLocalized(@"Preview");
-}
-- (CGFloat)tableView:(UITableView *)tableView heightForHeaderInSection:(NSInteger)section {
-    // Native root search header: give the first section title
-    // its own band so it cannot overlap the search row.
-    if (_searchBar && section == 0) { return 34; }
-    return UITableViewAutomaticDimension;
 }
 - (NSString *)tableView:(UITableView *)tableView titleForFooterInSection:(NSInteger)section {
     (void)tableView; (void)section;
