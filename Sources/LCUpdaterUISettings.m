@@ -616,9 +616,14 @@ void LCUpdaterPushChoiceWhenFree(UIViewController *host,
 }
 - (void)viewWillAppear:(BOOL)animated {
     [super viewWillAppear:animated];
+    LCUpdaterSyncRootNavigationBar(self, YES, animated);
     [self refreshHeaderCard];
     [self.tableView reloadData];
     [self refreshNotifyAuthorization];
+}
+- (void)viewWillDisappear:(BOOL)animated {
+    [super viewWillDisappear:animated];
+    LCUpdaterSyncRootNavigationBar(self, NO, animated);
 }
 - (void)refreshNotifyAuthorization {
     __weak typeof(self) weakSelf = self;

@@ -48,6 +48,7 @@ void LCUpdaterPushChoiceWhenFree(UIViewController *host,
 /// older systems keep the existing opaque view background, and the
 /// dylib still builds against older SDKs. Call after the sheet's
 /// detents are assigned so per-detent effects are covered too.
+void LCUpdaterForceRedrawView(UIView *view);
 void LCUpdaterApplySolidSheetBackground(UIViewController *controller) {
     if (!controller) {
         return;
@@ -56,6 +57,28 @@ void LCUpdaterApplySolidSheetBackground(UIViewController *controller) {
     if (controller.isViewLoaded) {
         controller.view.backgroundColor = background;
         controller.view.opaque = YES;
+        LCUpdaterForceRedrawView(controller.view);
+    }
+    // Returning from background ghosted sheet text over the
+    // page behind; redraw on foreground (once per sheet).
+    static const void *kForegroundRedrawKey = &kForegroundRedrawKey;
+    if (!objc_getAssociatedObject(controller, kForegroundRedrawKey)) {
+        __weak UIViewController *weakController = controller;
+        id token = [[NSNotificationCenter defaultCenter]
+            addObserverForName:UIApplicationWillEnterForegroundNotification
+                        object:nil
+                         queue:[NSOperationQueue mainQueue]
+                    usingBlock:^(__unused NSNotification *note) {
+                        UIViewController *strong = weakController;
+                        if (strong.isViewLoaded) {
+                            strong.view.backgroundColor =
+                                [UIColor systemGroupedBackgroundColor];
+                            strong.view.opaque = YES;
+                            LCUpdaterForceRedrawView(strong.view);
+                        }
+                    }];
+        objc_setAssociatedObject(controller, kForegroundRedrawKey,
+                                 token, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
     UISheetPresentationController *sheet =
         controller.sheetPresentationController;
@@ -902,6 +925,8 @@ UIView *LCUpdaterPillRowWithControl(UIScrollView *pillScrollView,
 @implementation LCUpdaterTopBarCollapser {
     __weak UIView *_stack;
     __weak UIView *_hostView;
+    UIVisualEffectView *_backdrop;
+    NSLayoutConstraint *_backdropBottom;
     NSHashTable<UIScrollView *> *_scrollViews;
     __weak UIScrollView *_trackedScrollView;
     CGFloat _lastOffset;
@@ -919,10 +944,26 @@ UIView *LCUpdaterPillRowWithControl(UIScrollView *pillScrollView,
         _stack = stack;
         _hostView = hostView;
         _scrollViews = [NSHashTable weakObjectsHashTable];
-        // Transparent: pills/control are opaque capsules, and an
-        // opaque header would cover the pull-to-refresh spinner,
-        // which renders inside the top content-inset region.
         stack.backgroundColor = [UIColor clearColor];
+        // Blur backdrop behind the stack: content scrolling
+        // under the transparent header gaps otherwise shows
+        // through as ghost text between the pills (beta.11
+        // videos). Material, not opaque, so the pull-to-refresh
+        // spinner in the top inset region stays visible.
+        _backdrop = [[UIVisualEffectView alloc]
+            initWithEffect:[UIBlurEffect
+                effectWithStyle:UIBlurEffectStyleSystemMaterial]];
+        _backdrop.translatesAutoresizingMaskIntoConstraints = NO;
+        _backdrop.userInteractionEnabled = NO;
+        [hostView insertSubview:_backdrop belowSubview:stack];
+        _backdropBottom = [_backdrop.bottomAnchor
+            constraintEqualToAnchor:stack.bottomAnchor constant:4];
+        [NSLayoutConstraint activateConstraints:@[
+            [_backdrop.topAnchor constraintEqualToAnchor:hostView.topAnchor],
+            [_backdrop.leadingAnchor constraintEqualToAnchor:hostView.leadingAnchor],
+            [_backdrop.trailingAnchor constraintEqualToAnchor:hostView.trailingAnchor],
+            _backdropBottom,
+        ]];
         // Search keyboard: bottom inset must grow while it is up
         // (last results reachable) and restore when it hides.
         [[NSNotificationCenter defaultCenter] addObserver:self
@@ -1068,6 +1109,10 @@ UIView *LCUpdaterPillRowWithControl(UIScrollView *pillScrollView,
     }
 }
 - (void)refreshMetrics {
+    // Content views are added after the collapser is created;
+    // keep backdrop + stack above them.
+    [_hostView bringSubviewToFront:_backdrop];
+    [_hostView bringSubviewToFront:_stack];
     CGFloat height = _stack.bounds.size.height;
     if (height < 1) {
         // Pre-layout (registration in viewDidLoad): fit at host width
@@ -1101,6 +1146,12 @@ UIView *LCUpdaterPillRowWithControl(UIScrollView *pillScrollView,
     CGFloat progress = [self progress];
     _stack.transform = CGAffineTransformMakeTranslation(0, -_amount);
     _stack.alpha = 1 - progress;
+    // Shrink from the bottom instead of translating: a
+    // translated backdrop would blur over the segmented
+    // switcher above the page.
+    _backdropBottom.constant = 4 - _amount;
+    _backdrop.alpha = _stack.alpha;
+    _backdrop.hidden = progress >= 0.999;
     _stack.hidden = progress >= 0.999;
     _stack.userInteractionEnabled = progress < 0.5;
     _stack.accessibilityElementsHidden = progress > 0.5;
@@ -1131,6 +1182,10 @@ UIView *LCUpdaterPillRowWithControl(UIScrollView *pillScrollView,
         self->_stack.transform =
             CGAffineTransformMakeTranslation(0, -target);
         self->_stack.alpha = 1 - [self progress];
+        self->_backdropBottom.constant = 4 - target;
+        self->_backdrop.alpha = self->_stack.alpha;
+        self->_backdrop.hidden = NO;
+        [self->_hostView layoutIfNeeded];
         self->_stack.userInteractionEnabled = [self progress] < 0.5;
         self->_stack.accessibilityElementsHidden = [self progress] > 0.5;
     };
@@ -1179,6 +1234,19 @@ UIView *LCUpdaterPillRowWithControl(UIScrollView *pillScrollView,
     return scrollView.contentOffset.y + scrollView.adjustedContentInset.top;
 }
 - (void)handleScrollView:(UIScrollView *)scrollView {
+    // Search now lives in the header stack (native mode);
+    // never collapse it away while typing.
+    NSMutableArray<UIView *> *queue =
+        [NSMutableArray arrayWithObject:_stack];
+    while (queue.count) {
+        UIView *view = queue.firstObject;
+        [queue removeObjectAtIndex:0];
+        if (view.isFirstResponder) {
+            _lastOffset = [self offsetOf:scrollView];
+            return;
+        }
+        [queue addObjectsFromArray:view.subviews];
+    }
     if (scrollView.hidden) {
         // The off-layout scroll view (table vs collection) still
         // fires scroll events on reload/content-size changes; it
@@ -1447,6 +1515,49 @@ BOOL LCUpdaterIsNativeEmbedded(UIViewController *controller) {
         }
     }
     return NO;
+}
+
+/// Native root pages: hide the (empty) navigation bar so no
+/// blank title row sits above search/content; pushed detail
+/// pages get it back when the root disappears.
+void LCUpdaterSyncRootNavigationBar(UIViewController *controller,
+                                    BOOL appearing, BOOL animated) {
+    if (!LCUpdaterIsNativeEmbedded(controller)) {
+        return;
+    }
+    [controller.navigationController
+        setNavigationBarHidden:appearing animated:animated];
+}
+
+/// Ghosting after page switches / returning from background:
+/// stale layers from the previous page can linger over
+/// transparent regions. Force a full layout + display pass.
+void LCUpdaterForceRedrawView(UIView *view) {
+    if (!view) { return; }
+    view.opaque = view.backgroundColor != nil &&
+        CGColorGetAlpha(view.backgroundColor.CGColor) >= 0.999;
+    [view setNeedsLayout];
+    [view setNeedsDisplay];
+    [view.layer setNeedsDisplay];
+    for (UIView *sub in view.subviews) {
+        LCUpdaterForceRedrawView(sub);
+    }
+    [view layoutIfNeeded];
+}
+
+UIButton *LCUpdaterMakePlusButton(NSString *label) {
+    UIButton *button = [UIButton buttonWithType:UIButtonTypeSystem];
+    button.translatesAutoresizingMaskIntoConstraints = NO;
+    UIButtonConfiguration *config =
+        [UIButtonConfiguration grayButtonConfiguration];
+    config.cornerStyle = UIButtonConfigurationCornerStyleCapsule;
+    config.image = [UIImage systemImageNamed:@"plus"];
+    config.contentInsets = NSDirectionalEdgeInsetsMake(0, 0, 0, 0);
+    button.configuration = config;
+    button.accessibilityLabel = label;
+    [button.widthAnchor constraintEqualToConstant:36].active = YES;
+    [button.heightAnchor constraintEqualToConstant:36].active = YES;
+    return button;
 }
 
 #pragma mark - Helpers

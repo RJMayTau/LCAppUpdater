@@ -190,6 +190,9 @@ void LCUpdaterDismissWaitingAlert(UIViewController *alert,
                                          void (^completion)(void));
 void LCUpdaterEndWaitingOperation(id alert);
 BOOL LCUpdaterIsNativeEmbedded(UIViewController *controller);
+void LCUpdaterSyncRootNavigationBar(UIViewController *controller, BOOL appearing, BOOL animated);
+void LCUpdaterForceRedrawView(UIView *view);
+UIButton *LCUpdaterMakePlusButton(NSString *label);
 NSString *LCUpdaterJoinSentences(NSString *first, NSString *second);
 void LCUpdaterLightHaptic(void);
 UIViewController *LCUpdaterMakeTweakDownloadCard(

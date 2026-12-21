@@ -48,6 +48,64 @@ typedef NS_ENUM(NSInteger, LCUpdaterReplacedHostTabKind) {
 - (void)viewDidLoad {
     [super viewDidLoad];
     self.view.backgroundColor = [UIColor systemGroupedBackgroundColor];
+    self.view.opaque = YES;
+    // Returning from background can leave stale layers from
+    // the previous page ghosting over transparent regions.
+    [[NSNotificationCenter defaultCenter]
+        addObserver:self selector:@selector(forceRedraw)
+               name:UIApplicationWillEnterForegroundNotification
+             object:nil];
+    [[NSNotificationCenter defaultCenter]
+        addObserver:self selector:@selector(forceRedraw)
+               name:UIApplicationDidBecomeActiveNotification
+             object:nil];
+}
+- (void)dealloc {
+    [[NSNotificationCenter defaultCenter] removeObserver:self];
+    if (_observingPluginTabs) {
+        [_pluginTabs removeObserver:self
+                         forKeyPath:@"selectedIndex"
+                            context:LCUpdaterPluginTabsKVOContext];
+    }
+}
+- (void)forceRedraw {
+    LCUpdaterForceRedrawView(self.view);
+}
+- (void)viewDidLayoutSubviews {
+    [super viewDidLayoutSubviews];
+    if (!_pluginTabs) { return; }
+    // Floating host tab bar overlays content; safe area alone
+    // does not always cover it (Settings rows slid under the
+    // bar in beta.11 videos). Measure the bar and feed the
+    // uncovered overlap as bottom additional safe area.
+    CGFloat overlap = 0;
+    UIWindow *window = self.view.window;
+    if (window) {
+        NSMutableArray<UIView *> *queue =
+            [NSMutableArray arrayWithObject:window];
+        while (queue.count) {
+            UIView *view = queue.firstObject;
+            [queue removeObjectAtIndex:0];
+            if ([view isKindOfClass:[UITabBar class]] &&
+                !view.hidden && view.alpha > 0.01 &&
+                view != _pluginTabs.tabBar) {
+                CGRect bar = [view convertRect:view.bounds
+                                        toView:self.view];
+                overlap = CGRectGetHeight(self.view.bounds) -
+                    CGRectGetMinY(bar);
+                overlap = MIN(MAX(overlap, 0),
+                              CGRectGetHeight(bar) + 40);
+                break;
+            }
+            [queue addObjectsFromArray:view.subviews];
+        }
+    }
+    CGFloat extra = MAX(0, overlap - self.view.safeAreaInsets.bottom);
+    if (fabs(_pluginTabs.additionalSafeAreaInsets.bottom - extra) > 0.5) {
+        UIEdgeInsets insets = _pluginTabs.additionalSafeAreaInsets;
+        insets.bottom = extra;
+        _pluginTabs.additionalSafeAreaInsets = insets;
+    }
 }
 - (void)viewWillAppear:(BOOL)animated {
     [super viewWillAppear:animated];
@@ -95,6 +153,19 @@ typedef NS_ENUM(NSInteger, LCUpdaterReplacedHostTabKind) {
     }
     // Preserve each page's navigation stack across switches.
     _pluginTabs.selectedIndex = (NSUInteger)sender.selectedSegmentIndex;
+    // Ghosting guard: no non-selected page view may linger in
+    // the hierarchy, and the incoming page redraws fully.
+    UIViewController *selected = _pluginTabs.selectedViewController;
+    for (UIViewController *page in _pluginTabs.viewControllers) {
+        if (page != selected && page.isViewLoaded &&
+            page.view.superview == _pluginTabs.view) {
+            [page.view removeFromSuperview];
+        }
+    }
+    if (selected.isViewLoaded) {
+        [_pluginTabs.view bringSubviewToFront:selected.view];
+        LCUpdaterForceRedrawView(selected.view);
+    }
 }
 static void *LCUpdaterPluginTabsKVOContext =
     &LCUpdaterPluginTabsKVOContext;
@@ -116,13 +187,6 @@ static void *LCUpdaterPluginTabsKVOContext =
     } else {
         [super observeValueForKeyPath:keyPath ofObject:object
                                change:change context:context];
-    }
-}
-- (void)dealloc {
-    if (_observingPluginTabs) {
-        [_pluginTabs removeObserver:self
-                         forKeyPath:@"selectedIndex"
-                            context:LCUpdaterPluginTabsKVOContext];
     }
 }
 @end
@@ -4225,6 +4289,21 @@ static NSString * const kLCUpdaterNativeTabIdentifier =
     n3.navigationBar.prefersLargeTitles = YES;
     n4.navigationBar.prefersLargeTitles = YES;
     n5.navigationBar.prefersLargeTitles = YES;
+    tabs.view.backgroundColor = [UIColor systemGroupedBackgroundColor];
+    tabs.view.opaque = YES;
+    // Opaque navigation bars: transparent bars let the
+    // previous page ghost through during push/pop.
+    UINavigationBarAppearance *appearance =
+        [[UINavigationBarAppearance alloc] init];
+    [appearance configureWithOpaqueBackground];
+    appearance.backgroundColor = [UIColor systemGroupedBackgroundColor];
+    for (UINavigationController *nav in @[n2, n3, n4, n5]) {
+        nav.view.backgroundColor = [UIColor systemGroupedBackgroundColor];
+        nav.view.opaque = YES;
+        nav.navigationBar.standardAppearance = appearance;
+        nav.navigationBar.scrollEdgeAppearance = appearance;
+        nav.navigationBar.compactAppearance = appearance;
+    }
     tabs.viewControllers = @[n2, n3, n4, n5];
     // 1.5.1: the shared UI singleton owns the tab bar for as long as it
     // exists, so it is the delegate (see didSelectViewController: below).

@@ -8,6 +8,26 @@ Chinese, kept in the language they were originally written in.
 
 ## Unreleased
 
+- **1.5.25-beta.12** — EN: UI ghosting fixes from device
+  videos: blur backdrop behind the collapsing pill header
+  (content no longer shows through the gaps), opaque
+  navigation bars and page backgrounds, non-selected page
+  views removed on segment switch, forced redraw on
+  returning from background (pages and sheets), solid
+  sheet background re-applied on foreground. Native mode:
+  empty navigation bar hidden on root pages (no blank row
+  above search); search moves into the header stack, with
+  the Sources "+" beside it and the Tweaks "+" menu in the
+  header area; bottom content inset now covers the
+  floating host tab bar.
+- **1.5.25-beta.12**：修复真机视频里的 UI 残影：折叠
+  胶囊头加毛玻璃背板（内容不再从间隙透出）、导航栏与
+  页面背景不透明、段选切换移除非选中页视图、回前台
+  强制重绘（页面与 sheet）、sheet 回前台重刷实色背景。
+  原生模式：根页隐藏空导航栏（搜索框上方不再有大空白）；
+  搜索移入头部栈，软件源「+」在搜索旁、模块「+」菜单
+  在头部区；底部内容 inset 覆盖悬浮宿主 tab bar。
+
 - **1.5.25-beta.11** — EN: Floating button removed; the
   native tab is the only entry. Entry Mode is now Native
   Tab / Replace Sources + Hide Tweaks (experimental);

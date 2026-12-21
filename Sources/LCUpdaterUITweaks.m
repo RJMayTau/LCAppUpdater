@@ -136,6 +136,7 @@ static UIContextMenuConfiguration *LCUpdaterTweakSourceCopyMenu(LCUpdaterTweakSo
     BOOL _didShowNextLaunchNote; // 1.5.16: folder-tweak note, tracked separately from the restart prompt
     UIBarButtonItem *_checkAllItem;
     UIBarButtonItem *_menuItem;
+    UIButton *_nativeAddButton;
     UIView *_batchBar;
     UIButton *_batchEnableButton;
     UIButton *_batchDisableButton;
@@ -225,9 +226,24 @@ static UIContextMenuConfiguration *LCUpdaterTweakSourceCopyMenu(LCUpdaterTweakSo
     }
     UIMenu *menu = [UIMenu menuWithTitle:@"" children:menuChildren];
     _menuItem = [[UIBarButtonItem alloc] initWithImage:[UIImage systemImageNamed:@"plus"] menu:menu];
-    self.navigationItem.rightBarButtonItems =
-        (!_folder.length && LCUpdaterIsNativeEmbedded(self))
-        ? @[_menuItem] : @[_checkAllItem, _menuItem];
+    BOOL nativeRoot = !_folder.length && LCUpdaterIsNativeEmbedded(self);
+    if (!nativeRoot) {
+        self.navigationItem.rightBarButtonItems =
+            @[_checkAllItem, _menuItem];
+    } else {
+        // Navigation bar hidden in native mode: "+" menu lives
+        // in the header area, top-right above the list.
+        // Attached to the navigation controller's view in
+        // viewWillAppear (self.view is the table itself; a
+        // subview there would scroll with the content).
+        _nativeAddButton = LCUpdaterMakePlusButton(LCLocalized(@"Add"));
+        _nativeAddButton.menu = menu;
+        _nativeAddButton.showsMenuAsPrimaryAction = YES;
+        UIEdgeInsets inset = self.tableView.contentInset;
+        inset.top = 52;
+        self.tableView.contentInset = inset;
+        self.tableView.scrollIndicatorInsets = inset;
+    }
     _refresh = [[UIRefreshControl alloc] init];
     [_refresh addTarget:self action:@selector(reload) forControlEvents:UIControlEventValueChanged];
     self.tableView.refreshControl = _refresh;
@@ -242,12 +258,35 @@ static UIContextMenuConfiguration *LCUpdaterTweakSourceCopyMenu(LCUpdaterTweakSo
 }
 - (void)viewWillAppear:(BOOL)animated {
     [super viewWillAppear:animated];
+    if (!_folder.length) {
+        LCUpdaterSyncRootNavigationBar(self, YES, animated);
+        if (_nativeAddButton &&
+            _nativeAddButton.superview != self.navigationController.view) {
+            [_nativeAddButton removeFromSuperview];
+            [self.navigationController.view addSubview:_nativeAddButton];
+            UILayoutGuide *safe =
+                self.navigationController.view.safeAreaLayoutGuide;
+            [NSLayoutConstraint activateConstraints:@[
+                [_nativeAddButton.topAnchor
+                    constraintEqualToAnchor:safe.topAnchor constant:8],
+                [_nativeAddButton.trailingAnchor
+                    constraintEqualToAnchor:safe.trailingAnchor
+                                   constant:-16],
+            ]];
+        }
+        [self.navigationController.view
+            bringSubviewToFront:_nativeAddButton];
+    }
     // The results cache is shared with the other Tweaks controllers; a
     // bulk check that finished elsewhere shows up on appear.
     [self reload];
 }
 - (void)viewWillDisappear:(BOOL)animated {
     [super viewWillDisappear:animated];
+    if (!_folder.length) {
+        LCUpdaterSyncRootNavigationBar(self, NO, animated);
+        [_nativeAddButton removeFromSuperview];
+    }
     // Leaving the page (drill-down, tab switch, close) ends batch
     // selection: the toolbar belongs to this page's navigation
     // controller and must not linger over the next page.

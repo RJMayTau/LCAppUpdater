@@ -131,7 +131,10 @@ void LCUpdaterApplySearchSuggestions(UISearchController *search) {
     }
     _search.searchBar.placeholder = LCLocalized(@"Search apps, bundle IDs, or sources");
     _search.searchBar.searchBarStyle = UISearchBarStyleMinimal;
-    self.navigationItem.searchController = _search;
+    BOOL nativeEmbedded = LCUpdaterIsNativeEmbedded(self);
+    if (!nativeEmbedded) {
+        self.navigationItem.searchController = _search;
+    }
     // Search bar and inline title stay fixed: the native large-title/
     // search collapse (hidesSearchBarWhenScrolling + content scroll
     // view) reappeared over content on pull-down refresh, ghosting
@@ -176,8 +179,16 @@ void LCUpdaterApplySearchSuggestions(UISearchController *search) {
     }
     _sortLayoutControl = [[LCUpdaterSortLayoutControl alloc] init];
     UIView *pillRow = LCUpdaterPillRowWithControl(_pillScrollView, _sortLayoutControl);
-    UIStackView *topStack = [[UIStackView alloc] initWithArrangedSubviews:@[
-        _headerContainer, pillRow]];
+    NSMutableArray<UIView *> *topRows = [NSMutableArray array];
+    if (nativeEmbedded) {
+        // No navigation bar in native mode (blank title row);
+        // search lives in the header stack instead.
+        _search.searchBar.translatesAutoresizingMaskIntoConstraints = NO;
+        [topRows addObject:_search.searchBar];
+    }
+    [topRows addObjectsFromArray:@[_headerContainer, pillRow]];
+    UIStackView *topStack = [[UIStackView alloc]
+        initWithArrangedSubviews:topRows];
     topStack.axis = UILayoutConstraintAxisVertical;
     topStack.spacing = 3;
     topStack.translatesAutoresizingMaskIntoConstraints = NO;
@@ -250,6 +261,7 @@ void LCUpdaterApplySearchSuggestions(UISearchController *search) {
 }
 - (void)viewWillAppear:(BOOL)animated {
     [super viewWillAppear:animated];
+    LCUpdaterSyncRootNavigationBar(self, YES, animated);
     [_topCollapser expandAnimated:NO];
     LCUpdaterBrowseLayout layout = LCUpdaterLoadBrowseLayout(_preferenceStorage);
     if (layout != _layout) {
@@ -257,6 +269,10 @@ void LCUpdaterApplySearchSuggestions(UISearchController *search) {
         [self refreshControlMenus];
         [self reloadContent];
     }
+}
+- (void)viewWillDisappear:(BOOL)animated {
+    [super viewWillDisappear:animated];
+    LCUpdaterSyncRootNavigationBar(self, NO, animated);
 }
 - (void)viewDidLayoutSubviews {
     [super viewDidLayoutSubviews];

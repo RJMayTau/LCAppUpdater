@@ -219,13 +219,13 @@ static NSString *LCUpdaterBrowseEntryStableKey(LCSourceApp *app) {
     // 1.5.1: "+" shortcut for adding a source (same flow as 源管理);
     // the refresh after adding reaches this tab via the snapshot
     // notification, so no extra wiring is needed.
-    self.navigationItem.rightBarButtonItems =
-        LCUpdaterIsNativeEmbedded(self)
-        ? @[LCSymbolBarItem(@"plus", LCLocalized(@"Add"), self, @selector(addSource))]
-        : @[
+    BOOL nativeEmbedded = LCUpdaterIsNativeEmbedded(self);
+    if (!nativeEmbedded) {
+        self.navigationItem.rightBarButtonItems = @[
             LCSymbolBarItem(@"arrow.clockwise", LCLocalized(@"Refresh"), self, @selector(manualRefresh)),
             LCSymbolBarItem(@"plus", LCLocalized(@"Add"), self, @selector(addSource))
         ];
+    }
     _search = [[UISearchController alloc] initWithSearchResultsController:nil];
     _search.searchResultsUpdater = self;
     _search.delegate = self;
@@ -242,7 +242,9 @@ static NSString *LCUpdaterBrowseEntryStableKey(LCSourceApp *app) {
     }
     _search.searchBar.placeholder = LCLocalized(@"Search apps, bundle IDs, or sources");
     _search.searchBar.searchBarStyle = UISearchBarStyleMinimal;
-    self.navigationItem.searchController = _search;
+    if (!nativeEmbedded) {
+        self.navigationItem.searchController = _search;
+    }
     // Search bar and inline title stay fixed: the native large-title/
     // search collapse (hidesSearchBarWhenScrolling + content scroll
     // view) reappeared over content on pull-down refresh, ghosting
@@ -368,8 +370,25 @@ static NSString *LCUpdaterBrowseEntryStableKey(LCSourceApp *app) {
     _sortLayoutControl = [[LCUpdaterSortLayoutControl alloc] init];
     UIView *pillRow = LCUpdaterPillRowWithControl(_pillScrollView, _sortLayoutControl);
 
-    UIStackView *topStack = [[UIStackView alloc] initWithArrangedSubviews:@[
-        _headerContainer, pillRow, _errorContainer]];
+    NSMutableArray<UIView *> *topRows = [NSMutableArray array];
+    if (nativeEmbedded) {
+        // Search + Add in the header area; navigation bar is
+        // hidden in native mode, so "+" must live here.
+        _search.searchBar.translatesAutoresizingMaskIntoConstraints = NO;
+        UIButton *addButton = LCUpdaterMakePlusButton(LCLocalized(@"Add"));
+        [addButton addTarget:self action:@selector(addSource)
+            forControlEvents:UIControlEventTouchUpInside];
+        UIStackView *searchRow = [[UIStackView alloc]
+            initWithArrangedSubviews:@[_search.searchBar, addButton]];
+        searchRow.axis = UILayoutConstraintAxisHorizontal;
+        searchRow.alignment = UIStackViewAlignmentCenter;
+        searchRow.spacing = 8;
+        searchRow.translatesAutoresizingMaskIntoConstraints = NO;
+        [topRows addObject:searchRow];
+    }
+    [topRows addObjectsFromArray:@[_headerContainer, pillRow, _errorContainer]];
+    UIStackView *topStack = [[UIStackView alloc]
+        initWithArrangedSubviews:topRows];
     topStack.axis = UILayoutConstraintAxisVertical;
     topStack.spacing = 3;
     topStack.translatesAutoresizingMaskIntoConstraints = NO;
@@ -444,6 +463,7 @@ static NSString *LCUpdaterBrowseEntryStableKey(LCSourceApp *app) {
 
 - (void)viewWillAppear:(BOOL)animated {
     [super viewWillAppear:animated];
+    LCUpdaterSyncRootNavigationBar(self, YES, animated);
     [_topCollapser expandAnimated:NO];
     // Pick up layout/sort restored from a config backup while this page
     // already existed.
@@ -464,6 +484,10 @@ static NSString *LCUpdaterBrowseEntryStableKey(LCSourceApp *app) {
     });
 }
 
+- (void)viewWillDisappear:(BOOL)animated {
+    [super viewWillDisappear:animated];
+    LCUpdaterSyncRootNavigationBar(self, NO, animated);
+}
 - (void)viewDidLayoutSubviews {
     [super viewDidLayoutSubviews];
     [_topCollapser refreshMetrics];
