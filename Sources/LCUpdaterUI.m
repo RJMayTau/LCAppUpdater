@@ -9924,7 +9924,9 @@ static NSString *LCUpdaterResolutionHeaderStatus(LCUpdaterTargetResolution *reso
         case LCUpdaterTargetStateUpdate:
             return LCLocalizedFormat(@"Update available: %@", version);
         case LCUpdaterTargetStateCurrent:
-            return LCLocalizedFormat(@"Up to date: %@", version);
+            return LCLocalizedFormat(@"Up to date: %@",
+                LCUpdaterCurrentVersionDisplay(installed.version,
+                    resolution.targetCandidate.version, version));
         case LCUpdaterTargetStateInstall:
         default:
             if (installed.version.length) {

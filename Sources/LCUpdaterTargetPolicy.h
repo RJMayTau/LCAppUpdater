@@ -123,4 +123,13 @@ LCUpdaterSynthesizeAggregateDisplay(LCUpdaterTargetResolution *resolution,
                                     NSString * _Nullable installedDisplayName,
                                     NSString * _Nullable installedBundleIdentifier);
 
+/// Display for a Current target: when the declared (tag) version
+/// differs from the installed actual version (release alias),
+/// show "actual (declared)" so "Up to date" never reads as the
+/// tag being installed. Equal/unknown falls back to declared.
+FOUNDATION_EXPORT NSString *LCUpdaterCurrentVersionDisplay(
+    NSString * _Nullable installedVersion,
+    NSString * _Nullable declaredVersion,
+    NSString * _Nullable declaredDisplayVersion);
+
 NS_ASSUME_NONNULL_END

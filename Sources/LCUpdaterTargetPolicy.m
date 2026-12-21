@@ -21,6 +21,27 @@ static NSString *LCUpdaterTrimmedBundleID(NSString *bundleIdentifier) {
 @implementation LCUpdaterTargetCandidate
 @end
 
+NSString *LCUpdaterCurrentVersionDisplay(NSString *installedVersion,
+                                        NSString *declaredVersion,
+                                        NSString *declaredDisplayVersion) {
+    NSString *declared = declaredDisplayVersion.length ? declaredDisplayVersion
+        : (declaredVersion.length ? declaredVersion : @"?");
+    if (!installedVersion.length || !declaredVersion.length) {
+        return declared;
+    }
+    NSString *normInstalled = [installedVersion stringByTrimmingCharactersInSet:
+        [NSCharacterSet whitespaceAndNewlineCharacterSet]];
+    NSString *normDeclared = [declaredVersion stringByTrimmingCharactersInSet:
+        [NSCharacterSet whitespaceAndNewlineCharacterSet]];
+    if ([normDeclared hasPrefix:@"v"] || [normDeclared hasPrefix:@"V"]) {
+        normDeclared = [normDeclared substringFromIndex:1];
+    }
+    if ([normInstalled caseInsensitiveCompare:normDeclared] == NSOrderedSame) {
+        return declared;
+    }
+    return [NSString stringWithFormat:@"%@ (%@)", normInstalled, declared];
+}
+
 @implementation LCUpdaterTargetSource
 - (void)setBundleIdentifier:(NSString *)bundleIdentifier {
     _bundleIdentifier = [LCUpdaterTrimmedBundleID(bundleIdentifier) copy];

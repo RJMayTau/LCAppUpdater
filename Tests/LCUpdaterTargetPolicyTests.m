@@ -455,5 +455,17 @@ int main(void) {
             @"1.2.7", nil, assetB, @"1.2.7", nil);
     }
 
+    failures += LCCheck(
+        [LCUpdaterCurrentVersionDisplay(@"1.1.5", @"v1.2.7", @"v1.2.7")
+            isEqualToString:@"1.1.5 (v1.2.7)"],
+        @"alias current shows actual with tag");
+    failures += LCCheck(
+        [LCUpdaterCurrentVersionDisplay(@"1.2.7", @"v1.2.7", @"v1.2.7")
+            isEqualToString:@"v1.2.7"],
+        @"equal current shows declared only");
+    failures += LCCheck(
+        [LCUpdaterCurrentVersionDisplay(nil, @"1.2.7", nil)
+            isEqualToString:@"1.2.7"],
+        @"unknown installed falls back to declared");
     return failures == 0 ? 0 : 1;
 }
