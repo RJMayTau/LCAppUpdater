@@ -92,6 +92,15 @@ static NSString *LCUpdaterCanonicalizePath(NSString *path) {
     for (NSUInteger i = 0; i < segments.count; i++) {
         NSString *segment =
             LCUpdaterPercentNormalize(segments[i], YES);
+        if (([segment isEqualToString:@"."] ||
+             [segment isEqualToString:@".."]) &&
+            ![segments[i] isEqualToString:segment]) {
+            // Encoded dot segment (%2E%2E) is a literal name,
+            // not traversal: keep it encoded.
+            segment = [segment
+                stringByReplacingOccurrencesOfString:@"."
+                                          withString:@"%2E"];
+        }
         BOOL last = i + 1 == segments.count;
         if ([segment isEqualToString:@"."]) {
             if (last) {

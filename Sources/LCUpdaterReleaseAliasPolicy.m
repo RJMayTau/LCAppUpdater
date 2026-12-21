@@ -242,6 +242,13 @@ static NSString *LCUpdaterAliasCleanSourceKey(NSString *sourceKey) {
     for (NSString *raw in [path componentsSeparatedByString:@"/"]) {
         NSString *segment =
             LCUpdaterAliasPercentNormalize(raw, YES);
+        if (([segment isEqualToString:@"."] ||
+             [segment isEqualToString:@".."]) &&
+            ![raw isEqualToString:segment]) {
+            segment = [segment
+                stringByReplacingOccurrencesOfString:@"."
+                                          withString:@"%2E"];
+        }
         if (!segment.length || [segment isEqualToString:@"."]) {
             continue;
         }
