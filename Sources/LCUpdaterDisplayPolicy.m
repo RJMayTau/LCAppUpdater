@@ -3,7 +3,7 @@
 
 #import "LCUpdaterDisplayPolicy.h"
 
-NSNSString * const LCUpdaterNativeTabDefaultsKey = @"LCAppUpdaterNativeTab";
+NSString * const LCUpdaterNativeTabDefaultsKey = @"LCAppUpdaterNativeTab";
 NSString * const LCUpdaterReplaceSourcesTabDefaultsKey = @"LCAppUpdaterReplaceSourcesTab";
 NSString * const LCUpdaterEntryModeDefaultsKey = @"LCAppUpdaterEntryMode";
 
