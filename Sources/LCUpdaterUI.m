@@ -22979,6 +22979,8 @@ typedef NS_ENUM(NSInteger, LCUpdaterSourceManageRow) {
 @property (nonatomic, assign) BOOL nativeTabSuppressReadd;
 @property (nonatomic, assign) NSTimeInterval nativeTabGivenUpUntil;
 @property (nonatomic, assign) NSTimeInterval lastNativeTabDiagLog;
+@property (nonatomic, assign) NSUInteger nativeTabGiveUpCount;
+@property (nonatomic, assign) NSTimeInterval nativeTabLastStripTime;
 @property (nonatomic, assign) CGSize overlayHostBoundsSize;
 - (LCUpdaterNativeTabViewController *)makeNativeTabContainer;
 - (void)syncNativeTab;
@@ -23000,18 +23002,32 @@ static LCUpdaterSetViewControllersAnimatedImp LCUpdaterOrigSetViewControllersAni
 
 static void LCUpdaterSwizzledSetViewControllers(id self, SEL _cmd,
                                                 NSArray *controllers) {
-    NSArray *augmented = [[LCUpdaterUI sharedUI]
-        augmentedNativeTabControllers:controllers
-                              forHost:(UITabBarController *)self];
+    NSArray *augmented = nil;
+    if ([NSThread isMainThread]) {
+        @try {
+            augmented = [[LCUpdaterUI sharedUI]
+                augmentedNativeTabControllers:controllers
+                                      forHost:(UITabBarController *)self];
+        } @catch (__unused NSException *exception) {
+            augmented = nil;
+        }
+    }
     LCUpdaterOrigSetViewControllers(self, _cmd, augmented ?: controllers);
 }
 
 static void LCUpdaterSwizzledSetViewControllersAnimated(id self, SEL _cmd,
                                                         NSArray *controllers,
                                                         BOOL animated) {
-    NSArray *augmented = [[LCUpdaterUI sharedUI]
-        augmentedNativeTabControllers:controllers
-                              forHost:(UITabBarController *)self];
+    NSArray *augmented = nil;
+    if ([NSThread isMainThread]) {
+        @try {
+            augmented = [[LCUpdaterUI sharedUI]
+                augmentedNativeTabControllers:controllers
+                                      forHost:(UITabBarController *)self];
+        } @catch (__unused NSException *exception) {
+            augmented = nil;
+        }
+    }
     LCUpdaterOrigSetViewControllersAnimated(self, _cmd,
                                            augmented ?: controllers, animated);
 }
@@ -23419,9 +23435,19 @@ static void LCUpdaterInstallNativeTabSwizzle(void) {
         return nil;
     }
     BOOL knownHost = tabs == _hostTabBarController ||
-        [self knownHostTitleCountForControllers:incoming items:nil] >= 1;
+        (tabs.view.window &&
+         tabs.view.window.windowScene == LCUpdaterActiveScene() &&
+         [self knownHostTitleCountForControllers:incoming items:nil] >= 2);
     if (!knownHost) {
         return nil;
+    }
+    if (_nativeTabContainer &&
+        tabs.selectedViewController == _nativeTabContainer) {
+        // Host reset while the user is inside our tab: stamp
+        // desire so sync restores selection if SwiftUI's binding
+        // pulls it back to a host tab after this setter.
+        _nativeSelectionDesired = YES;
+        _nativeTabTapTime = [NSDate timeIntervalSinceReferenceDate];
     }
     if (!_nativeTabContainer) {
         _nativeTabContainer = [self makeNativeTabContainer];
@@ -23480,6 +23506,7 @@ static void LCUpdaterInstallNativeTabSwizzle(void) {
 - (void)resetNativeTabCircuitBreaker {
     _nativeTabGivenUp = NO;
     _nativeTabGivenUpUntil = 0;
+    _nativeTabGiveUpCount = 0;
     [_nativeStripTimes removeAllObjects];
 }
 
@@ -23693,8 +23720,11 @@ static void LCUpdaterInstallNativeTabSwizzle(void) {
         tabs.selectedViewController = controllers[restore];
     }
     _nativeTabSuppressReadd = YES;
-    tabs.viewControllers = controllers;
-    _nativeTabSuppressReadd = NO;
+    @try {
+        tabs.viewControllers = controllers;
+    } @finally {
+        _nativeTabSuppressReadd = NO;
+    }
     _nativeSelectionDesired = NO;
     _nativeTabTapTime = 0;
     _nativePreparedForSelection = NO;
@@ -23726,7 +23756,10 @@ static void LCUpdaterInstallNativeTabSwizzle(void) {
             }
             // Retry instead of giving up for the whole session:
             // beta.6 never showed the tab again after tripping.
-            [self resetNativeTabCircuitBreaker];
+            // Keep the give-up count so backoff keeps growing.
+            _nativeTabGivenUp = NO;
+            _nativeTabGivenUpUntil = 0;
+            [_nativeStripTimes removeAllObjects];
         }
         UITabBarController *tabs = [self findNativeHostTabBarController];
         if (!tabs) {
@@ -23749,7 +23782,13 @@ static void LCUpdaterInstallNativeTabSwizzle(void) {
         _hostTabBarController = tabs;
         BOOL present = _nativeTabContainer &&
             [tabs.viewControllers containsObject:_nativeTabContainer];
-        if (!present && _nativeTabWasPresent && _nativeTabContainer) {
+        if (present && _nativeTabGiveUpCount > 0 &&
+            [NSDate timeIntervalSinceReferenceDate] -
+                _nativeTabLastStripTime > 60.0) {
+            _nativeTabGiveUpCount = 0; // stable again: reset backoff
+        }
+        if (!present && _nativeTabWasPresent && _nativeTabContainer &&
+            tabs.viewControllers.count < 5) {
             // We put it there and it vanished without our removal:
             // SwiftUI stripped the unknown tab. Count strips in a
             // trailing window; repeated stripping trips the
@@ -23758,6 +23797,7 @@ static void LCUpdaterInstallNativeTabSwizzle(void) {
             if (!_nativeStripTimes) {
                 _nativeStripTimes = [NSMutableArray array];
             }
+            _nativeTabLastStripTime = now;
             [_nativeStripTimes addObject:@(now)];
             while (_nativeStripTimes.count > 0 &&
                    now - _nativeStripTimes.firstObject.doubleValue > 10.0) {
@@ -23775,8 +23815,12 @@ static void LCUpdaterInstallNativeTabSwizzle(void) {
                          (unsigned long)_nativeStripTimes.count);
             if (LCUpdaterNativeTabStripBreakerTripped(_nativeStripTimes, now)) {
                 _nativeTabGivenUp = YES;
-                _nativeTabGivenUpUntil = now + 30.0;
-                LCUpdaterLog(@"Native tab breaker tripped, retry in 30s");
+                _nativeTabGiveUpCount++;
+                NSTimeInterval delay = MIN(30.0 * pow(2.0,
+                    (double)MIN(_nativeTabGiveUpCount - 1, 3)), 300.0);
+                _nativeTabGivenUpUntil = now + delay;
+                LCUpdaterLog(@"Native tab breaker tripped, retry in %.0fs",
+                             delay);
                 [self teardownNativeTab];
                 return;
             }
