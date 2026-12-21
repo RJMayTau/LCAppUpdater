@@ -21,7 +21,7 @@ Chinese, kept in the language they were originally written in.
   rebuild the setter successfully augments is not a strip;
   backoff resets after 60s continuously present. The setter
   swizzle is gated off while Native Tab is disabled (atomic
-  gate). A sustained host rebuild storm (>6/s for 10s) trips
+  gate). A sustained host rebuild storm (>=6/s for 10s) trips
   the same breaker even though each re-add is invisible
   between ticks; normal refreshes never count. First setter
   adoption also accepts a shallow 2-3 tab host with unreadable
@@ -33,7 +33,7 @@ Chinese, kept in the language they were originally written in.
   SwiftUI 标签标题读不到也接受。限流诊断日志记录候选数、
   已知标题数、标签数与 tabBar item 标题，剩余失败可从
   导出日志定位。熔断为 10 秒内 8 次；持续重建风暴
-  （10 秒内超过 6 次/秒）同样熔断，正常刷新不计。
+  （10 秒内达到 6 次/秒）同样熔断，正常刷新不计。
   浅层 2-3 标签且标题不可读的宿主也可首次接管。
   真机验证待确认。
 

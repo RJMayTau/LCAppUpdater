@@ -149,7 +149,7 @@ FOUNDATION_EXPORT NSTimeInterval LCUpdaterNativeTabBreakerRetryDelay(
 /// (setter call lacking our tab, re-augmented in place) at least
 /// sixty times inside the trailing ten seconds. Normal SwiftUI
 /// refreshes stay far below this and never count as strips
-/// (Doubao N1); a sustained >6/s rebuild loop is pathological
+/// (Doubao N1); a sustained >=6/s rebuild loop is pathological
 /// churn even though each re-add is invisible between ticks.
 FOUNDATION_EXPORT BOOL LCUpdaterNativeTabRebuildStormTripped(
     NSArray<NSNumber *> *rebuildTimes,

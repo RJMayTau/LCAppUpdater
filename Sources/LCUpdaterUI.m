@@ -23882,9 +23882,14 @@ static void LCUpdaterInstallNativeTabSwizzle(void) {
     // discovery + 5s rerank still protects a wrong adoption.
     // Re-adding to the recorded host is unrestricted.
     if (tabs != _hostTabBarController) {
-        NSUInteger ancestorDepth = 0;
+        // Off-window bars have no parent chain (depth would read
+        // 0 = shallow); structural gate above already rejects
+        // unrecorded off-window bars, keep depth honest anyway.
+        NSUInteger ancestorDepth =
+            tabs.isViewLoaded && tabs.view.window ? 0 : NSUIntegerMax;
         for (UIViewController *ancestor = tabs.parentViewController;
-             ancestor; ancestor = ancestor.parentViewController) {
+             ancestor && ancestorDepth != NSUIntegerMax;
+             ancestor = ancestor.parentViewController) {
             ancestorDepth++;
         }
         if (!LCUpdaterNativeTabFirstAdoptionAllowed(
@@ -23935,19 +23940,19 @@ static void LCUpdaterInstallNativeTabSwizzle(void) {
         // Host rebuilt its list without us and we re-augment in
         // place: invisible between sync ticks, so it is not a
         // strip (N1) — but timestamp it so a sustained rebuild
-        // storm (>6/s for 10s) still trips the breaker in sync.
+        // storm (>=6/s for 10s) still trips the breaker in sync.
         NSTimeInterval rebuildNow =
             [NSDate timeIntervalSinceReferenceDate];
         if (!_nativeRebuildTimes) {
             _nativeRebuildTimes = [NSMutableArray array];
         }
-        if (_nativeRebuildTimes.count < 120) {
-            [_nativeRebuildTimes addObject:@(rebuildNow)];
-        }
         while (_nativeRebuildTimes.count > 0 &&
                rebuildNow -
                    _nativeRebuildTimes.firstObject.doubleValue > 10.0) {
             [_nativeRebuildTimes removeObjectAtIndex:0];
+        }
+        if (_nativeRebuildTimes.count < 120) {
+            [_nativeRebuildTimes addObject:@(rebuildNow)];
         }
     }
     BOOL freshContainer = !_nativeTabContainer;
