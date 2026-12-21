@@ -62,7 +62,7 @@ void LCUpdaterEntryModeSet(LCUpdaterEntryMode mode) {
     [defaults setObject:LCUpdaterEntryModeStoredValue(mode)
                  forKey:LCUpdaterEntryModeDefaultsKey];
     [defaults setBool:YES forKey:LCUpdaterNativeTabDefaultsKey];
-    [defaults setBool:mode == LCUpdaterEntryModeReplaceSources
+    [defaults setBool:NO
                forKey:LCUpdaterReplaceSourcesTabDefaultsKey];
 }
 
@@ -72,22 +72,25 @@ BOOL LCUpdaterNativeTabEnabled(void) {
 }
 
 BOOL LCUpdaterReplaceSourcesTabEnabled(void) {
-    return LCUpdaterEntryModeGet() ==
-        LCUpdaterEntryModeReplaceSources;
+    return NO;
 }
 
 BOOL LCUpdaterSourcesOverlayEnabled(void) {
+    LCUpdaterEntryMode mode = LCUpdaterEntryModeGet();
+    return mode == LCUpdaterEntryModeSourcesOverlay ||
+        mode == LCUpdaterEntryModeSourcesOverlayHideTweaks;
+}
+
+BOOL LCUpdaterSourcesOverlayHideTweaksEnabled(void) {
     return LCUpdaterEntryModeGet() ==
-        LCUpdaterEntryModeSourcesOverlay;
+        LCUpdaterEntryModeSourcesOverlayHideTweaks;
 }
 
 void LCUpdaterSetReplaceSourcesTabEnabled(BOOL enabled) {
-    if (enabled) {
-        LCUpdaterEntryModeSet(LCUpdaterEntryModeReplaceSources);
-    } else if (LCUpdaterEntryModeGet() ==
-               LCUpdaterEntryModeReplaceSources) {
-        LCUpdaterEntryModeSet(LCUpdaterEntryModeNativeTab);
-    }
+    // Legacy shim: hiding Tweaks is the surviving variant.
+    LCUpdaterEntryModeSet(enabled
+        ? LCUpdaterEntryModeSourcesOverlayHideTweaks
+        : LCUpdaterEntryModeSourcesOverlay);
 }
 
 void LCUpdaterRemoveLegacyEntryApp(void) {

@@ -519,7 +519,7 @@ int main(void) {
                         })),
                         @"automatic keys only: still a new user");
     failures += LCCheck((!LCUpdaterDefaultsIndicateExistingUser(@{
-                            @"LCAppUpdaterEntryMode": @"nativeTab",
+                            @"LCAppUpdaterEntryMode": @"sourcesOverlay",
                             @"LCAppUpdaterNativeTab": @YES,
                             @"LCAppUpdaterReplaceSourcesTab": @NO,
                         })),
@@ -529,9 +529,9 @@ int main(void) {
                         })),
                         @"replace-sources entry mode proves prior use");
     failures += LCCheck((LCUpdaterDefaultsIndicateExistingUser(@{
-                            @"LCAppUpdaterEntryMode": @"sourcesOverlay",
+                            @"LCAppUpdaterEntryMode": @"sourcesOverlayHideTweaks",
                         })),
-                        @"sources-overlay entry mode proves prior use");
+                        @"overlay-hide-tweaks entry mode proves prior use");
     failures += LCCheck((LCUpdaterDefaultsIndicateExistingUser(@{
                             @"LCAppUpdaterBetaChannel": @YES,
                         })),

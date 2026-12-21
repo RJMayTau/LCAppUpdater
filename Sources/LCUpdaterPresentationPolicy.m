@@ -744,14 +744,16 @@ BOOL LCUpdaterDefaultsIndicateExistingUser(
             continue;
         }
         id value = defaults[key];
-        // Entry-mode migration writes these automatically on
-        // first launch (native default); only a non-default
-        // (Replace Sources / Sources Overlay) value proves
-        // prior use.
+        // Entry-mode migration writes the default
+        // ("sourcesOverlay") automatically on first launch;
+        // only an explicitly chosen non-default value
+        // (legacy Replace Sources, or Overlay + Hide
+        // Tweaks) proves prior use.
         if ([key isEqualToString:@"LCAppUpdaterEntryMode"]) {
             if (![value isKindOfClass:[NSString class]] ||
                 (![value isEqualToString:@"replaceSources"] &&
-                 ![value isEqualToString:@"sourcesOverlay"])) {
+                 ![value isEqualToString:
+                     @"sourcesOverlayHideTweaks"])) {
                 continue;
             }
         }

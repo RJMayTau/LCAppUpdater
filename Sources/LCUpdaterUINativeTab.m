@@ -152,26 +152,41 @@ typedef NS_ENUM(NSInteger, LCUpdaterReplacedHostTabKind) {
     CGFloat overlap = 0;
     UIWindow *window = self.view.window;
     if (window) {
-        NSMutableArray<UIView *> *queue =
-            [NSMutableArray arrayWithObject:window];
+        // Depth-capped: tab bars live near the window root;
+        // walking a 512-cell grid every layout is waste.
+        NSMutableArray<NSArray *> *queue =
+            [NSMutableArray arrayWithObject:@[window, @0]];
         while (queue.count) {
-            UIView *view = queue.firstObject;
+            NSArray *entry = queue.firstObject;
             [queue removeObjectAtIndex:0];
+            UIView *view = entry[0];
+            NSUInteger depth = [entry[1] unsignedIntegerValue];
             if ([view isKindOfClass:[UITabBar class]] &&
                 !view.hidden && view.alpha > 0.01 &&
                 ![view isDescendantOfView:_pluginTabs.view]) {
                 CGRect bar = [view convertRect:view.bounds
                                         toView:self.view];
-                overlap = CGRectGetHeight(self.view.bounds) -
+                CGFloat candidate =
+                    CGRectGetHeight(self.view.bounds) -
                     CGRectGetMinY(bar);
-                overlap = MIN(MAX(overlap, 0),
-                              CGRectGetHeight(bar) + 40);
-                break;
+                candidate = MIN(MAX(candidate, 0),
+                                CGRectGetHeight(bar) + 40);
+                // First BFS hit may be a stale/other bar;
+                // the intruding bar is the max overlap.
+                overlap = MAX(overlap, candidate);
             }
-            [queue addObjectsFromArray:view.subviews];
+            if (depth < 8) {
+                for (UIView *sub in view.subviews) {
+                    [queue addObject:@[sub, @(depth + 1)]];
+                }
+            }
         }
     }
-    CGFloat extra = MAX(0, overlap - self.view.safeAreaInsets.bottom);
+    // +12 so the last row rests clear of the floating bar,
+    // not flush under its top edge (overlay screenshot).
+    CGFloat extra = overlap > 0
+        ? MAX(0, overlap + 12 - self.view.safeAreaInsets.bottom)
+        : 0;
     if (fabs(_pluginTabs.additionalSafeAreaInsets.bottom - extra) > 0.5) {
         UIEdgeInsets insets = _pluginTabs.additionalSafeAreaInsets;
         insets.bottom = extra;
@@ -196,8 +211,11 @@ typedef NS_ENUM(NSInteger, LCUpdaterReplacedHostTabKind) {
         _pageSwitcher.selectedSegmentIndex != (NSInteger)index) {
         _pageSwitcher.selectedSegmentIndex = (NSInteger)index;
     }
-    // Badge counts ride in the segment titles (no tab bar items
-    // to badge in native mode).
+    // Segment titles stay plain: a count in the title
+    // ("Installed (1)") reads oddly and truncates at narrow
+    // widths. The total already badges the host tab (native
+    // Update tab / Sources tab in overlay); per-page counts
+    // stay on the tabBarItems for the modal manager.
     NSArray<UIViewController *> *pages = _pluginTabs.viewControllers;
     for (NSUInteger i = 0; i < pages.count &&
          i < (NSUInteger)_pageSwitcher.numberOfSegments; i++) {
@@ -206,12 +224,9 @@ typedef NS_ENUM(NSInteger, LCUpdaterReplacedHostTabKind) {
             page = [(UINavigationController *)page viewControllers].firstObject ?: page;
         }
         NSString *title = page.tabBarItem.title ?: @"";
-        NSString *badge = page.tabBarItem.badgeValue;
-        NSString *label = badge.length ?
-            [NSString stringWithFormat:@"%@ (%@)", title, badge] : title;
         if (![[_pageSwitcher titleForSegmentAtIndex:(NSInteger)i]
-                isEqualToString:label]) {
-            [_pageSwitcher setTitle:label forSegmentAtIndex:(NSInteger)i];
+                isEqualToString:title]) {
+            [_pageSwitcher setTitle:title forSegmentAtIndex:(NSInteger)i];
         }
     }
 }
@@ -4378,7 +4393,10 @@ static NSString * const kLCUpdaterNativeTabIdentifier =
          [_hostTabBarController.viewControllers
              containsObject:_nativeTabContainer]) ||
         [self nativeUITabPresentInHost:_hostTabBarController] ||
-        _replacedHostTabs.count > 0;
+        [self replacedHostTabOfKind:
+            LCUpdaterReplacedHostTabKindSources] != nil ||
+        (_replacedHostTabs.count > 0 &&
+         !LCUpdaterSourcesOverlayHideTweaksEnabled());
     if (!injected && !_nativeUITab) {
         return;
     }
@@ -4397,7 +4415,9 @@ static NSString * const kLCUpdaterNativeTabIdentifier =
         [_nativeTabContainer removeFromParentViewController];
     }
     _nativeUITab = nil;
-    _replacedHostTabs = nil;
+    if (!LCUpdaterSourcesOverlayHideTweaksEnabled()) {
+        _replacedHostTabs = nil;
+    }
     _replaceSourcesApplied = NO;
     _replaceSourcesIneffective = NO;
     _nativeSelectionDesired = NO;
@@ -4970,6 +4990,149 @@ static NSString * const kLCUpdaterNativeTabIdentifier =
 /// while unattached so the first Sources tap attaches
 /// before the native list is readable; 1Hz once attached
 /// (updateOverlayVisibility backoff).
+/// Sources Overlay + Hide Tweaks: filter the host Tweaks
+/// tab out (cached for restore), or put it back when the
+/// plain overlay mode is selected. Runs every overlay
+/// sync tick, so a host rebuild that re-adds Tweaks is
+/// re-hidden and a failed restore is retried. Selection
+/// sitting on Tweaks moves to Sources before removal.
+- (void)reconcileOverlayTweaksTabForHost:
+    (UITabBarController *)host {
+    if (!host) {
+        return;
+    }
+    BOOL hide = LCUpdaterSourcesOverlayHideTweaksEnabled();
+    NSArray *tabs = [self nativeTabsOfHost:host];
+    if (tabs.count > 0) {
+        NSUInteger tweaksIndex =
+            [self tweaksIndexInNativeTabs:tabs];
+        if (hide) {
+            if (tweaksIndex == NSNotFound ||
+                tabs.count < 3) {
+                return;
+            }
+            id tweaksTab = tabs[tweaksIndex];
+            BOOL wasSelected =
+                [self selectedNativeTabOfHost:host] ==
+                    tweaksTab;
+            [self cacheReplacedHostTabOfKind:
+                      LCUpdaterReplacedHostTabKindTweaks
+                                       uiTab:tweaksTab
+                                  controller:nil
+                                       index:tweaksIndex];
+            NSMutableArray *kept = [tabs mutableCopy];
+            [kept removeObjectAtIndex:tweaksIndex];
+            [self applyNativeTabs:kept
+                          forHost:host
+                         animated:NO];
+            if (wasSelected) {
+                NSArray *now = [self nativeTabsOfHost:host];
+                NSUInteger sourcesIndex =
+                    [self sourcesIndexInNativeTabs:now];
+                if (sourcesIndex < now.count) {
+                    [self setSelectedNativeTab:
+                              now[sourcesIndex]
+                                       forHost:host];
+                }
+            }
+            LCUpdaterLog(
+                @"Sources overlay: Tweaks tab hidden");
+            return;
+        }
+        if (tweaksIndex != NSNotFound) {
+            [self pruneReplacedHostTabsPresentInNativeTabs:
+                      tabs];
+            return;
+        }
+        LCUpdaterReplacedHostTab *cached =
+            [self replacedHostTabOfKind:
+                LCUpdaterReplacedHostTabKindTweaks];
+        if (cached.uiTab) {
+            NSMutableArray *restored = [tabs mutableCopy];
+            NSUInteger at = cached.index < 0 ? restored.count
+                : MIN((NSUInteger)cached.index,
+                      restored.count);
+            [restored insertObject:cached.uiTab atIndex:at];
+            [self applyNativeTabs:restored
+                          forHost:host
+                         animated:NO];
+            [self pruneReplacedHostTabsPresentInNativeTabs:
+                      [self nativeTabsOfHost:host]];
+            LCUpdaterLog(
+                @"Sources overlay: Tweaks tab restored");
+        }
+        return;
+    }
+    NSArray<UIViewController *> *controllers =
+        host.viewControllers;
+    if (controllers.count == 0) {
+        return;
+    }
+    NSUInteger tweaksIndex =
+        [self tweaksIndexInControllers:controllers];
+    if (hide) {
+        if (tweaksIndex == NSNotFound ||
+            controllers.count < 3) {
+            return;
+        }
+        UIViewController *tweaksController =
+            controllers[tweaksIndex];
+        BOOL wasSelected =
+            host.selectedViewController ==
+                tweaksController;
+        [self cacheReplacedHostTabOfKind:
+                  LCUpdaterReplacedHostTabKindTweaks
+                                   uiTab:nil
+                              controller:tweaksController
+                                   index:tweaksIndex];
+        NSMutableArray<UIViewController *> *kept =
+            [controllers mutableCopy];
+        [kept removeObjectAtIndex:tweaksIndex];
+        _nativeTabSuppressReaddDepth++;
+        @try {
+            host.viewControllers = kept;
+        } @finally {
+            _nativeTabSuppressReaddDepth--;
+        }
+        if (wasSelected) {
+            NSUInteger sourcesIndex =
+                [self sourcesIndexInControllers:
+                    host.viewControllers];
+            if (sourcesIndex <
+                host.viewControllers.count) {
+                host.selectedIndex = sourcesIndex;
+            }
+        }
+        LCUpdaterLog(@"Sources overlay: Tweaks tab hidden");
+        return;
+    }
+    if (tweaksIndex != NSNotFound) {
+        [self pruneReplacedHostTabsPresentInControllers:
+                  controllers];
+        return;
+    }
+    LCUpdaterReplacedHostTab *cached =
+        [self replacedHostTabOfKind:
+            LCUpdaterReplacedHostTabKindTweaks];
+    if (cached.controller) {
+        NSMutableArray<UIViewController *> *restored =
+            [controllers mutableCopy];
+        NSUInteger at = cached.index < 0 ? restored.count
+            : MIN((NSUInteger)cached.index, restored.count);
+        [restored insertObject:cached.controller
+                       atIndex:at];
+        _nativeTabSuppressReaddDepth++;
+        @try {
+            host.viewControllers = restored;
+        } @finally {
+            _nativeTabSuppressReaddDepth--;
+        }
+        [self pruneReplacedHostTabsPresentInControllers:
+                  host.viewControllers];
+        LCUpdaterLog(@"Sources overlay: Tweaks tab restored");
+    }
+}
+
 - (void)syncSourcesOverlay {
     if (_embeddedOpen) {
         // Dock fallback overlay owns the container
@@ -4997,6 +5160,7 @@ static NSString * const kLCUpdaterNativeTabIdentifier =
                                            host:
                                                _hostTabBarController]) {
         UITabBarController *host = _hostTabBarController;
+        [self reconcileOverlayTweaksTabForHost:host];
         NSUInteger sourcesIndex =
             [self sourcesOverlayIndexForHost:host];
         NSInteger selectedIndex =
@@ -5033,6 +5197,7 @@ static NSString * const kLCUpdaterNativeTabIdentifier =
         [self findNativeHostTabBarController];
     if (host) {
         _hostTabBarController = host;
+        [self reconcileOverlayTweaksTabForHost:host];
     }
     NSUInteger sourcesIndex =
         [self sourcesOverlayIndexForHost:host];

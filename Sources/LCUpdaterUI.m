@@ -122,14 +122,12 @@ void LCUpdaterApplySolidSheetBackground(UIViewController *controller) {
 /// modal-in-presentation (no swipe bypass), handler runs after
 /// dismissal, cancel/destructive/preferred styling, text fields.
 NSString *LCUpdaterEntryModeLabel(LCUpdaterEntryMode mode) {
-    if (mode == LCUpdaterEntryModeReplaceSources) {
+    if (mode ==
+        LCUpdaterEntryModeSourcesOverlayHideTweaks) {
         return LCLocalized(
-            @"Replace Sources + Hide Tweaks (Experimental)");
+            @"Sources Overlay + Hide Tweaks");
     }
-    if (mode == LCUpdaterEntryModeSourcesOverlay) {
-        return LCLocalized(@"Sources Overlay (Experimental)");
-    }
-    return LCLocalized(@"Native Tab");
+    return LCLocalized(@"Sources Overlay");
 }
 
 @implementation LCUpdaterCardAction
@@ -1147,30 +1145,40 @@ UIView *LCUpdaterPillRowWithControl(UIScrollView *pillScrollView,
     if (!window) {
         return 0;
     }
-    UITabBar *tabBar = nil;
-    NSMutableArray<UIView *> *queue =
-        [NSMutableArray arrayWithObject:window];
-    while (queue.count && !tabBar) {
-        UIView *view = queue.firstObject;
+    // Max overlap over every visible tab bar: the first BFS
+    // hit can be a stale bar (overlay mode keeps several in
+    // the window), which under-inset the scroll content and
+    // left the last row trapped under the floating bar.
+    CGFloat overlap = 0;
+    NSMutableArray<NSArray *> *queue =
+        [NSMutableArray arrayWithObject:@[window, @0]];
+    while (queue.count) {
+        NSArray *entry = queue.firstObject;
         [queue removeObjectAtIndex:0];
+        UIView *view = entry[0];
+        NSUInteger depth = [entry[1] unsignedIntegerValue];
         if ([view isKindOfClass:[UITabBar class]] &&
-            !view.hidden && view.alpha > 0.01) {
-            tabBar = (UITabBar *)view;
-            break;
+            !view.hidden && view.alpha > 0.01 &&
+            view.window == window) {
+            CGRect barInHost = [view convertRect:view.bounds
+                                          toView:_hostView];
+            CGFloat candidate =
+                CGRectGetHeight(_hostView.bounds) -
+                CGRectGetMinY(barInHost);
+            // A bar mostly off-screen (hidden by a push /
+            // sheet) intrudes by at most its own height;
+            // clamp nonsense from mid-animation frames.
+            candidate = MIN(MAX(candidate, 0),
+                            CGRectGetHeight(barInHost) + 40);
+            overlap = MAX(overlap, candidate);
         }
-        [queue addObjectsFromArray:view.subviews];
+        if (depth < 8) {
+            for (UIView *sub in view.subviews) {
+                [queue addObject:@[sub, @(depth + 1)]];
+            }
+        }
     }
-    if (!tabBar) {
-        return 0;
-    }
-    CGRect barInHost = [tabBar convertRect:tabBar.bounds
-                                    toView:_hostView];
-    CGFloat overlap = CGRectGetHeight(_hostView.bounds) -
-        CGRectGetMinY(barInHost);
-    // A bar mostly off-screen (hidden by a push / sheet) intrudes
-    // by at most its own height; clamp nonsense from mid-animation
-    // frames.
-    return MIN(MAX(overlap, 0), CGRectGetHeight(barInHost) + 40);
+    return overlap;
 }
 - (CGFloat)bottomInset {
     CGFloat keyboardOverlap = 0;

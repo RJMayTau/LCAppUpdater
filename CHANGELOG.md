@@ -8,6 +8,34 @@ Chinese, kept in the language they were originally written in.
 
 ## Unreleased
 
+- **1.5.25-beta.21** — EN: Segment titles no longer carry
+  badge counts ("Installed (1)" read oddly and truncated);
+  the total still badges the host tab. Bottom content
+  inset in native/overlay modes now measures the maximum
+  overlap over every visible tab bar (the first found
+  could be a stale bar) plus 12pt clearance, so the last
+  row rests clear of the floating tab bar. Settings:
+  Check Updates moved onto the header card's right side
+  (Update pill when a newer build exists, Checking… while
+  checking); the separate Check row is gone and the header
+  card is tighter. Entry Mode is now Sources Overlay by
+  default (no longer experimental; Native Tab and Replace
+  Sources options removed, old values migrate to Overlay)
+  plus a Sources Overlay + Hide Tweaks variant that hides
+  LiveContainer's Tweaks tab and restores it on switch
+  back.
+- **1.5.25-beta.21**：段选标题不再带角标计数
+  （「Installed (1)」看着怪且会截断）；总数仍挂宿主
+  标签。原生/覆盖模式底部 inset 改为取所有可见
+  tab bar 的最大重叠（先找到的可能是旧 bar）再加
+  12pt 间距，最后一行不再压在悬浮标签栏下。设置页：
+  「检查更新」移到头部卡片右侧（有新版时变 Update，
+  检查中显示 Checking…），删掉单独的检查行，头部卡
+  更紧凑。入口方式改为默认覆盖软件源页（去掉实验
+  标记；删除原生标签页与替换软件源两项，旧值自动
+  迁移），新增「覆盖软件源页+隐藏模块」，隐藏
+  LiveContainer 的模块标签，切回时恢复。
+
 - **1.5.25-beta.20** — EN: New experimental Entry Mode,
   Sources Overlay (Settings → Interface → Entry Mode).
   No tab is injected and no selection is redirected: the

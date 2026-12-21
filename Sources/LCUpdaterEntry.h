@@ -24,15 +24,16 @@ void LCUpdaterClearLegacyFloatingButtonPreference(void);
 /// Native tab entry (always on since beta.11; setter kept
 /// for compatibility, disabling is a no-op).
 BOOL LCUpdaterNativeTabEnabled(void);
-/// Experimental Replace Sources Tab (default off; only
-/// effective while Native Tab is on): Update replaces the
-/// host Sources tab and the host Tweaks tab is removed
-/// (Update / Apps / Settings).
+/// Legacy Replace Sources flag: mode removed in beta.21,
+/// always NO (kept so old call sites stay inert).
 BOOL LCUpdaterReplaceSourcesTabEnabled(void);
 void LCUpdaterSetReplaceSourcesTabEnabled(BOOL enabled);
-/// Experimental Sources Overlay (beta.20): no tab injection;
-/// the plugin container covers the host Sources page.
+/// Sources Overlay (default since beta.21): no tab
+/// injection; the plugin container covers the host
+/// Sources page. YES for both overlay variants.
 BOOL LCUpdaterSourcesOverlayEnabled(void);
+/// Sources Overlay + Hide Tweaks variant.
+BOOL LCUpdaterSourcesOverlayHideTweaksEnabled(void);
 /// Primary entry mode (mutually exclusive). Getter migrates
 /// legacy Native/Replace bools on first read; setter keeps
 /// the legacy bools in sync for backup compatibility.

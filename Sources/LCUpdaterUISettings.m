@@ -754,26 +754,35 @@ void LCUpdaterPushChoiceWhenFree(UIViewController *host,
         [icon.widthAnchor constraintEqualToConstant:56],
         [icon.heightAnchor constraintEqualToConstant:56],
         [text.leadingAnchor constraintEqualToAnchor:icon.trailingAnchor constant:kIconTextGap],
-        [text.topAnchor constraintEqualToAnchor:card.topAnchor constant:16],
-        [text.bottomAnchor constraintEqualToAnchor:card.bottomAnchor constant:-16],
+        [text.topAnchor constraintEqualToAnchor:card.topAnchor constant:12],
+        [text.bottomAnchor constraintEqualToAnchor:card.bottomAnchor constant:-12],
         [card.leadingAnchor constraintEqualToAnchor:wrap.leadingAnchor constant:20],
         [card.trailingAnchor constraintEqualToAnchor:wrap.trailingAnchor constant:-20],
         [card.topAnchor constraintEqualToAnchor:wrap.topAnchor constant:8],
         [card.bottomAnchor constraintEqualToAnchor:wrap.bottomAnchor constant:-8]
     ]];
-    if (info.isNewer && !_checkingUpdate) {
-        UIButton *update = LCMakePillButton(LCLocalized(@"Update"), LCPillStylePrimary);
-        [update addTarget:self action:@selector(installPluginUpdate) forControlEvents:UIControlEventTouchUpInside];
-        update.accessibilityLabel = LCLocalizedFormat(@"Update to %@", info.version ?: @"");
-        [card addSubview:update];
-        [constraints addObjectsFromArray:@[
-            [update.trailingAnchor constraintEqualToAnchor:card.trailingAnchor constant:-kCellMargin],
-            [update.centerYAnchor constraintEqualToAnchor:card.centerYAnchor],
-            [text.trailingAnchor constraintEqualToAnchor:update.leadingAnchor constant:-kTextButtonGap]
-        ]];
-    } else {
-        [constraints addObject:[text.trailingAnchor constraintEqualToAnchor:card.trailingAnchor constant:-kCellMargin]];
-    }
+    // Check / Update lives on the header card's right side; no
+    // separate Check row in the LCAppUpdater section below.
+    BOOL canUpdate = info.isNewer && !_checkingUpdate;
+    UIButton *action = LCMakePillButton(
+        _checkingUpdate ? LCLocalized(@"Checking…")
+            : (canUpdate ? LCLocalized(@"Update")
+                         : LCLocalized(@"Check Updates")),
+        canUpdate ? LCPillStylePrimary : LCPillStyleSecondary);
+    action.enabled = !_checkingUpdate;
+    [action addTarget:self
+               action:canUpdate ? @selector(installPluginUpdate)
+                                : @selector(checkPluginUpdate)
+     forControlEvents:UIControlEventTouchUpInside];
+    action.accessibilityLabel = canUpdate
+        ? LCLocalizedFormat(@"Update to %@", info.version ?: @"")
+        : LCLocalized(@"Check Updates");
+    [card addSubview:action];
+    [constraints addObjectsFromArray:@[
+        [action.trailingAnchor constraintEqualToAnchor:card.trailingAnchor constant:-kCellMargin],
+        [action.centerYAnchor constraintEqualToAnchor:card.centerYAnchor],
+        [text.trailingAnchor constraintEqualToAnchor:action.leadingAnchor constant:-kTextButtonGap]
+    ]];
     [NSLayoutConstraint activateConstraints:constraints];
     return wrap;
 }
@@ -808,7 +817,7 @@ void LCUpdaterPushChoiceWhenFree(UIViewController *host,
         case 3: return 3;
         case 4: {
             LCUpdaterSelfUpdateInfo *info = [LCUpdaterSelfUpdate sharedUpdater].latestInfo;
-            return ((info.isNewer && info.notes.length) ? 2 : 1) + 1;
+            return ((info.isNewer && info.notes.length) ? 1 : 0) + 1;
         }
         case 5: return 6;
         // Data: config backup/import + log/diagnostics/storage.
@@ -837,7 +846,7 @@ void LCUpdaterPushChoiceWhenFree(UIViewController *host,
     return 28;
 }
 - (CGFloat)tableView:(UITableView *)tableView heightForFooterInSection:(NSInteger)section {
-    return [self tableView:tableView titleForFooterInSection:section].length ? UITableViewAutomaticDimension : 8;
+    return [self tableView:tableView titleForFooterInSection:section].length ? UITableViewAutomaticDimension : 4;
 }
 - (void)styleSettingsCell:(UITableViewCell *)cell {
     cell.textLabel.font = LCScaledFont(16, UIFontWeightRegular);
@@ -926,7 +935,7 @@ void LCUpdaterPushChoiceWhenFree(UIViewController *host,
     }
     if (indexPath.section == 1) {
         LCUpdaterSelfUpdateInfo *sectionInfo = [LCUpdaterSelfUpdate sharedUpdater].latestInfo;
-        NSInteger betaRow = (sectionInfo.isNewer && sectionInfo.notes.length) ? 2 : 1;
+        NSInteger betaRow = (sectionInfo.isNewer && sectionInfo.notes.length) ? 1 : 0;
         if (indexPath.row == betaRow) {
             UITableViewCell *cell = [tableView dequeueReusableCellWithIdentifier:@"beta"];
             if (!cell) {
@@ -944,31 +953,7 @@ void LCUpdaterPushChoiceWhenFree(UIViewController *host,
             cell.selectionStyle = UITableViewCellSelectionStyleNone;
             return cell;
         }
-        if (indexPath.row == 0) {
-            UITableViewCell *cell = [tableView dequeueReusableCellWithIdentifier:@"chk"];
-            if (!cell) {
-                cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleSubtitle reuseIdentifier:@"chk"];
-            }
-            [self styleSettingsCell:cell];
-            [self setSettingsRowIcon:cell symbol:@"arrow.clockwise" tint:[UIColor systemBlueColor]];
-            cell.textLabel.text = _checkingUpdate ? LCLocalized(@"Checking…") : LCLocalized(@"Check Updates");
-            cell.textLabel.textColor = [UIColor systemBlueColor];
-            LCUpdaterSelfUpdateInfo *info = [LCUpdaterSelfUpdate sharedUpdater].latestInfo;
-            if (info && !info.isNewer) {
-                cell.detailTextLabel.text = LCLocalizedFormat(@"Up to date: %@", info.version);
-            } else if (info.isNewer) {
-                cell.detailTextLabel.text = info.isPrerelease
-                    ? LCLocalizedFormat(@"Beta %@ available", info.version)
-                    : LCLocalizedFormat(@"Version %@ Available", info.version);
-            } else {
-                // 1.5.1: no repo shown here — the repo is fixed, and the
-                // check row shows only the check state.
-                cell.detailTextLabel.text = nil;
-            }
-            cell.selectionStyle = _checkingUpdate ? UITableViewCellSelectionStyleNone : UITableViewCellSelectionStyleDefault;
-            return cell;
-        }
-        // Row 1 (only when a newer version has notes): full release notes.
+        // Row 0 (only when a newer version has notes): full release notes.
         // The Current Version row and the Install row moved into the
         // header card (1.5.0); the install pill no longer sits in a cell.
         // The repo row is gone in 1.5.1: the repo is fixed to the default
@@ -1372,11 +1357,7 @@ void LCUpdaterPushChoiceWhenFree(UIViewController *host,
         [self.navigationController pushViewController:page animated:YES];
         return;
     }
-    if (indexPath.section == 1 && indexPath.row == 0 && !_checkingUpdate) {
-        [self checkPluginUpdate];
-        return;
-    }
-    if (indexPath.section == 1 && indexPath.row == 1) {
+    if (indexPath.section == 1 && indexPath.row == 0) {
         LCUpdaterSelfUpdateInfo *info = [LCUpdaterSelfUpdate sharedUpdater].latestInfo;
         if (info.isNewer && info.notes.length) {
             LCUpdaterPresentFullNotes(self, LCLocalizedFormat(@"Release Notes · %@", info.version ?: @""), info.notes, YES);
@@ -1582,9 +1563,8 @@ void LCUpdaterPushChoiceWhenFree(UIViewController *host,
         self.presentedViewController) return;
     LCUpdaterEntryMode current = LCUpdaterEntryModeGet();
     NSArray<NSNumber *> *modes = @[
-        @(LCUpdaterEntryModeNativeTab),
-        @(LCUpdaterEntryModeReplaceSources),
-        @(LCUpdaterEntryModeSourcesOverlay)
+        @(LCUpdaterEntryModeSourcesOverlay),
+        @(LCUpdaterEntryModeSourcesOverlayHideTweaks)
     ];
     NSMutableArray<NSString *> *labels = [NSMutableArray array];
     NSInteger selected = 0;
