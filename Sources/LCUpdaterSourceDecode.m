@@ -22,12 +22,19 @@ LCUpdaterSourceDecodeResult LCUpdaterDecodeSourceData(NSData *data, NSURL *url, 
     NSData **outData, NSURL **outRefetchURL, NSString **outError) {
     if (outData) *outData = nil;
     if (outRefetchURL) *outRefetchURL = nil;
-    id json = data.length ? [NSJSONSerialization JSONObjectWithData:data options:0 error:nil] : nil;
+    NSError *parseError = nil;
+    id json = data.length ? [NSJSONSerialization JSONObjectWithData:data options:0 error:&parseError] : nil;
     NSDictionary *dict = [json isKindOfClass:[NSDictionary class]] ? json : nil;
-    if (!dict) { if (outData) *outData = data; return LCUpdaterSourceDecodePlaintext; }
+    if (!dict) {
+        // An HTML error page / truncated body is an error, never a
+        // plaintext source handed to the parser as an empty success.
+        (void)parseError;
+        return Fail(outError, @"Source response is not valid JSON.");
+    }
     // appstore_v2 is a rejection token only when it is a string; a
-    // non-string value is some other field and must not reject the source.
-    if (LCUpdaterSourceDataIsAppstoreV2Rejection(data)) {
+    // non-string value is some other field and must not reject the
+    // source. Checked on the already-parsed dict (no second parse).
+    if ([dict[@"appstore_v2"] isKindOfClass:[NSString class]]) {
         return Fail(outError, @"This encrypted source rejected the request. It may require a different client or a signed link.");
     }
     id enc = dict[@"appstore"];
@@ -62,7 +69,12 @@ LCUpdaterSourceDecodeResult LCUpdaterDecodeSourceData(NSData *data, NSURL *url, 
         if (outData) *outData = data;
         return LCUpdaterSourceDecodePlaintext;
     }
-    if (dict[@"y"] || dict[@"d"] || dict[@"s"]) {
+    // ysign wrapper: all three markers, non-empty strings. A lone
+    // y/d/s field on some other JSON must not trigger a refetch
+    // that strips signature parameters.
+    if ([dict[@"y"] isKindOfClass:[NSString class]] && [dict[@"y"] length] &&
+        [dict[@"d"] isKindOfClass:[NSString class]] && [dict[@"d"] length] &&
+        [dict[@"s"] isKindOfClass:[NSString class]] && [dict[@"s"] length]) {
         NSURLComponents *comp = [NSURLComponents componentsWithURL:url resolvingAgainstBaseURL:NO];
         NSMutableArray *items = [NSMutableArray array];
         for (NSURLQueryItem *item in comp.queryItems ?: @[]) {

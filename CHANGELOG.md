@@ -8,6 +8,29 @@ Chinese, kept in the language they were originally written in.
 
 ## Unreleased
 
+- **1.5.25-beta.22** — EN: Review hardening. Self-update now
+  requires a well-formed SHA-256 digest from the GitHub Release
+  (missing digest = no install), downloads to a file instead of
+  RAM (streaming hash, memory-mapped Mach-O check), and the
+  fixed self-update repo has no defaults-key/setter left. GitHub
+  token plaintext UserDefaults fallback now needs explicit
+  consent in Settings; without it nothing is saved. Source
+  decode: non-JSON responses are errors (not empty plaintext),
+  ysign wrapper needs all of y/d/s, single JSON parse. Version
+  order: components past LLONG_MAX order distinctly, +build
+  metadata ignored, hotfix/patch rank above release. Token
+  store reads are lock-guarded; fallback-entry flags are atomic.
+- **1.5.25-beta.22**：审查加固。自更新强制要求 GitHub
+  Release 提供合法 SHA-256 摘要（缺失不安装），下载落盘
+  而非进内存（流式哈希、内存映射 Mach-O 校验），固定
+  自更新仓库不再留 defaults 键/setter。GitHub Token 明文
+  回退 UserDefaults 需在设置页明确确认，否则不保存。
+  软件源解码：非 JSON 响应报错（不再当空源），ysign
+  包装需 y/d/s 三者齐全，JSON 只解析一次。版本排序：
+  超 LLONG_MAX 分量可区分，+build 元数据忽略，
+  hotfix/patch 高于正式版。Token 存储读取加锁；
+  兜底入口标志原子化。
+
 - **1.5.25-beta.21** — EN: Segment titles no longer carry
   badge counts ("Installed (1)" read oddly and truncated);
   the total still badges the host tab. Bottom content

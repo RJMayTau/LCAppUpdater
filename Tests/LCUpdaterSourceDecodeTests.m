@@ -53,5 +53,11 @@ int main(void){ @autoreleasepool{
     NSData *bundledWrap = [NSJSONSerialization dataWithJSONObject:@{@"appstore":[bundledCipher base64EncodedStringWithOptions:0]} options:0 error:nil];
     CHECK(LCUpdaterDecodeSourceData(bundledWrap,[NSURL URLWithString:@"https://a/b"],bundled,&out,&re,&err)==LCUpdaterSourceDecodeDecrypted);
     CHECK([out isEqualToData:plain]);
+    // Non-JSON (HTML error page) is an error, not plaintext.
+    NSData *html=[@"<html>404</html>" dataUsingEncoding:NSUTF8StringEncoding];
+    CHECK(LCUpdaterDecodeSourceData(html,[NSURL URLWithString:@"https://a/b"],nil,&out,&re,&err)==LCUpdaterSourceDecodeError);
+    // Lone y marker does not trigger ysign refetch.
+    NSData *loneY=[@"{\"y\":\"1\"}" dataUsingEncoding:NSUTF8StringEncoding];
+    CHECK(LCUpdaterDecodeSourceData(loneY,[NSURL URLWithString:@"https://a/b?signature=x"],nil,&out,&re,&err)==LCUpdaterSourceDecodePlaintext);
     NSLog(fails?@"%d FAIL":@"ALL PASS",fails); return fails?1:0;
 }}

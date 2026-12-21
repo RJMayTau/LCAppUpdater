@@ -1402,7 +1402,7 @@ void LCUpdaterPushChoiceWhenFree(UIViewController *host,
         // 1.5.9: + the account sentence — the account is optional and only
         // used to check that the token belongs to the expected user.
         LCUpdaterPresentFullNotes(self, LCLocalized(@"About Tokens"),
-            LCLocalized(@"Account optional (only checks token owner). No token: GitHub API limited to 60 requests/hour. Private repos return 404 without a token with Contents: Read; use a fine-grained token with minimal permissions. Stored in the Keychain; if the Keychain is unavailable it falls back to LiveContainer UserDefaults (LCAppUpdaterGitHubToken)."), NO);
+            LCLocalized(@"Account optional (only checks token owner). No token: GitHub API limited to 60 requests/hour. Private repos return 404 without a token with Contents: Read; use a fine-grained token with minimal permissions. Stored in the Keychain. If the Keychain is unavailable, saving to LiveContainer UserDefaults in plaintext happens only after you confirm it."), NO);
         return;
     }
     if (indexPath.section == 9) {
@@ -2356,10 +2356,29 @@ void LCUpdaterPushChoiceWhenFree(UIViewController *host,
         // overwrites it. The field is cleared so the token never lingers
         // in the alert.
         NSString *token = editor.textFields[1].text;
-        if (token.length) {
-            [[LCUpdaterService sharedService] setGitHubToken:token];
-        }
         editor.textFields[1].text = @"";
+        if (token.length) {
+            NSInteger result = [[LCUpdaterService sharedService]
+                setGitHubToken:token allowPlaintext:NO];
+            if (result == LCUpdaterTokenWriteNeedsPlaintextConsent) {
+                UIAlertController *consent = [UIAlertController
+                    alertControllerWithTitle:LCLocalized(@"Keychain Unavailable")
+                    message:LCLocalized(@"The token could not be saved to the Keychain. Save it in LiveContainer's UserDefaults in plaintext instead? Anyone with access to the app data could read it.")
+                    preferredStyle:UIAlertControllerStyleAlert];
+                [consent addAction:[UIAlertAction
+                    actionWithTitle:LCLocalized(@"Don't Save")
+                    style:UIAlertActionStyleCancel handler:nil]];
+                [consent addAction:[UIAlertAction
+                    actionWithTitle:LCLocalized(@"Save in Plaintext")
+                    style:UIAlertActionStyleDestructive
+                    handler:^(__unused UIAlertAction *a) {
+                        [[LCUpdaterService sharedService]
+                            setGitHubToken:token allowPlaintext:YES];
+                        [controller.tableView reloadData];
+                    }]];
+                LCUpdaterPresentFromHost(controller, consent);
+            }
+        }
         // A changed token invalidates the last verify result and the
         // rate-limit line.
         controller->_githubVerifyMessage = nil;
@@ -2379,7 +2398,7 @@ void LCUpdaterPushChoiceWhenFree(UIViewController *host,
         LCUpdaterTokenViewController *controller = weakSelf;
         if (!controller) { return; }
         [[LCUpdaterService sharedService] setGitHubAccount:nil];
-        [[LCUpdaterService sharedService] setGitHubToken:nil];
+        [[LCUpdaterService sharedService] setGitHubToken:nil allowPlaintext:NO];
         controller->_githubVerifyMessage = nil;
         controller->_rateLimitText = nil;
         [controller.tableView reloadData];

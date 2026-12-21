@@ -876,6 +876,17 @@ int main(void) {
                                       @"2.0", @"beta1") ==
                   NSOrderedSame,
               "comparator equates the same respellings");
+        // Overflow / suffix semantics (beta.22 review): >LLONG_MAX
+        // components order distinctly; +build metadata is ignored;
+        // hotfix is post-release, beta stays prerelease.
+        CHECK(LCUpdaterVersionCompare(@"1.99999999999999999999", nil,
+                                      @"1.99999999999999999998", nil) == NSOrderedDescending &&
+              LCUpdaterVersionCompare(@"1.0+build1", nil, @"1.0", nil) == NSOrderedSame &&
+              LCUpdaterVersionCompare(@"1.0-hotfix", nil, @"1.0", nil) == NSOrderedDescending &&
+              LCUpdaterVersionCompare(@"1.0-beta", nil, @"1.0", nil) == NSOrderedAscending &&
+              LCUpdaterVersionCompare(@"1.0", @"99999999999999999999",
+                                      @"1.0", @"99999999999999999998") == NSOrderedDescending,
+              "overflow, +build and hotfix ordering");
         // Self-update same-version guard (beta.8 log claimed a
         // newer version at the installed version): identical
         // beta versions are never older, in any spelling; the

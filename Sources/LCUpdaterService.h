@@ -269,7 +269,7 @@ targetWasLockedUndownloadable:(BOOL)targetWasLockedUndownloadable
 /// Keychain-backed; a legacy UserDefaults token migrates on first
 /// read, with UserDefaults as fallback (see LCUpdaterTokenStore).
 - (nullable NSString *)gitHubToken;
-- (void)setGitHubToken:(nullable NSString *)token;
+- (NSInteger)setGitHubToken:(nullable NSString *)token allowPlaintext:(BOOL)allowPlaintext;
 /// Optional GitHub account name (1.5.9): only used to check that the token
 /// belongs to the expected user. Public username, not a credential.
 - (nullable NSString *)gitHubAccount;

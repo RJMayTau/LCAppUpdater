@@ -13,6 +13,7 @@
 #import "LCUpdaterVersionOrder.h"
 #import <objc/message.h>
 #import <objc/runtime.h>
+#import <CommonCrypto/CommonDigest.h>
 #import <dlfcn.h>
 #import <mach-o/loader.h>
 #import <stdio.h>
@@ -20,7 +21,6 @@
 #import <sys/stat.h>
 #import <unistd.h>
 
-NSString * const LCUpdaterSelfUpdateRepoDefaultsKey = @"LCAppUpdaterSelfUpdateRepo";
 NSString * const LCUpdaterSelfUpdateDefaultRepo = @"RainHuih/LCAppUpdater";
 NSString * const LCUpdaterSelfUpdateDidChangeNotification = @"LCUpdaterSelfUpdateDidChange";
 NSString * const LCUpdaterBetaChannelDefaultsKey = @"LCAppUpdaterBetaChannel";
@@ -111,10 +111,11 @@ willPerformHTTPRedirection:(__unused NSHTTPURLResponse *)response
 // back. Redirects go through the same auth redirector as _session, so
 // the token rule (only to https://api.github.com) is identical.
 @interface LCUpdaterInstallDownloadDelegate : NSObject <NSURLSessionDownloadDelegate>
-@property (nonatomic, weak) LCUpdaterAuthRedirector *redirector;
+@property (nonatomic, strong) LCUpdaterAuthRedirector *redirector;
 @property (nonatomic, copy) void (^progress)(int64_t received, int64_t expected);
-@property (nonatomic, copy) void (^completion)(NSData *data, NSHTTPURLResponse *response, NSError *error);
-@property (nonatomic, strong) NSData *downloadedData;
+@property (nonatomic, copy) void (^completion)(NSURL *fileURL, NSHTTPURLResponse *response, NSError *error);
+@property (nonatomic, strong) NSURL *downloadedFileURL;
+@property (nonatomic, strong) NSError *moveError;
 @end
 @implementation LCUpdaterInstallDownloadDelegate
 - (void)URLSession:(__unused NSURLSession *)session
@@ -132,7 +133,21 @@ totalBytesExpectedToWrite:(int64_t)totalBytesExpectedToWrite {
 - (void)URLSession:(__unused NSURLSession *)session
       downloadTask:(__unused NSURLSessionDownloadTask *)downloadTask
 didFinishDownloadingToURL:(NSURL *)location {
-    self.downloadedData = [NSData dataWithContentsOfURL:location];
+    // Move (never read) the finished download: the temp location is
+    // deleted when this callback returns, and loading a multi-MB
+    // dylib into RAM just to hash/write it back is wasteful.
+    NSString *name = [NSString stringWithFormat:@"LCAppUpdater-selfupdate-%@.dylib",
+                      NSUUID.UUID.UUIDString];
+    NSURL *dest = [NSURL fileURLWithPath:
+        [NSTemporaryDirectory() stringByAppendingPathComponent:name]];
+    NSError *error = nil;
+    if ([[NSFileManager defaultManager] moveItemAtURL:location
+                                                toURL:dest
+                                                error:&error]) {
+        self.downloadedFileURL = dest;
+    } else {
+        self.moveError = error;
+    }
 }
 - (void)URLSession:(NSURLSession *)session
               task:(NSURLSessionTask *)task
@@ -150,10 +165,43 @@ willPerformHTTPRedirection:(NSHTTPURLResponse *)response
 didCompleteWithError:(NSError *)error {
     NSHTTPURLResponse *http = [task.response isKindOfClass:[NSHTTPURLResponse class]] ? (NSHTTPURLResponse *)task.response : nil;
     if (self.completion) {
-        self.completion(self.downloadedData, http, error);
+        self.completion(self.downloadedFileURL, http,
+                        error ?: self.moveError);
     }
 }
 @end
+
+
+/// Streaming SHA-256 of a file (64 KB chunks); nil on read failure.
+static NSString *LCUpdaterSHA256HexOfFile(NSString *path) {
+    NSInputStream *stream = [NSInputStream inputStreamWithFileAtPath:path];
+    if (!stream) return nil;
+    [stream open];
+    CC_SHA256_CTX ctx;
+    CC_SHA256_Init(&ctx);
+    uint8_t buffer[65536];
+    NSInteger read = 0;
+    while ((read = [stream read:buffer maxLength:sizeof(buffer)]) > 0) {
+        CC_SHA256_Update(&ctx, buffer, (CC_LONG)read);
+    }
+    [stream close];
+    if (read < 0) return nil;
+    unsigned char digest[CC_SHA256_DIGEST_LENGTH];
+    CC_SHA256_Final(digest, &ctx);
+    NSMutableString *hex = [NSMutableString stringWithCapacity:CC_SHA256_DIGEST_LENGTH * 2];
+    for (NSUInteger i = 0; i < CC_SHA256_DIGEST_LENGTH; i++) {
+        [hex appendFormat:@"%02x", digest[i]];
+    }
+    return hex;
+}
+
+/// YES for exactly 64 hex characters (a GitHub asset digest).
+static BOOL LCUpdaterIsSHA256Hex(NSString *value) {
+    if (value.length != 64) return NO;
+    return [value rangeOfCharacterFromSet:
+        [[NSCharacterSet characterSetWithCharactersInString:
+            @"0123456789abcdefABCDEF"] invertedSet]].location == NSNotFound;
+}
 
 static NSError *LCUpdateError(NSString *message) {
     return [NSError errorWithDomain:@"LCAppUpdater.SelfUpdate" code:1 userInfo:@{NSLocalizedDescriptionKey: message ?: LCLocalized(@"Update Failed")}];
@@ -194,7 +242,10 @@ static void LCUpdaterTryPatchRPath(NSString *path) {
             }
         });
     } @catch (NSException *exception) {
-        // Patching is best-effort; never fail an update over it.
+        // Patching is best-effort; never fail an update over it,
+        // but do not swallow it silently either.
+        LCUpdaterLog(@"rpath patch raised %@: %@",
+                     exception.name, exception.reason);
     }
 }
 
@@ -449,15 +500,11 @@ static NSString *LCStripTag(NSString *tag) {
 /// 1.5.1 product decision: the self-update repo is FIXED to the default
 /// RainHuih/LCAppUpdater and is not changeable in the UI. The getter
 /// always returns the default, so a stale custom value saved by an
-/// earlier build can never switch the repo. The setter is a no-op kept
-/// for source compatibility. (LCNormalizeRepo is still used by
+/// earlier build can never switch the repo; there is no setter and
+/// no defaults key. (LCNormalizeRepo is still used by
 /// fetchLatestReleaseForRepo: for per-tweak update sources.)
 - (NSString *)repositoryFullName {
     return LCUpdaterSelfUpdateDefaultRepo;
-}
-
-- (void)setRepositoryFullName:(NSString *)name {
-    (void)name;
 }
 
 - (NSString *)installedDylibPath {
@@ -1361,6 +1408,14 @@ static NSArray<NSDictionary *> *LCUpdaterDylibAssetsInReleaseJSON(NSDictionary *
         return;
     }
 
+    // Mandatory integrity check: a self-update replaces executable
+    // code, so an offer without a well-formed GitHub asset digest
+    // is never installed (previously the check was skipped when
+    // the digest was absent).
+    if (!LCUpdaterIsSHA256Hex(info.assetSHA256)) {
+        done(NO, LCLocalized(@"The GitHub Release does not provide a SHA-256 digest for this update, so it cannot be verified. Replacement was cancelled."), NO);
+        return;
+    }
     NSURL *assetURL = info.apiAssetURL ?: info.browserDownloadURL;
     NSString *accept = info.apiAssetURL ? @"application/octet-stream" : @"*/*";
     NSURLRequest *request = [self requestForURL:assetURL accept:accept];
@@ -1378,46 +1433,62 @@ static NSArray<NSDictionary *> *LCUpdaterDylibAssetsInReleaseJSON(NSDictionary *
     NSURLSession *downloadSession = [NSURLSession sessionWithConfiguration:config delegate:delegate delegateQueue:nil];
     _installSession = downloadSession;
     __weak typeof(self) weakSelf = self;
-    delegate.completion = ^(NSData *data, NSHTTPURLResponse *http, NSError *error) {
+    delegate.completion = ^(NSURL *fileURL, NSHTTPURLResponse *http, NSError *error) {
         [downloadSession finishTasksAndInvalidate];
         LCUpdaterSelfUpdate *strongSelf = weakSelf;
+        void (^cleanup)(void) = ^{
+            if (fileURL) {
+                [[NSFileManager defaultManager] removeItemAtURL:fileURL error:nil];
+            }
+        };
         if (!strongSelf) {
+            cleanup();
             done(NO, LCLocalized(@"Update Failed"), NO);
             return;
         }
         strongSelf->_installSession = nil;
-        if (error || http.statusCode >= 400 || data.length == 0) {
+        NSDictionary *attrs = fileURL
+            ? [[NSFileManager defaultManager] attributesOfItemAtPath:fileURL.path error:nil]
+            : nil;
+        int64_t fileSize = [attrs[NSFileSize] longLongValue];
+        if (error || http.statusCode >= 400 || !fileURL || fileSize == 0) {
+            cleanup();
             BOOL token = [[LCUpdaterService sharedService] gitHubToken].length > 0;
             NSString *message = LCUpdaterLocalizedErrorMessage(error) ?: [strongSelf messageForStatus:http.statusCode tokenPresent:token];
             done(NO, message, NO);
             return;
         }
-        if (!LCUpdaterDataIsMachODylib(data)) {
+        // Memory-mapped validation: no whole-file RAM copy.
+        NSData *mapped = [NSData dataWithContentsOfFile:fileURL.path
+                                                options:NSDataReadingMappedIfSafe
+                                                  error:nil];
+        if (!LCUpdaterDataIsMachODylib(mapped)) {
+            cleanup();
             done(NO, LCLocalized(@"The download is not a valid arm64 Mach-O tweak (it may be a login page or error JSON). Replacement was cancelled to avoid damaging LiveContainer."), NO);
             return;
         }
-        if (info.size && info.size.longLongValue > 0 && (int64_t)data.length != info.size.longLongValue) {
+        if (info.size && info.size.longLongValue > 0 && fileSize != info.size.longLongValue) {
+            cleanup();
             done(NO, LCLocalized(@"The download size does not match the GitHub Release metadata. Replacement was cancelled."), NO);
             return;
         }
-        NSString *payloadSHA = LCSHA256HexOfData(data);
-        if (info.assetSHA256.length &&
+        NSString *payloadSHA = LCUpdaterSHA256HexOfFile(fileURL.path);
+        if (!payloadSHA ||
             [payloadSHA caseInsensitiveCompare:info.assetSHA256] != NSOrderedSame) {
+            cleanup();
             done(NO, LCLocalized(@"The downloaded file does not match the SHA-256 declared by the GitHub Release. Replacement was cancelled."), NO);
             return;
         }
         if (progress) {
-            int64_t size = (int64_t)data.length;
             dispatch_async(dispatch_get_main_queue(), ^{
-                progress(size, size);
+                progress(fileSize, fileSize);
             });
         }
         NSString *installedVersion = info.version;
         NSString *successMessage = LCLocalizedFormat(@"Updated to %@ and signed successfully. Restart LiveContainer to apply.", installedVersion.length ? installedVersion : LCLocalized(@"new version"));
-        [strongSelf replaceAndSign:data destination:destination signer:utils signSelector:signSel successMessage:successMessage needsRestart:YES completion:^(BOOL ok, NSString *message, BOOL restart) {
+        [strongSelf replaceAndSignFile:fileURL.path destination:destination signer:utils signSelector:signSel successMessage:successMessage needsRestart:YES completion:^(BOOL ok, NSString *message, BOOL restart) {
+            cleanup();
             if (ok) {
-                // Offer consumed: clear it and notify so badge/banner/
-                // Settings stop showing the just-installed update.
                 LCUpdaterSelfUpdateInfo *cached = strongSelf->_latestInfo;
                 if (cached == info ||
                     ([cached.version isEqualToString:info.version ?: @""] &&
@@ -1429,14 +1500,6 @@ static NSArray<NSDictionary *> *LCUpdaterDylibAssetsInReleaseJSON(NSDictionary *
                         postNotificationName:LCUpdaterSelfUpdateDidChangeNotification
                         object:nil];
                 });
-                // 1.5.10: tell the Tweaks tab the plugin is now the new
-                // version. The self-update replaces the dylib directly,
-                // bypassing the Tweaks tab's installs, so without this the
-                // tweak registry keeps the old installedVersion and the
-                // Tweaks tab keeps showing the old version and prompting
-                // an update for a plugin that was just updated. The SHA is
-                // the downloaded payload's, not the re-signed on-disk
-                // file's (see recordInstalledSource).
                 [[LCUpdaterTweakManager sharedManager] recordPluginSelfUpdateToVersion:installedVersion
                                                                                  sha256:payloadSHA
                                                                             destination:destination];
@@ -1491,8 +1554,35 @@ static NSArray<NSDictionary *> *LCUpdaterDylibAssetsInReleaseJSON(NSDictionary *
     [self replaceAndSign:data destination:destination signer:utils signSelector:signSel successMessage:successMessage needsRestart:needsRestart completion:done];
 }
 
+- (void)replaceAndSignFile:(NSString *)filePath
+               destination:(NSString *)destination
+                    signer:(Class)utils
+              signSelector:(SEL)signSel
+            successMessage:(NSString *)successMessage
+              needsRestart:(BOOL)needsRestart
+                completion:(void (^)(BOOL, NSString *, BOOL))completion {
+    [self replaceAndSignData:nil filePath:filePath destination:destination
+                      signer:utils signSelector:signSel
+              successMessage:successMessage needsRestart:needsRestart
+                  completion:completion];
+}
+
 - (void)replaceAndSign:(NSData *)binary
            destination:(NSString *)destination
+                signer:(Class)utils
+          signSelector:(SEL)signSel
+        successMessage:(NSString *)successMessage
+          needsRestart:(BOOL)needsRestart
+            completion:(void (^)(BOOL, NSString *, BOOL))completion {
+    [self replaceAndSignData:binary filePath:nil destination:destination
+                      signer:utils signSelector:signSel
+              successMessage:successMessage needsRestart:needsRestart
+                  completion:completion];
+}
+
+- (void)replaceAndSignData:(NSData *)binary
+                  filePath:(NSString *)filePath
+               destination:(NSString *)destination
                 signer:(Class)utils
           signSelector:(SEL)signSel
         successMessage:(NSString *)successMessage
@@ -1527,7 +1617,10 @@ static NSArray<NSDictionary *> *LCUpdaterDylibAssetsInReleaseJSON(NSDictionary *
         completion(NO, LCUpdaterLocalizedErrorMessage(ioError) ?: LCLocalized(@"Unable to back up the current tweak. Update cancelled."), NO);
         return;
     }
-    if (![binary writeToFile:temporary options:NSDataWritingAtomic error:&ioError]) {
+    BOOL staged = filePath.length
+        ? [fm copyItemAtPath:filePath toPath:temporary error:&ioError]
+        : [binary writeToFile:temporary options:NSDataWritingAtomic error:&ioError];
+    if (!staged) {
         [fm removeItemAtPath:backup error:nil];
         [fm removeItemAtPath:temporary error:nil];
         completion(NO, LCUpdaterLocalizedErrorMessage(ioError) ?: LCLocalized(@"Unable to write the temporary file."), NO);
@@ -1539,7 +1632,7 @@ static NSArray<NSDictionary *> *LCUpdaterDylibAssetsInReleaseJSON(NSDictionary *
     }
     // Same rpath patch the import path applies, before validation + rename.
     LCUpdaterTryPatchRPath(temporary);
-    if (!LCUpdaterDataIsMachODylib([NSData dataWithContentsOfFile:temporary]) ||
+    if (!LCUpdaterDataIsMachODylib([NSData dataWithContentsOfFile:temporary options:NSDataReadingMappedIfSafe error:nil]) ||
         rename(temporary.fileSystemRepresentation, destination.fileSystemRepresentation) != 0) {
         [fm removeItemAtPath:temporary error:nil];
         [fm removeItemAtPath:backup error:nil];
@@ -1554,7 +1647,7 @@ static NSArray<NSDictionary *> *LCUpdaterDylibAssetsInReleaseJSON(NSDictionary *
                 return;
             }
             finished = YES;
-            NSData *onDisk = [NSData dataWithContentsOfFile:destination];
+            NSData *onDisk = [NSData dataWithContentsOfFile:destination options:NSDataReadingMappedIfSafe error:nil];
             BOOL valid = success && LCUpdaterDataIsMachODylib(onDisk);
             if (valid) {
                 [fm removeItemAtPath:backup error:nil];

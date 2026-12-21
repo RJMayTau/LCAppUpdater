@@ -2,6 +2,7 @@
 // Copyright (c) 2026 LCAppUpdater contributors. MIT License.
 
 #import "LCUpdaterEntry.h"
+#import "LCUpdaterLog.h"
 #import "LCUpdaterCore.h"
 #import "LCUpdaterModel.h"
 #import "LCUpdaterUI.h"
@@ -100,8 +101,14 @@ void LCUpdaterRemoveLegacyEntryApp(void) {
         stringByAppendingPathComponent:LCUpdaterLegacyEntryFolderName];
     NSString *dataPath = [[home stringByAppendingPathComponent:@"Documents/Data/Application"]
         stringByAppendingPathComponent:LCUpdaterLegacyEntryDataUUID];
-    [fm removeItemAtPath:bundlePath error:nil];
-    [fm removeItemAtPath:dataPath error:nil];
+    for (NSString *path in @[bundlePath, dataPath]) {
+        NSError *error = nil;
+        if ([fm fileExistsAtPath:path] &&
+            ![fm removeItemAtPath:path error:&error]) {
+            LCUpdaterLog(@"legacy entry removal failed for %@: %@",
+                         path.lastPathComponent, error.localizedDescription);
+        }
+    }
 }
 
 void LCUpdaterClearStaleEntrySelection(void) {
@@ -126,17 +133,30 @@ void LCUpdaterClearStaleEntrySelection(void) {
 //     whatever the bottom bar is made of. cancelsTouchesInView = NO and the
 //     delegate allows simultaneous recognition, so the tab bar's own touches
 //     still work; the handler only fires once, on Began.
-// Recovery if both fail: the floating button is the primary entry; if it was
-// turned off too, delete LCAppUpdater.dylib from Documents/Tweaks and
-// re-import it — the button defaults back to ON (see README, Troubleshooting).
+// Recovery if both fail: Sources Overlay is the primary entry; if the
+// overlay cannot attach, the dock fallback button is shown. Last
+// resort: delete LCAppUpdater.dylib from Documents/Tweaks and
+// re-import it (see README, Troubleshooting).
 // ---------------------------------------------------------------------------
 
+// Written on the main thread (attach path), read from anywhere:
+// atomic accessors, no torn/stale reads.
 static BOOL LCUpdaterFallbackTabBarFoundValue = NO;
 static BOOL LCUpdaterFallbackWindowAttachedValue = NO;
 static NSTimeInterval LCUpdaterFallbackLastAttachTime = 0;
 
-BOOL LCUpdaterFallbackTabBarFound(void) { return LCUpdaterFallbackTabBarFoundValue; }
-BOOL LCUpdaterFallbackWindowAttached(void) { return LCUpdaterFallbackWindowAttachedValue; }
+BOOL LCUpdaterFallbackTabBarFound(void) {
+    return __atomic_load_n(&LCUpdaterFallbackTabBarFoundValue, __ATOMIC_RELAXED);
+}
+BOOL LCUpdaterFallbackWindowAttached(void) {
+    return __atomic_load_n(&LCUpdaterFallbackWindowAttachedValue, __ATOMIC_RELAXED);
+}
+static void LCUpdaterFallbackMarkTabBarFound(void) {
+    __atomic_store_n(&LCUpdaterFallbackTabBarFoundValue, YES, __ATOMIC_RELAXED);
+}
+static void LCUpdaterFallbackMarkWindowAttached(void) {
+    __atomic_store_n(&LCUpdaterFallbackWindowAttachedValue, YES, __ATOMIC_RELAXED);
+}
 
 @interface LCUpdaterTabBarFallback : NSObject <UIGestureRecognizerDelegate>
 + (instancetype)sharedFallback;
@@ -168,7 +188,8 @@ BOOL LCUpdaterFallbackWindowAttached(void) { return LCUpdaterFallbackWindowAttac
     // Bottom ~100pt band only: the tab-bar band. Anything higher is app
     // content and must never open the plugin.
     CGPoint point = [hold locationInView:view];
-    if (point.y < CGRectGetHeight(view.bounds) - 100.0) {
+    CGFloat band = 100.0 + view.safeAreaInsets.bottom;
+    if (point.y < CGRectGetHeight(view.bounds) - band) {
         return;
     }
     [[LCUpdaterUI sharedUI] presentManager];
@@ -185,7 +206,8 @@ BOOL LCUpdaterFallbackWindowAttached(void) { return LCUpdaterFallbackWindowAttac
         [gestureRecognizer isKindOfClass:[UILongPressGestureRecognizer class]]) {
         CGPoint point = [(UILongPressGestureRecognizer *)gestureRecognizer locationInView:gestureRecognizer.view];
         // Reject early so a long-press on app content never even begins.
-        return point.y >= CGRectGetHeight(gestureRecognizer.view.bounds) - 100.0;
+        CGFloat band = 100.0 + gestureRecognizer.view.safeAreaInsets.bottom;
+        return point.y >= CGRectGetHeight(gestureRecognizer.view.bounds) - band;
     }
     return YES;
 }
@@ -205,7 +227,7 @@ static void LCAttachLongPressToTabBar(UIView *view) {
             [view addGestureRecognizer:hold];
             objc_setAssociatedObject(view, kFlag, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         }
-        LCUpdaterFallbackTabBarFoundValue = YES;
+        LCUpdaterFallbackMarkTabBarFound();
     }
     for (UIView *child in view.subviews) {
         LCAttachLongPressToTabBar(child);
@@ -215,7 +237,7 @@ static void LCAttachLongPressToTabBar(UIView *view) {
 static void LCAttachWindowFallbackToWindow(UIWindow *window) {
     static const void *kWindowFlag = &kWindowFlag;
     if (objc_getAssociatedObject(window, kWindowFlag)) {
-        LCUpdaterFallbackWindowAttachedValue = YES;
+        LCUpdaterFallbackMarkWindowAttached();
         return;
     }
     UILongPressGestureRecognizer *hold = [[UILongPressGestureRecognizer alloc] initWithTarget:[LCUpdaterTabBarFallback class] action:@selector(handleWindowLongPress:)];
@@ -224,7 +246,7 @@ static void LCAttachWindowFallbackToWindow(UIWindow *window) {
     hold.delegate = [LCUpdaterTabBarFallback sharedFallback];
     [window addGestureRecognizer:hold];
     objc_setAssociatedObject(window, kWindowFlag, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-    LCUpdaterFallbackWindowAttachedValue = YES;
+    LCUpdaterFallbackMarkWindowAttached();
 }
 
 void LCUpdaterAttachFallbackGestures(void) {

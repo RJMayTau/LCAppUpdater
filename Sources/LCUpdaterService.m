@@ -1484,8 +1484,8 @@ targetWasLockedUndownloadable:(BOOL)targetWasLockedUndownloadable
     return LCUpdaterGitHubTokenRead();
 }
 
-- (void)setGitHubToken:(NSString *)token {
-    LCUpdaterGitHubTokenWrite(LCSafeString(token));
+- (NSInteger)setGitHubToken:(NSString *)token allowPlaintext:(BOOL)allowPlaintext {
+    return LCUpdaterGitHubTokenWrite(LCSafeString(token), allowPlaintext);
 }
 
 - (NSString *)gitHubAccount {

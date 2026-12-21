@@ -90,7 +90,7 @@ static NSString *LCUpdaterCanonicalSuffix(NSString *rest) {
 /// canonical suffix. Ordering, comparability and canonical
 /// identity all read this, never a private re-parse.
 static void LCUpdaterParseVersion(NSString *raw,
-                                  NSMutableArray<NSNumber *> **outNums,
+                                  NSMutableArray<NSString *> **outNums,
                                   NSString **outSuffix) {
     *outNums = [NSMutableArray array];
     *outSuffix = @"";
@@ -118,8 +118,10 @@ static void LCUpdaterParseVersion(NSString *raw,
                 }
                 i++;
             }
-            long long value = [[text substringWithRange:NSMakeRange(start, i - start)] longLongValue];
-            [*outNums addObject:@(value)];
+            // De-zeroed string, not longLong: components past
+            // LLONG_MAX must order distinctly, matching identity.
+            [*outNums addObject:LCUpdaterDezeroedRun(
+                [text substringWithRange:NSMakeRange(start, i - start)])];
             if (i < len && [text characterAtIndex:i] == '.') {
                 i++;
                 continue;
@@ -130,9 +132,40 @@ static void LCUpdaterParseVersion(NSString *raw,
         }
     }
     if (i < len) {
-        *outSuffix = LCUpdaterCanonicalSuffix(
-            [text substringFromIndex:i]);
+        NSString *rest = [text substringFromIndex:i];
+        // SemVer build metadata (+...) never affects precedence
+        // or identity: "1.0+build1" == "1.0", "1.0-beta+5" is beta.
+        NSRange plus = [rest rangeOfString:@"+"];
+        if (plus.location != NSNotFound) {
+            rest = [rest substringToIndex:plus.location];
+        }
+        *outSuffix = LCUpdaterCanonicalSuffix(rest);
     }
+}
+
+
+/// Numeric-string compare (de-zeroed): longer wins, then lexical.
+static NSComparisonResult LCUpdaterCompareNumericStrings(NSString *a, NSString *b) {
+    NSString *x = a.length ? a : @"0";
+    NSString *y = b.length ? b : @"0";
+    if (x.length != y.length) {
+        return x.length < y.length ? NSOrderedAscending : NSOrderedDescending;
+    }
+    return [x compare:y];
+}
+
+/// Suffix rank: prerelease (alpha/beta/rc/unknown) < release (no
+/// suffix) < post-release (hotfix/patch/sp/final/stable...).
+static NSInteger LCUpdaterSuffixRank(NSString *suffix) {
+    if (!suffix.length) return 1;
+    NSString *first = [suffix componentsSeparatedByString:@"."].firstObject;
+    static NSSet *post;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        post = [NSSet setWithObjects:@"hotfix", @"patch", @"sp",
+                @"final", @"release", @"stable", @"update", nil];
+    });
+    return [post containsObject:first] ? 2 : 0;
 }
 
 NSString *LCUpdaterVersionCanonicalComponent(NSString *value,
@@ -180,6 +213,12 @@ NSString *LCUpdaterVersionCanonicalComponent(NSString *value,
         break;
     }
     NSString *rest = i < len ? [body substringFromIndex:i] : @"";
+    if (!isBuild) {
+        NSRange plus = [rest rangeOfString:@"+"];
+        if (plus.location != NSNotFound) {
+            rest = [rest substringToIndex:plus.location];
+        }
+    }
     if (!components.count) {
         // Non-numeric component ("Beta01"): the whole text is
         // the suffix. Clean spellings tokenize like a suffix;
@@ -217,37 +256,34 @@ NSComparisonResult LCUpdaterVersionCompare(NSString *a,
                                            NSString *aBuild,
                                            NSString *b,
                                            NSString *bBuild) {
-    NSMutableArray<NSNumber *> *an = nil;
-    NSMutableArray<NSNumber *> *bn = nil;
+    NSMutableArray<NSString *> *an = nil;
+    NSMutableArray<NSString *> *bn = nil;
     NSString *as = nil;
     NSString *bs = nil;
     LCUpdaterParseVersion(a, &an, &as);
     LCUpdaterParseVersion(b, &bn, &bs);
     NSUInteger count = MAX(an.count, bn.count);
     for (NSUInteger i = 0; i < count; i++) {
-        long long av = i < an.count ? an[i].longLongValue : 0;
-        long long bv = i < bn.count ? bn[i].longLongValue : 0;
-        if (av < bv) {
-            return NSOrderedAscending;
-        }
-        if (av > bv) {
-            return NSOrderedDescending;
+        NSComparisonResult c = LCUpdaterCompareNumericStrings(
+            i < an.count ? an[i] : nil, i < bn.count ? bn[i] : nil);
+        if (c != NSOrderedSame) {
+            return c;
         }
     }
-    BOOL aPre = as.length > 0;
-    BOOL bPre = bs.length > 0;
-    if (aPre != bPre) {
-        return aPre ? NSOrderedAscending : NSOrderedDescending;
+    NSInteger aRank = LCUpdaterSuffixRank(as);
+    NSInteger bRank = LCUpdaterSuffixRank(bs);
+    if (aRank != bRank) {
+        return aRank < bRank ? NSOrderedAscending : NSOrderedDescending;
     }
-    if (aPre && bPre) {
+    if (as.length && bs.length) {
         NSComparisonResult suffix = [as compare:bs options:NSNumericSearch];
         if (suffix != NSOrderedSame) {
             return suffix;
         }
     }
     if (LCUpdaterVersionSafeString(aBuild).length || LCUpdaterVersionSafeString(bBuild).length) {
-        NSMutableArray<NSNumber *> *abn = nil;
-        NSMutableArray<NSNumber *> *bbn = nil;
+        NSMutableArray<NSString *> *abn = nil;
+        NSMutableArray<NSString *> *bbn = nil;
         NSString *absuf = nil;
         NSString *bbsuf = nil;
         LCUpdaterParseVersion(aBuild, &abn, &absuf);
@@ -255,13 +291,11 @@ NSComparisonResult LCUpdaterVersionCompare(NSString *a,
         if (abn.count || bbn.count) {
             NSUInteger bcount = MAX(abn.count, bbn.count);
             for (NSUInteger i = 0; i < bcount; i++) {
-                long long av = i < abn.count ? abn[i].longLongValue : 0;
-                long long bv = i < bbn.count ? bbn[i].longLongValue : 0;
-                if (av < bv) {
-                    return NSOrderedAscending;
-                }
-                if (av > bv) {
-                    return NSOrderedDescending;
+                NSComparisonResult c = LCUpdaterCompareNumericStrings(
+                    i < abn.count ? abn[i] : nil,
+                    i < bbn.count ? bbn[i] : nil);
+                if (c != NSOrderedSame) {
+                    return c;
                 }
             }
         } else {
@@ -282,8 +316,8 @@ NSComparisonResult LCUpdaterVersionCompare(NSString *a,
 }
 
 BOOL LCUpdaterVersionsAreComparable(NSString *a, NSString *b) {
-    NSMutableArray<NSNumber *> *an = nil;
-    NSMutableArray<NSNumber *> *bn = nil;
+    NSMutableArray<NSString *> *an = nil;
+    NSMutableArray<NSString *> *bn = nil;
     NSString *as = nil;
     NSString *bs = nil;
     LCUpdaterParseVersion(a, &an, &as);
@@ -292,7 +326,7 @@ BOOL LCUpdaterVersionsAreComparable(NSString *a, NSString *b) {
 }
 
 BOOL LCUpdaterVersionIsNumeric(NSString *value) {
-    NSMutableArray<NSNumber *> *numbers = nil;
+    NSMutableArray<NSString *> *numbers = nil;
     NSString *suffix = nil;
     LCUpdaterParseVersion(value, &numbers, &suffix);
     return numbers.count > 0;

@@ -127,8 +127,7 @@ NSString *LCUpdaterGitHubTokenRead(void) {
             OSStatus deleteStatus = errSecSuccess;
             if (LCKeychainDeleteToken(&deleteStatus)) {
                 [defaults removeObjectForKey:LCUpdaterGitHubTokenDefaultsKey];
-                [defaults synchronize];
-                logLine = @"GitHub token: cleared Keychain copy left by an earlier failed delete";
+                            logLine = @"GitHub token: cleared Keychain copy left by an earlier failed delete";
             } else if (!gLoggedTransientFailure) {
                 logLine = [NSString stringWithFormat:
                     @"GitHub token: Keychain delete still failing (OSStatus %d); token stays cleared",
@@ -140,8 +139,7 @@ NSString *LCUpdaterGitHubTokenRead(void) {
             // Identical copies (migration interrupted between the
             // Keychain write and the defaults delete): drop legacy.
             [defaults removeObjectForKey:LCUpdaterGitHubTokenDefaultsKey];
-            [defaults synchronize];
-            resolved = keychain;
+                    resolved = keychain;
             logLine = @"GitHub token: removed legacy UserDefaults copy (Keychain copy kept)";
         } else if (legacy) {
             // No Keychain copy, or a different one. A differing
@@ -152,8 +150,7 @@ NSString *LCUpdaterGitHubTokenRead(void) {
             OSStatus writeStatus = errSecSuccess;
             if (LCKeychainWriteToken(legacy, &writeStatus)) {
                 [defaults removeObjectForKey:LCUpdaterGitHubTokenDefaultsKey];
-                [defaults synchronize];
-                logLine = keychain
+                            logLine = keychain
                     ? @"GitHub token: UserDefaults copy was newer; migrated it to Keychain"
                     : @"GitHub token: migrated UserDefaults -> Keychain";
             } else {
@@ -192,44 +189,55 @@ NSString *LCUpdaterGitHubTokenRead(void) {
     return resolved;
 }
 
-void LCUpdaterGitHubTokenWrite(NSString *token) {
+LCUpdaterTokenWriteResult LCUpdaterGitHubTokenWrite(NSString *token,
+                                                   BOOL allowPlaintext) {
     NSString *trimmed = LCTokenTrimmed(token);
     NSString *logLine = nil;
+    LCUpdaterTokenWriteResult result = LCUpdaterTokenWriteKeychain;
     @synchronized (LCTokenLock()) {
         NSUserDefaults *defaults = [NSUserDefaults standardUserDefaults];
-        gCachedToken = [trimmed copy];
-        gCacheLoaded = YES;
-        gCacheRetryable = NO;
-        gLoggedTransientFailure = NO;
         if (!trimmed) {
+            gCachedToken = nil;
+            gCacheLoaded = YES;
+            gCacheRetryable = NO;
+            gLoggedTransientFailure = NO;
             OSStatus status = errSecSuccess;
             if (LCKeychainDeleteToken(&status)) {
                 [defaults removeObjectForKey:LCUpdaterGitHubTokenDefaultsKey];
             } else {
-                // The Keychain copy may still exist: leave an
-                // empty-string tombstone so the next launch retries
-                // the delete instead of resurrecting the token.
                 [defaults setObject:@"" forKey:LCUpdaterGitHubTokenDefaultsKey];
                 logLine = [NSString stringWithFormat:
                     @"GitHub token: Keychain delete failed (OSStatus %d); clear tombstone saved",
                     (int)status];
             }
-            [defaults synchronize];
         } else {
             OSStatus status = errSecSuccess;
             if (LCKeychainWriteToken(trimmed, &status)) {
                 [defaults removeObjectForKey:LCUpdaterGitHubTokenDefaultsKey];
-                [defaults synchronize];
-            } else {
-                // Fallback: a token the user just entered must not be
-                // lost because the host keychain is unavailable. A
-                // stale Keychain copy may remain; the differing
-                // defaults copy wins on the next read (see above).
+                gCachedToken = [trimmed copy];
+                gCacheLoaded = YES;
+                gCacheRetryable = NO;
+                gLoggedTransientFailure = NO;
+            } else if (allowPlaintext) {
+                // Explicitly consented plaintext fallback. A stale
+                // Keychain copy may remain; the differing defaults
+                // copy wins on the next read (see above).
                 [defaults setObject:trimmed
                              forKey:LCUpdaterGitHubTokenDefaultsKey];
-                [defaults synchronize];
+                gCachedToken = [trimmed copy];
+                gCacheLoaded = YES;
+                gCacheRetryable = NO;
+                gLoggedTransientFailure = NO;
+                result = LCUpdaterTokenWritePlaintextConsented;
                 logLine = [NSString stringWithFormat:
-                    @"GitHub token: Keychain write failed (OSStatus %d); saved to UserDefaults fallback",
+                    @"GitHub token: Keychain write failed (OSStatus %d); saved to UserDefaults after user consent",
+                    (int)status];
+            } else {
+                // Gate: never persist plaintext without consent,
+                // and do not touch cache/previous token.
+                result = LCUpdaterTokenWriteNeedsPlaintextConsent;
+                logLine = [NSString stringWithFormat:
+                    @"GitHub token: Keychain write failed (OSStatus %d); plaintext fallback not consented, token not saved",
                     (int)status];
             }
         }
@@ -237,25 +245,33 @@ void LCUpdaterGitHubTokenWrite(NSString *token) {
     if (logLine) {
         LCUpdaterLog(@"%@", logLine);
     }
+    return result;
 }
 
 
 NSArray<NSString *> *LCUpdaterGitHubTokenAllStoredCopies(void) {
-    NSMutableSet<NSString *> *copies = [NSMutableSet set];
-    NSString *keychain = LCKeychainReadToken(NULL);
-    if (keychain.length) {
-        [copies addObject:keychain];
-    }
-    id legacyRaw = [[NSUserDefaults standardUserDefaults]
-        objectForKey:LCUpdaterGitHubTokenDefaultsKey];
-    NSString *legacy = LCTokenTrimmed(
-        [legacyRaw isKindOfClass:[NSString class]] ? legacyRaw : nil);
-    if (legacy.length) {
-        [copies addObject:legacy];
-    }
+    // Resolve/migrate first (takes the lock itself), then read both
+    // stores under the lock so a concurrent write cannot tear the set.
     NSString *resolved = LCUpdaterGitHubTokenRead();
-    if (resolved.length) {
-        [copies addObject:resolved];
+    NSMutableSet<NSString *> *copies = [NSMutableSet set];
+    @synchronized (LCTokenLock()) {
+        NSString *keychain = LCKeychainReadToken(NULL);
+        if (keychain.length) {
+            [copies addObject:keychain];
+        }
+        id legacyRaw = [[NSUserDefaults standardUserDefaults]
+            objectForKey:LCUpdaterGitHubTokenDefaultsKey];
+        NSString *legacy = LCTokenTrimmed(
+            [legacyRaw isKindOfClass:[NSString class]] ? legacyRaw : nil);
+        if (legacy.length) {
+            [copies addObject:legacy];
+        }
+        if (resolved.length) {
+            [copies addObject:resolved];
+        }
+        if (gCachedToken.length) {
+            [copies addObject:gCachedToken];
+        }
     }
     return [copies allObjects];
 }
@@ -265,8 +281,10 @@ BOOL LCUpdaterGitHubTokenStoredInFallback(void) {
     // Keychain is removed by the read, so only a copy that truly
     // could not migrate (or a fallback save) remains plaintext.
     (void)LCUpdaterGitHubTokenRead();
-    id raw = [[NSUserDefaults standardUserDefaults]
-        objectForKey:LCUpdaterGitHubTokenDefaultsKey];
-    return LCTokenTrimmed(
-        [raw isKindOfClass:[NSString class]] ? raw : nil) != nil;
+    @synchronized (LCTokenLock()) {
+        id raw = [[NSUserDefaults standardUserDefaults]
+            objectForKey:LCUpdaterGitHubTokenDefaultsKey];
+        return LCTokenTrimmed(
+            [raw isKindOfClass:[NSString class]] ? raw : nil) != nil;
+    }
 }

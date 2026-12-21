@@ -36,9 +36,23 @@ NS_ASSUME_NONNULL_BEGIN
 /// one-time UserDefaults → Keychain migration described above.
 NSString * _Nullable LCUpdaterGitHubTokenRead(void);
 
-/// Save a token (nil/empty clears both stores). Falls back to
-/// UserDefaults when the Keychain write fails.
-void LCUpdaterGitHubTokenWrite(NSString * _Nullable token);
+typedef NS_ENUM(NSInteger, LCUpdaterTokenWriteResult) {
+    /// Saved to the Keychain (or cleared).
+    LCUpdaterTokenWriteKeychain = 0,
+    /// Saved to plaintext UserDefaults after explicit user consent.
+    LCUpdaterTokenWritePlaintextConsented,
+    /// Keychain unavailable and plaintext not consented: nothing
+    /// was saved; the previous token (if any) is untouched. The
+    /// caller must ask the user before retrying with consent.
+    LCUpdaterTokenWriteNeedsPlaintextConsent,
+};
+
+/// Save a token (nil/empty clears both stores). Plaintext
+/// UserDefaults fallback happens ONLY when allowPlaintext is YES
+/// (explicit user consent in Settings); otherwise a Keychain
+/// failure saves nothing and reports NeedsPlaintextConsent.
+LCUpdaterTokenWriteResult LCUpdaterGitHubTokenWrite(NSString * _Nullable token,
+                                                   BOOL allowPlaintext);
 
 /// Every stored copy of the token (Keychain and UserDefaults
 /// fallback, which may differ after a failed write), for
