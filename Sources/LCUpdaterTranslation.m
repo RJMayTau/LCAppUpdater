@@ -3,7 +3,6 @@
 
 #import "LCUpdaterTranslation.h"
 #import "LCUpdaterLocalization.h"
-#import "LCUpdaterLog.h"
 #import <CommonCrypto/CommonDigest.h>
 #import <Security/Security.h>
 
@@ -452,7 +451,7 @@ void LCUpdaterTranslationAPIKeyWrite(NSString *key) {
         SecItemDelete((__bridge CFDictionaryRef)query);
         [defaults setObject:key forKey:fallbackKey];
         [defaults setObject:@"fallback" forKey:keyStoreKey];
-        LCUpdaterLog(@"Translation API key: Keychain write failed (OSStatus %d); saved to UserDefaults fallback", (int)status);
+        NSLog(@"LCAppUpdater: Translation API key: Keychain write failed (OSStatus %d); saved to UserDefaults fallback", (int)status);
     }
 }
 
