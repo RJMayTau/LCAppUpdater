@@ -518,6 +518,20 @@ int main(void) {
                             @"AppleLanguages": @[@"en"],
                         })),
                         @"automatic keys only: still a new user");
+    failures += LCCheck((!LCUpdaterDefaultsIndicateExistingUser(@{
+                            @"LCAppUpdaterEntryMode": @"sourcesOverlay",
+                            @"LCAppUpdaterNativeTab": @YES,
+                            @"LCAppUpdaterReplaceSourcesTab": @NO,
+                        })),
+                        @"automatic entry-mode migration: still a new user");
+    failures += LCCheck((LCUpdaterDefaultsIndicateExistingUser(@{
+                            @"LCAppUpdaterEntryMode": @"replaceSources",
+                        })),
+                        @"replace-sources entry mode proves prior use");
+    failures += LCCheck((LCUpdaterDefaultsIndicateExistingUser(@{
+                            @"LCAppUpdaterEntryMode": @"sourcesOverlayHideTweaks",
+                        })),
+                        @"overlay-hide-tweaks entry mode proves prior use");
     failures += LCCheck((LCUpdaterDefaultsIndicateExistingUser(@{
                             @"LCAppUpdaterBetaChannel": @YES,
                         })),
@@ -542,6 +556,37 @@ int main(void) {
                         @"added source counts");
     failures += LCCheck(!LCUpdaterDefaultsIndicateExistingUser(nil),
                         @"nil defaults: new user");
+
+    // B06 indexed grouping: transitive union via prefix + measured
+    // head across many unrelated inputs; only the chain collides.
+    NSMutableArray<LCUpdaterSourceIdentityInput *> *many = [NSMutableArray array];
+    for (NSUInteger i = 0; i < 200; i++) {
+        NSString *key = [NSString stringWithFormat:
+            @"https://h%lu.example/a.json", (unsigned long)i];
+        [many addObject:LCInput(key,
+            [NSString stringWithFormat:@"%08lu Source", (unsigned long)i],
+            key)];
+    }
+    [many addObject:LCInput(@"https://x.example/a.json",
+                            @"Community Alpha", @"https://x.example/a.json")];
+    [many addObject:LCInput(@"https://y.example/a.json",
+                            @"Community Beta", @"https://y.example/a.json")];
+    [many addObject:LCInput(@"https://z.example/a.json",
+                            @"Different Name", @"https://z.example/a.json")];
+    NSArray<LCUpdaterSourceDisplayIdentity *> *grouped = LCUpdaterResolveSourceDisplayIdentities(
+        many,
+        @{@"https://y.example/a.json": @"Same Head",
+          @"https://z.example/a.json": @"same head"},
+        @"Unnamed source", @"Source");
+    NSUInteger marked = 0;
+    for (LCUpdaterSourceDisplayIdentity *identity in grouped) {
+        marked += identity.collisionMarked ? 1 : 0;
+    }
+    failures += LCCheck(grouped.count == 203 && marked == 3 &&
+                        grouped[200].collisionMarked &&
+                        grouped[201].collisionMarked &&
+                        grouped[202].collisionMarked,
+                        @"B06 indexed grouping unions transitively");
 
     return failures == 0 ? 0 : 1;
 }

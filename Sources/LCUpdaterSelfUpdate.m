@@ -2,14 +2,18 @@
 // Copyright (c) 2026 LCAppUpdater contributors. MIT License.
 
 #import "LCUpdaterSelfUpdate.h"
+#import "LCUpdaterSelfUpdatePolicy.h"
 #import "LCUpdaterAutoCheckPolicy.h"
 #import "LCUpdaterCore.h"
 #import "LCUpdaterLocalization.h"
 #import "LCUpdaterLog.h"
+#import "LCUpdaterFileHashPolicy.h"
 #import "LCUpdaterModel.h"
 #import "LCUpdaterReleaseSelection.h"
 #import "LCUpdaterService.h"
+#import "LCUpdaterStoragePolicy.h"
 #import "LCUpdaterTweaks.h"
+#import "LCUpdaterVersionOrder.h"
 #import <objc/message.h>
 #import <objc/runtime.h>
 #import <dlfcn.h>
@@ -19,7 +23,6 @@
 #import <sys/stat.h>
 #import <unistd.h>
 
-NSString * const LCUpdaterSelfUpdateRepoDefaultsKey = @"LCAppUpdaterSelfUpdateRepo";
 NSString * const LCUpdaterSelfUpdateDefaultRepo = @"RainHuih/LCAppUpdater";
 NSString * const LCUpdaterSelfUpdateDidChangeNotification = @"LCUpdaterSelfUpdateDidChange";
 NSString * const LCUpdaterBetaChannelDefaultsKey = @"LCAppUpdaterBetaChannel";
@@ -69,7 +72,8 @@ willPerformHTTPRedirection:(__unused NSHTTPURLResponse *)response
     // to https://api.github.com. Checking the host alone would attach it
     // to a cleartext http://api.github.com redirect.
     BOOL api = [next.URL.scheme.lowercaseString isEqualToString:@"https"] &&
-               [next.URL.host.lowercaseString isEqualToString:@"api.github.com"];
+               [next.URL.host.lowercaseString isEqualToString:@"api.github.com"] &&
+               (!next.URL.port || next.URL.port.integerValue == 443);
     if (api && self.token.length) {
         [next setValue:[NSString stringWithFormat:@"Bearer %@", self.token] forHTTPHeaderField:@"Authorization"];
         [next setValue:@"application/octet-stream" forHTTPHeaderField:@"Accept"];
@@ -82,23 +86,35 @@ willPerformHTTPRedirection:(__unused NSHTTPURLResponse *)response
 
 // Download delegate for the self-update install (1.5.7): the install
 // used to be a data task with a completion handler, which reports no
-// progress until the whole file arrives — the "Updating Tweak" alert
+// progress until the whole file arrives — the updating alert
 // sat on one static line. A download task reports incremental progress;
 // this delegate forwards it (main queue) and hands the finished data
 // back. Redirects go through the same auth redirector as _session, so
 // the token rule (only to https://api.github.com) is identical.
 @interface LCUpdaterInstallDownloadDelegate : NSObject <NSURLSessionDownloadDelegate>
-@property (nonatomic, weak) LCUpdaterAuthRedirector *redirector;
+@property (nonatomic, strong) LCUpdaterAuthRedirector *redirector;
 @property (nonatomic, copy) void (^progress)(int64_t received, int64_t expected);
-@property (nonatomic, copy) void (^completion)(NSData *data, NSHTTPURLResponse *response, NSError *error);
-@property (nonatomic, strong) NSData *downloadedData;
+@property (nonatomic, copy) void (^completion)(NSURL *fileURL, NSHTTPURLResponse *response, NSError *error, BOOL capExceeded);
+@property (nonatomic, strong) NSURL *downloadedFileURL;
+@property (nonatomic, strong) NSError *moveError;
+/// Hard download ceiling (declared asset size, or the Mach-O
+/// cap when undeclared): a server sending more is cancelled
+/// mid-stream instead of filling the disk until the
+/// post-download size check. 0 = no ceiling.
+@property (nonatomic) int64_t maxBytes;
+@property (nonatomic) BOOL capExceeded;
 @end
 @implementation LCUpdaterInstallDownloadDelegate
 - (void)URLSession:(__unused NSURLSession *)session
-      downloadTask:(__unused NSURLSessionDownloadTask *)downloadTask
+      downloadTask:(NSURLSessionDownloadTask *)downloadTask
       didWriteData:(__unused int64_t)bytesWritten
  totalBytesWritten:(int64_t)totalBytesWritten
 totalBytesExpectedToWrite:(int64_t)totalBytesExpectedToWrite {
+    if (self.maxBytes > 0 && totalBytesWritten > self.maxBytes) {
+        self.capExceeded = YES;
+        [downloadTask cancel];
+        return;
+    }
     if (self.progress) {
         void (^block)(int64_t, int64_t) = self.progress;
         dispatch_async(dispatch_get_main_queue(), ^{
@@ -109,7 +125,21 @@ totalBytesExpectedToWrite:(int64_t)totalBytesExpectedToWrite {
 - (void)URLSession:(__unused NSURLSession *)session
       downloadTask:(__unused NSURLSessionDownloadTask *)downloadTask
 didFinishDownloadingToURL:(NSURL *)location {
-    self.downloadedData = [NSData dataWithContentsOfURL:location];
+    // Move (never read) the finished download: the temp location is
+    // deleted when this callback returns, and loading a multi-MB
+    // dylib into RAM just to hash/write it back is wasteful.
+    NSString *name = [NSString stringWithFormat:@"LCAppUpdater-selfupdate-%@.dylib",
+                      NSUUID.UUID.UUIDString];
+    NSURL *dest = [NSURL fileURLWithPath:
+        [NSTemporaryDirectory() stringByAppendingPathComponent:name]];
+    NSError *error = nil;
+    if ([[NSFileManager defaultManager] moveItemAtURL:location
+                                                toURL:dest
+                                                error:&error]) {
+        self.downloadedFileURL = dest;
+    } else {
+        self.moveError = error;
+    }
 }
 - (void)URLSession:(NSURLSession *)session
               task:(NSURLSessionTask *)task
@@ -127,10 +157,90 @@ willPerformHTTPRedirection:(NSHTTPURLResponse *)response
 didCompleteWithError:(NSError *)error {
     NSHTTPURLResponse *http = [task.response isKindOfClass:[NSHTTPURLResponse class]] ? (NSHTTPURLResponse *)task.response : nil;
     if (self.completion) {
-        self.completion(self.downloadedData, http, error);
+        self.completion(self.downloadedFileURL, http,
+                        error ?: self.moveError, self.capExceeded);
     }
 }
 @end
+
+/// Capped in-memory download for tweak assets (.dylib/.deb):
+/// the old data-task completion handler accumulated the whole
+/// body with no ceiling, so the .deb member cap (256 MB) only
+/// applied after a hostile asset was already fully in RAM.
+/// Accumulate incrementally and cancel past the ceiling:
+/// 256 MB data member + ar/control overhead slack.
+static const int64_t LCUpdaterAssetDownloadMaxBytes =
+    272LL * 1024 * 1024;
+@interface LCUpdaterCappedDataDelegate : NSObject <NSURLSessionDataDelegate>
+@property (nonatomic, strong) LCUpdaterAuthRedirector *redirector;
+@property (nonatomic, strong) NSMutableData *data;
+@property (nonatomic) BOOL capExceeded;
+/// Streaming ceiling; 0 = LCUpdaterAssetDownloadMaxBytes.
+@property (nonatomic) int64_t maxBytes;
+@property (nonatomic, strong) NSHTTPURLResponse *lastResponse;
+@property (nonatomic, copy) void (^completion)(NSData *data, NSInteger status, NSError *error);
+@end
+@implementation LCUpdaterCappedDataDelegate
+- (void)URLSession:(__unused NSURLSession *)session
+          dataTask:(NSURLSessionDataTask *)dataTask
+didReceiveResponse:(NSURLResponse *)response
+ completionHandler:(void (^)(NSURLSessionResponseDisposition))completionHandler {
+    if ([response isKindOfClass:[NSHTTPURLResponse class]]) {
+        self.lastResponse = (NSHTTPURLResponse *)response;
+    }
+    int64_t cap = self.maxBytes > 0 ? self.maxBytes
+                                    : LCUpdaterAssetDownloadMaxBytes;
+    if (response.expectedContentLength > cap) {
+        self.capExceeded = YES;
+        completionHandler(NSURLSessionResponseCancel);
+        return;
+    }
+    (void)dataTask;
+    completionHandler(NSURLSessionResponseAllow);
+}
+- (void)URLSession:(__unused NSURLSession *)session
+          dataTask:(NSURLSessionDataTask *)dataTask
+    didReceiveData:(NSData *)data {
+    int64_t cap = self.maxBytes > 0 ? self.maxBytes
+                                    : LCUpdaterAssetDownloadMaxBytes;
+    if ((int64_t)self.data.length + (int64_t)data.length > cap) {
+        self.capExceeded = YES;
+        [dataTask cancel];
+        return;
+    }
+    [self.data appendData:data];
+}
+- (void)URLSession:(NSURLSession *)session
+              task:(NSURLSessionTask *)task
+willPerformHTTPRedirection:(NSHTTPURLResponse *)response
+        newRequest:(NSURLRequest *)request
+ completionHandler:(void (^)(NSURLRequest * _Nullable))completionHandler {
+    if (self.redirector) {
+        [self.redirector URLSession:session task:task willPerformHTTPRedirection:response newRequest:request completionHandler:completionHandler];
+    } else {
+        completionHandler(request);
+    }
+}
+- (void)URLSession:(NSURLSession *)session
+              task:(NSURLSessionTask *)task
+didCompleteWithError:(NSError *)error {
+    // One-shot session: invalidate on every terminal path
+    // (success, failure, cap cancel) so the session ->
+    // delegate -> completion retain cycle always breaks.
+    [session finishTasksAndInvalidate];
+    NSHTTPURLResponse *http = [task.response isKindOfClass:[NSHTTPURLResponse class]] ? (NSHTTPURLResponse *)task.response : nil;
+    if (!self.completion) { return; }
+    if (self.capExceeded) {
+        self.completion(nil, http.statusCode,
+            LCUpdaterStructuredError(@"LCAppUpdater.SelfUpdate", 1,
+                @"The download size does not match the source metadata.",
+                nil));
+        return;
+    }
+    self.completion([self.data copy], http.statusCode, error);
+}
+@end
+
 
 static NSError *LCUpdateError(NSString *message) {
     return [NSError errorWithDomain:@"LCAppUpdater.SelfUpdate" code:1 userInfo:@{NSLocalizedDescriptionKey: message ?: LCLocalized(@"Update Failed")}];
@@ -165,24 +275,27 @@ static void LCUpdaterTryPatchRPath(NSString *path) {
         return;
     }
     @try {
-        parse(path.fileSystemRepresentation, false, ^(const char *p, struct mach_header_64 *header, int fd, void *filePtr) {
+        parse(path.fileSystemRepresentation, false, ^(const char *p, struct mach_header_64 *header, __unused int fd, __unused void *filePtr) {
             if (p && header) {
                 patch(p, header);
             }
         });
     } @catch (NSException *exception) {
-        // Patching is best-effort; never fail an update over it.
+        // Patching is best-effort; never fail an update over it,
+        // but do not swallow it silently either.
+        LCUpdaterLog(@"rpath patch raised %@: %@",
+                     exception.name, exception.reason);
     }
 }
 
 static NSString *LCNormalizeRepo(NSString *input) {
     NSString *text = [LCSafeString(input) stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
     if (text.length == 0) {
-        return LCUpdaterSelfUpdateDefaultRepo;
+        return nil;
     }
     NSString *candidate = text;
     NSURL *url = [NSURL URLWithString:text];
-    if (url.host.length && [url.host.lowercaseString containsString:@"github.com"]) {
+    if (url.host.length && ([url.host.lowercaseString isEqualToString:@"github.com"] || [url.host.lowercaseString isEqualToString:@"www.github.com"])) {
         NSArray *parts = [url.path componentsSeparatedByString:@"/"];
         NSMutableArray *clean = [NSMutableArray array];
         for (NSString *part in parts) {
@@ -201,15 +314,7 @@ static NSString *LCNormalizeRepo(NSString *input) {
         [ok numberOfMatchesInString:parts[1] options:0 range:NSMakeRange(0, [parts[1] length])] > 0) {
         return [NSString stringWithFormat:@"%@/%@", parts[0], parts[1]];
     }
-    return LCUpdaterSelfUpdateDefaultRepo;
-}
-
-static NSString *LCStripTag(NSString *tag) {
-    NSString *text = LCSafeString(tag);
-    if ([text hasPrefix:@"v"] || [text hasPrefix:@"V"]) {
-        return [text substringFromIndex:1];
-    }
-    return text ?: @"";
+    return nil;
 }
 
 @interface LCUpdaterSelfUpdate ()
@@ -249,6 +354,20 @@ static NSString *LCStripTag(NSString *tag) {
     // names or pagination stop rules still make their own decisions.
     NSMutableDictionary<NSString *, NSDictionary *> *_releasePageCache;
     NSMutableDictionary<NSString *, NSMutableArray<LCUpdaterReleasePageCompletion> *> *_releasePageWaiters;
+    // Beta.9 anti-spam: last network attempt (reference-date
+    // seconds, 0 = never) for the in-memory check floor, and
+    // the last logged result signature/time so an unchanged
+    // result does not re-log every check. Queue-confined.
+    NSTimeInterval _lastCheckAttemptTime;
+    NSString *_lastCheckLogSignature;
+    NSTimeInterval _lastCheckLogTime;
+    NSTimeInterval _lastCachedNotifyTime;
+    NSLock *_stateLock; // A02: guards _latestInfo/_lastCheck* publication
+    // Destinations with a replace/sign in flight (guarded by
+    // _stateLock): two installs racing one file interleave
+    // backup/rename/rollback and can restore stale bytes over
+    // the newer install or sign a half-replaced file.
+    NSMutableSet<NSString *> *_installDestinations;
 }
 
 + (instancetype)sharedUpdater {
@@ -304,15 +423,12 @@ static NSString *LCStripTag(NSString *tag) {
 - (void)restorePersistedCheckResult {
     NSDictionary *stored = [[NSUserDefaults standardUserDefaults]
         dictionaryForKey:kLastPluginCheckResultKey];
-    if (![stored[@"succeeded"] respondsToSelector:@selector(boolValue)] ||
-        ![stored[@"succeeded"] boolValue]) {
+    if (!LCSafeBool(stored[@"succeeded"], NO)) {
         return;
     }
     _lastCheckSucceeded = YES;
     _lastCheckBetaChannel =
-        [stored[@"betaChannel"] respondsToSelector:@selector(boolValue)]
-            ? [stored[@"betaChannel"] boolValue]
-            : LCUpdaterBetaChannelEnabled();
+        LCSafeBool(stored[@"betaChannel"], LCUpdaterBetaChannelEnabled());
     NSString *version = [stored[@"version"] isKindOfClass:[NSString class]]
         ? stored[@"version"] : nil;
     if (!version.length) {
@@ -333,15 +449,39 @@ static NSString *LCStripTag(NSString *tag) {
     info.apiAssetURL = api.length ? [NSURL URLWithString:api] : nil;
     info.size = [stored[@"size"] isKindOfClass:[NSNumber class]]
         ? stored[@"size"] : nil;
+    // Malformed stored flag reads as prerelease (safe side).
     info.isPrerelease =
-        [stored[@"isPrerelease"] respondsToSelector:@selector(boolValue)]
-            ? [stored[@"isPrerelease"] boolValue] : NO;
+        LCSafeBool(stored[@"isPrerelease"], stored[@"isPrerelease"] != nil);
     info.assetSHA256 = [stored[@"assetSHA256"]
         isKindOfClass:[NSString class]] ? stored[@"assetSHA256"] : nil;
+    // A persisted offer is not trusted input: drop download URLs
+    // that are not https GitHub hosts and digests that are not
+    // well-formed, so a corrupted/tampered defaults entry cannot
+    // point the installer at an arbitrary URL.
+    for (NSURL *candidate in @[info.browserDownloadURL ?: [NSURL new],
+                               info.apiAssetURL ?: [NSURL new]]) {
+        NSString *host = candidate.host.lowercaseString;
+        BOOL ok = [candidate.scheme.lowercaseString isEqualToString:@"https"] &&
+            ([host isEqualToString:@"github.com"] ||
+             [host isEqualToString:@"api.github.com"] ||
+             [host hasSuffix:@".githubusercontent.com"]);
+        if (!ok && candidate == info.browserDownloadURL) {
+            info.browserDownloadURL = nil;
+        }
+        if (!ok && candidate == info.apiAssetURL) {
+            info.apiAssetURL = nil;
+        }
+    }
+    if (info.assetSHA256.length != 64 ||
+        [info.assetSHA256 rangeOfCharacterFromSet:
+            [[NSCharacterSet characterSetWithCharactersInString:
+                @"0123456789abcdefABCDEF"] invertedSet]].location != NSNotFound) {
+        info.assetSHA256 = nil;
+    }
     // Recompute against the now-installed version: the plugin may
     // have been updated since the result was persisted.
-    info.isNewer = LCVersionIsOlder(self.installedVersion, nil,
-                                    version, nil);
+    info.isNewer = LCUpdaterSelfUpdateVersionIsNewer(self.installedVersion,
+                                              version);
     _latestInfo = info;
     _latestInfoBetaChannel = _lastCheckBetaChannel;
 }
@@ -385,6 +525,8 @@ static NSString *LCStripTag(NSString *tag) {
         _pending = [NSMutableArray array];
         _releasePageCache = [NSMutableDictionary dictionary];
         _releasePageWaiters = [NSMutableDictionary dictionary];
+        _stateLock = [[NSLock alloc] init];
+        _installDestinations = [NSMutableSet set];
         [self restorePersistedCheckResult];
     }
     return self;
@@ -395,38 +537,35 @@ static NSString *LCStripTag(NSString *tag) {
 }
 
 - (BOOL)updateCheckInFlight {
-    return _checking;
+    [_stateLock lock]; BOOL v = _checking; [_stateLock unlock]; return v;
 }
 
 - (BOOL)lastUpdateCheckSucceeded {
-    // A result from the other beta channel is not this channel's
-    // authoritative answer.
-    return _lastCheckSucceeded &&
+    [_stateLock lock];
+    BOOL ok = _lastCheckSucceeded &&
         _lastCheckBetaChannel == LCUpdaterBetaChannelEnabled();
+    [_stateLock unlock];
+    return ok;
 }
 
 - (LCUpdaterSelfUpdateInfo *)latestInfo {
+    [_stateLock lock];
     LCUpdaterSelfUpdateInfo *info = _latestInfo;
-    if (!LCUpdaterOfferIsActionable(info != nil, _latestInfoBetaChannel,
+    BOOL actionable = LCUpdaterOfferIsActionable(info != nil, _latestInfoBetaChannel,
                                      LCUpdaterBetaChannelEnabled(),
-                                     _lastCheckSucceeded)) {
-        return nil;
-    }
-    return info;
+                                     _lastCheckSucceeded);
+    [_stateLock unlock];
+    return actionable ? info : nil;
 }
 
 /// 1.5.1 product decision: the self-update repo is FIXED to the default
 /// RainHuih/LCAppUpdater and is not changeable in the UI. The getter
 /// always returns the default, so a stale custom value saved by an
-/// earlier build can never switch the repo. The setter is a no-op kept
-/// for source compatibility. (LCNormalizeRepo is still used by
+/// earlier build can never switch the repo; there is no setter and
+/// no defaults key. (LCNormalizeRepo is still used by
 /// fetchLatestReleaseForRepo: for per-tweak update sources.)
 - (NSString *)repositoryFullName {
     return LCUpdaterSelfUpdateDefaultRepo;
-}
-
-- (void)setRepositoryFullName:(NSString *)name {
-    (void)name;
 }
 
 - (NSString *)installedDylibPath {
@@ -503,7 +642,8 @@ static NSString *LCStripTag(NSString *tag) {
     // already strips it when leaving api.github.com; this covers the
     // initial request itself.)
     BOOL isGitHubAPI = [url.scheme.lowercaseString isEqualToString:@"https"] &&
-                       [url.host.lowercaseString isEqualToString:@"api.github.com"];
+                       [url.host.lowercaseString isEqualToString:@"api.github.com"] &&
+                       (!url.port || url.port.integerValue == 443);
     if (isGitHubAPI && token.length) {
         [request setValue:[NSString stringWithFormat:@"Bearer %@", token] forHTTPHeaderField:@"Authorization"];
     }
@@ -593,7 +733,7 @@ static NSArray<NSDictionary *> *LCUpdaterDylibAssetsInReleaseJSON(NSDictionary *
     }
     LCUpdaterSelfUpdateInfo *info = [[LCUpdaterSelfUpdateInfo alloc] init];
     info.tagName = tag;
-    info.version = LCStripTag(tag);
+    info.version = LCUpdaterSelfUpdateVersionFromTag(tag);
     info.notes = LCSafeString(json[@"body"]);
     info.browserDownloadURL = LCSafeURL(chosen[@"browser_download_url"], nil);
     info.apiAssetURL = LCSafeURL(chosen[@"url"], nil);
@@ -602,31 +742,68 @@ static NSArray<NSDictionary *> *LCUpdaterDylibAssetsInReleaseJSON(NSDictionary *
     // compares it with the recorded payload SHA, so a re-tagged identical
     // asset (common when one repo holds several tweaks) is not reported
     // as an update. Absent on older uploads — then nil, version-only.
-    NSString *digest = LCSafeString(chosen[@"digest"]);
-    if ([digest hasPrefix:@"sha256:"]) {
-        info.assetSHA256 = [digest substringFromIndex:@"sha256:".length];
-    }
+    info.assetSHA256 = LCUpdaterAssetSHA256FromDigest(chosen[@"digest"]);
     // An empty installed version means "unknown": the latest Release counts
     // as available and the UI says so instead of claiming an upgrade.
-    info.isNewer = installedVersion.length == 0
-        ? YES
-        : LCVersionIsOlder(installedVersion, nil, info.version, nil);
-    info.isPrerelease = [json[@"prerelease"] respondsToSelector:@selector(boolValue)]
-        && [json[@"prerelease"] boolValue];
+    info.isNewer = LCUpdaterSelfUpdateVersionIsNewer(installedVersion,
+                                              info.version);
+    info.isPrerelease =
+        LCSafeBool(json[@"prerelease"], json[@"prerelease"] != nil);
     return info;
 }
 
-- (void)checkForUpdateWithCompletion:(void (^)(LCUpdaterSelfUpdateInfo *, NSError *))completion {
-    [self checkForUpdateForced:YES completion:completion];
+/// Log a check result at most once per distinct outcome per
+/// 10 minutes: beta.8 diagnostics repeated the same
+/// "Plugin update check" line about every second.
+- (void)logCheckResult:(NSString *)line signature:(NSString *)signature {
+    dispatch_async(_queue, ^{
+        NSTimeInterval now = [NSDate timeIntervalSinceReferenceDate];
+        if ([signature isEqualToString:self->_lastCheckLogSignature] &&
+            now - self->_lastCheckLogTime < 600.0) {
+            return;
+        }
+        self->_lastCheckLogSignature = [signature copy];
+        self->_lastCheckLogTime = now;
+        LCUpdaterLog(@"%@", line);
+    });
 }
 
 - (void)checkForUpdateForced:(BOOL)force
                   completion:(void (^)(LCUpdaterSelfUpdateInfo *, NSError *))completion {
+    [self checkForUpdateForced:force
+                    completion:completion
+                  channelRerun:NO];
+}
+
+- (void)checkForUpdateForced:(BOOL)force
+                  completion:(void (^)(LCUpdaterSelfUpdateInfo *, NSError *))completion
+                channelRerun:(BOOL)channelRerun {
     dispatch_async(_queue, ^{
         if (completion) {
             [self->_pending addObject:[completion copy]];
         }
         if (self->_checking) {
+            return;
+        }
+        // In-memory attempt floor (see
+        // LCUpdaterSelfUpdateCheckShouldStart): no trigger
+        // path may network-check back-to-back, forced or not.
+        // Throttled callers get the cached offer, no log, no
+        // notification storm.
+        NSTimeInterval attemptNow =
+            [NSDate timeIntervalSinceReferenceDate];
+        NSTimeInterval sinceAttempt = self->_lastCheckAttemptTime > 0
+            ? attemptNow - self->_lastCheckAttemptTime : -1;
+        if (!LCUpdaterSelfUpdateCheckShouldStart(
+                force, completion != nil, channelRerun, sinceAttempt)) {
+            LCUpdaterSelfUpdateInfo *cached = self.latestInfo;
+            NSArray *blocks = [self->_pending copy];
+            [self->_pending removeAllObjects];
+            dispatch_async(dispatch_get_main_queue(), ^{
+                for (void (^block)(LCUpdaterSelfUpdateInfo *, NSError *) in blocks) {
+                    block(cached, nil);
+                }
+            });
             return;
         }
         // Automatic checks obey the Settings auto-check interval
@@ -636,8 +813,17 @@ static NSArray<NSDictionary *> *LCUpdaterDylibAssetsInReleaseJSON(NSDictionary *
             LCUpdaterSelfUpdateInfo *cached = self.latestInfo;
             NSArray *blocks = [self->_pending copy];
             [self->_pending removeAllObjects];
+            // Re-notifying the same cached offer on every
+            // automatic call is badge churn, not news: at most
+            // once per 10 minutes (a finished check always
+            // notifies immediately in finishCheck).
+            BOOL notifyCached = cached.isNewer &&
+                attemptNow - self->_lastCachedNotifyTime >= 600.0;
+            if (notifyCached) {
+                self->_lastCachedNotifyTime = attemptNow;
+            }
             dispatch_async(dispatch_get_main_queue(), ^{
-                if (cached.isNewer) {
+                if (notifyCached) {
                     [[NSNotificationCenter defaultCenter] postNotificationName:LCUpdaterSelfUpdateDidChangeNotification object:cached];
                 }
                 for (void (^block)(LCUpdaterSelfUpdateInfo *, NSError *) in blocks) {
@@ -660,6 +846,8 @@ static NSArray<NSDictionary *> *LCUpdaterDylibAssetsInReleaseJSON(NSDictionary *
             return;
         }
         self->_checking = YES;
+        self->_lastCheckAttemptTime =
+            [NSDate timeIntervalSinceReferenceDate];
         LCUpdaterAutoCheckMarkChecked(LCUpdaterAutoCheckLegSelfUpdate);
         NSString *repo = self.repositoryFullName;
         BOOL channelAtStart = LCUpdaterBetaChannelEnabled();
@@ -687,10 +875,18 @@ static NSArray<NSDictionary *> *LCUpdaterDylibAssetsInReleaseJSON(NSDictionary *
                     }
                 }
                 if (info) {
-                    LCUpdaterLog(@"Plugin update check (beta): %@",
-                                 info.isNewer ? [NSString stringWithFormat:@"newer version %@", info.version] : @"up to date");
+                    [self logCheckResult:[NSString stringWithFormat:
+                        @"Plugin update check (beta): %@ (installed %@)",
+                        info.isNewer ? [NSString stringWithFormat:@"newer version %@", info.version] : @"up to date",
+                        self.installedVersion]
+                        signature:[NSString stringWithFormat:@"beta|%@|%d",
+                                   info.version, info.isNewer]];
                 } else if (err) {
-                    LCUpdaterLog(@"Plugin update check (beta) failed: %@", LCUpdaterLocalizedErrorMessage(err));
+                    [self logCheckResult:[NSString stringWithFormat:
+                        @"Plugin update check (beta) failed: %@",
+                        LCUpdaterLocalizedErrorMessage(err)]
+                        signature:[NSString stringWithFormat:@"beta-err|%@",
+                                   LCUpdaterLocalizedErrorMessage(err)]];
                 }
                 [self finishCheckWithInfo:info error:err channelAtStart:channelAtStart];
             }];
@@ -700,9 +896,18 @@ static NSArray<NSDictionary *> *LCUpdaterDylibAssetsInReleaseJSON(NSDictionary *
         [self fetchJSON:url completion:^(id json, NSInteger status, NSError *error) {
             void (^finish)(LCUpdaterSelfUpdateInfo *, NSError *) = ^(LCUpdaterSelfUpdateInfo *info, NSError *err) {
                 if (info) {
-                    LCUpdaterLog(@"Plugin update check: %@", info.isNewer ? [NSString stringWithFormat:@"newer version %@", info.version] : @"up to date");
+                    [self logCheckResult:[NSString stringWithFormat:
+                        @"Plugin update check: %@ (installed %@)",
+                        info.isNewer ? [NSString stringWithFormat:@"newer version %@", info.version] : @"up to date",
+                        self.installedVersion]
+                        signature:[NSString stringWithFormat:@"stable|%@|%d",
+                                   info.version, info.isNewer]];
                 } else if (err) {
-                    LCUpdaterLog(@"Plugin update check failed: %@", LCUpdaterLocalizedErrorMessage(err));
+                    [self logCheckResult:[NSString stringWithFormat:
+                        @"Plugin update check failed: %@",
+                        LCUpdaterLocalizedErrorMessage(err)]
+                        signature:[NSString stringWithFormat:@"stable-err|%@",
+                                   LCUpdaterLocalizedErrorMessage(err)]];
                 }
                 [self finishCheckWithInfo:info error:err channelAtStart:channelAtStart];
             };
@@ -720,10 +925,10 @@ static NSArray<NSDictionary *> *LCUpdaterDylibAssetsInReleaseJSON(NSDictionary *
                     }
                     LCUpdaterSelfUpdateInfo *found = nil;
                     for (NSDictionary *item in (NSArray *)list) {
-                        if ([item[@"draft"] respondsToSelector:@selector(boolValue)] && [item[@"draft"] boolValue]) {
+                        if (LCSafeBool(item[@"draft"], item[@"draft"] != nil)) {
                             continue;
                         }
-                        if ([item[@"prerelease"] respondsToSelector:@selector(boolValue)] && [item[@"prerelease"] boolValue]) {
+                        if (LCSafeBool(item[@"prerelease"], item[@"prerelease"] != nil)) {
                             continue;
                         }
                         found = [self infoFromReleaseJSON:item assetName:nil preferredAssetName:nil installedVersion:self.installedVersion];
@@ -762,6 +967,7 @@ static NSArray<NSDictionary *> *LCUpdaterDylibAssetsInReleaseJSON(NSDictionary *
                       error:(NSError *)err
             channelAtStart:(BOOL)channelAtStart {
     dispatch_async(_queue, ^{
+        [self->_stateLock lock];
         self->_checking = NO;
         if (channelAtStart != LCUpdaterBetaChannelEnabled()) {
             if (self->_latestInfo &&
@@ -774,7 +980,10 @@ static NSArray<NSDictionary *> *LCUpdaterDylibAssetsInReleaseJSON(NSDictionary *
             dispatch_async(dispatch_get_main_queue(), ^{
                 [[NSNotificationCenter defaultCenter] postNotificationName:LCUpdaterSelfUpdateDidChangeNotification object:nil];
             });
-            [self checkForUpdateForced:YES completion:nil];
+            [self->_stateLock unlock];
+            [self checkForUpdateForced:YES
+                            completion:nil
+                          channelRerun:YES];
             return;
         }
         if (info) {
@@ -797,7 +1006,12 @@ static NSArray<NSDictionary *> *LCUpdaterDylibAssetsInReleaseJSON(NSDictionary *
             // short delay instead of suppressing automatic checks
             // for the full Settings interval.
             LCUpdaterAutoCheckMarkFailed(LCUpdaterAutoCheckLegSelfUpdate);
+            if (err) {
+                LCUpdaterLog(@"Plugin update check failed: %@",
+                             err.localizedDescription);
+            }
         }
+        [self->_stateLock unlock];
         NSArray *blocks = [self->_pending copy];
         [self->_pending removeAllObjects];
         dispatch_async(dispatch_get_main_queue(), ^{
@@ -844,9 +1058,19 @@ static NSArray<NSDictionary *> *LCUpdaterDylibAssetsInReleaseJSON(NSDictionary *
 
 - (void)fetchJSON:(NSURL *)url completion:(void (^)(id json, NSInteger status, NSError *error))completion {
     NSURLRequest *request = [self requestForURL:url accept:@"application/vnd.github+json"];
-    NSURLSessionDataTask *task = [_session dataTaskWithRequest:request completionHandler:^(NSData *data, NSURLResponse *response, NSError *error) {
-        NSHTTPURLResponse *http = [response isKindOfClass:[NSHTTPURLResponse class]] ? (NSHTTPURLResponse *)response : nil;
-        NSInteger status = http.statusCode;
+    // Capped streaming like tweak assets: a release page is a
+    // few MB at most; an unbounded completion-handler body
+    // could OOM the host on a hostile/broken response.
+    NSURLSessionConfiguration *config = [NSURLSessionConfiguration ephemeralSessionConfiguration];
+    config.timeoutIntervalForRequest = 30;
+    config.HTTPAdditionalHeaders = @{@"User-Agent": [NSString stringWithFormat:@"LCAppUpdater/%@ (LiveContainer; iOS)", LCUpdaterVersion]};
+    LCUpdaterCappedDataDelegate *delegate =
+        [[LCUpdaterCappedDataDelegate alloc] init];
+    delegate.redirector = _redirector;
+    delegate.data = [NSMutableData data];
+    delegate.maxBytes = 32LL * 1024 * 1024;
+    __weak LCUpdaterCappedDataDelegate *weakDelegate = delegate;
+    delegate.completion = ^(NSData *data, NSInteger status, NSError *error) {
         if (error) {
             completion(nil, status, error);
             return;
@@ -859,11 +1083,13 @@ static NSArray<NSDictionary *> *LCUpdaterDylibAssetsInReleaseJSON(NSDictionary *
         // response says so (Retry-After header or "rate limit" in the API
         // message) — a plain 403 is usually a private repo or a bad token,
         // which must not pause every check.
-        if (status == 429 || (status == 403 && LCUpdaterResponseIndicatesRateLimit(http, json))) {
+        if (status == 429 || (status == 403 && LCUpdaterResponseIndicatesRateLimit(weakDelegate.lastResponse, json))) {
             [LCUpdaterSelfUpdate noteGitHubRateLimited];
         }
         completion(json, status, nil);
-    }];
+    };
+    NSURLSession *session = [NSURLSession sessionWithConfiguration:config delegate:delegate delegateQueue:nil];
+    NSURLSessionDataTask *task = [session dataTaskWithRequest:request];
     [task resume];
 }
 
@@ -871,12 +1097,20 @@ static NSArray<NSDictionary *> *LCUpdaterDylibAssetsInReleaseJSON(NSDictionary *
                      accept:(NSString *)accept
                  completion:(void (^)(NSData *, NSInteger, NSError *))completion {
     NSURLRequest *request = [self requestForURL:url accept:accept];
-    NSURLSessionDataTask *task = [_session dataTaskWithRequest:request completionHandler:^(NSData *data, NSURLResponse *response, NSError *error) {
-        NSHTTPURLResponse *http = [response isKindOfClass:[NSHTTPURLResponse class]] ? (NSHTTPURLResponse *)response : nil;
-        if (completion) {
-            completion(data, http.statusCode, error);
-        }
-    }];
+    // One-shot capped session (same ephemeral config and auth
+    // redirector as _session): tweak assets are bounded while
+    // streaming, not after the whole body lands in RAM. The
+    // delegate invalidates the session on completion.
+    NSURLSessionConfiguration *config = [NSURLSessionConfiguration ephemeralSessionConfiguration];
+    config.timeoutIntervalForRequest = 30;
+    config.HTTPAdditionalHeaders = @{@"User-Agent": [NSString stringWithFormat:@"LCAppUpdater/%@ (LiveContainer; iOS)", LCUpdaterVersion]};
+    LCUpdaterCappedDataDelegate *delegate =
+        [[LCUpdaterCappedDataDelegate alloc] init];
+    delegate.redirector = _redirector;
+    delegate.data = [NSMutableData data];
+    delegate.completion = completion;
+    NSURLSession *session = [NSURLSession sessionWithConfiguration:config delegate:delegate delegateQueue:nil];
+    NSURLSessionDataTask *task = [session dataTaskWithRequest:request];
     [task resume];
 }
 
@@ -907,18 +1141,14 @@ static NSArray<NSDictionary *> *LCUpdaterDylibAssetsInReleaseJSON(NSDictionary *
     }
     LCUpdaterSelfUpdateInfo *info = [[LCUpdaterSelfUpdateInfo alloc] init];
     info.tagName = tag;
-    info.version = LCStripTag(tag);
+    info.version = LCUpdaterSelfUpdateVersionFromTag(tag);
     info.notes = LCSafeString(release[@"body"]);
     info.browserDownloadURL = LCSafeURL(asset[@"browser_download_url"], nil);
     info.apiAssetURL = LCSafeURL(asset[@"url"], nil);
     info.size = LCSafeNumber(asset[@"size"]);
-    NSString *digest = LCSafeString(asset[@"digest"]);
-    if ([digest hasPrefix:@"sha256:"]) {
-        info.assetSHA256 = [digest substringFromIndex:@"sha256:".length];
-    }
-    info.isNewer = installedVersion.length == 0
-        ? YES
-        : LCVersionIsOlder(installedVersion, nil, info.version, nil);
+    info.assetSHA256 = LCUpdaterAssetSHA256FromDigest(asset[@"digest"]);
+    info.isNewer = LCUpdaterSelfUpdateVersionIsNewer(installedVersion,
+                                              info.version);
     info.isPrerelease = selection.isPrerelease;
     return info;
 }
@@ -981,6 +1211,10 @@ static NSArray<NSDictionary *> *LCUpdaterDylibAssetsInReleaseJSON(NSDictionary *
             repo.lowercaseString, (unsigned long)page, auth];
 }
 
+/// Caller must hold @synchronized(self): the only call site
+/// (release-page fetch completion) does. Not self-locking —
+/// @synchronized is recursive in ObjC, but the contract stays
+/// explicit so a future unlocked caller is a review catch.
 - (void)pruneReleasePageCacheLocked {
     if (_releasePageCache.count <= LCUpdaterReleasePageCacheLimit) {
         return;
@@ -995,14 +1229,26 @@ static NSArray<NSDictionary *> *LCUpdaterDylibAssetsInReleaseJSON(NSDictionary *
         }
     }
     [_releasePageCache removeObjectsForKeys:remove];
-    if (_releasePageCache.count <= LCUpdaterReleasePageCacheLimit) {
-        return;
-    }
-    for (NSString *key in _releasePageCache.allKeys) {
-        [_releasePageCache removeObjectForKey:key];
-        if (_releasePageCache.count <= LCUpdaterReleasePageCacheLimit) {
+    // B08: evict oldest-first by store date (FIFO), never by
+    // dictionary enumeration order.
+    while (_releasePageCache.count > LCUpdaterReleasePageCacheLimit) {
+        NSString *oldestKey = nil;
+        NSDate *oldestDate = nil;
+        for (NSString *key in _releasePageCache) {
+            NSDate *stored = _releasePageCache[key][@"date"];
+            if (![stored isKindOfClass:[NSDate class]]) {
+                oldestKey = key;
+                break;
+            }
+            if (!oldestDate || [stored compare:oldestDate] == NSOrderedAscending) {
+                oldestDate = stored;
+                oldestKey = key;
+            }
+        }
+        if (!oldestKey) {
             break;
         }
+        [_releasePageCache removeObjectForKey:oldestKey];
     }
 }
 
@@ -1101,6 +1347,11 @@ static NSArray<NSDictionary *> *LCUpdaterDylibAssetsInReleaseJSON(NSDictionary *
             }
         });
     };
+    if (!normalized.length) {
+        finishOnMain(nil, LCUpdateError(LCLocalized(
+            @"No usable .dylib Release was found.")));
+        return;
+    }
     __weak typeof(self) weakSelf = self;
     // An explicit .deb asset (unified import, Issue #30) selects
     // that .deb by exact name; every other caller keeps the
@@ -1185,6 +1436,12 @@ static NSArray<NSDictionary *> *LCUpdaterDylibAssetsInReleaseJSON(NSDictionary *
                 }
             });
         };
+    if (!normalized.length) {
+        finishOnMain(nil, LCUpdaterRepoAssetNone,
+                     LCUpdateError(LCLocalized(
+                         @"No usable tweak Release was found.")));
+        return;
+    }
     if ([LCUpdaterSelfUpdate isGitHubRateLimited]) {
         finishOnMain(nil, LCUpdaterRepoAssetNone,
                      LCUpdateError([LCUpdaterSelfUpdate gitHubRateLimitMessage]));
@@ -1214,9 +1471,19 @@ static NSArray<NSDictionary *> *LCUpdaterDylibAssetsInReleaseJSON(NSDictionary *
     }];
 }
 
-- (void)installLatestWithProgress:(void (^)(int64_t, int64_t))progress
-                       completion:(void (^)(BOOL, NSString *, BOOL))completion {
-    [self installInfo:self.latestInfo progress:progress completion:completion];
+- (BOOL)beginInstallForDestination:(NSString *)destination {
+    if (!destination.length) { return NO; }
+    [_stateLock lock];
+    BOOL busy = [_installDestinations containsObject:destination];
+    if (!busy) { [_installDestinations addObject:destination]; }
+    [_stateLock unlock];
+    return !busy;
+}
+- (void)endInstallForDestination:(NSString *)destination {
+    if (!destination.length) { return; }
+    [_stateLock lock];
+    [_installDestinations removeObject:destination];
+    [_stateLock unlock];
 }
 
 /// Installs exactly the captured offer; latestInfo is never re-read, so
@@ -1224,7 +1491,13 @@ static NSArray<NSDictionary *> *LCUpdaterDylibAssetsInReleaseJSON(NSDictionary *
 - (void)installInfo:(LCUpdaterSelfUpdateInfo *)info
            progress:(void (^)(int64_t, int64_t))progress
          completion:(void (^)(BOOL, NSString *, BOOL))completion {
+    __block NSString *installDestination = nil;
+    __block BOOL installReleased = NO;
     void (^done)(BOOL, NSString *, BOOL) = ^(BOOL ok, NSString *message, BOOL restart) {
+        if (installDestination && !installReleased) {
+            installReleased = YES;
+            [self endInstallForDestination:installDestination];
+        }
         dispatch_async(dispatch_get_main_queue(), ^{
             if (completion) {
                 completion(ok, message, restart);
@@ -1244,6 +1517,11 @@ static NSArray<NSDictionary *> *LCUpdaterDylibAssetsInReleaseJSON(NSDictionary *
         done(NO, LCLocalized(@"LCAppUpdater.dylib was not found in Documents/Tweaks. Import it once from the Tweaks page first."), NO);
         return;
     }
+    if (![self beginInstallForDestination:destination]) {
+        done(NO, LCLocalized(@"Another operation is in progress. Please try again later."), NO);
+        return;
+    }
+    installDestination = destination;
     Class utils = NSClassFromString(@"LCUtils");
     Class shared = NSClassFromString(@"LCSharedUtils");
     SEL signSel = NULL;
@@ -1257,7 +1535,43 @@ static NSArray<NSDictionary *> *LCUpdaterDylibAssetsInReleaseJSON(NSDictionary *
         return;
     }
 
+    // Mandatory integrity check: a self-update replaces executable
+    // code, so an offer without a well-formed GitHub asset digest
+    // is never installed (previously the check was skipped when
+    // the digest was absent).
+    if (!LCUpdaterIsSHA256HexString(info.assetSHA256)) {
+        done(NO, LCLocalized(@"The GitHub Release does not provide a SHA-256 digest for this update, so it cannot be verified. Replacement was cancelled."), NO);
+        return;
+    }
+    // A05: known asset size must fit before downloading; the
+    // replace step re-checks for backup+temporary copies.
+    if (info.size.longLongValue > 0) {
+        int64_t freeBytes = LCUpdaterFreeDiskBytesAtPath(
+            destination.stringByDeletingLastPathComponent);
+        if (!LCUpdaterFreeSpaceAllowsBytes(freeBytes, freeBytes >= 0,
+                                           info.size.longLongValue)) {
+            done(NO, LCLocalized(@"Not enough free space to install this update."), NO);
+            return;
+        }
+    }
+    // Fresh offers get the same URL boundary persisted ones do:
+    // https GitHub hosts only, so a tampered/misparsed release
+    // payload cannot point the installer (or its token-bearing
+    // redirect chain) at an arbitrary or cleartext URL. The
+    // mandatory digest above still gates the bytes themselves.
     NSURL *assetURL = info.apiAssetURL ?: info.browserDownloadURL;
+    {
+        NSString *host = assetURL.host.lowercaseString;
+        BOOL githubHost = [host isEqualToString:@"github.com"] ||
+            [host isEqualToString:@"api.github.com"] ||
+            [host hasSuffix:@".githubusercontent.com"];
+        if (![assetURL.scheme.lowercaseString isEqualToString:@"https"] ||
+            !githubHost ||
+            (assetURL.port && assetURL.port.integerValue != 443)) {
+            done(NO, LCLocalized(@"No installable update is available. Check for an update first."), NO);
+            return;
+        }
+    }
     NSString *accept = info.apiAssetURL ? @"application/octet-stream" : @"*/*";
     NSURLRequest *request = [self requestForURL:assetURL accept:accept];
     // 1.5.7: download task (not a data task) so the UI gets real progress.
@@ -1271,68 +1585,88 @@ static NSArray<NSDictionary *> *LCUpdaterDylibAssetsInReleaseJSON(NSDictionary *
     LCUpdaterInstallDownloadDelegate *delegate = [[LCUpdaterInstallDownloadDelegate alloc] init];
     delegate.redirector = _redirector;
     delegate.progress = progress;
+    // Declared size is exact for GitHub assets (enforced again
+    // after download); undeclared falls back to the 32 MB
+    // Mach-O ceiling validation would apply anyway.
+    delegate.maxBytes = info.size.longLongValue > 0
+        ? info.size.longLongValue
+        : 32LL * 1024 * 1024;
     NSURLSession *downloadSession = [NSURLSession sessionWithConfiguration:config delegate:delegate delegateQueue:nil];
     _installSession = downloadSession;
     __weak typeof(self) weakSelf = self;
-    delegate.completion = ^(NSData *data, NSHTTPURLResponse *http, NSError *error) {
+    delegate.completion = ^(NSURL *fileURL, NSHTTPURLResponse *http, NSError *error, BOOL capExceeded) {
         [downloadSession finishTasksAndInvalidate];
         LCUpdaterSelfUpdate *strongSelf = weakSelf;
+        void (^cleanup)(void) = ^{
+            if (fileURL) {
+                [[NSFileManager defaultManager] removeItemAtURL:fileURL error:nil];
+            }
+        };
         if (!strongSelf) {
+            cleanup();
             done(NO, LCLocalized(@"Update Failed"), NO);
             return;
         }
         strongSelf->_installSession = nil;
-        if (error || http.statusCode >= 400 || data.length == 0) {
+        NSDictionary *attrs = fileURL
+            ? [[NSFileManager defaultManager] attributesOfItemAtPath:fileURL.path error:nil]
+            : nil;
+        int64_t fileSize = [attrs[NSFileSize] longLongValue];
+        if (error || http.statusCode >= 400 || !fileURL || fileSize == 0) {
+            cleanup();
+            if (capExceeded) {
+                done(NO, LCLocalized(@"The download size does not match the GitHub Release metadata. Replacement was cancelled."), NO);
+                return;
+            }
             BOOL token = [[LCUpdaterService sharedService] gitHubToken].length > 0;
             NSString *message = LCUpdaterLocalizedErrorMessage(error) ?: [strongSelf messageForStatus:http.statusCode tokenPresent:token];
             done(NO, message, NO);
             return;
         }
-        if (!LCUpdaterDataIsMachODylib(data)) {
+        // Memory-mapped validation: no whole-file RAM copy.
+        NSData *mapped = [NSData dataWithContentsOfFile:fileURL.path
+                                                options:NSDataReadingMappedIfSafe
+                                                  error:nil];
+        if (!LCUpdaterDataIsMachODylib(mapped)) {
+            cleanup();
             done(NO, LCLocalized(@"The download is not a valid arm64 Mach-O tweak (it may be a login page or error JSON). Replacement was cancelled to avoid damaging LiveContainer."), NO);
             return;
         }
-        if (info.size && info.size.longLongValue > 0 && (int64_t)data.length != info.size.longLongValue) {
+        if (info.size && info.size.longLongValue > 0 && fileSize != info.size.longLongValue) {
+            cleanup();
             done(NO, LCLocalized(@"The download size does not match the GitHub Release metadata. Replacement was cancelled."), NO);
             return;
         }
-        NSString *payloadSHA = LCSHA256HexOfData(data);
-        if (info.assetSHA256.length &&
+        NSString *payloadSHA = LCSHA256HexOfFileAtPath(fileURL.path);
+        if (!payloadSHA ||
             [payloadSHA caseInsensitiveCompare:info.assetSHA256] != NSOrderedSame) {
+            cleanup();
             done(NO, LCLocalized(@"The downloaded file does not match the SHA-256 declared by the GitHub Release. Replacement was cancelled."), NO);
             return;
         }
         if (progress) {
-            int64_t size = (int64_t)data.length;
             dispatch_async(dispatch_get_main_queue(), ^{
-                progress(size, size);
+                progress(fileSize, fileSize);
             });
         }
         NSString *installedVersion = info.version;
         NSString *successMessage = LCLocalizedFormat(@"Updated to %@ and signed successfully. Restart LiveContainer to apply.", installedVersion.length ? installedVersion : LCLocalized(@"new version"));
-        [strongSelf replaceAndSign:data destination:destination signer:utils signSelector:signSel successMessage:successMessage needsRestart:YES completion:^(BOOL ok, NSString *message, BOOL restart) {
+        [strongSelf replaceAndSignFile:fileURL.path destination:destination signer:utils signSelector:signSel successMessage:successMessage needsRestart:YES completion:^(BOOL ok, NSString *message, BOOL restart) {
+            cleanup();
             if (ok) {
-                // Offer consumed: clear it and notify so badge/banner/
-                // Settings stop showing the just-installed update.
+                [strongSelf->_stateLock lock];
                 LCUpdaterSelfUpdateInfo *cached = strongSelf->_latestInfo;
                 if (cached == info ||
                     ([cached.version isEqualToString:info.version ?: @""] &&
                      [cached.tagName isEqualToString:info.tagName ?: @""])) {
                     strongSelf->_latestInfo = nil;
                 }
+                [strongSelf->_stateLock unlock];
                 dispatch_async(dispatch_get_main_queue(), ^{
                     [[NSNotificationCenter defaultCenter]
                         postNotificationName:LCUpdaterSelfUpdateDidChangeNotification
                         object:nil];
                 });
-                // 1.5.10: tell the Tweaks tab the plugin is now the new
-                // version. The self-update replaces the dylib directly,
-                // bypassing the Tweaks tab's installs, so without this the
-                // tweak registry keeps the old installedVersion and the
-                // Tweaks tab keeps showing the old version and prompting
-                // an update for a plugin that was just updated. The SHA is
-                // the downloaded payload's, not the re-signed on-disk
-                // file's (see recordInstalledSource).
                 [[LCUpdaterTweakManager sharedManager] recordPluginSelfUpdateToVersion:installedVersion
                                                                                  sha256:payloadSHA
                                                                             destination:destination];
@@ -1349,7 +1683,12 @@ static NSArray<NSDictionary *> *LCUpdaterDylibAssetsInReleaseJSON(NSDictionary *
             versionLabel:(NSString *)version
             needsRestart:(BOOL)needsRestart
               completion:(void (^)(BOOL, NSString *, BOOL))completion {
+    __block BOOL installReleased = YES; // until claim acquired
     void (^done)(BOOL, NSString *, BOOL) = ^(BOOL ok, NSString *message, BOOL restart) {
+        if (!installReleased) {
+            installReleased = YES;
+            [self endInstallForDestination:destination];
+        }
         dispatch_async(dispatch_get_main_queue(), ^{
             if (completion) {
                 completion(ok, message, restart);
@@ -1360,6 +1699,12 @@ static NSArray<NSDictionary *> *LCUpdaterDylibAssetsInReleaseJSON(NSDictionary *
         done(NO, LCLocalized(@"Update the tweak from LiveContainer's host UI."), NO);
         return;
     }
+    if (destination.length &&
+        ![self beginInstallForDestination:destination]) {
+        done(NO, LCLocalized(@"Another operation is in progress. Please try again later."), NO);
+        return;
+    }
+    installReleased = NO;
     if (!data.length || !LCUpdaterDataIsMachODylib(data)) {
         done(NO, LCLocalized(@"The download is not a valid arm64 Mach-O tweak (it may be a login page or error JSON). Replacement was cancelled to avoid damaging LiveContainer."), NO);
         return;
@@ -1387,8 +1732,35 @@ static NSArray<NSDictionary *> *LCUpdaterDylibAssetsInReleaseJSON(NSDictionary *
     [self replaceAndSign:data destination:destination signer:utils signSelector:signSel successMessage:successMessage needsRestart:needsRestart completion:done];
 }
 
+- (void)replaceAndSignFile:(NSString *)filePath
+               destination:(NSString *)destination
+                    signer:(Class)utils
+              signSelector:(SEL)signSel
+            successMessage:(NSString *)successMessage
+              needsRestart:(BOOL)needsRestart
+                completion:(void (^)(BOOL, NSString *, BOOL))completion {
+    [self replaceAndSignData:nil filePath:filePath destination:destination
+                      signer:utils signSelector:signSel
+              successMessage:successMessage needsRestart:needsRestart
+                  completion:completion];
+}
+
 - (void)replaceAndSign:(NSData *)binary
            destination:(NSString *)destination
+                signer:(Class)utils
+          signSelector:(SEL)signSel
+        successMessage:(NSString *)successMessage
+          needsRestart:(BOOL)needsRestart
+            completion:(void (^)(BOOL, NSString *, BOOL))completion {
+    [self replaceAndSignData:binary filePath:nil destination:destination
+                      signer:utils signSelector:signSel
+              successMessage:successMessage needsRestart:needsRestart
+                  completion:completion];
+}
+
+- (void)replaceAndSignData:(NSData *)binary
+                  filePath:(NSString *)filePath
+               destination:(NSString *)destination
                 signer:(Class)utils
           signSelector:(SEL)signSel
         successMessage:(NSString *)successMessage
@@ -1411,6 +1783,29 @@ static NSArray<NSDictionary *> *LCUpdaterDylibAssetsInReleaseJSON(NSDictionary *
         }
     };
     NSFileManager *fm = [NSFileManager defaultManager];
+    // A05: replace stages a rollback copy of the current file
+    // plus a temporary copy of the new payload; both must fit
+    // before anything is touched.
+    {
+        NSDictionary *destAttrs =
+            [fm attributesOfItemAtPath:destination error:nil];
+        int64_t destSize = [destAttrs[NSFileSize] longLongValue];
+        int64_t newSize = filePath.length
+            ? [[fm attributesOfItemAtPath:filePath error:nil][NSFileSize]
+                  longLongValue]
+            : (int64_t)binary.length;
+        int64_t needed = destSize + newSize;
+        int64_t freeBytes = LCUpdaterFreeDiskBytesAtPath(
+            destination.stringByDeletingLastPathComponent);
+        if (needed > 0 &&
+            !LCUpdaterFreeSpaceAllowsBytes(freeBytes, freeBytes >= 0,
+                                           needed)) {
+            LCUpdaterLog(@"Replace disk precheck failed: %@ free %lld need %lld",
+                         destination.lastPathComponent, freeBytes, needed);
+            completion(NO, LCLocalized(@"Not enough free space to install this update."), NO);
+            return;
+        }
+    }
     // 1.5.16: keep a persistent backup (last 3 per tweak) before replacing,
     // so a bad update can be rolled back from the Manage page. Best-effort:
     // a backup failure must never block the update — the transient
@@ -1423,7 +1818,10 @@ static NSArray<NSDictionary *> *LCUpdaterDylibAssetsInReleaseJSON(NSDictionary *
         completion(NO, LCUpdaterLocalizedErrorMessage(ioError) ?: LCLocalized(@"Unable to back up the current tweak. Update cancelled."), NO);
         return;
     }
-    if (![binary writeToFile:temporary options:NSDataWritingAtomic error:&ioError]) {
+    BOOL staged = filePath.length
+        ? [fm copyItemAtPath:filePath toPath:temporary error:&ioError]
+        : [binary writeToFile:temporary options:NSDataWritingAtomic error:&ioError];
+    if (!staged) {
         [fm removeItemAtPath:backup error:nil];
         [fm removeItemAtPath:temporary error:nil];
         completion(NO, LCUpdaterLocalizedErrorMessage(ioError) ?: LCLocalized(@"Unable to write the temporary file."), NO);
@@ -1435,7 +1833,7 @@ static NSArray<NSDictionary *> *LCUpdaterDylibAssetsInReleaseJSON(NSDictionary *
     }
     // Same rpath patch the import path applies, before validation + rename.
     LCUpdaterTryPatchRPath(temporary);
-    if (!LCUpdaterDataIsMachODylib([NSData dataWithContentsOfFile:temporary]) ||
+    if (!LCUpdaterDataIsMachODylib([NSData dataWithContentsOfFile:temporary options:NSDataReadingMappedIfSafe error:nil]) ||
         rename(temporary.fileSystemRepresentation, destination.fileSystemRepresentation) != 0) {
         [fm removeItemAtPath:temporary error:nil];
         [fm removeItemAtPath:backup error:nil];
@@ -1450,7 +1848,7 @@ static NSArray<NSDictionary *> *LCUpdaterDylibAssetsInReleaseJSON(NSDictionary *
                 return;
             }
             finished = YES;
-            NSData *onDisk = [NSData dataWithContentsOfFile:destination];
+            NSData *onDisk = [NSData dataWithContentsOfFile:destination options:NSDataReadingMappedIfSafe error:nil];
             BOOL valid = success && LCUpdaterDataIsMachODylib(onDisk);
             if (valid) {
                 [fm removeItemAtPath:backup error:nil];
@@ -1466,9 +1864,15 @@ static NSArray<NSDictionary *> *LCUpdaterDylibAssetsInReleaseJSON(NSDictionary *
             completion(NO, LCLocalizedFormat(@"Automatic signing failed. The old plugin was restored. %@", LCUpdaterLocalizedErrorMessage(signError) ?: LCLocalized(@"Check LiveContainer's signing certificate.")), NO);
         });
     };
+    if (!utils || !signSel || ![utils respondsToSelector:signSel]) {
+        signedResult(NO, LCUpdateError(LCLocalized(@"LiveContainer's signing API is unavailable.")));
+        return;
+    }
     @try {
         ((LCSignFilesImp)objc_msgSend)(utils, signSel, @[[NSURL fileURLWithPath:destination]], signedResult);
     } @catch (NSException *exception) {
+        LCUpdaterLog(@"signing API raised %@: %@",
+                     exception.name, exception.reason);
         signedResult(NO, LCUpdateError(LCLocalized(@"LiveContainer's signing API raised an exception.")));
     }
 }
@@ -1493,11 +1897,14 @@ static NSArray<NSDictionary *> *LCUpdaterDylibAssetsInReleaseJSON(NSDictionary *
     [defaults removeObjectForKey:@"selectedContainer"];
     [defaults removeObjectForKey:@"launchAppUrlScheme"];
     [defaults setBool:NO forKey:@"LCOpenSideStore"];
-    [defaults synchronize];
+    // No -synchronize: deprecated since iOS 12 and a no-op for
+    // persistence timing; defaults are flushed by the system.
     BOOL accepted = NO;
     @try {
         accepted = ((LCLaunchClassicImp)objc_msgSend)(shared, launcher, NO);
     } @catch (NSException *exception) {
+        LCUpdaterLog(@"restart launcher raised %@: %@",
+                     exception.name, exception.reason);
         accepted = NO;
     }
     if (!accepted && error) {

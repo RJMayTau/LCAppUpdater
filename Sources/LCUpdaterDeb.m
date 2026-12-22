@@ -9,6 +9,9 @@
 #import <sys/stat.h>
 
 NSString * const LCUpdaterDebErrorDomain = @"LCAppUpdater.Deb";
+// A01/A09: hard caps so a malicious .deb cannot exhaust memory/disk.
+static const NSUInteger kLCDebMaxMemberBytes = 256 * 1024 * 1024;
+static const NSUInteger kLCDebMaxGunzipBytes = 256 * 1024 * 1024;
 
 static NSError *LCDebError(LCUpdaterDebError code, NSString *message) {
     // Callers pass the English key; localize here so every .deb error
@@ -66,7 +69,7 @@ static NSData * _Nullable LCDebDataMember(NSData *debData, NSError **error) {
             rawName = [rawName substringToIndex:rawName.length - 1];
         }
         long long size = strtoll([LCDebTrimField(header + 48, 10) UTF8String], NULL, 10);
-        if (size < 0 || offset + 60 + (NSUInteger)size > length) {
+        if (size < 0 || (NSUInteger)size > kLCDebMaxMemberBytes || offset + 60 + (NSUInteger)size > length) {
             if (error) {
                 *error = LCDebError(LCUpdaterDebErrorCorruptArchive,
                                     @"Corrupt .deb file.");
@@ -78,7 +81,8 @@ static NSData * _Nullable LCDebDataMember(NSData *debData, NSError **error) {
         NSString *name = rawName;
         NSUInteger nameLength = 0;
         if ([rawName hasPrefix:@"#1/"]) {
-            nameLength = (NSUInteger)strtoll([[rawName substringFromIndex:3] UTF8String], NULL, 10);
+            long long parsedNameLength = strtoll([[rawName substringFromIndex:3] UTF8String], NULL, 10);
+            nameLength = parsedNameLength > 0 ? (NSUInteger)parsedNameLength : 0;
             if (nameLength > 0 && nameLength <= (NSUInteger)size) {
                 name = [[NSString alloc] initWithBytes:bytes + dataOffset
                                                   length:nameLength
@@ -87,7 +91,8 @@ static NSData * _Nullable LCDebDataMember(NSData *debData, NSError **error) {
             }
         } else if ([rawName hasPrefix:@"/"] && rawName.length > 1 && gnuNameTable) {
             // GNU long name: "/<offset>" into the "//" string table.
-            NSUInteger tableOffset = (NSUInteger)strtoll([[rawName substringFromIndex:1] UTF8String], NULL, 10);
+            long long parsedOffset = strtoll([[rawName substringFromIndex:1] UTF8String], NULL, 10);
+            NSUInteger tableOffset = parsedOffset >= 0 ? (NSUInteger)parsedOffset : NSUIntegerMax;
             if (tableOffset < gnuNameTable.length) {
                 const uint8_t *table = gnuNameTable.bytes;
                 NSUInteger end = tableOffset;
@@ -141,7 +146,10 @@ static NSData * _Nullable LCDebGunzip(NSData *data, NSError **error) {
         }
         return nil;
     }
-    NSMutableData *out = [NSMutableData dataWithCapacity:data.length * 3];
+    // Cap the preallocation: member cap is 256 MB, 3x would try
+    // to reserve 768 MB up front. Grow by chunks instead.
+    NSMutableData *out = [NSMutableData
+        dataWithCapacity:MIN(data.length * 3, (NSUInteger)1024 * 1024)];
     uint8_t buffer[32768];
     int result;
     do {
@@ -167,6 +175,11 @@ static NSData * _Nullable LCDebGunzip(NSData *data, NSError **error) {
             return nil;
         }
         NSUInteger produced = sizeof(buffer) - stream.avail_out;
+        if (out.length + produced > kLCDebMaxGunzipBytes) {
+            inflateEnd(&stream);
+            if (error) { *error = LCDebError(LCUpdaterDebErrorCorruptArchive, @"Could not decompress the .deb data."); }
+            return nil;
+        }
         if (produced > 0) {
             [out appendBytes:buffer length:produced];
         }
@@ -200,7 +213,6 @@ static long long LCDebOctal(const uint8_t *bytes, NSUInteger length) {
 static NSArray<NSString *> * _Nullable LCDebExtractTar(NSData *tarData,
                                                          NSString *directory,
                                                          NSError **error) {
-    NSFileManager *fm = [NSFileManager defaultManager];
     const uint8_t *bytes = tarData.bytes;
     NSUInteger length = tarData.length;
     NSMutableArray<NSString *> *extracted = [NSMutableArray array];
@@ -263,6 +275,10 @@ static NSArray<NSString *> * _Nullable LCDebExtractTar(NSData *tarData,
             }
         }
         if (typeflag == 'L') {
+            if (size > 4096) {
+                if (error) { *error = LCDebError(LCUpdaterDebErrorCorruptArchive, @"Corrupt .deb file."); }
+                return nil;
+            }
             // GNU longname: the data is the next entry's full name.
             pendingLongName = [[NSString alloc] initWithBytes:bytes + dataOffset
                                                        length:(NSUInteger)size
@@ -271,6 +287,10 @@ static NSArray<NSString *> * _Nullable LCDebExtractTar(NSData *tarData,
                 [NSCharacterSet characterSetWithCharactersInString:@"\0"]];
         } else if (typeflag == '0' || typeflag == '\0') {
             if ([name.lowercaseString hasSuffix:@".dylib"]) {
+                if (extracted.count >= 64) {
+                    if (error) { *error = LCDebError(LCUpdaterDebErrorCorruptArchive, @"Corrupt .deb file."); }
+                    return nil;
+                }
                 NSString *base = [name lastPathComponent];
                 NSString *candidate = base;
                 NSUInteger suffix = 2;
@@ -282,8 +302,30 @@ static NSArray<NSString *> * _Nullable LCDebExtractTar(NSData *tarData,
                 }
                 [usedNames addObject:candidate.lowercaseString];
                 NSString *destination = [directory stringByAppendingPathComponent:candidate];
+                // A03: containment re-check after standardization.
+                NSString *stdDir = [directory stringByStandardizingPath];
+                NSString *stdDest = [destination stringByStandardizingPath];
+                if (![stdDest hasPrefix:[stdDir stringByAppendingString:@"/"]]) {
+                    if (error) { *error = LCDebError(LCUpdaterDebErrorCorruptArchive, @"Corrupt .deb file."); }
+                    return nil;
+                }
                 NSData *content = [NSData dataWithBytes:bytes + dataOffset
                                                   length:(NSUInteger)size];
+                // A05: known-insufficient free space fails before
+                // the atomic write (unknown free space proceeds).
+                NSDictionary *fsAttrs = [[NSFileManager defaultManager]
+                    attributesOfFileSystemForPath:directory error:nil];
+                id freeSize = fsAttrs[NSFileSystemFreeSize];
+                if ([freeSize isKindOfClass:[NSNumber class]] &&
+                    [(NSNumber *)freeSize longLongValue] <
+                        (int64_t)content.length) {
+                    if (error) {
+                        *error = LCDebError(
+                            LCUpdaterDebErrorCorruptArchive,
+                            @"Not enough free space to install this update.");
+                    }
+                    return nil;
+                }
                 NSError *writeError = nil;
                 if (![content writeToFile:destination options:NSDataWritingAtomic error:&writeError]) {
                     if (error) {

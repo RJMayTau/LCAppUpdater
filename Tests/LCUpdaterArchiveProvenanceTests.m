@@ -343,7 +343,7 @@ int main(void) {
                             LCUpdaterArchiveProvenanceSchemaVersion &&
                         [recordA[@"actualSHA256"] isEqualToString:shaA] &&
                         [recordA[@"declaredSHA256"] isEqualToString:shaA] &&
-                        [recordA[@"actualSize"] integerValue] == dataA.length &&
+                        [recordA[@"actualSize"] isEqualToNumber:@(dataA.length)] &&
                         [recordA[@"canonicalSourceURL"] isEqualToString:identityA.canonicalSourceURL] &&
                         [recordA[@"canonicalDownloadURL"] isEqualToString:identityA.canonicalDownloadURL],
                         @"commit records versioned origin identity and actual content digest");
@@ -971,6 +971,8 @@ int main(void) {
                                                installationDate:[handoffDate dateByAddingTimeInterval:60]
                                                      bundlePath:@"/tmp/Integration.app"
                                           installationSucceeded:YES];
+    summaryA.targetVersion = @"1.0";
+    marker.installedVersion = @"1.0";
     NSSet<NSString *> *autoDelete =
         LCUpdaterAutoDeleteHandoffPaths(@[summaryA], @[marker]);
     failures += LCCheck([autoDelete isEqualToSet:[NSSet setWithObject:integrationFinalA.path]] &&
@@ -1020,6 +1022,226 @@ int main(void) {
                         [integrationStore indexEntryForFileName:integrationLegacyName] == nil,
                         @"prune across sources deletes overflow + legacy, keeps protected provenance");
     [[NSFileManager defaultManager] removeItemAtPath:integrationDir error:nil];
+
+    // Archive commit persists alias metadata (source key +
+    // declared version/build + asset identity) in the index, so
+    // a Downloads reinstall can record the release alias. The
+    // metadata is not part of the slot identity: the same
+    // identity without it still reuses the archive.
+    {
+        LCUpdaterArchiveIdentity *aliasIdentity =
+            LCIdentity(@"AliasApp", @"com.example.alias", @"1.2.7 (7)",
+                       @"https://github.com/Owner/Repo",
+                       @"https://github.com/Owner/Repo/releases/download/v1.2.7/App-A.ipa",
+                       @"https");
+        aliasIdentity.sourceKey = @"gh:Owner/Repo";
+        aliasIdentity.declaredVersion = @"1.2.7";
+        aliasIdentity.declaredBuild = @"7";
+        aliasIdentity.assetKey = aliasIdentity.canonicalDownloadURL;
+        // Actual internal identity differs from the tag (#32):
+        // it persists beside the declared facts so backup /
+        // rollback selection compares actual versions.
+        aliasIdentity.actualBundleIdentifier = @"com.example.alias";
+        aliasIdentity.actualVersion = @"1.1.5";
+        aliasIdentity.actualBuild = @"42";
+        NSString *aliasStage =
+            [archiveDir stringByAppendingPathComponent:@"alias.part"];
+        LCWriteData(aliasStage, @"ALIAS_IPA");
+        NSURL *aliasFinal = nil;
+        BOOL aliasCommitted =
+            [store commitStagedFileAtPath:aliasStage
+                                 identity:aliasIdentity
+                             declaredSize:nil declaredSHA256:nil
+                                 finalURL:&aliasFinal error:nil];
+        NSDictionary *aliasEntry =
+            LCPersistedRecord(storage, indexKey,
+                              aliasIdentity.slotFileName);
+        failures += LCCheck(
+            aliasCommitted &&
+            [aliasEntry[@"sourceKey"] isEqualToString:@"gh:owner/repo"] &&
+            [aliasEntry[@"declaredVersion"] isEqualToString:@"1.2.7"] &&
+            [aliasEntry[@"declaredBuild"] isEqualToString:@"7"] &&
+            [aliasEntry[@"assetKey"] isEqualToString:
+                aliasIdentity.canonicalDownloadURL] &&
+            [aliasEntry[@"actualBundleIdentifier"]
+                isEqualToString:@"com.example.alias"] &&
+            [aliasEntry[@"actualVersion"] isEqualToString:@"1.1.5"] &&
+            [aliasEntry[@"actualBuild"] isEqualToString:@"42"],
+            @"archive commit persists source/declared/asset for alias");
+        LCUpdaterArchiveRecord *aliasRecord =
+            LCUpdaterArchiveRecordFromDictionary(aliasEntry);
+        failures += LCCheck(
+            aliasRecord &&
+            [aliasRecord.sourceKey isEqualToString:@"gh:owner/repo"] &&
+            [aliasRecord.declaredVersion isEqualToString:@"1.2.7"] &&
+            [aliasRecord.assetKey isEqualToString:
+                aliasIdentity.canonicalDownloadURL] &&
+            [aliasRecord.actualVersion isEqualToString:@"1.1.5"] &&
+            [aliasRecord.actualBuild isEqualToString:@"42"],
+            @"archive record parses alias metadata");
+        LCUpdaterArchiveIdentity *bareIdentity =
+            LCIdentity(@"AliasApp", @"com.example.alias", @"1.2.7 (7)",
+                       @"https://github.com/Owner/Repo",
+                       @"https://github.com/Owner/Repo/releases/download/v1.2.7/App-A.ipa",
+                       @"https");
+        failures += LCCheck(
+            [bareIdentity.slotFileName
+                isEqualToString:aliasIdentity.slotFileName] &&
+            [store lookupReusableArchiveForIdentity:bareIdentity
+                                       expectedSize:nil
+                                     expectedSHA256:nil].status ==
+                LCUpdaterArchiveStoreLookupReusable,
+            @"alias metadata does not change slot identity or reuse");
+        // Malformed optional alias fields drop, record survives.
+        NSMutableDictionary *malformed =
+            [aliasEntry mutableCopy];
+        malformed[@"sourceKey"] = @42;
+        malformed[@"declaredVersion"] = @42;
+        malformed[@"assetKey"] = @42;
+        malformed[@"actualVersion"] = @42;
+        malformed[@"actualBuild"] = @42;
+        LCUpdaterArchiveRecord *malformedRecord =
+            LCUpdaterArchiveRecordFromDictionary(malformed);
+        failures += LCCheck(
+            malformedRecord && !malformedRecord.sourceKey &&
+            !malformedRecord.declaredVersion &&
+            !malformedRecord.assetKey &&
+            !malformedRecord.actualVersion &&
+            !malformedRecord.actualBuild,
+            @"malformed alias metadata drops without invalidating record");
+    }
+    // Legacy archives: source key derives from canonical source.
+    failures += LCCheck(
+        [LCUpdaterSourceKeyFromCanonicalSourceURL(
+             @"https://github.com/Owner/Repo")
+            isEqualToString:@"gh:owner/repo"] &&
+        [LCUpdaterSourceKeyFromCanonicalSourceURL(
+             @"https://example.com/apps.json")
+            isEqualToString:@"https://example.com/apps.json"] &&
+        LCUpdaterSourceKeyFromCanonicalSourceURL(nil) == nil &&
+        LCUpdaterSourceKeyFromCanonicalSourceURL(@"") == nil,
+        @"legacy source key derives from canonical source URL");
+    // Only exactly /owner/repo is a GitHub source: a JSON file
+    // hosted under a repo path keeps its URL identity.
+    failures += LCCheck(
+        [LCUpdaterSourceKeyFromCanonicalSourceURL(
+             @"https://github.com/Owner/Repo/apps.json")
+            isEqualToString:
+                @"https://github.com/Owner/Repo/apps.json"] &&
+        [LCUpdaterSourceKeyFromCanonicalSourceURL(
+             @"https://github.com/Owner/Repo/releases")
+            isEqualToString:
+                @"https://github.com/Owner/Repo/releases"] &&
+        [LCUpdaterSourceKeyFromCanonicalSourceURL(
+             @"https://github.com/Owner/Repo/")
+            isEqualToString:@"gh:owner/repo"],
+        @"github JSON URL does not derive gh:owner/repo");
+
+    failures += LCCheck(
+        [LCUpdaterCanonicalArchiveURLStringFromString(
+             @"https://example.com/a%2Bb.ipa")
+            isEqualToString:
+                LCUpdaterCanonicalArchiveURLStringFromString(
+                    @"https://example.com/a+b.ipa")] &&
+        ![LCUpdaterCanonicalArchiveURLStringFromString(
+              @"https://example.com/a%2Fb.ipa")
+             isEqualToString:
+                 LCUpdaterCanonicalArchiveURLStringFromString(
+                     @"https://example.com/a/b.ipa")] &&
+        [LCUpdaterCanonicalArchiveURLStringFromString(
+             @"https://example.com/a.ipa?x=%7E")
+            isEqualToString:
+                LCUpdaterCanonicalArchiveURLStringFromString(
+                    @"https://example.com/a.ipa?x=~")],
+        @"canonical URL percent-encoding equivalence");
+
+    // Binding write cap: manual bindings outrank auto
+    // ones (manual carries no boundAt), newest auto next.
+    {
+        NSMutableDictionary *many =
+            [NSMutableDictionary dictionary];
+        for (NSUInteger i = 0; i < 1005; i++) {
+            many[[NSString stringWithFormat:
+                @"com.example.auto%04lu", (unsigned long)i]] =
+                @{@"kind": @"github", @"repo": @"o/r",
+                  @"auto": @YES, @"boundAt": @(1000 + i)};
+        }
+        many[@"com.example.manual"] =
+            @{@"kind": @"github", @"repo": @"o/r"};
+        NSDictionary *capped =
+            LCUpdaterSanitizedAppBindings(many);
+        failures += LCCheck(
+            capped.count == 1000 &&
+                capped[@"com.example.manual"] &&
+                capped[@"com.example.auto1004"] &&
+                !capped[@"com.example.auto0000"],
+            @"binding cap keeps manual then newest auto");
+    }
+    // Commit refuses a planted symlink at the destination
+    // slot and leaves it untouched.
+    {
+        LCUpdaterArchiveIdentity *identity =
+            LCIdentity(@"Symlink", @"com.example.symlink",
+                       @"1.0", @"https://alpha.example/apps.json",
+                       @"https://cdn.example/symlink.ipa",
+                       @"https");
+        NSString *slotPath = [archiveDir
+            stringByAppendingPathComponent:identity.slotFileName];
+        NSString *targetPath = [archiveDir
+            stringByAppendingPathComponent:@"symlink-target"];
+        LCWriteData(targetPath, @"TARGET");
+        [[NSFileManager defaultManager]
+            createSymbolicLinkAtPath:slotPath
+                 withDestinationPath:targetPath error:nil];
+        NSString *staged = [archiveDir
+            stringByAppendingPathComponent:@"symlink.part"];
+        LCWriteData(staged, @"STAGED");
+        NSError *symlinkError = nil;
+        failures += LCCheck(
+            ![store commitStagedFileAtPath:staged
+                                  identity:identity
+                              declaredSize:nil
+                            declaredSHA256:nil
+                                  finalURL:nil
+                                     error:&symlinkError] &&
+                [LCReadText(targetPath)
+                    isEqualToString:@"TARGET"] &&
+                [LCReadText(staged)
+                    isEqualToString:@"STAGED"],
+            @"commit refuses planted symlink destination");
+        [[NSFileManager defaultManager]
+            removeItemAtPath:slotPath error:nil];
+        // Same commit succeeds once the slot is clear, and
+        // the published file is the staged bytes.
+        NSURL *committedURL = nil;
+        failures += LCCheck(
+            [store commitStagedFileAtPath:staged
+                                 identity:identity
+                             declaredSize:nil
+                           declaredSHA256:nil
+                                 finalURL:&committedURL
+                                    error:nil] &&
+                [LCReadText(committedURL.path)
+                    isEqualToString:@"STAGED"],
+            @"commit publishes staged bytes after slot clears");
+    }
+    // Archive index write cap keeps the newest 2000.
+    {
+        NSMutableArray *seed = [NSMutableArray array];
+        for (NSUInteger i = 0; i < 2005; i++) {
+            [seed addObject:@{
+                @"file": [NSString stringWithFormat:
+                    @"cap%04lu.ipa", (unsigned long)i]}];
+        }
+        [storage setObject:seed forKey:indexKey];
+        [store putIndexEntry:@{@"file": @"cap2005.ipa"}];
+        NSArray *entries = [store indexEntries];
+        failures += LCCheck(
+            entries.count == 2000 &&
+                [entries.lastObject[@"file"]
+                    isEqualToString:@"cap2005.ipa"],
+            @"archive index capped at newest 2000");
+    }
 
     [[NSFileManager defaultManager] removeItemAtPath:archiveDir error:nil];
     [[NSFileManager defaultManager] removeItemAtPath:outsidePath error:nil];

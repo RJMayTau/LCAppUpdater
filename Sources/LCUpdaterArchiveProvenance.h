@@ -20,6 +20,15 @@ LCUpdaterCanonicalArchiveURLStringFromString(NSString * _Nullable string);
 /// lowercase `gh:owner/repo`; JSON keys are canonical URL strings.
 FOUNDATION_EXPORT NSString * _Nullable LCUpdaterGitHubSourceKey(NSString * _Nullable fullName);
 FOUNDATION_EXPORT NSString * _Nullable LCUpdaterNormalizedSourceKey(NSString * _Nullable sourceKey);
+/// Source key derived from an archive record's canonical source
+/// URL, for archives committed before the index persisted
+/// sourceKey: a source URL of exactly github.com/owner/repo is
+/// the GitHub key gh:owner/repo, any other canonical source URL
+/// (including a JSON file hosted under a repo path) already is
+/// the JSON source key. Nil when nothing usable is recorded.
+FOUNDATION_EXPORT NSString * _Nullable
+LCUpdaterSourceKeyFromCanonicalSourceURL(
+    NSString * _Nullable canonicalSourceURL);
 /// Declared metadata is advisory. Only a positive integral size and a valid
 /// 64-hex SHA-256 survive normalization; anything else is dropped.
 FOUNDATION_EXPORT NSNumber * _Nullable LCUpdaterNormalizedDeclaredSize(id _Nullable value);
@@ -81,6 +90,23 @@ typedef NS_ENUM(NSInteger, LCUpdaterArchiveProvenanceMatch) {
 @property (nonatomic, copy) NSString *canonicalDownloadURL;
 /// Archive download scheme decision ("http", "https", or "file").
 @property (nonatomic, copy) NSString *downloadScheme;
+/// Alias-recording metadata carried into the index record at
+/// commit (source key, source-declared version/build, asset
+/// identity = canonical download URL). Deliberately NOT part of
+/// the provenance digest/slot or record comparison: adding it
+/// must never orphan archives committed without it.
+@property (nonatomic, copy, nullable) NSString *sourceKey;
+@property (nonatomic, copy, nullable) NSString *declaredVersion;
+@property (nonatomic, copy, nullable) NSString *declaredBuild;
+@property (nonatomic, copy, nullable) NSString *assetKey;
+/// The IPA's actual internal identity, read from the staged
+/// package at commit. Backup/rollback selection must compare
+/// the installed app against this, never the declared tag
+/// (#32: tag 1.2.7, internal 1.1.5). Like the alias metadata,
+/// deliberately NOT part of the provenance digest/slot.
+@property (nonatomic, copy, nullable) NSString *actualBundleIdentifier;
+@property (nonatomic, copy, nullable) NSString *actualVersion;
+@property (nonatomic, copy, nullable) NSString *actualBuild;
 @property (nonatomic, readonly) BOOL isValid;
 + (nullable instancetype)identityWithAppName:(NSString *)appName
                             bundleIdentifier:(nullable NSString *)bundleIdentifier
@@ -107,6 +133,20 @@ typedef NS_ENUM(NSInteger, LCUpdaterArchiveProvenanceMatch) {
 @property (nonatomic, copy, nullable) NSString *declaredSHA256;
 @property (nonatomic, strong, nullable) NSNumber *actualSize;
 @property (nonatomic, copy, nullable) NSString *actualSHA256;
+/// Alias-recording metadata (see identity): persisted so a
+/// Downloads reinstall can record the release alias. Optional
+/// in the index; legacy records without it still parse/reuse.
+@property (nonatomic, copy, nullable) NSString *sourceKey;
+@property (nonatomic, copy, nullable) NSString *declaredVersion;
+@property (nonatomic, copy, nullable) NSString *declaredBuild;
+@property (nonatomic, copy, nullable) NSString *assetKey;
+/// Actual internal identity (see identity): persisted so
+/// backup/rollback selection compares actual versions.
+/// Optional; legacy records without it still parse/reuse and
+/// selection falls back to reading the package.
+@property (nonatomic, copy, nullable) NSString *actualBundleIdentifier;
+@property (nonatomic, copy, nullable) NSString *actualVersion;
+@property (nonatomic, copy, nullable) NSString *actualBuild;
 - (NSDictionary *)dictionaryValue;
 @end
 

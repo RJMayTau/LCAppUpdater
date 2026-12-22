@@ -2,6 +2,7 @@
 // Copyright (c) 2026 LCAppUpdater contributors. MIT License.
 
 #import "LCUpdaterArchivePolicy.h"
+#import "LCUpdaterVersionOrder.h"
 #import <dirent.h>
 #import <errno.h>
 #import <fcntl.h>
@@ -32,6 +33,79 @@ BOOL LCUpdaterConfigNumberIsValid(id stored) {
         return NO;
     }
     return isfinite([(NSNumber *)stored doubleValue]);
+}
+
+NSNumber *LCUpdaterConfigNormalizedBool(id value) {
+    if (![value isKindOfClass:[NSNumber class]]) {
+        return nil;
+    }
+    if (CFGetTypeID((__bridge CFTypeRef)value) == CFBooleanGetTypeID()) {
+        return @([(NSNumber *)value boolValue]);
+    }
+    double number = [(NSNumber *)value doubleValue];
+    if (number == 0.0) {
+        return @NO;
+    }
+    if (number == 1.0) {
+        return @YES;
+    }
+    return nil;
+}
+
+BOOL LCUpdaterPersistedBoolIsTrue(id value) {
+    return [value isKindOfClass:[NSNumber class]] &&
+        CFGetTypeID((__bridge CFTypeRef)value) ==
+            CFBooleanGetTypeID() &&
+        [(NSNumber *)value boolValue];
+}
+
+static BOOL LCUpdaterConfigCollectionExceedsCaps(
+    id value, NSUInteger depth, NSUInteger *total) {
+    NSUInteger count = 0;
+    NSArray *children = nil;
+    if ([value isKindOfClass:[NSDictionary class]]) {
+        count = [(NSDictionary *)value count];
+        children = [(NSDictionary *)value allValues];
+    } else if ([value isKindOfClass:[NSArray class]]) {
+        count = [(NSArray *)value count];
+        children = (NSArray *)value;
+    } else {
+        return NO;
+    }
+    if (count > 2000) {
+        return YES;
+    }
+    *total += count;
+    if (*total > 20000) {
+        return YES;
+    }
+    if (depth >= 6) {
+        // Deeper nesting than any whitelisted shape: the
+        // byte cap already bounds it, and the sanitizers
+        // drop unknown structure; do not recurse forever
+        // on a crafted document.
+        return NO;
+    }
+    for (id child in children) {
+        if (LCUpdaterConfigCollectionExceedsCaps(
+                child, depth + 1, total)) {
+            return YES;
+        }
+    }
+    return NO;
+}
+
+BOOL LCUpdaterConfigBackupExceedsCaps(
+    NSUInteger byteCount, NSDictionary *preferences) {
+    if (byteCount > 16 * 1024 * 1024) {
+        return YES;
+    }
+    if (![preferences isKindOfClass:[NSDictionary class]]) {
+        return NO;
+    }
+    NSUInteger total = 0;
+    return LCUpdaterConfigCollectionExceedsCaps(
+        preferences, 0, &total);
 }
 
 NSUInteger LCUpdaterNormalizeAppArchiveKeepCount(id stored) {
@@ -646,6 +720,23 @@ NSArray<LCUpdaterArchivePlanEntry *> *LCUpdaterPlanArchivePruning(
 }
 @end
 
+NSString *LCUpdaterInstalledVersionWithBuildFallback(
+    NSString *shortVersion, NSString *buildVersion) {
+    for (NSString *candidate in
+         @[shortVersion ?: @"", buildVersion ?: @""]) {
+        if (![candidate isKindOfClass:[NSString class]]) {
+            continue;
+        }
+        NSString *trimmed = [candidate
+            stringByTrimmingCharactersInSet:
+                [NSCharacterSet whitespaceAndNewlineCharacterSet]];
+        if (trimmed.length) {
+            return trimmed;
+        }
+    }
+    return nil;
+}
+
 static NSString *LCUpdaterCleanVersionString(NSString *version,
                                              NSString **outBuild) {
     if (outBuild) { *outBuild = nil; }
@@ -688,7 +779,7 @@ BOOL LCUpdaterMarkerMatchesTargetVersion(NSString *targetVersion,
     NSString *targetClean =
         LCUpdaterCleanVersionString(targetVersion, &suffixBuild);
     if (!targetClean.length) {
-        return YES; // legacy handoff: no recorded target
+        return NO; // no actual target recorded: fail closed
     }
     NSString *installedClean =
         LCUpdaterCleanVersionString(installedVersion, NULL);
@@ -722,7 +813,8 @@ static BOOL LCUpdaterInstallHandoffMatches(
     NSArray<LCUpdaterInstalledAppMarker *> *markers,
     BOOL requireSuccess,
     NSString *targetVersion,
-    NSString *targetBuild) {
+    NSString *targetBuild,
+    BOOL requireVersionMatch) {
     expectedBundleIdentifier =
         LCUpdaterTrimmedBundleID(expectedBundleIdentifier);
     if (!handoffDate || expectedBundleIdentifier.length == 0) {
@@ -736,11 +828,22 @@ static BOOL LCUpdaterInstallHandoffMatches(
                 caseInsensitiveCompare:expectedBundleIdentifier] != NSOrderedSame) {
             continue;
         }
+        // Strict actual-version/build equality is required for
+        // finish/auto-delete/backup attribution: the handoff
+        // target is the IPA's internal version recorded at
+        // handoff time, so a declared-tag mismatch (#32) still
+        // matches its own install, while an unrelated install of
+        // the same bundle (cancelled handoff, other route) can
+        // never delete this archive or release its backup.
+        // Success additionally needs the marker's succeeded flag
+        // (valid main executable); signing failure leaves it
+        // unset. Uniqueness is enforced by callers that delete.
         if ([marker.installationDate compare:handoffDate] != NSOrderedAscending &&
             (!requireSuccess || marker.installationSucceeded) &&
-            LCUpdaterMarkerMatchesTargetVersion(
+            (!requireVersionMatch ||
+             LCUpdaterMarkerMatchesTargetVersion(
                 targetVersion, targetBuild,
-                marker.installedVersion, marker.installedBuild)) {
+                marker.installedVersion, marker.installedBuild))) {
             return YES;
         }
     }
@@ -751,14 +854,14 @@ BOOL LCUpdaterInstallHandoffFinished(
     NSString *expectedBundleIdentifier,
     NSDate *handoffDate,
     NSArray<LCUpdaterInstalledAppMarker *> *markers) {
-    return LCUpdaterInstallHandoffMatches(expectedBundleIdentifier, handoffDate, markers, NO, nil, nil);
+    return LCUpdaterInstallHandoffMatches(expectedBundleIdentifier, handoffDate, markers, NO, nil, nil, NO);
 }
 
 BOOL LCUpdaterInstallHandoffSucceeded(
     NSString *expectedBundleIdentifier,
     NSDate *handoffDate,
     NSArray<LCUpdaterInstalledAppMarker *> *markers) {
-    return LCUpdaterInstallHandoffMatches(expectedBundleIdentifier, handoffDate, markers, YES, nil, nil);
+    return LCUpdaterInstallHandoffMatches(expectedBundleIdentifier, handoffDate, markers, YES, nil, nil, NO);
 }
 
 NSString *LCUpdaterObservedInstalledBundleIdentifier(id infoBundleIdentifier,
@@ -793,7 +896,7 @@ BOOL LCUpdaterInstalledBundleIsUsable(
 }
 @end
 
-BOOL LCUpdaterParseInstallHandoffRecordEx(
+BOOL LCUpdaterParseInstallHandoffRecordEx2(
     id record,
     NSString *archiveDirectory,
     NSString **outPath,
@@ -802,10 +905,18 @@ BOOL LCUpdaterParseInstallHandoffRecordEx(
     NSString **outTargetVersion,
     NSString **outTargetBuild,
     NSString **outBackupFile,
-    NSString **outBackupDesignation) {
+    NSString **outBackupDesignation,
+    NSString **outDeclaredVersion,
+    NSString **outDeclaredBuild,
+    NSString **outSourceKey,
+    NSString **outAssetKey) {
     if (outPath) {
         *outPath = nil;
     }
+    if (outDeclaredVersion) { *outDeclaredVersion = nil; }
+    if (outDeclaredBuild) { *outDeclaredBuild = nil; }
+    if (outSourceKey) { *outSourceKey = nil; }
+    if (outAssetKey) { *outAssetKey = nil; }
     if (outBundleIdentifier) {
         *outBundleIdentifier = nil;
     }
@@ -870,13 +981,22 @@ BOOL LCUpdaterParseInstallHandoffRecordEx(
     // individually, never trusted and never fatal to the record.
     NSString *optionalKeys[] = {
         @"targetVersion", @"targetBuild", @"backupFile",
-        @"backupDesignation",
+        @"backupDesignation", @"declaredVersion", @"declaredBuild",
+        @"sourceKey", @"assetKey",
     };
     NSString *__autoreleasing *optionalOuts[] = {
         outTargetVersion, outTargetBuild, outBackupFile,
-        outBackupDesignation,
+        outBackupDesignation, outDeclaredVersion, outDeclaredBuild,
+        outSourceKey, outAssetKey,
     };
-    BOOL optionalFileNameOnly[] = { NO, NO, YES, NO };
+    BOOL optionalFileNameOnly[] = {
+        NO, NO, YES, NO, NO, NO, NO, NO
+    };
+    // Source/asset keys are canonical URLs and can run long;
+    // the short fields keep the tighter bound.
+    NSUInteger optionalMaxLength[] = {
+        512, 512, 512, 512, 512, 512, 2048, 2048
+    };
     for (NSUInteger i = 0;
          i < sizeof(optionalKeys) / sizeof(optionalKeys[0]); i++) {
         if (!optionalOuts[i]) {
@@ -885,7 +1005,7 @@ BOOL LCUpdaterParseInstallHandoffRecordEx(
         id value = dict[optionalKeys[i]];
         if ([value isKindOfClass:[NSString class]] &&
             [(NSString *)value length] > 0 &&
-            [(NSString *)value length] <= 512 &&
+            [(NSString *)value length] <= optionalMaxLength[i] &&
             (!optionalFileNameOnly[i] ||
              [(NSString *)value rangeOfString:@"/"].location ==
                  NSNotFound)) {
@@ -893,6 +1013,23 @@ BOOL LCUpdaterParseInstallHandoffRecordEx(
         }
     }
     return YES;
+}
+
+BOOL LCUpdaterParseInstallHandoffRecordEx(
+    id record,
+    NSString *archiveDirectory,
+    NSString **outPath,
+    NSString **outBundleIdentifier,
+    NSDate **outHandoffDate,
+    NSString **outTargetVersion,
+    NSString **outTargetBuild,
+    NSString **outBackupFile,
+    NSString **outBackupDesignation) {
+    return LCUpdaterParseInstallHandoffRecordEx2(
+        record, archiveDirectory, outPath, outBundleIdentifier,
+        outHandoffDate, outTargetVersion, outTargetBuild,
+        outBackupFile, outBackupDesignation, NULL, NULL, NULL,
+        NULL);
 }
 
 BOOL LCUpdaterParseInstallHandoffRecord(
@@ -924,6 +1061,22 @@ LCUpdaterPendingHandoffsByBundle(NSArray<LCUpdaterPendingHandoffSummary *> *pend
     return groups;
 }
 
+static BOOL LCUpdaterMarkerBundleMatches(
+    LCUpdaterInstalledAppMarker *marker, NSString *bundleIdentifier) {
+    NSString *expected = LCUpdaterTrimmedBundleID(bundleIdentifier);
+    NSString *observed =
+        LCUpdaterTrimmedBundleID(marker.bundleIdentifier);
+    NSString *alternate =
+        LCUpdaterTrimmedBundleID(marker.alternateBundleIdentifier);
+    return expected.length > 0 &&
+        ((observed.length > 0 &&
+          [observed caseInsensitiveCompare:expected] ==
+              NSOrderedSame) ||
+         (alternate.length > 0 &&
+          [alternate caseInsensitiveCompare:expected] ==
+              NSOrderedSame));
+}
+
 NSSet<NSString *> *LCUpdaterFinishedHandoffPaths(
     NSArray<LCUpdaterPendingHandoffSummary *> *pending,
     NSArray<LCUpdaterInstalledAppMarker *> *markers) {
@@ -932,7 +1085,7 @@ NSSet<NSString *> *LCUpdaterFinishedHandoffPaths(
         LCUpdaterPendingHandoffsByBundle(pending);
     for (NSArray<LCUpdaterPendingHandoffSummary *> *group in groups.allValues) {
         for (LCUpdaterPendingHandoffSummary *summary in group) {
-            if (LCUpdaterInstallHandoffMatches(summary.bundleIdentifier, summary.handoffDate, markers, NO, summary.targetVersion, summary.targetBuild)) {
+            if (LCUpdaterInstallHandoffMatches(summary.bundleIdentifier, summary.handoffDate, markers, NO, summary.targetVersion, summary.targetBuild, YES)) {
                 [paths addObject:summary.path];
             }
         }
@@ -944,26 +1097,183 @@ NSSet<NSString *> *LCUpdaterAutoDeleteHandoffPaths(
     NSArray<LCUpdaterPendingHandoffSummary *> *pending,
     NSArray<LCUpdaterInstalledAppMarker *> *markers) {
     NSMutableSet<NSString *> *paths = [NSMutableSet set];
-    for (LCUpdaterPendingHandoffSummary *summary in pending) {
-        if (summary.path.length > 0 && summary.bundleIdentifier.length == 0 && summary.handoffDate) {
-            // A bundle-less pending handoff cannot be attributed to an app.
-            // Until it expires or finishes, every identified handoff is
-            // ambiguous and must be retained for manual deletion/retry.
-            return [paths copy];
-        }
-    }
-    NSDictionary<NSString *, NSArray<LCUpdaterPendingHandoffSummary *> *> *groups =
-        LCUpdaterPendingHandoffsByBundle(pending);
-    for (NSArray<LCUpdaterPendingHandoffSummary *> *group in groups.allValues) {
-        if (group.count != 1) {
+    for (LCUpdaterPendingHandoffSummary *summary in pending ?: @[]) {
+        if (summary.path.length == 0 ||
+            summary.bundleIdentifier.length == 0 ||
+            !summary.handoffDate) {
             continue;
         }
-        LCUpdaterPendingHandoffSummary *summary = group.firstObject;
-        if (LCUpdaterInstallHandoffMatches(summary.bundleIdentifier, summary.handoffDate, markers, YES, summary.targetVersion, summary.targetBuild)) {
-            [paths addObject:summary.path];
+        // Every marker that proves this handoff: succeeded,
+        // exact actual target, installed at or after the
+        // handoff. Any ONE proof no blocker could have produced
+        // makes the handoff eligible. A blocker is another
+        // same-bundle (case-insensitive) handoff, or a
+        // bundle-less one that could belong to any bundle,
+        // handed off at or before that marker: a blocker handed
+        // off after the marker cannot have produced it, so a
+        // later (e.g. backup-linked, undecayed) handoff never
+        // deadlocks a confirmation that predates it.
+        for (LCUpdaterInstalledAppMarker *proof in markers ?: @[]) {
+            if (!proof.installationSucceeded ||
+                !proof.installationDate ||
+                [proof.installationDate
+                    compare:summary.handoffDate] ==
+                    NSOrderedAscending ||
+                !LCUpdaterMarkerBundleMatches(
+                    proof, summary.bundleIdentifier) ||
+                !LCUpdaterMarkerMatchesTargetVersion(
+                    summary.targetVersion, summary.targetBuild,
+                    proof.installedVersion,
+                    proof.installedBuild)) {
+                continue;
+            }
+            BOOL blocked = NO;
+            for (LCUpdaterPendingHandoffSummary *other in pending) {
+                if (other == summary ||
+                    other.path.length == 0 ||
+                    !other.handoffDate ||
+                    [other.handoffDate
+                        compare:proof.installationDate] ==
+                        NSOrderedDescending) {
+                    continue;
+                }
+                if (other.bundleIdentifier.length == 0 ||
+                    [other.bundleIdentifier
+                        caseInsensitiveCompare:
+                            summary.bundleIdentifier] ==
+                        NSOrderedSame) {
+                    // A blocker whose recorded actual target is
+                    // known and does not match this proof marker
+                    // cannot have produced it (a different
+                    // version/build IPA), so it does not block:
+                    // a cancelled different-version handoff —
+                    // retained indefinitely while backup-linked —
+                    // must not deadlock keep-0 cleanup of the
+                    // version that did install. An unknown
+                    // target still blocks (fail closed), as in
+                    // the alias/backup ambiguity rules.
+                    if (other.targetVersion.length > 0 &&
+                        !LCUpdaterMarkerMatchesTargetVersion(
+                            other.targetVersion, other.targetBuild,
+                            proof.installedVersion,
+                            proof.installedBuild)) {
+                        continue;
+                    }
+                    // Co-proven retained blocker: itself finished
+                    // and proven by this same marker, so both
+                    // archives are copies of the installed
+                    // version and keep 0 deletes both instead of
+                    // each blocking the other past grace.
+                    if (other.ambiguousFinished &&
+                        LCUpdaterMarkerBundleMatches(
+                            proof, other.bundleIdentifier) &&
+                        LCUpdaterMarkerMatchesTargetVersion(
+                            other.targetVersion, other.targetBuild,
+                            proof.installedVersion,
+                            proof.installedBuild)) {
+                        continue;
+                    }
+                    blocked = YES;
+                    break;
+                }
+            }
+            if (!blocked) {
+                [paths addObject:summary.path];
+                break;
+            }
         }
     }
     return [paths copy];
+}
+
+NSDate *LCUpdaterEarliestProvenMarkerDate(
+    NSString *bundleIdentifier,
+    NSString *targetVersion,
+    NSString *targetBuild,
+    NSDate *notBefore,
+    NSArray<LCUpdaterInstalledAppMarker *> *markers) {
+    NSDate *earliest = nil;
+    for (LCUpdaterInstalledAppMarker *marker in markers ?: @[]) {
+        if (!marker.installationSucceeded ||
+            !marker.installationDate ||
+            (notBefore &&
+             [marker.installationDate compare:notBefore] ==
+                 NSOrderedAscending) ||
+            !LCUpdaterMarkerBundleMatches(
+                marker, bundleIdentifier) ||
+            !LCUpdaterMarkerMatchesTargetVersion(
+                targetVersion, targetBuild,
+                marker.installedVersion, marker.installedBuild)) {
+            continue;
+        }
+        if (!earliest ||
+            [marker.installationDate compare:earliest] ==
+                NSOrderedAscending) {
+            earliest = marker.installationDate;
+        }
+    }
+    return earliest;
+}
+
+BOOL LCUpdaterHandoffCreatesBackupAmbiguity(
+    LCUpdaterPendingHandoffSummary *summary,
+    NSString *backupBundleIdentifier,
+    NSString *recordTargetVersion,
+    NSString *recordTargetBuild,
+    BOOL targetIsActual,
+    NSDate *proofMarkerDate,
+    BOOL summaryIsLinkedFlow,
+    BOOL summaryBackupLinked) {
+    if (!summary || !summary.handoffDate || summaryIsLinkedFlow) {
+        return NO;
+    }
+    if (proofMarkerDate &&
+        [summary.handoffDate compare:proofMarkerDate] ==
+            NSOrderedDescending) {
+        // Handed off after the marker that proves this record's
+        // install: it cannot have produced that marker, however
+        // long its own (backup-linked) retention lasts.
+        return NO;
+    }
+    if (summary.bundleIdentifier.length == 0) {
+        // Unidentified: could belong to any bundle, unless it is
+        // itself a flagged backup's handoff.
+        return !summaryBackupLinked;
+    }
+    NSString *backupBundle =
+        LCUpdaterTrimmedBundleID(backupBundleIdentifier);
+    if (backupBundle.length == 0 ||
+        [summary.bundleIdentifier
+            caseInsensitiveCompare:backupBundle] !=
+            NSOrderedSame) {
+        return NO;
+    }
+    // A sibling flow to a different target version/build does
+    // not block this record; an unknown target on either side,
+    // or a record target that is only the declared tag, could
+    // still be this install.
+    return !targetIsActual ||
+        summary.targetVersion.length == 0 ||
+        recordTargetVersion.length == 0 ||
+        ([summary.targetVersion
+             caseInsensitiveCompare:recordTargetVersion] ==
+             NSOrderedSame &&
+         (summary.targetBuild.length == 0 ||
+          recordTargetBuild.length == 0 ||
+          [summary.targetBuild
+              isEqualToString:recordTargetBuild]));
+}
+
+/// Age of a handoff record with its start clamped to now:
+/// a future handoffDate (clock skew / restored backup) counts
+/// as just handed off (age 0), never as a negative age that
+/// satisfies every "< limit" test even at a zero limit, and
+/// never as expired outright.
+static NSTimeInterval LCUpdaterHandoffClampedAge(
+    NSDate *handoffDate, NSDate *now) {
+    NSDate *start = [handoffDate compare:now] ==
+            NSOrderedDescending ? now : handoffDate;
+    return [now timeIntervalSinceDate:start];
 }
 
 BOOL LCUpdaterHandoffCountsForAmbiguity(
@@ -975,10 +1285,8 @@ BOOL LCUpdaterHandoffCountsForAmbiguity(
     if (!handoffDate || !now) {
         return NO;
     }
-    NSTimeInterval age = [now timeIntervalSinceDate:handoffDate];
-    if (age < 0) {
-        age = 0;
-    }
+    NSTimeInterval age =
+        LCUpdaterHandoffClampedAge(handoffDate, now);
     BOOL identified =
         LCUpdaterTrimmedBundleID(bundleIdentifier).length > 0;
     NSTimeInterval limit = protectionInterval +
@@ -1000,11 +1308,632 @@ NSSet<NSString *> *LCUpdaterHandoffPathsProvenInstalledByMarkers(
         if (LCUpdaterInstallHandoffMatches(
                 summary.bundleIdentifier, summary.handoffDate,
                 markers, YES, summary.targetVersion,
-                summary.targetBuild)) {
+                summary.targetBuild, YES)) {
             [paths addObject:summary.path];
         }
     }
     return [paths copy];
+}
+
+static NSSet<NSString *> *LCUpdaterUniquelyProvenPathsGroupedBy(
+    NSArray<LCUpdaterPendingHandoffSummary *> *pending,
+    NSArray<LCUpdaterInstalledAppMarker *> *markers,
+    NSTimeInterval maxInstallDelay,
+    BOOL groupBySourceKey) {
+    NSMutableSet<NSString *> *eligible = [NSMutableSet set];
+    if (maxInstallDelay < 0) {
+        return [eligible copy];
+    }
+    for (LCUpdaterPendingHandoffSummary *summary in pending ?: @[]) {
+        if (summary.path.length == 0 ||
+            summary.bundleIdentifier.length == 0 ||
+            !summary.handoffDate ||
+            summary.targetVersion.length == 0 ||
+            (groupBySourceKey ? summary.sourceKey.length == 0
+                              : summary.aliasKey.length == 0)) {
+            continue;
+        }
+        // Every marker that proves this handoff's origin:
+        // finished (installationDate written; dontSign /
+        // signing-failed installs still came from this
+        // source, and alias/bind attribution is about origin,
+        // not usability — backup release and auto-delete
+        // keep their own succeeded-marker gates), exact
+        // actual target, inside the attribution window. Any ONE unambiguous proof makes the handoff
+        // eligible — an earlier proof that another handoff
+        // could also have produced must not block a later proof
+        // only this handoff can explain (e.g. two installs of
+        // the same version, the second after the other
+        // handoff's window closed).
+        for (LCUpdaterInstalledAppMarker *proof in markers ?: @[]) {
+            if (!proof.installationDate ||
+                !LCUpdaterMarkerBundleMatches(
+                    proof, summary.bundleIdentifier)) {
+                continue;
+            }
+            NSTimeInterval delay =
+                [proof.installationDate
+                    timeIntervalSinceDate:summary.handoffDate];
+            if (delay < 0 || delay > maxInstallDelay) {
+                continue;
+            }
+            if (!LCUpdaterMarkerMatchesTargetVersion(
+                    summary.targetVersion, summary.targetBuild,
+                    proof.installedVersion,
+                    proof.installedBuild)) {
+                continue;
+            }
+            // Uniqueness for this proof: any other handoff that
+            // could have produced this marker blocks recording
+            // unless it attributes to the identical alias key.
+            BOOL ambiguous = NO;
+            for (LCUpdaterPendingHandoffSummary *other in pending) {
+                if (other == summary || !other.handoffDate) {
+                    continue;
+                }
+                NSTimeInterval otherDelay =
+                    [proof.installationDate
+                        timeIntervalSinceDate:other.handoffDate];
+                if (otherDelay < 0 ||
+                    otherDelay > maxInstallDelay) {
+                    continue;
+                }
+                if (other.bundleIdentifier.length > 0 &&
+                    !LCUpdaterMarkerBundleMatches(
+                        proof, other.bundleIdentifier)) {
+                    continue;
+                }
+                BOOL couldProduce =
+                    other.targetVersion.length == 0 ||
+                    LCUpdaterMarkerMatchesTargetVersion(
+                        other.targetVersion, other.targetBuild,
+                        proof.installedVersion,
+                        proof.installedBuild);
+                if (!couldProduce) {
+                    continue;
+                }
+                NSString *otherKey = groupBySourceKey
+                    ? other.sourceKey : other.aliasKey;
+                NSString *summaryKey = groupBySourceKey
+                    ? summary.sourceKey : summary.aliasKey;
+                if (![otherKey isEqualToString:summaryKey]) {
+                    ambiguous = YES;
+                    break;
+                }
+            }
+            if (!ambiguous) {
+                [eligible addObject:summary.path];
+                break;
+            }
+        }
+    }
+    return [eligible copy];
+}
+NSSet<NSString *> *LCUpdaterUniquelyProvenHandoffPaths(
+    NSArray<LCUpdaterPendingHandoffSummary *> *pending,
+    NSArray<LCUpdaterInstalledAppMarker *> *markers,
+    NSTimeInterval maxInstallDelay) {
+    return LCUpdaterUniquelyProvenPathsGroupedBy(
+        pending, markers, maxInstallDelay, NO);
+}
+NSSet<NSString *> *LCUpdaterUniquelyProvenSourceHandoffPaths(
+    NSArray<LCUpdaterPendingHandoffSummary *> *pending,
+    NSArray<LCUpdaterInstalledAppMarker *> *markers,
+    NSTimeInterval maxInstallDelay) {
+    return LCUpdaterUniquelyProvenPathsGroupedBy(
+        pending, markers, maxInstallDelay, YES);
+}
+
+/// YES only when `candidateVersion`/`candidateBuild` is known,
+/// comparable with the backup's actual version, and strictly
+/// newer than it. Unknown or incomparable versions fail closed:
+/// a rollback/reinstall of the backup version (equal), an older
+/// install, or an unversioned marker must never release (and,
+/// at keep 0, delete) the backup.
+static BOOL LCUpdaterVersionStrictlyNewerThanBackup(
+    NSString *candidateVersion, NSString *candidateBuild,
+    NSString *backupVersion, NSString *backupBuild) {
+    NSString *candidate = [candidateVersion
+        isKindOfClass:[NSString class]]
+        ? [candidateVersion stringByTrimmingCharactersInSet:
+              [NSCharacterSet whitespaceAndNewlineCharacterSet]]
+        : nil;
+    NSString *backup = [backupVersion isKindOfClass:[NSString class]]
+        ? [backupVersion stringByTrimmingCharactersInSet:
+              [NSCharacterSet whitespaceAndNewlineCharacterSet]]
+        : nil;
+    if (!candidate.length || !backup.length ||
+        !LCUpdaterVersionsAreComparable(backup, candidate)) {
+        return NO;
+    }
+    return LCUpdaterVersionIsOlder(backup, backupBuild,
+                                   candidate, candidateBuild);
+}
+
+BOOL LCUpdaterHandedInstallSupersededByMarkers(
+    NSString *bundleIdentifier,
+    NSDate *handoffDate,
+    NSString *targetVersion,
+    NSString *targetBuild,
+    BOOL targetIsActual,
+    NSString *backupVersion,
+    NSString *backupBuild,
+    NSArray<LCUpdaterInstalledAppMarker *> *markers,
+    NSArray<LCUpdaterPendingHandoffSummary *> *newerEvidence) {
+    if (!handoffDate ||
+        LCUpdaterTrimmedBundleID(bundleIdentifier).length == 0) {
+        return NO;
+    }
+    for (LCUpdaterInstalledAppMarker *marker in markers ?: @[]) {
+        if (!marker.installationSucceeded ||
+            !marker.installationDate ||
+            !LCUpdaterMarkerBundleMatches(marker, bundleIdentifier) ||
+            [marker.installationDate compare:handoffDate] !=
+                NSOrderedDescending) {
+            continue;
+        }
+        if (targetIsActual && targetVersion.length > 0 &&
+            !LCUpdaterMarkerMatchesTargetVersion(
+                targetVersion, targetBuild,
+                marker.installedVersion, marker.installedBuild) &&
+            LCUpdaterVersionStrictlyNewerThanBackup(
+                marker.installedVersion, marker.installedBuild,
+                backupVersion, backupBuild)) {
+            return YES;
+        }
+        for (LCUpdaterPendingHandoffSummary *evidence in
+             newerEvidence ?: @[]) {
+            if (!evidence.handoffDate ||
+                evidence.targetVersion.length == 0 ||
+                [evidence.handoffDate compare:handoffDate] !=
+                    NSOrderedDescending ||
+                !LCUpdaterMarkerBundleMatches(
+                    marker, evidence.bundleIdentifier) ||
+                [marker.installationDate
+                    compare:evidence.handoffDate] ==
+                    NSOrderedAscending) {
+                continue;
+            }
+            // Evidence for the SAME target as this record is
+            // that install confirming, never a later install
+            // superseding it: treating a co-proven same-target
+            // handoff as supersession dropped the first
+            // handoff (stranding its keep-0 archive) instead of
+            // letting both confirm and delete.
+            NSString *recordSuffixBuild = nil;
+            NSString *recordClean =
+                LCUpdaterCleanVersionString(targetVersion,
+                                            &recordSuffixBuild);
+            NSString *evidenceSuffixBuild = nil;
+            NSString *evidenceClean =
+                LCUpdaterCleanVersionString(
+                    evidence.targetVersion, &evidenceSuffixBuild);
+            NSString *recordBuild = [targetBuild
+                isKindOfClass:[NSString class]]
+                ? [targetBuild stringByTrimmingCharactersInSet:
+                      [NSCharacterSet
+                          whitespaceAndNewlineCharacterSet]]
+                : nil;
+            if (!recordBuild.length) {
+                recordBuild = recordSuffixBuild;
+            }
+            NSString *evidenceBuild = [evidence.targetBuild
+                isKindOfClass:[NSString class]]
+                ? [evidence.targetBuild
+                      stringByTrimmingCharactersInSet:
+                          [NSCharacterSet
+                              whitespaceAndNewlineCharacterSet]]
+                : nil;
+            if (!evidenceBuild.length) {
+                evidenceBuild = evidenceSuffixBuild;
+            }
+            BOOL sameTarget = recordClean.length &&
+                evidenceClean.length &&
+                [recordClean caseInsensitiveCompare:evidenceClean] ==
+                    NSOrderedSame &&
+                !(recordBuild.length && evidenceBuild.length &&
+                  ![recordBuild isEqualToString:evidenceBuild]);
+            if (sameTarget) {
+                continue;
+            }
+            if (LCUpdaterMarkerMatchesTargetVersion(
+                    evidence.targetVersion, evidence.targetBuild,
+                    marker.installedVersion,
+                    marker.installedBuild) &&
+                LCUpdaterVersionStrictlyNewerThanBackup(
+                    evidence.targetVersion, evidence.targetBuild,
+                    backupVersion, backupBuild)) {
+                return YES;
+            }
+        }
+    }
+    return NO;
+}
+
+BOOL LCUpdaterExpiredHandoffFallsThrough(
+    NSUInteger keepCount,
+    BOOL completed,
+    BOOL autoDeleteEligible) {
+    // A completed handoff always falls through so a deferred
+    // (busy) keep-0 delete retries — and a keep-count increase
+    // releases it — instead of stranding at expiry. An
+    // uncompleted keep-0 handoff falls through only when its
+    // success is confirmed and uniquely attributed.
+    return completed || (keepCount == 0 && autoDeleteEligible);
+}
+
+BOOL LCUpdaterHandoffFinalMarkerScanPending(
+    NSDate *handoffDate,
+    NSString *bundleIdentifier,
+    NSDate *now,
+    NSDate *lastMarkerScanDate,
+    NSTimeInterval attributionWindow,
+    BOOL eligible) {
+    if (!eligible || !handoffDate || !now ||
+        attributionWindow < 0 ||
+        LCUpdaterTrimmedBundleID(bundleIdentifier).length == 0) {
+        return NO;
+    }
+    // Future handoffDate clamps to now (see
+    // LCUpdaterHandoffClampedAge): the attribution window
+    // runs from now, not from a future start that would
+    // defer the final scan until the clock catches up.
+    NSDate *start = [handoffDate compare:now] ==
+            NSOrderedDescending ? now : handoffDate;
+    NSDate *windowEnd =
+        [start dateByAddingTimeInterval:attributionWindow];
+    if ([now compare:windowEnd] == NSOrderedAscending) {
+        return NO;
+    }
+    return !lastMarkerScanDate ||
+        [lastMarkerScanDate compare:windowEnd] ==
+            NSOrderedAscending;
+}
+
+BOOL LCUpdaterShouldRetainAmbiguousFinishedHandoff(
+    NSUInteger keepCount,
+    BOOL finished,
+    BOOL ambiguousFinished,
+    BOOL autoDeleteEligible,
+    NSDate *handoffDate,
+    NSString *bundleIdentifier,
+    NSDate *now,
+    NSTimeInterval protectionInterval,
+    NSTimeInterval graceInterval,
+    BOOL blockerStillCounts) {
+    if (keepCount != 0 || !finished || !ambiguousFinished ||
+        autoDeleteEligible || !handoffDate || !now ||
+        LCUpdaterTrimmedBundleID(bundleIdentifier).length == 0) {
+        return NO;
+    }
+    // Bounded retry: inside this handoff's own protection +
+    // grace window only. A blocker that still counts past
+    // the window (e.g. backup-linked) must not defer the
+    // finished delete forever; past the window keep 0
+    // deletes regardless of attribution.
+    (void)blockerStillCounts;
+    return LCUpdaterHandoffCountsForAmbiguity(
+        handoffDate, bundleIdentifier, now,
+        protectionInterval, graceInterval);
+}
+
+BOOL LCUpdaterHandoffProtectsCommitDestination(
+    NSDate *handoffDate,
+    NSString *bundleIdentifier,
+    NSDate *now,
+    NSTimeInterval protectionInterval,
+    NSTimeInterval graceInterval,
+    BOOL completed,
+    BOOL backupLinked,
+    BOOL finalScanPending,
+    BOOL ambiguousFinished) {
+    if (completed || backupLinked || finalScanPending ||
+        ambiguousFinished) {
+        // A retained record still acts on this exact path: a
+        // completed record's deferred keep-0 delete, a
+        // backup-linked record's confirmation reading the update
+        // archive, a final boundary scan, or an ambiguous
+        // finished record's retry delete would all hit the new
+        // bytes a same-slot re-download committed over it.
+        return YES;
+    }
+    return LCUpdaterHandoffCountsForAmbiguity(
+        handoffDate, bundleIdentifier, now,
+        protectionInterval, graceInterval);
+}
+
+BOOL LCUpdaterShouldRetainExpiredHandoff(
+    NSDate *handoffDate,
+    NSString *bundleIdentifier,
+    NSDate *now,
+    NSTimeInterval protectionInterval,
+    NSTimeInterval graceInterval,
+    NSUInteger keepCount,
+    BOOL aliasPending,
+    BOOL backupLinked,
+    BOOL sameBundleBackup,
+    BOOL provenInstalled,
+    BOOL finalScanPending,
+    BOOL ambiguousAutoDeletePending,
+    BOOL installStillProtected) {
+    if (ambiguousAutoDeletePending) {
+        // Proven installed but keep-0 auto-delete still blocked
+        // by ambiguity: retain for the retry (bounded by
+        // LCUpdaterShouldRetainAmbiguousFinishedHandoff) instead
+        // of stranding the archive.
+        return YES;
+    }
+    if (provenInstalled) {
+        // The marker proves the target installed; the record no
+        // longer creates ambiguity and is dropped outright.
+        return NO;
+    }
+    if (aliasPending || finalScanPending ||
+        installStillProtected) {
+        // installStillProtected: the IPA may still be waiting
+        // on LiveContainer's replace prompt; dropping the
+        // record here would let prune delete it mid-wait.
+        return YES;
+    }
+    BOOL identified =
+        LCUpdaterTrimmedBundleID(bundleIdentifier).length > 0;
+    if (!identified) {
+        // Unidentified records are never retained past the
+        // protection window (alias/final-scan retention above
+        // already requires identification to be useful).
+        return NO;
+    }
+    if (backupLinked) {
+        return YES;
+    }
+    if (!LCUpdaterHandoffCountsForAmbiguity(
+            handoffDate, bundleIdentifier, now,
+            protectionInterval, graceInterval)) {
+        return NO;
+    }
+    // Inside the grace window: keep-0 handoffs are retained so a
+    // confirmation observed after protection expiry can still
+    // auto-delete, and same-bundle handoffs are retained while
+    // they still create backup attribution ambiguity.
+    return keepCount == 0 || sameBundleBackup;
+}
+
+BOOL LCUpdaterHandoffSummaryMatchesBackupRecord(
+    LCUpdaterPendingHandoffSummary *summary,
+    NSString *backupFile,
+    NSString *backupDesignation,
+    NSString *bundleIdentifier,
+    NSDate *handoffDate,
+    NSString *targetVersion,
+    NSString *targetBuild,
+    BOOL targetIsActual) {
+    if (!summary || !summary.handoffDate || !handoffDate ||
+        summary.bundleIdentifier.length == 0 ||
+        LCUpdaterTrimmedBundleID(bundleIdentifier).length == 0 ||
+        [LCUpdaterTrimmedBundleID(summary.bundleIdentifier)
+            caseInsensitiveCompare:
+                LCUpdaterTrimmedBundleID(bundleIdentifier)] !=
+            NSOrderedSame) {
+        return NO;
+    }
+    if ([summary.handoffDate timeIntervalSinceDate:handoffDate] <
+        -1.0) {
+        return NO;
+    }
+    if (backupDesignation.length > 0) {
+        if (![summary.backupDesignation
+                isEqualToString:backupDesignation]) {
+            return NO;
+        }
+        if (backupFile.length > 0 &&
+            ![summary.backupFile isEqualToString:backupFile]) {
+            return NO;
+        }
+    } else {
+        // Synthetic legacy record: the shared handoff timestamp
+        // is the linkage (the stamp copies the handoff date).
+        if (fabs([summary.handoffDate
+                     timeIntervalSinceDate:handoffDate]) > 1.0) {
+            return NO;
+        }
+        if (summary.backupFile.length > 0 &&
+            backupFile.length > 0 &&
+            ![summary.backupFile isEqualToString:backupFile]) {
+            return NO;
+        }
+    }
+    if (targetIsActual && targetVersion.length > 0) {
+        if (summary.targetVersion.length == 0 ||
+            [summary.targetVersion
+                caseInsensitiveCompare:targetVersion] !=
+                NSOrderedSame) {
+            return NO;
+        }
+        NSString *wantedBuild = [targetBuild
+            stringByTrimmingCharactersInSet:
+                [NSCharacterSet
+                    whitespaceAndNewlineCharacterSet]];
+        if (wantedBuild.length > 0 &&
+            ![summary.targetBuild isEqualToString:wantedBuild]) {
+            return NO;
+        }
+    }
+    return YES;
+}
+
+BOOL LCUpdaterKeepZeroArchiveMatchesInstalled(
+    NSString *declaredBundleIdentifier,
+    NSString *declaredVersion,
+    NSString *declaredBuild,
+    NSString *actualBundleIdentifier,
+    NSString *actualVersion,
+    NSString *actualBuild,
+    NSString *installedBundleIdentifier,
+    NSString *installedVersion,
+    NSString *installedBuild,
+    BOOL installationSucceeded) {
+    if (!installationSucceeded) {
+        return NO;
+    }
+    NSString *bundle = LCUpdaterTrimmedBundleID(actualBundleIdentifier);
+    if (!bundle.length) {
+        bundle = LCUpdaterTrimmedBundleID(declaredBundleIdentifier);
+    }
+    NSString *installedBundle =
+        LCUpdaterTrimmedBundleID(installedBundleIdentifier);
+    if (!bundle.length || !installedBundle.length ||
+        [bundle caseInsensitiveCompare:installedBundle] !=
+            NSOrderedSame) {
+        return NO;
+    }
+    NSString *version = [actualVersion
+        stringByTrimmingCharactersInSet:
+            [NSCharacterSet whitespaceAndNewlineCharacterSet]];
+    NSString *build = [actualBuild
+        stringByTrimmingCharactersInSet:
+            [NSCharacterSet whitespaceAndNewlineCharacterSet]];
+    if (!version.length) {
+        version = [declaredVersion
+            stringByTrimmingCharactersInSet:
+                [NSCharacterSet whitespaceAndNewlineCharacterSet]];
+        build = [declaredBuild
+            stringByTrimmingCharactersInSet:
+                [NSCharacterSet whitespaceAndNewlineCharacterSet]];
+    }
+    NSString *installed = [installedVersion
+        stringByTrimmingCharactersInSet:
+            [NSCharacterSet whitespaceAndNewlineCharacterSet]];
+    if (!version.length || !installed.length ||
+        ![version isEqualToString:installed]) {
+        return NO;
+    }
+    NSString *installedBuildTrimmed = [installedBuild
+        stringByTrimmingCharactersInSet:
+            [NSCharacterSet whitespaceAndNewlineCharacterSet]];
+    return !build.length || !installedBuildTrimmed.length ||
+        [build isEqualToString:installedBuildTrimmed];
+}
+
+BOOL LCUpdaterKeepZeroShouldPruneArchive(
+    BOOL preUpdateBackup,
+    BOOL protectedHandoff,
+    BOOL isExceptPath,
+    BOOL referencedByPendingOutcome,
+    BOOL matchesInstalled,
+    BOOL confirmPresenting,
+    BOOL installedAfterPendingOutcome,
+    BOOL inFlightExempt,
+    BOOL aliasPending) {
+    if (preUpdateBackup || protectedHandoff || isExceptPath ||
+        confirmPresenting || inFlightExempt || aliasPending) {
+        return NO;
+    }
+    if (referencedByPendingOutcome &&
+        !(matchesInstalled && installedAfterPendingOutcome)) {
+        // Confirm awaiting notification tap keeps its IPA.
+        // Matching the installed copy alone does not stale it
+        // (reinstall of the same version): only a marker
+        // written after the pending outcome was created proves
+        // the user installed it another way meanwhile.
+        return NO;
+    }
+    return YES;
+}
+
+BOOL LCUpdaterHandoffArchivePruneProtected(
+    NSDate *handoffDate,
+    BOOL completed,
+    BOOL ambiguousFinished,
+    BOOL finishedMarker,
+    NSDate *now,
+    NSTimeInterval protectionInterval,
+    NSTimeInterval graceInterval,
+    BOOL installInProgress) {
+    if (!handoffDate || !now || finishedMarker) {
+        return NO;
+    }
+    if ((completed || ambiguousFinished) && !installInProgress) {
+        // The delete is owed / the install already finished:
+        // no prune protection. A same-path reinstall in
+        // progress is the exception: the merged completed/
+        // ambiguous state describes the EARLIER install, and
+        // LiveContainer may still be reading the file for
+        // the new one.
+        return NO;
+    }
+    NSTimeInterval age =
+        LCUpdaterHandoffClampedAge(handoffDate, now);
+    return age < protectionInterval + graceInterval;
+}
+
+NSSet<NSString *> *LCUpdaterAmbiguousFinishedHandoffPaths(
+    NSArray<LCUpdaterPendingHandoffSummary *> *pending,
+    NSArray<LCUpdaterInstalledAppMarker *> *markers) {
+    NSMutableSet<NSString *> *paths = [NSMutableSet set];
+    for (LCUpdaterPendingHandoffSummary *summary in pending ?: @[]) {
+        if (summary.path.length == 0 ||
+            summary.bundleIdentifier.length == 0 ||
+            !summary.handoffDate) {
+            continue;
+        }
+        BOOL finished = NO;
+        BOOL unambiguous = NO;
+        for (LCUpdaterInstalledAppMarker *marker in markers ?: @[]) {
+            if (!marker.installationDate ||
+                [marker.installationDate
+                    compare:summary.handoffDate] ==
+                    NSOrderedAscending ||
+                !LCUpdaterMarkerBundleMatches(
+                    marker, summary.bundleIdentifier) ||
+                !LCUpdaterMarkerMatchesTargetVersion(
+                    summary.targetVersion, summary.targetBuild,
+                    marker.installedVersion,
+                    marker.installedBuild)) {
+                continue;
+            }
+            finished = YES;
+            BOOL blocked = NO;
+            for (LCUpdaterPendingHandoffSummary *other in pending) {
+                if (other == summary || other.path.length == 0 ||
+                    !other.handoffDate ||
+                    [other.handoffDate
+                        compare:marker.installationDate] ==
+                        NSOrderedDescending) {
+                    continue;
+                }
+                if (other.bundleIdentifier.length > 0 &&
+                    [other.bundleIdentifier
+                        caseInsensitiveCompare:
+                            summary.bundleIdentifier] !=
+                        NSOrderedSame) {
+                    continue;
+                }
+                if (other.targetVersion.length > 0 &&
+                    !LCUpdaterMarkerMatchesTargetVersion(
+                        other.targetVersion, other.targetBuild,
+                        marker.installedVersion,
+                        marker.installedBuild)) {
+                    continue;
+                }
+                blocked = YES;
+                break;
+            }
+            if (!blocked) {
+                unambiguous = YES;
+                break;
+            }
+        }
+        if (finished && !unambiguous) {
+            [paths addObject:summary.path];
+        }
+    }
+    return [paths copy];
+}
+
+BOOL LCUpdaterKeepZeroFinishedHandoffShouldDelete(
+    NSUInteger keepCount,
+    BOOL finished) {
+    return keepCount == 0 && finished;
 }
 
 BOOL LCUpdaterShouldAutoDeleteAfterInstall(
@@ -1012,6 +1941,40 @@ BOOL LCUpdaterShouldAutoDeleteAfterInstall(
     BOOL installSucceeded,
     BOOL fileBusy) {
     return keepCount == 0 && installSucceeded && !fileBusy;
+}
+
+LCUpdaterArchiveIndexFingerprintAction
+LCUpdaterArchiveIndexFingerprintActionFor(BOOL fileExists,
+                                         BOOL hasFingerprint,
+                                         BOOL fingerprintMatches,
+                                         BOOL recordedSizeMatches) {
+    if (!fileExists || !recordedSizeMatches) {
+        return LCUpdaterArchiveIndexFingerprintDropEntry;
+    }
+    if (!hasFingerprint) {
+        return LCUpdaterArchiveIndexFingerprintAdopt;
+    }
+    return fingerprintMatches
+        ? LCUpdaterArchiveIndexFingerprintKeep
+        : LCUpdaterArchiveIndexFingerprintDropEntry;
+}
+
+BOOL LCUpdaterAutoDeleteShouldRetry(
+    LCUpdaterArchiveDeleteFailure failure, NSUInteger attemptsSoFar) {
+    if (failure == LCUpdaterArchiveDeleteFailureNone ||
+        failure == LCUpdaterArchiveDeleteFailureNotFound) {
+        return NO;
+    }
+    return attemptsSoFar < 20;
+}
+
+NSTimeInterval LCUpdaterAutoDeleteRetryBackoff(
+    NSUInteger attemptsSoFar) {
+    NSTimeInterval backoff = 1.5;
+    for (NSUInteger i = 0; i < attemptsSoFar && backoff < 60.0; i++) {
+        backoff *= 2.0;
+    }
+    return MIN(backoff, 60.0);
 }
 
 LCUpdaterArchiveDeleteFailure LCUpdaterClassifyArchiveDeleteError(NSError *error) {
@@ -1055,4 +2018,252 @@ LCUpdaterArchiveDeleteFailure LCUpdaterClassifyArchiveDeleteError(NSError *error
         current = [underlying isKindOfClass:[NSError class]] ? underlying : nil;
     }
     return LCUpdaterArchiveDeleteFailureOther;
+}
+
+NSDictionary<NSString *, NSNumber *> *
+LCUpdaterArchiveExemptionsByPath(
+    NSDictionary<NSNumber *, NSSet<NSString *> *> *pathsByReason) {
+    NSMutableDictionary<NSString *, NSNumber *> *result =
+        [NSMutableDictionary dictionary];
+    if (![pathsByReason isKindOfClass:[NSDictionary class]]) {
+        return [result copy];
+    }
+    for (id key in pathsByReason) {
+        if (![key isKindOfClass:[NSNumber class]]) {
+            continue;
+        }
+        NSUInteger reason = [(NSNumber *)key unsignedIntegerValue];
+        if (reason == LCUpdaterArchiveExemptionNone) {
+            continue;
+        }
+        id paths = pathsByReason[key];
+        if (![paths isKindOfClass:[NSSet class]] &&
+            ![paths isKindOfClass:[NSArray class]]) {
+            continue;
+        }
+        for (id path in paths) {
+            if (![path isKindOfClass:[NSString class]] ||
+                [(NSString *)path length] == 0) {
+                continue;
+            }
+            NSUInteger mask =
+                result[path].unsignedIntegerValue | reason;
+            result[path] = @(mask);
+        }
+    }
+    return [result copy];
+}
+
+NSDate *LCUpdaterNextExemptionExpiry(
+    NSArray<NSDate *> *expiries, NSDate *now) {
+    if (!now) {
+        return nil;
+    }
+    NSDate *next = nil;
+    for (id expiry in expiries ?: @[]) {
+        if (![expiry isKindOfClass:[NSDate class]] ||
+            [(NSDate *)expiry timeIntervalSinceDate:now] <= 0) {
+            continue;
+        }
+        if (!next || [(NSDate *)expiry compare:next] ==
+                         NSOrderedAscending) {
+            next = expiry;
+        }
+    }
+    return next;
+}
+
+BOOL LCUpdaterHasExpiredExemption(
+    NSArray<NSDate *> *expiries, NSDate *now) {
+    if (!now) {
+        return NO;
+    }
+    for (id expiry in expiries ?: @[]) {
+        if ([expiry isKindOfClass:[NSDate class]] &&
+            [(NSDate *)expiry timeIntervalSinceDate:now] <= 0) {
+            return YES;
+        }
+    }
+    return NO;
+}
+
+BOOL LCUpdaterAliasRecordPending(
+    BOOL aliasRecorded,
+    NSString *sourceKey,
+    NSString *assetKey,
+    NSString *declaredVersion,
+    NSString *declaredBuild,
+    NSString *targetVersion,
+    NSString *targetBuild,
+    NSDate *handoffDate,
+    NSDate *now,
+    NSTimeInterval attributionWindow) {
+    if (aliasRecorded || !sourceKey.length || !assetKey.length ||
+        !declaredVersion.length || !targetVersion.length ||
+        !handoffDate || !now) {
+        return NO;
+    }
+    BOOL versionDiffers =
+        [declaredVersion caseInsensitiveCompare:targetVersion] !=
+            NSOrderedSame;
+    BOOL buildDiffers = declaredBuild.length &&
+        ![declaredBuild isEqualToString:targetBuild ?: @""];
+    if (!versionDiffers && !buildDiffers) {
+        return NO;
+    }
+    return LCUpdaterHandoffClampedAge(handoffDate, now) <
+        attributionWindow;
+}
+
+BOOL LCUpdaterAliasPendingExempt(
+    BOOL aliasRecorded,
+    NSString *sourceKey,
+    NSString *assetKey,
+    NSString *declaredVersion,
+    NSString *declaredBuild,
+    NSString *targetVersion,
+    NSString *targetBuild,
+    NSDate *handoffDate,
+    NSDate *now,
+    NSTimeInterval attributionWindow,
+    BOOL completed,
+    BOOL finished) {
+    if (completed || finished) {
+        return NO;
+    }
+    return LCUpdaterAliasRecordPending(
+        aliasRecorded, sourceKey, assetKey, declaredVersion,
+        declaredBuild, targetVersion, targetBuild, handoffDate,
+        now, attributionWindow);
+}
+
+NSTimeInterval LCUpdaterNextReconcileInterval(
+    NSTimeInterval markerInterval,
+    NSTimeInterval secondsUntilNextExpiry) {
+    NSTimeInterval marker =
+        (isfinite(markerInterval) && markerInterval > 0)
+            ? markerInterval : 3600.0;
+    NSTimeInterval expiry = isfinite(secondsUntilNextExpiry)
+        ? secondsUntilNextExpiry : 3600.0;
+    NSTimeInterval interval = MIN(marker, expiry);
+    if (!(interval >= 1.0)) {
+        return 1.0;
+    }
+    return MIN(interval, 3600.0);
+}
+
+BOOL LCUpdaterReconcileShouldPrune(
+    BOOL force,
+    BOOL pruneRetryDue,
+    BOOL expiredExemption,
+    BOOL retentionStateChanged,
+    NSUInteger keepCount,
+    NSUInteger archiveCount,
+    BOOL overRetention) {
+    if (!force && !pruneRetryDue && !expiredExemption &&
+        !retentionStateChanged) {
+        return NO;
+    }
+    if (keepCount == 0) {
+        return archiveCount > 0;
+    }
+    return overRetention;
+}
+
+BOOL LCUpdaterRecordedSizeMatches(id recordedSize,
+                                  int64_t currentSize) {
+    if (!LCUpdaterConfigNumberIsValid(recordedSize)) {
+        return YES;
+    }
+    double value = [(NSNumber *)recordedSize doubleValue];
+    if (!(value > 0) || value != floor(value) ||
+        value > (double)INT64_MAX) {
+        return YES;
+    }
+    return (int64_t)value == currentSize;
+}
+
+BOOL LCUpdaterCompletedDeleteBlockedByExemptions(
+    NSUInteger exemptionReasons, BOOL pendingOutcomeStale) {
+    NSUInteger reasons = exemptionReasons;
+    if (pendingOutcomeStale) {
+        reasons &= ~LCUpdaterArchiveExemptionPendingOutcome;
+    }
+    return reasons != 0;
+}
+
+NSDate *LCUpdaterExemptionRenewedExpiry(NSDate *expiry,
+                                        NSDate *now,
+                                        NSTimeInterval graceInterval,
+                                        BOOL renew) {
+    if (!expiry || !now || !renew || graceInterval <= 0) {
+        return expiry;
+    }
+    NSDate *floorDate =
+        [now dateByAddingTimeInterval:graceInterval];
+    return [expiry compare:floorDate] == NSOrderedAscending
+        ? floorDate : expiry;
+}
+
+NSTimeInterval LCUpdaterMarkerScanIntervalForAge(
+    NSTimeInterval youngestAge) {
+    if (youngestAge < 0 || youngestAge < 30.0) {
+        return 1.0;
+    }
+    if (youngestAge < 300.0) {
+        return 5.0;
+    }
+    if (youngestAge < 3600.0) {
+        return 15.0;
+    }
+    if (youngestAge < 6 * 3600.0) {
+        return 60.0;
+    }
+    return 300.0;
+}
+
+LCUpdaterHandoffMergeAliasDecision
+LCUpdaterHandoffMergeAliasDecisionFor(
+    BOOL existingAliasRecorded,
+    NSString *existingAliasKey,
+    NSString *newAliasKey,
+    NSString *existingTargetVersion,
+    NSString *existingTargetBuild,
+    NSString *newTargetVersion,
+    NSString *newTargetBuild) {
+    if (!newAliasKey.length) {
+        return existingAliasKey.length
+            ? LCUpdaterHandoffMergeAliasAdoptExisting
+            : LCUpdaterHandoffMergeAliasKeepNew;
+    }
+    if (!existingAliasKey.length ||
+        ![existingAliasKey isEqualToString:newAliasKey]) {
+        return LCUpdaterHandoffMergeAliasKeepNew;
+    }
+    if (!existingAliasRecorded) {
+        return LCUpdaterHandoffMergeAliasKeepNew;
+    }
+    BOOL sameTarget =
+        existingTargetVersion.length &&
+        newTargetVersion.length &&
+        [existingTargetVersion
+            caseInsensitiveCompare:newTargetVersion] ==
+            NSOrderedSame &&
+        [(existingTargetBuild ?: @"")
+            isEqualToString:newTargetBuild ?: @""];
+    // Same asset, different actual target: a repack. The
+    // recorded alias describes the old bytes; recording is
+    // owed again so the proven reinstall overwrites/clears it.
+    return sameTarget
+        ? LCUpdaterHandoffMergeAliasAlreadyRecorded
+        : LCUpdaterHandoffMergeAliasKeepNew;
+}
+
+LCUpdaterDownloadsReloadDecision
+LCUpdaterDownloadsReloadDecisionFor(BOOL progressOnly, BOOL blocked) {
+    if (progressOnly) {
+        return LCUpdaterDownloadsReloadIgnoreProgress;
+    }
+    return blocked ? LCUpdaterDownloadsReloadMarkDirty
+                   : LCUpdaterDownloadsReloadNow;
 }

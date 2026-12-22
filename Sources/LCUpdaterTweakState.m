@@ -10,6 +10,7 @@
 #import <stdlib.h>
 #import <string.h>
 #import <sys/param.h>
+#import <math.h>
 #import <sys/stat.h>
 #import <unistd.h>
 
@@ -28,17 +29,26 @@ static NSDictionary *LCTweakStateSafeDictionary(id value) {
 }
 
 static NSNumber *LCTweakStateSafeNumber(id value) {
+    // Only consumer is headContentLength: a finite, non-negative
+    // length. "inf"/"nan" strings and negative or non-finite
+    // numbers (crafted registry/backup) are not lengths, and a
+    // non-finite NSNumber is not a valid plist value to write
+    // back into defaults.
+    NSNumber *number = nil;
     if ([value isKindOfClass:[NSNumber class]]) {
-        return (NSNumber *)value;
-    }
-    if ([value isKindOfClass:[NSString class]]) {
+        number = (NSNumber *)value;
+    } else if ([value isKindOfClass:[NSString class]]) {
         NSScanner *scanner = [NSScanner scannerWithString:(NSString *)value];
-        double number = 0;
-        if ([scanner scanDouble:&number] && scanner.atEnd) {
-            return @(number);
+        double parsed = 0;
+        if ([scanner scanDouble:&parsed] && scanner.atEnd) {
+            number = @(parsed);
         }
     }
-    return nil;
+    if (!number || !isfinite(number.doubleValue) ||
+        number.doubleValue < 0) {
+        return nil;
+    }
+    return number;
 }
 
 NSString *LCUpdaterRegistryKeyForPath(NSDictionary *registry,
@@ -126,11 +136,22 @@ static NSString *LCTweakStateNonNilString(NSString * _Nullable value) {
 }
 
 - (NSString *)identityFingerprint {
-    return [NSString stringWithFormat:@"%@|%@|%@|%@",
-            LCTweakStateNonNilString(self.kind),
-            LCTweakStateNonNilString(self.repo),
-            LCTweakStateNonNilString(self.urlString),
-            LCTweakStateNonNilString(self.assetName)];
+    // Length-prefixed components: a plain "|" join let crafted
+    // fields collide across boundaries (repo "a|b" + url "c"
+    // vs repo "a" + url "b|c"), so a cached result/error for
+    // one source could be read as another's. The fingerprint
+    // is in-memory only; changing its shape invalidates cached
+    // results once, never persisted state.
+    NSMutableString *fingerprint = [NSMutableString string];
+    for (NSString *component in @[
+             LCTweakStateNonNilString(self.kind),
+             LCTweakStateNonNilString(self.repo),
+             LCTweakStateNonNilString(self.urlString),
+             LCTweakStateNonNilString(self.assetName)]) {
+        [fingerprint appendFormat:@"%lu:%@",
+            (unsigned long)component.length, component];
+    }
+    return fingerprint;
 }
 
 - (BOOL)hasSameIdentityAsSource:(nullable LCUpdaterTweakSource *)other {
@@ -1490,22 +1511,32 @@ void LCUpdaterTweakBackupMarkInUse(NSString *backupsRoot,
     }
 }
 
-void LCUpdaterTweakBackupUnmarkInUse(NSString *backupsRoot,
+BOOL LCUpdaterTweakBackupUnmarkInUse(NSString *backupsRoot,
                                      NSString *relativePath) {
     NSString *directory =
         LCTweakBackupDirectoryForUse(backupsRoot, relativePath);
     if (!directory.length) {
-        return;
+        return NO;
     }
     NSMutableDictionary<NSString *, NSNumber *> *counts =
         LCTweakBackupInUseCounts();
     @synchronized (counts) {
-        NSInteger next = counts[directory].integerValue - 1;
-        if (next <= 0) {
+        NSInteger current = counts[directory].integerValue;
+        if (current <= 0) {
+            // B10: underflow diagnostic — an unmark without a
+            // matching mark means a begin/end pair is unbalanced
+            // somewhere; log it instead of silently absorbing.
+            NSLog(@"LCAppUpdater: backup in-use underflow for %@ "
+                  @"(unmark without mark)", relativePath ?: @"?");
+            [counts removeObjectForKey:directory];
+            return NO;
+        }
+        if (current == 1) {
             [counts removeObjectForKey:directory];
         } else {
-            counts[directory] = @(next);
+            counts[directory] = @(current - 1);
         }
+        return YES;
     }
 }
 
@@ -1655,7 +1686,11 @@ BOOL LCUpdaterTweakCreateBackup(NSString *backupsRoot,
             break;
         }
     }
-    close(targetFd);
+    if (close(targetFd) != 0) {
+        // A delayed write error surfacing at close must not
+        // leave a truncated backup reported as created.
+        copied = NO;
+    }
     if (!copied) {
         unlinkat(dirFd, candidateName.fileSystemRepresentation, 0);
         close(dirFd);
@@ -1759,9 +1794,6 @@ NSData *LCUpdaterTweakReadLatestBackupData(NSString *backupsRoot,
         close(rootFd);
         return nil;
     }
-    if (outFileName) {
-        *outFileName = [name copy];
-    }
     int fileFd = openat(dirFd, name.fileSystemRepresentation,
                         O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC);
     if (fileFd < 0) {
@@ -1789,6 +1821,12 @@ NSData *LCUpdaterTweakReadLatestBackupData(NSString *backupsRoot,
         close(dirFd);
         close(rootFd);
         return nil;
+    }
+    // Name is reported only for a backup actually opened and
+    // validated: callers read a name with nil data as "damaged
+    // backup", which must not mask "no usable backup".
+    if (outFileName) {
+        *outFileName = [name copy];
     }
 
     NSMutableData *data = [NSMutableData data];

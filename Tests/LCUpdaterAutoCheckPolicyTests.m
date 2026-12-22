@@ -98,6 +98,27 @@ int main(void) {
                                  isEqualToDate:now],
                              @"manual failure stamp is now (no auto retry)");
 
+        // Self-update network-attempt floor (beta.8 per-second
+        // check/log spam): no trigger path starts back-to-back.
+        failures += LCExpect(LCUpdaterSelfUpdateCheckShouldStart(YES, NO, NO, -1),
+                             @"first self-update check starts");
+        failures += LCExpect(!LCUpdaterSelfUpdateCheckShouldStart(YES, NO, NO, 1),
+                             @"forced fire-and-forget check throttled at 1s");
+        failures += LCExpect(!LCUpdaterSelfUpdateCheckShouldStart(YES, NO, NO, 119),
+                             @"forced fire-and-forget check throttled before 120s");
+        failures += LCExpect(LCUpdaterSelfUpdateCheckShouldStart(YES, NO, NO, 120),
+                             @"forced fire-and-forget check allowed at 120s");
+        failures += LCExpect(!LCUpdaterSelfUpdateCheckShouldStart(YES, YES, NO, 1),
+                             @"manual check throttled at 1s");
+        failures += LCExpect(LCUpdaterSelfUpdateCheckShouldStart(YES, YES, NO, 5),
+                             @"manual check allowed at 5s");
+        failures += LCExpect(!LCUpdaterSelfUpdateCheckShouldStart(NO, YES, NO, 30),
+                             @"automatic check throttled before 60s floor");
+        failures += LCExpect(LCUpdaterSelfUpdateCheckShouldStart(NO, YES, NO, 60),
+                             @"automatic check allowed at 60s floor");
+        failures += LCExpect(LCUpdaterSelfUpdateCheckShouldStart(YES, NO, YES, 1),
+                             @"channel-flip re-run always starts");
+
         if (failures) {
             fprintf(stderr, "%d failure(s)\n", failures);
             return 1;

@@ -2,6 +2,7 @@
 // See the header for the protection semantics. Foundation only.
 
 #import "LCUpdaterRollbackPolicy.h"
+#import "LCUpdaterArchivePolicy.h"
 #import "LCUpdaterVersionOrder.h"
 #import <math.h>
 
@@ -18,6 +19,131 @@ NSString * const LCUpdaterPreUpdateBackupDesignationsIndexKey =
     @"preUpdateBackupDesignations";
 NSString * const LCUpdaterPreUpdateBackupForBuildIndexKey =
     @"preUpdateBackupForBuild";
+NSString * const LCUpdaterLegacyBackupDesignationToken =
+    @"legacy-backup";
+NSString * const LCUpdaterPreUpdateBackupDeletePendingIndexKey =
+    @"preUpdateBackupDeletePending";
+
+static NSString *LCUpdaterArchiveIdentityTrimmed(NSString *value) {
+    if (![value isKindOfClass:[NSString class]]) {
+        return nil;
+    }
+    NSString *trimmed = [value
+        stringByTrimmingCharactersInSet:
+            [NSCharacterSet whitespaceAndNewlineCharacterSet]];
+    return trimmed.length ? trimmed : nil;
+}
+
+NSString *LCUpdaterEffectiveArchiveBundleIdentifier(
+    NSString *actualBundleIdentifier,
+    NSString *declaredBundleIdentifier) {
+    return LCUpdaterArchiveIdentityTrimmed(actualBundleIdentifier) ?:
+        LCUpdaterArchiveIdentityTrimmed(declaredBundleIdentifier);
+}
+
+BOOL LCUpdaterArchiveActualIdentityNeedsRead(
+    NSString *actualBundleIdentifier,
+    NSString *actualVersion) {
+    return !LCUpdaterArchiveIdentityTrimmed(actualBundleIdentifier) ||
+        !LCUpdaterArchiveIdentityTrimmed(actualVersion);
+}
+
+NSDictionary<NSString *, NSString *> *
+LCUpdaterArchiveActualIdentityBackfillFields(
+    NSString *recordedBundleIdentifier,
+    NSString *recordedVersion,
+    NSString *readBundleIdentifier,
+    NSString *readVersion,
+    NSString *readBuild) {
+    NSString *readBundle =
+        LCUpdaterArchiveIdentityTrimmed(readBundleIdentifier);
+    NSString *readCleanVersion =
+        LCUpdaterArchiveIdentityTrimmed(readVersion);
+    NSString *readCleanBuild =
+        LCUpdaterArchiveIdentityTrimmed(readBuild);
+    NSMutableDictionary<NSString *, NSString *> *fields =
+        [NSMutableDictionary dictionary];
+    if (readBundle && readCleanVersion) {
+        // Complete read: the package is authoritative, even
+        // over a partially recorded identity that disagrees.
+        fields[@"actualBundleIdentifier"] = readBundle;
+        fields[@"actualVersion"] = readCleanVersion;
+        if (readCleanBuild) {
+            fields[@"actualBuild"] = readCleanBuild;
+        }
+        return [fields copy];
+    }
+    if (readBundle &&
+        !LCUpdaterArchiveIdentityTrimmed(recordedBundleIdentifier)) {
+        fields[@"actualBundleIdentifier"] = readBundle;
+    }
+    if (readCleanVersion &&
+        !LCUpdaterArchiveIdentityTrimmed(recordedVersion)) {
+        fields[@"actualVersion"] = readCleanVersion;
+        if (readCleanBuild) {
+            fields[@"actualBuild"] = readCleanBuild;
+        }
+    }
+    return [fields copy];
+}
+
+BOOL LCUpdaterHandoffAutoDeleteBlockedByBackup(
+    BOOL backupDesignationPending) {
+    return backupDesignationPending;
+}
+
+BOOL LCUpdaterBackupDeleteBlockedByHandoff(
+    BOOL handoffPendingUnfinished) {
+    return handoffPendingUnfinished;
+}
+
+LCUpdaterBackupReleaseRetention
+LCUpdaterBackupReleaseRetentionAction(NSUInteger keepCount,
+                                      BOOL deletePending,
+                                      BOOL designationPending,
+                                      BOOL handoffBlocksDelete) {
+    if (designationPending) {
+        return LCUpdaterBackupReleaseRetentionKeepProtected;
+    }
+    if (deletePending && keepCount == 0) {
+        return handoffBlocksDelete
+            ? LCUpdaterBackupReleaseRetentionDeleteDeferred
+            : LCUpdaterBackupReleaseRetentionDelete;
+    }
+    return LCUpdaterBackupReleaseRetentionPrune;
+}
+
+LCUpdaterStaleBackupIndexAction
+LCUpdaterStaleBackupIndexActionFor(BOOL backupFileExists,
+                                   BOOL designationPending) {
+    if (!designationPending) {
+        return LCUpdaterStaleBackupIndexIgnore;
+    }
+    return backupFileExists
+        ? LCUpdaterStaleBackupIndexProtect
+        : LCUpdaterStaleBackupIndexDropEntry;
+}
+
+LCUpdaterPostDownloadBackupAction
+LCUpdaterPostDownloadBackupActionFor(BOOL hasInstalledVersion,
+                                     BOOL actualReplacesInstalled,
+                                     BOOL backupHeld,
+                                     BOOL backupSpeculative) {
+    if (!hasInstalledVersion) {
+        return LCUpdaterPostDownloadBackupNone;
+    }
+    if (actualReplacesInstalled) {
+        if (backupHeld && backupSpeculative) {
+            return LCUpdaterPostDownloadBackupKeepSpeculative;
+        }
+        return backupHeld
+            ? LCUpdaterPostDownloadBackupNone
+            : LCUpdaterPostDownloadBackupPrepare;
+    }
+    return (backupHeld && backupSpeculative)
+        ? LCUpdaterPostDownloadBackupReleaseSpeculative
+        : LCUpdaterPostDownloadBackupNone;
+}
 
 
 void LCUpdaterSplitArchiveVersion(NSString *version,
@@ -468,15 +594,30 @@ LCUpdaterBackupRetentionActionAfterInstall(NSUInteger keepCount,
 BOOL LCUpdaterPreUpdateBackupDesignationExpired(NSDate *designatedSince,
                                                 NSDate *handoffDate,
                                                 NSDate *now) {
-    if (handoffDate || !now) {
+    if (!now) {
         return NO;
+    }
+    // Future start timestamps (clock skew / restored backup)
+    // clamp to now: age 0, not expired outright, and not a
+    // negative age deferring expiry until the clock catches
+    // up with the recorded start.
+    NSDate *(^clampedStart)(NSDate *) = ^NSDate *(NSDate *date) {
+        return [date compare:now] == NSOrderedDescending
+            ? now : date;
+    };
+    if (handoffDate) {
+        // Handed-off but never confirmed (cancelled / signing
+        // failed / abandoned): protection cannot be forever.
+        return [now timeIntervalSinceDate:clampedStart(handoffDate)] >
+            7 * 24 * 60 * 60;
     }
     if (!designatedSince) {
         // Our own designations always record the time; a flag
         // without one is malformed and must not protect forever.
         return YES;
     }
-    return [now timeIntervalSinceDate:designatedSince] > 24 * 60 * 60;
+    return [now timeIntervalSinceDate:clampedStart(designatedSince)] >
+        24 * 60 * 60;
 }
 
 
@@ -539,9 +680,30 @@ static NSString *LCUpdaterBackupStringFromValue(id value,
     if (self.forBuild.length) {
         dict[@"forBuild"] = self.forBuild;
     }
+    if (self.actualTarget) {
+        dict[@"actualTarget"] = @YES;
+    }
     return [dict copy];
 }
 @end
+
+BOOL LCUpdaterBackupDesignationMigrateLegacyTarget(
+    LCUpdaterBackupDesignation *record,
+    NSString *actualVersion,
+    NSString *actualBuild) {
+    if (!record || record.actualTarget ||
+        ![actualVersion isKindOfClass:[NSString class]] ||
+        actualVersion.length == 0) {
+        return NO;
+    }
+    record.forVersion = actualVersion;
+    record.forBuild =
+        [actualBuild isKindOfClass:[NSString class]] &&
+            actualBuild.length > 0
+        ? actualBuild : nil;
+    record.actualTarget = YES;
+    return YES;
+}
 
 NSArray<LCUpdaterBackupDesignation *> *
 LCUpdaterBackupDesignationsFromIndexEntry(NSDictionary *entry) {
@@ -580,6 +742,8 @@ LCUpdaterBackupDesignationsFromIndexEntry(NSDictionary *entry) {
                                          dict[@"forVersion"], NO)
                             forBuild:LCUpdaterBackupStringFromValue(
                                          dict[@"forBuild"], NO)];
+            record.actualTarget =
+                LCUpdaterPersistedBoolIsTrue(dict[@"actualTarget"]);
             record.handoffDate =
                 LCUpdaterBackupDateFromValue(dict[@"handoff"]);
             record.updateFile =
@@ -618,6 +782,36 @@ LCUpdaterBackupDesignationsFromIndexEntry(NSDictionary *entry) {
         }
     }
     return [records copy];
+}
+
+NSArray<LCUpdaterBackupDesignation *> *
+LCUpdaterBackupDesignationsFromIndexEntryIncludingLegacy(
+    NSDictionary *entry) {
+    NSArray<LCUpdaterBackupDesignation *> *records =
+        LCUpdaterBackupDesignationsFromIndexEntry(entry);
+    if (records.count) {
+        return records;
+    }
+    NSString *forVersion = nil;
+    NSString *forBuild = nil;
+    NSDate *since = nil;
+    NSDate *handoffDate = nil;
+    NSString *updateFile = nil;
+    if (!LCUpdaterPreUpdateBackupProtectionFromIndexEntryEx(
+            entry, &forVersion, &forBuild, &since, &handoffDate,
+            &updateFile, NULL)) {
+        return @[];
+    }
+    LCUpdaterBackupDesignation *legacy =
+        [LCUpdaterBackupDesignation
+            designationWithToken:
+                LCUpdaterLegacyBackupDesignationToken
+                 designatedSince:since
+                      forVersion:forVersion
+                        forBuild:forBuild];
+    legacy.handoffDate = handoffDate;
+    legacy.updateFile = updateFile;
+    return @[legacy];
 }
 
 NSArray<NSString *> *LCUpdaterBackupProtectionIndexKeys(void) {
@@ -738,9 +932,11 @@ BOOL LCUpdaterBackupDesignationsPending(
     NSArray<LCUpdaterBackupDesignation *> *designations,
     NSDate *now) {
     for (LCUpdaterBackupDesignation *record in designations ?: @[]) {
-        if (record.handoffDate ||
-            !LCUpdaterPreUpdateBackupDesignationExpired(
-                record.designatedSince, nil, now)) {
+        // Handed records expire after 7 days, unhanded after
+        // 24h; a handed record must not stay pending forever
+        // (it blocked keep-0 auto-delete cross-protection).
+        if (!LCUpdaterPreUpdateBackupDesignationExpired(
+                record.designatedSince, record.handoffDate, now)) {
             return YES;
         }
     }

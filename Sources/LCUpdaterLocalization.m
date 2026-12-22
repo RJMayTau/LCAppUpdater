@@ -80,7 +80,6 @@ static NSDictionary<NSString *, NSString *> *LCUpdaterChineseStrings(void) {
             @"Bundle ID: %@": @"Bundle ID：%@",
             @"IPA: %@": @"IPA：%@",
             @"iOS %@+": @"iOS %@+",
-            @"Warning: bundle ID differs from the source listing.": @"警告：Bundle ID 与源中标注不一致。",
             @"Warning: IPA bundle ID %@ differs from the source listing %@.": @"警告：IPA 的 Bundle ID %@ 与源中标注的 %@ 不一致。",
             @"Warning: IPA size %@ differs from the source listing %@.": @"警告：IPA 大小 %@ 与源中标注的 %@ 不一致。",
             @"Install is blocked because this IPA does not match the listing.": @"此 IPA 与标注不一致，安装已被阻止。",
@@ -139,7 +138,6 @@ static NSDictionary<NSString *, NSString *> *LCUpdaterChineseStrings(void) {
             @"Shared": @"共享",
             @"Size: %@": @"大小：%@",
             @"Source": @"软件源",
-            @"Tap to open LCAppUpdater. Long-press to check for updates. Drag to move.": @"轻触打开 LCAppUpdater，长按检查更新，拖动调整位置",
             @"This release did not include update notes.": @"该版本没有提供更新说明。",
             @"Tip: you can also long-press LiveContainer's bottom tab bar to open the plugin.": @"提示：也可以长按 LiveContainer 底部标签栏打开本插件。",
             @"Tweak updates: %lu": @"插件更新：%lu",
@@ -171,13 +169,13 @@ static NSDictionary<NSString *, NSString *> *LCUpdaterChineseStrings(void) {
             @"Add as App Source Anyway": @"仍添加为软件源",
             @"Add all recommended sources": @"添加全部推荐软件源",
             @"Added": @"已添加",
+            @"Added %lu, failed %lu:\n%@": @"已添加 %lu 个，失败 %lu 个：\n%@",
             @"Adds this source": @"添加此软件源",
             @"Manual": @"输入",
             @"One source per line: https://example.com/apps.json or owner/repo": @"每行一个软件源：https://example.com/apps.json 或 owner/repo",
             @"Pasteboard": @"剪贴板",
             @"Add Source": @"添加软件源",
             @"Add sources to browse apps and check for updates.": @"添加后即可浏览应用、检查更新。",
-            @"Add this source?": @"添加这个软件源？",
             @"Address": @"地址",
             // 1.5.20: browse-page layouts, source pills, sort, detail extras.
             @"All": @"全部",
@@ -204,15 +202,12 @@ static NSDictionary<NSString *, NSString *> *LCUpdaterChineseStrings(void) {
             @"Enter a source URL.": @"请输入软件源地址。",
             @"Failed to Load": @"加载失败",
             @"GitHub repositories · %lu": @"GitHub 仓库 · %lu",
-            @"GitHub repository · Installable versions: %lu": @"GitHub 仓库 · 可安装版本：%lu",
-            @"https://example.com/apps.json or owner/repo": @"https://example.com/apps.json 或 owner/repo",
             @"Ignore This App": @"忽略此应用",
                         @"Import Sources from Clipboard?": @"从剪贴板导入软件源？",
             @"Installed": @"已安装",
             @"Invalid entries: %lu": @"无效条目：%lu",
             @"JSON Source": @"JSON 软件源",
             @"JSON source or GitHub repository": @"JSON 软件源或 GitHub 仓库",
-            @"JSON source · Apps: %lu": @"JSON 软件源 · 应用：%lu",
             @"JSON sources · %lu": @"JSON 软件源 · %lu",
             @"JSON sources: %lu · GitHub repos: %lu": @"JSON 软件源：%lu · GitHub 仓库：%lu",
             @"Last Failure": @"上次失败",
@@ -243,7 +238,6 @@ static NSDictionary<NSString *, NSString *> *LCUpdaterChineseStrings(void) {
             @"Only exact bundle ID matches are linked. Ambiguous apps are skipped.": @"仅关联 Bundle ID 精确匹配的应用；有歧义的应用会跳过。",
             @"Opens layout options": @"打开布局选项",
             @"Opens sort options": @"打开排序选项",
-            @"Previewing source…": @"正在预览软件源…",
             @"Reading Installed Apps": @"正在读取应用",
             @"Recently Updated": @"最近更新",
             @"Recommended Sources": @"推荐软件源",
@@ -259,6 +253,8 @@ static NSDictionary<NSString *, NSString *> *LCUpdaterChineseStrings(void) {
             @"Retry This Source": @"重试此软件源",
             @"Retrying…": @"正在重试…",
             @"Search apps, bundle IDs, or sources": @"搜索应用、包名或软件源",
+            @"Search tweaks": @"搜索插件",
+            @"No Results": @"无结果",
             @"Selected": @"已选择",
             @"Shows version history and app details": @"显示版本历史与应用详情",
             @"Sort": @"排序",
@@ -270,13 +266,13 @@ static NSDictionary<NSString *, NSString *> *LCUpdaterChineseStrings(void) {
             @"Sources": @"软件源",
             @"%lu sources": @"%lu 个源",
             @"Sources added: %lu": @"已添加软件源：%lu",
+            @"Sources added: %lu, failed: %lu\n%@": @"已添加软件源：%lu，失败：%lu\n%@",
             @"Sources are empty": @"软件源还是空的",
             @"Sources copied: %lu": @"已复制软件源：%lu",
             @"Sources failed or cached: %lu (%@ and others); results may be stale": @"异常/缓存的软件源：%lu（%@ 等），结果可能不是最新",
             @"Sources failed or cached: %lu; results may be stale": @"异常/缓存的软件源：%lu，结果可能不是最新",
             @"Status": @"状态",
             @"Tap to open this source's details": @"点按打开该软件源的详情",
-            @"The source type will be detected automatically.": @"输入后将自动判断软件源类型。",
             @"The sources did not return any apps. Check their status.": @"软件源没有返回应用，请检查软件源状态。",
             @"This address will also be removed from LiveContainer's source list.": @"这个地址会同时从 LiveContainer 的软件源列表中移除。",
             @"This GitHub repository has already been added.": @"这个 GitHub 仓库已经添加过了。",
@@ -286,14 +282,12 @@ static NSDictionary<NSString *, NSString *> *LCUpdaterChineseStrings(void) {
             @"This repository's recent Releases contain no .ipa files.": @"这个仓库最近的 Releases 里没有 .ipa 文件。",
             @"This repository has tweak files but no .ipa in its recent releases. Import it as a tweak instead.": @"这个仓库有插件文件、最近的 Releases 里没有 .ipa。改为导入为插件。",
             @"This source failed to load": @"此软件源加载失败",
-            @"This will be added as a GitHub repository.": @"将添加为 GitHub 软件源。",
             @"Try another keyword or clear the search.": @"试试其他关键词，或清空搜索。",
             @"Unable to Add": @"无法添加",
             @"Unnamed Source": @"未命名软件源",
             @"Up to date": @"已是最新",
             @"Updates": @"可更新",
             @"Using Cache": @"已使用缓存",
-            @"Will be added as a JSON source.": @"将添加为 JSON 软件源。",
             @"Will link: %lu": @"将关联：%lu",
 
         // ============================================================
@@ -352,6 +346,8 @@ static NSDictionary<NSString *, NSString *> *LCUpdaterChineseStrings(void) {
             @"Link unavailable": @"关联失效",
             @"Link Update Source": @"关联更新源",
             @"Linked": @"已关联",
+            @"Linked to %@ · no IPA available yet.": @"已关联 %@ · 暂无可用 IPA。",
+            @"Linked source has no IPA available yet.": @"已关联的软件源暂无可用 IPA。",
             @"Linking Failed": @"关联失败",
             @"Metadata source: %@": @"元数据来源：%@",
             @"Name in description": @"名称在简介中",
@@ -365,7 +361,6 @@ static NSDictionary<NSString *, NSString *> *LCUpdaterChineseStrings(void) {
             @"No JSON source or linked GitHub repository matches this bundle ID.": @"没有找到这个包名对应的 JSON 软件源或已关联 GitHub 仓库。",
             @"No matching source": @"未匹配软件源",
             @"No repository matching %@ or %@ was found on GitHub.": @"在 GitHub 上未找到与 %@ 或 %@ 匹配的仓库。",
-            @"Not installed": @"尚未安装",
             @"Not Linked": @"未关联",
             @"owner/repo or https://example.com/apps.json": @"owner/repo 或 https://example.com/apps.json",
             @"Reinstall": @"重装",
@@ -407,7 +402,6 @@ static NSDictionary<NSString *, NSString *> *LCUpdaterChineseStrings(void) {
         // editor, import, signing and rollback.
         // ============================================================
             // 1.4.0 Tweaks
-            @"%@: %@ → %@": @"%@：%@ → %@",
             @"%@ has both .ipa and tweak (.dylib/.deb) files in its releases. Add it as an app source, or import the tweak?": @"%@ 的 Releases 中同时有 .ipa 和插件（.dylib/.deb）文件。添加为软件源，还是导入插件？",
             @"%@ has both .ipa and tweak (.dylib/.deb) files in its releases. Import the tweak, or add it as an app source?": @"%@ 的 Releases 中同时有 .ipa 和插件（.dylib/.deb）文件。导入插件，还是添加为软件源？",
             @"%@ has tweak (.dylib/.deb) files but no .ipa in its recent releases. Import it as a tweak?": @"%@ 最近的 Releases 中有插件（.dylib/.deb）文件、没有 .ipa。导入为插件？",
@@ -439,7 +433,6 @@ static NSDictionary<NSString *, NSString *> *LCUpdaterChineseStrings(void) {
             @"Disabled tweaks: %lu": @"已停用插件：%lu",
             @"Download URL": @"下载链接",
             @"Downloading and verifying…": @"正在下载并校验…",
-            @"Downloading Tweak": @"正在下载插件",
             @"Downloading, verifying and re-signing…": @"正在下载、校验并重新签名…",
             @"Edit Update Source": @"编辑更新源",
             @"%@: same name as enabled %@ (%@)": @"%@：与已启用的 %@（%@）同名",
@@ -496,6 +489,9 @@ static NSDictionary<NSString *, NSString *> *LCUpdaterChineseStrings(void) {
             @"Original": @"原文",
             @"Translating…": @"翻译中…",
             @"Translation": @"翻译",
+            @"Enable Translation": @"启用翻译",
+            @"Translation is off": @"翻译已关闭",
+            @"Off": @"关闭",
             @"Translation Failed": @"翻译失败",
             @"Provider": @"服务商",
             @"Qwen": @"通义千问",
@@ -570,7 +566,11 @@ static NSDictionary<NSString *, NSString *> *LCUpdaterChineseStrings(void) {
             @"%@ has already been added as an app source. Import it as a tweak instead?": @"%@ 已经添加为软件源了。改为导入为插件？",
             @"%@ has already been added as an app source.": @"%@ 已经添加为软件源了。",
             @"Save Failed": @"保存失败",
+            @"Insecure HTTP Source": @"不安全的 HTTP 源",
+            @"This source uses plain HTTP, so the download can be modified in transit. Save it anyway?": @"该源使用明文 HTTP，下载内容可能在传输中被篡改。仍要保存吗？",
+            @"Save Anyway": @"仍要保存",
             @"Save Update Source?": @"保存更新源？",
+            @"Saving…": @"保存中…",
             @"Saving will match the asset across Release history.": @"点「保存」后会在 Release 历史中匹配资源。",
             @"Set an update source first.": @"请先设置更新源。",
             @"Set Update Source": @"设置更新源",
@@ -588,6 +588,7 @@ static NSDictionary<NSString *, NSString *> *LCUpdaterChineseStrings(void) {
             @"The backup file is damaged and cannot be restored.": @"备份文件已损坏，无法回退。",
             @"The download is not a valid arm64 Mach-O tweak (it may be a login page or error JSON). Replacement was cancelled to avoid damaging LiveContainer.": @"下载内容不是有效的 arm64 Mach-O 插件（可能是登录页或错误 JSON）。为避免损坏 LiveContainer，已取消替换。",
             @"The download size does not match the GitHub Release metadata. Replacement was cancelled.": @"下载大小与 GitHub Release 声明的不一致，已取消替换。",
+            @"The download size does not match the source metadata.": @"下载大小与软件源声明的不一致。",
             @"The downloaded file does not match the SHA-256 declared by the GitHub Release. Replacement was cancelled.": @"下载内容与 GitHub Release 声明的 SHA-256 不一致，已取消替换。",
             @"The executable in this .framework points outside the bundle. Import cancelled.": @"这个 .framework 的可执行文件指向了包外位置，已取消导入。",
             @"The link must end with .%@.": @"链接必须以 .%@ 结尾。",
@@ -599,8 +600,6 @@ static NSDictionary<NSString *, NSString *> *LCUpdaterChineseStrings(void) {
             @"There are no tweaks in this folder that need signing.": @"当前文件夹里没有需要签名的插件。",
             @"This .deb contains no .dylib with the same name as the installed file.": @"这个 .deb 里没有与已安装文件同名的 .dylib。",
             @"This .framework does not contain a valid arm64 Mach-O executable.": @"这个 .framework 里没有有效的 arm64 Mach-O 可执行文件。",
-            @"This repo has several tweaks in its release history. Choose the .dylib to import.": @"这个仓库的 Release 历史里有多个插件，请选择要导入的 .dylib。",
-            @"This repository's Release history has multiple tweaks. Choose the .dylib for this one.": @"这个仓库的 Release 历史里有多个插件，请选择这一个要用的 .dylib。",
             // 1.5.11: multi-tweak repos and auto-match SHA for direct/.deb.
             // 1.5.12: the plugin's asset can live in an older Release than
             // the repository's newest Release.
@@ -632,10 +631,8 @@ static NSDictionary<NSString *, NSString *> *LCUpdaterChineseStrings(void) {
             @"Update available": @"有更新",
             @"Update Source Type": @"更新源类型",
             @"Update Status": @"更新状态",
-            @"Update Tweak": @"更新插件",
             @"Updated to %@ and signed.": @"已更新到 %@ 并完成签名。",
             @"Updated to %@ and signed. Takes effect the next time the app launches.": @"已更新到 %@ 并完成签名。下次启动对应应用时生效。",
-            @"Updating Tweak": @"正在更新插件",
             @"Version: %@": @"版本：%@",
 
         // ============================================================
@@ -653,11 +650,10 @@ static NSDictionary<NSString *, NSString *> *LCUpdaterChineseStrings(void) {
             @"A new LCAppUpdater version is available": @"LCAppUpdater 有新版本",
             @"About Tokens": @"Token 说明",
             @"Account": @"账号",
-            @"Account optional (only checks token owner). No token: GitHub API limited to 60 requests/hour. Private repos return 404 without a token with Contents: Read; use a fine-grained token with minimal permissions. Stored in the Keychain; if the Keychain is unavailable it falls back to LiveContainer UserDefaults (LCAppUpdaterGitHubToken).": @"账号可选（仅核对 Token 所属用户）。无 Token 时 GitHub API 每小时限 60 次；私有仓库返回 404，需 Contents: Read 权限的 fine-grained token（权限最小）。Token 存于钥匙串；钥匙串不可用时回退到 LiveContainer UserDefaults（LCAppUpdaterGitHubToken）。",
+            @"Account optional (only checks token owner). No token: GitHub API limited to 60 requests/hour. Private repos return 404 without a token with Contents: Read; use a fine-grained token with minimal permissions. Stored in the Keychain. If the Keychain is unavailable, saving to LiveContainer UserDefaults in plaintext happens only after you confirm it.": @"账号可选（仅核对 Token 所属用户）。无 Token 时 GitHub API 每小时限 60 次；私有仓库返回 404，需 Contents: Read 权限的 fine-grained token（权限最小）。Token 存于钥匙串；钥匙串不可用时，只有你确认后才会明文存入 LiveContainer 的 UserDefaults。",
             @"Allow notifications for LiveContainer in system Settings to receive update alerts.": @"请在系统设置中允许 LiveContainer 发送通知，才能接收更新提醒。",
             @"Always refresh": @"每次都刷新",
             @"Are you sure you want to clear the log? This cannot be undone.": @"确定要清空日志吗？此操作无法撤销。",
-            @"Automatic Checks": @"自动检查",
             @"Automatic Restart Failed": @"未能自动重启",
             @"Automatic signing failed and rollback did not succeed. Backup remains at: %@": @"自动签名失败，且回退未成功。备份仍在：%@",
             @"Automatic signing failed. The old plugin was restored. %@": @"自动签名失败，已恢复旧插件。%@",
@@ -670,7 +666,6 @@ static NSDictionary<NSString *, NSString *> *LCUpdaterChineseStrings(void) {
             @"Choose File": @"选择文件",
             @"Clear GitHub Credentials?": @"清除 GitHub 凭据？",
             @"Clear Log": @"清空日志",
-            @"Config Backup": @"配置备份",
             @"Config Exported": @"已导出配置",
             @"Config Restored": @"已恢复配置",
             @"Configure a token first, then verify the connection.": @"请先配置 Token，再验证连接。",
@@ -679,10 +674,6 @@ static NSDictionary<NSString *, NSString *> *LCUpdaterChineseStrings(void) {
             @"Could not read the backup file.": @"无法读取备份文件。",
             @"Could not start an automatic restart. Close and reopen LiveContainer manually.": @"未能发起自动重启，请手动关闭并重新打开 LiveContainer。",
             // 1.5.16 (item 10): diagnostics log.
-            @"Diagnostics": @"诊断",
-            @"Downloading LCAppUpdater.dylib… %.0f%%": @"正在下载 LCAppUpdater.dylib… %.0f%%",
-            @"Downloading LCAppUpdater.dylib… %@": @"正在下载 LCAppUpdater.dylib… %@",
-            @"Downloading, validating, and re-signing LCAppUpdater.dylib…": @"正在下载、校验并重新签名 LCAppUpdater.dylib…",
             @"Export": @"导出",
             @"Export Diagnostics": @"导出诊断包",
             // Storage cleanup page (Settings > Data > Storage).
@@ -734,12 +725,10 @@ static NSDictionary<NSString *, NSString *> *LCUpdaterChineseStrings(void) {
             @"A new version of %@ is available.": @"%@ 有新版本发布。",
             @"Following %@. Allow notifications for LiveContainer in system Settings to receive its update alerts.": @"已关注 %@。请在系统设置中允许 LiveContainer 发送通知，才能接收它的更新提醒。",
             @"Open Settings": @"打开设置",
-            @"Interface & Display": @"界面与显示",
             @"Items restored: %lu.": @"已恢复配置项：%lu。",
             @"JSON: %lu · GitHub: %lu": @"JSON 软件源：%lu · GitHub 仓库：%lu",
-            @"Language and floating-button position apply the next time the plugin is opened.": @"语言与悬浮按钮位置在下次打开插件时生效。",
+            @"Language applies the next time the plugin is opened.": @"语言在下次打开插件时生效。",
             @"Later": @"稍后",
-            @"LCAppUpdater Update": @"本插件更新",
             @"LCAppUpdater Update Available": @"发现 LCAppUpdater 更新",
             @"LCAppUpdater.dylib was not found in Documents/Tweaks. Import it once from the Tweaks page first.": @"未在 Documents/Tweaks 中找到 LCAppUpdater.dylib。请先通过「插件」页导入一次。",
             @"LiveContainer has no usable signing certificate. Configure a certificate and sign the tweak in Tweaks first. The old plugin was not replaced.": @"当前 LiveContainer 没有可用的签名证书。请先在 LiveContainer 中配置证书，再到「插件」页签名。旧插件未被替换。",
@@ -751,7 +740,6 @@ static NSDictionary<NSString *, NSString *> *LCUpdaterChineseStrings(void) {
             @"Not a valid LCAppUpdater backup file": @"不是有效的 LCAppUpdater 备份文件",
             @"Not configured": @"未配置",
             @"Notes truncated; see Settings for the full text.": @"说明已截断，完整版见设置页。",
-            @"Notifications": @"通知",
             @"Notifications Are Off": @"通知未开启",
             @"Release Notes · %@": @"更新说明 · %@",
             @"Remove": @"清除",
@@ -763,26 +751,40 @@ static NSDictionary<NSString *, NSString *> *LCUpdaterChineseStrings(void) {
             @"Restore Failed": @"恢复失败",
             @"Restores sources, tweak update sources, links, ignored apps and followed apps from a backup JSON file. Backups never include the token, so your token stays unchanged.": @"从备份 JSON 文件恢复软件源、插件更新源、关联、已忽略应用与已关注应用。备份中不含 Token，恢复后 Token 不变。",
             @"Saved": @"已保存",
+            @"Saved (not in Keychain)": @"已保存（未存入钥匙串）",
+            @"Keychain Unavailable": @"钥匙串不可用",
+            @"The token could not be saved to the Keychain. Save it in LiveContainer's UserDefaults in plaintext instead? Anyone with access to the app data could read it.": @"Token 无法存入钥匙串。改为明文存入 LiveContainer 的 UserDefaults 吗？能访问应用数据的人都能读到它。",
+            @"Don't Save": @"不保存",
+            @"Save in Plaintext": @"明文保存",
+            @"Keychain unavailable — token not saved yet.": @"钥匙串不可用——Token 尚未保存。",
+            @"Token was not saved (Keychain unavailable).": @"Token 未保存（钥匙串不可用）。",
+            @"The API key could not be saved to the Keychain. Save it in LiveContainer's UserDefaults in plaintext instead? Anyone with access to the app data could read it.": @"API Key 无法存入钥匙串。改为明文存入 LiveContainer 的 UserDefaults 吗？能访问应用数据的人都能读到它。",
+            @"API key was not saved (Keychain unavailable).": @"API Key 未保存（钥匙串不可用）。",
+            @"The GitHub Release does not provide a SHA-256 digest for this update, so it cannot be verified. Replacement was cancelled.": @"GitHub Release 未提供此更新的 SHA-256 摘要，无法校验，已取消替换。",
+            @"Source response is not valid JSON.": @"软件源响应不是有效的 JSON。",
             @"Settings": @"设置",
             @"%lu detected · %lu new · %lu duplicate · %lu invalid": @"检测 %lu · 新增 %lu · 重复 %lu · 无效 %lu",
             @"Keep IPAs": @"保留 IPA",
             @"Multi-Thread Download": @"多线程下载",
-            @"Floating Button": @"悬浮按钮",
-            @"Sources Only": @"仅软件源",
-            @"Apps Only": @"仅应用",
-            @"Apps & Sources": @"应用和软件源",
+            @"Tap to open or close LCAppUpdater above the tab bar.": @"轻触在标签栏上方打开或关闭 LCAppUpdater",
+            @"Entry Mode": @"入口方式",
+            @"Sources Overlay": @"覆盖软件源页",
+            @"Sources Overlay + Hide Tweaks": @"覆盖软件源页+隐藏模块",
             @"Refresh Interval": @"刷新间隔",
             @"Edit": @"编辑",
             @"Copy Sources": @"复制源列表",
             @"Import Sources": @"导入源",
             @"Beta": @"测试版",
+            @"Fallback": @"备用入口",
             @"Fallback Source": @"备用源自动切换",
             @"Fallback sources were also tried.": @"已尝试备用源。",
             @"Update Alerts": @"更新提醒",
             @"Verify": @"验证",
             @"Back Up": @"备份",
             @"Check Interval": @"检查间隔",
-            @"0 (delete after install)": @"0（安装后删除）",
+            @"0 (delete all, installed or not)": @"0（全部删除，装与不装都删）",
+            @"Delete All": @"全部删除",
+            @"Download complete. Confirm to hand off to LiveContainer; the result is up to LiveContainer. Keep IPAs is 0, so this archive is deleted whether or not you install it.": @"下载完成。确认后交给 LiveContainer 安装，结果以其为准。保留 IPA 为 0，这份归档无论安装与否都会被删除。",
             @"Update Checks": @"更新检查",
             @"Downloads": @"下载",
             @"Interface": @"界面",
@@ -810,7 +812,6 @@ static NSDictionary<NSString *, NSString *> *LCUpdaterChineseStrings(void) {
             @"Updated to %@ and signed successfully. Restart LiveContainer to apply.": @"已更新到 %@ 并完成签名。请重启 LiveContainer 后生效。",
             @"Verifying and signing…": @"正在校验并签名…",
             @"Verifying connection…": @"正在验证连接…",
-            @"Version %@": @"版本 %@",
             @"Version %@ Available": @"发现新版本 %@",
             @"Version %@ is available.": @"发现新版本 %@。",
             @"Version %@ is up to date.": @"已是最新版本 %@。",
@@ -823,6 +824,10 @@ static NSDictionary<NSString *, NSString *> *LCUpdaterChineseStrings(void) {
         // ============================================================
             @"%@ is still protected while LiveContainer may be using it. Try again after installation finishes; protection is automatically released no later than %@.": @"%@ 仍处于安装保护期，LiveContainer 可能还在使用它。请在安装完成后重试；保护最晚于 %@ 自动解除。",
             @"%@ is kept as the pre-update backup for %@. Delete it individually if you no longer need rollback.": @"%@ 是更新到 %@ 前的备份，已保留。如不再需要回退，可单独删除它。",
+            @"%@ is kept because its install confirmation is still on screen. Answer or dismiss it, then try again.": @"%@ 的安装确认卡还在显示，已保留。处理或关闭确认卡后重试。",
+            @"%@ is kept because a download completion notification for it has not been opened yet. Open the notification or wait for it to expire, then try again.": @"%@ 的下载完成通知还没打开，已保留。打开通知或等它过期后重试。",
+            @"%@ was just downloaded and is kept until its install confirmation appears. Try again in a moment.": @"%@ 刚下载完成，在安装确认出现前已保留。稍后重试。",
+            @"%@ is kept while its install is still being matched to its source. Try again after installation finishes.": @"%@ 的安装还在与来源匹配，已保留。安装完成后重试。",
             @"Archive source information is missing.": @"缺少归档来源信息。",
             @"Backup: %@ in Downloads, not protected from cleanup": @"备份：%@ 在下载管理中，未受清理保护",
             @"Backup: %@ kept for rollback": @"备份：%@ 已保留，可回退",
@@ -834,7 +839,6 @@ static NSDictionary<NSString *, NSString *> *LCUpdaterChineseStrings(void) {
             @"Could not create the download directory.": @"无法创建下载目录。",
             @"Could not delete the IPA: %@. Please try again later.": @"删除 IPA 失败：%@。请稍后重试。",
             @"Could not save the downloaded IPA file.": @"无法保存下载的 IPA 文件。",
-            @"Delete After Install": @"安装成功后删除",
             @"Deletes all deletable downloaded IPAs. Install- and backup-protected files are kept, with an explanation.": @"删除所有可删的已下载 IPA；安装保护和备份保护中的保留并说明。",
             @"Download App": @"下载应用",
             @"Download in Background": @"后台下载",
@@ -848,11 +852,12 @@ static NSDictionary<NSString *, NSString *> *LCUpdaterChineseStrings(void) {
             // 1.5.17: IPA download management (Livebox idea).
             @"Download Manager": @"下载管理",
             @"Download unavailable": @"下载不可用",
+            @"Not enough free space to download this app.": @"剩余空间不足，无法下载此应用。",
+            @"Not enough free space to install this update.": @"剩余空间不足，无法安装此更新。",
             @"Downloaded": @"已下载",
             @"Downloaded File Damaged": @"下载文件已损坏",
             @"Downloading: %lu": @"下载中：%lu",
             @"Downloading… %@": @"正在下载… %@",
-            @"Downloading… %ld%%%@": @"正在下载… %ld%%%@",
             @"Files deleted: %lu. Not deleted:\n%@": @"已删除文件：%lu。未删除：\n%@",
             @"In Progress": @"进行中",
             @"Install %@ %@": @"安装 %@ %@",
@@ -887,7 +892,7 @@ static NSDictionary<NSString *, NSString *> *LCUpdaterChineseStrings(void) {
             @"This IPA is still protected while LiveContainer may be using it. Wait for the installation to finish, then try again; protection is automatically released no later than %@.": @"该 IPA 仍处于安装保护期，LiveContainer 可能还在使用它。请等安装完成后重试；保护最晚于 %@ 自动解除。",
             @"This IPA no longer matches its download record, and it could not be deleted: %@": @"该 IPA 文件与下载记录不一致，且未能删除：%@",
             // 1.5.18: install-completion handoff, deletion feedback, keep=0
-            // and floating-button page selection.
+            // and entry mode.
             @"Unable to Delete IPA": @"无法删除 IPA",
             @"You do not have permission to delete this IPA file. Check its permissions and try again.": @"没有权限删除该 IPA 文件。请检查文件权限后重试。",
 
@@ -903,12 +908,14 @@ static NSDictionary<NSString *, NSString *> *LCUpdaterChineseStrings(void) {
             @"GitHub API rate-limited. Minutes until retry: %ld.": @"GitHub API 限流中。距可重试（分钟）：%ld。",
             @"GitHub API request was denied. Check the token permissions.": @"GitHub API 被拒绝，请检查 Token 权限。",
             @"LiveContainer's signing API raised an exception.": @"LiveContainer 签名接口执行异常。",
+            @"LiveContainer's signing API is unavailable.": @"LiveContainer 签名接口不可用。",
             @"No installable update is available. Check for an update first.": @"没有可安装的新版本。请先检查更新。",
             @"That is not a valid URL.": @"不是有效的 URL。",
             @"The GitHub token is invalid or lacks permission. Use a token with Contents: Read access in Settings.": @"GitHub Token 无效或权限不足。请在设置中更换一个具备 Contents: Read 权限的 Token。",
             @"The GitHub token is invalid. Re-enter it in Settings.": @"GitHub Token 无效，请在设置中重新填写。",
             @"The repository may be private. Add a GitHub token in Settings.": @"该仓库可能是私有的，请在设置中填写 GitHub Token。",
             @"The source is not valid AltStore JSON.": @"软件源不是有效的 AltStore JSON。",
+            @"This source returned no apps.": @"这个软件源没有返回任何应用。",
             @"This LiveContainer version does not expose a signing API the plugin can use. Please update LiveContainer and try again.": @"当前 LiveContainer 版本没有提供可用的签名接口，无法签名。请更新 LiveContainer 后重试。",
             @"Unable to download the source.": @"无法下载软件源。",
             @"Unable to fetch GitHub Releases.": @"无法获取 GitHub Releases。",
@@ -997,7 +1004,17 @@ NSString *LCLocalized(NSString *key) {
     if (!key.length || LCUpdaterUsesEnglish()) {
         return key;
     }
-    return LCUpdaterChineseStrings()[key] ?: key;
+    NSString *value = LCUpdaterChineseStrings()[key];
+    if (!value) {
+        static NSMutableSet<NSString *> *logged;
+        static dispatch_once_t once;
+        dispatch_once(&once, ^{ logged = [NSMutableSet set]; });
+        @synchronized (logged) {
+            if (![logged containsObject:key]) { [logged addObject:key]; NSLog(@"LCAppUpdater missing localization: %@", key); }
+        }
+        return key;
+    }
+    return value;
 }
 
 NSLocale *LCUpdaterUILocale(void) {
@@ -1256,14 +1273,3 @@ NSString *LCLocalizedFormat(NSString *format, ...) {
     return result;
 }
 
-NSString *LCUpdaterLocalizedPairFormat(NSString *chineseFormat,
-                                       NSString *englishFormat,
-                                       ...) {
-    NSString *format = LCUpdaterUsesEnglish() ? (englishFormat ?: @"")
-                                               : (chineseFormat ?: @"");
-    va_list args;
-    va_start(args, englishFormat);
-    NSString *result = [[NSString alloc] initWithFormat:format arguments:args];
-    va_end(args);
-    return result;
-}

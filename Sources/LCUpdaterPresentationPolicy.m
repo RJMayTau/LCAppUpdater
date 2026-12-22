@@ -223,31 +223,6 @@ static NSString *LCUpdaterPresentationBaseMarker(LCUpdaterSourceIdentityInput *i
     return host.length ? host : origin;
 }
 
-static BOOL LCUpdaterPresentationKeysCollide(
-    LCUpdaterSourceIdentityInput *a,
-    LCUpdaterSourceIdentityInput *b,
-    NSString *normalizedA,
-    NSString *normalizedB,
-    NSArray<NSDictionary<NSString *, NSString *> *> *measuredHeadsBySurface) {
-    if ([normalizedA isEqualToString:normalizedB]) {
-        return YES;
-    }
-    NSString *prefixA = LCUpdaterPresentationPrefix(normalizedA, 8);
-    NSString *prefixB = LCUpdaterPresentationPrefix(normalizedB, 8);
-    if (prefixA.length && [prefixA isEqualToString:prefixB]) {
-        return YES;
-    }
-    for (NSDictionary<NSString *, NSString *> *measuredHeads in measuredHeadsBySurface) {
-        NSString *headA = measuredHeads[a.stableKey];
-        NSString *headB = measuredHeads[b.stableKey];
-        if (headA.length && headB.length &&
-            [LCUpdaterPresentationFold(headA) isEqualToString:LCUpdaterPresentationFold(headB)]) {
-            return YES;
-        }
-    }
-    return NO;
-}
-
 static NSString *LCUpdaterPresentationCanonicalKey(LCUpdaterSourceIdentityInput *input) {
     if (input.isGitHub) {
         NSString *full = LCUpdaterPresentationGitHubFullName(input);
@@ -322,43 +297,93 @@ LCUpdaterResolveSourceDisplayIdentitiesInternal(
         [results addObject:identity];
     }
 
-    NSMutableArray<NSMutableSet<LCUpdaterSourceDisplayIdentity *> *> *groups = [NSMutableArray array];
-    for (NSUInteger i = 0; i < results.count; i++) {
-        [groups addObject:[NSMutableSet setWithObject:results[i]]];
+    // B06 indexed grouping: every collision rule is equality on a
+    // derived key (normalized name, its 8-grapheme prefix, or the
+    // folded measured head per surface), so union-find over a
+    // key -> first-index map replaces the O(n^2) pairwise scan
+    // (and the O(n) group search inside it). Semantics unchanged:
+    // empty normalized names still collide, empty prefixes do
+    // not, and a nonempty measured head keys on its folded form
+    // even when that folds to empty.
+    NSUInteger resultCount = results.count;
+    NSMutableArray<NSNumber *> *parent =
+        [NSMutableArray arrayWithCapacity:resultCount];
+    for (NSUInteger i = 0; i < resultCount; i++) {
+        [parent addObject:@(i)];
     }
-    for (NSUInteger i = 0; i < results.count; i++) {
-        for (NSUInteger j = i + 1; j < results.count; j++) {
-            if (!LCUpdaterPresentationKeysCollide(safeInputs[i], safeInputs[j],
-                                                  normalized[results[i].stableKey],
-                                                  normalized[results[j].stableKey], surfaces)) {
-                continue;
-            }
-            NSMutableSet *groupI = nil;
-            NSMutableSet *groupJ = nil;
-            for (NSMutableSet *group in groups) {
-                if ([group containsObject:results[i]]) { groupI = group; }
-                if ([group containsObject:results[j]]) { groupJ = group; }
-            }
-            if (groupI && groupJ && groupI != groupJ) {
-                [groupI unionSet:groupJ];
-                [groups removeObjectIdenticalTo:groupJ];
+    NSUInteger (^findRoot)(NSUInteger) = ^NSUInteger(NSUInteger x) {
+        NSUInteger root = x;
+        while (parent[root].unsignedIntegerValue != root) {
+            root = parent[root].unsignedIntegerValue;
+        }
+        while (parent[x].unsignedIntegerValue != root) {
+            NSUInteger next = parent[x].unsignedIntegerValue;
+            parent[x] = @(root);
+            x = next;
+        }
+        return root;
+    };
+    NSMutableDictionary<NSString *, NSNumber *> *firstByKey =
+        [NSMutableDictionary dictionary];
+    void (^unionWithKey)(NSString *, NSUInteger) =
+        ^(NSString *key, NSUInteger index) {
+        NSNumber *first = firstByKey[key];
+        if (!first) {
+            firstByKey[key] = @(index);
+            return;
+        }
+        NSUInteger rootA = findRoot(first.unsignedIntegerValue);
+        NSUInteger rootB = findRoot(index);
+        if (rootA != rootB) {
+            parent[MAX(rootA, rootB)] = @(MIN(rootA, rootB));
+        }
+    };
+    for (NSUInteger i = 0; i < resultCount; i++) {
+        NSString *stableKey = results[i].stableKey;
+        NSString *name = normalized[stableKey] ?: @"";
+        unionWithKey([@"name\n" stringByAppendingString:name], i);
+        NSString *namePrefix = LCUpdaterPresentationPrefix(name, 8);
+        if (namePrefix.length) {
+            unionWithKey([@"prefix\n" stringByAppendingString:namePrefix], i);
+        }
+        for (NSUInteger surface = 0; surface < surfaces.count; surface++) {
+            NSString *head = surfaces[surface][stableKey];
+            if ([head isKindOfClass:[NSString class]] && head.length) {
+                unionWithKey([NSString stringWithFormat:@"head%lu\n%@",
+                              (unsigned long)surface,
+                              LCUpdaterPresentationFold(head)], i);
             }
         }
     }
+    NSMutableArray<NSMutableArray<NSNumber *> *> *groups =
+        [NSMutableArray array];
+    NSMutableDictionary<NSNumber *, NSMutableArray<NSNumber *> *> *groupByRoot =
+        [NSMutableDictionary dictionary];
+    for (NSUInteger i = 0; i < resultCount; i++) {
+        NSNumber *root = @(findRoot(i));
+        NSMutableArray<NSNumber *> *group = groupByRoot[root];
+        if (!group) {
+            group = [NSMutableArray array];
+            groupByRoot[root] = group;
+            [groups addObject:group];
+        }
+        [group addObject:@(i)];
+    }
 
-    for (NSMutableSet<LCUpdaterSourceDisplayIdentity *> *groupSet in groups) {
-        if (groupSet.count <= 1) {
+    for (NSArray<NSNumber *> *groupIndexes in groups) {
+        if (groupIndexes.count <= 1) {
             continue;
         }
         NSMutableArray<LCUpdaterSourceDisplayIdentity *> *group =
-            [NSMutableArray arrayWithArray:groupSet.allObjects];
-        NSMutableArray<LCUpdaterSourceIdentityInput *> *groupInputs = [NSMutableArray array];
+            [NSMutableArray arrayWithCapacity:groupIndexes.count];
+        NSMutableArray<LCUpdaterSourceIdentityInput *> *groupInputs =
+            [NSMutableArray arrayWithCapacity:groupIndexes.count];
         NSMutableDictionary<NSString *, LCUpdaterSourceIdentityInput *> *inputByKey = [NSMutableDictionary dictionary];
-        for (LCUpdaterSourceIdentityInput *input in safeInputs) {
-            if ([group containsObject:results[[safeInputs indexOfObjectIdenticalTo:input]]]) {
-                [groupInputs addObject:input];
-                inputByKey[input.stableKey] = input;
-            }
+        for (NSNumber *index in groupIndexes) {
+            NSUInteger i = index.unsignedIntegerValue;
+            [group addObject:results[i]];
+            [groupInputs addObject:safeInputs[i]];
+            inputByKey[safeInputs[i].stableKey] = safeInputs[i];
         }
         NSMutableDictionary<NSString *, NSString *> *rawMarkers = [NSMutableDictionary dictionary];
         NSMutableSet<NSString *> *markerCounts = [NSMutableSet set];
@@ -732,6 +757,10 @@ BOOL LCUpdaterDefaultsIndicateExistingUser(
             @"LCAppUpdaterSourceHealth",
             @"LCAppUpdaterLastNotifiedUpdateSet",
             @"LCAppUpdaterReopenHintShown",
+            @"LCAppUpdaterNativeTabWasSelectedAtBackground",
+            @"LCAppUpdaterNativeTabWasSelectedAt",
+            @"LCAppUpdaterLastPluginCheckResult",
+            @"LCAppUpdaterLastTweakCheckResult",
         ]];
     });
     for (NSString *key in defaults) {
@@ -744,6 +773,29 @@ BOOL LCUpdaterDefaultsIndicateExistingUser(
             continue;
         }
         id value = defaults[key];
+        // Entry-mode migration writes the default
+        // ("sourcesOverlay") automatically on first launch;
+        // only an explicitly chosen non-default value
+        // (legacy Replace Sources, or Overlay + Hide
+        // Tweaks) proves prior use.
+        if ([key isEqualToString:@"LCAppUpdaterEntryMode"]) {
+            if (![value isKindOfClass:[NSString class]] ||
+                (![value isEqualToString:@"replaceSources"] &&
+                 ![value isEqualToString:
+                     @"sourcesOverlayHideTweaks"])) {
+                continue;
+            }
+        }
+        if ([key isEqualToString:@"LCAppUpdaterNativeTab"] ||
+            [key isEqualToString:@"LCAppUpdaterReplaceSourcesTab"]) {
+            BOOL replace = [key isEqualToString:
+                @"LCAppUpdaterReplaceSourcesTab"] &&
+                [value isKindOfClass:[NSNumber class]] &&
+                [(NSNumber *)value boolValue];
+            if (!replace) {
+                continue;
+            }
+        }
         if (([value isKindOfClass:[NSArray class]] ||
              [value isKindOfClass:[NSDictionary class]]) &&
             [value count] == 0) {

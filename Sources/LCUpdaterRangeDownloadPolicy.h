@@ -37,6 +37,9 @@ FOUNDATION_EXTERN const NSUInteger LCUpdaterRangeDownloadMaxConnections;
 /// Retries per chunk on a transient (network / 5xx) failure before
 /// the whole download fails and fallback-source takes over.
 FOUNDATION_EXTERN const NSUInteger LCUpdaterRangeDownloadMaxChunkRetries;
+/// Absolute ceiling for a range plan (hostile/corrupt totals
+/// above this produce an empty plan, never an allocation).
+FOUNDATION_EXTERN const int64_t LCUpdaterRangeDownloadMaxBytes;
 
 /// Resolve a stored toggle value: an NSNumber's BOOL, anything
 /// else (missing, wrong type from a hand-edited backup) = enabled.

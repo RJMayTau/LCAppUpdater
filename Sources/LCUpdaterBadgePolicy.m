@@ -2,6 +2,14 @@
 
 #import "LCUpdaterBadgePolicy.h"
 
+// Own-repo identity, single source for every spelling below.
+// Lowercase: all comparisons run on lowercased components.
+static NSString * const kSelfRepoOwner = @"rainhuih";
+static NSString * const kSelfRepoName = @"lcappupdater";
+static NSString * const kSelfRepoFullName = @"rainhuih/lcappupdater";
+static NSString * const kSelfPagesHost = @"rainhuih.github.io";
+static NSString * const kSelfDylibName = @"lcappupdater.dylib";
+
 @implementation LCUpdaterBadgePolicyEntry
 @end
 
@@ -24,8 +32,8 @@ BOOL LCUpdaterBadgeKeyIsSelfPlugin(NSString *relativePath,
         return NO;
     }
     NSString *base = relativePath.lowercaseString;
-    return [base isEqualToString:@"lcappupdater.dylib"] ||
-        [base isEqualToString:@"lcappupdater.dylib.disabled"];
+    return [base isEqualToString:kSelfDylibName] ||
+        [base isEqualToString:[kSelfDylibName stringByAppendingString:@".disabled"]];
 }
 
 /// Percent-decoded, lowercased path components of a source URL,
@@ -183,10 +191,10 @@ static BOOL LCUpdaterComponentsNameSelfRepo(
         return NO;
     }
     return [components[ownerIndex]
-               isEqualToString:@"rainhuih"] &&
+               isEqualToString:kSelfRepoOwner] &&
         [LCUpdaterNormalizedRepoComponent(
              components[ownerIndex + 1])
-            isEqualToString:@"lcappupdater"];
+            isEqualToString:kSelfRepoName];
 }
 
 /// The URLs embedded in the query of a known CORS-proxy
@@ -351,8 +359,8 @@ static BOOL LCUpdaterAppMatchIsSelfPluginAtDepth(
     }
     NSString *repo = [gitHubFullName stringByTrimmingCharactersInSet:
         [NSCharacterSet whitespaceAndNewlineCharacterSet]].lowercaseString;
-    if ([repo isEqualToString:@"rainhuih/lcappupdater"] ||
-        [repo isEqualToString:@"rainhuih/lcappupdater.git"]) {
+    if ([repo isEqualToString:kSelfRepoFullName] ||
+        [repo isEqualToString:[kSelfRepoFullName stringByAppendingString:@".git"]]) {
         return YES;
     }
     NSString *host = nil;
@@ -386,12 +394,12 @@ static BOOL LCUpdaterAppMatchIsSelfPluginAtDepth(
             // registries and never match.
             direct = [components[0] isEqualToString:@"gh"] &&
                 LCUpdaterComponentsNameSelfRepo(components, 1);
-        } else if ([host isEqualToString:@"rainhuih.github.io"]) {
+        } else if ([host isEqualToString:kSelfPagesHost]) {
             // GitHub Pages project site: /<repo>/… with the
             // owner in the host. Bare /LCAppUpdater and any
             // path under it; LCAppUpdater2 is another project.
             direct = [LCUpdaterNormalizedRepoComponent(components[0])
-                isEqualToString:@"lcappupdater"];
+                isEqualToString:kSelfRepoName];
         }
     }
     if (direct) {
@@ -491,6 +499,30 @@ NSArray<NSString *> *LCUpdaterBadgeMergeStoreKeys(
 
 BOOL LCUpdaterBadgeShouldNotifyAfterPrune(NSArray<NSString *> *staleKeys) {
     return staleKeys.count > 0;
+}
+
+void LCUpdaterBadgePollTargetIdentity(
+    NSString *actualVersion,
+    NSString *actualBuild,
+    NSString *declaredVersion,
+    NSString *declaredBuild,
+    NSString **outVersion,
+    NSString **outBuild) {
+    NSString *actual = [actualVersion isKindOfClass:[NSString class]]
+        ? [actualVersion stringByTrimmingCharactersInSet:
+              [NSCharacterSet whitespaceAndNewlineCharacterSet]]
+        : nil;
+    if (actual.length) {
+        NSString *build = [actualBuild isKindOfClass:[NSString class]]
+            ? [actualBuild stringByTrimmingCharactersInSet:
+                  [NSCharacterSet whitespaceAndNewlineCharacterSet]]
+            : nil;
+        if (outVersion) { *outVersion = actual; }
+        if (outBuild) { *outBuild = build.length ? build : nil; }
+        return;
+    }
+    if (outVersion) { *outVersion = declaredVersion; }
+    if (outBuild) { *outBuild = declaredBuild; }
 }
 
 NSString *LCUpdaterTweakPathByStrippingDisabled(NSString *relativePath) {

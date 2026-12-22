@@ -16,6 +16,11 @@ FOUNDATION_EXPORT NSString * const LCUpdaterSourceRefreshIntervalDefaultsKey;
 /// means the 15-minute default.
 NSTimeInterval LCUpdaterSourceCacheTTL(void);
 
+/// B09 thread contract: synchronous accessors/mutators are safe
+/// from any queue (persisted state is lock-guarded; snapshot
+/// properties are atomic). Every completion in this interface
+/// runs on the main queue unless its doc says otherwise.
+/// Refresh builds run off the main thread.
 @interface LCUpdaterService : NSObject
 + (instancetype)sharedService;
 
@@ -43,6 +48,12 @@ NSTimeInterval LCUpdaterSourceCacheTTL(void);
 /// deferred gate, needed when sources/bindings changed)
 /// is the caller's decision.
 - (NSUInteger)noteRestoredConfiguration;
+/// Current state generation (see noteRestoredConfiguration):
+/// bumps on every binding/alias/classification mutation, so
+/// caches keyed by snapshot identity must also key by this or
+/// they keep attributing from pre-mutation state until the
+/// next snapshot publishes.
+- (NSUInteger)stateGeneration;
 
 - (NSArray<LCInstalledApp *> *)scanInstalledApps;
 
@@ -55,6 +66,7 @@ NSTimeInterval LCUpdaterSourceCacheTTL(void);
 /// deleteData is YES also its data containers. Keychain items are NOT
 /// removed — LCUtils.removeAppKeychain is Swift-only and not callable
 /// from ObjC; the result message says so.
+/// Runs off the main thread; completion on the main queue.
 - (void)uninstallInstalledApp:(LCInstalledApp *)app deleteData:(BOOL)deleteData completion:(void (^)(BOOL success, NSString *message))completion;
 
 - (NSArray<NSURL *> *)jsonSourceURLs;
@@ -197,7 +209,6 @@ targetWasLockedUndownloadable:(BOOL)targetWasLockedUndownloadable
 - (nullable NSDictionary *)followedEntryForBundleIdentifier:(NSString *)bundleIdentifier;
 - (void)followAppName:(nullable NSString *)appName
     forBundleIdentifier:(NSString *)bundleIdentifier;
-- (void)removeFollowedAppForBundleIdentifier:(NSString *)bundleIdentifier;
 /// Unfollow every given identity at once (binding equivalents
 /// of one app), baselines included: a dual follow recorded
 /// under both X and Y is one app, and unfollowing it from any
@@ -212,8 +223,31 @@ targetWasLockedUndownloadable:(BOOL)targetWasLockedUndownloadable
     (nullable LCUpdaterSnapshot *)snapshot;
 
 - (nullable NSDictionary *)appBindingForBundleIdentifier:(NSString *)bundleIdentifier;
+/// Explicit manual Link: strips any auto marker and clears
+/// the unlink tombstone for the linked source only.
 - (void)saveAppBinding:(NSDictionary *)binding forBundleIdentifier:(NSString *)bundleIdentifier;
+/// Proven-install auto-binding (auto=@YES): creates, or
+/// repoints an existing auto binding; never overwrites a
+/// manual binding and never crosses an unlink tombstone.
+/// Returns YES when the stored binding changed.
+- (BOOL)saveAutoAppBinding:(NSDictionary *)binding forBundleIdentifier:(NSString *)bundleIdentifier;
+/// boundAt <= 0 stamps now. Self-heal passes the install
+/// marker date so a healed binding cannot outrank alias
+/// evidence recorded after the install it heals from.
+- (BOOL)saveAutoAppBinding:(NSDictionary *)binding
+       forBundleIdentifier:(NSString *)bundleIdentifier
+                   boundAt:(NSTimeInterval)boundAt;
+/// Unlink: deletes the binding and tombstones its source
+/// plus every alias source for the bundle, so alias
+/// reverse-matching cannot revive the link (not even via an
+/// older alias) and auto-rebinding stays blocked until an
+/// explicit Link to that source.
 - (void)removeAppBindingForBundleIdentifier:(NSString *)bundleIdentifier;
+/// Config restore: replace the whole bindings store under the
+/// persist lock (sanitized); nil removes it (absent-key
+/// sentinel). Caller owns generation/deferral timing for the
+/// restore as a whole.
+- (void)restoreAppBindings:(nullable NSDictionary *)bindings;
 
 /// Resolve a binding to a library source app, or nil when there is no
 /// binding or the bound source is gone.
@@ -245,15 +279,13 @@ targetWasLockedUndownloadable:(BOOL)targetWasLockedUndownloadable
 /// Keychain-backed; a legacy UserDefaults token migrates on first
 /// read, with UserDefaults as fallback (see LCUpdaterTokenStore).
 - (nullable NSString *)gitHubToken;
-- (void)setGitHubToken:(nullable NSString *)token;
+- (NSInteger)setGitHubToken:(nullable NSString *)token allowPlaintext:(BOOL)allowPlaintext;
 /// Optional GitHub account name (1.5.9): only used to check that the token
 /// belongs to the expected user. Public username, not a credential.
 - (nullable NSString *)gitHubAccount;
 - (void)setGitHubAccount:(nullable NSString *)account;
 
-/// Auto-detect: GitHub repo URL / `owner/repo` → GitHub source; otherwise JSON.
-- (nullable NSError *)addSourceFromInput:(NSString *)input;
-
+/// Completion on the main queue.
 - (void)refreshAllWithCompletion:(void (^)(LCUpdaterSnapshot *snapshot))completion;
 
 /// 1.5.16: like refreshAllWithCompletion:, but a source whose shared cache
@@ -267,6 +299,7 @@ targetWasLockedUndownloadable:(BOOL)targetWasLockedUndownloadable
 /// regardless of TTL (including TTL=0) or a source's previous error.
 /// Used by the post-install badge poll, which must never refetch
 /// sources every tick.
+/// Completion on the main queue.
 - (void)refreshCacheOnlyWithCompletion:(void (^)(LCUpdaterSnapshot *snapshot))completion;
 
 /// 1.5.16: builds a snapshot from the caches already on disk (no network)
@@ -281,14 +314,10 @@ targetWasLockedUndownloadable:(BOOL)targetWasLockedUndownloadable
 - (void)refreshSingleSourceWithStatus:(LCSourceStatus *)status
                            completion:(void (^)(LCUpdaterSnapshot *snapshot))completion;
 
-/// Fetch a source once WITHOUT adding it, for the Add Source preview.
-/// On success returns a short human-readable preview (name + app/version count).
-- (void)previewSourceFromInput:(NSString *)input
-                    completion:(void (^)(NSString * _Nullable title, NSString * _Nullable detail, NSError * _Nullable error))completion;
-
 /// Validate the stored GitHub token via api.github.com/user + /rate_limit.
 /// valid=NO with a 401 error means the token is invalid/revoked; remaining/limit
 /// come from /rate_limit (60/hour unauthenticated, 5000/hour with a token).
+/// Completion on the main queue.
 - (void)checkGitHubTokenWithCompletion:(void (^)(BOOL valid, NSString * _Nullable login, NSInteger remaining, NSInteger limit, NSDate * _Nullable resetDate, NSError * _Nullable error))completion;
 
 /// GitHub-wide search for an unmatched app's update source: repository

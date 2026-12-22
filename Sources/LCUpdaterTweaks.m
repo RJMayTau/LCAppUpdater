@@ -15,6 +15,7 @@
 #import "LCUpdaterNotifications.h"
 #import "LCUpdaterRepoImportPolicy.h"
 #import "LCUpdaterService.h"
+#import "LCUpdaterStoragePolicy.h"
 #import <dlfcn.h>
 #import <mach-o/loader.h>
 #import <objc/message.h>
@@ -51,16 +52,23 @@ static void LCTweakTryPatchRPath(NSString *path) {
     LCTweakParseMachOImp parse = (LCTweakParseMachOImp)dlsym(RTLD_DEFAULT, "LCParseMachO");
     LCTweakPatchAddRPathImp patch = (LCTweakPatchAddRPathImp)dlsym(RTLD_DEFAULT, "LCPatchAddRPath");
     if (!parse || !patch) {
+        static dispatch_once_t once;
+        dispatch_once(&once, ^{
+            LCUpdaterLog(@"Tweak rpath patch unavailable (LCParseMachO/LCPatchAddRPath missing)");
+        });
         return;
     }
     @try {
-        parse(path.fileSystemRepresentation, false, ^(const char *p, struct mach_header_64 *header, int fd, void *filePtr) {
+        parse(path.fileSystemRepresentation, false, ^(const char *p, struct mach_header_64 *header, __unused int fd, __unused void *filePtr) {
             if (p && header) {
                 patch(p, header);
             }
         });
     } @catch (NSException *exception) {
         // Patching is best-effort; never fail an import over it.
+        LCUpdaterLog(@"Tweak rpath patch failed for %@: %@",
+                     path.lastPathComponent,
+                     exception.reason ?: exception.name);
     }
 }
 
@@ -120,9 +128,8 @@ static void LCTweakTryPatchRPath(NSString *path) {
     return names;
 }
 - (void)discard {
-    if (self.consumed) {
-        return;
-    }
+    // Idempotent: install claims consumed at entry, finish and
+    // preflight failure still discard to delete the temp dir.
     self.consumed = YES;
     if (self.tempDir.length) {
         [[NSFileManager defaultManager] removeItemAtPath:self.tempDir
@@ -167,6 +174,7 @@ static void LCTweakTryPatchRPath(NSString *path) {
     // until a real check in this launch replaces them.
     NSArray<NSString *> *_restoredTweakUpdateIdentifiers;
     BOOL _restoredTweakCheckResultLoaded;
+    NSRecursiveLock *_sharedStateLock; // B01
 }
 
 static NSString * const kLastTweakCheckResultKey =
@@ -184,8 +192,7 @@ static NSString * const kLastTweakCheckResultKey =
     _restoredTweakCheckResultLoaded = YES;
     NSDictionary *stored = [[NSUserDefaults standardUserDefaults]
         dictionaryForKey:kLastTweakCheckResultKey];
-    if (![stored[@"succeeded"] respondsToSelector:@selector(boolValue)] ||
-        ![stored[@"succeeded"] boolValue]) {
+    if (!LCSafeBool(stored[@"succeeded"], NO)) {
         return;
     }
     _backgroundTweakCheckSucceeded = YES;
@@ -206,6 +213,27 @@ static NSString * const kLastTweakCheckResultKey =
         @"succeeded": @(succeeded),
         @"identifiers": succeeded ? (identifiers ?: @[]) : @[],
     } forKey:kLastTweakCheckResultKey];
+}
+
+/// Config restore replaced the tweak-source registry: the
+/// persisted last-check result (and its restored identifiers)
+/// describes the pre-restore sources, so it must not keep
+/// counting updates — or marking the tweak leg completed —
+/// against sources that may no longer exist. Drops the
+/// in-memory and persisted result, prunes cached results /
+/// source errors the new registry re-identifies, and posts
+/// the badge change. The next real check repopulates it.
+- (void)invalidateRestoredCheckResult {
+    _restoredTweakUpdateIdentifiers = nil;
+    _restoredTweakCheckResultLoaded = YES;
+    _backgroundTweakCheckSucceeded = NO;
+    [[NSUserDefaults standardUserDefaults]
+        removeObjectForKey:kLastTweakCheckResultKey];
+    [self pruneStaleUpdateResults];
+    [self pruneStaleSourceErrors];
+    [[NSNotificationCenter defaultCenter]
+        postNotificationName:LCUpdaterTweakUpdatesDidChangeNotification
+                      object:nil];
 }
 
 /// Enabled/disabled tweak paths (".disabled" stripped, lowercase)
@@ -259,25 +287,50 @@ static NSString * const kLastTweakCheckResultKey =
     return instance;
 }
 
-- (NSMutableDictionary<NSString *, LCUpdaterTweakUpdateInfo *> *)sharedUpdateResults {
-    if (!_sharedUpdateResults) {
-        _sharedUpdateResults = [NSMutableDictionary dictionary];
+- (NSRecursiveLock *)sharedStateLock {
+    @synchronized (self) {
+        if (!_sharedStateLock) { _sharedStateLock = [[NSRecursiveLock alloc] init]; }
+        return _sharedStateLock;
     }
-    return _sharedUpdateResults;
+}
+/// B01: the live mutable collections below never escape the manager.
+/// Creation is @synchronized; every read/write of their contents must
+/// hold sharedStateLock (recursive, so locked helpers may nest).
+- (NSMutableDictionary<NSString *, LCUpdaterTweakUpdateInfo *> *)
+    mutableSharedUpdateResults {
+    @synchronized (self) {
+        if (!_sharedUpdateResults) {
+            _sharedUpdateResults = [NSMutableDictionary dictionary];
+        }
+        return _sharedUpdateResults;
+    }
+}
+- (NSDictionary<NSString *, LCUpdaterTweakUpdateInfo *> *)sharedUpdateResults {
+    return [self sharedUpdateResultsSnapshot];
+}
+- (NSDictionary<NSString *, LCUpdaterTweakUpdateInfo *> *)sharedUpdateResultsSnapshot {
+    [[self sharedStateLock] lock];
+    NSDictionary *copy = [[self mutableSharedUpdateResults] copy];
+    [[self sharedStateLock] unlock];
+    return copy;
 }
 
 - (NSMutableDictionary<NSString *, NSArray *> *)sharedSourceErrors {
-    if (!_sharedSourceErrors) {
-        _sharedSourceErrors = [NSMutableDictionary dictionary];
+    @synchronized (self) {
+        if (!_sharedSourceErrors) {
+            _sharedSourceErrors = [NSMutableDictionary dictionary];
+        }
+        return _sharedSourceErrors;
     }
-    return _sharedSourceErrors;
 }
 
 - (nullable NSError *)sourceErrorForRelativePath:(NSString *)relativePath {
     if (!relativePath.length) {
         return nil;
     }
+    [[self sharedStateLock] lock];
     NSArray *entry = [self sharedSourceErrors][relativePath];
+    [[self sharedStateLock] unlock];
     if (!entry) {
         return nil;
     }
@@ -290,7 +343,12 @@ static NSString * const kLastTweakCheckResultKey =
     if (!current ||
         ![[LCUpdaterTweakManager fingerprintForSource:current]
             isEqualToString:fingerprint]) {
-        [[self sharedSourceErrors] removeObjectForKey:relativePath];
+        // Remove only if nobody recorded a fresher error meanwhile.
+        [[self sharedStateLock] lock];
+        if ([self sharedSourceErrors][relativePath] == entry) {
+            [[self sharedSourceErrors] removeObjectForKey:relativePath];
+        }
+        [[self sharedStateLock] unlock];
         return nil;
     }
     return [entry.firstObject isKindOfClass:[NSError class]]
@@ -304,20 +362,27 @@ static NSString * const kLastTweakCheckResultKey =
     }
     LCUpdaterTweakSource *source =
         [self sourceForRelativePath:relativePath];
+    [[self sharedStateLock] lock];
     [self sharedSourceErrors][relativePath] = @[
         error,
         [LCUpdaterTweakManager fingerprintForSource:source] ?: @"",
     ];
+    [[self sharedStateLock] unlock];
 }
 
 - (void)clearSourceErrorForRelativePath:(NSString *)relativePath {
     if (relativePath.length) {
+        [[self sharedStateLock] lock];
         [[self sharedSourceErrors] removeObjectForKey:relativePath];
+        [[self sharedStateLock] unlock];
     }
 }
 
 - (void)pruneStaleSourceErrors {
-    for (NSString *key in [[self sharedSourceErrors].allKeys copy]) {
+    [[self sharedStateLock] lock];
+    NSArray<NSString *> *keys = [self sharedSourceErrors].allKeys;
+    [[self sharedStateLock] unlock];
+    for (NSString *key in keys) {
         (void)[self sourceErrorForRelativePath:key];
     }
 }
@@ -330,10 +395,11 @@ static NSString * const kLastTweakCheckResultKey =
     if (!oldPrefix.length || [oldPrefix isEqualToString:newPrefix]) {
         return;
     }
+    [[self sharedStateLock] lock];
     NSMutableDictionary<NSString *, NSArray *> *errors =
         [self sharedSourceErrors];
     NSString *childPrefix = [oldPrefix stringByAppendingString:@"/"];
-    for (NSString *key in [errors.allKeys copy]) {
+    for (NSString *key in errors.allKeys) {
         if (![key isEqualToString:oldPrefix] &&
             ![key hasPrefix:childPrefix]) {
             continue;
@@ -346,40 +412,49 @@ static NSString * const kLastTweakCheckResultKey =
         errors[newKey] = errors[key];
         [errors removeObjectForKey:key];
     }
+    [[self sharedStateLock] unlock];
 }
 
 - (void)removeSourceErrorsWithPrefix:(NSString *)prefix {
     if (!prefix.length) {
         return;
     }
+    [[self sharedStateLock] lock];
     NSMutableDictionary<NSString *, NSArray *> *errors =
         [self sharedSourceErrors];
     NSString *childPrefix = [prefix stringByAppendingString:@"/"];
-    for (NSString *key in [errors.allKeys copy]) {
+    for (NSString *key in errors.allKeys) {
         if ([key isEqualToString:prefix] ||
             [key hasPrefix:childPrefix]) {
             [errors removeObjectForKey:key];
         }
     }
+    [[self sharedStateLock] unlock];
 }
 
 - (NSMutableSet<LCUpdaterTweakUpdateInfo *> *)pinnedUpdateResults {
-    if (!_pinnedUpdateResults) {
-        _pinnedUpdateResults = [NSMutableSet set];
+    @synchronized (self) {
+        if (!_pinnedUpdateResults) {
+            _pinnedUpdateResults = [NSMutableSet set];
+        }
+        return _pinnedUpdateResults;
     }
-    return _pinnedUpdateResults;
 }
 
 - (void)pinUpdateResult:(LCUpdaterTweakUpdateInfo *)info {
+    [[self sharedStateLock] lock];
     if (info) {
         [[self pinnedUpdateResults] addObject:info];
     }
+    [[self sharedStateLock] unlock];
 }
 
 - (void)unpinUpdateResult:(LCUpdaterTweakUpdateInfo *)info {
+    [[self sharedStateLock] lock];
     if (info) {
         [[self pinnedUpdateResults] removeObject:info];
     }
+    [[self sharedStateLock] unlock];
 }
 
 /// Removes the cached results for a path — and, for folders, every
@@ -395,20 +470,22 @@ static NSString * const kLastTweakCheckResultKey =
     if (!relativePath.length) {
         return;
     }
+    [[self sharedStateLock] lock];
     NSString *childPrefix = [relativePath stringByAppendingString:@"/"];
     NSMutableArray<NSString *> *keys = [NSMutableArray array];
-    for (NSString *key in self.sharedUpdateResults) {
+    for (NSString *key in [self mutableSharedUpdateResults]) {
         if ([key isEqualToString:relativePath] || [key hasPrefix:childPrefix]) {
             [keys addObject:key];
         }
     }
     for (NSString *key in keys) {
-        LCUpdaterTweakUpdateInfo *old = self.sharedUpdateResults[key];
+        LCUpdaterTweakUpdateInfo *old = [self mutableSharedUpdateResults][key];
         if (old.extractionTempDir.length && ![[self pinnedUpdateResults] containsObject:old]) {
             [[NSFileManager defaultManager] removeItemAtPath:old.extractionTempDir error:nil];
         }
-        [self.sharedUpdateResults removeObjectForKey:key];
+        [[self mutableSharedUpdateResults] removeObjectForKey:key];
     }
+    [[self sharedStateLock] unlock];
     if (notify && keys.count) {
         [[NSNotificationCenter defaultCenter]
             postNotificationName:LCUpdaterTweakUpdatesDidChangeNotification object:nil];
@@ -423,7 +500,9 @@ static NSString * const kLastTweakCheckResultKey =
         return;
     }
     [self discardCachedUpdateResultsForRelativePath:relativePath notify:NO];
-    self.sharedUpdateResults[relativePath] = info;
+    [[self sharedStateLock] lock];
+    [self mutableSharedUpdateResults][relativePath] = info;
+    [[self sharedStateLock] unlock];
     [[NSNotificationCenter defaultCenter]
         postNotificationName:LCUpdaterTweakUpdatesDidChangeNotification object:nil];
 }
@@ -456,15 +535,24 @@ static NSString * const LCUpdaterTweakOriginalSHA256DefaultsKey = @"LCAppUpdater
     return sha.length ? sha : nil;
 }
 
+/// The stash as a mutable dictionary, whatever defaults holds:
+/// a corrupted/foreign non-dictionary value must start fresh,
+/// not crash on the first subscript write through a mutable
+/// copy of e.g. an NSString.
+- (NSMutableDictionary *)mutableOriginalPayloadHashes {
+    id stored = [[NSUserDefaults standardUserDefaults]
+        objectForKey:LCUpdaterTweakOriginalSHA256DefaultsKey];
+    return [stored isKindOfClass:[NSDictionary class]]
+        ? [stored mutableCopy]
+        : [NSMutableDictionary dictionary];
+}
+
 - (void)noteOriginalPayloadHash:(NSString *)sha forRelativePath:(NSString *)relativePath {
     if (!sha.length || !relativePath.length) {
         return;
     }
     NSUserDefaults *defaults = [NSUserDefaults standardUserDefaults];
-    NSMutableDictionary *all = [[defaults objectForKey:LCUpdaterTweakOriginalSHA256DefaultsKey] mutableCopy];
-    if (!all) {
-        all = [NSMutableDictionary dictionary];
-    }
+    NSMutableDictionary *all = [self mutableOriginalPayloadHashes];
     NSString *variant = LCUpdaterRegistryKeyForPath(all, relativePath);
     if (variant && ![variant isEqualToString:relativePath]) {
         [all removeObjectForKey:variant];
@@ -479,8 +567,8 @@ static NSString * const LCUpdaterTweakOriginalSHA256DefaultsKey = @"LCAppUpdater
         return;
     }
     NSUserDefaults *defaults = [NSUserDefaults standardUserDefaults];
-    NSMutableDictionary *all = [[defaults objectForKey:LCUpdaterTweakOriginalSHA256DefaultsKey] mutableCopy];
-    if (!all) {
+    NSMutableDictionary *all = [self mutableOriginalPayloadHashes];
+    if (!all.count) {
         return;
     }
     NSString *childPrefix = [oldPrefix stringByAppendingString:@"/"];
@@ -508,8 +596,8 @@ static NSString * const LCUpdaterTweakOriginalSHA256DefaultsKey = @"LCAppUpdater
         return;
     }
     NSUserDefaults *defaults = [NSUserDefaults standardUserDefaults];
-    NSMutableDictionary *all = [[defaults objectForKey:LCUpdaterTweakOriginalSHA256DefaultsKey] mutableCopy];
-    if (!all) {
+    NSMutableDictionary *all = [self mutableOriginalPayloadHashes];
+    if (!all.count) {
         return;
     }
     NSString *childPrefix = [prefix stringByAppendingString:@"/"];
@@ -872,7 +960,12 @@ static NSString * const LCUpdaterTweakOriginalSHA256DefaultsKey = @"LCAppUpdater
                                      toName:(NSString *)name
                                       error:(NSError **)error {
     NSString *clean = [name stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
-    if (!item || clean.length == 0 || [clean rangeOfString:@"/"].location != NSNotFound) {
+    // A leading dot hides the item from every scan (dotfiles are
+    // skipped), exactly why createFolderWithName: rejects it:
+    // renaming to ".Foo.dylib" made the tweak vanish from the UI
+    // while still loading.
+    if (!item || clean.length == 0 || [clean hasPrefix:@"."] ||
+        [clean rangeOfString:@"/"].location != NSNotFound) {
         if (error) {
             *error = LCTweakError(LCLocalized(@"Enter a valid new name (no / allowed)."));
         }
@@ -983,6 +1076,10 @@ static NSString * const LCUpdaterTweakOriginalSHA256DefaultsKey = @"LCAppUpdater
         done(NO, LCLocalized(@"LiveContainer has no signing certificate available. Configure a certificate in LiveContainer first."));
         return;
     }
+    if (!utils || !signSel || ![utils respondsToSelector:signSel]) {
+        done(NO, LCLocalized(@"This LiveContainer version does not expose a signing API the plugin can use. Please update LiveContainer and try again."));
+        return;
+    }
     @try {
         ((LCTweakSignFilesImp)objc_msgSend)(utils, signSel, urls, ^(BOOL success, NSError *signError) {
             if (success) {
@@ -1053,6 +1150,26 @@ static NSString *LCUpdaterVersionFromFileName(NSString *fileName) {
     return [fileName substringWithRange:[match rangeAtIndex:1]];
 }
 
+/// Strict Content-Length parse: the whole trimmed value must be
+/// a non-negative integer. longLongValue accepted "123abc" and
+/// "-5", which then compared equal to a stored baseline built
+/// from the same malformed value. nil = unusable header.
+static NSNumber *LCTweakContentLength(NSString *value) {
+    NSString *trimmed = [value
+        stringByTrimmingCharactersInSet:
+            [NSCharacterSet whitespaceAndNewlineCharacterSet]];
+    if (!trimmed.length) {
+        return nil;
+    }
+    NSScanner *scanner = [NSScanner scannerWithString:trimmed];
+    long long length = 0;
+    if (![scanner scanLongLong:&length] || !scanner.atEnd ||
+        length < 0) {
+        return nil;
+    }
+    return @(length);
+}
+
 /// Header lookup that does not depend on the server's casing of the field
 /// name (allHeaderFields preserves whatever the server sent).
 - (nullable NSString *)headerValue:(NSString *)name fromResponse:(NSHTTPURLResponse *)response {
@@ -1070,29 +1187,37 @@ static NSString *LCUpdaterVersionFromFileName(NSString *fileName) {
 /// Last-Modified / Content-Length, or a source with no baseline, can never
 /// prove the file is unchanged — the caller must download.
 - (BOOL)headBaselineMatchesSource:(LCUpdaterTweakSource *)source response:(NSHTTPURLResponse *)response {
-    BOOL sawAny = NO;
+    BOOL sawETag = NO;
+    BOOL sawModified = NO;
+    BOOL sawLength = NO;
     NSString *etag = [self headerValue:@"ETag" fromResponse:response];
     if (etag.length) {
-        sawAny = YES;
+        sawETag = YES;
         if (!source.headETag.length || ![etag isEqualToString:source.headETag]) {
             return NO;
         }
     }
     NSString *modified = [self headerValue:@"Last-Modified" fromResponse:response];
     if (modified.length) {
-        sawAny = YES;
+        sawModified = YES;
         if (!source.headLastModified.length || ![modified isEqualToString:source.headLastModified]) {
             return NO;
         }
     }
-    NSString *length = [self headerValue:@"Content-Length" fromResponse:response];
-    if (length.length) {
-        sawAny = YES;
-        if (!source.headContentLength || source.headContentLength.longLongValue != length.longLongValue) {
+    NSNumber *length = LCTweakContentLength(
+        [self headerValue:@"Content-Length" fromResponse:response]);
+    if (length) {
+        sawLength = YES;
+        if (!source.headContentLength ||
+            source.headContentLength.longLongValue != length.longLongValue) {
             return NO;
         }
     }
-    return sawAny;
+    // Content-Length alone (or Last-Modified alone, second
+    // granularity) cannot prove unchanged: a same-size rebuild
+    // would read as no update forever. Require ETag, or both
+    // Last-Modified and Content-Length matching.
+    return sawETag || (sawModified && sawLength);
 }
 
 /// Records whatever the server sent (missing fields keep their old value)
@@ -1112,9 +1237,10 @@ static NSString *LCUpdaterVersionFromFileName(NSString *fileName) {
     if (modified.length) {
         source.headLastModified = modified;
     }
-    NSString *length = [self headerValue:@"Content-Length" fromResponse:response];
-    if (length.length) {
-        source.headContentLength = @(length.longLongValue);
+    NSNumber *length = LCTweakContentLength(
+        [self headerValue:@"Content-Length" fromResponse:response]);
+    if (length) {
+        source.headContentLength = length;
     }
     [self saveSource:source forRelativePath:relativePath];
 }
@@ -1223,7 +1349,7 @@ static NSString *LCUpdaterVersionFromFileName(NSString *fileName) {
             // (GitHub's digest matches the recorded payload SHA), there is
             // nothing to install for this tweak.
             if (result.available && info.assetSHA256.length && source.installedSHA256.length &&
-                [info.assetSHA256 isEqualToString:source.installedSHA256]) {
+                [info.assetSHA256 caseInsensitiveCompare:source.installedSHA256] == NSOrderedSame) {
                 result.available = NO;
             }
             result.unknownInstalled = installed.length == 0;
@@ -1261,7 +1387,8 @@ static NSString *LCUpdaterVersionFromFileName(NSString *fileName) {
                 NSString *sha = LCSHA256HexOfData(data);
                 LCUpdaterTweakUpdateInfo *result = [[LCUpdaterTweakUpdateInfo alloc] init];
                 result.unknownInstalled = source.installedSHA256.length == 0;
-                result.available = result.unknownInstalled || ![sha isEqualToString:source.installedSHA256];
+                result.available = result.unknownInstalled ||
+                    [sha caseInsensitiveCompare:source.installedSHA256] != NSOrderedSame;
                 result.sha256 = sha;
                 result.size = @(data.length);
                 result.downloadURL = url;
@@ -1312,7 +1439,8 @@ static NSString *LCUpdaterVersionFromFileName(NSString *fileName) {
             NSString *sha = LCSHA256HexOfData(dylibData);
             LCUpdaterTweakUpdateInfo *result = [[LCUpdaterTweakUpdateInfo alloc] init];
             result.unknownInstalled = source.installedSHA256.length == 0;
-            result.available = result.unknownInstalled || ![sha isEqualToString:source.installedSHA256];
+            result.available = result.unknownInstalled ||
+                    [sha caseInsensitiveCompare:source.installedSHA256] != NSOrderedSame;
             result.sha256 = sha;
             result.size = @(dylibData.length);
             result.downloadURL = url;
@@ -1406,7 +1534,7 @@ static NSString *LCUpdaterVersionFromFileName(NSString *fileName) {
 /// Cached results reduced to badge-policy entries (counting and
 /// stale-pruning decisions live in LCUpdaterBadgePolicy, tested).
 - (NSArray<LCUpdaterBadgePolicyEntry *> *)badgePolicyEntries {
-    return [self badgePolicyEntriesForResults:self.sharedUpdateResults];
+    return [self badgePolicyEntriesForResults:[self sharedUpdateResultsSnapshot]];
 }
 
 - (NSArray<LCUpdaterBadgePolicyEntry *> *)badgePolicyEntriesForResults:
@@ -1458,8 +1586,10 @@ static NSString *LCUpdaterVersionFromFileName(NSString *fileName) {
     NSMutableSet<NSString *> *disabled = nil;
     [self scanEnabledPaths:&enabled disabledPaths:&disabled];
     NSMutableArray<NSString *> *identifiers = [NSMutableArray array];
-    for (NSString *key in self.sharedUpdateResults) {
-        LCUpdaterTweakUpdateInfo *info = self.sharedUpdateResults[key];
+    NSDictionary<NSString *, LCUpdaterTweakUpdateInfo *> *results =
+        [self sharedUpdateResultsSnapshot];
+    for (NSString *key in results) {
+        LCUpdaterTweakUpdateInfo *info = results[key];
         // Same self-exclusion as the badge count (own path, its
         // .disabled form, or the unresolved top-level plugin name):
         // the plugin update is announced separately, never also as
@@ -2350,7 +2480,7 @@ static NSString *LCUpdaterVersionFromFileName(NSString *fileName) {
                                                 toDestination:installDestination
                                                  versionLabel:nil
                                                  needsRestart:needsRestart
-                                                   completion:^(BOOL ok, NSString *message, BOOL restart) {
+                                                   completion:^(BOOL ok, NSString *message, __unused BOOL restart) {
             if (!ok) {
                 [self installExtractedDylibs:paths folder:folder root:root source:source targetRelativePath:targetRelativePath needsRestart:needsRestart index:index + 1 success:successCount error:LCTweakError(message) completion:completion];
                 return;
@@ -2377,6 +2507,38 @@ static NSString *LCUpdaterVersionFromFileName(NSString *fileName) {
 // Import
 // ---------------------------------------------------------------------------
 
+/// Plain tweak file name for an import destination: no path
+/// separators or traversal, no leading dot (scans skip dotfiles,
+/// so the import would be invisible), a .dylib suffix, and never
+/// LiveContainer's own loader (the .deb paths already refuse it;
+/// a direct/GitHub/local import must not replace it either).
+static BOOL LCTweakImportFileNameIsValid(NSString *fileName) {
+    return fileName.length > @".dylib".length &&
+        ![fileName hasPrefix:@"."] &&
+        [fileName rangeOfString:@"/"].location == NSNotFound &&
+        [fileName.lowercaseString hasSuffix:@".dylib"] &&
+        ![fileName.lowercaseString isEqualToString:@"tweakloader.dylib"];
+}
+
+/// Folder for an import destination, relative to the Tweaks
+/// root: nil/empty is the root; every component must be a plain
+/// visible name (no "..", ".", absolute or empty components).
+static BOOL LCTweakImportFolderIsValid(NSString *folder) {
+    if (!folder.length) {
+        return YES;
+    }
+    if ([folder hasPrefix:@"/"]) {
+        return NO;
+    }
+    for (NSString *component in
+         [folder componentsSeparatedByString:@"/"]) {
+        if (!component.length || [component hasPrefix:@"."]) {
+            return NO;
+        }
+    }
+    return YES;
+}
+
 - (void)importDylibData:(NSData *)data
                fileName:(NSString *)fileName
              intoFolder:(NSString *)relativeFolderPath
@@ -2394,6 +2556,11 @@ static NSString *LCUpdaterVersionFromFileName(NSString *fileName) {
     }
     if (!data.length || !LCUpdaterDataIsMachODylib(data)) {
         done(nil, LCTweakError(LCLocalized(@"The download is not a valid arm64 Mach-O tweak (it may be a login page or error JSON). Replacement was cancelled to avoid damaging LiveContainer.")));
+        return;
+    }
+    if (!LCTweakImportFileNameIsValid(fileName) ||
+        !LCTweakImportFolderIsValid(relativeFolderPath)) {
+        done(nil, LCTweakError(LCLocalized(@"Enter a valid new name (no / allowed).")));
         return;
     }
     NSString *root = [self tweaksRootPath];
@@ -2418,6 +2585,13 @@ static NSString *LCUpdaterVersionFromFileName(NSString *fileName) {
         [[NSFileManager defaultManager]
             fileExistsAtPath:[destination stringByAppendingString:@".disabled"]]) {
         done(nil, LCTweakError(LCLocalized(@"A file with the same name already exists.")));
+        return;
+    }
+    // A05: atomic write needs data.length free (temp + rename).
+    int64_t freeBytes = LCUpdaterFreeDiskBytesAtPath(directory);
+    if (!LCUpdaterFreeSpaceAllowsBytes(freeBytes, freeBytes >= 0,
+                                       (int64_t)data.length)) {
+        done(nil, LCTweakError(LCLocalized(@"Not enough free space to install this update.")));
         return;
     }
     NSError *writeError = nil;
@@ -2813,6 +2987,34 @@ static NSString *LCUpdaterVersionFromFileName(NSString *fileName) {
         });
         return;
     }
+    // Claim the plan now: a second install of the same plan
+    // must not run concurrently and race discard/temp deletion.
+    plan.consumed = YES;
+    // Preflight every extracted dylib before installing or
+    // deleting anything, so a TweakLoader/invalid member cannot
+    // leave a partial install behind.
+    for (NSString *path in plan.extractedPaths) {
+        BOOL isLoader = [path.lastPathComponent.lowercaseString
+            isEqualToString:@"tweakloader.dylib"];
+        // Name validity too, before anything installs: an
+        // invisible dotfile member must fail the whole plan
+        // here, not after earlier members already landed.
+        BOOL badName = !LCTweakImportFileNameIsValid(
+            path.lastPathComponent);
+        NSData *data = (isLoader || badName)
+            ? nil : [NSData dataWithContentsOfFile:path];
+        if (isLoader || badName || !data.length || !LCUpdaterDataIsMachODylib(data)) {
+            [plan discard];
+            dispatch_async(dispatch_get_main_queue(), ^{
+                if (completion) {
+                    completion(nil, LCTweakError(LCLocalized(isLoader
+                        ? @"TweakLoader.dylib is LiveContainer's built-in loader and cannot be installed from a .deb."
+                        : @"The .dylib in this .deb is not a valid arm64 Mach-O tweak.")));
+                }
+            });
+            return;
+        }
+    }
     [self installDebPlan:plan
                    index:0
                installed:[NSMutableArray array]
@@ -3112,6 +3314,12 @@ static NSString *LCUpdaterVersionFromFileName(NSString *fileName) {
         return;
     }
     NSString *bundleName = fileURL.lastPathComponent;
+    if (!bundleName.length || [bundleName hasPrefix:@"."] ||
+        ![bundleName.lowercaseString hasSuffix:@".framework"] ||
+        !LCTweakImportFolderIsValid(relativeFolderPath)) {
+        done(nil, LCTweakError(LCLocalized(@"Not a valid .framework folder.")));
+        return;
+    }
     NSString *root = [self tweaksRootPath];
     if (!root.length) {
         done(nil, LCTweakError(LCLocalized(@"Tweaks folder not found.")));

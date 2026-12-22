@@ -52,6 +52,14 @@
 
 NS_ASSUME_NONNULL_BEGIN
 
+/// Master switch for the whole translation feature. Default OFF:
+/// a fresh install, and an existing user who never turned it on,
+/// get no auto-translation and no Translate entry points, even
+/// with a provider/key already configured (the key is retained
+/// untouched and works again once this is turned on).
+BOOL LCUpdaterTranslationEnabled(void);
+void LCUpdaterSetTranslationEnabled(BOOL enabled);
+
 /// Saved API key for the current provider (trimmed), or nil when
 /// none is saved OR the key's bound origin does not match the
 /// current effective base origin (see origin binding above).
@@ -62,7 +70,22 @@ NSString * _Nullable LCUpdaterTranslationAPIKeyRead(void);
 /// while there is no effective base URL (custom provider with no
 /// base) is stored unbound and reads back as nil until re-entered
 /// once a base URL exists.
-void LCUpdaterTranslationAPIKeyWrite(NSString * _Nullable key);
+typedef NS_ENUM(NSInteger, LCUpdaterTranslationKeyWriteResult) {
+    LCUpdaterTranslationKeyWriteKeychain = 0, // includes clear
+    LCUpdaterTranslationKeyWritePlaintextConsented,
+    LCUpdaterTranslationKeyWriteNeedsPlaintextConsent,
+};
+/// Plaintext fallback requires explicit consent, same gate as
+/// the GitHub token: with allowPlaintext NO and a Keychain
+/// failure, nothing is stored or rebound and the result is
+/// NeedsPlaintextConsent.
+LCUpdaterTranslationKeyWriteResult
+LCUpdaterTranslationAPIKeyWrite(NSString * _Nullable key,
+                               BOOL allowPlaintext);
+
+/// YES when the API key sits in plaintext UserDefaults because the
+/// Keychain was unavailable. Surfaced in settings, never silent.
+BOOL LCUpdaterTranslationAPIKeyStoredInFallback(void);
 
 /// Every stored translation key: all four providers, Keychain and
 /// UserDefaults fallback copies, plus legacy single-account
@@ -111,6 +134,12 @@ void LCUpdaterTranslationSetModel(NSString * _Nullable model);
 /// provider never rewrites the stored custom base URL; the API
 /// key and model are stored per provider so switching providers
 /// does not clobber them.
+/// All provider ids in UI order (single source of truth:
+/// preset base URLs, default models and display names derive
+/// from the same table in the implementation).
+NSArray<NSString *> *LCUpdaterTranslationProviders(void);
+/// Display-name localization key for a provider id.
+NSString *LCUpdaterTranslationProviderDisplayNameKey(NSString * _Nullable provider);
 NSString *LCUpdaterTranslationProvider(void);
 void LCUpdaterTranslationSetProvider(NSString * _Nullable provider);
 /// Preset base URL for a provider, or nil for custom/unknown.
@@ -170,10 +199,16 @@ NSString * _Nullable LCUpdaterTranslationParseResponse(NSData * _Nullable data,
 NSArray<NSString *> * _Nullable LCUpdaterTranslationParseModels(NSData * _Nullable data,
                                                                 NSString * _Nullable * _Nullable errorMessage);
 
-/// Cached translation for text into targetLanguage under the
-/// current provider/model, or nil.
-NSString * _Nullable LCUpdaterTranslationCached(NSString *text,
-                                                NSString * _Nullable targetLanguage);
+/// B08 FIFO eviction for the translation cache: `order` is
+/// insertion order (oldest first); entries beyond `limit` are
+/// evicted oldest-first, never by dictionary enumeration order.
+/// Keys in `order` missing from `cache` are dropped; cache keys
+/// missing from `order` are appended (sorted) before evicting.
+void LCUpdaterTranslationCacheEvictFIFO(
+    NSMutableDictionary<NSString *, NSString *> *cache,
+    NSMutableArray<NSString *> *order,
+    NSUInteger limit);
+
 /// Drop every cached translation.
 void LCUpdaterTranslationClearCache(void);
 

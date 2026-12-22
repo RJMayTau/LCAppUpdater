@@ -3,6 +3,7 @@
 
 #import <Foundation/Foundation.h>
 #import <UIKit/UIKit.h>
+#import "LCUpdaterSafeValuePolicy.h"
 #import "LCUpdaterTargetPolicy.h"
 
 NS_ASSUME_NONNULL_BEGIN
@@ -25,22 +26,8 @@ FOUNDATION_EXPORT NSString * const LCUpdaterJSONCacheDirectoryName;  // AltStore
 extern "C" {
 #endif
 
-NSString * _Nullable LCSafeString(id _Nullable value);
-NSArray * _Nullable LCSafeArray(id _Nullable value);
-NSDictionary * _Nullable LCSafeDictionary(id _Nullable value);
-NSNumber * _Nullable LCSafeNumber(id _Nullable value);
-NSDate * _Nullable LCSafeDate(id _Nullable value);
-NSURL * _Nullable LCSafeURL(id _Nullable value, NSURL * _Nullable baseURL);
 NSString *LCSHA256Hex(NSString *string);
 NSString *LCSHA256HexOfData(NSData *data);
-
-/// Bundle ID with surrounding whitespace removed (nil stays nil,
-/// whitespace-only becomes @""). Sources and stored records pad
-/// bundle IDs in the wild; every grouping/matching path compares
-/// the trimmed form so a padded ID neither merges distinct apps
-/// under a whitespace key nor fails to match its installed app.
-/// Model bundleIdentifier setters apply this on assignment.
-NSString * _Nullable LCTrimmedBundleIdentifier(NSString * _Nullable bundleIdentifier);
 
 /// Semantic-ish comparison: strips a leading "v", compares numeric components
 /// (so 1.10.2 > 1.2.9), then an optional pre-release suffix (1.2.3-beta < 1.2.3),
@@ -49,12 +36,6 @@ NSComparisonResult LCCompareVersions(NSString * _Nullable a,
                                      NSString * _Nullable aBuild,
                                      NSString * _Nullable b,
                                      NSString * _Nullable bBuild);
-
-/// YES when the left version is strictly older than the right.
-BOOL LCVersionIsOlder(NSString * _Nullable installed,
-                      NSString * _Nullable installedBuild,
-                      NSString * _Nullable latest,
-                      NSString * _Nullable latestBuild);
 
 /// YES when both sides parsed as numeric versions (not just "nightly" vs "3.8.0").
 BOOL LCVersionsAreComparable(NSString * _Nullable a, NSString * _Nullable b);
@@ -110,6 +91,15 @@ BOOL LCVersionsAreComparable(NSString * _Nullable a, NSString * _Nullable b);
 @property (nonatomic, copy, nullable) NSString *sourceName;
 @property (nonatomic, copy, nullable) NSString *sourceKey;
 @property (nonatomic, strong, nullable) NSURL *sourceURL;
+/// Bundle ID the SOURCE declared for this listing (JSON
+/// `bundleIdentifier`; a GitHub repo's configured bundle),
+/// nil when the source declared none. Never the installed
+/// app's bundle and never a name-based suggestion: archive
+/// index / auto-binding decisions key on this, and stamping
+/// the installed bundle here made a declared-nil source look
+/// declared-correct, so no binding was created and a repack
+/// fell back to "No matching source" (#32).
+@property (nonatomic, copy, nullable) NSString *declaredBundleIdentifier;
 @property (nonatomic, copy, nullable) NSString *assetName;
 @property (nonatomic, assign) BOOL prerelease;
 @property (nonatomic, assign) BOOL isGitHub;
@@ -231,6 +221,11 @@ BOOL LCVersionsAreComparable(NSString * _Nullable a, NSString * _Nullable b);
 /// a disabled source keeps the marker; a successful Releases
 /// fetch refreshes it.
 @property (nonatomic, assign) BOOL hasTweakReleaseAssets;
+/// Shallow copy (apps array shared, treated immutable). A
+/// status reused from a published snapshot must be copied
+/// before any field is mutated, so the published snapshot
+/// never changes under the UI.
+- (instancetype)shallowCopy;
 @end
 
 @interface LCGitHubRepo : NSObject

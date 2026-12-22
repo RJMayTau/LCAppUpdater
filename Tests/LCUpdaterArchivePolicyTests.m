@@ -8,6 +8,7 @@
 
 static int LCFail(NSString *name) {
     fprintf(stderr, "FAIL: %s\n", name.UTF8String);
+    printf("::error::FAIL: %s\n", name.UTF8String);
     return 1;
 }
 
@@ -111,6 +112,36 @@ int main(void) {
     for (NSUInteger i = 0; i < sizeof(numericCases) / sizeof(numericCases[0]); i++) {
         BOOL actual = LCUpdaterConfigNumberIsValid(numericCases[i].value);
         failures += LCExpect(actual == numericCases[i].expected, numericCases[i].name);
+    }
+
+    // Config-backup bool toggles: CFBoolean (setBool:/JSON) and
+    // legacy numeric 0/1 normalize; everything else is skipped.
+    failures += LCExpect(
+        [LCUpdaterConfigNormalizedBool(@YES) isEqual:@YES] &&
+        [LCUpdaterConfigNormalizedBool(@NO) isEqual:@NO],
+        @"config bool accepts genuine CFBoolean");
+    failures += LCExpect(
+        [LCUpdaterConfigNormalizedBool(@1) isEqual:@YES] &&
+        [LCUpdaterConfigNormalizedBool(@0) isEqual:@NO],
+        @"config bool accepts legacy numeric 0/1");
+    failures += LCExpect(
+        LCUpdaterConfigNormalizedBool(@2) == nil &&
+        LCUpdaterConfigNormalizedBool(@0.5) == nil &&
+        LCUpdaterConfigNormalizedBool(@"yes") == nil &&
+        LCUpdaterConfigNormalizedBool([NSNull null]) == nil &&
+        LCUpdaterConfigNormalizedBool(nil) == nil,
+        @"config bool rejects non-boolean values");
+    {
+        // JSON round-trip shape: true/false decode as CFBoolean and
+        // must survive normalize (the old numeric gate dropped them).
+        NSData *json = [@"{\"on\":true,\"off\":false}"
+            dataUsingEncoding:NSUTF8StringEncoding];
+        NSDictionary *decoded = [NSJSONSerialization
+            JSONObjectWithData:json options:0 error:nil];
+        failures += LCExpect(
+            [LCUpdaterConfigNormalizedBool(decoded[@"on"]) isEqual:@YES] &&
+            [LCUpdaterConfigNormalizedBool(decoded[@"off"]) isEqual:@NO],
+            @"config bool survives JSON true/false decode");
     }
 
     NSArray<LCUpdaterArchivePlanEntry *> *twoPerApp = @[
@@ -318,6 +349,12 @@ int main(void) {
                                                                                     installationDate:after
                                                                                           bundlePath:nil
                                                                                installationSucceeded:YES];
+    finishedA.installedVersion = @"1.0";
+    finishedB.installedVersion = @"1.0";
+    olderA.targetVersion = @"1.0";
+    newerA.targetVersion = @"1.0";
+    futureA.targetVersion = @"1.0";
+    otherB.targetVersion = @"1.0";
     NSArray<LCUpdaterPendingHandoffSummary *> *overlappingPending = @[olderA, newerA, futureA, otherB, missingBundle];
     NSSet<NSString *> *finishedPaths = LCUpdaterFinishedHandoffPaths(overlappingPending, @[finishedA, finishedB]);
     if (![finishedPaths isEqualToSet:[NSSet setWithArray:@[@"/a/v1.ipa", @"/a/v2.ipa", @"/b/v1.ipa"]]]) {
@@ -579,7 +616,7 @@ int main(void) {
                                              @"1.3.0", nil) &&
         LCUpdaterMarkerMatchesTargetVersion(@"1.3.0", nil,
                                             @"1.3.0", @"49") &&
-        LCUpdaterMarkerMatchesTargetVersion(nil, nil,
+        !LCUpdaterMarkerMatchesTargetVersion(nil, nil,
                                             @"9.9", @"1"),
         @"marker matches target version and build exactly");
     // Finished/auto-delete require target match when recorded.
@@ -602,12 +639,31 @@ int main(void) {
                      installationSucceeded:YES];
         wrongBuild.installedVersion = @"1.3.0";
         wrongBuild.installedBuild = @"49";
+        // Strict actual target: a different installed build
+        // (cancelled handoff + other-route install) must not
+        // finish/auto-delete this archive.
         failures += LCExpect(
-            LCUpdaterFinishedHandoffPaths(@[summary],
-                                          @[wrongBuild]).count == 0 &&
-            LCUpdaterAutoDeleteHandoffPaths(@[summary],
-                                            @[wrongBuild]).count == 0,
-            @"wrong-build marker neither finishes nor deletes");
+            ![LCUpdaterFinishedHandoffPaths(@[summary],
+                                           @[wrongBuild])
+                containsObject:@"/a/update.ipa"] &&
+            ![LCUpdaterAutoDeleteHandoffPaths(@[summary],
+                                             @[wrongBuild])
+                containsObject:@"/a/update.ipa"],
+            @"wrong actual build never finishes/deletes");
+        // No actual target recorded: fail closed.
+        summary.targetVersion = nil;
+        summary.targetBuild = nil;
+        wrongBuild.installedBuild = @"50";
+        failures += LCExpect(
+            ![LCUpdaterFinishedHandoffPaths(@[summary],
+                                           @[wrongBuild])
+                containsObject:@"/a/update.ipa"] &&
+            ![LCUpdaterAutoDeleteHandoffPaths(@[summary],
+                                             @[wrongBuild])
+                containsObject:@"/a/update.ipa"],
+            @"legacy no-actual-target fail-closed");
+        summary.targetVersion = @"1.3.0";
+        summary.targetBuild = @"50";
         wrongBuild.installedBuild = @"50";
         failures += LCExpect(
             [LCUpdaterAutoDeleteHandoffPaths(@[summary],
@@ -667,6 +723,1325 @@ int main(void) {
                 (int64_t)st.st_mtimespec.tv_sec,
                 (int64_t)st.st_mtimespec.tv_nsec, nil),
             @"single-file root unchanged delete");
+    }
+
+    // --- Alias attribution: unique + inside window only. ---
+    {
+        NSDate *t0 = [NSDate dateWithTimeIntervalSince1970:3000000];
+        LCUpdaterPendingHandoffSummary *aliasA =
+            [LCUpdaterPendingHandoffSummary
+                summaryWithPath:@"/a/alias-a.ipa"
+               bundleIdentifier:@"app.alias"
+                    handoffDate:t0];
+        aliasA.targetVersion = @"1.1.5";
+        aliasA.targetBuild = @"42";
+        aliasA.aliasKey = @"key-a";
+        LCUpdaterInstalledAppMarker *aliasMarker =
+            [LCUpdaterInstalledAppMarker
+                markerWithBundleIdentifier:@"app.alias"
+                         installationDate:
+                             [t0 dateByAddingTimeInterval:600]
+                               bundlePath:nil
+                    installationSucceeded:YES];
+        aliasMarker.installedVersion = @"1.1.5";
+        aliasMarker.installedBuild = @"42";
+        failures += LCExpect(
+            [LCUpdaterUniquelyProvenHandoffPaths(
+                 @[aliasA], @[aliasMarker], 3600)
+                containsObject:@"/a/alias-a.ipa"],
+            @"unique proven handoff records alias");
+        // dontSign / signing-failed finish still proves origin
+        // for alias/bind (backup/delete keep succeeded gates).
+        aliasMarker.installationSucceeded = NO;
+        failures += LCExpect(
+            [LCUpdaterUniquelyProvenHandoffPaths(
+                 @[aliasA], @[aliasMarker], 3600)
+                containsObject:@"/a/alias-a.ipa"],
+            @"finished unsigned install still attributes origin");
+        aliasMarker.installationSucceeded = YES;
+        // doUseLCBundleId: marker observes rewritten bundle,
+        // alternate carries the original handoff identity.
+        aliasMarker.bundleIdentifier = @"app.alias.lc";
+        aliasMarker.alternateBundleIdentifier = @"app.alias";
+        failures += LCExpect(
+            [LCUpdaterUniquelyProvenHandoffPaths(
+                 @[aliasA], @[aliasMarker], 3600)
+                containsObject:@"/a/alias-a.ipa"],
+            @"alternate original bundle matches handoff");
+        aliasMarker.bundleIdentifier = @"app.alias";
+        aliasMarker.alternateBundleIdentifier = nil;
+        // Same version installed days later (another route after
+        // a cancelled handoff): outside the window, no alias.
+        LCUpdaterInstalledAppMarker *lateMarker =
+            [LCUpdaterInstalledAppMarker
+                markerWithBundleIdentifier:@"app.alias"
+                         installationDate:
+                             [t0 dateByAddingTimeInterval:
+                                 3 * 24 * 3600]
+                               bundlePath:nil
+                    installationSucceeded:YES];
+        lateMarker.installedVersion = @"1.1.5";
+        lateMarker.installedBuild = @"42";
+        failures += LCExpect(
+            LCUpdaterUniquelyProvenHandoffPaths(
+                @[aliasA], @[lateMarker], 3600).count == 0,
+            @"late same-version install records no alias");
+        // Overlapping handoff from another source/asset that
+        // could have produced the marker blocks both.
+        LCUpdaterPendingHandoffSummary *aliasB =
+            [LCUpdaterPendingHandoffSummary
+                summaryWithPath:@"/a/alias-b.ipa"
+               bundleIdentifier:@"app.alias"
+                    handoffDate:[t0 dateByAddingTimeInterval:60]];
+        aliasB.targetVersion = @"1.1.5";
+        aliasB.targetBuild = @"42";
+        aliasB.aliasKey = @"key-b";
+        failures += LCExpect(
+            LCUpdaterUniquelyProvenHandoffPaths(
+                @[aliasA, aliasB], @[aliasMarker], 3600).count == 0,
+            @"ambiguous proven handoffs record no alias");
+        // Same asset handed off twice attributes to the one key.
+        aliasB.aliasKey = @"key-a";
+        failures += LCExpect(
+            LCUpdaterUniquelyProvenHandoffPaths(
+                @[aliasA, aliasB], @[aliasMarker], 3600).count == 2,
+            @"same-asset duplicate handoffs still attribute");
+        // Unidentified handoff inside the window blocks.
+        LCUpdaterPendingHandoffSummary *unknown =
+            [LCUpdaterPendingHandoffSummary
+                summaryWithPath:@"/a/unknown.ipa"
+               bundleIdentifier:nil
+                    handoffDate:t0];
+        failures += LCExpect(
+            LCUpdaterUniquelyProvenHandoffPaths(
+                @[aliasA, unknown], @[aliasMarker], 3600)
+                .count == 0,
+            @"unidentified handoff blocks alias recording");
+        // Different-target sibling does not block.
+        LCUpdaterPendingHandoffSummary *otherTarget =
+            [LCUpdaterPendingHandoffSummary
+                summaryWithPath:@"/a/other.ipa"
+               bundleIdentifier:@"app.alias"
+                    handoffDate:t0];
+        otherTarget.targetVersion = @"9.9.9";
+        otherTarget.aliasKey = @"key-other";
+        failures += LCExpect(
+            [LCUpdaterUniquelyProvenHandoffPaths(
+                 @[aliasA, otherTarget], @[aliasMarker], 3600)
+                containsObject:@"/a/alias-a.ipa"],
+            @"different-target sibling does not block alias");
+        // No alias key: never eligible.
+        aliasA.aliasKey = nil;
+        failures += LCExpect(
+            LCUpdaterUniquelyProvenHandoffPaths(
+                @[aliasA], @[aliasMarker], 3600).count == 0,
+            @"handoff without alias key never records");
+        // Auto-binding attribution is decoupled from alias
+        // eligibility: source key alone (no alias key, e.g.
+        // actual == declared) still uniquely proves origin;
+        // a different-repo sibling blocks, same-repo does not.
+        aliasA.sourceKey = @"gh:official/repo";
+        failures += LCExpect(
+            [LCUpdaterUniquelyProvenSourceHandoffPaths(
+                 @[aliasA], @[aliasMarker], 3600)
+                containsObject:@"/a/alias-a.ipa"],
+            @"source-proven handoff auto-binds without alias key");
+        aliasB.aliasKey = nil;
+        aliasB.sourceKey = @"gh:fork/repo";
+        failures += LCExpect(
+            LCUpdaterUniquelyProvenSourceHandoffPaths(
+                @[aliasA, aliasB], @[aliasMarker], 3600).count == 0,
+            @"different-repo sibling blocks auto-bind");
+        aliasB.sourceKey = @"gh:official/repo";
+        failures += LCExpect(
+            LCUpdaterUniquelyProvenSourceHandoffPaths(
+                @[aliasA, aliasB], @[aliasMarker], 3600).count == 2,
+            @"same-repo duplicate handoffs still auto-bind");
+    }
+
+    // Two proof markers, two handoffs: the first marker is
+    // ambiguous (both handoffs could have produced it), the
+    // second is outside the other handoff's window, so the
+    // first handoff still attributes via the second marker.
+    {
+        NSDate *t0 = [NSDate dateWithTimeIntervalSince1970:3500000];
+        LCUpdaterPendingHandoffSummary *first =
+            [LCUpdaterPendingHandoffSummary
+                summaryWithPath:@"/a/first.ipa"
+               bundleIdentifier:@"app.two"
+                    handoffDate:t0];
+        first.targetVersion = @"1.1.5";
+        first.targetBuild = @"42";
+        first.aliasKey = @"key-first";
+        LCUpdaterPendingHandoffSummary *second =
+            [LCUpdaterPendingHandoffSummary
+                summaryWithPath:@"/a/second.ipa"
+               bundleIdentifier:@"app.two"
+                    handoffDate:[t0 dateByAddingTimeInterval:-3600]];
+        second.targetVersion = @"1.1.5";
+        second.targetBuild = @"42";
+        second.aliasKey = @"key-second";
+        LCUpdaterInstalledAppMarker *ambiguousMarker =
+            [LCUpdaterInstalledAppMarker
+                markerWithBundleIdentifier:@"app.two"
+                         installationDate:
+                             [t0 dateByAddingTimeInterval:600]
+                               bundlePath:nil
+                    installationSucceeded:YES];
+        ambiguousMarker.installedVersion = @"1.1.5";
+        ambiguousMarker.installedBuild = @"42";
+        LCUpdaterInstalledAppMarker *clearMarker =
+            [LCUpdaterInstalledAppMarker
+                markerWithBundleIdentifier:@"app.two"
+                         installationDate:
+                             [t0 dateByAddingTimeInterval:1800]
+                               bundlePath:nil
+                    installationSucceeded:YES];
+        clearMarker.installedVersion = @"1.1.5";
+        clearMarker.installedBuild = @"42";
+        // Window 4500: the second handoff (t0-3600) can explain
+        // the t0+600 marker (delay 4200) but not the t0+1800
+        // marker (delay 5400, outside its window).
+        failures += LCExpect(
+            LCUpdaterUniquelyProvenHandoffPaths(
+                @[first, second], @[ambiguousMarker], 4500)
+                .count == 0,
+            @"first proof marker ambiguous for both handoffs");
+        NSSet<NSString *> *twoMarker =
+            LCUpdaterUniquelyProvenHandoffPaths(
+                @[first, second],
+                @[ambiguousMarker, clearMarker], 4500);
+        failures += LCExpect(
+            [twoMarker containsObject:@"/a/first.ipa"] &&
+                ![twoMarker containsObject:@"/a/second.ipa"],
+            @"later unambiguous proof marker still attributes");
+    }
+
+    // --- Superseded handed designation. ---
+    {
+        NSDate *t0 = [NSDate dateWithTimeIntervalSince1970:4000000];
+        LCUpdaterInstalledAppMarker *v3 =
+            [LCUpdaterInstalledAppMarker
+                markerWithBundleIdentifier:@"app.super"
+                         installationDate:
+                             [t0 dateByAddingTimeInterval:7200]
+                               bundlePath:nil
+                    installationSucceeded:YES];
+        v3.installedVersion = @"3.0";
+        v3.installedBuild = @"30";
+        failures += LCExpect(
+            LCUpdaterHandedInstallSupersededByMarkers(
+                @"app.super", t0, @"2.0", @"20", YES,
+                @"1.0", @"10", @[v3], @[]),
+            @"cancelled v2 superseded by successful v3");
+        failures += LCExpect(
+            !LCUpdaterHandedInstallSupersededByMarkers(
+                @"app.super", t0, @"3.0", @"30", YES,
+                @"1.0", @"10", @[v3], @[]),
+            @"marker matching target confirms, not supersedes");
+        LCUpdaterInstalledAppMarker *failed =
+            [LCUpdaterInstalledAppMarker
+                markerWithBundleIdentifier:@"app.super"
+                         installationDate:
+                             [t0 dateByAddingTimeInterval:7200]
+                               bundlePath:nil
+                    installationSucceeded:NO];
+        failed.installedVersion = @"3.0";
+        failures += LCExpect(
+            !LCUpdaterHandedInstallSupersededByMarkers(
+                @"app.super", t0, @"2.0", @"20", YES,
+                @"1.0", @"10", @[failed], @[]),
+            @"failed signing never supersedes");
+        LCUpdaterInstalledAppMarker *before =
+            [LCUpdaterInstalledAppMarker
+                markerWithBundleIdentifier:@"app.super"
+                         installationDate:
+                             [t0 dateByAddingTimeInterval:-60]
+                               bundlePath:nil
+                    installationSucceeded:YES];
+        before.installedVersion = @"3.0";
+        failures += LCExpect(
+            !LCUpdaterHandedInstallSupersededByMarkers(
+                @"app.super", t0, @"2.0", @"20", YES,
+                @"1.0", @"10", @[before], @[]),
+            @"marker before handoff does not supersede");
+        // Legacy declared-only target: difference alone does not
+        // supersede (marker may be that install's internal
+        // version); newer proven evidence does.
+        failures += LCExpect(
+            !LCUpdaterHandedInstallSupersededByMarkers(
+                @"app.super", t0, @"2.0", nil, NO,
+                @"1.0", @"10", @[v3], @[]),
+            @"legacy declared target not superseded by difference");
+        LCUpdaterPendingHandoffSummary *newer =
+            [LCUpdaterPendingHandoffSummary
+                summaryWithPath:@"/a/v3.ipa"
+               bundleIdentifier:@"app.super"
+                    handoffDate:[t0 dateByAddingTimeInterval:3600]];
+        newer.targetVersion = @"3.0";
+        newer.targetBuild = @"30";
+        failures += LCExpect(
+            LCUpdaterHandedInstallSupersededByMarkers(
+                @"app.super", t0, nil, nil, YES,
+                @"1.0", @"10", @[v3], @[newer]),
+            @"unknown target superseded by newer proven install");
+        failures += LCExpect(
+            LCUpdaterHandedInstallSupersededByMarkers(
+                @"app.super", t0, @"2.0", nil, NO,
+                @"1.0", @"10", @[v3], @[newer]),
+            @"legacy target superseded by newer proven install");
+    }
+
+    // Supersession requires strictly newer than the BACKUP:
+    // rollback/reinstall of the backup version, an older
+    // install, and unknown versions never supersede.
+    {
+        NSDate *t0 = [NSDate dateWithTimeIntervalSince1970:4500000];
+        LCUpdaterInstalledAppMarker *rollback =
+            [LCUpdaterInstalledAppMarker
+                markerWithBundleIdentifier:@"app.super"
+                         installationDate:
+                             [t0 dateByAddingTimeInterval:7200]
+                               bundlePath:nil
+                    installationSucceeded:YES];
+        rollback.installedVersion = @"1.0";
+        rollback.installedBuild = @"10";
+        failures += LCExpect(
+            !LCUpdaterHandedInstallSupersededByMarkers(
+                @"app.super", t0, @"2.0", @"20", YES,
+                @"1.0", @"10", @[rollback], @[]),
+            @"rollback to backup version does not supersede");
+        LCUpdaterInstalledAppMarker *older =
+            [LCUpdaterInstalledAppMarker
+                markerWithBundleIdentifier:@"app.super"
+                         installationDate:
+                             [t0 dateByAddingTimeInterval:7200]
+                               bundlePath:nil
+                    installationSucceeded:YES];
+        older.installedVersion = @"0.9";
+        older.installedBuild = @"9";
+        failures += LCExpect(
+            !LCUpdaterHandedInstallSupersededByMarkers(
+                @"app.super", t0, @"2.0", @"20", YES,
+                @"1.0", @"10", @[older], @[]),
+            @"older install does not supersede backup");
+        LCUpdaterInstalledAppMarker *unknown =
+            [LCUpdaterInstalledAppMarker
+                markerWithBundleIdentifier:@"app.super"
+                         installationDate:
+                             [t0 dateByAddingTimeInterval:7200]
+                               bundlePath:nil
+                    installationSucceeded:YES];
+        failures += LCExpect(
+            !LCUpdaterHandedInstallSupersededByMarkers(
+                @"app.super", t0, @"2.0", @"20", YES,
+                @"1.0", @"10", @[unknown], @[]) &&
+            !LCUpdaterHandedInstallSupersededByMarkers(
+                @"app.super", t0, @"2.0", @"20", YES,
+                nil, nil, @[rollback], @[]),
+            @"unknown marker/backup version fails closed");
+        // Evidence older than (or equal to) the backup does not
+        // supersede; evidence strictly newer does.
+        LCUpdaterPendingHandoffSummary *rollbackEvidence =
+            [LCUpdaterPendingHandoffSummary
+                summaryWithPath:@"/a/rollback.ipa"
+               bundleIdentifier:@"app.super"
+                    handoffDate:[t0 dateByAddingTimeInterval:3600]];
+        rollbackEvidence.targetVersion = @"1.0";
+        rollbackEvidence.targetBuild = @"10";
+        failures += LCExpect(
+            !LCUpdaterHandedInstallSupersededByMarkers(
+                @"app.super", t0, @"2.0", @"20", YES,
+                @"1.0", @"10", @[rollback],
+                @[rollbackEvidence]),
+            @"evidence equal to backup does not supersede");
+        LCUpdaterPendingHandoffSummary *olderEvidence =
+            [LCUpdaterPendingHandoffSummary
+                summaryWithPath:@"/a/older.ipa"
+               bundleIdentifier:@"app.super"
+                    handoffDate:[t0 dateByAddingTimeInterval:3600]];
+        olderEvidence.targetVersion = @"0.9";
+        olderEvidence.targetBuild = @"9";
+        failures += LCExpect(
+            !LCUpdaterHandedInstallSupersededByMarkers(
+                @"app.super", t0, @"2.0", @"20", YES,
+                @"1.0", @"10", @[older], @[olderEvidence]),
+            @"evidence older than backup does not supersede");
+        LCUpdaterInstalledAppMarker *newerMarker =
+            [LCUpdaterInstalledAppMarker
+                markerWithBundleIdentifier:@"app.super"
+                         installationDate:
+                             [t0 dateByAddingTimeInterval:7200]
+                               bundlePath:nil
+                    installationSucceeded:YES];
+        newerMarker.installedVersion = @"3.0";
+        newerMarker.installedBuild = @"30";
+        LCUpdaterPendingHandoffSummary *newerEvidence =
+            [LCUpdaterPendingHandoffSummary
+                summaryWithPath:@"/a/v3.ipa"
+               bundleIdentifier:@"app.super"
+                    handoffDate:[t0 dateByAddingTimeInterval:3600]];
+        newerEvidence.targetVersion = @"3.0";
+        newerEvidence.targetBuild = @"30";
+        failures += LCExpect(
+            LCUpdaterHandedInstallSupersededByMarkers(
+                @"app.super", t0, @"2.0", @"20", YES,
+                @"1.0", @"10", @[newerMarker],
+                @[newerEvidence]),
+            @"evidence strictly newer than backup supersedes");
+        // Evidence for the SAME target as the record is that
+        // install confirming, not superseding it: a co-proven
+        // same-target handoff must not drop the first handoff
+        // and strand its keep-0 archive. Unknown evidence
+        // build still counts as same target; a proven
+        // different build is a different install.
+        LCUpdaterInstalledAppMarker *sameMarker =
+            [LCUpdaterInstalledAppMarker
+                markerWithBundleIdentifier:@"app.super"
+                         installationDate:
+                             [t0 dateByAddingTimeInterval:7200]
+                               bundlePath:nil
+                    installationSucceeded:YES];
+        sameMarker.installedVersion = @"2.0";
+        sameMarker.installedBuild = @"20";
+        LCUpdaterPendingHandoffSummary *sameEvidence =
+            [LCUpdaterPendingHandoffSummary
+                summaryWithPath:@"/a/v2-again.ipa"
+               bundleIdentifier:@"app.super"
+                    handoffDate:[t0 dateByAddingTimeInterval:3600]];
+        sameEvidence.targetVersion = @"2.0";
+        sameEvidence.targetBuild = @"20";
+        failures += LCExpect(
+            !LCUpdaterHandedInstallSupersededByMarkers(
+                @"app.super", t0, @"2.0", @"20", YES,
+                @"1.0", @"10", @[sameMarker],
+                @[sameEvidence]),
+            @"same-target evidence does not supersede");
+        sameEvidence.targetBuild = nil;
+        failures += LCExpect(
+            !LCUpdaterHandedInstallSupersededByMarkers(
+                @"app.super", t0, @"2.0", @"20", YES,
+                @"1.0", @"10", @[sameMarker],
+                @[sameEvidence]),
+            @"same-target unknown-build evidence does not supersede");
+        LCUpdaterInstalledAppMarker *diffBuildMarker =
+            [LCUpdaterInstalledAppMarker
+                markerWithBundleIdentifier:@"app.super"
+                         installationDate:
+                             [t0 dateByAddingTimeInterval:7200]
+                               bundlePath:nil
+                    installationSucceeded:YES];
+        diffBuildMarker.installedVersion = @"2.0";
+        diffBuildMarker.installedBuild = @"21";
+        sameEvidence.targetBuild = @"21";
+        failures += LCExpect(
+            LCUpdaterHandedInstallSupersededByMarkers(
+                @"app.super", t0, @"2.0", @"20", YES,
+                @"1.0", @"10", @[diffBuildMarker],
+                @[sameEvidence]),
+            @"different-build evidence supersedes");
+
+        // Same version, newer build than the backup supersedes;
+        // same version and build does not.
+        LCUpdaterInstalledAppMarker *newBuild =
+            [LCUpdaterInstalledAppMarker
+                markerWithBundleIdentifier:@"app.super"
+                         installationDate:
+                             [t0 dateByAddingTimeInterval:7200]
+                               bundlePath:nil
+                    installationSucceeded:YES];
+        newBuild.installedVersion = @"1.0";
+        newBuild.installedBuild = @"11";
+        failures += LCExpect(
+            LCUpdaterHandedInstallSupersededByMarkers(
+                @"app.super", t0, @"2.0", @"20", YES,
+                @"1.0", @"10", @[newBuild], @[]),
+            @"newer build of backup version supersedes");
+    }
+
+    // --- Keep-0 residue after protection expiry (30m) ---
+    // Success confirmed at t0+45m: the identified keep-0
+    // handoff is retained through the 60m grace, counts for
+    // ambiguity, is uniquely attributed, and falls through the
+    // expired branch to auto-delete; the linked backup record
+    // confirms from the same succeeded set (keep 0 deletes it).
+    {
+        NSDate *t0 = [NSDate dateWithTimeIntervalSince1970:6000000];
+        NSDate *t45 = [t0 dateByAddingTimeInterval:45 * 60];
+        LCUpdaterPendingHandoffSummary *update =
+            [LCUpdaterPendingHandoffSummary
+                summaryWithPath:@"/a/update.ipa"
+               bundleIdentifier:@"app.keep0"
+                    handoffDate:t0];
+        update.targetVersion = @"2.0";
+        update.targetBuild = @"20";
+        update.backupFile = @"backup.ipa";
+        update.backupDesignation = @"TOKEN-K0";
+        LCUpdaterInstalledAppMarker *marker =
+            [LCUpdaterInstalledAppMarker
+                markerWithBundleIdentifier:@"app.keep0"
+                         installationDate:t45
+                               bundlePath:nil
+                    installationSucceeded:YES];
+        marker.installedVersion = @"2.0";
+        marker.installedBuild = @"20";
+        failures += LCExpect(
+            LCUpdaterShouldRetainExpiredHandoff(
+                t0, @"app.keep0", t45, 30 * 60, 30 * 60,
+                0, NO, NO, NO, NO, NO, NO, NO) &&
+            !LCUpdaterShouldRetainExpiredHandoff(
+                t0, @"app.keep0",
+                [t0 dateByAddingTimeInterval:61 * 60],
+                30 * 60, 30 * 60, 0, NO, NO, NO, NO, NO, NO, NO) &&
+            !LCUpdaterShouldRetainExpiredHandoff(
+                t0, nil, t45, 30 * 60, 30 * 60,
+                0, NO, NO, NO, NO, NO, NO, NO) &&
+            !LCUpdaterShouldRetainExpiredHandoff(
+                t0, @"app.keep0", t45, 30 * 60, 30 * 60,
+                2, NO, NO, NO, NO, NO, NO, NO),
+            @"identified keep-0 handoff retained through grace only");
+        NSSet<NSString *> *succeeded =
+            LCUpdaterAutoDeleteHandoffPaths(@[update], @[marker]);
+        failures += LCExpect(
+            [succeeded containsObject:@"/a/update.ipa"] &&
+            LCUpdaterExpiredHandoffFallsThrough(0, NO, YES) &&
+            LCUpdaterHandoffSummaryMatchesBackupRecord(
+                update, @"backup.ipa", @"TOKEN-K0",
+                @"app.keep0", t0, @"2.0", @"20", YES),
+            @"t0+45 keep-0 archive and backup delete-eligible");
+        failures += LCExpect(
+            LCUpdaterExpiredHandoffFallsThrough(0, YES, NO) &&
+            LCUpdaterExpiredHandoffFallsThrough(2, YES, NO) &&
+            !LCUpdaterExpiredHandoffFallsThrough(0, NO, NO) &&
+            !LCUpdaterExpiredHandoffFallsThrough(2, NO, YES),
+            @"completed busy-delete retries past expiry");
+        // Final boundary scan: owed when the window ended with
+        // no scan at/after the boundary; satisfied by one.
+        failures += LCExpect(
+            LCUpdaterHandoffFinalMarkerScanPending(
+                t0, @"app.keep0",
+                [t0 dateByAddingTimeInterval:3601],
+                [t0 dateByAddingTimeInterval:3590],
+                3600, YES) &&
+            !LCUpdaterHandoffFinalMarkerScanPending(
+                t0, @"app.keep0",
+                [t0 dateByAddingTimeInterval:3601],
+                [t0 dateByAddingTimeInterval:3600],
+                3600, YES) &&
+            !LCUpdaterHandoffFinalMarkerScanPending(
+                t0, @"app.keep0",
+                [t0 dateByAddingTimeInterval:3599],
+                nil, 3600, YES) &&
+            LCUpdaterHandoffFinalMarkerScanPending(
+                t0, @"app.keep0",
+                [t0 dateByAddingTimeInterval:7200],
+                nil, 3600, YES) &&
+            !LCUpdaterHandoffFinalMarkerScanPending(
+                t0, @"app.keep0",
+                [t0 dateByAddingTimeInterval:7200],
+                nil, 3600, NO) &&
+            LCUpdaterShouldRetainExpiredHandoff(
+                t0, @"app.keep0",
+                [t0 dateByAddingTimeInterval:3601],
+                30 * 60, 30 * 60, 2, NO, NO, NO, NO, YES, NO, NO),
+            @"alias-eligible retained until final boundary scan");
+        // Marker version falls back to build without a short
+        // version, matching the IPA-recorded target.
+        failures += LCExpect(
+            [LCUpdaterInstalledVersionWithBuildFallback(nil, @"42")
+                isEqualToString:@"42"] &&
+            [LCUpdaterInstalledVersionWithBuildFallback(
+                 @"  ", @"42") isEqualToString:@"42"] &&
+            [LCUpdaterInstalledVersionWithBuildFallback(
+                 @"1.2", @"42") isEqualToString:@"1.2"] &&
+            LCUpdaterInstalledVersionWithBuildFallback(
+                 nil, nil) == nil &&
+            LCUpdaterMarkerMatchesTargetVersion(
+                @"42", @"42",
+                LCUpdaterInstalledVersionWithBuildFallback(
+                    nil, @"42"),
+                @"42"),
+            @"marker installedVersion falls back to build");
+    }
+
+    // --- Succeeded shortcut linkage + persisted bool. ---
+    {
+        NSDate *t0 = [NSDate dateWithTimeIntervalSince1970:5000000];
+        LCUpdaterPendingHandoffSummary *linked =
+            [LCUpdaterPendingHandoffSummary
+                summaryWithPath:@"/a/update.ipa"
+               bundleIdentifier:@"app.link"
+                    handoffDate:t0];
+        linked.targetVersion = @"2.0";
+        linked.targetBuild = @"20";
+        linked.backupFile = @"backup.ipa";
+        linked.backupDesignation = @"TOKEN-1";
+        failures += LCExpect(
+            LCUpdaterHandoffSummaryMatchesBackupRecord(
+                linked, @"backup.ipa", @"TOKEN-1", @"app.link",
+                t0, @"2.0", @"20", YES),
+            @"linked handoff matches its backup record");
+        failures += LCExpect(
+            !LCUpdaterHandoffSummaryMatchesBackupRecord(
+                linked, @"backup.ipa", @"TOKEN-2", @"app.link",
+                t0, @"2.0", @"20", YES),
+            @"different designation does not match record");
+        failures += LCExpect(
+            !LCUpdaterHandoffSummaryMatchesBackupRecord(
+                linked, @"backup.ipa", @"TOKEN-1", @"app.link",
+                t0, @"2.1", @"20", YES),
+            @"different record target does not match");
+        failures += LCExpect(
+            !LCUpdaterHandoffSummaryMatchesBackupRecord(
+                linked, @"backup.ipa", @"TOKEN-1", @"app.other",
+                t0, @"2.0", @"20", YES),
+            @"different bundle does not match record");
+        failures += LCExpect(
+            !LCUpdaterHandoffSummaryMatchesBackupRecord(
+                linked, @"backup.ipa", @"TOKEN-1", @"app.link",
+                [t0 dateByAddingTimeInterval:3600],
+                @"2.0", @"20", YES),
+            @"handoff before record does not match");
+        // Synthetic legacy record: shared timestamp linkage.
+        LCUpdaterPendingHandoffSummary *legacyHandoff =
+            [LCUpdaterPendingHandoffSummary
+                summaryWithPath:@"/a/update.ipa"
+               bundleIdentifier:@"app.link"
+                    handoffDate:t0];
+        legacyHandoff.targetVersion = @"2.0";
+        failures += LCExpect(
+            LCUpdaterHandoffSummaryMatchesBackupRecord(
+                legacyHandoff, @"backup.ipa", nil, @"app.link",
+                t0, @"2.0", nil, YES) &&
+            !LCUpdaterHandoffSummaryMatchesBackupRecord(
+                legacyHandoff, @"backup.ipa", nil, @"app.link",
+                [t0 dateByAddingTimeInterval:3600],
+                @"2.0", nil, YES),
+            @"legacy record matches only same-moment handoff");
+        failures += LCExpect(
+            LCUpdaterPersistedBoolIsTrue(@YES) &&
+            !LCUpdaterPersistedBoolIsTrue(@NO) &&
+            !LCUpdaterPersistedBoolIsTrue(@1) &&
+            !LCUpdaterPersistedBoolIsTrue(@2) &&
+            !LCUpdaterPersistedBoolIsTrue(@"yes") &&
+            !LCUpdaterPersistedBoolIsTrue(nil),
+            @"persisted bool accepts only genuine true");
+    }
+
+    // --- Marker-after blocker + ambiguous keep-0 retry +
+    // commit-destination protection. ---
+    {
+        NSDate *t0 = [NSDate dateWithTimeIntervalSince1970:7000000];
+        NSDate *markerDate = [t0 dateByAddingTimeInterval:600];
+        LCUpdaterPendingHandoffSummary *update =
+            [LCUpdaterPendingHandoffSummary
+                summaryWithPath:@"/a/update.ipa"
+               bundleIdentifier:@"app.deadlock"
+                    handoffDate:t0];
+        update.targetVersion = @"2.0";
+        update.targetBuild = @"20";
+        LCUpdaterInstalledAppMarker *marker =
+            [LCUpdaterInstalledAppMarker
+                markerWithBundleIdentifier:@"app.deadlock"
+                         installationDate:markerDate
+                               bundlePath:nil
+                    installationSucceeded:YES];
+        marker.installedVersion = @"2.0";
+        marker.installedBuild = @"20";
+        // Blocker handed off after the proving marker (e.g. a
+        // later backup-linked reinstall retained past decay)
+        // cannot have produced it: no deadlock.
+        LCUpdaterPendingHandoffSummary *lateBlocker =
+            [LCUpdaterPendingHandoffSummary
+                summaryWithPath:@"/a/reinstall.ipa"
+               bundleIdentifier:@"APP.DEADLOCK"
+                    handoffDate:[markerDate
+                        dateByAddingTimeInterval:60]];
+        lateBlocker.targetVersion = @"2.0";
+        lateBlocker.targetBuild = @"20";
+        LCUpdaterPendingHandoffSummary *lateUnidentified =
+            [LCUpdaterPendingHandoffSummary
+                summaryWithPath:@"/a/unknown.ipa"
+               bundleIdentifier:nil
+                    handoffDate:[markerDate
+                        dateByAddingTimeInterval:60]];
+        failures += LCExpect(
+            [LCUpdaterAutoDeleteHandoffPaths(
+                 @[update, lateBlocker], @[marker])
+                containsObject:@"/a/update.ipa"] &&
+            [LCUpdaterAutoDeleteHandoffPaths(
+                 @[update, lateUnidentified], @[marker])
+                containsObject:@"/a/update.ipa"],
+            @"blocker handed after marker does not block auto-delete");
+        // Blocker at or before the marker still blocks.
+        LCUpdaterPendingHandoffSummary *earlyBlocker =
+            [LCUpdaterPendingHandoffSummary
+                summaryWithPath:@"/a/other.ipa"
+               bundleIdentifier:@"app.deadlock"
+                    handoffDate:markerDate];
+        earlyBlocker.targetVersion = @"2.0";
+        LCUpdaterPendingHandoffSummary *earlyUnidentified =
+            [LCUpdaterPendingHandoffSummary
+                summaryWithPath:@"/a/unknown2.ipa"
+               bundleIdentifier:nil
+                    handoffDate:t0];
+        failures += LCExpect(
+            ![LCUpdaterAutoDeleteHandoffPaths(
+                  @[update, earlyBlocker], @[marker])
+                 containsObject:@"/a/update.ipa"] &&
+            ![LCUpdaterAutoDeleteHandoffPaths(
+                  @[update, earlyUnidentified], @[marker])
+                 containsObject:@"/a/update.ipa"],
+            @"blocker at/before marker still blocks auto-delete");
+        // Co-proven retained pair: both finished+proven by the
+        // same marker, neither blocks the other past grace.
+        LCUpdaterPendingHandoffSummary *coProven =
+            [LCUpdaterPendingHandoffSummary
+                summaryWithPath:@"/a/copy.ipa"
+               bundleIdentifier:@"app.deadlock"
+                    handoffDate:t0];
+        coProven.targetVersion = @"2.0";
+        coProven.targetBuild = @"20";
+        coProven.ambiguousFinished = YES;
+        update.ambiguousFinished = YES;
+        NSSet<NSString *> *coProvenPaths =
+            LCUpdaterAutoDeleteHandoffPaths(
+                @[update, coProven], @[marker]);
+        failures += LCExpect(
+            [coProvenPaths containsObject:@"/a/update.ipa"] &&
+            [coProvenPaths containsObject:@"/a/copy.ipa"],
+            @"co-proven ambiguous pair both auto-delete");
+        // A blocker whose recorded actual target does not
+        // match the proving marker cannot have produced it
+        // and does not block, retained or not: a cancelled
+        // different-version handoff kept alive by its backup
+        // must not deadlock keep-0 cleanup of the version
+        // that did install. A different build likewise.
+        coProven.targetVersion = @"3.0";
+        coProven.ambiguousFinished = NO;
+        failures += LCExpect(
+            [LCUpdaterAutoDeleteHandoffPaths(
+                 @[update, coProven], @[marker])
+                containsObject:@"/a/update.ipa"],
+            @"different-target blocker does not block auto-delete");
+        coProven.targetVersion = @"2.0";
+        coProven.targetBuild = @"21";
+        failures += LCExpect(
+            [LCUpdaterAutoDeleteHandoffPaths(
+                 @[update, coProven], @[marker])
+                containsObject:@"/a/update.ipa"],
+            @"different-build blocker does not block auto-delete");
+        // An unidentified blocker with a known different
+        // target likewise cannot have produced the marker;
+        // an unknown target still blocks (fail closed).
+        earlyUnidentified.targetVersion = @"3.0";
+        failures += LCExpect(
+            [LCUpdaterAutoDeleteHandoffPaths(
+                 @[update, earlyUnidentified], @[marker])
+                containsObject:@"/a/update.ipa"],
+            @"unidentified different-target blocker does not block");
+        earlyUnidentified.targetVersion = nil;
+        coProven.targetBuild = @"20";
+        coProven.ambiguousFinished = YES;
+        earlyUnidentified.ambiguousFinished = YES;
+        failures += LCExpect(
+            ![LCUpdaterAutoDeleteHandoffPaths(
+                  @[update, earlyUnidentified], @[marker])
+                 containsObject:@"/a/update.ipa"],
+            @"retained unidentified blocker still blocks");
+        update.ambiguousFinished = NO;
+        earlyUnidentified.ambiguousFinished = NO;
+        // Earliest proven marker date is the ambiguity instant.
+        LCUpdaterInstalledAppMarker *laterMarker =
+            [LCUpdaterInstalledAppMarker
+                markerWithBundleIdentifier:@"app.deadlock"
+                         installationDate:
+                             [markerDate
+                                 dateByAddingTimeInterval:3600]
+                               bundlePath:nil
+                    installationSucceeded:YES];
+        laterMarker.installedVersion = @"2.0";
+        laterMarker.installedBuild = @"20";
+        failures += LCExpect(
+            [LCUpdaterEarliestProvenMarkerDate(
+                 @"app.deadlock", @"2.0", @"20", t0,
+                 @[laterMarker, marker])
+                isEqualToDate:markerDate] &&
+            LCUpdaterEarliestProvenMarkerDate(
+                @"app.deadlock", @"3.0", @"30", t0,
+                @[marker]) == nil &&
+            LCUpdaterEarliestProvenMarkerDate(
+                @"app.deadlock", @"2.0", @"20",
+                [markerDate dateByAddingTimeInterval:1],
+                @[marker]) == nil,
+            @"earliest proven marker date");
+        // Backup ambiguity predicate: marker-after blocker and
+        // the linked flow never block; pre-marker same/unknown
+        // target does; different target does not; unidentified
+        // blocks unless itself backup-linked; a nil proof date
+        // stays conservative.
+        failures += LCExpect(
+            !LCUpdaterHandoffCreatesBackupAmbiguity(
+                 lateBlocker, @"app.deadlock", @"2.0", @"20",
+                 YES, markerDate, NO, NO) &&
+            LCUpdaterHandoffCreatesBackupAmbiguity(
+                 earlyBlocker, @"app.deadlock", @"2.0", @"20",
+                 YES, markerDate, NO, NO) &&
+            !LCUpdaterHandoffCreatesBackupAmbiguity(
+                 earlyBlocker, @"app.deadlock", @"2.0", @"20",
+                 YES, markerDate, YES, NO) &&
+            LCUpdaterHandoffCreatesBackupAmbiguity(
+                 lateBlocker, @"app.deadlock", @"2.0", @"20",
+                 YES, nil, NO, NO),
+            @"backup ambiguity is marker-relative");
+        LCUpdaterPendingHandoffSummary *differentTarget =
+            [LCUpdaterPendingHandoffSummary
+                summaryWithPath:@"/a/v3.ipa"
+               bundleIdentifier:@"app.deadlock"
+                    handoffDate:t0];
+        differentTarget.targetVersion = @"3.0";
+        LCUpdaterPendingHandoffSummary *unknownTarget =
+            [LCUpdaterPendingHandoffSummary
+                summaryWithPath:@"/a/vx.ipa"
+               bundleIdentifier:@"app.deadlock"
+                    handoffDate:t0];
+        failures += LCExpect(
+            !LCUpdaterHandoffCreatesBackupAmbiguity(
+                 differentTarget, @"app.deadlock", @"2.0",
+                 @"20", YES, markerDate, NO, NO) &&
+            LCUpdaterHandoffCreatesBackupAmbiguity(
+                 unknownTarget, @"app.deadlock", @"2.0", @"20",
+                 YES, markerDate, NO, NO) &&
+            LCUpdaterHandoffCreatesBackupAmbiguity(
+                 differentTarget, @"app.deadlock", @"2.0",
+                 @"20", NO, markerDate, NO, NO) &&
+            LCUpdaterHandoffCreatesBackupAmbiguity(
+                 earlyUnidentified, @"app.deadlock", @"2.0",
+                 @"20", YES, markerDate, NO, NO) &&
+            !LCUpdaterHandoffCreatesBackupAmbiguity(
+                 earlyUnidentified, @"app.deadlock", @"2.0",
+                 @"20", YES, markerDate, NO, YES) &&
+            !LCUpdaterHandoffCreatesBackupAmbiguity(
+                 lateUnidentified, @"app.deadlock", @"2.0",
+                 @"20", YES, markerDate, NO, NO),
+            @"backup ambiguity target/unidentified rules");
+        // Ambiguous finished keep-0 retention: inside the
+        // attribution window only (bounded even while a
+        // blocker still counts), signing-failed included;
+        // never for keep > 0 or unambiguous.
+        NSDate *t45 = [t0 dateByAddingTimeInterval:45 * 60];
+        NSDate *t90 = [t0 dateByAddingTimeInterval:90 * 60];
+        failures += LCExpect(
+            LCUpdaterShouldRetainAmbiguousFinishedHandoff(
+                0, YES, YES, NO, t0, @"app.deadlock", t45,
+                30 * 60, 30 * 60, NO) &&
+            !LCUpdaterShouldRetainAmbiguousFinishedHandoff(
+                0, YES, YES, NO, t0, @"app.deadlock", t90,
+                30 * 60, 30 * 60, YES) &&
+            !LCUpdaterShouldRetainAmbiguousFinishedHandoff(
+                0, YES, YES, NO, t0, @"app.deadlock", t90,
+                30 * 60, 30 * 60, NO) &&
+            !LCUpdaterShouldRetainAmbiguousFinishedHandoff(
+                2, YES, YES, NO, t0, @"app.deadlock", t45,
+                30 * 60, 30 * 60, YES) &&
+            !LCUpdaterShouldRetainAmbiguousFinishedHandoff(
+                0, YES, NO, NO, t0, @"app.deadlock", t45,
+                30 * 60, 30 * 60, YES) &&
+            !LCUpdaterShouldRetainAmbiguousFinishedHandoff(
+                0, YES, YES, YES, t0, @"app.deadlock", t45,
+                30 * 60, 30 * 60, YES) &&
+            !LCUpdaterShouldRetainAmbiguousFinishedHandoff(
+                0, NO, YES, NO, t0, @"app.deadlock", t45,
+                30 * 60, 30 * 60, YES) &&
+            !LCUpdaterShouldRetainAmbiguousFinishedHandoff(
+                0, YES, YES, NO, t0, nil, t45,
+                30 * 60, 30 * 60, YES),
+            @"ambiguous finished keep-0 retained for retry");
+        // Proven-but-ambiguous expired record retained despite
+        // provenInstalled; proven without pending retry drops.
+        failures += LCExpect(
+            LCUpdaterShouldRetainExpiredHandoff(
+                t0, @"app.deadlock", t90, 30 * 60, 30 * 60,
+                0, NO, NO, NO, YES, NO, YES, NO) &&
+            !LCUpdaterShouldRetainExpiredHandoff(
+                t0, @"app.deadlock", t90, 30 * 60, 30 * 60,
+                0, NO, NO, NO, YES, NO, NO, NO),
+            @"proven ambiguous expired handoff retained");
+        // Commit-destination protection: completed / grace /
+        // backup-linked / final-scan / ambiguous-finished all
+        // protect past protection expiry; a decayed plain
+        // record does not; unidentified grace does not extend.
+        failures += LCExpect(
+            LCUpdaterHandoffProtectsCommitDestination(
+                t0, @"app.deadlock", t45, 30 * 60, 30 * 60,
+                NO, NO, NO, NO) &&
+            !LCUpdaterHandoffProtectsCommitDestination(
+                t0, @"app.deadlock", t90, 30 * 60, 30 * 60,
+                NO, NO, NO, NO) &&
+            LCUpdaterHandoffProtectsCommitDestination(
+                t0, @"app.deadlock", t90, 30 * 60, 30 * 60,
+                YES, NO, NO, NO) &&
+            LCUpdaterHandoffProtectsCommitDestination(
+                t0, @"app.deadlock", t90, 30 * 60, 30 * 60,
+                NO, YES, NO, NO) &&
+            LCUpdaterHandoffProtectsCommitDestination(
+                t0, @"app.deadlock", t90, 30 * 60, 30 * 60,
+                NO, NO, YES, NO) &&
+            LCUpdaterHandoffProtectsCommitDestination(
+                t0, @"app.deadlock", t90, 30 * 60, 30 * 60,
+                NO, NO, NO, YES) &&
+            !LCUpdaterHandoffProtectsCommitDestination(
+                t0, nil, t45, 30 * 60, 30 * 60,
+                NO, NO, NO, NO),
+            @"commit destination protection past expiry");
+    }
+
+    // External replace/delete: index state must not be
+    // inherited by a different file at the same path, or by a
+    // later same-name file after external deletion.
+    failures += LCExpect(
+        LCUpdaterArchiveIndexFingerprintActionFor(NO, YES, YES, YES) ==
+            LCUpdaterArchiveIndexFingerprintDropEntry &&
+        LCUpdaterArchiveIndexFingerprintActionFor(YES, YES, NO, YES) ==
+            LCUpdaterArchiveIndexFingerprintDropEntry &&
+        LCUpdaterArchiveIndexFingerprintActionFor(YES, YES, YES, NO) ==
+            LCUpdaterArchiveIndexFingerprintDropEntry &&
+        LCUpdaterArchiveIndexFingerprintActionFor(YES, NO, NO, NO) ==
+            LCUpdaterArchiveIndexFingerprintDropEntry &&
+        LCUpdaterArchiveIndexFingerprintActionFor(YES, NO, NO, YES) ==
+            LCUpdaterArchiveIndexFingerprintAdopt &&
+        LCUpdaterArchiveIndexFingerprintActionFor(YES, YES, YES, YES) ==
+            LCUpdaterArchiveIndexFingerprintKeep,
+        @"archive index fingerprint actions");
+    // Keep-0 auto-delete: non-busy failures retry (bounded),
+    // NotFound does not; backoff grows and caps.
+    failures += LCExpect(
+        LCUpdaterAutoDeleteShouldRetry(
+            LCUpdaterArchiveDeleteFailureBusy, 0) &&
+        LCUpdaterAutoDeleteShouldRetry(
+            LCUpdaterArchiveDeleteFailurePermissionDenied, 0) &&
+        LCUpdaterAutoDeleteShouldRetry(
+            LCUpdaterArchiveDeleteFailureOther, 19) &&
+        !LCUpdaterAutoDeleteShouldRetry(
+            LCUpdaterArchiveDeleteFailureOther, 20) &&
+        !LCUpdaterAutoDeleteShouldRetry(
+            LCUpdaterArchiveDeleteFailureNotFound, 0) &&
+        !LCUpdaterAutoDeleteShouldRetry(
+            LCUpdaterArchiveDeleteFailureNone, 0) &&
+        LCUpdaterAutoDeleteRetryBackoff(0) == 1.5 &&
+        LCUpdaterAutoDeleteRetryBackoff(1) == 3.0 &&
+        LCUpdaterAutoDeleteRetryBackoff(100) == 60.0,
+        @"auto-delete retry policy");
+
+    // Keep-0 residue prune (no handoff state): actual identity
+    // matches the proven installed copy; declared identity is
+    // only a fallback for an unreadable package, so a synthetic
+    // declared bundle never matches; signing failure and known
+    // build mismatch never delete.
+    failures += LCExpect(
+        LCUpdaterKeepZeroArchiveMatchesInstalled(
+            @"com.synthetic.app1", @"1.2.7", nil,
+            @"com.example.app", @"1.1.5", @"15",
+            @"com.example.app", @"1.1.5", @"15", YES) &&
+        LCUpdaterKeepZeroArchiveMatchesInstalled(
+            @"com.example.app", @"1.1.5", nil,
+            nil, nil, nil,
+            @"COM.EXAMPLE.APP", @"1.1.5", @"15", YES) &&
+        !LCUpdaterKeepZeroArchiveMatchesInstalled(
+            @"com.synthetic.app1", @"1.1.5", nil,
+            nil, nil, nil,
+            @"com.example.app", @"1.1.5", @"15", YES) &&
+        !LCUpdaterKeepZeroArchiveMatchesInstalled(
+            @"com.example.app", @"1.1.5", nil,
+            @"com.example.app", @"1.1.5", @"15",
+            @"com.example.app", @"1.1.5", @"15", NO) &&
+        !LCUpdaterKeepZeroArchiveMatchesInstalled(
+            @"com.example.app", @"1.1.5", nil,
+            @"com.example.app", @"1.1.5", @"16",
+            @"com.example.app", @"1.1.5", @"15", YES) &&
+        !LCUpdaterKeepZeroArchiveMatchesInstalled(
+            @"com.example.app", @"1.1.4", nil,
+            @"com.example.app", @"1.1.4", nil,
+            @"com.example.app", @"1.1.5", @"15", YES),
+        @"keep-0 installed archive match");
+
+    // Keep 0 retains none, unconditionally: any non-exempt
+    // archive prunes regardless of age or matching; only
+    // backup / in-progress handoff / exceptPath / pending
+    // confirm (not yet installed) survive.
+    {
+        // Params: backup, handoff, except, pending, matches,
+        // confirm, installedAfterPending, inFlight, aliasPending.
+        failures += LCExpect(
+            LCUpdaterKeepZeroShouldPruneArchive(
+                NO, NO, NO, NO, NO, NO, NO, NO, NO) &&
+            LCUpdaterKeepZeroShouldPruneArchive(
+                NO, NO, NO, NO, YES, NO, NO, NO, NO) &&
+            !LCUpdaterKeepZeroShouldPruneArchive(
+                YES, NO, NO, NO, YES, NO, NO, NO, NO) &&
+            !LCUpdaterKeepZeroShouldPruneArchive(
+                NO, YES, NO, NO, YES, NO, NO, NO, NO) &&
+            !LCUpdaterKeepZeroShouldPruneArchive(
+                NO, NO, YES, NO, YES, NO, NO, NO, NO) &&
+            // Pending wins over matches-installed unless the
+            // marker postdates the pending outcome.
+            !LCUpdaterKeepZeroShouldPruneArchive(
+                NO, NO, NO, YES, YES, NO, NO, NO, NO) &&
+            LCUpdaterKeepZeroShouldPruneArchive(
+                NO, NO, NO, YES, YES, NO, YES, NO, NO) &&
+            !LCUpdaterKeepZeroShouldPruneArchive(
+                NO, NO, NO, YES, NO, NO, YES, NO, NO) &&
+            // Confirm card on screen: never prune its IPA,
+            // installed-matching or not.
+            !LCUpdaterKeepZeroShouldPruneArchive(
+                NO, NO, NO, NO, NO, YES, NO, NO, NO) &&
+            !LCUpdaterKeepZeroShouldPruneArchive(
+                NO, NO, NO, YES, YES, YES, YES, NO, NO) &&
+            // In-flight exemption (just committed) and
+            // alias-pending handoff archive survive prune.
+            !LCUpdaterKeepZeroShouldPruneArchive(
+                NO, NO, NO, NO, YES, NO, NO, YES, NO) &&
+            !LCUpdaterKeepZeroShouldPruneArchive(
+                NO, NO, NO, NO, YES, NO, NO, NO, YES),
+            @"keep-0 prune-all unconditional exemptions");
+        // Handed archive protection: through protection+grace,
+        // ended by finished marker/completion, decays after.
+        {
+            NSDate *handed = [NSDate dateWithTimeIntervalSince1970:100000];
+            failures += LCExpect(
+                LCUpdaterHandoffArchivePruneProtected(
+                    handed, NO, NO, NO,
+                    [handed dateByAddingTimeInterval:31 * 60],
+                    30 * 60, 30 * 60, NO) &&
+                !LCUpdaterHandoffArchivePruneProtected(
+                    handed, NO, NO, NO,
+                    [handed dateByAddingTimeInterval:61 * 60],
+                    30 * 60, 30 * 60, NO) &&
+                !LCUpdaterHandoffArchivePruneProtected(
+                    handed, NO, NO, YES,
+                    [handed dateByAddingTimeInterval:10 * 60],
+                    30 * 60, 30 * 60, NO) &&
+                !LCUpdaterHandoffArchivePruneProtected(
+                    handed, YES, NO, NO,
+                    [handed dateByAddingTimeInterval:10 * 60],
+                    30 * 60, 30 * 60, NO) &&
+                !LCUpdaterHandoffArchivePruneProtected(
+                    nil, NO, NO, NO, handed, 30 * 60, 30 * 60, NO) &&
+                // Reinstall in progress re-protects even a
+                // completed handoff inside the window.
+                LCUpdaterHandoffArchivePruneProtected(
+                    handed, YES, NO, NO,
+                    [handed dateByAddingTimeInterval:10 * 60],
+                    30 * 60, 30 * 60, YES),
+                @"handed archive prune protection window");
+        }
+        // Future handoffDate (clock skew / restored backup)
+        // clamps to now: age 0, so it still counts/protects
+        // inside a real window, but a zero window no longer
+        // passes on a negative age, and the final-scan
+        // boundary runs from now instead of the future start.
+        {
+            NSDate *futureNow =
+                [NSDate dateWithTimeIntervalSince1970:200000];
+            NSDate *futureHandoff =
+                [futureNow dateByAddingTimeInterval:365 * 24 * 3600];
+            failures += LCExpect(
+                LCUpdaterHandoffCountsForAmbiguity(
+                    futureHandoff, @"app.keep0", futureNow,
+                    30 * 60, 30 * 60) &&
+                LCUpdaterHandoffArchivePruneProtected(
+                    futureHandoff, NO, NO, NO, futureNow,
+                    30 * 60, 30 * 60, NO) &&
+                !LCUpdaterHandoffArchivePruneProtected(
+                    futureHandoff, NO, NO, NO, futureNow,
+                    0, 0, NO) &&
+                LCUpdaterAliasRecordPending(
+                    NO, @"gh:owner/repo", @"asset", @"2.0", nil,
+                    @"1.9", nil, futureHandoff, futureNow, 3600) &&
+                !LCUpdaterAliasRecordPending(
+                    NO, @"gh:owner/repo", @"asset", @"2.0", nil,
+                    @"1.9", nil, futureHandoff, futureNow, 0) &&
+                !LCUpdaterHandoffFinalMarkerScanPending(
+                    futureHandoff, @"app.keep0", futureNow,
+                    nil, 3600, YES) &&
+                LCUpdaterHandoffFinalMarkerScanPending(
+                    futureHandoff, @"app.keep0", futureNow,
+                    nil, 0, YES),
+                @"future handoff timestamp clamps to now");
+        }
+        failures += LCExpect(
+            LCUpdaterKeepZeroFinishedHandoffShouldDelete(0, YES) &&
+            !LCUpdaterKeepZeroFinishedHandoffShouldDelete(0, NO) &&
+            !LCUpdaterKeepZeroFinishedHandoffShouldDelete(1, YES),
+            @"keep-0 finished handoff deletes unproven/ambiguous");
+    }
+
+    // Unified exemption map: reasons merge per path,
+    // malformed entries drop, next expiry is the earliest
+    // future one, expired detection is exact.
+    {
+        // Malformed non-NSNumber key injected through an
+        // untyped mutable dictionary, as persisted data
+        // would arrive; a typed literal cannot express it.
+        NSMutableDictionary *pathsByReason = [@{
+            @(LCUpdaterArchiveExemptionBackup):
+                [NSSet setWithObjects:@"/a.ipa", @"/b.ipa", nil],
+            @(LCUpdaterArchiveExemptionConfirm):
+                [NSSet setWithObject:@"/a.ipa"],
+            @(LCUpdaterArchiveExemptionPendingOutcome):
+                [NSSet setWithObjects:@"/c.ipa", @"", nil],
+            @(LCUpdaterArchiveExemptionNone):
+                [NSSet setWithObject:@"/d.ipa"],
+        } mutableCopy];
+        pathsByReason[@"junk"] = [NSSet setWithObject:@"/e.ipa"];
+        NSDictionary<NSString *, NSNumber *> *exempt =
+            LCUpdaterArchiveExemptionsByPath(pathsByReason);
+        NSDate *now = [NSDate dateWithTimeIntervalSince1970:100000];
+        failures += LCExpect(
+            exempt[@"/a.ipa"].unsignedIntegerValue ==
+                (LCUpdaterArchiveExemptionBackup |
+                 LCUpdaterArchiveExemptionConfirm) &&
+            exempt[@"/b.ipa"].unsignedIntegerValue ==
+                LCUpdaterArchiveExemptionBackup &&
+            exempt[@"/c.ipa"].unsignedIntegerValue ==
+                LCUpdaterArchiveExemptionPendingOutcome &&
+            exempt[@"/d.ipa"] == nil && exempt[@"/e.ipa"] == nil &&
+            LCUpdaterArchiveExemptionsByPath(nil).count == 0,
+            @"exemption reasons merge by path");
+        NSDate *past = [now dateByAddingTimeInterval:-10];
+        NSDate *soon = [now dateByAddingTimeInterval:60];
+        NSDate *later = [now dateByAddingTimeInterval:3600];
+        failures += LCExpect(
+            [LCUpdaterNextExemptionExpiry(
+                 @[later, past, soon], now) isEqual:soon] &&
+            LCUpdaterNextExemptionExpiry(@[past], now) == nil &&
+            LCUpdaterNextExemptionExpiry(nil, now) == nil &&
+            LCUpdaterHasExpiredExemption(@[soon, past], now) &&
+            !LCUpdaterHasExpiredExemption(@[soon, later], now) &&
+            !LCUpdaterHasExpiredExemption(nil, now),
+            @"next/expired exemption expiry");
+    }
+    // Alias-pending narrow predicate: declared != actual (or
+    // build differs) inside the window only; declared ==
+    // actual, recorded, missing identity and past-window
+    // never pend; finished/completed ends the file exemption
+    // but not the record's retention predicate.
+    {
+        NSDate *handed = [NSDate dateWithTimeIntervalSince1970:100000];
+        NSDate *now = [handed dateByAddingTimeInterval:600];
+        failures += LCExpect(
+            LCUpdaterAliasRecordPending(
+                NO, @"gh:a/b", @"asset", @"1.2.7", nil,
+                @"1.1.5", @"15", handed, now, 3600) &&
+            LCUpdaterAliasRecordPending(
+                NO, @"gh:a/b", @"asset", @"1.1.5", @"16",
+                @"1.1.5", @"15", handed, now, 3600) &&
+            !LCUpdaterAliasRecordPending(
+                NO, @"gh:a/b", @"asset", @"1.1.5", @"15",
+                @"1.1.5", @"15", handed, now, 3600) &&
+            !LCUpdaterAliasRecordPending(
+                NO, @"gh:a/b", @"asset", @"V1.1.5", nil,
+                @"v1.1.5", nil, handed, now, 3600) &&
+            !LCUpdaterAliasRecordPending(
+                YES, @"gh:a/b", @"asset", @"1.2.7", nil,
+                @"1.1.5", @"15", handed, now, 3600) &&
+            !LCUpdaterAliasRecordPending(
+                NO, nil, @"asset", @"1.2.7", nil,
+                @"1.1.5", @"15", handed, now, 3600) &&
+            !LCUpdaterAliasRecordPending(
+                NO, @"gh:a/b", nil, @"1.2.7", nil,
+                @"1.1.5", @"15", handed, now, 3600) &&
+            !LCUpdaterAliasRecordPending(
+                NO, @"gh:a/b", @"asset", @"1.2.7", nil,
+                @"1.1.5", @"15", handed,
+                [handed dateByAddingTimeInterval:3600], 3600) &&
+            LCUpdaterAliasPendingExempt(
+                NO, @"gh:a/b", @"asset", @"1.2.7", nil,
+                @"1.1.5", @"15", handed, now, 3600, NO, NO) &&
+            !LCUpdaterAliasPendingExempt(
+                NO, @"gh:a/b", @"asset", @"1.2.7", nil,
+                @"1.1.5", @"15", handed, now, 3600, NO, YES) &&
+            !LCUpdaterAliasPendingExempt(
+                NO, @"gh:a/b", @"asset", @"1.2.7", nil,
+                @"1.1.5", @"15", handed, now, 3600, YES, NO),
+            @"alias-pending narrow predicate");
+    }
+    // Reconcile interval: sooner of marker cadence and next
+    // expiry, clamped 1...3600; non-finite means not owed.
+    failures += LCExpect(
+        LCUpdaterNextReconcileInterval(15, 900) == 15 &&
+        LCUpdaterNextReconcileInterval(60, 30) == 30 &&
+        LCUpdaterNextReconcileInterval(1, 0) == 1 &&
+        LCUpdaterNextReconcileInterval(1, -50) == 1 &&
+        LCUpdaterNextReconcileInterval(INFINITY, 86400) == 3600 &&
+        LCUpdaterNextReconcileInterval(0, INFINITY) == 3600 &&
+        LCUpdaterNextReconcileInterval(900, INFINITY) == 900 &&
+        LCUpdaterNextReconcileInterval(0.2, 0.5) == 1,
+        @"next reconcile interval clamp");
+    // Reconcile prune decision: gated on change, all keep
+    // counts, something deletable required.
+    failures += LCExpect(
+        // Timer tick, nothing changed: no prune even over cap.
+        !LCUpdaterReconcileShouldPrune(
+            NO, NO, NO, NO, 2, 5, YES) &&
+        !LCUpdaterReconcileShouldPrune(
+            NO, NO, NO, NO, 0, 5, NO) &&
+        // Forced / retry-due / expired / changed prune.
+        LCUpdaterReconcileShouldPrune(
+            YES, NO, NO, NO, 2, 5, YES) &&
+        LCUpdaterReconcileShouldPrune(
+            NO, YES, NO, NO, 2, 5, YES) &&
+        LCUpdaterReconcileShouldPrune(
+            NO, NO, YES, NO, 0, 1, NO) &&
+        LCUpdaterReconcileShouldPrune(
+            NO, NO, NO, YES, 0, 1, NO) &&
+        // Nothing deletable: no prune.
+        !LCUpdaterReconcileShouldPrune(
+            YES, YES, YES, YES, 0, 0, NO) &&
+        !LCUpdaterReconcileShouldPrune(
+            YES, NO, NO, NO, 2, 2, NO),
+        @"reconcile prune decision gate");
+    // Downloads reload decision: progress ignored, structural
+    // reloads or marks dirty while blocked.
+    failures += LCExpect(
+        LCUpdaterDownloadsReloadDecisionFor(YES, NO) ==
+            LCUpdaterDownloadsReloadIgnoreProgress &&
+        LCUpdaterDownloadsReloadDecisionFor(YES, YES) ==
+            LCUpdaterDownloadsReloadIgnoreProgress &&
+        LCUpdaterDownloadsReloadDecisionFor(NO, NO) ==
+            LCUpdaterDownloadsReloadNow &&
+        LCUpdaterDownloadsReloadDecisionFor(NO, YES) ==
+            LCUpdaterDownloadsReloadMarkDirty,
+        @"downloads reload decision");
+
+    // Beta.4 keep-0 blocking policies.
+    {
+        NSDate *t0 = [NSDate dateWithTimeIntervalSince1970:200000];
+        NSDate *t10 = [t0 dateByAddingTimeInterval:600];
+        LCUpdaterPendingHandoffSummary *h1 =
+            [LCUpdaterPendingHandoffSummary
+                summaryWithPath:@"/a/one.ipa"
+               bundleIdentifier:@"app.x" handoffDate:t0];
+        h1.targetVersion = @"2.0";
+        LCUpdaterPendingHandoffSummary *h2 =
+            [LCUpdaterPendingHandoffSummary
+                summaryWithPath:@"/a/two.ipa"
+               bundleIdentifier:@"app.x" handoffDate:t0];
+        h2.targetVersion = @"2.0";
+        LCUpdaterPendingHandoffSummary *h3 =
+            [LCUpdaterPendingHandoffSummary
+                summaryWithPath:@"/a/three.ipa"
+               bundleIdentifier:@"app.x" handoffDate:t0];
+        h3.targetVersion = @"3.0";
+        LCUpdaterInstalledAppMarker *m =
+            [LCUpdaterInstalledAppMarker
+                markerWithBundleIdentifier:@"app.x"
+                         installationDate:t10 bundlePath:nil
+                    installationSucceeded:NO];
+        m.installedVersion = @"2.0";
+        NSSet *amb = LCUpdaterAmbiguousFinishedHandoffPaths(
+            @[h1, h2, h3], @[m]);
+        failures += LCExpect(
+            [amb containsObject:@"/a/one.ipa"] &&
+            [amb containsObject:@"/a/two.ipa"] &&
+            ![amb containsObject:@"/a/three.ipa"] &&
+            LCUpdaterAmbiguousFinishedHandoffPaths(
+                @[h1, h3], @[m]).count == 0,
+            @"ambiguous finished: concurrent same target only");
+        failures += LCExpect(
+            LCUpdaterRecordedSizeMatches(nil, 100) &&
+            LCUpdaterRecordedSizeMatches(@"x", 100) &&
+            LCUpdaterRecordedSizeMatches(@YES, 100) &&
+            LCUpdaterRecordedSizeMatches(@0, 100) &&
+            LCUpdaterRecordedSizeMatches(@100.5, 100) &&
+            LCUpdaterRecordedSizeMatches(@100, 100) &&
+            !LCUpdaterRecordedSizeMatches(@99, 100),
+            @"recorded size: legacy adopts, mismatch drops");
+        failures += LCExpect(
+            !LCUpdaterCompletedDeleteBlockedByExemptions(
+                LCUpdaterArchiveExemptionPendingOutcome, YES) &&
+            LCUpdaterCompletedDeleteBlockedByExemptions(
+                LCUpdaterArchiveExemptionPendingOutcome, NO) &&
+            LCUpdaterCompletedDeleteBlockedByExemptions(
+                LCUpdaterArchiveExemptionPendingOutcome |
+                    LCUpdaterArchiveExemptionBackup, YES) &&
+            !LCUpdaterCompletedDeleteBlockedByExemptions(0, NO),
+            @"completed delete pending-stale parity");
+        NSDate *expiry = [t0 dateByAddingTimeInterval:60];
+        failures += LCExpect(
+            [LCUpdaterExemptionRenewedExpiry(
+                expiry, t10, 120, YES)
+                isEqualToDate:[t10 dateByAddingTimeInterval:120]] &&
+            [LCUpdaterExemptionRenewedExpiry(
+                expiry, t0, 120, YES)
+                isEqualToDate:[t0 dateByAddingTimeInterval:120]] &&
+            [LCUpdaterExemptionRenewedExpiry(
+                [t0 dateByAddingTimeInterval:3600], t0, 120, YES)
+                isEqualToDate:[t0 dateByAddingTimeInterval:3600]] &&
+            [LCUpdaterExemptionRenewedExpiry(
+                expiry, t10, 120, NO) isEqualToDate:expiry],
+            @"exemption renewal grace");
+        failures += LCExpect(
+            LCUpdaterMarkerScanIntervalForAge(-1) == 1 &&
+            LCUpdaterMarkerScanIntervalForAge(10) == 1 &&
+            LCUpdaterMarkerScanIntervalForAge(60) == 5 &&
+            LCUpdaterMarkerScanIntervalForAge(600) == 15 &&
+            LCUpdaterMarkerScanIntervalForAge(7200) == 60 &&
+            LCUpdaterMarkerScanIntervalForAge(86400) == 300,
+            @"marker scan cadence tiers");
+        NSString *keyA = @"alias-key-a";
+        NSString *keyB = @"alias-key-b";
+        failures += LCExpect(
+            LCUpdaterHandoffMergeAliasDecisionFor(
+                YES, keyA, nil, @"2.0", nil, @"2.0", nil) ==
+                LCUpdaterHandoffMergeAliasAdoptExisting &&
+            LCUpdaterHandoffMergeAliasDecisionFor(
+                YES, keyA, keyB, @"2.0", nil, @"2.0", nil) ==
+                LCUpdaterHandoffMergeAliasKeepNew &&
+            LCUpdaterHandoffMergeAliasDecisionFor(
+                YES, keyA, keyA, @"2.0", nil, @"2.0", nil) ==
+                LCUpdaterHandoffMergeAliasAlreadyRecorded &&
+            LCUpdaterHandoffMergeAliasDecisionFor(
+                YES, keyA, keyA, @"2.0", nil, @"2.1", nil) ==
+                LCUpdaterHandoffMergeAliasKeepNew &&
+            LCUpdaterHandoffMergeAliasDecisionFor(
+                NO, keyA, keyA, @"2.0", nil, @"2.0", nil) ==
+                LCUpdaterHandoffMergeAliasKeepNew,
+            @"handoff merge alias identity/repack");
+        failures += LCExpect(
+            LCUpdaterShouldRetainExpiredHandoff(
+                t0, @"app.x", t10, 1800, 1800,
+                0, NO, NO, NO, NO, NO, NO, YES),
+            @"expired handoff retained while install protected");
+    }
+
+    // Config-backup restore caps: byte size, per-
+    // collection count, and total count each reject
+    // whole; a normal backup passes.
+    failures += LCExpect(
+        LCUpdaterConfigBackupExceedsCaps(17 * 1024 * 1024, nil),
+        @"config backup over byte cap rejected");
+    failures += LCExpect(
+        !LCUpdaterConfigBackupExceedsCaps(1024, @{@"a": @[@1, @2]}),
+        @"normal config backup within caps");
+    {
+        NSMutableArray *big = [NSMutableArray array];
+        for (NSUInteger i = 0; i < 2001; i++) {
+            [big addObject:@(i)];
+        }
+        failures += LCExpect(
+            LCUpdaterConfigBackupExceedsCaps(1024, @{@"a": big}),
+            @"config backup collection over cap rejected");
+        NSMutableDictionary *wide =
+            [NSMutableDictionary dictionary];
+        for (NSUInteger i = 0; i < 11; i++) {
+            wide[[NSString stringWithFormat:@"k%lu",
+                  (unsigned long)i]] =
+                [big subarrayWithRange:NSMakeRange(0, 2000)];
+        }
+        failures += LCExpect(
+            LCUpdaterConfigBackupExceedsCaps(1024, wide),
+            @"config backup total over cap rejected");
     }
 
     [fm removeItemAtPath:tempRoot error:nil];

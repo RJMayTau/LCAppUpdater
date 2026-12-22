@@ -17,15 +17,19 @@ typedef NS_ENUM(NSInteger, LCUpdaterIPAIdentityVerdict) {
     /// Bundle and version/build agree with the listing.
     LCUpdaterIPAIdentityOK = 0,
     /// Show a warning; install may proceed after the user confirms
-    /// (bundle/version mismatch on an ordinary install — encrypted
-    /// sources may declare a synthetic bundle ID — or identity
-    /// could not be verified).
+    /// (bundle mismatch on an ordinary install — encrypted
+    /// sources may declare a synthetic bundle ID — a
+    /// version/build mismatch against the declared tag on any
+    /// install, or identity could not be verified).
     LCUpdaterIPAIdentityWarning,
-    /// Do not hand off: a bundle/version/build mismatch blocks
-    /// rollback/backup-guarded installs (strictVersion), where
-    /// installing a different app/build defeats the rollback
-    /// itself. Self-update/tweak identity is checked separately
-    /// and stays strict.
+    /// Do not hand off: on a rollback/backup-guarded install
+    /// (strictVersion) a bundle mismatch or an unreadable IPA
+    /// blocks, where installing a different app defeats the
+    /// rollback itself, as does a version mismatch whose actual
+    /// direction inverts the declared one against the installed
+    /// version (see LCUpdaterIPAIdentityCheckWithInstalled).
+    /// Self-update/tweak identity is checked separately and
+    /// stays strict.
     LCUpdaterIPAIdentityBlocked
 };
 
@@ -34,7 +38,13 @@ typedef NS_ENUM(NSInteger, LCUpdaterIPAIdentityVerdict) {
 /// declared "1.2.3 (45)" matches version 1.2.3 + build 45, and a
 /// declared clean version matches any build. `declaredBuild`
 /// (when set) wins over a build suffix in `declaredVersion`.
-/// A nil info (unreadable IPA) warns, or blocks when strict.
+/// A version/build mismatch against the declared tag only ever
+/// warns — sources routinely tag a release differently from
+/// the IPA's internal version, and the confirm card shows the
+/// actual version — even on rollback/backup-guarded installs.
+/// Strict (strictVersion) blocks only a bundle mismatch, a
+/// missing bundle/version/build that cannot be verified, or a
+/// nil info (unreadable IPA); ordinary installs warn instead.
 /// YES only when a valid declared size (positive integral) differs
 /// from the actual byte count. A size mismatch alone warns at the
 /// confirm sheet; it never rejects a download/archive by itself
@@ -48,4 +58,25 @@ LCUpdaterIPAIdentityVerdict LCUpdaterIPAIdentityCheck(
     NSString * _Nullable declaredVersion,
     NSString * _Nullable declaredBuild,
     BOOL strictVersion);
+
+/// As above, plus direction safety against the installed
+/// version/build on strict installs: a declared-vs-actual
+/// version/build mismatch still warns and may proceed (a
+/// rollback to an older actual, or an update to a newer actual
+/// under a mismatched tag), UNLESS the actual direction inverts
+/// the declared one — declared newer than installed but actual
+/// older (an "update" that downgrades), or declared older than
+/// installed but actual newer (a "rollback" that upgrades).
+/// An inverted direction blocks; a same-version reinstall,
+/// an unknown/incomparable installed version, and ordinary
+/// (non-strict) installs only warn. `installedVersion` may
+/// carry a " (build)" suffix when `installedBuild` is nil.
+LCUpdaterIPAIdentityVerdict LCUpdaterIPAIdentityCheckWithInstalled(
+    LCUpdaterIPAInfo * _Nullable info,
+    NSString * _Nullable expectedBundleIdentifier,
+    NSString * _Nullable declaredVersion,
+    NSString * _Nullable declaredBuild,
+    BOOL strictVersion,
+    NSString * _Nullable installedVersion,
+    NSString * _Nullable installedBuild);
 NS_ASSUME_NONNULL_END

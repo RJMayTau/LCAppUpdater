@@ -4,6 +4,7 @@
 #import "LCUpdaterTargetPolicy.h"
 #import "LCUpdaterArchiveProvenance.h"
 #import "LCUpdaterVersionOrder.h"
+#import "LCUpdaterReleaseAliasPolicy.h"
 #import <CommonCrypto/CommonDigest.h>
 
 
@@ -19,6 +20,91 @@ static NSString *LCUpdaterTrimmedBundleID(NSString *bundleIdentifier) {
 
 @implementation LCUpdaterTargetCandidate
 @end
+
+static NSString *LCUpdaterTrimmedDisplayField(NSString *value) {
+    if (![value isKindOfClass:[NSString class]]) {
+        return @"";
+    }
+    return [value stringByTrimmingCharactersInSet:
+        [NSCharacterSet whitespaceAndNewlineCharacterSet]];
+}
+
+NSString *LCUpdaterCurrentVersionDisplay(NSString *installedVersion,
+                                        NSString *installedBuild,
+                                        NSString *declaredVersion,
+                                        NSString *declaredBuild,
+                                        NSString *declaredDisplayVersion) {
+    NSString *installed = LCUpdaterTrimmedDisplayField(installedVersion);
+    NSString *declared = LCUpdaterTrimmedDisplayField(declaredVersion);
+    NSString *display = LCUpdaterTrimmedDisplayField(declaredDisplayVersion);
+    NSString *fallback = display.length ? display
+        : (declared.length ? declared : @"?");
+    if (!installed.length || !declared.length) {
+        return fallback;
+    }
+    NSString *actualBuild = LCUpdaterTrimmedDisplayField(installedBuild);
+    NSString *tagBuild = LCUpdaterTrimmedDisplayField(declaredBuild);
+    // Canonical equality, the same comparison that classified
+    // the target Current: respellings (1.2 vs 1.2.0, leading
+    // zeros, v-prefix on either side, suffix separators) are
+    // the same version and must not render as an alias.
+    BOOL versionDiffers = LCUpdaterVersionCompare(
+        installed, nil, declared, nil) != NSOrderedSame;
+    // Builds differ only when both are known and canonically
+    // unequal; an unknown build on either side proves nothing
+    // (that is exactly how a build-unknown target is Current).
+    BOOL buildsDiffer = actualBuild.length && tagBuild.length &&
+        LCUpdaterVersionCompare(@"0", actualBuild,
+                                @"0", tagBuild) != NSOrderedSame;
+    if (!versionDiffers && !buildsDiffer) {
+        return fallback;
+    }
+    // Show each build when the builds are not known-equal: a
+    // build-only alias must name the actual build, and a
+    // version alias with a one-sided build still says which
+    // build is installed/declared. Known-equal builds are
+    // noise and stay out, keeping "1.1.5 (v1.2.7)".
+    BOOL buildsKnownEqual = actualBuild.length && tagBuild.length &&
+        !buildsDiffer;
+    NSString *actual = installed;
+    if (actualBuild.length && !buildsKnownEqual) {
+        actual = [NSString stringWithFormat:@"%@ (%@)",
+            installed, actualBuild];
+    }
+    // Plain declared in the bracket, never displayVersion:
+    // its build/asset/prerelease suffixes nested inside the
+    // alias parentheses ("1.1.5 (v1.2.7 (456) · App.ipa)").
+    NSString *tag = declared;
+    if (tagBuild.length && !buildsKnownEqual) {
+        tag = [NSString stringWithFormat:@"%@ (%@)",
+            declared, tagBuild];
+    }
+    // Square brackets when the tag itself carries a build
+    // parenthesis, so the nesting stays readable.
+    return [tag containsString:@"("]
+        ? [NSString stringWithFormat:@"%@ [%@]", actual, tag]
+        : [NSString stringWithFormat:@"%@ (%@)", actual, tag];
+}
+
+BOOL LCUpdaterListingIdentityMatches(NSString *sourceKeyA,
+                                     NSString *nameA,
+                                     NSString *bundleIdentifierA,
+                                     NSString *sourceKeyB,
+                                     NSString *nameB,
+                                     NSString *bundleIdentifierB) {
+    if (!sourceKeyA.length || ![sourceKeyA isEqualToString:sourceKeyB]) {
+        return NO;
+    }
+    if (nameA.length && nameB.length &&
+        [nameA caseInsensitiveCompare:nameB] != NSOrderedSame) {
+        return NO;
+    }
+    NSString *bundleA =
+        LCUpdaterTrimmedBundleID(bundleIdentifierA).lowercaseString;
+    NSString *bundleB =
+        LCUpdaterTrimmedBundleID(bundleIdentifierB).lowercaseString;
+    return [bundleA ?: @"" isEqualToString:bundleB ?: @""];
+}
 
 @implementation LCUpdaterTargetSource
 - (void)setBundleIdentifier:(NSString *)bundleIdentifier {
@@ -254,8 +340,50 @@ NSString *LCUpdaterTargetIdentityForCandidate(LCUpdaterTargetSource *source,
     return [@"target-sha256:" stringByAppendingString:hex];
 }
 
+/// YES when this candidate is the exact asset whose proven
+/// install recorded a release alias for the installed app
+/// (declared tag differs from the IPA's internal version, #32).
+static BOOL LCUpdaterCandidateAliasMatchesInstalled(
+    LCUpdaterTargetCandidate *candidate,
+    LCUpdaterTargetSource *source,
+    NSString *installedBundleIdentifier,
+    NSString *installedVersion,
+    NSString *installedBuildVersion) {
+    // Repack: same asset URL re-uploaded with new bytes
+    // normally carries a newer release date than the alias
+    // recording; suppressing it forever would hide the
+    // repack. A date well after recording re-offers it
+    // (reinstall then overwrites/clears the alias).
+    NSTimeInterval aliasRecordedAt =
+        LCUpdaterInstalledReleaseAliasExactAssetRecordedAt(
+            installedBundleIdentifier,
+            LCUpdaterNormalizedTargetSourceKey(source),
+            candidate.version, candidate.buildVersion,
+            LCUpdaterCanonicalArchiveURLString(
+                LCUpdaterCandidateDownloadPolicy(candidate, source)
+                    .resolvedURL ?: candidate.downloadURL));
+    if (aliasRecordedAt > 0 && candidate.releaseDate &&
+        candidate.releaseDate.timeIntervalSince1970 >
+            aliasRecordedAt + 86400) {
+        return NO;
+    }
+    return LCUpdaterInstalledReleaseAliasMatches(
+        installedBundleIdentifier,
+        LCUpdaterNormalizedTargetSourceKey(source),
+        candidate.version, candidate.buildVersion,
+        // Asset identity: canonical URL of the exact asset
+        // this candidate would download, matching the key
+        // recorded at install. Another variant of the same
+        // release has a different URL and is not suppressed.
+        LCUpdaterCanonicalArchiveURLString(
+            LCUpdaterCandidateDownloadPolicy(candidate, source)
+                .resolvedURL ?: candidate.downloadURL),
+        installedVersion, installedBuildVersion);
+}
+
 static LCUpdaterTargetResolution *
 LCUpdaterResolveTargets(NSArray<LCUpdaterTargetSource *> *sources,
+                        NSString *installedBundleIdentifier,
                         NSString *installedVersion,
                         NSString *installedBuildVersion) {
     LCUpdaterTargetResolution *resolution = [[LCUpdaterTargetResolution alloc] init];
@@ -272,6 +400,50 @@ LCUpdaterResolveTargets(NSArray<LCUpdaterTargetSource *> *sources,
                 LCUpdaterCompareTargetCandidates(candidate, bestCandidate, source, bestSource) == NSOrderedAscending) {
                 bestCandidate = candidate;
                 bestSource = source;
+            }
+        }
+    }
+
+    // Same declared version/build, several asset variants:
+    // the lexical/download-URL tie-break must not pick a
+    // variant the user did not install over the variant whose
+    // proven install recorded an alias — that re-reports the
+    // installed release as an update forever and would install
+    // the wrong variant (#32). Prefer an alias-current
+    // candidate tied with the best on rank and declared
+    // version/build; a strictly newer declared candidate
+    // still wins and reports its update.
+    if (bestCandidate &&
+        LCUpdaterDownloadRank(bestCandidate, bestSource) == 2 &&
+        !LCUpdaterCandidateAliasMatchesInstalled(
+            bestCandidate, bestSource, installedBundleIdentifier,
+            installedVersion, installedBuildVersion)) {
+        for (LCUpdaterTargetSource *source in sources) {
+            BOOL replaced = NO;
+            for (LCUpdaterTargetCandidate *candidate in
+                 source.candidates) {
+                if (candidate == bestCandidate ||
+                    LCUpdaterDownloadRank(candidate, source) != 2 ||
+                    LCUpdaterVersionCompare(
+                        candidate.version, candidate.buildVersion,
+                        bestCandidate.version,
+                        bestCandidate.buildVersion) !=
+                        NSOrderedSame) {
+                    continue;
+                }
+                if (LCUpdaterCandidateAliasMatchesInstalled(
+                        candidate, source,
+                        installedBundleIdentifier,
+                        installedVersion,
+                        installedBuildVersion)) {
+                    bestCandidate = candidate;
+                    bestSource = source;
+                    replaced = YES;
+                    break;
+                }
+            }
+            if (replaced) {
+                break;
             }
         }
     }
@@ -299,7 +471,12 @@ LCUpdaterResolveTargets(NSArray<LCUpdaterTargetSource *> *sources,
     }
     resolution.hasAllowedDownload = YES;
     if (LCUpdaterVersionMatchesInstalled(bestCandidate.version, bestCandidate.buildVersion,
-                                         installedVersion, installedBuildVersion)) {
+                                         installedVersion, installedBuildVersion) ||
+        LCUpdaterCandidateAliasMatchesInstalled(
+            bestCandidate, bestSource, installedBundleIdentifier,
+            installedVersion, installedBuildVersion)) {
+        // Alias: this declared (tag) version was already installed
+        // and its IPA carries a different internal version (#32).
         resolution.state = LCUpdaterTargetStateCurrent;
     } else if (installedVersion.length > 0 &&
                LCUpdaterVersionIsOlder(installedVersion, installedBuildVersion,
@@ -315,14 +492,42 @@ LCUpdaterTargetResolution *
 LCUpdaterResolveSourceTarget(LCUpdaterTargetSource *source,
                              NSString *installedVersion,
                              NSString *installedBuildVersion) {
-    return LCUpdaterResolveTargets(source ? @[source] : @[], installedVersion, installedBuildVersion);
+    return LCUpdaterResolveTargets(source ? @[source] : @[], nil,
+                                   installedVersion,
+                                   installedBuildVersion);
 }
 
 LCUpdaterTargetResolution *
 LCUpdaterResolveAggregateTarget(NSArray<LCUpdaterTargetSource *> *sources,
                                 NSString *installedVersion,
                                 NSString *installedBuildVersion) {
-    return LCUpdaterResolveTargets(sources ?: @[], installedVersion, installedBuildVersion);
+    return LCUpdaterResolveTargets(sources ?: @[], nil,
+                                   installedVersion,
+                                   installedBuildVersion);
+}
+
+LCUpdaterTargetResolution *
+LCUpdaterResolveSourceTargetForInstalledBundle(
+    LCUpdaterTargetSource *source,
+    NSString *installedBundleIdentifier,
+    NSString *installedVersion,
+    NSString *installedBuildVersion) {
+    return LCUpdaterResolveTargets(source ? @[source] : @[],
+                                   installedBundleIdentifier,
+                                   installedVersion,
+                                   installedBuildVersion);
+}
+
+LCUpdaterTargetResolution *
+LCUpdaterResolveAggregateTargetForInstalledBundle(
+    NSArray<LCUpdaterTargetSource *> *sources,
+    NSString *installedBundleIdentifier,
+    NSString *installedVersion,
+    NSString *installedBuildVersion) {
+    return LCUpdaterResolveTargets(sources ?: @[],
+                                   installedBundleIdentifier,
+                                   installedVersion,
+                                   installedBuildVersion);
 }
 
 @implementation LCUpdaterAggregateDisplay
@@ -352,4 +557,24 @@ LCUpdaterSynthesizeAggregateDisplay(LCUpdaterTargetResolution *resolution,
     display.isGitHub = resolution.metadataIsGitHub;
     display.gitHubFullName = resolution.metadataGitHubFullName;
     return display;
+}
+
+NSArray<NSNumber *> *LCUpdaterLRUTouchedOrder(
+    NSArray<NSNumber *> *order, NSNumber *key, NSUInteger capacity) {
+    if (!key || capacity == 0) {
+        return @[];
+    }
+    NSMutableArray<NSNumber *> *next =
+        [NSMutableArray arrayWithObject:key];
+    for (NSNumber *existing in order ?: @[]) {
+        if (![existing isEqual:key] &&
+            ![next containsObject:existing]) {
+            [next addObject:existing];
+        }
+    }
+    if (next.count > capacity) {
+        [next removeObjectsInRange:
+            NSMakeRange(capacity, next.count - capacity)];
+    }
+    return [next copy];
 }

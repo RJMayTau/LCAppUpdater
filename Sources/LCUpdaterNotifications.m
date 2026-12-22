@@ -135,10 +135,14 @@ void LCUpdaterSetDownloadNotificationTapHandler(
     id<UNUserNotificationCenterDelegate> host = self.hostDelegate;
     if ([host respondsToSelector:
             @selector(userNotificationCenter:willPresentNotification:withCompletionHandler:)]) {
+        __block BOOL completed = NO;
         [host userNotificationCenter:center
              willPresentNotification:notification
                withCompletionHandler:^(UNNotificationPresentationOptions options) {
-            completionHandler(ours ? (options | oursOptions) : options);
+            if (!completed) {
+                completed = YES;
+                completionHandler(ours ? (options | oursOptions) : options);
+            }
         }];
         return;
     }
@@ -580,6 +584,7 @@ static NSArray<NSString *> *LCUpdaterOrdinarySeenIdentifiers(void) {
 static void LCUpdaterStoreOrdinarySeenIdentifiers(
     NSArray<NSString *> *identifiers) {
     NSUserDefaults *defaults = [NSUserDefaults standardUserDefaults];
+    identifiers = LCUpdaterIdentifiersCappedToLimit(identifiers, 500);
     if (identifiers.count) {
         [defaults setObject:identifiers
                      forKey:kLastNotifiedFingerprintKey];
@@ -619,6 +624,8 @@ static void LCUpdaterRecordFollowNotifiedIdentifier(
         [LCUpdaterFollowNotifiedIdentifiers() mutableCopy];
     if (![identifiers containsObject:identifier]) {
         [identifiers addObject:identifier];
+        identifiers = [LCUpdaterIdentifiersCappedToLimit(identifiers, 500)
+            mutableCopy];
         [[NSUserDefaults standardUserDefaults] setObject:identifiers
             forKey:kFollowNotifiedIdentifiersKey];
     }

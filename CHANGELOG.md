@@ -6,6 +6,1168 @@ Chinese, kept in the language they were originally written in.
 
 [English README](README.md) · [简体中文 README](README.zh-CN.md)
 
+## v2.0 — Sources Overlay, hardening & cleanup / 覆盖软件源页、安全加固与清理
+
+> Formal release consolidating 1.5.25-beta.1 to beta.38. Detailed
+> per-beta entries follow below.
+> 正式版，汇总 1.5.25-beta.1 至 beta.38；各 beta 详细条目见下。
+
+- EN: **New entry: Sources Overlay.** The plugin page now covers
+  LiveContainer's own Sources tab (Installed / Sources / Tweaks /
+  Settings inside); no extra tab is injected and LiveContainer keeps
+  owning tab selection, so returning from the background no longer
+  flashes the Apps page. Optional **Hide Tweaks** variant also hides
+  LiveContainer's Tweaks tab and restores it on switch back. The
+  floating button and Native Tab / Replace entry modes are removed;
+  old preferences migrate automatically. A docked fallback button
+  remains for secondary LiveContainer installs with no Sources page.
+- EN: **Self-update hardening.** Install now requires a valid
+  SHA-256 digest from GitHub (missing digest = no install), downloads
+  stream to disk with size caps, and each release ships a
+  `LCAppUpdater.dylib.sha256` sidecar for manual verification. There
+  is no separate publisher signature: trust rests on TLS plus the
+  integrity of the RainHuih/LCAppUpdater repository.
+- EN: **Credentials.** GitHub token and translation keys stay in the
+  Keychain; a plaintext fallback is saved only after explicit consent
+  in Settings. Neither is ever included in config backups or
+  diagnostics exports.
+- EN: **Translation is off by default** behind the Enable Translation
+  switch (Settings → Interface → Translation); while off there is no
+  auto-translation and no Translate entry. Configured provider/key/
+  model are retained.
+- EN: **Matching fixes.** A bound GitHub tag that differs from the
+  IPA's internal version no longer false-prompts or loops; retention
+  0 now really retains none; a manually linked repository with no IPA
+  shows Linked + No installable version instead of Unmatched.
+- EN: **UI.** Detail header actions are a right column of pills
+  (Update/Reinstall/Install + Manage) instead of full-width bars;
+  Settings insets and spacing unified; Sources badge no longer
+  flickers after foreground/tab switches; embedded search no longer
+  collapses its layout or leaves the keyboard up.
+- EN: **Under the hood.** ~3,200 lines of dead code removed, large
+  modules split, `-Werror` restored, and five full review rounds
+  (download/archive/token/source-parsing hardening, HTTP tweak-source
+  warning without blocking). Known limits stay documented in the
+  README trust note.
+- **新入口：覆盖软件源页。** 插件页直接覆盖 LiveContainer 原生
+  Sources 页（内含已安装/软件源/插件/设置），不再注入额外标签，
+  标签选中归 LiveContainer 管，回前台不再闪 Apps 页。可选
+  「覆盖 + 隐藏插件页」同时隐藏原生 Tweaks 页，切回自动恢复。
+  悬浮按钮、Native Tab / Replace 入口已移除，旧偏好自动迁移；
+  无 Sources 页的副 LiveContainer 仍有底部悬浮入口兜底。
+- **自更新加固。** 安装强制要求 GitHub 提供的有效 SHA-256
+  （无 digest 不安装），下载流式落盘并限大小，Release 附带
+  `LCAppUpdater.dylib.sha256` 供手动校验。无独立发布者签名：
+  信任边界为 TLS + RainHuih/LCAppUpdater 仓库完整性。
+- **凭据。** GitHub Token 与翻译 Key 存 Keychain；明文回退仅在
+  设置里明确同意后保存；两者永不进配置备份与诊断导出。
+- **翻译默认关闭**（设置 → 界面 → 翻译 → 启用翻译）；关闭时不
+  自动翻译、无翻译入口；已配置的服务商/Key/模型保留。
+- **匹配修复。** 绑定仓库标签与 IPA 实际版本不一致不再误报更新/
+  循环；保留 0 份真的不保留；手动关联但无 IPA 的仓库显示
+  已关联 + 没有可安装的版本，不再报未匹配。
+- **界面。** 详情头部操作改右侧 pill 列（更新/重装/安装 + 管理），
+  去掉整宽条；设置页边距间距统一；Sources 角标回前台/切页不再
+  闪烁；嵌入搜索不再挤压布局或残留键盘。
+- **内部清理。** 删除约 3,200 行死代码，拆分大模块，恢复
+  `-Werror`，五轮全量审查加固（下载/归档/Token/源解析；HTTP
+  插件源仅警告不阻断）。已知限制见 README 信任说明。
+
+## 1.5.25-beta.38
+
+- **1.5.25-beta.38** — EN: A manually linked repository with no IPA in
+  its Releases is no longer reported as unmatched. It now
+  shows Linked + No installable version in the list, detail
+  header and empty version list (Linked to owner/repo · no
+  IPA available yet), leaves the Unmatched filter, and keeps
+  Change/Unlink in Manage.
+- **1.5.25-beta.38**：手动关联但 Releases 里没有 IPA 的仓库不再报
+  未匹配。列表、详情头部、空版本区统一显示已关联 + 没有
+  可安装的版本（已关联 owner/repo · 暂无可用 IPA），退出
+  未匹配筛选，Manage 里保留更换/取消关联。
+- **1.5.25-beta.38** — EN: Detail header actions are now a right
+  column of same-width trailing pills (Update/Reinstall
+  filled on top, Manage light below; unmatched shows only
+  Manage at top right) instead of full-width bars; meta
+  lines run full width below the icon row and long names
+  wrap clear of the pills.
+- **1.5.25-beta.38**：详情头部操作改为右侧同宽 pill 列（更新/重装
+  实心在上、管理浅色在下；未匹配只有右上管理），不再是
+  整宽条；meta 行在图标行下方全宽，长名称避开 pill。
+
+- **1.5.25-beta.38** — EN: Installed Manage header no longer squeezes
+  its text lines. Without header buttons the icon was pinned
+  top == 12 and centerY == card center at once, locking the
+  card at 72pt and compressing the taller label stack (the
+  Installed-version line clipped on device); the icon is now
+  centered with a top floor so the card grows with the text.
+  Same guard added to the Settings header and self-update
+  banner; detail headers with buttons are unchanged.
+- **1.5.25-beta.38**：已安装 Manage 头部不再挤压文字行。无按钮时图标
+  同时被 top=12 和垂直居中锁死，卡片高度固定 72pt，更高的
+  文字栈被压缩（已安装版本行真机被裁）；现图标居中加顶部
+  下限，卡片随文字高度生长。设置页头部与自更新横幅同加
+  保护；带按钮的详情头部不变。
+
+- **1.5.25-beta.38** — EN: Settings row icons no longer hug the card's
+  left edge. The compact-row styling disabled superview margin
+  inheritance and only set vertical margins, leaving the
+  plain-view default (~8pt) on the left while the header icon
+  sits at 16pt; the left margin is now explicitly the shared
+  16pt cell margin on both sides, so the icon, title,
+  separator and chevron-less detail text (Account/Token)
+  line up symmetrically. Switches/chevrons unchanged.
+- **1.5.25-beta.38**：设置页行图标不再贴卡片左边缘。紧凑行样式关了
+  父视图边距继承又只设上下边距，左侧留了默认约 8pt，头部
+  图标却是 16pt；现左侧显式设为统一的 16pt 单元格边距，
+  图标、标题、分隔线与无箭头右侧文字（账号/Token）左右
+  对称对齐，开关/箭头不变。
+
+- **1.5.25-beta.38** — EN: Translation is now behind an Enable
+  Translation switch in Translation settings, off by default.
+  While off there is no auto-translation and no Translate entry
+  on description, release-notes, full-notes, or install-confirm
+  pages; an already configured provider/key/model is retained
+  and works again once turned on.
+- **1.5.25-beta.38**：翻译功能新增开关（翻译设置页「启用翻译」），
+  默认关闭。关闭时不自动翻译，描述/更新说明/完整说明/
+  安装确认页也不再出现翻译入口；已配置的服务商/Key/模型
+  保留，打开后继续可用。
+
+## 1.5.25-beta.37
+
+- **1.5.25-beta.37** — EN: Fix the Sources tab badge flickering
+  off for about a second after returning to the foreground or
+  switching tabs. The host rebuilds the Sources tab item
+  without our badge and the steady-state sync had backed off
+  to 1 Hz before re-asserting it; the badge is now
+  re-asserted on the fast tick with an equal-value guard, and
+  our own badge is no longer captured as the host's original.
+- **1.5.25-beta.37**：修复回前台/切 tab 后 Sources 角标
+  消失约 1 秒再回来的闪烁。宿主重建 Sources tab 时不带
+  我们的角标，而稳态同步已退避到 1Hz 才重申；现改为快
+  tick 重申并加等值守卫，且不再把自有角标捕获为宿主原值。
+
+## 1.5.25-beta.36
+
+- **1.5.25-beta.36** — EN: Fix a crash when description
+  translation landed on the Versions page (Description
+  section growing 1 to 2 rows against the table's cached
+  count); the page now reloads fully, like Installed.
+- **1.5.25-beta.36**：修复 Versions 页描述翻译完成时
+  的崩溃（Description 区行数 1 变 2 与表内缓存计数不
+  一致）；改为整表刷新，与 Installed 页一致。
+- **1.5.25-beta.36** — EN: Cleanup release since beta.35.
+  About 3,200 lines of dead code removed (old entry modes,
+  tab injection, snapshot backdrop); two further full
+  review rounds fixed roughly 58 finding groups
+  (download/archive safety, Hide Tweaks host integration,
+  persistence, translation, notifications); structural
+  splits (LCUpdaterUI.m 10,510 to 7,754 lines,
+  AppDownloads prune/storage split out); saving an HTTP
+  tweak source now warns but never blocks. Details below.
+- **1.5.25-beta.36**：beta.35 以来的清理版。删除死代码
+  约 3,200 行（旧入口模式、tab 注入、快照 backdrop）；
+  两轮全量 review 修复约 58 组问题（下载/归档安全、
+  Hide Tweaks 宿主集成、持久化、翻译、通知）；结构拆分
+  （LCUpdaterUI.m 10,510 行降至 7,754 行，AppDownloads
+  的 prune/storage 拆出）；保存 HTTP tweak 源改为警告
+  不阻断。明细如下。
+
+- **1.5.25-beta.36** — EN: Structural debt batch 7. Row/grid cells,
+  recommended sources and empty-state cell split from
+  LCUpdaterUI.m into LCUpdaterUICells.m (855 lines, pure
+  move; implementation list verified identical).
+
+- **1.5.25-beta.36** — EN: Structural debt batch 6 (tests). Host
+  tests for the typed-storage contract (wrong-class reads,
+  non-plist/cyclic write drops) and streaming file SHA-256
+  (FIPS vectors, symlink/missing/directory fail-closed,
+  descriptor form).
+
+- **1.5.25-beta.36** — EN: Saving a direct/.deb tweak source over
+  plain HTTP now shows a warning (tampering in transit)
+  with Save Anyway / Cancel; it is never blocked (LAN and
+  self-hosted sources stay usable).
+
+- **1.5.25-beta.36** — EN: Structural debt batch 5. Archive prune /
+  delete / storage cleanup split from LCUpdaterAppDownloads.m
+  into LCUpdaterAppDownloadsPrune.m (category, 1,017 lines)
+  with LCUpdaterAppDownloadsInternal.h carrying the shared
+  class extension and helper declarations; pure move, method
+  list verified identical, ivar access via properties in the
+  category.
+
+- **1.5.25-beta.36** — EN: Structural debt batch 4. Onboarding,
+  confirm-install card and download-then-install flow split
+  from LCUpdaterUI.m into LCUpdaterUIConfirm.m (1,103 lines,
+  pure move; six shared helpers de-static'd into
+  LCUpdaterUIInternal.h; symbol list verified identical).
+
+- **1.5.25-beta.36** — EN: Structural debt batch 3. Locked-source
+  unlock card split from LCUpdaterUI.m into
+  LCUpdaterUIUnlock.m (799 lines, pure move; symbol list
+  verified identical, build glob picks the file up).
+
+- **1.5.25-beta.36** — EN: Structural debt batch 2. Search setup and
+  pill scroll/stack construction shared between Sources and
+  Installed (C-06): LCUpdaterInstallSearch /
+  LCUpdaterMakePillScrollView, behavior unchanged (embedded
+  plain bar vs modal controller, indicator visibility and
+  the 36pt height constraint preserved per page).
+
+- **1.5.25-beta.36** — EN: Structural debt batch 1. Typed-storage
+  contract (A-07): the NSUserDefaults adapter now drops
+  non-property-list writes (nested / non-string keys /
+  cyclic) instead of letting NSUserDefaults raise in the
+  host app. Snapshot-iterate cleanup (A-13): 19 redundant
+  copies of allKeys/allValues removed (already snapshots).
+  Dealloc hygiene (C-09): service pairs its observer
+  registration with removeObserver in dealloc.
+
+- **1.5.25-beta.36** — EN: Presentation and restore hardening
+  (Batch 3+4). Hide Tweaks now merges the cached tab
+  across host representations and restores across a flip
+  (building a UITab around the cached controller, or
+  inserting the cached tab's controller), logging the
+  mismatch. PresentFromHost retries briefly (0.2s x 8)
+  with PresentResult's busy definition (alert / transient
+  card / mid-presentation), verifies the sheet landed,
+  and never presents twice. Version-notes translation is
+  generation-guarded across refresh/source switch (stale
+  results and failure alerts dropped, auto-translate
+  attempts reset). Deletion-result alerts queue through
+  PresentResult instead of a ~0.6s retry; async choice
+  pages (GitHub candidates, tweak asset list) wait for a
+  free host; an unlock card that never lands now shows
+  Unlock Failed with Retry. Restoring tweak sources
+  invalidates the persisted tweak check result and counts
+  as a sources restore. The tweak source editor locks
+  Cancel/swipe-down with a Saving state while a direct/
+  .deb SHA match runs. Add Source keeps the sheet on
+  partial failure with added/failed counts and entries;
+  clipboard import and recommended Add/Add All report
+  failures too. The Tweaks root plus menu gains Check
+  for Updates (the native root had no check entry).
+  Config backup exports absent non-bool whitelist keys
+  as an NSNull sentinel (legacy ignores included), and
+  restore removes those keys with the same side effects
+  as writing them; follows/baselines reset as a pair.
+  Old backups keep merge semantics; new backups on old
+  builds degrade to merge semantics.
+- **1.5.25-beta.36**：呈现与恢复加固（Batch 3+4）。Hide Tweaks
+  缓存跨 host 表示合并，恢复可跨表示翻转（用缓存
+  controller 构造 UITab，或插入缓存 tab 的
+  controller），并记录 mismatch。PresentFromHost
+  短重试（0.2s x 8），busy 判定与 PresentResult
+  对齐（alert/瞬态卡/呈现中），完成时校验落地，
+  不重复呈现。版本说明翻译加 generation 守卫，
+  刷新/切源后丢弃过期结果与失败 alert，自动翻译
+  尝试清零。删除结果 alert 改走 PresentResult
+  队列，不再 0.6s 重试后丢弃；异步 choice 页
+  （GitHub 候选、插件 asset 列表）等 host 空闲；
+  unlock 卡始终没落地时弹 Unlock Failed + Retry。
+  恢复插件源会失效持久化的插件检查结果，并计入
+  sources 恢复。插件源编辑器在 direct/.deb SHA
+  匹配期间锁定 Cancel/下滑，显示 Saving 状态。
+  Add Source 部分失败时保留 sheet 并报已添加/
+  失败数与条目；剪贴板导入与推荐源 Add/Add All
+  同样报告失败。Tweaks 根页 plus 菜单新增
+  Check for Updates（native 根页此前无检查入口）。
+  配置备份把缺失的非 bool 白名单键导出为 NSNull
+  哨兵（含 legacy ignores），恢复时删除这些键并
+  触发与写入相同的副作用；follows/baselines
+  成对重置。旧备份保持 merge 语义；新备份在旧
+  版本上降级为 merge 语义。
+
+- **1.5.25-beta.36** — EN: Empty-source and credential hardening.
+  A JSON source returning {}, {"apps":[]} or an error
+  object, or a GitHub repo whose Releases yield no
+  installable app, is now a fetch failure instead of an
+  empty success: the empty payload is not cached (it
+  pinned an empty source for the whole cache TTL), no
+  success health is recorded, and the previous cache is
+  used with a "Using cache" error when it still yields
+  apps; an already-cached empty JSON payload no longer
+  counts as fresh. Pausing a download whose request
+  carries a credential (GitHub Bearer token, signed
+  redirect URL, token-like query or userinfo) no longer
+  persists the NSURLSession resume blob that archives
+  that request — the pause keeps the entry and resume
+  restarts from scratch, re-adding the token then; the
+  resume directory is 0700 and resume files 0600 with
+  complete-until-first-unlock protection, including
+  pre-existing files tightened at launch. App-binding
+  and release-alias/tombstone stores are now written
+  under locks (config restore included), so concurrent
+  link/unlink/record/restore cannot resurrect a stale
+  dictionary. Future timestamps (clock skew / restored
+  backup) in install handoffs, backup designations,
+  pending download outcomes, alias expiry and source
+  cache mtimes clamp to now instead of deferring expiry
+  or freshness until the clock catches up.
+- **1.5.25-beta.36**：空源与凭据加固。JSON 源返回 {}、{"apps":[]}
+  或错误对象，或 GitHub 仓库 Releases 无可安装应用时，
+  现在算抓取失败而不是空成功：空 payload 不再写缓存
+  （此前会把空源钉满整个缓存 TTL），不记成功健康，
+  旧缓存仍有应用时改用旧缓存并报「已使用缓存」；
+  已缓存的空 JSON 也不再算新鲜。暂停一个请求带凭据
+  的下载（GitHub Bearer token、签名重定向 URL、
+  token 类 query 或 userinfo）时，不再落盘那个会归档
+  请求的 NSURLSession resume blob——暂停保留条目，
+  恢复时从头下载并重新加 token；resume 目录 0700、
+  文件 0600 并带首次解锁前完整保护，存量文件启动时
+  一并收紧。应用绑定与 release alias/墓碑存储改在
+  锁内写入（含配置恢复），并发
+  link/unlink/记录/恢复不再复活旧字典。安装 handoff、
+  备份 designation、pending 下载结果、alias 过期与
+  软件源缓存 mtime 里的未来时间戳（时钟偏移/恢复
+  备份）钳制到当前时间，不再把过期/新鲜判定推迟到
+  时钟追上为止。
+- **1.5.25-beta.36** — EN: Historical-leftover cleanup, no behavior
+  change intended: removed the unreachable Native Tab /
+  Replace Sources / Floating machinery (~2,900 lines: tab
+  injection, foreground guard, snapshot backdrop, dead
+  DisplayPolicy helpers and their tests, no-caller exports),
+  since entry mode is locked to Sources Overlay variants.
+  Also fixed onboarding existing-user detection missing four
+  automatic keys (new users could skip onboarding), config
+  export materializing the native-tab bool inverted, and
+  README install/settings paths; dropped 28 redundant
+  NSUserDefaults synchronize calls.
+- **1.5.25-beta.36**：历史遗留清理，预期无行为变化：删除不可达的
+  Native Tab / Replace Sources / Floating 机制（约 2,900
+  行：tab 注入、前台守卫、快照 backdrop、DisplayPolicy
+  死函数及其测试、无 caller 导出），入口已锁定 Sources
+  Overlay 两变体。另修复 onboarding 既有用户判定漏排除
+  4 个自动 key（新用户可能被跳过 onboarding）、配置导出
+  把 native-tab bool 物化写反、README 安装/设置路径；
+  删除 28 处多余 NSUserDefaults synchronize。
+- **1.5.25-beta.36** — EN: Second leftover-cleanup pass, no behavior
+  change intended except where noted: removed the dead
+  native-tab teardown chain and the Sources-kind cache
+  branches (Hide Tweaks is the only cached tab), the
+  no-caller Sources Overlay export, and the always-NO /
+  ignored DisplayPolicy parameters (host-candidate scoring
+  and dock visibility) with their tests; deleted 26 dead
+  localization keys and added the missing Chinese string
+  for the source-metadata size-mismatch error; unified
+  the two file SHA-256 implementations into one hardened
+  helper (symlink/non-regular/unstable files now fail
+  closed in self-update verification too). Fixes: Hide
+  Tweaks now reconciles while the dock-fallback overlay
+  is open, so toggling it no longer waits for the overlay
+  to close; entry-mode migration preserves Replace
+  Sources existing-user evidence so upgraders are not
+  re-onboarded; dropped presentations and host
+  setViewControllers: overrides are now logged.
+- **1.5.25-beta.36**：第二轮历史遗留清理，除注明外预期无行为变化：
+  删除 native-tab 死 teardown 链与 Sources 类缓存分支
+  （缓存只剩 Hide Tweaks）、无 caller 的 Sources Overlay
+  导出、DisplayPolicy 恒 NO/被忽略参数（宿主候选评分与
+  dock 可见性）及其测试；删除 26 个死本地化 key，补上
+  软件源大小不一致错误的中文；两处文件 SHA-256 合并为
+  一个加固实现（自更新校验对符号链接/非常规/读取中变化
+  的文件同样 fail-closed）。修复：dock fallback overlay
+  打开期间 Hide Tweaks 也会 reconcile，切换不再等
+  overlay 关闭；入口迁移保留 Replace Sources 既有用户
+  证据，升级用户不再被重新 onboarding；被丢弃的
+  presentation 与宿主 setViewControllers: override
+  现在有日志。
+
+- **1.5.25-beta.36** — EN: Persisted-store caps and commit/scan
+  hardening. Config-backup restore rejects an oversized
+  backup whole (16 MiB file, 2000 entries per collection,
+  20000 total) before reading or writing anything, instead
+  of half-restoring a hostile/corrupted file. Followed
+  apps, follow baselines, ignored apps and app bindings
+  cap at 1000 entries on every write (manual bindings
+  outrank auto ones, which evict oldest-first in one
+  sort); source health caps at 1000, disabled/tweak-asset/
+  unlocked key sets at 2000, and the archive index at the
+  newest 2000 — a restored or corrupted store can no
+  longer grow defaults without bound, and the entry just
+  written is never the one evicted. A JSON source that
+  redirects to a new location now resolves its relative
+  icon/download/unlock URLs under the final response URL
+  (credentials stripped), and that base persists beside
+  the source cache so cache-only rebuilds resolve the
+  same way instead of pointing at the pre-move path.
+  Archive commit hashes the exact staged inode it
+  publishes (directory-fd walk, inode rechecked before
+  and after the rename; a swapped-in file is discarded,
+  never indexed under the verified record, and a planted
+  symlink at the destination slot is refused). Installed-
+  app marker scans gate on LCAppInfo mtime/installation
+  date before reading Info.plist, so reconcile rescans no
+  longer parse both plists of every installed bundle.
+  Cache-only rebuilds reuse freshly built source statuses
+  instead of shallow-copying every one.
+- **1.5.25-beta.36**：持久化存储上限与 commit/scan 加固。配置备份
+  恢复整份拒绝超限备份（文件 16 MiB、单集合 2000 条、
+  总计 20000 条），在读取/写入任何内容之前判定，不再
+  半恢复敌意或损坏文件。关注应用、关注基线、忽略应用
+  与应用绑定每次写入上限 1000 条（手动绑定优先于自动
+  绑定，自动绑定按最旧优先一次排序淘汰）；软件源健康
+  上限 1000，禁用/tweak 资产/已解锁 key 集上限 2000，
+  归档索引保留最新 2000——恢复或损坏的存储不再能让
+  defaults 无界增长，刚写入的条目也永不被淘汰。JSON
+  源重定向到新位置后，相对 icon/download/unlock URL
+  改在最终响应 URL 下解析（凭据已剥离），该 base 随
+  软件源缓存一并持久化，cache-only 重建解析结果一致，
+  不再指向搬迁前路径。归档 commit 对实际发布的 staged
+  inode 做 hash（目录 fd 遍历，rename 前后复核 inode；
+  被换入的文件直接丢弃，永不以已验证记录入索引，目标
+  slot 上的植入符号链接直接拒绝）。已安装应用 marker
+  扫描先以 LCAppInfo mtime/安装日期过滤再读
+  Info.plist，reconcile 重扫不再解析每个已安装 bundle
+  的两份 plist。Cache-only 重建复用新建的软件源状态，
+  不再逐个 shallow-copy。
+
+- **1.5.25-beta.35** — EN: Hide Tweaks no longer flickers:
+  the host Tweaks tab is now filtered out synchronously in
+  the tab-list setters, so a SwiftUI rebuild (tab switch /
+  foreground return) never renders it for a frame before the
+  poll reconcile hides it again; selection aimed at the
+  filtered-out Tweaks tab lands on Sources instead.
+  Card Cancel no longer leaves a dimmed ghost page in
+  overlay mode: the snapshot backdrop (meant to mask the
+  Apps page in the old entry modes) is skipped entirely,
+  so there is no static touch-through copy to linger,
+  freeze the row highlight, or ghost duplicate rows on
+  scroll/push after dismissal.
+- **1.5.25-beta.35**：Hide Tweaks 不再闪现：宿主 Tweaks
+  tab 改为在 tab 列表 setter 里同步过滤，SwiftUI 重建
+  （切 tab / 回前台）时不会先渲染一帧再被轮询隐藏；
+  选中被过滤的 Tweaks tab 时改落到 Sources。
+  卡片 Cancel 后不再残留变暗重影页：overlay 模式下
+  直接跳过快照 backdrop（它本是旧入口模式遮 Apps 页
+  用的），不再有静态触摸穿透副本滞留、冻结行高亮，
+  或在滚动/推页时重影出重复行。
+- **1.5.25-beta.34** — EN: Device fixes. Language and other
+  choice entries (translation provider/model, tweak
+  restore/asset pickers) open again: the choice-push guard
+  mistook the overlay container ancestor for a covered host
+  and silently dropped the tap; it now allows host-or-ancestor
+  visibility while still blocking double-taps, modals, and
+  hidden pages, and logs final drops. Cancelling a card no
+  longer leaves the dimmed snapshot hanging: the backdrop is
+  removed (0.2s fade) as soon as the sheet is gone instead of
+  after a 1-2s poll, and the row highlight is finished before
+  snapshotting so it cannot freeze in the backdrop.
+- **1.5.25-beta.34**：真机修复。Language 等选择入口
+  （翻译 provider/model、tweak 恢复/资产选择）恢复可点：
+  choice 推送门控把 overlay 容器祖先误判为 host 被遮挡，
+  静默丢弃点击；现放行 host 本人或祖先可见，仍拦截双击、
+  modal 与隐藏页，最终丢弃打日志。卡片 Cancel 后不再残留
+  变暗快照：sheet 消失即 0.2s 淡出移除 backdrop，不再等
+  1-2s 轮询；快照前先结束行高亮，避免冻结在 backdrop 里。
+- **1.5.25-beta.33** — EN: Third-round review follow-up:
+  setTabs select-after now bails off-main / when
+  the entry is off like augmentation does, and a
+  subclass-only selection setter no longer drops re-entrant
+  calls; the free-space gate is overflow-safe against
+  hostile declared sizes near INT64_MAX; single-connection
+  downloads cancel past declared*2 + 64 MB like the range
+  path; restored multi-thread partials and resume blobs
+  reject symlinked/oversized leaves; self-update and tweak
+  asset downloads are size-capped while streaming (declared
+  size / 32 MB Mach-O ceiling, 272 MB asset ceiling)
+  instead of after landing in RAM/disk; ConfirmInstall and
+  icon-loader parameters that legitimately receive nil are
+  marked _Nullable.
+  Second-round review follow-up: log redaction
+  regexes are compiled once via dispatch_once instead of per
+  log line; pure-logic extractions for host tests
+  (SafeValue parsing out of Model, self-update
+  newer/tag/digest decisions, token consent gate, log
+  trimming, notified-identifier 500-entry eviction) with new
+  unit tests; README documents the make shortcuts.
+  Releases now attach the .sha256 sidecar next to the dylib
+  (CI artifact and release assets).
+- **1.5.25-beta.33**：第三轮复审后续：setTabs 后选 tab 与 augment 一致，
+  off-main/入口关闭时直接放行；子类独有 selection
+  setter 重入不再丢调用；磁盘预检对接近 INT64_MAX 的
+  恶意 declared size 溢出安全；单连接下载超过
+  declared*2 + 64 MB 取消，与 range 路径一致；恢复的
+  multi partial 与 resume blob 拒绝 symlink/超大文件；
+  自更新与 tweak 资产下载改为流式限大小（declared
+  size / 32 MB Mach-O 上限、资产 272 MB 上限），不再
+  全量进内存/落盘后才查；ConfirmInstall 与图标加载
+  合法传 nil 的参数标 _Nullable。
+  第二轮复审后续：日志脱敏正则改为
+  dispatch_once 预编译，不再每行重编译；抽纯逻辑供
+  host 测试（SafeValue 解析自 Model 迁出、自更新
+  newer/tag/digest 判定、token 同意门控、日志 trimming、
+  已通知标识 500 条淘汰）并新增单元测试；README
+  补充 make 快捷命令说明。Release 现在随 dylib
+  附带 .sha256 校验文件（CI artifact 与 release 资产）。
+- **1.5.25-beta.32** — EN: CI fix. Nullability annotations
+  completed in LCUpdaterCore.h (SEL out-parameter) and
+  LCUpdaterUIInternal.h (whole file wrapped in
+  NS_ASSUME_NONNULL like the other headers, with genuinely
+  nullable parameters, returns and handlers marked
+  _Nullable); unused block/C
+  parameters marked __unused and unused locals removed after
+  a repo-wide scan, clearing the restored -Werror
+  nullability-completeness and unused warnings in the dylib
+  build. Follow-up in the same beta.32: unused predicate /
+  completion block parameters marked __unused; embedded
+  search bars no longer pass nil to the nonnull
+  UISearchResultsUpdating method (they call the rebuild /
+  debounced-filter path directly); LCUpdaterConfirmInstall's
+  version parameter marked _Nullable (archived installs pass
+  nil); deprecated scrollIndicatorInsets replaced with
+  verticalScrollIndicatorInsets and the Manage button's
+  image/title edge insets with UIButtonConfiguration
+  imagePadding.
+- **1.5.25-beta.32**：CI 修复。补齐 LCUpdaterCore.h
+  （SEL 出参）与 LCUpdaterUIInternal.h（整文件包
+  NS_ASSUME_NONNULL，与其他头文件一致，真实可为 nil 的
+  参数/返回值/handler 逐个标 _Nullable）的
+  nullability 标注；全仓扫描后未用 block/C 参数标
+  __unused、删除未用局部变量，消除 dylib 构建中恢复的
+  -Werror nullability-completeness 与 unused 警告。
+  同为 beta.32 的后续修复：未用 predicate/completion
+  block 参数标 __unused；嵌入式搜索栏不再向 nonnull 的
+  UISearchResultsUpdating 方法传 nil（直接走重建/
+  防抖过滤路径）；LCUpdaterConfirmInstall 的 version
+  参数标 _Nullable（归档安装传 nil）；已弃用的
+  scrollIndicatorInsets 换 verticalScrollIndicatorInsets，
+  Manage 按钮 image/title edge insets 换
+  UIButtonConfiguration imagePadding。
+- **1.5.25-beta.31** — EN: CI fix. The translation cache
+  loader now receives its order out-parameter through a local
+  temporary instead of the static mirror variable, clearing
+  the ARC write-back error; a repo-wide scan found no other
+  non-local out-parameter addresses.
+- **1.5.25-beta.31**：CI 修复。翻译缓存加载的 order
+  出参改经局部临时变量接收，不再传 static 镜像变量
+  地址，ARC write-back 错误消除；全仓扫描无其他
+  非局部出参地址。
+
+- **1.5.25-beta.30** — EN: CI fix. The archive-provenance
+  test now compares the recorded actualSize as an NSNumber
+  instead of NSInteger vs NSUInteger, clearing the restored
+  -Werror sign-compare check; a repo-wide sign-compare scan
+  found no other true positives.
+- **1.5.25-beta.30**：CI 修复。归档溯源测试的 actualSize
+  改按 NSNumber 比较，不再 NSInteger 对 NSUInteger，
+  恢复的 -Werror 符号比较检查通过；全仓符号比较扫描
+  无其他真阳性。
+- **1.5.25-beta.29** — EN: CI fix. Malformed-input test
+  fixtures (non-NSNumber exemption key, non-string tab
+  titles, malformed follow pairs) are now built through
+  untyped mutable collections instead of typed literals,
+  so the restored -Werror literal-conversion check passes
+  without weakening the malformed-data coverage.
+- **1.5.25-beta.29**：CI 修复。畸形输入测试数据（非
+  NSNumber 豁免 key、非字符串 tab 标题、畸形 follow
+  pairs）改经无类型可变集合构造，不再用带类型字面量，
+  恢复的 -Werror 字面量转换检查通过，畸形数据覆盖不减。
+- **1.5.25-beta.28** — EN: Second clearance batch. Token and
+  translation-key plaintext consent dialogs now use queued
+  presentation with visible not-saved states (translation keys
+  gained the same consent gate as the GitHub token; declining
+  touches nothing). Disk precheck headroom and unknown-size
+  download gate; translation cache in-memory mirror; provider
+  table single source; badge own-repo constants; log redaction
+  extracted to a tested policy; entry migration predicate
+  tested; .sha256 sidecar uploaded with artifact and release.
+- **1.5.25-beta.28**：第二批清零。Token 与翻译 Key 明文确认
+  改排队呈现+未保存可见状态（翻译 Key 补齐与 GitHub Token
+  相同的 consent 门控，拒绝时什么都不动）；磁盘预检余量与
+  未知大小下载门控；翻译缓存内存镜像；provider 表单一数据源；
+  角标自有 repo 常量收口；日志脱敏抽为可测 policy；入口迁移
+  谓词加测试；.sha256 随 artifact 与 Release 上传。
+
+
+- **1.5.25-beta.27** — EN: Pre-2.0 clearance round. Hook
+  replacements isolated into a dedicated adapter file;
+  entry-mode migration moved out of the read path; source
+  decode errors surfaced and unrecognized JSON rejected;
+  Mach-O fat-arch cap unified at 64; -Werror restored with
+  FORTIFY; hostile-size guards for range plans, service
+  fetches (64 MB cap), IPA downloads (8 GB cap) and deb
+  extraction; UDID no longer follows cross-host redirects;
+  uninstall captures data containers before deleting the
+  bundle and validates containment; refresh rebuilds capped
+  and source fetches concurrency-limited; snapshot statuses
+  copied before mutation; download waiters keyed by stored
+  provenance; commit errors distinguish SHA mismatch from
+  I/O failure.
+- **1.5.25-beta.27**：2.0 前清零轮。Hook 替换隔离到专用适配
+  文件；入口模式迁移移出读路径；源解码错误透出、无法识别的
+  JSON 改为报错；Mach-O fat arch 上限统一 64；恢复 -Werror
+  并加 FORTIFY；Range 计划、服务抓取（64MB 上限）、IPA 下载
+  （8GB 上限）、deb 解包加恶意尺寸防护；UDID 不再跟随跨 host
+  重定向；卸载先捕获数据容器再删 bundle 并校验 containment；
+  refresh 重建设上限、源抓取限并发；快照 status 变更前拷贝；
+  下载 waiter 用存储的 provenance key；commit 错误区分 SHA
+  不匹配与 IO 失败。
+
+
+- **1.5.25-beta.26** — EN: Settings header fixes. The Check
+  Updates button now sizes to its title instead of squeezing
+  into the fixed row pill, and section cards plus the page
+  switcher narrow to the header card's inset (app detail,
+  tweak manage and the self-update banner included).
+- **1.5.25-beta.26**：设置页头部修复。「检查更新」按钮按文案
+  自适应宽度，不再挤进固定行 pill；分区卡片与顶部段选收窄
+  到头部卡片的边距对齐（应用详情、模块管理、自更新横幅一并）。
+
+- **1.5.25-beta.25** — EN: Embedded search bar fix. Sources /
+  Installed in overlay mode now use a plain search bar in the
+  header (like Tweaks); the search-controller bar embedded in
+  the stack broke its layout on tap. Switching pages now
+  dismisses the keyboard.
+- **1.5.25-beta.25**：嵌入搜索栏修复。覆盖模式下 Sources /
+  Installed 改用普通搜索栏（与 Tweaks 一致）；原搜索控制器
+  栏嵌入栈布局后点按即变形。切换页面时收起键盘。
+
+- **1.5.25-beta.24** — EN: Remaining review items. Disk-space
+  prechecks, strict JSON type whitelists, typed storage reads,
+  indexed source grouping, LRU cache eviction, Tweaks locking,
+  Dynamic Type card heights, snapshot diffing, -Werror build.
+- **1.5.25-beta.24**：剩余审查项。磁盘预检、JSON 类型白名单、
+  类型化存储读取、软件源分组索引、缓存 LRU 淘汰、Tweaks 加锁、
+  卡片高度跟随 Dynamic Type、快照差分、-Werror 构建。
+
+- **1.5.25-beta.23** — EN: Full review sweep (54 findings).
+  .deb gzip/member caps, SelfUpdate cache lock, translation
+  API key never over plain http (loopback exempt), archive
+  downloads upgraded to https, Tweaks/translation-cache locks,
+  newest-stable release selection, notified-ID caps, disk
+  precheck, observer-token cleanup, -Werror build, Deb tests.
+- **1.5.25-beta.23**：全量审查修复（54 项）。deb 解压/成员
+  上限、自更新缓存锁、翻译 Key 不走明文 http（本机除外）、
+  归档下载升级 https、Tweaks/翻译缓存锁、最新稳定版选择、
+  通知 ID 上限、磁盘预检、observer 注销、-Werror、Deb 测试。
+
+- **1.5.25-beta.22** — EN: Review hardening. Self-update now
+  requires a well-formed SHA-256 digest from the GitHub Release
+  (missing digest = no install), downloads to a file instead of
+  RAM (streaming hash, memory-mapped Mach-O check), and the
+  fixed self-update repo has no defaults-key/setter left. GitHub
+  token plaintext UserDefaults fallback now needs explicit
+  consent in Settings; without it nothing is saved. Source
+  decode: non-JSON responses are errors (not empty plaintext),
+  ysign wrapper needs all of y/d/s, single JSON parse. Version
+  order: components past LLONG_MAX order distinctly, +build
+  metadata ignored, hotfix/patch rank above release. Token
+  store reads are lock-guarded; fallback-entry flags are atomic.
+- **1.5.25-beta.22**：审查加固。自更新强制要求 GitHub
+  Release 提供合法 SHA-256 摘要（缺失不安装），下载落盘
+  而非进内存（流式哈希、内存映射 Mach-O 校验），固定
+  自更新仓库不再留 defaults 键/setter。GitHub Token 明文
+  回退 UserDefaults 需在设置页明确确认，否则不保存。
+  软件源解码：非 JSON 响应报错（不再当空源），ysign
+  包装需 y/d/s 三者齐全，JSON 只解析一次。版本排序：
+  超 LLONG_MAX 分量可区分，+build 元数据忽略，
+  hotfix/patch 高于正式版。Token 存储读取加锁；
+  兜底入口标志原子化。
+
+- **1.5.25-beta.21** — EN: Segment titles no longer carry
+  badge counts ("Installed (1)" read oddly and truncated);
+  the total still badges the host tab. Bottom content
+  inset in native/overlay modes now measures the maximum
+  overlap over every visible tab bar (the first found
+  could be a stale bar) plus 12pt clearance, so the last
+  row rests clear of the floating tab bar. Settings:
+  Check Updates moved onto the header card's right side
+  (Update pill when a newer build exists, Checking… while
+  checking); the separate Check row is gone and the header
+  card is tighter. Entry Mode is now Sources Overlay by
+  default (no longer experimental; Native Tab and Replace
+  Sources options removed, old values migrate to Overlay)
+  plus a Sources Overlay + Hide Tweaks variant that hides
+  LiveContainer's Tweaks tab and restores it on switch
+  back. Settings regrouped from seven sections to six
+  (plugin Beta channel + release notes moved into Update
+  Checks) with compact spacing: tighter section headers,
+  footers, cell margins and header card.
+- **1.5.25-beta.21**：段选标题不再带角标计数
+  （「Installed (1)」看着怪且会截断）；总数仍挂宿主
+  标签。原生/覆盖模式底部 inset 改为取所有可见
+  tab bar 的最大重叠（先找到的可能是旧 bar）再加
+  12pt 间距，最后一行不再压在悬浮标签栏下。设置页：
+  「检查更新」移到头部卡片右侧（有新版时变 Update，
+  检查中显示 Checking…），删掉单独的检查行，头部卡
+  更紧凑。入口方式改为默认覆盖软件源页（去掉实验
+  标记；删除原生标签页与替换软件源两项，旧值自动
+  迁移），新增「覆盖软件源页+隐藏模块」，隐藏
+  LiveContainer 的模块标签，切回时恢复。设置页由七组
+  并为六组（插件 Beta 通道与更新日志并入更新检查），
+  组头、组尾、行边距与头部卡间距全面收紧。
+
+- **1.5.25-beta.20** — EN: New experimental Entry Mode,
+  Sources Overlay (Settings → Interface → Entry Mode).
+  No tab is injected and no selection is redirected: the
+  plugin page covers LiveContainer's own Sources page as
+  a child view controller, so LiveContainer keeps owning
+  tab selection and foreground return cannot flash Apps.
+  The native Sources nav buttons/search are hidden while
+  covered and restored when switching modes; the update
+  badge rides the native Sources tab. If no Sources page
+  exists (secondary LiveContainer), the dock fallback
+  button is the entry. Native Tab and Replace Sources
+  are unchanged.
+- **1.5.25-beta.20**：新增实验入口方式「覆盖软件源页」
+  （设置 → 界面 → 入口方式）。不注入标签、不劫持选中：
+  插件页面作为子控制器覆盖 LiveContainer 自身的软件源
+  页，标签选中完全由 LiveContainer 管理，回前台不再闪
+  Apps。覆盖期间隐藏原生软件源页导航按钮/搜索，切走
+  模式时原样恢复；更新角标挂在原生软件源标签上。没有
+  软件源页时（副 LiveContainer）用 dock 备用按钮进入。
+  原生标签页 / 替换软件源模式不变。
+
+- **1.5.25-beta.19** — EN: Tweaks native-root search header
+  now sets an explicit tableHeaderView frame (60pt) and the
+  first section header gets its own 34pt band; "Global
+  Tweaks" no longer overlaps the search row. Add Source
+  sheet presents async without the snapshot backdrop
+  (present/cancel stutter). Foreground flash: selection
+  re-asserts after setTabs: even when augmentation was a
+  no-op, a new host takes over during the guard window,
+  and skip reasons are logged. Was-selected persists
+  across process kill; augmented-nil reasons logged.
+- **1.5.25-beta.19**：Tweaks 原生根页搜索头显式设置
+  tableHeaderView frame（60pt），首个 section 标题有
+  独立 34pt 高度，「Global Tweaks」不再与搜索框重叠。
+  添加源弹窗改为异步呈现且不钉快照背板（弹出/取消卡顿）。
+  回前台闪烁：setTabs: 后即使未注入也重选 Update，
+  guard 窗口内新宿主可接管，跳过原因记日志。
+  wasSelected 持久化（进程被杀可恢复），注入 nil 原因记日志。
+
+- **1.5.25-beta.18** — EN: Diagnostics setTabs IMP log now
+  lists only setTabs:/setTabs:animated: overrides (it reused
+  the full selection-override list). Internal-sheet
+  detection recurses the whole native container subtree
+  instead of 2 levels, so deeper presenters no longer read
+  as external modals. PageSheet ignores
+  definesPresentationContext, so sheets from the native tab
+  now pin a dimmed snapshot of the Update page under the
+  sheet; the exposed area above it can no longer show the
+  host Apps page after a SwiftUI rebuild.
+- **1.5.25-beta.18**：诊断日志 setTabs IMP 只列
+  setTabs:/setTabs:animated: 覆写（之前复用了全部
+  selection 覆写列表）。内部 sheet 检测改为递归整个
+  原生容器子树（之前只扫 2 层），深层 presenter 不再
+  被误判外部弹窗。PageSheet 忽略
+  definesPresentationContext，原生 tab 内 sheet 现在
+  在其下钉一张 Update 页的暗化快照，sheet 上方露底
+  不再会因 SwiftUI 重建露出宿主 Apps 页。
+
+- **1.5.25-beta.17** — EN: Foreground selection guard no
+  longer self-defeats: it uses its own armed flag instead
+  of the background record that DidBecomeActive clears, so
+  setter-level interception stays live for the whole 1s
+  window after activation. Sync re-assert also stands down
+  during install handoff (badge poll pending) instead of
+  pulling selection back to Update over the install UI.
+  Host tab rebuilds (ours=0) now inject and reselect our
+  tab synchronously inside setTabs:, including when the
+  SwiftUI host subclass overrides setTabs: without super;
+  diagnostics log the setTabs IMP-owning class.
+- **1.5.25-beta.17**：回前台选中保护不再自毁：改用独立
+  armed 标志，不再依赖 DidBecomeActive 会清掉的后台记录，
+  激活后整个 1 秒窗口内 setter 级拦截持续有效。安装交接
+  期间（badge 轮询中）sync 也不再把选中拉回 Update 压住
+  安装界面。宿主重建 tab 列表（ours=0）时在 setTabs: 内
+  同步注入并重新选中，包括 SwiftUI 宿主子类覆写 setTabs:
+  不调 super 的情况；诊断日志记录 setTabs IMP 所属类。
+
+- **1.5.25-beta.16** — EN: Sheets presented from inside the
+  native Update tab (download card, install confirm, Add
+  Source) no longer clear selection protection: internal
+  sheets keep Update selected behind them, only external
+  modals (floating-entry manager, host sheets) release it.
+  Fixes sheet backgrounds dropping to the host Apps page
+  when SwiftUI rebuilt underneath a sheet.
+- **1.5.25-beta.16**：原生 Update 页内弹出的 sheet（下载
+  卡片、安装确认、添加软件源）不再清掉选中保护：内部
+  sheet 期间 Update 保持选中，只有外部弹窗（悬浮入口
+  管理器、宿主 sheet）才释放。修复 SwiftUI 在 sheet 下
+  重建时背景掉回宿主 Apps 页。
+
+- **1.5.25-beta.15** — EN: Foreground flash fix, round 2:
+  selection guard is continuous for its 1s window (SwiftUI
+  writes selection twice; one-shot let the second write land
+  on Apps), arms at scene-level foreground/background and
+  re-arms on DidBecomeActive, and hooks selection setters on
+  the actual host class chain when a subclass overrides them
+  without calling super (host class + overrides logged once
+  to diagnostics). A real user tap still cancels instantly.
+  Tweaks native root gets a search row with "+" beside it,
+  aligned with Sources (search filters tweaks/folders); the
+  switcher-row "+" is gone. All sheets/alerts present from
+  the native container in native mode, so sheet backgrounds
+  show the Update page instead of the host Apps page.
+  Tweak download ring is the same fixed ring as app
+  downloads (fixed quarter arc, no spin).
+- **1.5.25-beta.15**：回前台闪 Apps 第二轮修复：选中保护
+  在 1 秒窗口内持续拦截（SwiftUI 连写两次选中，一次性保护
+  放过了第二次）；scene 级前台/后台即布防，DidBecomeActive
+  兜底续期；宿主子类覆写选中 setter 且不调 super 时直接
+  hook 子类（宿主类与覆写清单记入诊断日志一次）。用户真点
+  仍立即取消保护。Tweaks 原生根页新增搜索行、「+」在搜索
+  旁，与 Sources 对齐（搜索过滤插件/文件夹）；段选行「+」
+  移除。原生模式所有 sheet/弹窗改从原生容器呈现，背景
+  显示 Update 页，不再透出宿主 Apps 页。Tweak 下载环与
+  App 下载环一致（固定四分之一弧，不旋转）。
+
+- **1.5.25-beta.14** — EN: Review fixes: Tweaks "+" menu
+  builds lazily (was nil when Tweaks was not the initial
+  page); badge sync types the native page container by its
+  protocol, not UITabBarController; foreground selection
+  guard is one-shot / 1s (user tap or deep link after the
+  reset is never redirected) and no longer disabled by a
+  pending badge refresh; collapsing backdrop fades during
+  pull-to-refresh overscroll so the spinner shows; page
+  container emits selectedIndex KVO on reset.
+- **1.5.25-beta.14**：Review 修复：Tweaks「+」菜单懒构造
+  （初始页不是 Tweaks 时原为 nil）；角标同步按协议类型
+  处理原生页面容器；前台选中保护改一次性/1 秒（重置后
+  用户点按/深链不再被重定向），且不再被待刷新角标禁用；
+  下拉刷新过滚时背板淡出露出 spinner；页面容器重置
+  selectedIndex 发 KVO。
+
+- **1.5.25-beta.13** — EN: Native mode pages now live in a
+  plain page container (only the selected page's view is in
+  the hierarchy; the nested hidden-bar tab controller ghosted
+  stale pages on foreground return and segment switch).
+  Collapsing-header backdrop is solid grouped color instead
+  of blur material (no stale blur snapshot, no gray band
+  split from the page in dark mode). Tweaks "+" moved into
+  the segmented-switcher row. Foreground return no longer
+  flashes the Apps page: host selection resets during the
+  foreground guard window are redirected to the Update tab
+  synchronously.
+- **1.5.25-beta.13**：原生模式页面改普通页面容器（只有
+  选中页视图在层级里；嵌套隐藏底栏的 tab controller
+  会在回前台/切页时残影）。折叠头背板改实色分组背景
+  （无模糊快照残影，深色下不再与页面背景割裂）。
+  Tweaks「+」移到段选行。回前台不再闪 Apps 页：前台
+  保护窗口内宿主选中重置同步重定向回 Update 标签。
+
+- **1.5.25-beta.12** — EN: UI ghosting fixes from device
+  videos: blur backdrop behind the collapsing pill header
+  (content no longer shows through the gaps), opaque
+  navigation bars and page backgrounds, non-selected page
+  views removed on segment switch, forced redraw on
+  returning from background (pages and sheets), solid
+  sheet background re-applied on foreground. Native mode:
+  empty navigation bar hidden on root pages (no blank row
+  above search); search moves into the header stack, with
+  the Sources "+" beside it and the Tweaks "+" menu in the
+  header area; bottom content inset now covers the
+  floating host tab bar.
+- **1.5.25-beta.12**：修复真机视频里的 UI 残影：折叠
+  胶囊头加毛玻璃背板（内容不再从间隙透出）、导航栏与
+  页面背景不透明、段选切换移除非选中页视图、回前台
+  强制重绘（页面与 sheet）、sheet 回前台重刷实色背景。
+  原生模式：根页隐藏空导航栏（搜索框上方不再有大空白）；
+  搜索移入头部栈，软件源「+」在搜索旁、模块「+」菜单
+  在头部区；底部内容 inset 覆盖悬浮宿主 tab bar。
+
+- **1.5.25-beta.11** — EN: Floating button removed; the
+  native tab is the only entry. Entry Mode is now Native
+  Tab / Replace Sources + Hide Tweaks (experimental);
+  legacy floating settings migrate to Native Tab. Replace
+  Sources now also removes LiveContainer's Tweaks tab
+  (Update / Apps / Settings, 3 tabs); switching back to
+  Native Tab restores Sources and Tweaks, and a failed
+  replacement falls back to the plain fifth tab. If
+  native-tab injection is not rendered, the dock fallback
+  (and long-press tab bar) remain so there is no dead
+  end. Native root pages drop the X / title / refresh
+  header row (segmented switcher names the page;
+  pull-to-refresh stays). Hardening: token/API-key
+  plaintext fallback (Keychain unavailable) is now
+  labelled "Saved (not in Keychain)" in settings instead
+  of silent; host private-selector calls gained
+  exception guards; builds compile with -Wall -Wextra; build/test scripts surface warnings, clean temp files, and only emit CI annotations in CI. Fixes: first-run onboarding no longer suppressed by automatic entry-mode migration; teardown restores selection after installing restored tabs; fallback-source tried/disabled keys use the same canonical space as candidates; Settings marks fallback entry; steady-state overlay polling backs off to 1Hz.
+- **1.5.25-beta.11**：去掉悬浮按钮，原生标签页为唯一入口。
+  「入口方式」只剩原生标签页 / 替换软件源+隐藏模块（实验）；
+  旧悬浮设置自动迁移到原生标签页。替换软件源同时去掉
+  LiveContainer 的「模块」标签（更新 / App / 设置，共 3 个
+  标签）；切回原生标签页恢复软件源和模块，替换失败回退
+  普通第五标签。原生注入未显示时保留停靠入口（及长按
+  底栏），不留死胡同。原生根页去掉 X / 标题 / 刷新行
+  （段选已标明页面，下拉刷新保留）。加固：钥匙串不可用时
+  Token/API Key 明文回退在设置里标「已保存（未存入钥匙串）」，
+  不再静默；宿主私有选择器调用加异常守卫；编译开
+  -Wall -Wextra。修复：入口迁移不再误 suppress 首次引导；拆除时先装回标签再恢复选中；备用源已试/禁用 key 与候选统一规范化；设置里标注备用入口；稳定态轮询降到 1Hz。
+
+- **1.5.25-beta.10** — EN: Native Tab UI rewritten: the
+  plugin's inner tab bar is gone in native mode (no double
+  bottom bar); Installed / Sources / Tweaks / Settings
+  switch via a top segmented control with badge counts in
+  the titles, and content pins to the host safe area.
+  Floating/sheet entry unchanged. Floating button and
+  Native Tab are mutually exclusive: the pill hides while
+  the native tab is rendered; if injection fails the dock
+  fallback (and pill) remain so there is no dead end.
+  Entry Mode picker (Floating / Native Tab / Replace
+  Sources experimental) replaces the separate toggles,
+  mutually exclusive by design, migrating old settings.
+  Replace Sources puts Update in the Sources slot keeping
+  4 tabs; switching away restores Sources, and a failed
+  replacement falls back to the plain fifth tab.
+- **1.5.25-beta.10**：原生标签页界面重写：原生模式去掉
+  插件内层底栏（不再双层 tab bar），已安装 / 软件源 /
+  插件 / 设置改顶部段选切换（角标数在标题里），内容区
+  贴宿主 safe area。悬浮/sheet 入口不变。悬浮按钮与原生标签互斥：原生
+  标签实际显示时悬浮按钮隐藏；注入失败时保留停靠入口
+  （及悬浮按钮），不留死胡同。「入口方式」单选（悬浮按钮 /
+  原生标签页 / 替换软件源（实验））替代分开的开关，天然互斥，
+  自动迁移旧设置。替换软件源让「更新」占软件源位置共 4 个
+  标签；切走恢复软件源，替换失败回退普通第五标签。
+
+- **1.5.25-beta.9** — EN: Native Tab root cause found from
+  device diagnostics: LiveContainer's SwiftUI
+  UIKitTabBarController reports viewControllers == [] with
+  four real tab-bar items, so the host scored -1 and no tab
+  was ever added (beta.6-8). Known titles are now counted
+  from tab-bar items / UITab titles directly, a vc==0 host
+  is accepted, and the Update tab is injected as a real
+  iOS 18+ UITab (setTabs: augmentation, identifier-matched,
+  badge on the tab) instead of a view controller. When
+  UITab injection is unavailable or the tab is not visibly
+  rendered, a docked Update button above the host tab bar
+  toggles the plugin embedded over the host page instead;
+  it hides under modals, outside the host UI, and when the
+  real tab is present. Scene lookup falls back to any
+  connected scene with windows. Plugin self-update checks
+  are throttled in memory (no per-second check/log spam)
+  and the same version is never reported as newer.
+  Device verification pending. Review fixes: real-tab
+  visibility requires the tab rendered in tabBar.items,
+  apply readback prevents false strip counting, canonical
+  title counting in the setTabs path.
+- **1.5.25-beta.9**：真机诊断定位原生标签根因：
+  LiveContainer 的 SwiftUI UIKitTabBarController 的
+  viewControllers 为空、tabBar items 有 4 个真实标签，
+  宿主评分 -1 被拒，beta.6-8 从未加上标签。现在已知
+  标题直接从 tabBar items / UITab 标题计数，接受 vc=0
+  宿主，并以 iOS 18+ 真 UITab 注入「更新」标签
+  （setTabs: 追加、identifier 匹配、角标在标签上）。
+  UITab 注入不可用或标签未实际渲染时，标签栏上方显示
+  停靠「更新」按钮，点按在宿主页上嵌入打开插件；
+  模态窗下、宿主 UI 外、真标签已出现时自动隐藏。
+  Scene 查找回退到任意带窗口的已连接 scene。
+  插件自更新检查加内存节流（不再每秒刷检查/日志），
+  同版本永不报「有新版」。真机验证待确认。Review 修复：
+  真标签可见须在 tabBar.items 实际渲染，apply 回读防
+  误计 strip，setTabs 路径 canonical 标题计数。
+
+- **1.5.25-beta.8** — EN: Native Tab host detection widened
+  after beta.7 still showed no fifth tab on device: candidates
+  are also found through the view hierarchy (tab bar responder
+  chain) and the selected hosting controller, and a
+  structurally valid 2-4 tab host bar is accepted even when
+  SwiftUI tab titles are unreadable. Throttled diagnostics now
+  log candidate counts, known-title counts, tab counts and
+  tab-bar item titles so a remaining failure is diagnosable
+  from the exported log. Strip breaker is 8 strips/10s and
+  counts only strips observed missing at tick time — a host
+  rebuild the setter successfully augments is not a strip;
+  backoff resets after 60s continuously present. The setter
+  swizzle is gated off while Native Tab is disabled (atomic
+  gate). A sustained host rebuild storm (>=6/s for 10s) trips
+  the same breaker even though each re-add is invisible
+  between ticks; normal refreshes never count. First setter
+  adoption also accepts a shallow 2-3 tab host with unreadable
+  titles.
+  Device verification pending.
+- **1.5.25-beta.8**：beta.7 真机仍无第五个标签后，扩大原生
+  标签宿主识别：候选也经视图层级（tab bar 响应链）与当前
+  hosting controller 查找；结构合法的 2-4 标签宿主栏即使
+  SwiftUI 标签标题读不到也接受。限流诊断日志记录候选数、
+  已知标题数、标签数与 tabBar item 标题，剩余失败可从
+  导出日志定位。熔断为 10 秒内 8 次；持续重建风暴
+  （10 秒内达到 6 次/秒）同样熔断，正常刷新不计。
+  浅层 2-3 标签且标题不可读的宿主也可首次接管。
+  真机验证待确认。
+
+- **1.5.25-beta.7** — EN: Native Tab host detection (device: still no tab): host
+  detection now reads child-controller titles and the shipped
+  English/Chinese tab titles (not only tab-bar item titles),
+  our tab is appended inside the host's viewControllers setter
+  so a SwiftUI reset cannot strip it, and the strip breaker
+  retries with 30-240s backoff instead of giving up for the
+  session.
+- **1.5.25-beta.7**：原生标签宿主识别（真机仍未出现）：宿主识别改读子控制器
+  标题与中英文标签名（不再只看 tabBar item 标题），在宿主
+  viewControllers setter 内追加我们的标签，SwiftUI 重置剥不掉；
+  熔断改为 30-240 秒退避重试，不再本会话放弃。
+
+- **1.5.25-beta.6** — EN: Optional Native Tab (Settings →
+  Interface, off by default): adds an Update tab to
+  LiveContainer's own tab bar with the full plugin UI in its own
+  safe area; the floating button stays either way.
+- **1.5.25-beta.6**：可选原生标签页（设置 → 界面，默认关）：
+  在 LiveContainer 自身标签栏加一个「更新」标签，插件完整界面
+  在自己的安全区内显示；悬浮按钮照常保留。
+- **1.5.25-beta.6** — EN: Native Tab hardening: install from the
+  tab hands off directly and switches back to a LiveContainer
+  tab; selection re-assert expires after 1.5s so programmatic /
+  VoiceOver switches win; no modal stacking over the tab; turning
+  it off fully cleans up; if LiveContainer keeps stripping the
+  tab (4× in 10s) it gives up for the session and keeps the
+  floating button; a host growing to five tabs removes ours
+  instead of hiding it; language changes refresh the tab too.
+  Config backup/restore now actually carries Boolean toggles
+  (Native Tab, Beta Channel, Fallback Source, Multi-Thread
+  Download, Update Alerts) instead of dropping them.
+- **1.5.25-beta.6**：原生标签页加固：从标签内安装直接交接并
+  切回 LiveContainer 标签；选中重申 1.5 秒后过期，程序化 /
+  VoiceOver 切换优先；标签之上不再叠模态窗；关闭时彻底清理；
+  LiveContainer 反复剥离标签（10 秒内 4 次）则本会话放弃原生
+  标签、保留悬浮按钮；宿主涨到 5 个标签时移除我们的标签而非
+  隐藏；切换语言同步刷新原生标签。配置备份/恢复现在真正带上
+  布尔开关（原生标签、Beta 通道、备用源、多线程下载、更新
+  提醒），不再丢弃。
+
+- **1.5.25-beta.5** — EN: When a release tag differs from the
+  installed IPA version, the detail header, Installed/Browse
+  lists and grid now show the actual version with the tag,
+  e.g. "Up to date: 1.1.5 (v1.2.7)"; a build-only difference
+  shows the actual build too.
+- **1.5.25-beta.5** — EN: Faster tab switching with large
+  sources: alias matching is indexed per snapshot instead of
+  rescanning the whole library for every listing, and the
+  index invalidates when bindings/aliases change. Indexes
+  for the last few snapshots stay cached (LRU), so switching
+  back and forth between tabs no longer rebuilds them, and
+  the display signature is cached per snapshot too.
+- **1.5.25-beta.5**：大源切换标签更快：alias 匹配按快照建索引，
+  不再为每条 listing 重扫整个库；绑定/alias 变化时索引失效重建。
+  最近几个快照的索引 LRU 缓存，标签来回切换不再重建；显示签名
+  也按快照缓存。
+- **1.5.25-beta.5**：发布标签与已安装 IPA 版本不一致时，详情页、
+  已安装/浏览列表与网格显示实际版本加标签，如「已是最新版本
+  1.1.5 (v1.2.7)」；仅 build 不一致时也显示实际 build。
+
+- **1.5.25-beta.4** — EN: A GitHub source whose declared bundle
+  ID is unknown (name-based suggestion failed) now matches the
+  app it installed: the recorded release alias proves the origin,
+  and a proven install also persists an app binding actual
+  bundle -> repo. Previously such an app showed "No matching
+  source" with an empty version history after install (#32).
+- **1.5.25-beta.4**：声明 bundle ID 未知（名称猜测失败）的
+  GitHub 源现在能匹配它安装的应用：已记录的版本 alias 证明
+  来源，证明安装成功时还会持久化实际 bundle -> 仓库的应用
+  绑定。此前这类应用安装后显示「未匹配软件源」、版本历史为
+  空（#32）。
+- **1.5.25-beta.4** — EN: Keep 0 deletes a finished install's
+  archive immediately even when success is not proven (dontSign,
+  signing failure) or attribution is ambiguous; previously the
+  unexpired-handoff exemption plus the 30-minute grace stranded
+  a just-installed archive in Download Manager. Prune now logs
+  why a keep-0 archive was kept (backup / handoff / pending
+  outcome). Keep 0 is now unconditional: no mtime grace, no
+  matching requirement — launch / foreground / Download
+  Manager open deletes every archive except a designated
+  backup, an install still in progress, and a pending
+  background-download confirm not yet tapped, and never the
+  archive whose install confirm card is on screen.
+- **1.5.25-beta.4**：保留 0 份时，安装已结束的归档立即删除，
+  即使未证明成功（dontSign、签名失败）或归因有歧义；此前未过期
+  交接豁免加 30 分钟宽限会让刚安装的归档滞留在下载管理。清理
+  现在会记录保留原因（备份/交接/待确认）。保留 0 份改为无条件
+  清理：无宽限、无匹配要求，启动/回前台/打开下载管理即删全部
+  归档，仅豁免指定备份、安装进行中、未点通知的后台下载确认，
+  以及确认卡还在屏上的那份归档。
+
+- **1.5.25-beta.4** — EN: Alias attribution hardened: reverse
+  matching is GitHub-only (a JSON source key shared by every
+  listing no longer matches them all), picks only the most
+  recent repo, and survives upgrade/rollback version changes.
+  Auto-binding only fires when the declared bundle is
+  nil/mismatched, is marked auto so a later proven official
+  repo can repoint it (manual links never move), and Unlink
+  now sticks via a tombstone until an explicit Link. Existing
+  installs self-heal from archive provenance. Keep-0 pruning
+  gained in-flight/alias-pending exemptions, pending-confirm
+  precedence, handed-archive protection through the
+  attribution window, delete-failure retry, and honest copy:
+  keep 0 deletes uninstalled archives too.
+- **1.5.25-beta.4**：alias 归因加固：反向匹配仅限 GitHub（JSON
+  源 key 被全部条目共享，不再全匹配），只取最近的仓库，且不随
+  升级/回滚版本变化失效。自动绑定仅在声明 bundle 为空/不匹配
+  时触发并标记 auto，后续证明的官方仓库可改指（手动链接永不
+  移动）；解除关联以 tombstone 生效至显式重新链接。已有安装
+  可由归档来源自愈。保留 0 清理新增 in-flight/alias 待记录
+  豁免、待确认优先、交接归档保护至归因窗口、删除失败重试，
+  文案如实说明保留 0 时未安装归档同样删除。
+
+- **1.5.25-beta.3** — EN: Keep 0 now really retains none: any
+  archive that is not a designated backup, a protected handoff,
+  the just-downloaded file, or referenced by an unexpired
+  pending background-download confirm is pruned, not only one
+  strictly matching the installed copy — an older-version,
+  not-installed or identity-mismatched residual no longer
+  strands in Download Manager. A just-downloaded archive gets
+  a 30-minute grace so a foreground install confirm still on
+  screen keeps its IPA.
+- **1.5.25-beta.3**：保留 0 份现在真的不保留：除指定备份、受保护
+  交接、刚下载的文件和未过期后台下载确认引用的归档外，其余归档
+  全部清理，不再只删与已安装版本严格匹配的那份——旧版本、未安装
+  或身份不一致的残留不再滞留在下载管理。刚下载的归档有 30 分钟
+  宽限，前台安装确认卡还在时不会被删。
+
+- **1.5.25-beta.2** — EN: Keep-0 cleanup now also runs on launch,
+  foreground and opening Download Manager, so an archive that was
+  installed and confirmed before upgrading (no handoff or
+  delete-pending state left) is deleted instead of stranding
+  until Keep IPAs is re-toggled (#23). Matching uses the IPA's
+  actual identity and requires a proven successful install;
+  designated backups and protected handoffs stay exempt.
+- **1.5.25-beta.2**：保留 0 份清理现在也会在启动、回到前台和打开
+  下载管理时运行，升级前已安装确认、无交接/待删状态残留的归档会
+  被删除，不再要重新切换「保留 IPA」才清理（#23）。匹配按 IPA
+  实际身份且须证明安装成功；指定备份与受保护交接仍豁免。
+
+- **1.5.25-beta.1** — EN: Fix false update loop when a bound GitHub
+  release tag differs from the IPA's internal version (#32): the
+  installed tag-to-actual version is recorded on confirmed install
+  and that release is no longer re-reported. Keep-0 archives are
+  now auto-deleted after a confirmed install even when the tag and
+  IPA versions differ (#23). Attribution is strict: handoffs and
+  backups record the IPA's actual internal version/build, aliases
+  are keyed by installed bundle + source + declared version/build
+  + the exact asset, recorded only for uniquely attributed
+  installs (including reinstalls from Downloads and background
+  downloads), refreshed by a proven same-tag repack, and expire;
+  records without an actual target fail closed. A backup whose
+  update was cancelled is released once a later install of the
+  app succeeds, instead of blocking keep-0 cleanup. Keep-0
+  cleanup also completes when confirmation arrives after the
+  30-minute protection window (retained through the grace
+  window with a final boundary scan, busy deletes retry), a
+  backup is only superseded by an install strictly newer than
+  the backup itself, and declared "version (build)" tags key
+  aliases consistently. Backup/rollback selection also compares
+  the archive's actual internal version (recorded at download),
+  so the installed copy is still found as the backup when its
+  tag differs; the installed asset variant wins a same-tag tie
+  over other variants; and a background download's confirm
+  reconstructed after relaunch keeps its backup/rollback
+  strictness.
+- **1.5.25-beta.1**：修复绑定 GitHub 仓库标签与 IPA 实际版本不一致时
+  误报更新循环（#32）；保留 0 份时确认安装后自动删除归档，不再因
+  版本不一致残留在下载管理（#23）。别名按已安装 Bundle ID + 源 +
+  声明版本/构建 + 具体资源记录，仅唯一归因的确认安装才记录
+  （含下载管理重装与后台下载），同标签重新打包会刷新；取消更新
+  后又成功安装新版时，旧备份保护自动解除，不再阻塞保留 0 份清理。
+  保留 0 份时，30 分钟保护期后才确认的安装也会完成清理（宽限期内
+  保留并在边界做最后一次扫描，忙碌删除会重试）；备份仅被严格更新
+  的安装取代；声明的「版本 (构建)」标签别名键保持一致。备份/回滚
+  选择改按归档的实际内部版本（下载时记录）比较，标签不一致时仍能
+  找到已安装版本的备份副本；同标签多资源时已安装的变体优先；后台
+  下载在重启后重建的确认卡保留备份/回滚严格校验。
+
 ## v1.5.24 — Follow alerts, multi-thread & background downloads / 关注提醒、多线程与后台下载
 
 > Formal release consolidating 1.5.24-beta.1 to beta.10: language

@@ -6,7 +6,7 @@
 #import "LCUpdaterVersionOrder.h"
 #import <CommonCrypto/CommonDigest.h>
 
-NSString * const LCUpdaterVersion = @"1.5.24";
+NSString * const LCUpdaterVersion = @"2.0";
 NSString * const LCUpdaterJSONSourceDefaultsKey = @"LCAltStoreSourceURLs";
 NSString * const LCUpdaterGitHubReposDefaultsKey = @"LCAppUpdaterGitHubRepos";
 NSString * const LCUpdaterAppBindingsDefaultsKey = @"LCAppUpdaterAppBindings";
@@ -19,97 +19,6 @@ NSString * const LCUpdaterGitHubTokenDefaultsKey = @"LCAppUpdaterGitHubToken";
 NSString * const LCUpdaterGitHubAccountDefaultsKey = @"LCAppUpdaterGitHubAccount";
 NSString * const LCUpdaterInstallNotificationName = @"InstallAppNotification";
 NSString * const LCUpdaterJSONCacheDirectoryName = @"AltStoreSourceCache";
-
-NSString *LCSafeString(id value) {
-    if ([value isKindOfClass:[NSString class]]) {
-        return (NSString *)value;
-    }
-    if ([value isKindOfClass:[NSNumber class]]) {
-        return [(NSNumber *)value stringValue];
-    }
-    return nil;
-}
-
-NSArray *LCSafeArray(id value) {
-    return [value isKindOfClass:[NSArray class]] ? (NSArray *)value : nil;
-}
-
-NSDictionary *LCSafeDictionary(id value) {
-    return [value isKindOfClass:[NSDictionary class]] ? (NSDictionary *)value : nil;
-}
-
-NSNumber *LCSafeNumber(id value) {
-    if ([value isKindOfClass:[NSNumber class]]) {
-        return (NSNumber *)value;
-    }
-    if ([value isKindOfClass:[NSString class]]) {
-        NSScanner *scanner = [NSScanner scannerWithString:(NSString *)value];
-        double d = 0;
-        if ([scanner scanDouble:&d] && scanner.atEnd) {
-            return @(d);
-        }
-    }
-    return nil;
-}
-
-NSDate *LCSafeDate(id value) {
-    if ([value isKindOfClass:[NSDate class]]) {
-        return (NSDate *)value;
-    }
-    NSString *text = LCSafeString(value);
-    if (text.length == 0) {
-        return nil;
-    }
-    static NSISO8601DateFormatter *iso;
-    static NSDateFormatter *shortFmt;
-    static dispatch_once_t once;
-    dispatch_once(&once, ^{
-        iso = [[NSISO8601DateFormatter alloc] init];
-        iso.formatOptions = NSISO8601DateFormatWithInternetDateTime;
-        shortFmt = [[NSDateFormatter alloc] init];
-        shortFmt.locale = [NSLocale localeWithLocaleIdentifier:@"en_US_POSIX"];
-        shortFmt.dateFormat = @"yyyy-MM-dd";
-    });
-    NSDate *date = [iso dateFromString:text];
-    if (date) {
-        return date;
-    }
-    // GitHub uses fractional seconds sometimes; try with fractional seconds.
-    static NSISO8601DateFormatter *isoFrac;
-    static dispatch_once_t onceFrac;
-    dispatch_once(&onceFrac, ^{
-        isoFrac = [[NSISO8601DateFormatter alloc] init];
-        isoFrac.formatOptions = NSISO8601DateFormatWithInternetDateTime | NSISO8601DateFormatWithFractionalSeconds;
-    });
-    date = [isoFrac dateFromString:text];
-    if (date) {
-        return date;
-    }
-    return [shortFmt dateFromString:text];
-}
-
-NSURL *LCSafeURL(id value, NSURL *baseURL) {
-    NSString *text = LCSafeString(value);
-    if (text.length == 0) {
-        return nil;
-    }
-    text = [text stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
-    if (text.length == 0) {
-        return nil;
-    }
-    // Sources sometimes emit unencoded spaces (e.g. icon URLs);
-    // NSURL URLWithString: rejects them outright, so percent-encode
-    // literal spaces first (existing %20 sequences are untouched).
-    text = [text stringByReplacingOccurrencesOfString:@" " withString:@"%20"];
-    NSURL *url = [NSURL URLWithString:text];
-    if (url.scheme.length > 0) {
-        return url;
-    }
-    if (baseURL) {
-        return [NSURL URLWithString:text relativeToURL:baseURL].absoluteURL;
-    }
-    return nil;
-}
 
 NSString *LCSHA256HexOfData(NSData *data) {
     if (!data) {
@@ -124,14 +33,6 @@ NSString *LCSHA256HexOfData(NSData *data) {
     return hex;
 }
 
-NSString *LCTrimmedBundleIdentifier(NSString *bundleIdentifier) {
-    if (![bundleIdentifier isKindOfClass:[NSString class]]) {
-        return nil;
-    }
-    return [bundleIdentifier stringByTrimmingCharactersInSet:
-        [NSCharacterSet whitespaceAndNewlineCharacterSet]];
-}
-
 NSString *LCSHA256Hex(NSString *string) {
     if (!string) {
         string = @"";
@@ -139,53 +40,6 @@ NSString *LCSHA256Hex(NSString *string) {
     return LCSHA256HexOfData([string dataUsingEncoding:NSUTF8StringEncoding]);
 }
 
-static void LCParseVersion(NSString *raw, NSMutableArray<NSNumber *> **outNums, NSString **outSuffix) {
-    *outNums = [NSMutableArray array];
-    *outSuffix = @"";
-    NSString *text = [LCSafeString(raw) stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
-    if (text.length == 0) {
-        return;
-    }
-    if ([text.lowercaseString hasPrefix:@"v"] && text.length > 1) {
-        unichar c = [text characterAtIndex:1];
-        if (c >= '0' && c <= '9') {
-            text = [text substringFromIndex:1];
-        }
-    }
-    NSMutableString *suffix = [NSMutableString string];
-    NSUInteger i = 0;
-    NSUInteger len = text.length;
-    while (i < len) {
-        unichar ch = [text characterAtIndex:i];
-        if (ch >= '0' && ch <= '9') {
-            NSUInteger start = i;
-            while (i < len) {
-                unichar d = [text characterAtIndex:i];
-                if (d < '0' || d > '9') {
-                    break;
-                }
-                i++;
-            }
-            long long value = [[text substringWithRange:NSMakeRange(start, i - start)] longLongValue];
-            [*outNums addObject:@(value)];
-            if (i < len && [text characterAtIndex:i] == '.') {
-                i++;
-                continue;
-            }
-            break;
-        } else {
-            break;
-        }
-    }
-    if (i < len) {
-        NSString *rest = [[text substringFromIndex:i] stringByTrimmingCharactersInSet:
-                          [NSCharacterSet characterSetWithCharactersInString:@".-+_ "]];
-        if (rest.length) {
-            [suffix appendString:rest.lowercaseString];
-        }
-    }
-    *outSuffix = [suffix copy];
-}
 
 NSComparisonResult LCCompareVersions(NSString *a, NSString *aBuild, NSString *b, NSString *bBuild) {
     return LCUpdaterVersionCompare(a, aBuild, b, bBuild);
@@ -195,9 +49,6 @@ BOOL LCVersionsAreComparable(NSString *a, NSString *b) {
     return LCUpdaterVersionsAreComparable(a, b);
 }
 
-BOOL LCVersionIsOlder(NSString *installed, NSString *installedBuild, NSString *latest, NSString *latestBuild) {
-    return LCUpdaterVersionIsOlder(installed, installedBuild, latest, latestBuild);
-}
 
 @implementation LCInstalledApp
 - (void)setBundleIdentifier:(NSString *)bundleIdentifier {
@@ -297,6 +148,32 @@ BOOL LCVersionIsOlder(NSString *installed, NSString *installedBuild, NSString *l
     }
     return self;
 }
+- (instancetype)shallowCopy {
+    LCSourceStatus *copy = [[LCSourceStatus alloc] init];
+    copy.url = self.url;
+    copy.name = self.name;
+    copy.appCount = self.appCount;
+    copy.apps = self.apps;
+    copy.errorMessage = self.errorMessage;
+    copy.error = self.error;
+    copy.errorMessageKey = self.errorMessageKey;
+    copy.errorMessageArguments = self.errorMessageArguments;
+    copy.usedCache = self.usedCache;
+    copy.payloadSuccessfullyFetched = self.payloadSuccessfullyFetched;
+    copy.lastRefresh = self.lastRefresh;
+    copy.lastSuccessAt = self.lastSuccessAt;
+    copy.lastFailureAt = self.lastFailureAt;
+    copy.isGitHub = self.isGitHub;
+    copy.gitHubFullName = self.gitHubFullName;
+    copy.boundBundleIdentifier = self.boundBundleIdentifier;
+    copy.enabled = self.enabled;
+    copy.unlockURL = self.unlockURL;
+    copy.payURL = self.payURL;
+    copy.unlockedFetch = self.unlockedFetch;
+    copy.unlockedUDIDHash = self.unlockedUDIDHash;
+    copy.hasTweakReleaseAssets = self.hasTweakReleaseAssets;
+    return copy;
+}
 @end
 
 @implementation LCGitHubRepo
@@ -353,6 +230,12 @@ BOOL LCVersionIsOlder(NSString *installed, NSString *installedBuild, NSString *l
     if (text.length == 0) {
         return NO;
     }
+    // Strip trailing slashes before ".git" (and again after):
+    // "owner/repo.git/" otherwise kept the suffix as part of
+    // the repo name.
+    while ([text hasSuffix:@"/"]) {
+        text = [text substringToIndex:text.length - 1];
+    }
     if ([text hasSuffix:@".git"]) {
         text = [text substringToIndex:text.length - 4];
     }
@@ -378,6 +261,12 @@ BOOL LCVersionIsOlder(NSString *installed, NSString *installedBuild, NSString *l
             }
             ownerValue = clean[0];
             repoValue = clean[1];
+            // A clone URL with a query/fragment reaches here
+            // with the suffix still on the path component.
+            if ([repoValue hasSuffix:@".git"]) {
+                repoValue = [repoValue
+                    substringToIndex:repoValue.length - 4];
+            }
         }
     } else if (!url.scheme.length) {
         NSString *path = text;
@@ -405,7 +294,11 @@ BOOL LCVersionIsOlder(NSString *installed, NSString *installedBuild, NSString *l
     NSCharacterSet *allowed = [NSCharacterSet characterSetWithCharactersInString:
                                @"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789.-_"];
     NSCharacterSet *invalid = [allowed invertedSet];
-    if (ownerValue.length == 0 || repoValue.length == 0) {
+    if (ownerValue.length == 0 || repoValue.length == 0 ||
+        [ownerValue isEqualToString:@"."] ||
+        [ownerValue isEqualToString:@".."] ||
+        [repoValue isEqualToString:@"."] ||
+        [repoValue isEqualToString:@".."]) {
         return NO;
     }
     if ([ownerValue rangeOfCharacterFromSet:invalid].location != NSNotFound ||

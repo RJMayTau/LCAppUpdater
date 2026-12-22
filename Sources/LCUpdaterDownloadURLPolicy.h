@@ -41,4 +41,31 @@ LCUpdaterEvaluateRawArchiveDownloadURL(id _Nullable rawValue,
 /// query values. This is a display/log sanitizer, not a scheme policy.
 FOUNDATION_EXPORT NSString *LCUpdaterDiagnosticSourceOrigin(NSURL * _Nullable url);
 
+/// YES when the URL itself carries a credential: non-empty userinfo, or a
+/// token-like query/fragment item with a non-empty value (token, signature,
+/// api key, password, signed-URL parameters, unlock code/UDID, …). A
+/// credential-bearing URL must never be persisted inside an
+/// NSURLSession resume blob. The redaction markers
+/// (__lc_query_sha256=/__lc_userinfo_sha256=, hashes only) are not
+/// credentials. Deliberately fail-closed on name shapes: a false positive
+/// only costs a restart-from-scratch pause, a false negative leaks a token
+/// to disk.
+FOUNDATION_EXPORT BOOL LCUpdaterURLCarriesCredentials(NSURL * _Nullable url);
+
+/// Base URL for resolving a JSON source's relative
+/// icon/download/unlock URLs: the final response URL after
+/// redirects (a moved source's relative paths live under
+/// the new location, not the configured one), with
+/// userinfo, query and fragment stripped — the query may
+/// carry a signature/UDID/code and this base is persisted
+/// beside the source cache, so credentials must never land
+/// in it; relative-path resolution does not need the query.
+/// Falls back to the configured URL (likewise stripped)
+/// when the response URL is missing or not http/https/file
+/// with a usable host/path. Source identity stays the
+/// configured URL either way; this is resolution only.
+FOUNDATION_EXPORT NSURL * _Nullable LCUpdaterSourceRedirectBaseURL(
+    NSURL * _Nullable responseURL,
+    NSURL * _Nullable configuredURL);
+
 NS_ASSUME_NONNULL_END

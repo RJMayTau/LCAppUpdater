@@ -1,4 +1,4 @@
-// LCAppUpdater — floating-button preference, legacy cleanup, and fallback gesture.
+// LCAppUpdater — entry preference, legacy cleanup, and fallback gesture.
 // Copyright (c) 2026 LCAppUpdater contributors. MIT License.
 
 #import <Foundation/Foundation.h>
@@ -6,7 +6,6 @@
 
 NS_ASSUME_NONNULL_BEGIN
 
-FOUNDATION_EXPORT NSString * const LCUpdaterShowFloatingButtonDefaultsKey; // LCAppUpdaterShowFloatingButton
 
 #ifdef __cplusplus
 extern "C" {
@@ -21,28 +20,23 @@ void LCUpdaterClearStaleEntrySelection(void);
 /// Attach a long-press on the host tab bar as a fallback entry.
 void LCUpdaterAttachFallbackGestures(void);
 
-BOOL LCUpdaterFloatingButtonEnabled(void);
-void LCUpdaterSetFloatingButtonEnabled(BOOL enabled);
 void LCUpdaterClearLegacyFloatingButtonPreference(void);
-LCUpdaterFloatingPageMode LCUpdaterFloatingPageModeGet(void);
-void LCUpdaterFloatingPageModeSet(LCUpdaterFloatingPageMode mode);
+/// Sources Overlay + Hide Tweaks variant (plain overlay is
+/// the default since beta.21: no tab injection; the plugin
+/// container covers the host Sources page).
+BOOL LCUpdaterSourcesOverlayHideTweaksEnabled(void);
+/// Primary entry mode (mutually exclusive). Getter is a pure
+/// read; call LCUpdaterEntryModeMigrateIfNeeded() once at
+/// startup to persist legacy/unknown values. Setter keeps the
+/// legacy bools in sync for backup compatibility.
+LCUpdaterEntryMode LCUpdaterEntryModeGet(void);
+void LCUpdaterEntryModeMigrateIfNeeded(void);
+void LCUpdaterEntryModeSet(LCUpdaterEntryMode mode);
 
-/// Diagnostic state for the long-press fallback entry (Settings shows this).
-/// tabBarFound = a real UITabBar was found and got a recognizer; windowAttached
-/// = the window-level fallback recognizer (bottom ~100pt band) is installed.
-/// At least one of the two must be YES for "long-press the bottom bar" to work.
-BOOL LCUpdaterFallbackTabBarFound(void);
-BOOL LCUpdaterFallbackWindowAttached(void);
-
-/// Product decision (1.3.0): the floating pill is always enabled and cannot
-/// be hidden. Since 1.5.18 it can be shown on LC's Apps page (default), its
-/// Sources page, or both. There is deliberately no hidden mode: the
-/// long-press tab-bar fallback is not reliable on every LC version/device.
-/// LCUpdaterFloatingButtonEnabled() therefore always returns YES; the old
-/// LCAppUpdaterShowFloatingButton default is ignored and deleted at startup
-/// (see LCUpdaterClearLegacyFloatingButtonPreference).
-/// LCUpdaterSetFloatingButtonEnabled() is kept as a no-op for source
-/// compatibility only. The long-press tab-bar entry remains as a backup.
+/// Entry is locked to Sources Overlay (plain or Hide Tweaks).
+/// Legacy floating/native/replace preferences are migrated or
+/// cleared at startup; dock + long-press fallbacks remain if
+/// the overlay cannot attach.
 
 #ifdef __cplusplus
 }

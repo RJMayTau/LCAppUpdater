@@ -303,6 +303,22 @@ int main(void) {
         failures += LCExpect(capped.count == 1 && capped[0] == parsed,
                              @"ranking honors limit");
 
+        // A04: bool/int type whitelist. String stars and array
+        // fork/archived are malformed; array draft counts as draft.
+        LCUpdaterGitHubCandidate *malformed =
+            LCUpdaterGitHubCandidateFromSearchItem(
+                @{@"owner": @{@"login": @"mallory"}, @"name": @"repo",
+                  @"stargazers_count": @"9999", @"fork": @[],
+                  @"archived": @{}, @"description": @"x"},
+                LCUpdaterGitHubMatchViaAppName);
+        LCUpdaterApplyGitHubReleasesToCandidate(malformed, @[
+            @{@"draft": @[], @"tag_name": @"v9",
+              @"assets": @[@{@"name": @"App.ipa"}]}]);
+        failures += LCExpect(
+            malformed.stars == 0 && !malformed.isFork &&
+            !malformed.isArchived && !malformed.hasIPAAsset,
+            @"A04 malformed bool/int metadata rejected");
+
         if (failures) {
             fprintf(stderr, "%d failure(s)\n", failures);
             return 1;

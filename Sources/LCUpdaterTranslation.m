@@ -3,6 +3,7 @@
 
 #import "LCUpdaterTranslation.h"
 #import "LCUpdaterLocalization.h"
+#import "LCUpdaterLog.h"
 #import <CommonCrypto/CommonDigest.h>
 #import <Security/Security.h>
 
@@ -24,6 +25,8 @@ static NSString * const kKeyHostKeyPrefix = @"LCAppUpdaterTranslationKeyHost.";
 // LCAppUpdaterTranslationKeyStore.<provider>. Also never backed up.
 static NSString * const kKeyStoreKeyPrefix = @"LCAppUpdaterTranslationKeyStore.";
 static NSString * const kProviderKey = @"LCAppUpdaterTranslationProvider";
+// Master switch, default OFF (absent key reads NO).
+static NSString * const kEnabledKey = @"LCAppUpdaterTranslationEnabled";
 static NSString * const kOpenAIBaseURL = @"https://api.openai.com/v1";
 static const NSUInteger kCacheLimit = 200;
 
@@ -36,12 +39,51 @@ static NSString *LCTrimmed(NSString *value) {
     return trimmed.length ? trimmed : nil;
 }
 
+BOOL LCUpdaterTranslationEnabled(void) {
+    return [[NSUserDefaults standardUserDefaults] boolForKey:kEnabledKey];
+}
+
+void LCUpdaterSetTranslationEnabled(BOOL enabled) {
+    [[NSUserDefaults standardUserDefaults] setBool:enabled
+                                            forKey:kEnabledKey];
+}
+
 #pragma mark - Providers
 
+/// Provider table: id -> base URL / default model / display
+/// name key. UI order is LCUpdaterTranslationProviders().
+/// Adding a preset is one row here plus its storage keys.
+static NSDictionary<NSString *, NSDictionary<NSString *, NSString *> *> *
+LCProviderTable(void) {
+    static NSDictionary *table;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        table = @{
+            @"deepseek": @{@"base": @"https://api.deepseek.com",
+                           @"model": @"deepseek-chat",
+                           @"name": @"DeepSeek"},
+            @"openai": @{@"base": kOpenAIBaseURL,
+                         @"model": @"gpt-4o-mini",
+                         @"name": @"OpenAI"},
+            @"qwen": @{@"base": @"https://dashscope.aliyuncs.com/compatible-mode/v1",
+                       @"model": @"qwen-turbo",
+                       @"name": @"Qwen"},
+            @"custom": @{@"name": @"Custom"},
+        };
+    });
+    return table;
+}
+
+NSArray<NSString *> *LCUpdaterTranslationProviders(void) {
+    return @[@"deepseek", @"openai", @"qwen", @"custom"];
+}
+
+NSString *LCUpdaterTranslationProviderDisplayNameKey(NSString *provider) {
+    return LCProviderTable()[provider ?: @""][@"name"] ?: @"Custom";
+}
+
 static BOOL LCIsPresetProvider(NSString *provider) {
-    return [provider isEqualToString:@"openai"] ||
-           [provider isEqualToString:@"deepseek"] ||
-           [provider isEqualToString:@"qwen"];
+    return LCProviderTable()[provider ?: @""][@"base"] != nil;
 }
 
 /// Validate a provider value from defaults/UI: known values pass
@@ -57,29 +99,11 @@ static NSString *LCValidatedProvider(NSString *provider) {
 }
 
 NSString *LCUpdaterTranslationProviderBaseURL(NSString *provider) {
-    if ([provider isEqualToString:@"deepseek"]) {
-        return @"https://api.deepseek.com";
-    }
-    if ([provider isEqualToString:@"qwen"]) {
-        return @"https://dashscope.aliyuncs.com/compatible-mode/v1";
-    }
-    if ([provider isEqualToString:@"openai"]) {
-        return kOpenAIBaseURL;
-    }
-    return nil; // custom/unknown: no preset base
+    return LCProviderTable()[provider ?: @""][@"base"];
 }
 
 static NSString *LCDefaultModelForProvider(NSString *provider) {
-    if ([provider isEqualToString:@"deepseek"]) {
-        return @"deepseek-chat";
-    }
-    if ([provider isEqualToString:@"qwen"]) {
-        return @"qwen-turbo";
-    }
-    if ([provider isEqualToString:@"openai"]) {
-        return @"gpt-4o-mini";
-    }
-    return nil; // custom: user must choose
+    return LCProviderTable()[provider ?: @""][@"model"];
 }
 
 #pragma mark - Base URL validation
@@ -96,8 +120,8 @@ static NSURL *LCValidatedBaseURL(NSString *baseURL) {
     }
     NSURL *url = [NSURL URLWithString:base];
     NSString *scheme = url.scheme.lowercaseString;
-    if (!url || !([scheme isEqualToString:@"https"] ||
-                  [scheme isEqualToString:@"http"]) ||
+    BOOL loopback = [url.host.lowercaseString isEqualToString:@"localhost"] || [url.host isEqualToString:@"127.0.0.1"] || [url.host isEqualToString:@"::1"];
+    if (!url || !([scheme isEqualToString:@"https"] || ([scheme isEqualToString:@"http"] && loopback)) ||
         !url.host.length || url.user.length || url.password.length ||
         url.query.length || url.fragment.length) {
         return nil;
@@ -336,6 +360,9 @@ NSString *LCUpdaterTranslationAPIKeyRead(void) {
     } else if (result) {
         CFRelease(result);
     }
+    if (status != errSecSuccess && status != errSecItemNotFound) {
+        LCUpdaterLog(@"Translation key Keychain read failed: %d", (int)status);
+    }
     // Keychain is authoritative but unreadable/empty right now.
     // A fallback copy here would be stale (a successful Keychain
     // save removes it; the marker says it is not current), so it
@@ -385,7 +412,19 @@ NSArray<NSString *> *LCUpdaterTranslationAllStoredAPIKeys(void) {
     return [keys allObjects];
 }
 
-void LCUpdaterTranslationAPIKeyWrite(NSString *key) {
+BOOL LCUpdaterTranslationAPIKeyStoredInFallback(void) {
+    NSString *provider = LCUpdaterTranslationProvider();
+    NSUserDefaults *defaults = [NSUserDefaults standardUserDefaults];
+    if ([[defaults stringForKey:LCKeyStoreKeyForProvider(provider)]
+            isEqualToString:@"fallback"]) {
+        return LCTrimmed([defaults stringForKey:
+            LCFallbackKeyForProvider(provider)]).length > 0;
+    }
+    return NO;
+}
+
+LCUpdaterTranslationKeyWriteResult
+LCUpdaterTranslationAPIKeyWrite(NSString *key, BOOL allowPlaintext) {
     key = LCTrimmed(key);
     NSString *provider = LCUpdaterTranslationProvider();
     NSUserDefaults *defaults = [NSUserDefaults standardUserDefaults];
@@ -393,8 +432,14 @@ void LCUpdaterTranslationAPIKeyWrite(NSString *key) {
     NSString *keyHostKey = LCKeyHostKeyForProvider(provider);
     NSString *keyStoreKey = LCKeyStoreKeyForProvider(provider);
     if (!key) {
-        SecItemDelete((__bridge CFDictionaryRef)LCKeychainQueryForAccount(
-            LCKeychainAccountForProvider(provider)));
+        OSStatus deleteStatus = SecItemDelete(
+            (__bridge CFDictionaryRef)LCKeychainQueryForAccount(
+                LCKeychainAccountForProvider(provider)));
+        if (deleteStatus != errSecSuccess &&
+            deleteStatus != errSecItemNotFound) {
+            LCUpdaterLog(@"Translation key Keychain delete failed: %d",
+                         (int)deleteStatus);
+        }
         // Legacy single-account cleanup (never read anymore).
         SecItemDelete((__bridge CFDictionaryRef)
             LCKeychainQueryForAccount(kKeychainAccount));
@@ -402,18 +447,13 @@ void LCUpdaterTranslationAPIKeyWrite(NSString *key) {
         [defaults removeObjectForKey:kFallbackKey];
         [defaults removeObjectForKey:keyHostKey];
         [defaults removeObjectForKey:keyStoreKey];
-        return;
+        return LCUpdaterTranslationKeyWriteKeychain;
     }
     // Bind to the origin effective right now. With no effective
     // base (custom, none set) the key is stored unbound and stays
     // unreadable until re-entered after a base exists — binding
     // lazily on first read would let a restored base claim it.
     NSString *effectiveOrigin = LCEffectiveOrigin();
-    if (effectiveOrigin.length) {
-        [defaults setObject:effectiveOrigin forKey:keyHostKey];
-    } else {
-        [defaults removeObjectForKey:keyHostKey];
-    }
     NSMutableDictionary *query = LCKeychainQueryForAccount(
         LCKeychainAccountForProvider(provider));
     NSDictionary *attributes = @{
@@ -429,18 +469,35 @@ void LCUpdaterTranslationAPIKeyWrite(NSString *key) {
         status = SecItemAdd((__bridge CFDictionaryRef)item, NULL);
     }
     if (status == errSecSuccess) {
+        if (effectiveOrigin.length) {
+            [defaults setObject:effectiveOrigin forKey:keyHostKey];
+        } else {
+            [defaults removeObjectForKey:keyHostKey];
+        }
         [defaults setObject:@"keychain" forKey:keyStoreKey];
         [defaults removeObjectForKey:fallbackKey];
         [defaults removeObjectForKey:kFallbackKey];
-    } else {
-        // Never lose the key: fall back like the GitHub token
-        // does — and make the fallback authoritative. Delete the
-        // old Keychain item so it cannot shadow the new key, and
-        // record the store in case the delete also fails.
-        SecItemDelete((__bridge CFDictionaryRef)query);
-        [defaults setObject:key forKey:fallbackKey];
-        [defaults setObject:@"fallback" forKey:keyStoreKey];
+        return LCUpdaterTranslationKeyWriteKeychain;
     }
+    if (!allowPlaintext) {
+        // Consent gate: touch nothing — binding, marker, old
+        // Keychain item and old fallback all stay as they were,
+        // so declining cannot rebind the old key to a new host.
+        return LCUpdaterTranslationKeyWriteNeedsPlaintextConsent;
+    }
+    // Consented plaintext fallback, authoritative: delete the
+    // old Keychain item so it cannot shadow the new key, and
+    // record the store in case the delete also fails.
+    SecItemDelete((__bridge CFDictionaryRef)query);
+    if (effectiveOrigin.length) {
+        [defaults setObject:effectiveOrigin forKey:keyHostKey];
+    } else {
+        [defaults removeObjectForKey:keyHostKey];
+    }
+    [defaults setObject:key forKey:fallbackKey];
+    [defaults setObject:@"fallback" forKey:keyStoreKey];
+    NSLog(@"LCAppUpdater: Translation API key: Keychain write failed (OSStatus %d); saved to UserDefaults fallback with consent", (int)status);
+    return LCUpdaterTranslationKeyWritePlaintextConsented;
 }
 
 #pragma mark - Redirect-safe session
@@ -567,7 +624,10 @@ NSString *LCUpdaterTranslationParseResponse(NSData *data,
     if ([finishReason isKindOfClass:[NSString class]] &&
         [finishReason isEqualToString:@"length"]) {
         if (errorMessage) {
-            *errorMessage = LCLocalized(@"Translation truncated (output limit reached)");
+            // English key, not localized text: the caller matches
+            // it to drive split-and-retry, which must work in any
+            // UI language. Localized at presentation time.
+            *errorMessage = @"Translation truncated (output limit reached)";
         }
         return nil;
     }
@@ -741,8 +801,16 @@ void LCUpdaterTranslationFetchModels(
 NSString *LCUpdaterTranslationCacheKey(NSString *text, NSString *provider,
                                        NSString *model,
                                        NSString *targetLanguage) {
-    NSString *material = [NSString stringWithFormat:@"%@\n%@\n%@\n%@",
-        provider ?: @"", model ?: @"", targetLanguage ?: @"", text ?: @""];
+    // Length-prefixed fields: a newline join let a crafted
+    // model name collide across field boundaries and serve
+    // another provider/model's cached translation. Existing
+    // cache entries simply miss once under the new key.
+    NSMutableString *material = [NSMutableString string];
+    for (NSString *field in @[provider ?: @"", model ?: @"",
+                              targetLanguage ?: @"", text ?: @""]) {
+        [material appendFormat:@"%lu:%@",
+            (unsigned long)field.length, field];
+    }
     NSData *data = [material dataUsingEncoding:NSUTF8StringEncoding];
     unsigned char digest[CC_SHA256_DIGEST_LENGTH];
     CC_SHA256(data.bytes, (CC_LONG)data.length, digest);
@@ -762,46 +830,121 @@ static NSURL *LCCacheFileURL(void) {
         @"LCAppUpdaterTranslationCache.v2.json"];
 }
 
-static NSMutableDictionary<NSString *, NSString *> *LCLoadCache(void) {
+static NSLock *LCTranslationCacheLock(void) { static NSLock *lock; static dispatch_once_t once; dispatch_once(&once, ^{ lock = [[NSLock alloc] init]; }); return lock; }
+void LCUpdaterTranslationCacheEvictFIFO(
+    NSMutableDictionary<NSString *, NSString *> *cache,
+    NSMutableArray<NSString *> *order,
+    NSUInteger limit) {
+    // Normalize order: keep known keys once, append unknown
+    // cache keys sorted so legacy files evict deterministically.
+    NSMutableArray<NSString *> *normalized = [NSMutableArray array];
+    NSMutableSet<NSString *> *seen = [NSMutableSet set];
+    for (id key in order ?: @[]) {
+        if ([key isKindOfClass:[NSString class]] && cache[key] &&
+            ![seen containsObject:key]) {
+            [seen addObject:key];
+            [normalized addObject:key];
+        }
+    }
+    for (NSString *key in [cache.allKeys
+             sortedArrayUsingSelector:@selector(compare:)]) {
+        if (![seen containsObject:key]) {
+            [normalized addObject:key];
+        }
+    }
+    while (cache.count > limit && normalized.count) {
+        NSString *oldest = normalized.firstObject;
+        [normalized removeObjectAtIndex:0];
+        [cache removeObjectForKey:oldest];
+    }
+    [order removeAllObjects];
+    [order addObjectsFromArray:normalized];
+}
+
+/// Cache file: {"entries": {...}, "order": [oldest...]}.
+/// Legacy plain-dictionary files load as entries with sorted-key
+/// order and are rewritten in the new shape on next store.
+static NSMutableDictionary<NSString *, NSString *> *LCLoadCacheLocked(
+    NSMutableArray<NSString *> **outOrder) {
     NSData *data = [NSData dataWithContentsOfURL:LCCacheFileURL()];
     id parsed = data ? [NSJSONSerialization JSONObjectWithData:data
                                                         options:0 error:nil] : nil;
     NSMutableDictionary<NSString *, NSString *> *cache =
         [NSMutableDictionary dictionary];
+    NSMutableArray<NSString *> *order = [NSMutableArray array];
     if ([parsed isKindOfClass:[NSDictionary class]]) {
+        NSDictionary *root = (NSDictionary *)parsed;
+        NSDictionary *entries =
+            [root[@"entries"] isKindOfClass:[NSDictionary class]] &&
+            [root[@"order"] isKindOfClass:[NSArray class]]
+                ? root[@"entries"] : root;
         // Keep string->string entries only; anything else in the
         // file (corruption, tampering) is dropped, never trusted.
-        for (id key in (NSDictionary *)parsed) {
-            id value = parsed[key];
+        for (id key in entries) {
+            id value = entries[key];
             if ([key isKindOfClass:[NSString class]] &&
                 [value isKindOfClass:[NSString class]]) {
                 cache[key] = value;
             }
         }
+        if (entries != root) {
+            for (id key in (NSArray *)root[@"order"]) {
+                if ([key isKindOfClass:[NSString class]] && cache[key] &&
+                    ![order containsObject:key]) {
+                    [order addObject:key];
+                }
+            }
+        }
+        for (NSString *key in [cache.allKeys
+                 sortedArrayUsingSelector:@selector(compare:)]) {
+            if (![order containsObject:key]) {
+                [order addObject:key];
+            }
+        }
+    }
+    // A tampered/oversized cache file must not load without
+    // bound: evict to the same FIFO limit stores enforce.
+    LCUpdaterTranslationCacheEvictFIFO(cache, order, kCacheLimit);
+    if (outOrder) {
+        *outOrder = order;
     }
     return cache;
 }
 
-static void LCSaveCache(NSDictionary<NSString *, NSString *> *cache) {
-    NSData *data = [NSJSONSerialization dataWithJSONObject:cache
-                                                   options:0 error:nil];
+/// In-memory mirror of the cache file, loaded once per launch
+/// (guarded by LCTranslationCacheLock). Queries used to re-read
+/// and re-parse the whole JSON file every time.
+static NSMutableDictionary<NSString *, NSString *> *LCInMemoryCacheLocked(
+    NSMutableArray<NSString *> **outOrder) {
+    static NSMutableDictionary<NSString *, NSString *> *cache;
+    static NSMutableArray<NSString *> *order;
+    if (!cache) {
+        // Local temporary for the __autoreleasing out-parameter;
+        // ARC rejects &order because order is static.
+        NSMutableArray<NSString *> *loadedOrder = nil;
+        cache = LCLoadCacheLocked(&loadedOrder);
+        order = loadedOrder;
+    }
+    if (outOrder) {
+        *outOrder = order;
+    }
+    return cache;
+}
+
+static void LCSaveCacheLocked(NSDictionary<NSString *, NSString *> *cache,
+                              NSArray<NSString *> *order) {
+    NSData *data = [NSJSONSerialization
+        dataWithJSONObject:@{@"entries": cache, @"order": order ?: @[]}
+                   options:0 error:nil];
     [data writeToURL:LCCacheFileURL() atomically:YES];
 }
 
-NSString *LCUpdaterTranslationCached(NSString *text, NSString *targetLanguage) {
-    if (!text.length) {
-        return nil;
-    }
-    NSString *model = LCUpdaterTranslationModel();
-    if (!model) {
-        return nil;
-    }
-    NSString *key = LCUpdaterTranslationCacheKey(
-        text, LCUpdaterTranslationProvider(), model, targetLanguage);
-    return LCTrimmed(LCLoadCache()[key]);
-}
-
 void LCUpdaterTranslationClearCache(void) {
+    [LCTranslationCacheLock() lock];
+    [LCInMemoryCacheLocked(nil) removeAllObjects];
+    NSMutableArray<NSString *> *order = nil;
+    LCInMemoryCacheLocked(&order);
+    [order removeAllObjects];
     NSFileManager *files = [NSFileManager defaultManager];
     [files removeItemAtURL:LCCacheFileURL() error:nil];
     // Also drop the unreachable pre-v2 cache file if present.
@@ -809,18 +952,24 @@ void LCUpdaterTranslationClearCache(void) {
                                   inDomains:NSUserDomainMask].firstObject;
     [files removeItemAtURL:[caches URLByAppendingPathComponent:
         @"LCAppUpdaterTranslationCache.json"] error:nil];
+    [LCTranslationCacheLock() unlock];
 }
 
 static void LCStoreTranslation(NSString *text, NSString *targetLanguage,
                                NSString *provider, NSString *model,
                                NSString *translated) {
-    NSMutableDictionary *cache = LCLoadCache();
-    cache[LCUpdaterTranslationCacheKey(text, provider, model,
-                                       targetLanguage)] = translated;
-    while (cache.count > kCacheLimit) {
-        [cache removeObjectForKey:cache.allKeys.firstObject];
-    }
-    LCSaveCache(cache);
+    [LCTranslationCacheLock() lock];
+    NSMutableArray<NSString *> *order = nil;
+    NSMutableDictionary *cache = LCInMemoryCacheLocked(&order);
+    NSString *key = LCUpdaterTranslationCacheKey(text, provider, model,
+                                                 targetLanguage);
+    // Re-storing refreshes FIFO position (newest).
+    [order removeObject:key];
+    [order addObject:key];
+    cache[key] = translated;
+    LCUpdaterTranslationCacheEvictFIFO(cache, order, kCacheLimit);
+    LCSaveCacheLocked(cache, order);
+    [LCTranslationCacheLock() unlock];
 }
 
 #pragma mark - Translate
@@ -948,7 +1097,8 @@ static void LCTranslateChunk(NSString *chunk, NSURL *endpoint,
             return;
         }
         if (!translated) {
-            BOOL truncated = [parseError containsString:@"truncated"];
+            BOOL truncated = [parseError isEqualToString:
+                @"Translation truncated (output limit reached)"];
             if (truncated && chunk.length > 800) {
                 NSArray<NSString *> *halves =
                     LCUpdaterTranslationChunks(chunk, chunk.length / 2 + 1);
@@ -959,6 +1109,7 @@ static void LCTranslateChunk(NSString *chunk, NSURL *endpoint,
                     __block void (^next)(void);
                     void (^step)(void) = ^{
                         if (index >= halves.count) {
+                            next = nil;
                             completion([parts componentsJoinedByString:@"\n\n"],
                                        nil);
                             return;
@@ -967,6 +1118,7 @@ static void LCTranslateChunk(NSString *chunk, NSURL *endpoint,
                                          model, targetLanguage,
                             ^(NSString *part, NSString *error) {
                             if (!part) {
+                                next = nil;
                                 completion(nil, error);
                                 return;
                             }
@@ -979,7 +1131,9 @@ static void LCTranslateChunk(NSString *chunk, NSURL *endpoint,
                     return;
                 }
             }
-            completion(nil, parseError ?: LCLocalized(@"Empty translation"));
+            completion(nil, truncated
+                ? LCLocalized(parseError)
+                : (parseError ?: LCLocalized(@"Empty translation")));
             return;
         }
         completion(translated, nil);
@@ -996,6 +1150,12 @@ void LCUpdaterTranslateText(NSString *text, NSString *targetLanguage,
             }
         });
     };
+    if (!LCUpdaterTranslationEnabled()) {
+        // Central gate: no caller (auto or manual, present or
+        // future) reaches the cache or the network while off.
+        finish(nil, LCLocalized(@"Translation is off"));
+        return;
+    }
     if (!text.length) {
         finish(nil, LCLocalized(@"Nothing to translate"));
         return;
@@ -1010,8 +1170,13 @@ void LCUpdaterTranslateText(NSString *text, NSString *targetLanguage,
         finish(nil, LCLocalized(@"No model configured"));
         return;
     }
-    NSString *cached = LCTrimmed(LCLoadCache()[
+    [LCTranslationCacheLock() lock];
+    // In-memory mirror, like stores: re-reading/re-parsing the
+    // whole cache file on every lookup defeated it, and a
+    // failed file write made a just-stored entry unfindable.
+    NSString *cached = LCTrimmed(LCInMemoryCacheLocked(nil)[
         LCUpdaterTranslationCacheKey(text, provider, model, targetLanguage)]);
+    [LCTranslationCacheLock() unlock];
     if (cached) {
         finish(cached, nil);
         return;
@@ -1036,6 +1201,7 @@ void LCUpdaterTranslateText(NSString *text, NSString *targetLanguage,
     __block void (^next)(void);
     void (^step)(void) = ^{
         if (index >= chunks.count) {
+            next = nil;
             NSString *translated =
                 [parts componentsJoinedByString:@"\n\n"];
             if (!translated.length) {
@@ -1051,6 +1217,7 @@ void LCUpdaterTranslateText(NSString *text, NSString *targetLanguage,
                          targetLanguage,
             ^(NSString *part, NSString *error) {
             if (!part) {
+                next = nil;
                 finish(nil, error);
                 return;
             }

@@ -9,6 +9,14 @@
 NS_ASSUME_NONNULL_BEGIN
 
 FOUNDATION_EXPORT NSString * const LCUpdaterAppDownloadsDidChangeNotification;
+/// userInfo key (@YES) on LCUpdaterAppDownloadsDidChangeNotification
+/// when the post is only a download-progress tick: archives did not
+/// change, so observers may update progress cells in place instead
+/// of rescanning. Every other post (archive added/deleted/pruned,
+/// backup flag, download state transition) omits it and observers
+/// must reload archives too — treating a structural post as a
+/// progress tick leaves deleted IPAs listed in Download Manager.
+FOUNDATION_EXPORT NSString * const LCUpdaterAppDownloadsProgressKey;
 /// UserDefaults key for the per-app archive keep count (NSNumber, 0-3,
 /// default 2). Included in the config-backup whitelist.
 FOUNDATION_EXPORT NSString * const LCUpdaterAppArchiveKeepCountDefaultsKey;
@@ -68,12 +76,26 @@ typedef NS_ENUM(NSInteger, LCUpdaterAppDownloadState) {
 @property (nonatomic, copy, nullable) NSString *preUpdateBackupForVersion;
 /// Build split from the archive version ("1.2.3 (45)" -> "45").
 @property (nonatomic, copy, nullable) NSString *buildVersion;
+/// The IPA's actual internal identity recorded at commit, when
+/// known (nil for archives committed before it was recorded).
+/// `version`/`bundleIdentifier` above stay the source-declared
+/// values; backup/rollback comparisons use the actual ones.
+@property (nonatomic, copy, nullable) NSString *actualBundleIdentifier;
+@property (nonatomic, copy, nullable) NSString *actualVersion;
+@property (nonatomic, copy, nullable) NSString *actualBuild;
 @end
 
 /// One download (in progress, paused, failed, or finished).
 @interface LCUpdaterAppDownload : NSObject
 @property (nonatomic, copy) NSString *appName;
+/// Effective bundle the install flow keys on (installed
+/// bundle when matched, else declared).
 @property (nonatomic, copy, nullable) NSString *bundleIdentifier;
+/// Source-declared bundle for the archive index: nil =
+/// unknown (legacy, fall back to bundleIdentifier), @"" =
+/// source declared none. The index must never record the
+/// installed bundle as declared (#32).
+@property (nonatomic, copy, nullable) NSString *declaredBundleIdentifier;
 @property (nonatomic, copy) NSString *version;
 @property (nonatomic, strong) NSURL *remoteURL;
 /// Stable source identity used with remoteURL to bind archive reuse.
@@ -103,7 +125,6 @@ typedef NS_ENUM(NSInteger, LCUpdaterAppDownloadState) {
 /// re-rendered with the key after a language switch.
 @property (nonatomic, copy, nullable) NSArray *errorMessageArguments;
 @property (nonatomic, strong, nullable) NSURL *archivedFileURL; // set when finished
-@property (nonatomic, assign, readonly) BOOL canResume;
 @property (nonatomic, assign, readonly) double progress; // 0..1, -1 when unknown
 @end
 
@@ -111,6 +132,8 @@ typedef NS_ENUM(NSInteger, LCUpdaterAppDownloadState) {
 @interface LCUpdaterAppDownloadRequest : NSObject
 @property (nonatomic, copy) NSString *appName;
 @property (nonatomic, copy, nullable) NSString *bundleIdentifier;
+/// See LCUpdaterAppDownload.declaredBundleIdentifier.
+@property (nonatomic, copy, nullable) NSString *declaredBundleIdentifier;
 @property (nonatomic, copy) NSString *version;
 @property (nonatomic, strong) NSURL *remoteURL;
 @property (nonatomic, strong, nullable) NSURL *sourceURL;
@@ -138,6 +161,12 @@ typedef NS_ENUM(NSInteger, LCUpdaterAppDownloadState) {
                     expectedSHA256:(nullable NSString *)expectedSHA256;
 @end
 
+/// B09 thread contract: all mutable state lives on the
+/// manager's serial queue; public methods may be called from
+/// any queue and completions run on the main queue unless a
+/// method doc says otherwise. Synchronous accessors
+/// (archivedIPAs, allDownloads, totals) block briefly on the
+/// manager queue — do not call them from that queue.
 @interface LCUpdaterAppDownloadManager : NSObject
 + (instancetype)sharedManager;
 
@@ -163,17 +192,6 @@ typedef NS_ENUM(NSInteger, LCUpdaterAppDownloadState) {
 /// failed downloads outlive the rebuilt manager UI).
 - (void)relocalizeDownloadErrorMessages;
 
-/// Request-bound automatic cache preflight and verification. Missing or
-/// mismatched provenance is a cache miss, never a destructive verification
-/// failure.
-- (void)lookupReusableArchiveForRequest:(LCUpdaterAppDownloadRequest *)request
-                             completion:(void (^)(NSURL * _Nullable fileURL,
-                                                  BOOL contentConflict,
-                                                  NSError * _Nullable error))completion;
-- (void)verifyArchiveForRequest:(LCUpdaterAppDownloadRequest *)request
-                       filePath:(NSString *)filePath
-                     completion:(void (^)(BOOL valid, BOOL provenanceMiss))completion;
-
 /// Start (or resume) a download. The returned object is tracked until it
 /// finishes, fails, or is cancelled; completion runs on the main queue.
 /// If the exact version is already archived, completion is called at
@@ -184,30 +202,7 @@ typedef NS_ENUM(NSInteger, LCUpdaterAppDownloadState) {
 - (void)pauseDownload:(LCUpdaterAppDownload *)download;
 - (void)resumeDownload:(LCUpdaterAppDownload *)download;
 - (void)cancelDownload:(LCUpdaterAppDownload *)download;
-/// Retry a failed download from the start.
-- (void)retryDownload:(LCUpdaterAppDownload *)download;
 
-/// Verify an archived file against the expected size (when known) and
-/// SHA-256 (when the source declared one) before installing it (S1).
-/// Runs off the main thread; completion runs on the main queue.
-- (void)verifyArchivedFileAtPath:(NSString *)path
-                    expectedSize:(nullable NSNumber *)expectedSize
-                  expectedSHA256:(nullable NSString *)expectedSHA256
-                      completion:(void (^)(BOOL valid))completion;
-
-/// Delete one archived file (and its index entry). Completion runs on the
-/// main queue with nil on success, or a localized LCUpdaterAppDownloadsDeleteErrorDomain
-/// error explaining a protection window, missing file, busy file, permission
-/// failure, or other filesystem error.
-- (void)deleteArchivedIPA:(LCUpdaterArchivedIPA *)archived completion:(nullable void (^)(NSError * _Nullable error))completion;
-/// Delete one archived file by path (and its index entry).
-- (void)deleteArchivedFileAtPath:(NSString *)path completion:(nullable void (^)(NSError * _Nullable error))completion;
-/// Delete every archived file that is not protected by an unconfirmed
-/// install handoff. Completion runs on the main queue with the deleted count
-/// and localized messages for files that were skipped or failed.
-- (void)clearAllArchivesWithCompletion:(nullable void (^)(NSUInteger deletedCount, NSArray<NSString *> *skippedMessages))completion;
-/// Re-run pruning now (e.g. after the keep count changes).
-- (void)pruneArchivesNow;
 /// Designate the archived copy of the currently installed version
 /// as the pre-update backup before an update/rollback install
 /// starts downloading, so the download's own pruning cannot delete
@@ -223,6 +218,23 @@ typedef NS_ENUM(NSInteger, LCUpdaterAppDownloadState) {
 /// install confirmation is not re-designated (outProtected YES,
 /// designation nil): its protection belongs to that install.
 - (nullable LCUpdaterArchivedIPA *)preparePreUpdateBackupForBundleIdentifier:(nullable NSString *)bundleIdentifier
+                                                             currentVersion:(nullable NSString *)currentVersion
+                                                               currentBuild:(nullable NSString *)currentBuild
+                                                              targetVersion:(nullable NSString *)targetVersion
+                                                                targetBuild:(nullable NSString *)targetBuild
+                                                              excludingPath:(nullable NSString *)excludingPath
+                                                               outProtected:(nullable BOOL *)outProtected
+                                                           outDesignation:(NSString *_Nullable *_Nullable)outDesignation;
+/// Speculative form for a download whose declared version equals
+/// the installed version: the IPA's actual internal version is
+/// unknown until it lands, and may replace the installed copy
+/// (#32). Designates the installed copy before the download so
+/// commit pruning cannot delete it; the caller releases the
+/// designation after the download if the actual IPA does not
+/// replace the installed version, and only then treats it as
+/// the real (strict) backup. `targetVersion`/`targetBuild` are
+/// the declared values recorded on the designation.
+- (nullable LCUpdaterArchivedIPA *)prepareSpeculativePreUpdateBackupForBundleIdentifier:(nullable NSString *)bundleIdentifier
                                                              currentVersion:(nullable NSString *)currentVersion
                                                                currentBuild:(nullable NSString *)currentBuild
                                                               targetVersion:(nullable NSString *)targetVersion
@@ -262,25 +274,100 @@ typedef NS_ENUM(NSInteger, LCUpdaterAppDownloadState) {
 /// protection lasts until this install is confirmed successful
 /// (then ordinary retention applies; keep 0 deletes the backup
 /// too). No backup/designation means no stamp — never the first
-/// flagged archive for the bundle. The target version/build are
-/// recorded on both the handoff and the backup so release/delete
-/// attribution can require an exact installed-marker match.
+/// flagged archive for the bundle. `targetVersion`/`targetBuild`
+/// are the source-DECLARED version/build; the manager reads the
+/// IPA's actual internal bundle/version/build from the archive
+/// and records those as the attribution target on both the
+/// handoff and the backup, so release/delete require an exact
+/// installed-marker match even when the declared tag differs
+/// (#32). Declared version/build + `sourceKey` + `assetKey`
+/// (canonical download URL of the exact asset) ride separately
+/// for release-alias recording only. An unreadable IPA records
+/// no actual target and fails closed (no auto-delete/release).
+/// The record is persisted synchronously before returning, so
+/// triggering the install right after cannot outrun it; a
+/// second handoff for the same path merges into an unfinished
+/// first one instead of destroying its attribution.
 - (void)beginInstallHandoffForPath:(NSString *)path
                   bundleIdentifier:(nullable NSString *)bundleIdentifier
                      targetVersion:(nullable NSString *)targetVersion
                        targetBuild:(nullable NSString *)targetBuild
                         backupPath:(nullable NSString *)backupPath
                  backupDesignation:(nullable NSString *)backupDesignation;
-/// Legacy alias with no target/backup attribution.
-- (void)protectPathFromPruning:(NSString *)path;
+- (void)beginInstallHandoffForPath:(NSString *)path
+                  bundleIdentifier:(nullable NSString *)bundleIdentifier
+                     targetVersion:(nullable NSString *)targetVersion
+                       targetBuild:(nullable NSString *)targetBuild
+                         sourceKey:(nullable NSString *)sourceKey
+                        backupPath:(nullable NSString *)backupPath
+                 backupDesignation:(nullable NSString *)backupDesignation;
+- (void)beginInstallHandoffForPath:(NSString *)path
+                  bundleIdentifier:(nullable NSString *)bundleIdentifier
+                     targetVersion:(nullable NSString *)targetVersion
+                       targetBuild:(nullable NSString *)targetBuild
+                         sourceKey:(nullable NSString *)sourceKey
+                          assetKey:(nullable NSString *)assetKey
+                        backupPath:(nullable NSString *)backupPath
+                 backupDesignation:(nullable NSString *)backupDesignation;
 /// Reconcile pending handoffs against LiveContainer's installed-app metadata.
 /// Safe to call repeatedly; runs off the main thread.
 - (void)reconcileInstallHandoffs;
+/// Foreground return: renew in-flight exemptions so a
+/// suspension longer than their window cannot let the
+/// foreground prune delete an IPA whose confirm/pending
+/// registration is still queued on the main queue. Call
+/// before reconciling on foreground.
+- (void)renewInFlightExemptionsForForeground;
 /// Hold/release the download background task across post-download
 /// work (verify, identity check, outcome gating) that outlives the
 /// completion callback. Balanced pairs, main queue.
 - (void)beginBackgroundWork;
 - (void)endBackgroundWork;
+
+@end
+
+/// Archive prune / delete / storage cleanup, implemented in
+/// LCUpdaterAppDownloadsPrune.m (structural batch 5 split).
+/// Declared as a category so the primary @implementation
+/// is not incomplete for methods it does not define.
+@interface LCUpdaterAppDownloadManager (Prune)
+/// Request-bound automatic cache preflight and verification. Missing or
+/// mismatched provenance is a cache miss, never a destructive verification
+/// failure.
+- (void)lookupReusableArchiveForRequest:(LCUpdaterAppDownloadRequest *)request
+                             completion:(void (^)(NSURL * _Nullable fileURL,
+                                                  BOOL contentConflict,
+                                                  NSError * _Nullable error))completion;
+- (void)verifyArchiveForRequest:(LCUpdaterAppDownloadRequest *)request
+                       filePath:(NSString *)filePath
+                     completion:(void (^)(BOOL valid, BOOL provenanceMiss))completion;
+
+/// Verify an archived file against the expected size (when known) and
+/// SHA-256 (when the source declared one) before installing it (S1).
+/// Runs off the main thread; completion runs on the main queue.
+- (void)verifyArchivedFileAtPath:(NSString *)path
+                    expectedSize:(nullable NSNumber *)expectedSize
+                  expectedSHA256:(nullable NSString *)expectedSHA256
+                      completion:(void (^)(BOOL valid))completion;
+
+/// Delete one archived file (and its index entry). Completion runs on the
+/// main queue with nil on success, or a localized LCUpdaterAppDownloadsDeleteErrorDomain
+/// error explaining a protection window, missing file, busy file, permission
+/// failure, or other filesystem error.
+- (void)deleteArchivedIPA:(LCUpdaterArchivedIPA *)archived completion:(nullable void (^)(NSError * _Nullable error))completion;
+/// Delete one archived file by path (and its index entry).
+- (void)deleteArchivedFileAtPath:(NSString *)path completion:(nullable void (^)(NSError * _Nullable error))completion;
+/// Delete every archived file that is not protected by an unconfirmed
+/// install handoff. Completion runs on the main queue with the deleted count
+/// and localized messages for files that were skipped or failed.
+- (void)clearAllArchivesWithCompletion:(nullable void (^)(NSUInteger deletedCount, NSArray<NSString *> *skippedMessages))completion;
+/// Re-run pruning now (e.g. after the keep count changes).
+- (void)pruneArchivesNow;
+/// Pin/unpin an archive while its install confirm card is on
+/// screen (or queued): keep-0 prune must not delete the IPA
+/// before the user answers. Refcounted; pair every begin.
+- (void)beginConfirmPresentingForArchiveAtPath:(nullable NSString *)path;
+- (void)endConfirmPresentingForArchiveAtPath:(nullable NSString *)path;
 
 /// Storage page (Settings > Data > Storage): every archived IPA as
 /// a policy item with its current protection (pending install

@@ -4,6 +4,7 @@
 #import "LCUpdaterLog.h"
 #import "LCUpdaterCore.h"
 #import "LCUpdaterService.h"
+#import "LCUpdaterLogPolicy.h"
 
 static const NSUInteger LCUpdaterLogMaxBytes = 256 * 1024;
 
@@ -16,20 +17,11 @@ NSURL *LCUpdaterLogFileURL(void) {
     return [[NSURL fileURLWithPath:dir] URLByAppendingPathComponent:@"LCAppUpdater.log"];
 }
 
-/// Redacts secrets before a line is written: the saved GitHub token (if
-/// any) becomes "***", and the home directory becomes "~", so an exported
-/// log can be shared without leaking credentials or paths.
 static NSString *LCUpdaterLogRedacted(NSString *line) {
-    NSString *redacted = line ?: @"";
-    NSString *token = [[LCUpdaterService sharedService] gitHubToken];
-    if (token.length > 5) {
-        redacted = [redacted stringByReplacingOccurrencesOfString:token withString:@"***"];
-    }
-    NSString *home = LCUpdaterHomePath();
-    if (home.length) {
-        redacted = [redacted stringByReplacingOccurrencesOfString:home withString:@"~"];
-    }
-    return redacted;
+    return LCUpdaterLogRedactedLine(
+        line,
+        [[LCUpdaterService sharedService] gitHubToken],
+        LCUpdaterHomePath());
 }
 
 void LCUpdaterLog(NSString *format, ...) {
@@ -61,17 +53,10 @@ void LCUpdaterLog(NSString *format, ...) {
         if (!url) {
             return;
         }
-        NSFileManager *fm = [NSFileManager defaultManager];
-        NSData *existing = [NSData dataWithContentsOfURL:url];
-        if (existing.length + [line lengthOfBytesUsingEncoding:NSUTF8StringEncoding] > LCUpdaterLogMaxBytes) {
-            // Drop the oldest half (cut at a line boundary) instead of
-            // deleting the whole log.
-            NSString *text = [[NSString alloc] initWithData:existing encoding:NSUTF8StringEncoding] ?: @"";
-            NSUInteger half = text.length / 2;
-            NSRange newline = [text rangeOfString:@"\n" options:0 range:NSMakeRange(half, text.length - half)];
-            NSString *kept = newline.location != NSNotFound ? [text substringFromIndex:newline.location + 1] : @"";
-            existing = [kept dataUsingEncoding:NSUTF8StringEncoding];
-        }
+        NSData *existing = LCUpdaterLogDataAfterTrimming(
+            [NSData dataWithContentsOfURL:url],
+            [line lengthOfBytesUsingEncoding:NSUTF8StringEncoding],
+            LCUpdaterLogMaxBytes);
         NSMutableData *combined = [NSMutableData dataWithData:existing ?: [NSData data]];
         [combined appendData:[line dataUsingEncoding:NSUTF8StringEncoding]];
         [combined writeToURL:url atomically:YES];

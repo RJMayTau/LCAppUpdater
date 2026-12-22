@@ -3,6 +3,7 @@
 
 #import "LCUpdaterCore.h"
 #import "LCUpdaterAppDownloads.h"
+#import "LCUpdaterDisplayPolicy.h"
 #import "LCUpdaterAutoCheckPolicy.h"
 #import "LCUpdaterLog.h"
 #import "LCUpdaterNotifications.h"
@@ -21,7 +22,22 @@ static id LCCallClass(Class cls, SEL sel) {
     if (!cls || !sel || ![cls respondsToSelector:sel]) {
         return nil;
     }
-    return ((LCIdImp)objc_msgSend)(cls, sel);
+    @try {
+        return ((LCIdImp)objc_msgSend)(cls, sel);
+    } @catch (__unused NSException *exception) {
+        return nil;
+    }
+}
+
+static BOOL LCCallClassBool(Class cls, SEL sel) {
+    if (!cls || !sel || ![cls respondsToSelector:sel]) {
+        return NO;
+    }
+    @try {
+        return ((LCBoolImp)objc_msgSend)(cls, sel);
+    } @catch (__unused NSException *exception) {
+        return NO;
+    }
 }
 
 LCUpdaterSigningReadiness LCUpdaterSigningReadinessForUtils(Class utils, Class shared, SEL *outSelector) {
@@ -81,11 +97,11 @@ BOOL LCUpdaterIsHostUI(void) {
     if (![defaults respondsToSelector:liveSel]) {
         return NO;
     }
-    if (((LCBoolImp)objc_msgSend)(defaults, liveSel)) {
+    if (LCCallClassBool(defaults, liveSel)) {
         return NO;
     }
     SEL sideSel = NSSelectorFromString(@"isSideStore");
-    if ([defaults respondsToSelector:sideSel] && ((LCBoolImp)objc_msgSend)(defaults, sideSel)) {
+    if (LCCallClassBool(defaults, sideSel)) {
         return NO;
     }
     id guest = LCCallClass(defaults, NSSelectorFromString(@"guestAppInfo"));
@@ -113,20 +129,37 @@ BOOL LCUpdaterIsHostUI(void) {
 
 UIWindowScene *LCUpdaterActiveScene(void) {
     if (@available(iOS 13.0, *)) {
-        UIWindowScene *fallback = nil;
+        // Rank every connected window scene instead of only
+        // active/inactive: device beta.8 logged no-active-scene
+        // while the host UI was on screen (scene momentarily
+        // background/unattached in connectedScenes), which
+        // starved overlay/host discovery. Any scene with windows
+        // beats nil; a key window breaks ties. Callers still
+        // gate on IsHostUI + normal-level root windows, so a
+        // background fallback cannot surface UI in a guest.
+        UIWindowScene *best = nil;
+        NSInteger bestRank = -1;
         for (UIScene *scene in [UIApplication sharedApplication].connectedScenes) {
             if (![scene isKindOfClass:[UIWindowScene class]]) {
                 continue;
             }
             UIWindowScene *windowScene = (UIWindowScene *)scene;
-            if (windowScene.activationState == UISceneActivationStateForegroundActive) {
-                return windowScene;
+            BOOL hasKeyWindow = NO;
+            for (UIWindow *window in windowScene.windows) {
+                if (window.isKeyWindow) {
+                    hasKeyWindow = YES;
+                    break;
+                }
             }
-            if (!fallback && windowScene.activationState == UISceneActivationStateForegroundInactive) {
-                fallback = windowScene;
+            NSInteger rank = LCUpdaterSceneFallbackRank(
+                (NSInteger)windowScene.activationState,
+                windowScene.windows.count > 0, hasKeyWindow);
+            if (rank > bestRank) {
+                bestRank = rank;
+                best = windowScene;
             }
         }
-        return fallback;
+        return best;
     }
     return nil;
 }
@@ -231,14 +264,8 @@ NSString *LCUpdaterHomePath(void) {
     // Foreground update alerts need a presentation delegate;
     // installing chains (never clobbers) any host delegate.
     LCUpdaterInstallUpdateNotificationDelegate();
-    // 1.3.0: the pill can no longer be hidden, so a stale OFF can never lock
-    // the user out again. Delete the old key on every start (cheap, idempotent).
-    LCUpdaterClearLegacyFloatingButtonPreference();
-    // The 1.2.4 virtual .app entry is dead without its launch hooks (removed
-    // in 1.2.5); keep deleting the leftover so tapping it cannot strand the
-    // user on a guest launch that goes nowhere. The always-on pill is the
-    // entry now, with long-press on the tab bar as backup.
-    LCUpdaterRemoveLegacyEntryApp();
+    // Legacy floating/entry-app cleanup already ran in the
+    // constructor below (the only caller of -start).
     LCUpdaterAttachFallbackGestures();
     [[LCUpdaterUI sharedUI] installOverlay];
     [[LCUpdaterAppDownloadManager sharedManager] reconcileInstallHandoffs];
@@ -281,6 +308,12 @@ NSString *LCUpdaterHomePath(void) {
             }
             LCUpdaterAttachFallbackGestures();
             [[LCUpdaterUI sharedUI] installOverlay];
+            // Renew before reconciling: a suspension longer
+            // than the in-flight window must not let the
+            // foreground prune delete an IPA whose confirm
+            // registration is still queued on the main queue.
+            [[LCUpdaterAppDownloadManager sharedManager]
+                renewInFlightExemptionsForForeground];
             [[LCUpdaterAppDownloadManager sharedManager] reconcileInstallHandoffs];
             if (![name isEqualToString:UIWindowDidBecomeVisibleNotification]) {
                 [core refreshInBackground];
@@ -377,10 +410,11 @@ static void LCAppUpdaterEntry(void) {
     if (!LCUpdaterIsHostUI()) {
         return;
     }
-    // Remove the old virtual .app before LiveContainer scans Documents/Applications.
-    // The always-on floating button is the entry now (1.3.0; page selection
-    // was added in 1.5.18).
+    // Entry is locked to Sources Overlay. Clear legacy floating
+    // preferences and remove the old virtual .app before
+    // LiveContainer scans Documents/Applications.
     LCUpdaterClearLegacyFloatingButtonPreference();
+    LCUpdaterEntryModeMigrateIfNeeded();
     LCUpdaterClearStaleEntrySelection();
     LCUpdaterRemoveLegacyEntryApp();
     dispatch_async(dispatch_get_main_queue(), ^{

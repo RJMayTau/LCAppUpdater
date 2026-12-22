@@ -2,6 +2,7 @@
 // Copyright (c) 2026 LCAppUpdater contributors. MIT License.
 
 #import "LCUpdaterFallbackPolicy.h"
+#import "LCUpdaterPreferenceStorage.h"
 
 NSString * const LCUpdaterFallbackSourceDefaultsKey =
     @"LCAppUpdaterFallbackSource";
@@ -19,8 +20,8 @@ BOOL LCUpdaterFallbackEnabledFromStoredValue(id stored) {
 
 BOOL LCUpdaterFallbackSourceEnabled(void) {
     return LCUpdaterFallbackEnabledFromStoredValue(
-        [[NSUserDefaults standardUserDefaults]
-            objectForKey:LCUpdaterFallbackSourceDefaultsKey]);
+        LCUpdaterTypedNumber([[NSUserDefaults standardUserDefaults]
+            objectForKey:LCUpdaterFallbackSourceDefaultsKey]));
 }
 
 void LCUpdaterSetFallbackSourceEnabled(BOOL enabled) {

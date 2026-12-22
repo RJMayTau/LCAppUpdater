@@ -25,7 +25,7 @@ updates, browse app sources, manage JSON sources and GitHub repository
 sources, manage tweaks, and hand installs off to LiveContainer's native
 install flow.
 
-- Latest stable: **1.5.24**
+- Latest stable: **2.0**
 - Requires: iOS 15+, arm64 · License: MIT
 - Four tabs: **Installed / Sources / Tweaks / Settings**. There is no separate
   Update tab and no "Update All" — updatable apps are filtered and updated one
@@ -108,8 +108,10 @@ install flow.
   Version** when a previous version is archived.
 - **Download Manager** (Settings) shows archived IPAs (per-app retention
   0/1/2/3, default 2; 2 GB total cap), with install, share, and
-  swipe-to-delete. Retention 0 auto-deletes only after a confirmed
-  successful install.
+  swipe-to-delete. Retention 0 retains none: archives are pruned
+  automatically (launch / foreground / Download Manager), except
+  protected in-progress items (pre-update backup, install handoff,
+  pending confirm).
 
 ### Tweaks
 
@@ -121,7 +123,9 @@ install flow.
   all tweaks / restore from backup is in the Tweaks menu.
 - Long-press a tweak (or its Manage page's Current Update Source row) to
   copy its update source address — `owner/repo` for GitHub sources, the
-  URL for direct/.deb sources.
+  URL for direct/.deb sources. Saving a direct/.deb source over plain
+  HTTP warns about tampering in transit (Save Anyway / Cancel); it is
+  never blocked, so LAN / self-hosted sources stay usable.
 
 ### Settings, translation & more
 
@@ -130,8 +134,7 @@ install flow.
   permission requested only when enabled or when following an app, the
   same update set is not renotified; Followed Apps and Ignored Apps
   lists), Sources, Downloads, Interface (language, translation,
-  floating-button pages), LCAppUpdater (Check Updates, Beta toggle),
-  GitHub Access, and Data (config backup/restore — sources,
+  entry mode), GitHub Access, and Data (config backup/restore — sources,
   tweak update sources, links, ignored apps, followed apps, and
   settings; the GitHub
   token and translation keys are never exported — diagnostic logs,
@@ -152,20 +155,26 @@ install flow.
 - Release-note keywords (**breaking change**, **security**, **fix**,
   重要 / 警告 / 修复 …) are highlighted in version rows, the confirmation
   sheet, and full release notes, original and translated alike.
-- **Floating button** — a compact icon button on LiveContainer's Apps page
-  (optionally the Sources page, or both), draggable and edge-snapping, with
-  a combined update-count badge. It cannot be hidden; long-press it for a
-  quick update check, and long-pressing LiveContainer's tab bar is a
-  fallback entry. On iOS 26 it uses a Liquid Glass (`UIGlassEffect`)
-  backdrop; earlier systems keep the solid style.
+- **Sources Overlay entry** — the plugin page covers
+  LiveContainer's own Sources page; no tab is injected and
+  LiveContainer keeps owning tab selection (Settings →
+  Interface → Entry Mode: Sources Overlay, the default, or
+  Sources Overlay + Hide Tweaks, which also hides
+  LiveContainer's Tweaks tab and restores it on switch
+  back). With no Sources page (secondary LiveContainer), a
+  docked fallback button above the tab bar (and
+  long-pressing the tab bar) still opens it.
 - **Self-update** — checks `RainHuih/LCAppUpdater` (fixed, not editable),
   verifies the downloaded dylib (arm64 Mach-O, size, SHA-256), replaces and
   re-signs it, then prompts to restart LiveContainer.
-- **Translation** — bring your own API key (Settings → Interface →
-  Translation; DeepSeek / OpenAI / Qwen / custom OpenAI-compatible
-  providers, model list fetched after entering the key, key kept in the
-  Keychain per provider). Release notes and app descriptions/subtitles
-  then translate automatically when their language differs from the UI,
+- **Translation** — off by default behind the **Enable Translation**
+  switch (Settings → Interface → Translation); while off there is no
+  auto-translation and no Translate entry anywhere. Bring your own API
+  key (DeepSeek / OpenAI / Qwen / custom OpenAI-compatible providers,
+  model list fetched after entering the key, key kept in the Keychain
+  per provider; a plaintext fallback needs your explicit consent).
+  With the switch on, release notes and app descriptions/subtitles
+  translate automatically when their language differs from the UI,
   with an Original toggle; translations are cached locally so reopening
   never re-bills. Long notes are translated in chunks, in full.
 - **Localization** — Simplified Chinese and English; Settings → Interface →
@@ -190,8 +199,8 @@ install flow.
 4. Open LiveContainer **Settings**, tap the version number at the bottom
    **5 times** to enter Developer Settings, and enable
    **Load Tweaks to LiveContainer Itself** (`LCLoadTweaksToSelf`).
-5. Force-quit LiveContainer and reopen it. The floating button should appear
-   on the Apps page; tap it to open the four-tab interface.
+5. Force-quit LiveContainer and reopen it, then tap the Sources tab —
+   the plugin interface overlays the native Sources page.
 
 > With "Load Tweaks to LiveContainer Itself" on, **every** eligible global
 > tweak loads into LiveContainer's own UI. An incompatible tweak can prevent
@@ -201,7 +210,7 @@ install flow.
 
 ## Upgrade & uninstall
 
-- **In-plugin upgrade** — Settings → LCAppUpdater → **Check Updates**;
+- **In-plugin upgrade** — Settings → Update Checks → **Check Updates**;
   restart LiveContainer after installing. Enable **Beta** there to also
   receive prerelease builds (see [Beta channel](#beta-channel)).
 - **Manual upgrade** — download the new `LCAppUpdater.dylib`, replace the
@@ -214,7 +223,7 @@ install flow.
 
 ### 1. Open the plugin
 
-Tap the floating button (or long-press the tab bar). It opens on Installed,
+Tap LiveContainer's Sources tab: the plugin page covers it (Sources Overlay, the default entry). Settings → Interface → Entry Mode can switch to Sources Overlay + Hide Tweaks, which also hides LiveContainer's Tweaks tab; switching back restores it. With no Sources page, the dock fallback button (or long-pressing the tab bar) opens it. It opens on Installed,
 switching to the Updates filter when updates are available.
 
 ### 2. Update an app
@@ -265,8 +274,10 @@ migrate to per-app automatically.
 Settings → GitHub Access. A fine-grained token (Contents: Read for private
 repos) avoids the anonymous API rate limit. It is stored in the Keychain
 (a token saved by an older version in LiveContainer's `UserDefaults`
-migrates on first read, and `UserDefaults` remains the fallback if the
-Keychain is unavailable), and never included in config backups.
+migrates on first read; if the Keychain is unavailable, a plaintext
+`UserDefaults` fallback is saved only after your explicit consent in
+Settings, otherwise nothing is saved), and never included in config
+backups.
 
 ## Sources format
 
@@ -318,8 +329,8 @@ link, or a `.deb` link.
 
 ## Beta channel
 
-Settings → LCAppUpdater → **Beta** (off by default). When enabled,
-self-update also offers GitHub prerelease builds (e.g. `1.5.25-beta.1`);
+Settings → Update Checks → **Beta** (off by default). When enabled,
+self-update also offers GitHub prerelease builds (e.g. `2.1-beta.N`);
 when disabled, only stable releases are offered. Beta builds are for
 testing and may be less stable.
 
@@ -338,6 +349,8 @@ sh Build/build.sh        # output: dist/LCAppUpdater.dylib
 sh Tests/run_tests.sh    # unit tests
 ```
 
+`make build` and `make test` are equivalent shortcuts for the two commands above.
+
 The built dylib is unsigned; sign it with your LiveContainer certificate
 after importing (see Install).
 
@@ -349,3 +362,6 @@ Version history and release notes: [CHANGELOG.md](CHANGELOG.md).
 
 [MIT](LICENSE). This is a personal project shared for backup and reference;
 use at your own risk, and back up your data first.
+
+
+> Note: the bundled XOR keystream for encrypted sources is obfuscation, not encryption. Default sources are trusted upstream JSON without content signatures. Self-update trust boundary: the plugin only installs a dylib whose SHA-256 matches the digest GitHub reports for the release asset (missing digest = no install); there is no separate publisher signature, so trust rests on TLS plus the integrity of the RainHuih/LCAppUpdater GitHub account and repository. Manual installs can verify the same way: each release ships `LCAppUpdater.dylib.sha256` next to the dylib — run `shasum -a 256 -c LCAppUpdater.dylib.sha256` before injecting. Built-in default sources are third-party JSON fetched over HTTPS from their configured hosts; their content is not signed or hash-pinned (pinning would break legitimate source updates), so treat source contents as untrusted input — the plugin validates structure, size and download integrity, but a compromised source can still list wrong metadata. Prerelease (beta) builds are tagged separately from stable releases.

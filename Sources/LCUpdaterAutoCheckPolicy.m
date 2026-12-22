@@ -2,11 +2,15 @@
 // Copyright (c) 2026 LCAppUpdater contributors. MIT License.
 
 #import "LCUpdaterAutoCheckPolicy.h"
+#import "LCUpdaterPreferenceStorage.h"
 
 NSString * const LCUpdaterAutoCheckIntervalDefaultsKey = @"LCAppUpdaterAutoCheckInterval";
 
 const NSTimeInterval LCUpdaterAutoCheckManualInterval = -1;
 const NSTimeInterval LCUpdaterAutoCheckDefaultInterval = 60 * 60;
+static const NSTimeInterval kAutoCheckForcedFloorSeconds = 5;
+static const NSTimeInterval kAutoCheckManualFloorSeconds = 120;
+static const NSTimeInterval kAutoCheckAutomaticFloorSeconds = 60;
 
 NSArray<NSNumber *> *LCUpdaterAutoCheckIntervalChoices(void) {
     return @[@(1 * 60 * 60), @(3 * 60 * 60), @(6 * 60 * 60),
@@ -66,9 +70,9 @@ static NSString *LCUpdaterAutoCheckLastCheckKey(LCUpdaterAutoCheckLeg leg) {
 }
 
 NSTimeInterval LCUpdaterAutoCheckInterval(void) {
-    id stored = [[NSUserDefaults standardUserDefaults]
-        objectForKey:LCUpdaterAutoCheckIntervalDefaultsKey];
-    return LCUpdaterAutoCheckIntervalFromStoredValue(stored);
+    return LCUpdaterAutoCheckIntervalFromStoredValue(
+        LCUpdaterTypedNumber([[NSUserDefaults standardUserDefaults]
+            objectForKey:LCUpdaterAutoCheckIntervalDefaultsKey]));
 }
 
 void LCUpdaterSetAutoCheckInterval(NSTimeInterval interval) {
@@ -79,9 +83,8 @@ void LCUpdaterSetAutoCheckInterval(NSTimeInterval interval) {
 }
 
 NSDate *LCUpdaterAutoCheckLastCheckDate(LCUpdaterAutoCheckLeg leg) {
-    id stored = [[NSUserDefaults standardUserDefaults]
-        objectForKey:LCUpdaterAutoCheckLastCheckKey(leg)];
-    return [stored isKindOfClass:[NSDate class]] ? stored : nil;
+    return LCUpdaterTypedDate([[NSUserDefaults standardUserDefaults]
+        objectForKey:LCUpdaterAutoCheckLastCheckKey(leg)]);
 }
 
 void LCUpdaterAutoCheckMarkChecked(LCUpdaterAutoCheckLeg leg) {
@@ -104,4 +107,20 @@ BOOL LCUpdaterAutoCheckDueForLeg(LCUpdaterAutoCheckLeg leg) {
     return LCUpdaterAutoCheckIsDue(LCUpdaterAutoCheckInterval(),
                                    LCUpdaterAutoCheckLastCheckDate(leg),
                                    [NSDate date]);
+}
+
+BOOL LCUpdaterSelfUpdateCheckShouldStart(BOOL forced,
+                                         BOOL hasCompletion,
+                                         BOOL channelRerun,
+                                         NSTimeInterval secondsSinceLastAttempt) {
+    if (channelRerun || secondsSinceLastAttempt < 0) {
+        return YES;
+    }
+    if (forced && hasCompletion) {
+        return secondsSinceLastAttempt >= kAutoCheckForcedFloorSeconds;
+    }
+    if (forced) {
+        return secondsSinceLastAttempt >= kAutoCheckManualFloorSeconds;
+    }
+    return secondsSinceLastAttempt >= kAutoCheckAutomaticFloorSeconds;
 }

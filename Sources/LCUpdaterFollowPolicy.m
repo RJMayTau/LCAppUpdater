@@ -56,8 +56,14 @@ static NSArray<NSString *> *LCUpdaterFollowSanitizedSourceRepos(
     NSMutableSet<NSString *> *seen = [NSMutableSet set];
     for (id item in (NSArray *)raw) {
         NSString *repo = LCUpdaterFollowTrimmedName(item);
+        // Exactly "owner/repo": one slash, neither side empty.
+        // "a/b/c", "/repo" and "owner/" never name a repo the
+        // recorder wrote and must not match by accident.
+        NSArray<NSString *> *repoParts =
+            [repo componentsSeparatedByString:@"/"];
         if (!repo || repo.length > 200 ||
-            ![repo containsString:@"/"] ||
+            repoParts.count != 2 ||
+            ![repoParts[0] length] || ![repoParts[1] length] ||
             [repo rangeOfCharacterFromSet:
                 [NSCharacterSet whitespaceAndNewlineCharacterSet]]
                     .location != NSNotFound) {
@@ -125,6 +131,14 @@ LCUpdaterSanitizedFollowedApps(id raw) {
                 [merged removeObjectForKey:@"sourceRepos"];
             }
             sanitized[key] = [merged copy];
+            continue;
+        }
+        if (sanitized.count >= 1000) {
+            // Write cap: a restored/corrupted store cannot
+            // grow defaults without bound. Keys are visited
+            // in sorted order, so the kept set is
+            // deterministic; case-variant merges above still
+            // apply to kept entries.
             continue;
         }
         NSMutableDictionary *clean =
@@ -231,6 +245,11 @@ LCUpdaterSanitizedFollowBaselines(id raw) {
             : @{@"version": version};
         NSMutableArray<NSDictionary *> *entries = grouped[key];
         if (!entries) {
+            if (grouped.count >= 1000) {
+                // Write cap, deterministic by the sorted
+                // raw-key visit order (see followed apps).
+                continue;
+            }
             entries = [NSMutableArray array];
             grouped[key] = entries;
         }
@@ -516,6 +535,17 @@ BOOL LCUpdaterSingleSourceMergeCanPublish(
     return latestSnapshotIsBase &&
         baseGeneration == generationAtCapture &&
         generationAtCapture == currentGeneration;
+}
+
+BOOL LCUpdaterFullRefreshCanPublish(
+    BOOL latestSnapshotIsBase,
+    NSUInteger basePublishSequence,
+    NSUInteger currentPublishSequence,
+    NSUInteger buildGeneration,
+    NSUInteger currentGeneration) {
+    return latestSnapshotIsBase &&
+        basePublishSequence == currentPublishSequence &&
+        buildGeneration == currentGeneration;
 }
 
 NSURLRequestCachePolicy LCUpdaterSourcePayloadCachePolicy(void) {
@@ -1415,13 +1445,6 @@ LCUpdaterOrdinaryNewIdentifiersWithFollowNotified(
     return [fresh sortedArrayUsingSelector:@selector(compare:)];
 }
 
-NSArray<NSString *> *LCUpdaterOrdinaryNewIdentifiers(
-    NSArray<NSString *> *visibleIdentifiers,
-    NSArray<NSString *> *seenIdentifiers) {
-    return LCUpdaterOrdinaryNewIdentifiersWithFollowNotified(
-        visibleIdentifiers, seenIdentifiers, nil);
-}
-
 BOOL LCUpdaterShouldNotifyOrdinarySetWithFollowNotified(
     BOOL enabled,
     NSArray<NSString *> *visibleIdentifiers,
@@ -1497,4 +1520,16 @@ NSArray<NSString *> *LCUpdaterOrdinarySeenIdentifiersAfterPriorityNotify(
         LCUpdaterCanonicalIdentifierSet(
             priorityOrdinaryIdentifiers)];
     return [seen.allObjects sortedArrayUsingSelector:@selector(compare:)];
+}
+
+NSArray<NSString *> *LCUpdaterIdentifiersCappedToLimit(
+    NSArray<NSString *> *identifiers, NSUInteger limit) {
+    if (!identifiers.count || limit == 0) {
+        return @[];
+    }
+    if (identifiers.count <= limit) {
+        return identifiers;
+    }
+    return [identifiers subarrayWithRange:
+        NSMakeRange(identifiers.count - limit, limit)];
 }

@@ -84,7 +84,10 @@ FOUNDATION_EXPORT BOOL LCUpdaterMoveTweakBackups(
 FOUNDATION_EXPORT void LCUpdaterTweakBackupMarkInUse(
     NSString * _Nullable backupsRoot,
     NSString * _Nullable relativePath);
-FOUNDATION_EXPORT void LCUpdaterTweakBackupUnmarkInUse(
+/// Returns NO on underflow (unmark without a matching mark):
+/// the count is left at zero and a diagnostic is logged, so an
+/// unbalanced pair is visible instead of silently absorbed.
+FOUNDATION_EXPORT BOOL LCUpdaterTweakBackupUnmarkInUse(
     NSString * _Nullable backupsRoot,
     NSString * _Nullable relativePath);
 /// Standardized backup directories currently in use.

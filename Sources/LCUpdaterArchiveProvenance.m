@@ -36,6 +36,51 @@ static NSString *LCUpdaterTrimmedBundleID(NSString *bundleIdentifier) {
         [NSCharacterSet whitespaceAndNewlineCharacterSet]];
 }
 
+/// Percent-encoding spelling normalization: decode triplets
+/// naming a character allowed literally (unreserved, plus
+/// path sub-delims in paths, so quantumsource%2B%2B.json
+/// keys like quantumsource++.json) and uppercase the hex
+/// of the rest. Reserved triplets stay encoded.
+static NSString *LCUpdaterPercentNormalize(NSString *text,
+                                           BOOL pathChars) {
+    if (![text containsString:@"%"]) return text ?: @"";
+    NSMutableString *out =
+        [NSMutableString stringWithCapacity:text.length];
+    NSUInteger i = 0;
+    while (i < text.length) {
+        unichar ch = [text characterAtIndex:i];
+        if (ch == '%' && i + 2 < text.length) {
+            NSString *hex =
+                [text substringWithRange:NSMakeRange(i + 1, 2)];
+            NSScanner *scanner =
+                [NSScanner scannerWithString:hex];
+            unsigned int value = 0;
+            if ([scanner scanHexInt:&value] && scanner.atEnd &&
+                value < 128) {
+                char decoded = (char)value;
+                BOOL unreserved =
+                    (decoded >= 'A' && decoded <= 'Z') ||
+                    (decoded >= 'a' && decoded <= 'z') ||
+                    (decoded >= '0' && decoded <= '9') ||
+                    decoded == '-' || decoded == '.' ||
+                    decoded == '_' || decoded == '~';
+                BOOL pathChar = pathChars &&
+                    [@"!$&'()*+,;=:@" containsString:
+                        [NSString stringWithFormat:@"%c", decoded]];
+                if (unreserved || pathChar) {
+                    [out appendFormat:@"%c", decoded];
+                } else {
+                    [out appendFormat:@"%%%02X", value];
+                }
+                i += 3;
+                continue;
+            }
+        }
+        [out appendFormat:@"%C", ch];
+        i++;
+    }
+    return out;
+}
 static NSString *LCUpdaterCanonicalizePath(NSString *path) {
     if (path.length == 0) {
         return @"";
@@ -45,7 +90,17 @@ static NSString *LCUpdaterCanonicalizePath(NSString *path) {
     NSMutableArray<NSString *> *out = [NSMutableArray array];
     BOOL removedTrailingDotSegment = NO;
     for (NSUInteger i = 0; i < segments.count; i++) {
-        NSString *segment = segments[i];
+        NSString *segment =
+            LCUpdaterPercentNormalize(segments[i], YES);
+        if (([segment isEqualToString:@"."] ||
+             [segment isEqualToString:@".."]) &&
+            ![segments[i] isEqualToString:segment]) {
+            // Encoded dot segment (%2E%2E) is a literal name,
+            // not traversal: keep it encoded.
+            segment = [segment
+                stringByReplacingOccurrencesOfString:@"."
+                                          withString:@"%2E"];
+        }
         BOOL last = i + 1 == segments.count;
         if ([segment isEqualToString:@"."]) {
             if (last) {
@@ -227,7 +282,7 @@ NSString *LCUpdaterCanonicalArchiveURLString(NSURL *url) {
         if (!digest) {
             // An empty query is still distinct from no query; hash a
             // sentinel because the digest helper rejects empty input.
-            digest = LCUpdaterArchiveHexDigest(query.length ? query : @"\0empty-query");
+            digest = LCUpdaterArchiveHexDigest(query.length ? LCUpdaterPercentNormalize(query, NO) : @"\0empty-query");
         }
         if (!digest.length) {
             return nil;
@@ -288,6 +343,29 @@ NSString *LCUpdaterNormalizedSourceKey(NSString *sourceKey) {
         return digest.length ? [@"invalid-url-sha256:" stringByAppendingString:digest] : nil;
     }
     return trimmed;
+}
+
+NSString *LCUpdaterSourceKeyFromCanonicalSourceURL(
+    NSString *canonicalSourceURL) {
+    if (![canonicalSourceURL isKindOfClass:[NSString class]] ||
+        canonicalSourceURL.length == 0) {
+        return nil;
+    }
+    NSURL *url = [NSURL URLWithString:canonicalSourceURL];
+    // Only exactly /owner/repo is a GitHub repository source. A
+    // longer github.com path is a JSON (or other) source hosted
+    // in a repo — deriving gh:owner/repo from it would alias
+    // that source to the repository's releases.
+    if ([url.host.lowercaseString isEqualToString:@"github.com"] &&
+        url.pathComponents.count == 3 && !url.query.length) {
+        NSString *key = LCUpdaterGitHubSourceKey(
+            [NSString stringWithFormat:@"%@/%@",
+                url.pathComponents[1], url.pathComponents[2]]);
+        if (key.length) {
+            return key;
+        }
+    }
+    return LCUpdaterNormalizedSourceKey(canonicalSourceURL);
 }
 
 NSNumber *LCUpdaterNormalizedDeclaredSize(id value) {
@@ -591,7 +669,49 @@ NSDictionary *LCUpdaterSanitizedAppBindings(NSDictionary *bindings) {
                 (NSString *)key) stringByTrimmingCharactersInSet:
                     [NSCharacterSet whitespaceAndNewlineCharacterSet]]
                 .lowercaseString;
-            out[bundleKey] = sanitized;
+            if (bundleKey.length) {
+                out[bundleKey] = sanitized;
+            }
+        }
+    }
+    if (out.count > 1000) {
+        // Write cap, one sort (never a rescan per
+        // eviction): manual bindings outrank auto ones
+        // (a manual Link carries no boundAt, so ranking
+        // by boundAt alone evicted explicit user links
+        // first), then most recently bound (boundAt,
+        // missing = oldest), key order breaking ties so
+        // the kept set is deterministic.
+        NSArray<NSString *> *ranked =
+            [out.allKeys sortedArrayUsingComparator:
+                ^NSComparisonResult(NSString *a, NSString *b) {
+                    BOOL autoA = LCUpdaterPersistedBoolIsTrue(
+                        out[a][@"auto"]);
+                    BOOL autoB = LCUpdaterPersistedBoolIsTrue(
+                        out[b][@"auto"]);
+                    if (autoA != autoB) {
+                        return autoA ? NSOrderedDescending
+                                     : NSOrderedAscending;
+                    }
+                    id atA = out[a][@"boundAt"];
+                    id atB = out[b][@"boundAt"];
+                    NSTimeInterval timeA =
+                        [atA isKindOfClass:[NSNumber class]]
+                            ? [(NSNumber *)atA doubleValue] : 0;
+                    NSTimeInterval timeB =
+                        [atB isKindOfClass:[NSNumber class]]
+                            ? [(NSNumber *)atB doubleValue] : 0;
+                    if (timeA != timeB) {
+                        return timeA > timeB
+                            ? NSOrderedAscending
+                            : NSOrderedDescending;
+                    }
+                    return [a compare:b];
+                }];
+        for (NSString *key in
+             [ranked subarrayWithRange:
+                 NSMakeRange(1000, ranked.count - 1000)]) {
+            [out removeObjectForKey:key];
         }
     }
     return out;
@@ -663,6 +783,13 @@ static NSString *LCUpdaterArchiveSanitizedComponent(NSString *value) {
     copy.canonicalSourceURL = self.canonicalSourceURL;
     copy.canonicalDownloadURL = self.canonicalDownloadURL;
     copy.downloadScheme = self.downloadScheme;
+    copy.sourceKey = self.sourceKey;
+    copy.declaredVersion = self.declaredVersion;
+    copy.declaredBuild = self.declaredBuild;
+    copy.assetKey = self.assetKey;
+    copy.actualBundleIdentifier = self.actualBundleIdentifier;
+    copy.actualVersion = self.actualVersion;
+    copy.actualBuild = self.actualBuild;
     copy.valid = self.valid;
     return copy;
 }
@@ -741,6 +868,64 @@ static NSString *LCUpdaterArchiveSanitizedComponent(NSString *value) {
     if (self.actualSHA256.length) {
         dict[@"actualSHA256"] = self.actualSHA256;
     }
+    NSString *sourceKey =
+        LCUpdaterNormalizedSourceKey(self.sourceKey);
+    if (sourceKey.length) {
+        dict[@"sourceKey"] = sourceKey;
+    }
+    NSString *declaredVersion = [self.declaredVersion
+        isKindOfClass:[NSString class]]
+        ? [self.declaredVersion
+              stringByTrimmingCharactersInSet:
+                  [NSCharacterSet
+                      whitespaceAndNewlineCharacterSet]]
+        : nil;
+    if (declaredVersion.length &&
+        declaredVersion.length <= 512) {
+        dict[@"declaredVersion"] = declaredVersion;
+    }
+    NSString *declaredBuild = [self.declaredBuild
+        isKindOfClass:[NSString class]]
+        ? [self.declaredBuild
+              stringByTrimmingCharactersInSet:
+                  [NSCharacterSet
+                      whitespaceAndNewlineCharacterSet]]
+        : nil;
+    if (declaredBuild.length && declaredBuild.length <= 512) {
+        dict[@"declaredBuild"] = declaredBuild;
+    }
+    NSString *assetKey =
+        LCUpdaterCanonicalArchiveURLStringFromString(self.assetKey);
+    if (assetKey.length) {
+        dict[@"assetKey"] = assetKey;
+    }
+    // Actual internal identity, bounded like the declared
+    // fields; malformed values simply do not persist.
+    NSString *actualBundle = LCUpdaterTrimmedBundleID(
+        self.actualBundleIdentifier);
+    if (actualBundle.length && actualBundle.length <= 512) {
+        dict[@"actualBundleIdentifier"] = actualBundle;
+    }
+    NSString *actualVersion = [self.actualVersion
+        isKindOfClass:[NSString class]]
+        ? [self.actualVersion
+              stringByTrimmingCharactersInSet:
+                  [NSCharacterSet
+                      whitespaceAndNewlineCharacterSet]]
+        : nil;
+    if (actualVersion.length && actualVersion.length <= 512) {
+        dict[@"actualVersion"] = actualVersion;
+    }
+    NSString *actualBuild = [self.actualBuild
+        isKindOfClass:[NSString class]]
+        ? [self.actualBuild
+              stringByTrimmingCharactersInSet:
+                  [NSCharacterSet
+                      whitespaceAndNewlineCharacterSet]]
+        : nil;
+    if (actualBuild.length && actualBuild.length <= 512) {
+        dict[@"actualBuild"] = actualBuild;
+    }
     return dict;
 }
 @end
@@ -817,6 +1002,41 @@ LCUpdaterArchiveRecord *LCUpdaterArchiveRecordFromDictionary(id value) {
     }
     record.actualSize = actualSize;
     record.actualSHA256 = LCUpdaterRecordString(dict, @"actualSHA256");
+    // Optional alias metadata: malformed values drop
+    // individually, never invalidate the record.
+    record.sourceKey = LCUpdaterNormalizedSourceKey(
+        LCUpdaterRecordString(dict, @"sourceKey"));
+    NSString *declaredVersion =
+        LCUpdaterRecordString(dict, @"declaredVersion");
+    record.declaredVersion =
+        declaredVersion.length > 0 &&
+            declaredVersion.length <= 512
+        ? declaredVersion : nil;
+    NSString *declaredBuild =
+        LCUpdaterRecordString(dict, @"declaredBuild");
+    record.declaredBuild =
+        declaredBuild.length > 0 && declaredBuild.length <= 512
+        ? declaredBuild : nil;
+    record.assetKey =
+        LCUpdaterCanonicalArchiveURLStringFromString(
+            LCUpdaterRecordString(dict, @"assetKey"));
+    record.actualBundleIdentifier = LCUpdaterTrimmedBundleID(
+        LCUpdaterRecordString(dict, @"actualBundleIdentifier"));
+    if (record.actualBundleIdentifier.length > 512) {
+        record.actualBundleIdentifier = nil;
+    }
+    NSString *actualVersion =
+        LCUpdaterRecordString(dict, @"actualVersion");
+    record.actualVersion =
+        actualVersion.length > 0 &&
+            actualVersion.length <= 512
+        ? actualVersion : nil;
+    NSString *actualBuild =
+        LCUpdaterRecordString(dict, @"actualBuild");
+    record.actualBuild =
+        actualBuild.length > 0 &&
+            actualBuild.length <= 512
+        ? actualBuild : nil;
     if (record.file.length == 0 || record.appName.length == 0 || record.version.length == 0 ||
         record.canonicalSourceURL.length == 0 || record.canonicalDownloadURL.length == 0 ||
         record.downloadScheme.length == 0 || !record.actualSize ||

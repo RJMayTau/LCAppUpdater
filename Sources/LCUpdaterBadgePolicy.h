@@ -1,6 +1,6 @@
 // LCAppUpdater — badge aggregation policy (Foundation only, testable).
 //
-// Decides which cached tweak-update results count toward the floating
+// Decides which cached tweak-update results count toward the entry
 // badge and which are stale. Kept free of UIKit/UserDefaults so the
 // delete/rename/restore and nested same-name cases have executable
 // coverage (Tests/LCUpdaterBadgePolicyTests.m).
@@ -108,6 +108,22 @@ BOOL LCUpdaterBadgeShouldNotifyAfterPrune(NSArray<NSString *> *staleKeys);
 /// Relative path with any trailing ".disabled" stripped, so toggling
 /// a tweak does not change its update identity.
 NSString *LCUpdaterTweakPathByStrippingDisabled(NSString *relativePath);
+
+/// Version/build the post-handoff badge poll waits to see
+/// installed. The IPA's ACTUAL internal version/build win over
+/// the source-declared tag (#32): polling for the declared tag
+/// never lands when the package carries a different internal
+/// version, so the poll ran to its deadline and the badge/detail
+/// kept showing the update. The declared pair is only the
+/// fallback when the actual version is unknown; an actual
+/// version never pairs with a declared build.
+void LCUpdaterBadgePollTargetIdentity(
+    NSString *_Nullable actualVersion,
+    NSString *_Nullable actualBuild,
+    NSString *_Nullable declaredVersion,
+    NSString *_Nullable declaredBuild,
+    NSString *_Nullable *_Nullable outVersion,
+    NSString *_Nullable *_Nullable outBuild);
 
 /// Stable notification-dedupe identity for one tweak update:
 /// "tweak:<path>|<version>|<sha256>". The SHA is part of it because

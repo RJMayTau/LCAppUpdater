@@ -137,6 +137,22 @@ int main(void) {
                         [LCUpdaterBrowseSortDefaultsKey isEqualToString:@"LCAppUpdaterBrowseSort"],
                         @"storage keys are stable for config backup");
 
+    // A07 typed helpers: wrong class -> nil, right class passes.
+    failures += LCCheck(
+        LCUpdaterTypedString(@"x") != nil &&
+        LCUpdaterTypedString(@1) == nil &&
+        LCUpdaterTypedNumber(@1) != nil &&
+        LCUpdaterTypedNumber(@"1") == nil &&
+        LCUpdaterTypedArray(@[]) != nil &&
+        LCUpdaterTypedArray(@{}) == nil &&
+        LCUpdaterTypedDictionary(@{}) != nil &&
+        LCUpdaterTypedDictionary(@[]) == nil &&
+        LCUpdaterTypedDate([NSDate date]) != nil &&
+        LCUpdaterTypedDate(@0) == nil &&
+        LCUpdaterStorageString(storage, LCUpdaterBrowseLayoutDefaultsKey) != nil &&
+        LCUpdaterStorageNumber(storage, LCUpdaterBrowseLayoutDefaultsKey) == nil,
+        @"A07 typed storage helpers reject wrong classes");
+
     // Column counts.
     failures += LCCheck(LCUpdaterBrowseColumnCount(LCUpdaterBrowseLayoutList) == 1 &&
                         LCUpdaterBrowseColumnCount(LCUpdaterBrowseLayoutGrid3) == 3 &&

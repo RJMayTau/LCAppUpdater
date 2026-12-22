@@ -99,13 +99,17 @@ LCUpdaterStorageSummary *LCUpdaterStorageCategorySummary(
     for (LCUpdaterStorageItem *item in LCUpdaterStorageDedupedItems(items)) {
         int64_t bytes = LCUpdaterStorageItemBytes(item);
         summary.totalCount++;
-        summary.totalBytes += bytes;
+        // Saturate: corrupt/huge sizes must not wrap negative.
+        summary.totalBytes = bytes > INT64_MAX - summary.totalBytes
+            ? INT64_MAX : summary.totalBytes + bytes;
         if (item.isProtected) {
             summary.protectedCount++;
-            summary.protectedBytes += bytes;
+            summary.protectedBytes = bytes > INT64_MAX - summary.protectedBytes
+                ? INT64_MAX : summary.protectedBytes + bytes;
         } else {
             summary.eligibleCount++;
-            summary.eligibleBytes += bytes;
+            summary.eligibleBytes = bytes > INT64_MAX - summary.eligibleBytes
+                ? INT64_MAX : summary.eligibleBytes + bytes;
         }
     }
     return summary;
@@ -295,8 +299,47 @@ int64_t LCUpdaterStorageGrandTotalBytes(
     for (LCUpdaterStorageSummary *summary in summaries ?: @[]) {
         if ([summary isKindOfClass:[LCUpdaterStorageSummary class]] &&
             summary.totalBytes > 0) {
-            total += summary.totalBytes;
+            total = summary.totalBytes > INT64_MAX - total
+                ? INT64_MAX : total + summary.totalBytes;
         }
     }
     return total;
+}
+
+BOOL LCUpdaterFreeSpaceAllowsBytes(int64_t freeBytes, BOOL freeKnown,
+                                   int64_t neededBytes) {
+    if (!freeKnown || neededBytes <= 0) {
+        return YES;
+    }
+    // Headroom: filling the volume to the last byte breaks the
+    // host app and the install that follows. Require a margin
+    // of needed/16, clamped to [1 MB, 64 MB].
+    int64_t margin = neededBytes / 16;
+    if (margin < 1024 * 1024) { margin = 1024 * 1024; }
+    if (margin > 64LL * 1024 * 1024) { margin = 64LL * 1024 * 1024; }
+    // Overflow-safe: a hostile declared size near INT64_MAX
+    // (the declared-size normalizer accepts up to LLONG_MAX)
+    // must fail the gate, not wrap needed+margin negative
+    // and pass it.
+    if (neededBytes > INT64_MAX - margin) { return NO; }
+    return freeBytes >= neededBytes + margin;
+}
+
+int64_t LCUpdaterFreeDiskBytesAtPath(NSString *path) {
+    if (!path.length) {
+        return -1;
+    }
+    NSFileManager *fm = [NSFileManager defaultManager];
+    NSString *probe = path;
+    while (probe.length > 1 && ![fm fileExistsAtPath:probe]) {
+        probe = probe.stringByDeletingLastPathComponent;
+    }
+    NSDictionary *attrs = [fm attributesOfFileSystemForPath:probe
+                                                      error:nil];
+    id freeSize = attrs[NSFileSystemFreeSize];
+    if (![freeSize isKindOfClass:[NSNumber class]]) {
+        return -1;
+    }
+    int64_t freeBytes = [(NSNumber *)freeSize longLongValue];
+    return freeBytes >= 0 ? freeBytes : -1;
 }

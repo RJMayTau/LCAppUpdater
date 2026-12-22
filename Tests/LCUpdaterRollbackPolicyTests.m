@@ -246,10 +246,26 @@ int main(void) {
             !LCUpdaterPreUpdateBackupDesignationExpired(
                 [now dateByAddingTimeInterval:-25 * 3600],
                 [now dateByAddingTimeInterval:-24 * 3600], now),
-            @"handed-off protection never expires by age");
+            @"handed-off protection survives a day");
+        failures += LCExpect(
+            LCUpdaterPreUpdateBackupDesignationExpired(
+                [now dateByAddingTimeInterval:-8 * 24 * 3600],
+                [now dateByAddingTimeInterval:-8 * 24 * 3600], now),
+            @"abandoned handed-off backup expires after a week");
         failures += LCExpect(
             LCUpdaterPreUpdateBackupDesignationExpired(nil, nil, now),
             @"flag without a designation time does not protect forever");
+        // Future start timestamps clamp to now: not expired
+        // outright for being future-dated.
+        failures += LCExpect(
+            !LCUpdaterPreUpdateBackupDesignationExpired(
+                [now dateByAddingTimeInterval:365 * 24 * 3600],
+                nil, now) &&
+            !LCUpdaterPreUpdateBackupDesignationExpired(
+                nil,
+                [now dateByAddingTimeInterval:365 * 24 * 3600],
+                now),
+            @"future designation/handoff not expired outright");
 
         // --- Prune planner honours the protected backup ---
         // Newest first: new version, backup (previous), ancient.
@@ -489,6 +505,19 @@ int main(void) {
             LCUpdaterBackupDesignationsPending(afterExpiry, t0) &&
             !LCUpdaterBackupDesignationsPending(@[stale], t0),
             @"expiry drops old unhanded token only, recent/handed survive");
+        // Handed designation older than 7 days is no longer
+        // pending (must not block keep-0 auto-delete forever).
+        LCUpdaterBackupDesignation *staleHanded =
+            [LCUpdaterBackupDesignation
+                designationWithToken:@"TOKEN-STALE-HANDED"
+                     designatedSince:[t0 dateByAddingTimeInterval:
+                                         -8 * 24 * 60 * 60]
+                          forVersion:@"1.3.0" forBuild:nil];
+        staleHanded.handoffDate =
+            [t0 dateByAddingTimeInterval:-8 * 24 * 60 * 60];
+        failures += LCExpect(
+            !LCUpdaterBackupDesignationsPending(@[staleHanded], t0),
+            @"handed designation expires after 7 days");
         // Legacy bare tokens: shared handoff attributed to first.
         NSArray<LCUpdaterBackupDesignation *> *legacyRecords =
             LCUpdaterBackupDesignationsFromIndexEntry(@{
@@ -558,6 +587,260 @@ int main(void) {
             LCUpdaterHandoffPathsProvenInstalledByMarkers(
                 @[provenSummary], @[provenMarker]).count == 0,
             @"marker with different build does not prove handoff");
+
+        // --- Legacy synthetic record: persistable, migrate once. ---
+        NSDictionary *legacyFlagEntry = @{
+            LCUpdaterPreUpdateBackupIndexKey: @YES,
+            LCUpdaterPreUpdateBackupSinceIndexKey: @1000,
+            LCUpdaterPreUpdateBackupHandoffDateIndexKey: @2000,
+            LCUpdaterPreUpdateBackupUpdateFileIndexKey:
+                @"update.ipa",
+            LCUpdaterPreUpdateBackupForVersionIndexKey: @"2.0",
+        };
+        NSArray<LCUpdaterBackupDesignation *> *synthetic =
+            LCUpdaterBackupDesignationsFromIndexEntryIncludingLegacy(
+                legacyFlagEntry);
+        failures += LCExpect(
+            synthetic.count == 1 &&
+            [synthetic[0].token isEqualToString:
+                LCUpdaterLegacyBackupDesignationToken] &&
+            synthetic[0].handoffDate != nil &&
+            [synthetic[0].forVersion isEqualToString:@"2.0"] &&
+            !synthetic[0].actualTarget,
+            @"legacy flag synthesizes persistable record");
+        // Missing/unreadable update archive: migration burns
+        // nothing, declared target kept for a later retry.
+        failures += LCExpect(
+            !LCUpdaterBackupDesignationMigrateLegacyTarget(
+                synthetic[0], nil, nil) &&
+            [synthetic[0].forVersion isEqualToString:@"2.0"] &&
+            !synthetic[0].actualTarget,
+            @"legacy migration with missing archive burns nothing");
+        // Readable archive migrates once to the actual identity;
+        // a second migration never overwrites it.
+        failures += LCExpect(
+            LCUpdaterBackupDesignationMigrateLegacyTarget(
+                synthetic[0], @"1.9.0", @"19") &&
+            [synthetic[0].forVersion isEqualToString:@"1.9.0"] &&
+            synthetic[0].actualTarget &&
+            !LCUpdaterBackupDesignationMigrateLegacyTarget(
+                synthetic[0], @"9.9.9", @"99") &&
+            [synthetic[0].forVersion isEqualToString:@"1.9.0"],
+            @"legacy migration happens exactly once");
+        // Written back, the synthetic record re-parses as itself
+        // (token + actualTarget preserved), not re-synthesized.
+        NSDictionary *persistedFields =
+            LCUpdaterBackupIndexFieldsForDesignations(synthetic);
+        NSMutableDictionary *persistedEntry =
+            [persistedFields mutableCopy];
+        NSArray<LCUpdaterBackupDesignation *> *reparsed =
+            LCUpdaterBackupDesignationsFromIndexEntryIncludingLegacy(
+                persistedEntry);
+        failures += LCExpect(
+            reparsed.count == 1 &&
+            [reparsed[0].token isEqualToString:
+                LCUpdaterLegacyBackupDesignationToken] &&
+            reparsed[0].actualTarget &&
+            [reparsed[0].forVersion isEqualToString:@"1.9.0"] &&
+            reparsed[0].handoffDate != nil,
+            @"migrated legacy record persists and re-parses");
+        // actualTarget type-check: only genuine @YES counts.
+        LCUpdaterBackupDesignation *boolRecord =
+            [LCUpdaterBackupDesignation
+                designationWithToken:@"TOKEN-BOOL"
+                     designatedSince:t0
+                          forVersion:@"2.0" forBuild:nil];
+        NSMutableDictionary *boolDict =
+            [[boolRecord dictionaryValue] mutableCopy];
+        boolDict[@"actualTarget"] = @"yes";
+        NSArray<LCUpdaterBackupDesignation *> *boolParsed =
+            LCUpdaterBackupDesignationsFromIndexEntry(@{
+                LCUpdaterPreUpdateBackupIndexKey: @YES,
+                LCUpdaterPreUpdateBackupDesignationsIndexKey:
+                    @[boolDict],
+            });
+        boolDict[@"actualTarget"] = @2;
+        NSArray<LCUpdaterBackupDesignation *> *boolParsed2 =
+            LCUpdaterBackupDesignationsFromIndexEntry(@{
+                LCUpdaterPreUpdateBackupIndexKey: @YES,
+                LCUpdaterPreUpdateBackupDesignationsIndexKey:
+                    @[boolDict],
+            });
+        boolRecord.actualTarget = YES;
+        NSArray<LCUpdaterBackupDesignation *> *boolParsed3 =
+            LCUpdaterBackupDesignationsFromIndexEntry(@{
+                LCUpdaterPreUpdateBackupIndexKey: @YES,
+                LCUpdaterPreUpdateBackupDesignationsIndexKey:
+                    @[[boolRecord dictionaryValue]],
+            });
+        failures += LCExpect(
+            boolParsed.count == 1 && !boolParsed[0].actualTarget &&
+            boolParsed2.count == 1 && !boolParsed2[0].actualTarget &&
+            boolParsed3.count == 1 && boolParsed3[0].actualTarget,
+            @"actualTarget accepts only genuine persisted true");
+
+        // #32 effective archive bundle: actual wins over a
+        // declared nil/synthetic bundle; declared is only the
+        // fallback when the actual identity is unknown.
+        failures += LCExpect(
+            [LCUpdaterEffectiveArchiveBundleIdentifier(
+                 @"app.actual", @"app.synthetic")
+                isEqualToString:@"app.actual"] &&
+            [LCUpdaterEffectiveArchiveBundleIdentifier(
+                 @"app.actual", nil)
+                isEqualToString:@"app.actual"] &&
+            [LCUpdaterEffectiveArchiveBundleIdentifier(
+                 nil, @"app.declared")
+                isEqualToString:@"app.declared"] &&
+            LCUpdaterEffectiveArchiveBundleIdentifier(
+                nil, nil) == nil &&
+            [LCUpdaterEffectiveArchiveBundleIdentifier(
+                 @"  ", @" app.declared ")
+                isEqualToString:@"app.declared"],
+            @"effective archive bundle prefers actual (#32)");
+
+        // #23 cross-protection: each keep-0 delete defers to
+        // the other's pending state, and only to that.
+        failures += LCExpect(
+            LCUpdaterHandoffAutoDeleteBlockedByBackup(YES) &&
+            !LCUpdaterHandoffAutoDeleteBlockedByBackup(NO) &&
+            LCUpdaterBackupDeleteBlockedByHandoff(YES) &&
+            !LCUpdaterBackupDeleteBlockedByHandoff(NO),
+            @"keep-0 deletes cross-protect backup/handoff");
+
+        // #23 release/expiry retention: a confirmed backup
+        // held by a sibling designation deletes at keep 0 once
+        // the last designation goes, defers behind a pending
+        // handoff, and returns to pruning at keep 1-3.
+        failures += LCExpect(
+            LCUpdaterBackupReleaseRetentionAction(
+                0, YES, NO, NO) ==
+                LCUpdaterBackupReleaseRetentionDelete &&
+            LCUpdaterBackupReleaseRetentionAction(
+                0, YES, NO, YES) ==
+                LCUpdaterBackupReleaseRetentionDeleteDeferred &&
+            LCUpdaterBackupReleaseRetentionAction(
+                0, YES, YES, NO) ==
+                LCUpdaterBackupReleaseRetentionKeepProtected &&
+            LCUpdaterBackupReleaseRetentionAction(
+                2, YES, NO, NO) ==
+                LCUpdaterBackupReleaseRetentionPrune &&
+            LCUpdaterBackupReleaseRetentionAction(
+                0, NO, NO, NO) ==
+                LCUpdaterBackupReleaseRetentionPrune,
+            @"backup release re-evaluates retention");
+
+        // #23 stale backup index: a pending designation on a
+        // missing file drops the entry; present protects;
+        // expired/none never blocks.
+        failures += LCExpect(
+            LCUpdaterStaleBackupIndexActionFor(YES, YES) ==
+                LCUpdaterStaleBackupIndexProtect &&
+            LCUpdaterStaleBackupIndexActionFor(NO, YES) ==
+                LCUpdaterStaleBackupIndexDropEntry &&
+            LCUpdaterStaleBackupIndexActionFor(YES, NO) ==
+                LCUpdaterStaleBackupIndexIgnore &&
+            LCUpdaterStaleBackupIndexActionFor(NO, NO) ==
+                LCUpdaterStaleBackupIndexIgnore,
+            @"stale backup index self-heals");
+
+        // #32 post-download backup: declared == installed but
+        // actual replaces keeps/prepares the backup; actual
+        // same/different/unreadable releases the speculative
+        // hold; fresh installs never designate.
+        failures += LCExpect(
+            LCUpdaterPostDownloadBackupActionFor(
+                YES, YES, YES, YES) ==
+                LCUpdaterPostDownloadBackupKeepSpeculative &&
+            LCUpdaterPostDownloadBackupActionFor(
+                YES, YES, NO, NO) ==
+                LCUpdaterPostDownloadBackupPrepare &&
+            LCUpdaterPostDownloadBackupActionFor(
+                YES, YES, YES, NO) ==
+                LCUpdaterPostDownloadBackupNone &&
+            LCUpdaterPostDownloadBackupActionFor(
+                YES, NO, YES, YES) ==
+                LCUpdaterPostDownloadBackupReleaseSpeculative &&
+            LCUpdaterPostDownloadBackupActionFor(
+                YES, NO, YES, NO) ==
+                LCUpdaterPostDownloadBackupNone &&
+            LCUpdaterPostDownloadBackupActionFor(
+                NO, YES, NO, NO) ==
+                LCUpdaterPostDownloadBackupNone,
+            @"post-download backup designation decision");
+
+        // #32 legacy actual-identity backfill: an incomplete
+        // recorded identity always needs a package read (the
+        // declared bundle never gates it — index Y / actual X
+        // is the stranded case); a complete one never does.
+        failures += LCExpect(
+            LCUpdaterArchiveActualIdentityNeedsRead(nil, nil) &&
+            LCUpdaterArchiveActualIdentityNeedsRead(
+                @"app.actual", nil) &&
+            LCUpdaterArchiveActualIdentityNeedsRead(
+                nil, @"1.1.5") &&
+            LCUpdaterArchiveActualIdentityNeedsRead(
+                @"  ", @"1.1.5") &&
+            !LCUpdaterArchiveActualIdentityNeedsRead(
+                @"app.actual", @"1.1.5"),
+            @"legacy archive identity read gate");
+        // Complete read backfills bundle+version+build and
+        // overwrites a partial recorded identity that
+        // disagrees; no package build means no build field
+        // (caller removes the stale recorded build).
+        NSDictionary *backfill =
+            LCUpdaterArchiveActualIdentityBackfillFields(
+                nil, nil, @"app.actual", @"1.1.5", @"42");
+        NSDictionary *backfillOverwrite =
+            LCUpdaterArchiveActualIdentityBackfillFields(
+                @"app.wrong", @"9.9.9",
+                @"app.actual", @"1.1.5", nil);
+        failures += LCExpect(
+            [backfill[@"actualBundleIdentifier"]
+                isEqualToString:@"app.actual"] &&
+            [backfill[@"actualVersion"]
+                isEqualToString:@"1.1.5"] &&
+            [backfill[@"actualBuild"] isEqualToString:@"42"] &&
+            [backfillOverwrite[@"actualBundleIdentifier"]
+                isEqualToString:@"app.actual"] &&
+            [backfillOverwrite[@"actualVersion"]
+                isEqualToString:@"1.1.5"] &&
+            backfillOverwrite[@"actualBuild"] == nil,
+            @"legacy backfill complete read is authoritative");
+        // Direction-crossing legacy archive: declared tag
+        // 2.0 (newer than installed 1.5) but actual 1.1.5 —
+        // after backfill the candidate identity is a rollback,
+        // not an install, and matches the installed bundle.
+        failures += LCExpect(
+            LCUpdaterArchiveVersionBuildIsRollback(
+                backfill[@"actualVersion"],
+                backfill[@"actualBuild"], @"1.5.0", nil) &&
+            [LCUpdaterEffectiveArchiveBundleIdentifier(
+                 backfill[@"actualBundleIdentifier"],
+                 @"app.declared")
+                isEqualToString:@"app.actual"],
+            @"backfilled legacy archive is rollback for actual bundle");
+        // Partial reads fill only the missing piece; an
+        // unreadable package learns nothing.
+        NSDictionary *bundleOnly =
+            LCUpdaterArchiveActualIdentityBackfillFields(
+                nil, @"1.1.5", @"app.actual", nil, nil);
+        NSDictionary *versionOnly =
+            LCUpdaterArchiveActualIdentityBackfillFields(
+                @"app.actual", nil, nil, @"1.1.5", @"42");
+        failures += LCExpect(
+            bundleOnly.count == 1 &&
+            [bundleOnly[@"actualBundleIdentifier"]
+                isEqualToString:@"app.actual"] &&
+            versionOnly.count == 2 &&
+            [versionOnly[@"actualVersion"]
+                isEqualToString:@"1.1.5"] &&
+            LCUpdaterArchiveActualIdentityBackfillFields(
+                nil, nil, nil, nil, nil).count == 0 &&
+            LCUpdaterArchiveActualIdentityBackfillFields(
+                @"app.actual", nil,
+                @"app.other", nil, nil).count == 0,
+            @"legacy backfill partial read fills missing only");
 
         if (failures) {
             fprintf(stderr, "%d rollback policy test(s) failed\n",

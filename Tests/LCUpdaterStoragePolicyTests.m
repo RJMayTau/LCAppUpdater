@@ -78,6 +78,26 @@ int main(void) {
                   (all & LCUpdaterStorageProtectionInstallHandoff) &&
                   (all & LCUpdaterStorageProtectionInUse),
               "protections combine");
+        // Exemption bits are distinct and each protects.
+        LCUpdaterStorageProtection exemptionBits =
+            LCUpdaterStorageProtectionConfirmPresenting |
+            LCUpdaterStorageProtectionPendingOutcome |
+            LCUpdaterStorageProtectionInFlightExemption |
+            LCUpdaterStorageProtectionAliasPending;
+        CHECK(exemptionBits != LCUpdaterStorageProtectionNone &&
+              (exemptionBits &
+               LCUpdaterStorageProtectionInstallHandoff) == 0 &&
+              (exemptionBits &
+               LCUpdaterStorageProtectionPreUpdateBackup) == 0 &&
+              (exemptionBits &
+               LCUpdaterStorageProtectionInUse) == 0 &&
+              Item(@"/x.ipa", 10, 100, @"com.example.app", @"1.0",
+                   LCUpdaterStorageProtectionConfirmPresenting)
+                  .isProtected &&
+              Item(@"/y.ipa", 10, 100, @"com.example.app", @"1.0",
+                   LCUpdaterStorageProtectionAliasPending)
+                  .isProtected,
+              "storage exemption protection bits");
 
         // --- Category summary: protected excluded from eligible.
         NSArray<LCUpdaterStorageItem *> *archives = @[
@@ -376,6 +396,38 @@ int main(void) {
         CHECK(LCUpdaterStorageDuplicateItems(
                   @[buildOnlyA, buildOnlyB]).count == 0,
               "65-hex SHA strings are not proof");
+
+        // Saturating sums: huge sizes never wrap negative.
+        LCUpdaterStorageItem *hugeA = [LCUpdaterStorageItem
+            itemWithPath:@"/a" size:INT64_MAX - 10
+            modifiedDate:nil bundleIdentifier:@"com.example.a"
+            version:@"1" protection:LCUpdaterStorageProtectionNone];
+        LCUpdaterStorageItem *hugeB = [LCUpdaterStorageItem
+            itemWithPath:@"/b" size:INT64_MAX - 10
+            modifiedDate:nil bundleIdentifier:@"com.example.b"
+            version:@"1" protection:LCUpdaterStorageProtectionInUse];
+        LCUpdaterStorageSummary *hugeSummary =
+            LCUpdaterStorageCategorySummary(@[hugeA, hugeB]);
+        CHECK(hugeSummary.totalBytes == INT64_MAX &&
+              hugeSummary.eligibleBytes == INT64_MAX - 10 &&
+              hugeSummary.protectedBytes == INT64_MAX - 10 &&
+              LCUpdaterStorageGrandTotalBytes(
+                  @[hugeSummary, hugeSummary]) == INT64_MAX,
+              "storage byte sums saturate at INT64_MAX");
+
+        // A05 disk precheck decision.
+        CHECK(!LCUpdaterFreeSpaceAllowsBytes(100, YES, 100) &&
+              LCUpdaterFreeSpaceAllowsBytes(100 + 1024 * 1024, YES, 100) &&
+              !LCUpdaterFreeSpaceAllowsBytes(99, YES, 100) &&
+              !LCUpdaterFreeSpaceAllowsBytes(0, YES, 1) &&
+              LCUpdaterFreeSpaceAllowsBytes(0, NO, 1000000) &&
+              LCUpdaterFreeSpaceAllowsBytes(0, YES, 0) &&
+              !LCUpdaterFreeSpaceAllowsBytes(INT64_MAX, YES, INT64_MAX) &&
+              !LCUpdaterFreeSpaceAllowsBytes(INT64_MAX, YES,
+                                             INT64_MAX - 1024) &&
+              LCUpdaterFreeDiskBytesAtPath(nil) == -1 &&
+              LCUpdaterFreeDiskBytesAtPath(@"/") >= 0,
+              "A05 free-space precheck decision");
 
         if (failures) {
             fprintf(stderr, "%d storage policy test(s) failed\n", failures);

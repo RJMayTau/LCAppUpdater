@@ -3,13 +3,13 @@
 
 #import "LCUpdaterArchiveStore.h"
 #import "LCUpdaterArchivePolicy.h"
-#import <CommonCrypto/CommonDigest.h>
+#import "LCUpdaterFileHashPolicy.h"
 #import <errno.h>
 #import <fcntl.h>
+#import <unistd.h>
 #import <stdio.h>
 #import <string.h>
 #import <sys/stat.h>
-#import <unistd.h>
 
 NSString * const LCUpdaterArchiveStoreErrorDomain = @"LCAppUpdater.ArchiveStore";
 
@@ -24,11 +24,17 @@ static NSError *LCUpdaterArchiveStoreError(NSString *message) {
                                code:LCUpdaterArchiveStoreErrorGeneric
                            userInfo:@{NSLocalizedDescriptionKey: message ?: @"archive store error"}];
 }
+static NSError *LCUpdaterArchiveStoreSHAError(NSString *message) {
+    return [NSError errorWithDomain:LCUpdaterArchiveStoreErrorDomain
+                               code:LCUpdaterArchiveStoreErrorSHAMismatch
+                           userInfo:@{NSLocalizedDescriptionKey: message ?: @"archive SHA-256 mismatch"}];
+}
 
 static NSDictionary *LCUpdaterArchiveStoreSanitizedIndexEntry(NSDictionary *entry) {
     NSMutableDictionary *copy = [entry mutableCopy];
     for (NSString *key in @[@"canonicalSourceURL", @"canonicalDownloadURL",
-                            @"sourceURL", @"downloadURL", @"url"]) {
+                            @"sourceURL", @"downloadURL", @"url",
+                            @"assetKey"]) {
         id value = copy[key];
         if ([value isKindOfClass:[NSString class]] && [(NSString *)value length]) {
             NSString *canonical =
@@ -41,12 +47,26 @@ static NSDictionary *LCUpdaterArchiveStoreSanitizedIndexEntry(NSDictionary *entr
         }
     }
     id sourceKey = copy[@"sourceKey"];
-    if ([sourceKey isKindOfClass:[NSString class]]) {
-        NSString *normalized = LCUpdaterNormalizedSourceKey((NSString *)sourceKey);
+    if (sourceKey) {
+        NSString *normalized =
+            [sourceKey isKindOfClass:[NSString class]]
+            ? LCUpdaterNormalizedSourceKey((NSString *)sourceKey)
+            : nil;
         if (normalized.length) {
             copy[@"sourceKey"] = normalized;
         } else {
             [copy removeObjectForKey:@"sourceKey"];
+        }
+    }
+    for (NSString *key in @[@"declaredVersion", @"declaredBuild",
+                            @"actualBundleIdentifier",
+                            @"actualVersion", @"actualBuild"]) {
+        id value = copy[key];
+        if (value &&
+            (![value isKindOfClass:[NSString class]] ||
+             [(NSString *)value length] == 0 ||
+             [(NSString *)value length] > 512)) {
+            [copy removeObjectForKey:key];
         }
     }
     NSNumber *declaredSize = LCUpdaterNormalizedDeclaredSize(copy[@"declaredSize"]);
@@ -88,8 +108,10 @@ static NSDictionary *LCUpdaterArchiveStoreSanitizedIndexEntry(NSDictionary *entr
 }
 
 - (NSArray<NSDictionary *> *)indexEntries {
-    id stored = [self.storage objectForKey:self.indexDefaultsKey];
-    if (![stored isKindOfClass:[NSArray class]]) {
+    // A07 typed storage: wrong-class index reads as empty.
+    NSArray *stored = LCUpdaterStorageArray(self.storage,
+                                            self.indexDefaultsKey);
+    if (!stored) {
         return @[];
     }
     NSMutableArray<NSDictionary *> *out = [NSMutableArray array];
@@ -115,6 +137,16 @@ static NSDictionary *LCUpdaterArchiveStoreSanitizedIndexEntry(NSDictionary *entr
 }
 
 - (void)setIndexEntries:(NSArray<NSDictionary *> *)entries {
+    // Write cap: the index is one defaults value rewritten
+    // whole; a restored/corrupted store must not grow it
+    // without bound. Newest entries sit at the end (put
+    // appends), so the tail survives; a dropped entry only
+    // orphans its archive file (listing is directory-
+    // authoritative, provenance miss never deletes).
+    if (entries.count > 2000) {
+        entries = [entries subarrayWithRange:
+            NSMakeRange(entries.count - 2000, 2000)];
+    }
     NSMutableArray<NSDictionary *> *sanitized = [NSMutableArray arrayWithCapacity:entries.count];
     for (NSDictionary *entry in entries) {
         [sanitized addObject:LCUpdaterArchiveStoreSanitizedIndexEntry(entry)];
@@ -123,8 +155,9 @@ static NSDictionary *LCUpdaterArchiveStoreSanitizedIndexEntry(NSDictionary *entr
 }
 
 - (void)sanitizePersistedIndexEntries {
-    id stored = [self.storage objectForKey:self.indexDefaultsKey];
-    if (![stored isKindOfClass:[NSArray class]]) {
+    NSArray *stored = LCUpdaterStorageArray(self.storage,
+                                            self.indexDefaultsKey);
+    if (!stored) {
         return;
     }
     NSArray<NSDictionary *> *sanitized = [self indexEntries];
@@ -204,39 +237,7 @@ static NSDictionary *LCUpdaterArchiveStoreSanitizedIndexEntry(NSDictionary *entr
     if (!LCUpdaterPathIsContainedInDirectory(path, self.archiveDirectory, YES)) {
         return nil;
     }
-    int fd = open(path.fileSystemRepresentation, O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
-    if (fd < 0) {
-        return nil;
-    }
-    struct stat before;
-    if (fstat(fd, &before) != 0 || !S_ISREG(before.st_mode)) {
-        close(fd);
-        return nil;
-    }
-    CC_SHA256_CTX ctx;
-    CC_SHA256_Init(&ctx);
-    uint8_t buffer[64 * 1024];
-    ssize_t count = 0;
-    while ((count = read(fd, buffer, sizeof(buffer))) > 0) {
-        CC_SHA256_Update(&ctx, buffer, (CC_LONG)count);
-    }
-    struct stat after;
-    BOOL stable = count == 0 && fstat(fd, &after) == 0 &&
-        before.st_dev == after.st_dev && before.st_ino == after.st_ino &&
-        before.st_size == after.st_size &&
-        before.st_mtimespec.tv_sec == after.st_mtimespec.tv_sec &&
-        before.st_mtimespec.tv_nsec == after.st_mtimespec.tv_nsec;
-    close(fd);
-    if (!stable) {
-        return nil;
-    }
-    unsigned char digest[CC_SHA256_DIGEST_LENGTH];
-    CC_SHA256_Final(digest, &ctx);
-    NSMutableString *hex = [NSMutableString stringWithCapacity:CC_SHA256_DIGEST_LENGTH * 2];
-    for (NSUInteger i = 0; i < CC_SHA256_DIGEST_LENGTH; i++) {
-        [hex appendFormat:@"%02x", digest[i]];
-    }
-    return hex;
+    return LCSHA256HexOfFileAtPath(path);
 }
 
 - (LCUpdaterArchiveLookupResult *)lookupReusableArchiveForIdentity:(LCUpdaterArchiveIdentity *)identity
@@ -363,8 +364,70 @@ static NSDictionary *LCUpdaterArchiveStoreSanitizedIndexEntry(NSDictionary *entr
         }
         return NO;
     }
+    // Publish by descriptor, not by path: hash the exact
+    // inode opened here, recheck that inode still names
+    // the staged leaf immediately before renameat, and
+    // verify the destination inode after. Hashing by path
+    // then renaming by path published whatever a swap
+    // put at the staged path in between, under the
+    // verified record. All steps run on directory fds
+    // (no-follow component walk), so a swapped path
+    // component cannot redirect the commit either.
+    NSString *standardRoot =
+        self.archiveDirectory.stringByStandardizingPath;
+    NSString *standardStaged =
+        stagedPath.stringByStandardizingPath;
+    NSString *rootPrefix =
+        [standardRoot stringByAppendingString:@"/"];
+    if (![standardStaged hasPrefix:rootPrefix]) {
+        if (error) {
+            *error = LCUpdaterArchiveStoreError(@"staging file is outside the archive root or is not a regular file");
+        }
+        return NO;
+    }
+    NSArray<NSString *> *components =
+        [[standardStaged substringFromIndex:rootPrefix.length]
+            componentsSeparatedByString:@"/"];
+    int rootFd = open(standardRoot.fileSystemRepresentation,
+                      O_RDONLY | O_DIRECTORY | O_NOFOLLOW |
+                          O_CLOEXEC);
+    if (rootFd < 0 || components.count == 0) {
+        if (rootFd >= 0) { close(rootFd); }
+        if (error) {
+            *error = LCUpdaterArchiveStoreError(@"archive root is unsafe");
+        }
+        return NO;
+    }
+    int parentFd = rootFd;
+    BOOL parentIsRoot = YES;
+    for (NSUInteger i = 0; i + 1 < components.count; i++) {
+        int nextFd = openat(parentFd,
+            components[i].fileSystemRepresentation,
+            O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+        if (nextFd < 0) {
+            if (!parentIsRoot) { close(parentFd); }
+            close(rootFd);
+            if (error) {
+                *error = LCUpdaterArchiveStoreError(@"staging file is outside the archive root or is not a regular file");
+            }
+            return NO;
+        }
+        if (!parentIsRoot) { close(parentFd); }
+        parentFd = nextFd;
+        parentIsRoot = NO;
+    }
+    NSString *leaf = components.lastObject;
+    int stagedFd = leaf.length
+        ? openat(parentFd, leaf.fileSystemRepresentation,
+                 O_RDONLY | O_NOFOLLOW | O_CLOEXEC)
+        : -1;
     struct stat info;
-    if (lstat(stagedPath.fileSystemRepresentation, &info) != 0 || !S_ISREG(info.st_mode) || info.st_size <= 0) {
+    memset(&info, 0, sizeof(info));
+    if (stagedFd < 0 || fstat(stagedFd, &info) != 0 ||
+        !S_ISREG(info.st_mode) || info.st_size <= 0) {
+        if (stagedFd >= 0) { close(stagedFd); }
+        if (!parentIsRoot) { close(parentFd); }
+        close(rootFd);
         if (error) {
             *error = LCUpdaterArchiveStoreError(@"staged archive is empty or unsafe");
         }
@@ -376,17 +439,40 @@ static NSDictionary *LCUpdaterArchiveStoreSanitizedIndexEntry(NSDictionary *entr
     // Declared size mismatch alone never rejects the archive; it
     // is recorded as declared and warned about at confirm.
     // Declared SHA-256 below stays a hard integrity check.
-    NSString *actualSHA = [self SHA256OfContainedFileAtPath:stagedPath];
-    if (actualSHA.length == 0) {
+    NSString *actualSHA = LCSHA256HexOfFileDescriptor(stagedFd);
+    // The hashed inode must still be the staged leaf: a
+    // swap during hashing leaves the verified bytes
+    // unlinked and different bytes at the leaf.
+    struct stat leafStat;
+    memset(&leafStat, 0, sizeof(leafStat));
+    BOOL leafIsHashed = actualSHA.length &&
+        fstatat(parentFd, leaf.fileSystemRepresentation,
+                &leafStat, AT_SYMLINK_NOFOLLOW) == 0 &&
+        S_ISREG(leafStat.st_mode) &&
+        leafStat.st_dev == info.st_dev &&
+        leafStat.st_ino == info.st_ino &&
+        leafStat.st_size == info.st_size &&
+        leafStat.st_mtimespec.tv_sec ==
+            info.st_mtimespec.tv_sec &&
+        leafStat.st_mtimespec.tv_nsec ==
+            info.st_mtimespec.tv_nsec;
+    close(stagedFd);
+    if (!leafIsHashed) {
+        if (!parentIsRoot) { close(parentFd); }
+        close(rootFd);
         if (error) {
-            *error = LCUpdaterArchiveStoreError(@"unable to hash the staged archive");
+            *error = LCUpdaterArchiveStoreError(actualSHA.length
+                ? @"staged archive changed while being verified"
+                : @"unable to hash the staged archive");
         }
         return NO;
     }
     if (normalizedDeclaredSHA.length &&
         [normalizedDeclaredSHA caseInsensitiveCompare:actualSHA] != NSOrderedSame) {
+        if (!parentIsRoot) { close(parentFd); }
+        close(rootFd);
         if (error) {
-            *error = LCUpdaterArchiveStoreError(@"archive SHA-256 does not match the declared digest");
+            *error = LCUpdaterArchiveStoreSHAError(@"archive SHA-256 does not match the declared digest");
         }
         return NO;
     }
@@ -396,6 +482,8 @@ static NSDictionary *LCUpdaterArchiveStoreSanitizedIndexEntry(NSDictionary *entr
         // An unexpired install handoff may still be reading this exact
         // file, and keep-0 reconciliation may auto-delete this path.
         // Refuse without touching the archive or its index record.
+        if (!parentIsRoot) { close(parentFd); }
+        close(rootFd);
         if (error) {
             *error = [NSError errorWithDomain:LCUpdaterArchiveStoreErrorDomain
                                          code:LCUpdaterArchiveStoreErrorDestinationProtected
@@ -405,25 +493,78 @@ static NSDictionary *LCUpdaterArchiveStoreSanitizedIndexEntry(NSDictionary *entr
         return NO;
     }
     struct stat existing;
-    if (lstat(destination.fileSystemRepresentation, &existing) == 0 &&
-        !LCUpdaterPathIsContainedInDirectory(destination, self.archiveDirectory, YES)) {
+    memset(&existing, 0, sizeof(existing));
+    if (fstatat(rootFd, slot.fileSystemRepresentation,
+                &existing, AT_SYMLINK_NOFOLLOW) == 0 &&
+        !S_ISREG(existing.st_mode)) {
+        // A symlink/directory planted at the slot: rename
+        // would replace the entry itself, but refuse
+        // rather than publish over a planted entry.
+        if (!parentIsRoot) { close(parentFd); }
+        close(rootFd);
         if (error) {
             *error = LCUpdaterArchiveStoreError(@"archive destination is unsafe");
         }
         return NO;
     }
-    if (rename(stagedPath.fileSystemRepresentation, destination.fileSystemRepresentation) != 0) {
+    // Final inode recheck on the parent fd, immediately
+    // before the rename it authorizes.
+    memset(&leafStat, 0, sizeof(leafStat));
+    if (fstatat(parentFd, leaf.fileSystemRepresentation,
+                &leafStat, AT_SYMLINK_NOFOLLOW) != 0 ||
+        !S_ISREG(leafStat.st_mode) ||
+        leafStat.st_dev != info.st_dev ||
+        leafStat.st_ino != info.st_ino) {
+        if (!parentIsRoot) { close(parentFd); }
+        close(rootFd);
         if (error) {
-            *error = [NSError errorWithDomain:NSPOSIXErrorDomain code:errno userInfo:nil];
+            *error = LCUpdaterArchiveStoreError(@"staged archive changed while being verified");
         }
         return NO;
     }
-    if (!LCUpdaterPathIsContainedInDirectory(destination, self.archiveDirectory, YES)) {
+    if (renameat(parentFd, leaf.fileSystemRepresentation,
+                 rootFd, slot.fileSystemRepresentation) != 0) {
+        int savedErrno = errno;
+        if (!parentIsRoot) { close(parentFd); }
+        close(rootFd);
         if (error) {
-            *error = LCUpdaterArchiveStoreError(@"published archive failed containment checks");
+            *error = [NSError errorWithDomain:NSPOSIXErrorDomain code:savedErrno userInfo:nil];
         }
         return NO;
     }
+    if (!parentIsRoot) { close(parentFd); }
+    // The published entry must be the hashed inode. If a
+    // swap landed between the recheck and the rename,
+    // trash the published entry (only while it is still
+    // that same mismatched inode) instead of leaving
+    // unverified bytes at the slot with no index record.
+    struct stat published;
+    memset(&published, 0, sizeof(published));
+    BOOL publishedIsHashed =
+        fstatat(rootFd, slot.fileSystemRepresentation,
+                &published, AT_SYMLINK_NOFOLLOW) == 0 &&
+        S_ISREG(published.st_mode) &&
+        published.st_dev == info.st_dev &&
+        published.st_ino == info.st_ino &&
+        published.st_size == info.st_size;
+    if (!publishedIsHashed) {
+        struct stat trashCheck;
+        memset(&trashCheck, 0, sizeof(trashCheck));
+        if (fstatat(rootFd, slot.fileSystemRepresentation,
+                    &trashCheck, AT_SYMLINK_NOFOLLOW) == 0 &&
+            trashCheck.st_dev == published.st_dev &&
+            trashCheck.st_ino == published.st_ino &&
+            !(trashCheck.st_dev == info.st_dev &&
+              trashCheck.st_ino == info.st_ino)) {
+            unlinkat(rootFd, slot.fileSystemRepresentation, 0);
+        }
+        close(rootFd);
+        if (error) {
+            *error = LCUpdaterArchiveStoreError(@"published archive failed verification and was discarded");
+        }
+        return NO;
+    }
+    close(rootFd);
     LCUpdaterArchiveRecord *record = [[LCUpdaterArchiveRecord alloc] init];
     record.schemaVersion = LCUpdaterArchiveProvenanceSchemaVersion;
     record.file = slot;
@@ -437,6 +578,21 @@ static NSDictionary *LCUpdaterArchiveStoreSanitizedIndexEntry(NSDictionary *entr
     record.declaredSHA256 = normalizedDeclaredSHA;
     record.actualSize = @(actualSize);
     record.actualSHA256 = actualSHA;
+    // Alias-recording metadata rides into the index so a later
+    // Downloads reinstall of this archive can record the
+    // declared -> actual alias for its source/asset.
+    record.sourceKey = identity.sourceKey;
+    record.declaredVersion = identity.declaredVersion;
+    record.declaredBuild = identity.declaredBuild;
+    record.assetKey = identity.assetKey.length
+        ? identity.assetKey : identity.canonicalDownloadURL;
+    // Actual internal identity read from the staged package:
+    // backup/rollback selection compares this against the
+    // installed app, never the declared tag (#32).
+    record.actualBundleIdentifier =
+        identity.actualBundleIdentifier;
+    record.actualVersion = identity.actualVersion;
+    record.actualBuild = identity.actualBuild;
     [self putIndexEntry:[record dictionaryValue]];
     if (outFinalURL) {
         *outFinalURL = [NSURL fileURLWithPath:destination];
@@ -480,7 +636,7 @@ static NSDictionary *LCUpdaterArchiveStoreSanitizedIndexEntry(NSDictionary *entr
         NSString *sha = [self SHA256OfContainedFileAtPath:path];
         if (!sha || [sha caseInsensitiveCompare:normalizedExpectedSHA] != NSOrderedSame) {
             if (error) {
-                *error = LCUpdaterArchiveStoreError(@"selected archive SHA-256 does not match");
+                *error = LCUpdaterArchiveStoreSHAError(@"selected archive SHA-256 does not match");
             }
             return NO;
         }

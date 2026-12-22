@@ -771,14 +771,16 @@ int main(void) {
               "binding chain closes in reverse");
         // Canonicalization: spellings collapse, duplicates
         // dedupe, self/malformed pairs drop.
+        NSMutableArray *malformedPairs = [NSMutableArray array];
+        [malformedPairs addObject:@[@42, @"com.example.y"]];
+        [malformedPairs addObject:@"junk"];
         NSArray *canonicalPairs = LCUpdaterFollowBindingPairs(
-            @[@[@"  Com.Example.X ", @"COM.EXAMPLE.Y"],
-              @[@"com.example.x", @"com.example.y"],
-              @[@"com.example.x", @"COM.EXAMPLE.X"],
-              @[@"com.example.only"],
-              @[@"", @"com.example.y"],
-              @[@42, @"com.example.y"],
-              @"junk"],
+            [@[@[@"  Com.Example.X ", @"COM.EXAMPLE.Y"],
+               @[@"com.example.x", @"com.example.y"],
+               @[@"com.example.x", @"COM.EXAMPLE.X"],
+               @[@"com.example.only"],
+               @[@"", @"com.example.y"]]
+                arrayByAddingObjectsFromArray:malformedPairs],
             @[],
             @[@"com.example.y"]);
         CHECK(([canonicalPairs isEqual:expectedPairXY]),
@@ -876,6 +878,40 @@ int main(void) {
                                       @"2.0", @"beta1") ==
                   NSOrderedSame,
               "comparator equates the same respellings");
+        // Overflow / suffix semantics (beta.22 review): >LLONG_MAX
+        // components order distinctly; +build metadata is ignored;
+        // hotfix is post-release, beta stays prerelease.
+        CHECK(LCUpdaterVersionCompare(@"1.99999999999999999999", nil,
+                                      @"1.99999999999999999998", nil) == NSOrderedDescending &&
+              LCUpdaterVersionCompare(@"1.0+build1", nil, @"1.0", nil) == NSOrderedSame &&
+              LCUpdaterVersionCompare(@"1.0-hotfix", nil, @"1.0", nil) == NSOrderedDescending &&
+              LCUpdaterVersionCompare(@"1.0-beta", nil, @"1.0", nil) == NSOrderedAscending &&
+              LCUpdaterVersionCompare(@"1.0", @"99999999999999999999",
+                                      @"1.0", @"99999999999999999998") == NSOrderedDescending,
+              "overflow, +build and hotfix ordering");
+        // Self-update same-version guard (beta.8 log claimed a
+        // newer version at the installed version): identical
+        // beta versions are never older, in any spelling; the
+        // next beta and the release are.
+        CHECK(LCUpdaterVersionCompare(@"1.5.25-beta.8", nil,
+                                      @"1.5.25-beta.8", nil) ==
+                  NSOrderedSame &&
+              !LCUpdaterVersionIsOlder(@"1.5.25-beta.8", nil,
+                                       @"1.5.25-beta.8", nil) &&
+              !LCUpdaterVersionIsOlder(@"1.5.25-beta.8", nil,
+                                       @"v1.5.25-beta8", nil) &&
+              !LCUpdaterVersionIsOlder(@"1.5.25-beta.9", nil,
+                                       @"1.5.25-beta.8", nil),
+              "same beta version is not newer");
+        CHECK(LCUpdaterVersionIsOlder(@"1.5.25-beta.8", nil,
+                                      @"1.5.25-beta.9", nil) &&
+              LCUpdaterVersionIsOlder(@"1.5.25-beta.9", nil,
+                                      @"1.5.25-beta.10", nil) &&
+              LCUpdaterVersionIsOlder(@"1.5.25-beta.8", nil,
+                                      @"1.5.25", nil) &&
+              !LCUpdaterVersionIsOlder(@"1.5.25", nil,
+                                       @"1.5.25-beta.9", nil),
+              "next beta and release are newer, beta is not newer than release");
         // Baseline seeded in one spelling, source respells:
         // no source-only alert. Dedupe mark in one spelling,
         // candidate in the other: no re-alert.
@@ -1485,6 +1521,7 @@ int main(void) {
                 @"appName": @"Example",
                 @"sourceRepos": @[@"Owner/Repo", @"owner/repo",
                                   @"no-slash", @"has space/x",
+                                  @"a/b/c", @"/repo", @"owner/",
                                   @7, @"  Other/App  "],
             },
             @"com.example.app": @{
@@ -1538,6 +1575,70 @@ int main(void) {
               "binding usable when installed unlisted");
         CHECK((!LCUpdaterFollowBindingIdentityUsable(YES, YES)),
               "binding ignored when installed and listed");
+
+        // 500-entry notified-identifier eviction (tail kept).
+        CHECK(LCUpdaterIdentifiersCappedToLimit(nil, 500).count == 0,
+              "cap nil empty");
+        CHECK(LCUpdaterIdentifiersCappedToLimit(@[], 500).count == 0,
+              "cap empty stays empty");
+        CHECK(([LCUpdaterIdentifiersCappedToLimit(@[@"a", @"b"], 500)
+                  isEqualToArray:@[@"a", @"b"]]),
+              "cap under limit unchanged");
+        CHECK(([LCUpdaterIdentifiersCappedToLimit(@[@"a", @"b"], 2)
+                  isEqualToArray:@[@"a", @"b"]]),
+              "cap exact limit unchanged");
+        CHECK(([LCUpdaterIdentifiersCappedToLimit(@[@"a", @"b", @"c"], 2)
+                  isEqualToArray:@[@"b", @"c"]]),
+              "cap over limit keeps newest");
+        CHECK(LCUpdaterIdentifiersCappedToLimit(@[@"a"], 0).count == 0,
+              "cap zero limit empty");
+        NSMutableArray<NSString *> *many = [NSMutableArray array];
+        for (NSInteger i = 0; i < 501; i++) {
+            [many addObject:[NSString stringWithFormat:@"id%ld", (long)i]];
+        }
+        NSArray<NSString *> *capped =
+            LCUpdaterIdentifiersCappedToLimit(many, 500);
+        CHECK(capped.count == 500 &&
+                  [capped.firstObject isEqualToString:@"id1"] &&
+                  [capped.lastObject isEqualToString:@"id500"],
+              "cap 501 to newest 500");
+
+        // Persisted write caps: sanitizers keep a
+        // deterministic 1000 (sorted keys), case-variant
+        // merges still apply to kept entries.
+        {
+            NSMutableDictionary *many = [NSMutableDictionary dictionary];
+            for (NSUInteger i = 0; i < 1005; i++) {
+                many[[NSString stringWithFormat:@"com.example.app%04lu",
+                      (unsigned long)i]] = @{@"appName": @"App"};
+            }
+            NSDictionary *cappedFollows =
+                LCUpdaterSanitizedFollowedApps(many);
+            CHECK(cappedFollows.count == 1000 &&
+                      cappedFollows[@"com.example.app0000"] &&
+                      !cappedFollows[@"com.example.app1004"],
+                  "followed apps capped at 1000 sorted");
+            NSMutableDictionary *manyBaselines =
+                [NSMutableDictionary dictionary];
+            for (NSUInteger i = 0; i < 1005; i++) {
+                manyBaselines[[NSString stringWithFormat:
+                    @"com.example.app%04lu", (unsigned long)i]] =
+                    @{@"version": @"1.0"};
+            }
+            CHECK(LCUpdaterSanitizedFollowBaselines(manyBaselines)
+                      .count == 1000,
+                  "follow baselines capped at 1000");
+        }
+        // Full-refresh publish sequence: base identity,
+        // sequence and generation must all be unchanged.
+        CHECK(LCUpdaterFullRefreshCanPublish(YES, 7, 7, 3, 3),
+              "full refresh publishes over unchanged base");
+        CHECK(!LCUpdaterFullRefreshCanPublish(NO, 7, 7, 3, 3),
+              "full refresh blocked when base replaced");
+        CHECK(!LCUpdaterFullRefreshCanPublish(YES, 7, 8, 3, 3),
+              "full refresh blocked when sequence advanced");
+        CHECK(!LCUpdaterFullRefreshCanPublish(YES, 7, 7, 3, 4),
+              "full refresh blocked when generation moved");
 
         if (failures) {
             NSLog(@"%d follow policy test(s) failed", failures);

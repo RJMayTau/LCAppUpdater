@@ -71,6 +71,13 @@ int main(void) {
         CHECK(![key1 isEqualToString:key4], "cache key varies by text");
         CHECK(![key1 isEqualToString:key5],
               "cache key varies by provider (same model name)");
+        // Field-boundary collision: newline in a crafted model
+        // name must not alias another provider/model pair.
+        CHECK(![LCUpdaterTranslationCacheKey(
+                    @"notes", @"a\nb", @"c", @"English")
+                isEqualToString:LCUpdaterTranslationCacheKey(
+                    @"notes", @"a", @"b\nc", @"English")],
+              "cache key fields cannot collide across boundaries");
 
         // --- Parse: happy paths ---
         NSString *error = nil;
@@ -181,10 +188,9 @@ int main(void) {
                   @"https://translate.example:443/v1")
                   isEqualToString:@"https://translate.example:443/v1"],
               "explicit default port equals implicit");
-        CHECK(![LCUpdaterTranslationOriginForBaseURL(
-                   @"http://translate.example/v1")
-                   isEqualToString:@"https://translate.example:443/v1"],
-              "http downgrade is a different origin");
+        CHECK(LCUpdaterTranslationOriginForBaseURL(
+                   @"http://translate.example/v1") == nil,
+              "http non-loopback origin rejected");
         CHECK(![LCUpdaterTranslationOriginForBaseURL(
                    @"https://translate.example:8443/v1")
                    isEqualToString:@"https://translate.example:443/v1"],
@@ -358,8 +364,9 @@ int main(void) {
         // Same host, downgraded scheme (backup-restore scenario):
         // the key must not be sent over http.
         LCUpdaterTranslationSetBaseURL(@"http://translate.example/v1");
-        CHECK(LCUpdaterTranslationAPIKeyRead() == nil,
-              "same-host https->http downgrade does not receive key");
+        CHECK([LCUpdaterTranslationBaseURL() hasPrefix:@"https://"] &&
+              LCUpdaterTranslationEndpoint(@"http://translate.example/v1") == nil,
+              "http non-loopback base rejected, https base kept");
         // Same host+scheme, different port.
         LCUpdaterTranslationSetBaseURL(@"https://translate.example:8443/v1");
         CHECK(LCUpdaterTranslationAPIKeyRead() == nil,
@@ -454,6 +461,22 @@ int main(void) {
               "short text single chunk");
         CHECK(LCUpdaterTranslationChunks(@"", 4000).count == 0,
               "empty text no chunks");
+
+        // B08 FIFO eviction: oldest first, re-store refreshes.
+        NSMutableDictionary *fifoCache = [@{@"a": @"1", @"b": @"2",
+                                            @"c": @"3"} mutableCopy];
+        NSMutableArray *fifoOrder = [@[@"a", @"b", @"c"] mutableCopy];
+        LCUpdaterTranslationCacheEvictFIFO(fifoCache, fifoOrder, 2);
+        CHECK(fifoCache.count == 2 && !fifoCache[@"a"] &&
+              fifoCache[@"b"] && fifoCache[@"c"] &&
+              ([fifoOrder isEqualToArray:@[@"b", @"c"]]),
+              "B08 FIFO evicts oldest");
+        NSMutableDictionary *legacyCache = [@{@"z": @"1", @"a": @"2",
+                                              @"m": @"3"} mutableCopy];
+        NSMutableArray *legacyOrder = [NSMutableArray array];
+        LCUpdaterTranslationCacheEvictFIFO(legacyCache, legacyOrder, 2);
+        CHECK(!legacyCache[@"a"] && legacyCache[@"m"] && legacyCache[@"z"],
+              "B08 legacy order evicts deterministically");
 
         // Restore every defaults key touched above.
         for (NSString *key in touchedKeys) {

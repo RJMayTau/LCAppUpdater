@@ -50,6 +50,136 @@ FOUNDATION_EXPORT NSString * const LCUpdaterPreUpdateBackupDesignationsIndexKey;
 /// alongside the target version so release/delete attribution can
 /// require an exact version+build match with the installed marker.
 FOUNDATION_EXPORT NSString * const LCUpdaterPreUpdateBackupForBuildIndexKey;
+/// Token of the synthetic record standing in for a legacy flag
+/// that carries no designation tokens. It is a real, persistable
+/// token (never a flow UUID), so a migrated legacy record —
+/// actual target included — is written back once and re-parsed
+/// as itself instead of being re-synthesized from the shared
+/// mirror fields on every reconcile.
+FOUNDATION_EXPORT NSString * const
+    LCUpdaterLegacyBackupDesignationToken;
+/// A confirmed/superseded designation was removed while sibling
+/// designations still held the backup (or its keep-0 delete was
+/// deferred by a pending handoff): once the last designation is
+/// released/expired, retention must be re-evaluated instead of
+/// stranding the archive (keep-0 pruning alone never deletes it).
+/// Deliberately NOT a backup-protection key: adding a new
+/// designation must not erase a prior confirmed delete.
+FOUNDATION_EXPORT NSString * const
+    LCUpdaterPreUpdateBackupDeletePendingIndexKey;
+
+/// The bundle identity an archive is keyed by for backup,
+/// rollback, reconcile and retention: its ACTUAL internal bundle
+/// ID when known, else the source-declared one. A bound/synthetic
+/// source may declare nil or a different bundle (Y) for an IPA
+/// whose actual bundle is the installed app (X, #32); keying on
+/// the declared value strands confirmation, rollback labelling
+/// and keep-0 cleanup on an identity no marker ever carries.
+FOUNDATION_EXPORT NSString * _Nullable
+LCUpdaterEffectiveArchiveBundleIdentifier(
+    NSString * _Nullable actualBundleIdentifier,
+    NSString * _Nullable declaredBundleIdentifier);
+
+/// YES when an archive's recorded actual identity is incomplete
+/// (bundle or version missing), so the package itself must be
+/// read to learn it. The declared bundle never gates this: a
+/// legacy archive whose index declares a different bundle (Y)
+/// than the IPA actually carries (the installed X, #32) is
+/// exactly the archive a declared-bundle guard would strand —
+/// invisible as a rollback/backup candidate for X, and judged
+/// by its declared tag's direction instead of its own.
+FOUNDATION_EXPORT BOOL
+LCUpdaterArchiveActualIdentityNeedsRead(
+    NSString * _Nullable actualBundleIdentifier,
+    NSString * _Nullable actualVersion);
+
+/// Index fields backfilling an archive's actual identity from
+/// a package read. A complete read (bundle + version) is
+/// authoritative and overwrites every recorded actual field
+/// (build included: absent from the result when the package
+/// carries none, so the caller removes any stale recorded
+/// build). A partial read fills only the missing piece and
+/// never overwrites a recorded value with a guess. Empty when
+/// the read learned nothing new.
+FOUNDATION_EXPORT NSDictionary<NSString *, NSString *> *
+LCUpdaterArchiveActualIdentityBackfillFields(
+    NSString * _Nullable recordedBundleIdentifier,
+    NSString * _Nullable recordedVersion,
+    NSString * _Nullable readBundleIdentifier,
+    NSString * _Nullable readVersion,
+    NSString * _Nullable readBuild);
+
+/// Cross-protection between the two keep-0 auto-deletes of one
+/// file: a handoff's confirmed-install delete must not remove a
+/// file a pending backup designation still protects, and a
+/// backup's confirmed delete must not remove a file whose own
+/// install handoff is still pending (LiveContainer may still be
+/// reading it). Each defers to the other; the backup delete
+/// proceeds once the handoff is finished/completed/expired, and
+/// the handoff delete proceeds once no designation is pending,
+/// so the pair cannot deadlock.
+FOUNDATION_EXPORT BOOL LCUpdaterHandoffAutoDeleteBlockedByBackup(
+    BOOL backupDesignationPending);
+FOUNDATION_EXPORT BOOL LCUpdaterBackupDeleteBlockedByHandoff(
+    BOOL handoffPendingUnfinished);
+
+typedef NS_ENUM(NSInteger, LCUpdaterBackupReleaseRetention) {
+    /// A designation still holds the backup: keep protecting it.
+    LCUpdaterBackupReleaseRetentionKeepProtected = 0,
+    /// Last designation gone: ordinary keep-count/cap pruning.
+    LCUpdaterBackupReleaseRetentionPrune,
+    /// Last designation gone, a prior install already confirmed
+    /// (delete-pending), keep 0, no pending handoff: delete now.
+    LCUpdaterBackupReleaseRetentionDelete,
+    /// Delete is owed but a pending handoff still blocks it:
+    /// keep the delete-pending flag and retry in reconcile.
+    LCUpdaterBackupReleaseRetentionDeleteDeferred
+};
+FOUNDATION_EXPORT LCUpdaterBackupReleaseRetention
+LCUpdaterBackupReleaseRetentionAction(NSUInteger keepCount,
+                                      BOOL deletePending,
+                                      BOOL designationPending,
+                                      BOOL handoffBlocksDelete);
+
+typedef NS_ENUM(NSInteger, LCUpdaterStaleBackupIndexAction) {
+    /// Backup file present with a pending designation: protect.
+    LCUpdaterStaleBackupIndexProtect = 0,
+    /// No pending designation (never flagged, or every record
+    /// expired unhanded): do not block; clear expired records.
+    LCUpdaterStaleBackupIndexIgnore,
+    /// Index points at an externally deleted backup file: the
+    /// designation can never confirm, so drop the stale index
+    /// entry instead of blocking the commit slot forever.
+    LCUpdaterStaleBackupIndexDropEntry
+};
+FOUNDATION_EXPORT LCUpdaterStaleBackupIndexAction
+LCUpdaterStaleBackupIndexActionFor(BOOL backupFileExists,
+                                   BOOL designationPending);
+
+typedef NS_ENUM(NSInteger, LCUpdaterPostDownloadBackupAction) {
+    /// No backup change (fresh install, or a non-speculative
+    /// backup already guards the install).
+    LCUpdaterPostDownloadBackupNone = 0,
+    /// Declared version equalled installed but the actual IPA
+    /// replaces it: keep the speculative designation as the
+    /// real pre-update backup (strict identity from here).
+    LCUpdaterPostDownloadBackupKeepSpeculative,
+    /// Actual IPA does not replace the installed copy (same
+    /// version, different bundle, or unreadable): release the
+    /// speculative designation; ordinary identity rules apply.
+    LCUpdaterPostDownloadBackupReleaseSpeculative,
+    /// Actual IPA replaces installed and no backup is held yet:
+    /// designate the installed copy now, before confirm.
+    LCUpdaterPostDownloadBackupPrepare
+};
+/// Decide the post-download backup step once the IPA's actual
+/// identity is known. `actualReplacesInstalled` is only YES for
+/// a same-bundle actual version/build differing from installed.
+FOUNDATION_EXPORT LCUpdaterPostDownloadBackupAction
+LCUpdaterPostDownloadBackupActionFor(BOOL hasInstalledVersion,
+                                     BOOL actualReplacesInstalled,
+                                     BOOL backupHeld,
+                                     BOOL backupSpeculative);
 
 /// One archived IPA, reduced to what selection needs.
 @interface LCUpdaterRollbackArchiveCandidate : NSObject
@@ -218,8 +348,14 @@ FOUNDATION_EXPORT BOOL LCUpdaterPreUpdateBackupDesignationExpired(
 @property (nonatomic, strong, nullable) NSDate *designatedSince;
 @property (nonatomic, strong, nullable) NSDate *handoffDate;
 @property (nonatomic, copy, nullable) NSString *updateFile;
+/// Before handoff: source-declared target version/build. After
+/// handoff stamping: the IPA's ACTUAL internal version/build
+/// (nil when unreadable), with `actualTarget` YES. Confirmation
+/// requires actualTarget + strict marker match; legacy records
+/// without it are migrated from the update archive once.
 @property (nonatomic, copy, nullable) NSString *forVersion;
 @property (nonatomic, copy, nullable) NSString *forBuild;
+@property (nonatomic, assign) BOOL actualTarget;
 + (instancetype)designationWithToken:(NSString *)token
                      designatedSince:(nullable NSDate *)designatedSince
                           forVersion:(nullable NSString *)forVersion
@@ -227,10 +363,36 @@ FOUNDATION_EXPORT BOOL LCUpdaterPreUpdateBackupDesignationExpired(
 - (NSDictionary *)dictionaryValue;
 @end
 
+/// Migrate a legacy handed-off record (forVersion was the
+/// declared tag) to the update archive's actual identity.
+/// Migrates at most once and only when the actual version is
+/// readable: a missing/unreadable update archive leaves the
+/// record untouched (declared target kept, actualTarget still
+/// NO) so a later reconcile can retry instead of burning
+/// forVersion=nil + actualTarget=YES and stranding the backup
+/// unconfirmable forever. Returns YES when it migrated.
+FOUNDATION_EXPORT BOOL
+LCUpdaterBackupDesignationMigrateLegacyTarget(
+    LCUpdaterBackupDesignation * _Nullable record,
+    NSString * _Nullable actualVersion,
+    NSString * _Nullable actualBuild);
+
 /// Designation records of a flagged index entry (empty when not
 /// flagged or when the flag carries no tokens).
 FOUNDATION_EXPORT NSArray<LCUpdaterBackupDesignation *> *
 LCUpdaterBackupDesignationsFromIndexEntry(
+    NSDictionary * _Nullable entry);
+
+/// As above, but a flagged entry with no designation tokens
+/// (legacy shared-fields form) yields one synthetic record
+/// carrying LCUpdaterLegacyBackupDesignationToken and the
+/// shared since/for-version/for-build/handoff/update-file
+/// fields, so expiry/confirmation/supersession apply to it and
+/// writing the list back persists it exactly once. Callers
+/// that add or stamp records use this so a legacy handed-off
+/// backup is never silently replaced by a newer flow's record.
+FOUNDATION_EXPORT NSArray<LCUpdaterBackupDesignation *> *
+LCUpdaterBackupDesignationsFromIndexEntryIncludingLegacy(
     NSDictionary * _Nullable entry);
 
 /// Index fields mirroring a designation list: the flag, the

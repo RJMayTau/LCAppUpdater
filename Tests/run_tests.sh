@@ -1,331 +1,85 @@
 #!/bin/sh
 set -eu
 
-
-
-
-
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-MACHO_OUT="${TMPDIR:-/tmp}/lcappupdater-macho-tests"
-RELEASE_OUT="${TMPDIR:-/tmp}/lcappupdater-release-tests"
-ARCHIVE_OUT="${TMPDIR:-/tmp}/lcappupdater-archive-tests"
-DISPLAY_OUT="${TMPDIR:-/tmp}/lcappupdater-display-tests"
-STATE_OUT="${TMPDIR:-/tmp}/lcappupdater-tweak-state-tests"
-
-xcrun clang \
-  -fobjc-arc \
-  -framework Foundation \
-  -I "$ROOT/Sources" \
-  "$ROOT/Sources/LCUpdaterMachO.m" \
-  "$ROOT/Tests/LCUpdaterMachOTests.m" \
-  -o "$MACHO_OUT"
-
-"$MACHO_OUT"
-
-xcrun clang \
-  -fobjc-arc \
-  -framework Foundation \
-  -I "$ROOT/Sources" \
-  "$ROOT/Sources/LCUpdaterVersionOrder.m" \
-  "$ROOT/Sources/LCUpdaterReleaseSelection.m" \
-  "$ROOT/Tests/LCUpdaterReleaseSelectionTests.m" \
-  -o "$RELEASE_OUT"
-
-"$RELEASE_OUT"
-
-xcrun clang \
-  -fobjc-arc \
-  -framework Foundation \
-  -I "$ROOT/Sources" \
-  "$ROOT/Sources/LCUpdaterArchivePolicy.m" \
-  "$ROOT/Tests/LCUpdaterArchivePolicyTests.m" \
-  -o "$ARCHIVE_OUT"
-
-"$ARCHIVE_OUT"
-
-xcrun clang \
-  -fobjc-arc \
-  -framework Foundation \
-  -I "$ROOT/Sources" \
-  "$ROOT/Sources/LCUpdaterDisplayPolicy.m" \
-  "$ROOT/Tests/LCUpdaterDisplayPolicyTests.m" \
-  -o "$DISPLAY_OUT"
-
-"$DISPLAY_OUT"
-
-xcrun clang \
-  -fobjc-arc \
-  -framework Foundation \
-  -I "$ROOT/Sources" \
-  "$ROOT/Sources/LCUpdaterTweakState.m" \
-  "$ROOT/Tests/LCUpdaterTweakStateTests.m" \
-  -o "$STATE_OUT"
-
-"$STATE_OUT"
-
-BROWSE_OUT="${TMPDIR:-/tmp}/lcappupdater-browse-policy-tests"
-
-xcrun clang \
-  -fobjc-arc \
-  -framework Foundation \
-  -I "$ROOT/Sources" \
-  "$ROOT/Sources/LCUpdaterBrowsePolicy.m" \
-  "$ROOT/Tests/LCUpdaterBrowsePolicyTests.m" \
-  -o "$BROWSE_OUT"
-
-"$BROWSE_OUT"
-
-DOWNLOAD_URL_POLICY_OUT="${TMPDIR:-/tmp}/lcappupdater-download-url-policy-tests"
-
-xcrun clang \
-  -fobjc-arc \
-  -framework Foundation \
-  -I "$ROOT/Sources" \
-  "$ROOT/Sources/LCUpdaterDownloadURLPolicy.m" \
-  "$ROOT/Tests/LCUpdaterDownloadURLPolicyTests.m" \
-  -o "$DOWNLOAD_URL_POLICY_OUT"
-
-"$DOWNLOAD_URL_POLICY_OUT"
-
-ARCHIVE_PROVENANCE_OUT="${TMPDIR:-/tmp}/lcappupdater-archive-provenance-tests"
-
-xcrun clang \
-  -fobjc-arc \
-  -framework Foundation \
-  -I "$ROOT/Sources" \
-  "$ROOT/Sources/LCUpdaterDownloadURLPolicy.m" \
-  "$ROOT/Sources/LCUpdaterArchivePolicy.m" \
-  "$ROOT/Sources/LCUpdaterArchiveProvenance.m" \
-  "$ROOT/Sources/LCUpdaterArchiveStore.m" \
-  "$ROOT/Tests/LCUpdaterArchiveProvenanceTests.m" \
-  -o "$ARCHIVE_PROVENANCE_OUT"
-
-"$ARCHIVE_PROVENANCE_OUT"
-
-TARGET_POLICY_OUT="${TMPDIR:-/tmp}/lcappupdater-target-policy-tests"
-
-xcrun clang \
-  -fobjc-arc \
-  -framework Foundation \
-  -I "$ROOT/Sources" \
-  "$ROOT/Sources/LCUpdaterVersionOrder.m" \
-  "$ROOT/Sources/LCUpdaterDownloadURLPolicy.m" \
-  "$ROOT/Sources/LCUpdaterArchivePolicy.m" \
-  "$ROOT/Sources/LCUpdaterArchiveProvenance.m" \
-  "$ROOT/Sources/LCUpdaterTargetPolicy.m" \
-  "$ROOT/Tests/LCUpdaterTargetPolicyTests.m" \
-  -o "$TARGET_POLICY_OUT"
-
-"$TARGET_POLICY_OUT"
-
-PRESENTATION_POLICY_OUT="${TMPDIR:-/tmp}/lcappupdater-presentation-policy-tests"
-
-xcrun clang \
-  -fobjc-arc \
-  -framework Foundation \
-  -I "$ROOT/Sources" \
-  "$ROOT/Sources/LCUpdaterPresentationPolicy.m" \
-  "$ROOT/Tests/LCUpdaterPresentationPolicyTests.m" \
-  -o "$PRESENTATION_POLICY_OUT"
-
-"$PRESENTATION_POLICY_OUT"
-
-BADGE_POLICY_OUT="${TMPDIR:-/tmp}/lcappupdater-badge-policy-tests"
-
-xcrun clang \
-  -fobjc-arc \
-  -framework Foundation \
-  -I "$ROOT/Sources" \
-  "$ROOT/Sources/LCUpdaterBadgePolicy.m" \
-  "$ROOT/Tests/LCUpdaterBadgePolicyTests.m" \
-  -o "$BADGE_POLICY_OUT"
-
-"$BADGE_POLICY_OUT"
-
-HIT_POLICY_OUT="${TMPDIR:-/tmp}/lcappupdater-hit-policy-tests"
-
-xcrun clang \
-  -fobjc-arc \
-  -framework Foundation \
-  -framework CoreGraphics \
-  -I "$ROOT/Sources" \
-  "$ROOT/Sources/LCUpdaterHitPolicy.m" \
-  "$ROOT/Tests/LCUpdaterHitPolicyTests.m" \
-  -o "$HIT_POLICY_OUT"
-
-"$HIT_POLICY_OUT"
-
-COLLAPSE_POLICY_OUT="${TMPDIR:-/tmp}/lcappupdater-collapse-policy-tests"
-
-xcrun clang \
-  -fobjc-arc \
-  -framework Foundation \
-  -framework CoreGraphics \
-  -I "$ROOT/Sources" \
-  "$ROOT/Sources/LCUpdaterCollapsePolicy.m" \
-  "$ROOT/Tests/LCUpdaterCollapsePolicyTests.m" \
-  -o "$COLLAPSE_POLICY_OUT"
-
-"$COLLAPSE_POLICY_OUT"
-
-BATCH_POLICY_OUT="${TMPDIR:-/tmp}/lcappupdater-batch-policy-tests"
-
-xcrun clang \
-  -fobjc-arc \
-  -framework Foundation \
-  -I "$ROOT/Sources" \
-  "$ROOT/Sources/LCUpdaterVersionOrder.m" \
-  "$ROOT/Sources/LCUpdaterBatchPolicy.m" \
-  "$ROOT/Tests/LCUpdaterBatchPolicyTests.m" \
-  -o "$BATCH_POLICY_OUT"
-
-"$BATCH_POLICY_OUT"
-
-xcrun clang -fobjc-arc -framework Foundation -I "$ROOT/Sources" \
-  "$ROOT/Sources/LCUpdaterSourceDecode.m" "$ROOT/Sources/LCUpdaterBundledKeystream.m" "$ROOT/Sources/LCUpdaterLocalization.m" \
-  "$ROOT/Tests/LCUpdaterSourceDecodeTests.m" -o "${TMPDIR:-/tmp}/lcappupdater-decode-tests"
-"${TMPDIR:-/tmp}/lcappupdater-decode-tests"
-
-AUTO_CHECK_OUT="${TMPDIR:-/tmp}/lcappupdater-auto-check-policy-tests"
-
-xcrun clang \
-  -fobjc-arc \
-  -framework Foundation \
-  -I "$ROOT/Sources" \
-  "$ROOT/Sources/LCUpdaterAutoCheckPolicy.m" \
-  "$ROOT/Tests/LCUpdaterAutoCheckPolicyTests.m" \
-  -o "$AUTO_CHECK_OUT"
-
-"$AUTO_CHECK_OUT"
-
-GITHUB_SEARCH_OUT="${TMPDIR:-/tmp}/lcappupdater-github-search-tests"
-
-xcrun clang \
-  -fobjc-arc \
-  -framework Foundation \
-  -I "$ROOT/Sources" \
-  "$ROOT/Sources/LCUpdaterGitHubSearchPolicy.m" \
-  "$ROOT/Tests/LCUpdaterGitHubSearchPolicyTests.m" \
-  -o "$GITHUB_SEARCH_OUT"
-
-"$GITHUB_SEARCH_OUT"
-
-TRANSLATION_OUT="${TMPDIR:-/tmp}/lcappupdater-translation-tests"
-
-xcrun clang \
-  -fobjc-arc \
-  -framework Foundation \
-  -framework Security \
-  -I "$ROOT/Sources" \
-  "$ROOT/Sources/LCUpdaterTranslation.m" "$ROOT/Sources/LCUpdaterLocalization.m" \
-  "$ROOT/Tests/LCUpdaterTranslationTests.m" \
-  -o "$TRANSLATION_OUT"
-
-"$TRANSLATION_OUT"
-
-UNLOCK_POLICY_OUT="${TMPDIR:-/tmp}/lcappupdater-unlock-policy-tests"
-
-xcrun clang \
-  -fobjc-arc \
-  -framework Foundation \
-  -I "$ROOT/Sources" \
-  "$ROOT/Sources/LCUpdaterUnlockPolicy.m" \
-  "$ROOT/Tests/LCUpdaterUnlockPolicyTests.m" \
-  -o "$UNLOCK_POLICY_OUT"
-
-"$UNLOCK_POLICY_OUT"
-
-SPEED_IPA_OUT="${TMPDIR:-/tmp}/lcappupdater-speed-ipa-tests"
-xcrun clang -fobjc-arc -framework Foundation -I "$ROOT/Sources" \
-  "$ROOT/Sources/LCUpdaterDownloadSpeedPolicy.m" "$ROOT/Sources/LCUpdaterIPAInfo.m" \
-  "$ROOT/Tests/LCUpdaterSpeedIPAInfoTests.m" -lz -o "$SPEED_IPA_OUT"
-"$SPEED_IPA_OUT"
-
-REPO_IMPORT_OUT="${TMPDIR:-/tmp}/lcappupdater-repo-import-policy-tests"
-xcrun clang -fobjc-arc -framework Foundation -I "$ROOT/Sources" \
-  "$ROOT/Sources/LCUpdaterRepoImportPolicy.m" \
-  "$ROOT/Tests/LCUpdaterRepoImportPolicyTests.m" -o "$REPO_IMPORT_OUT"
-"$REPO_IMPORT_OUT"
-
-LOCALIZATION_OUT="${TMPDIR:-/tmp}/lcappupdater-localization-tests"
-xcrun clang -fobjc-arc -framework Foundation -I "$ROOT/Sources" \
-  "$ROOT/Sources/LCUpdaterLocalization.m" \
-  "$ROOT/Tests/LCUpdaterLocalizationTests.m" -o "$LOCALIZATION_OUT"
-"$LOCALIZATION_OUT"
-
-FALLBACK_POLICY_OUT="${TMPDIR:-/tmp}/lcappupdater-fallback-policy-tests"
-xcrun clang -fobjc-arc -framework Foundation -I "$ROOT/Sources" \
-  "$ROOT/Sources/LCUpdaterFallbackPolicy.m" \
-  "$ROOT/Tests/LCUpdaterFallbackPolicyTests.m" -o "$FALLBACK_POLICY_OUT"
-"$FALLBACK_POLICY_OUT"
-
-ROLLBACK_POLICY_OUT="${TMPDIR:-/tmp}/lcappupdater-rollback-policy-tests"
-xcrun clang -fobjc-arc -framework Foundation -I "$ROOT/Sources" \
-  "$ROOT/Sources/LCUpdaterVersionOrder.m" \
-  "$ROOT/Sources/LCUpdaterArchivePolicy.m" \
-  "$ROOT/Sources/LCUpdaterRollbackPolicy.m" \
-  "$ROOT/Tests/LCUpdaterRollbackPolicyTests.m" -o "$ROLLBACK_POLICY_OUT"
-"$ROLLBACK_POLICY_OUT"
-
-CHANGELOG_HIGHLIGHT_OUT="${TMPDIR:-/tmp}/lcappupdater-changelog-highlight-policy-tests"
-xcrun clang -fobjc-arc -framework Foundation -I "$ROOT/Sources" \
-  "$ROOT/Sources/LCUpdaterChangelogHighlightPolicy.m" \
-  "$ROOT/Tests/LCUpdaterChangelogHighlightPolicyTests.m" \
-  -o "$CHANGELOG_HIGHLIGHT_OUT"
-"$CHANGELOG_HIGHLIGHT_OUT"
-
-DIAGNOSTICS_POLICY_OUT="${TMPDIR:-/tmp}/lcappupdater-diagnostics-policy-tests"
-xcrun clang -fobjc-arc -framework Foundation -I "$ROOT/Sources" \
-  "$ROOT/Sources/LCUpdaterDiagnosticsPolicy.m" \
-  "$ROOT/Tests/LCUpdaterDiagnosticsPolicyTests.m" \
-  -o "$DIAGNOSTICS_POLICY_OUT"
-"$DIAGNOSTICS_POLICY_OUT"
-
-STORAGE_POLICY_OUT="${TMPDIR:-/tmp}/lcappupdater-storage-policy-tests"
-xcrun clang -fobjc-arc -framework Foundation -I "$ROOT/Sources" \
-  "$ROOT/Sources/LCUpdaterStoragePolicy.m" \
-  "$ROOT/Tests/LCUpdaterStoragePolicyTests.m" \
-  -o "$STORAGE_POLICY_OUT"
-"$STORAGE_POLICY_OUT"
-
-FOLLOW_POLICY_OUT="${TMPDIR:-/tmp}/lcappupdater-follow-policy-tests"
-xcrun clang -fobjc-arc -framework Foundation -I "$ROOT/Sources" \
-  "$ROOT/Sources/LCUpdaterFollowPolicy.m" \
-  "$ROOT/Sources/LCUpdaterVersionOrder.m" \
-  "$ROOT/Tests/LCUpdaterFollowPolicyTests.m" \
-  -o "$FOLLOW_POLICY_OUT"
-
-RING_POLICY_OUT="${TMPDIR:-/tmp}/lcappupdater-ring-policy-tests"
-xcrun clang -fobjc-arc -framework Foundation -framework CoreGraphics -I "$ROOT/Sources" \
-  "$ROOT/Sources/LCUpdaterRingPolicy.m" \
-  "$ROOT/Tests/LCUpdaterRingPolicyTests.m" \
-  -o "$RING_POLICY_OUT"
-"$RING_POLICY_OUT"
-"$FOLLOW_POLICY_OUT"
-
-RANGE_DOWNLOAD_OUT="${TMPDIR:-/tmp}/lcappupdater-range-download-policy-tests"
-xcrun clang -fobjc-arc -framework Foundation -I "$ROOT/Sources" \
-  "$ROOT/Sources/LCUpdaterRangeDownloadPolicy.m" \
-  "$ROOT/Tests/LCUpdaterRangeDownloadPolicyTests.m" \
-  -o "$RANGE_DOWNLOAD_OUT"
-"$RANGE_DOWNLOAD_OUT"
-
-BG_OUT="${TMPDIR:-/tmp}/lcappupdater-background-download-tests"
-xcrun clang -fobjc-arc -framework Foundation -I "$ROOT/Sources" \
-  "$ROOT/Sources/LCUpdaterBackgroundDownloadPolicy.m" \
-  "$ROOT/Tests/LCUpdaterBackgroundDownloadPolicyTests.m" -o "$BG_OUT"
-"$BG_OUT"
-
-TWEAK_CONFLICT_OUT="${TMPDIR:-/tmp}/lcappupdater-tweak-conflict-policy-tests"
-xcrun clang -fobjc-arc -framework Foundation -I "$ROOT/Sources" \
-  "$ROOT/Sources/LCUpdaterTweakConflictPolicy.m" \
-  "$ROOT/Tests/LCUpdaterTweakConflictPolicyTests.m" \
-  -o "$TWEAK_CONFLICT_OUT"
-"$TWEAK_CONFLICT_OUT"
-
-SWIPE_SWITCH_OUT="${TMPDIR:-/tmp}/lcappupdater-swipe-switch-policy-tests"
-xcrun clang -fobjc-arc -framework Foundation -I "$ROOT/Sources" \
-  "$ROOT/Sources/LCUpdaterSwipeSwitchPolicy.m" \
-  "$ROOT/Tests/LCUpdaterSwipeSwitchPolicyTests.m" \
-  -o "$SWIPE_SWITCH_OUT"
-"$SWIPE_SWITCH_OUT"
+CURRENT="startup"
+TMP="$(mktemp -d "${TMPDIR:-/tmp}/lcappupdater-tests.XXXXXX")"
+cleanup() {
+  rc=$?
+  rm -rf "$TMP"
+  if [ "$rc" -ne 0 ]; then
+    if [ "${GITHUB_ACTIONS:-}" = "true" ]; then
+      echo "::error::run_tests failed at: $CURRENT (exit $rc)"
+    else
+      echo "error: run_tests failed at: $CURRENT (exit $rc)" >&2
+    fi
+  fi
+  exit "$rc"
+}
+trap cleanup EXIT
+
+# run_test <name> <extra clang flags or ""> <source/test files relative to repo...>
+run_test() {
+  CURRENT="$1"; flags="$2"; shift 2
+  out="$TMP/$CURRENT"
+  # Prefix each file with $ROOT via positional rotation (paths may contain spaces).
+  count=$#
+  while [ "$count" -gt 0 ]; do set -- "$@" "$ROOT/$1"; shift; count=$((count - 1)); done
+  # D10: no unquoted $flags expansion; whitelist known flag sets.
+  case "$flags" in
+    "") set -- -framework Foundation "$@" ;;
+    "-framework CoreGraphics") set -- -framework Foundation -framework CoreGraphics "$@" ;;
+    "-framework Security") set -- -framework Foundation -framework Security "$@" ;;
+    "-lz") set -- -framework Foundation -lz "$@" ;;
+    *) echo "unknown test flags: $flags" >&2; exit 1 ;;
+  esac
+  xcrun clang -Wall -Wextra -Werror -fobjc-arc -I "$ROOT/Sources" "$@" -o "$out"
+  CURRENT="$CURRENT run"
+  "$out"
+}
+
+# D11: policy tests must stay Foundation-only (no UIKit imports).
+if grep -lE "#import <UIKit|@import UIKit" "$ROOT"/Tests/*.m >/dev/null 2>&1; then
+  echo "UIKit import in host tests" >&2; exit 1
+fi
+run_test LCUpdaterDeb "-lz" Sources/LCUpdaterDeb.m Sources/LCUpdaterLocalization.m Tests/LCUpdaterDebTests.m
+run_test LCUpdaterMachO "" Sources/LCUpdaterMachO.m Tests/LCUpdaterMachOTests.m
+run_test LCUpdaterReleaseSelection "" Sources/LCUpdaterVersionOrder.m Sources/LCUpdaterReleaseSelection.m Tests/LCUpdaterReleaseSelectionTests.m
+run_test LCUpdaterArchivePolicy "" Sources/LCUpdaterVersionOrder.m Sources/LCUpdaterArchivePolicy.m Tests/LCUpdaterArchivePolicyTests.m
+run_test LCUpdaterDisplayPolicy "" Sources/LCUpdaterDisplayPolicy.m Tests/LCUpdaterDisplayPolicyTests.m
+run_test LCUpdaterTweakState "" Sources/LCUpdaterTweakState.m Tests/LCUpdaterTweakStateTests.m
+run_test LCUpdaterBrowsePolicy "" Sources/LCUpdaterBrowsePolicy.m Tests/LCUpdaterBrowsePolicyTests.m
+run_test LCUpdaterDownloadURLPolicy "" Sources/LCUpdaterDownloadURLPolicy.m Tests/LCUpdaterDownloadURLPolicyTests.m
+run_test LCUpdaterArchiveProvenance "" Sources/LCUpdaterDownloadURLPolicy.m Sources/LCUpdaterVersionOrder.m Sources/LCUpdaterArchivePolicy.m Sources/LCUpdaterArchiveProvenance.m Sources/LCUpdaterArchiveStore.m Sources/LCUpdaterFileHashPolicy.m Tests/LCUpdaterArchiveProvenanceTests.m
+run_test LCUpdaterTargetPolicy "" Sources/LCUpdaterVersionOrder.m Sources/LCUpdaterDownloadURLPolicy.m Sources/LCUpdaterArchivePolicy.m Sources/LCUpdaterArchiveProvenance.m Sources/LCUpdaterReleaseAliasPolicy.m Sources/LCUpdaterTargetPolicy.m Tests/LCUpdaterTargetPolicyTests.m
+run_test LCUpdaterReleaseAliasPolicy "" Sources/LCUpdaterReleaseAliasPolicy.m Tests/LCUpdaterReleaseAliasPolicyTests.m
+run_test LCUpdaterPresentationPolicy "" Sources/LCUpdaterPresentationPolicy.m Tests/LCUpdaterPresentationPolicyTests.m
+run_test LCUpdaterBadgePolicy "" Sources/LCUpdaterBadgePolicy.m Tests/LCUpdaterBadgePolicyTests.m
+run_test LCUpdaterHitPolicy "-framework CoreGraphics" Sources/LCUpdaterHitPolicy.m Tests/LCUpdaterHitPolicyTests.m
+run_test LCUpdaterCollapsePolicy "-framework CoreGraphics" Sources/LCUpdaterCollapsePolicy.m Tests/LCUpdaterCollapsePolicyTests.m
+run_test LCUpdaterBatchPolicy "" Sources/LCUpdaterVersionOrder.m Sources/LCUpdaterBatchPolicy.m Tests/LCUpdaterBatchPolicyTests.m
+run_test LCUpdaterSourceDecode "" Sources/LCUpdaterSourceDecode.m Sources/LCUpdaterBundledKeystream.m Sources/LCUpdaterLocalization.m Tests/LCUpdaterSourceDecodeTests.m
+run_test LCUpdaterAutoCheckPolicy "" Sources/LCUpdaterAutoCheckPolicy.m Tests/LCUpdaterAutoCheckPolicyTests.m
+run_test LCUpdaterGitHubSearchPolicy "" Sources/LCUpdaterGitHubSearchPolicy.m Tests/LCUpdaterGitHubSearchPolicyTests.m
+run_test LCUpdaterTranslation "-framework Security" Sources/LCUpdaterTranslation.m Sources/LCUpdaterLocalization.m Tests/LCUpdaterLogStub.m Tests/LCUpdaterTranslationTests.m
+run_test LCUpdaterUnlockPolicy "" Sources/LCUpdaterUnlockPolicy.m Tests/LCUpdaterUnlockPolicyTests.m
+run_test LCUpdaterSpeedIPAInfo "-lz" Sources/LCUpdaterDownloadSpeedPolicy.m Sources/LCUpdaterVersionOrder.m Sources/LCUpdaterIPAInfo.m Tests/LCUpdaterSpeedIPAInfoTests.m
+run_test LCUpdaterRepoImportPolicy "" Sources/LCUpdaterRepoImportPolicy.m Tests/LCUpdaterRepoImportPolicyTests.m
+run_test LCUpdaterLocalization "" Sources/LCUpdaterLocalization.m Tests/LCUpdaterLocalizationTests.m
+run_test LCUpdaterFallbackPolicy "" Sources/LCUpdaterFallbackPolicy.m Tests/LCUpdaterFallbackPolicyTests.m
+run_test LCUpdaterRollbackPolicy "" Sources/LCUpdaterVersionOrder.m Sources/LCUpdaterArchivePolicy.m Sources/LCUpdaterRollbackPolicy.m Tests/LCUpdaterRollbackPolicyTests.m
+run_test LCUpdaterChangelogHighlightPolicy "" Sources/LCUpdaterChangelogHighlightPolicy.m Tests/LCUpdaterChangelogHighlightPolicyTests.m
+run_test LCUpdaterDiagnosticsPolicy "" Sources/LCUpdaterDiagnosticsPolicy.m Tests/LCUpdaterDiagnosticsPolicyTests.m
+run_test LCUpdaterStoragePolicy "" Sources/LCUpdaterStoragePolicy.m Tests/LCUpdaterStoragePolicyTests.m
+run_test LCUpdaterFollowPolicy "" Sources/LCUpdaterFollowPolicy.m Sources/LCUpdaterVersionOrder.m Tests/LCUpdaterFollowPolicyTests.m
+run_test LCUpdaterRingPolicy "-framework CoreGraphics" Sources/LCUpdaterRingPolicy.m Tests/LCUpdaterRingPolicyTests.m
+run_test LCUpdaterRangeDownloadPolicy "" Sources/LCUpdaterRangeDownloadPolicy.m Tests/LCUpdaterRangeDownloadPolicyTests.m
+run_test LCUpdaterBackgroundDownloadPolicy "" Sources/LCUpdaterBackgroundDownloadPolicy.m Tests/LCUpdaterBackgroundDownloadPolicyTests.m
+run_test LCUpdaterTweakConflictPolicy "" Sources/LCUpdaterTweakConflictPolicy.m Tests/LCUpdaterTweakConflictPolicyTests.m
+run_test LCUpdaterSwipeSwitchPolicy "" Sources/LCUpdaterSwipeSwitchPolicy.m Tests/LCUpdaterSwipeSwitchPolicyTests.m
+run_test LCUpdaterLogPolicy "" Sources/LCUpdaterLogPolicy.m Tests/LCUpdaterLogPolicyTests.m
+run_test LCUpdaterSafeValuePolicy "" Sources/LCUpdaterSafeValuePolicy.m Tests/LCUpdaterSafeValuePolicyTests.m
+run_test LCUpdaterSelfUpdatePolicy "" Sources/LCUpdaterSafeValuePolicy.m Sources/LCUpdaterVersionOrder.m Sources/LCUpdaterSelfUpdatePolicy.m Tests/LCUpdaterSelfUpdatePolicyTests.m
+run_test LCUpdaterTokenPolicy "" Sources/LCUpdaterTokenPolicy.m Tests/LCUpdaterTokenPolicyTests.m
+run_test LCUpdaterStorage "" Sources/LCUpdaterUserDefaultsStorage.m Tests/LCUpdaterStorageTests.m
+run_test LCUpdaterFileHashPolicy "" Sources/LCUpdaterFileHashPolicy.m Tests/LCUpdaterFileHashPolicyTests.m
