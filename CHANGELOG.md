@@ -8,6 +8,14 @@ Chinese, kept in the language they were originally written in.
 
 ## Unreleased
 
+- **Next** — EN: Structural debt batch 5. Archive prune /
+  delete / storage cleanup split from LCUpdaterAppDownloads.m
+  into LCUpdaterAppDownloadsPrune.m (category, 1,017 lines)
+  with LCUpdaterAppDownloadsInternal.h carrying the shared
+  class extension and helper declarations; pure move, method
+  list verified identical, ivar access via properties in the
+  category.
+
 - **Next** — EN: Structural debt batch 4. Onboarding,
   confirm-install card and download-then-install flow split
   from LCUpdaterUI.m into LCUpdaterUIConfirm.m (1,103 lines,
