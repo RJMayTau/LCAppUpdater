@@ -7785,7 +7785,6 @@ UIView *LCMakeAppSummaryHeader(CGFloat width,
         [icon.widthAnchor constraintEqualToConstant:kAppIconSize],
         [icon.heightAnchor constraintEqualToConstant:kAppIconSize],
         [icon.leadingAnchor constraintEqualToAnchor:card.leadingAnchor constant:kCellMargin],
-        [icon.topAnchor constraintEqualToAnchor:card.topAnchor constant:kCellPaddingY],
         [text.leadingAnchor constraintEqualToAnchor:icon.trailingAnchor constant:kIconTextGap],
         [text.trailingAnchor constraintEqualToAnchor:card.trailingAnchor constant:-kCellMargin],
         [text.topAnchor constraintEqualToAnchor:card.topAnchor constant:kCellPaddingY],
@@ -7809,14 +7808,25 @@ UIView *LCMakeAppSummaryHeader(CGFloat width,
             above = button;
         }
         [constraints addObject:
+            [icon.topAnchor constraintEqualToAnchor:card.topAnchor constant:kCellPaddingY]];
+        [constraints addObject:
             [headerButtons.firstObject.topAnchor constraintGreaterThanOrEqualToAnchor:icon.bottomAnchor constant:12]];
         [constraints addObject:
             [above.bottomAnchor constraintEqualToAnchor:card.bottomAnchor constant:-kCellPaddingY]];
     } else {
+        // No buttons (Installed Manage): icon top == 12 AND
+        // centerY == card center together lock the card at
+        // 72pt (48 icon + 2x12), so a taller text stack was
+        // compressed/clipped (Installed-version line squeezed
+        // on device). Center the icon with a top floor instead
+        // (same pattern as the tweak Manage header): the card
+        // grows with the stack's intrinsic height.
         [constraints addObject:
             [text.bottomAnchor constraintEqualToAnchor:card.bottomAnchor constant:-kCellPaddingY]];
         [constraints addObject:
             [icon.centerYAnchor constraintEqualToAnchor:card.centerYAnchor]];
+        [constraints addObject:
+            [icon.topAnchor constraintGreaterThanOrEqualToAnchor:card.topAnchor constant:kCellPaddingY]];
     }
     [NSLayoutConstraint activateConstraints:constraints];
     return wrap;

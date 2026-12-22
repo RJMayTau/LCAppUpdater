@@ -944,6 +944,7 @@ UIView *LCUpdaterMakeSelfUpdateBanner(UIViewController *host, CGFloat width) {
     [NSLayoutConstraint activateConstraints:@[
         [icon.leadingAnchor constraintEqualToAnchor:card.leadingAnchor constant:kCellMargin],
         [icon.centerYAnchor constraintEqualToAnchor:card.centerYAnchor],
+        [icon.topAnchor constraintGreaterThanOrEqualToAnchor:card.topAnchor constant:kCellPaddingY],
         [icon.widthAnchor constraintEqualToConstant:kAppIconSize],
         [icon.heightAnchor constraintEqualToConstant:kAppIconSize],
         [title.leadingAnchor constraintEqualToAnchor:icon.trailingAnchor constant:kIconTextGap],

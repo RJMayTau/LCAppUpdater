@@ -859,6 +859,10 @@ void LCUpdaterPushChoiceWhenFree(UIViewController *host,
     NSMutableArray<NSLayoutConstraint *> *constraints = [NSMutableArray arrayWithArray:@[
         [icon.leadingAnchor constraintEqualToAnchor:card.leadingAnchor constant:kCellMargin],
         [icon.centerYAnchor constraintEqualToAnchor:card.centerYAnchor],
+        // Top floor with centerY: card can never shrink below
+        // icon + 2x10 and clip the text stack (Manage header
+        // squeeze pattern); no change at current heights.
+        [icon.topAnchor constraintGreaterThanOrEqualToAnchor:card.topAnchor constant:10],
         [icon.widthAnchor constraintEqualToConstant:50],
         [icon.heightAnchor constraintEqualToConstant:50],
         [text.leadingAnchor constraintEqualToAnchor:icon.trailingAnchor constant:kIconTextGap],

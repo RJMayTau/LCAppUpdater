@@ -8,6 +8,20 @@ Chinese, kept in the language they were originally written in.
 
 ## Unreleased
 
+- **Next** — EN: Installed Manage header no longer squeezes
+  its text lines. Without header buttons the icon was pinned
+  top == 12 and centerY == card center at once, locking the
+  card at 72pt and compressing the taller label stack (the
+  Installed-version line clipped on device); the icon is now
+  centered with a top floor so the card grows with the text.
+  Same guard added to the Settings header and self-update
+  banner; detail headers with buttons are unchanged.
+- **Next**：已安装 Manage 头部不再挤压文字行。无按钮时图标
+  同时被 top=12 和垂直居中锁死，卡片高度固定 72pt，更高的
+  文字栈被压缩（已安装版本行真机被裁）；现图标居中加顶部
+  下限，卡片随文字高度生长。设置页头部与自更新横幅同加
+  保护；带按钮的详情头部不变。
+
 - **Next** — EN: Settings row icons no longer hug the card's
   left edge. The compact-row styling disabled superview margin
   inheritance and only set vertical margins, leaving the
