@@ -966,6 +966,10 @@ static NSArray<NSDictionary *> *LCUpdaterDylibAssetsInReleaseJSON(NSDictionary *
             // short delay instead of suppressing automatic checks
             // for the full Settings interval.
             LCUpdaterAutoCheckMarkFailed(LCUpdaterAutoCheckLegSelfUpdate);
+            if (err) {
+                LCUpdaterLog(@"Plugin update check failed: %@",
+                             err.localizedDescription);
+            }
         }
         [self->_stateLock unlock];
         NSArray *blocks = [self->_pending copy];

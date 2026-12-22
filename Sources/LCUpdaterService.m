@@ -3427,7 +3427,7 @@ static NSString *LCUpdaterSourceKeyForBinding(NSDictionary *binding) {
     NSData *decoded = nil;
     LCUpdaterSourceDecodeResult result =
         LCUpdaterDecodeSourceData(cached, url, LCUpdaterBundledKeystream(),
-                                  &decoded, nil, nil);
+                                  &decoded, nil, nil, nil);
     if (result != LCUpdaterSourceDecodePlaintext &&
         result != LCUpdaterSourceDecodeDecrypted) {
         return nil;
@@ -3516,7 +3516,8 @@ static NSString *LCUpdaterSourceKeyForBinding(NSDictionary *binding) {
     BOOL decodedOK = NO;
     for (int attempt = 0; attempt < 3 && data.length; attempt++) {
         NSData *decoded = nil; NSURL *refetch = nil; NSString *decodeError = nil;
-        LCUpdaterSourceDecodeResult result = LCUpdaterDecodeSourceData(data, currentURL, LCUpdaterBundledKeystream(), &decoded, &refetch, &decodeError);
+        NSArray *decodeErrorArguments = nil;
+        LCUpdaterSourceDecodeResult result = LCUpdaterDecodeSourceData(data, currentURL, LCUpdaterBundledKeystream(), &decoded, &refetch, &decodeError, &decodeErrorArguments);
         if (result == LCUpdaterSourceDecodeYSignRefetch) {
             if (fromCache || !refetch) {
                 // A cached wrapper is not usable: there is nothing to
@@ -3586,7 +3587,7 @@ static NSString *LCUpdaterSourceKeyForBinding(NSDictionary *binding) {
             decodeFailure = [self errorWithCode:3
                 messageKey:decodeError.length ? decodeError
                                               : @"Unable to decode this source."
-                 arguments:nil];
+                 arguments:decodeErrorArguments];
             break;
         }
         rawDataForCache = fromCache ? nil : data;
@@ -4998,6 +4999,13 @@ static NSString *LCUpdaterSourceKeyForBinding(NSDictionary *binding) {
     }
     NSDictionary *json = LCSafeDictionary(
         [NSJSONSerialization JSONObjectWithData:data options:0 error:nil]);
+    if (!json) {
+        if (error) {
+            *error = [self errorWithCode:3
+                                 message:LCLocalized(@"Unable to parse GitHub search results.")];
+        }
+        return nil;
+    }
     NSMutableArray<LCUpdaterGitHubCandidate *> *candidates = [NSMutableArray array];
     for (id item in LCSafeArray(json[@"items"]) ?: @[]) {
         LCUpdaterGitHubCandidate *candidate =

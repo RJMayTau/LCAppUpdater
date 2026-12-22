@@ -572,7 +572,12 @@ void LCUpdaterPresentResultAttempt(UIViewController *host,
                                           NSUInteger attempt,
                                           void (^onPresented)(void),
                                           void (^onDrop)(void)) {
-    if (!result || result.presentingViewController) {
+    if (!result) {
+        if (onDrop) { onDrop(); }
+        return;
+    }
+    if (result.presentingViewController) {
+        if (onPresented) { onPresented(); }
         return;
     }
     UIViewController *presenter = LCUpdaterPresentableHost(host) ?:
@@ -1495,26 +1500,6 @@ BOOL LCUpdaterHostTitleIsTweaks(NSString *title) {
     return LCUpdaterHostTitleMatches(title, @"lc.tabView.tweaks", @"Tweaks");
 }
 
-NSString *LCUpdaterFirstNonEmptyString(NSString *first, NSString *second) {
-    return first.length > 0 ? first : second;
-}
-
-UITabBarController *LCUpdaterFindHostTabBarController(UIViewController *controller) {
-    if (!controller) {
-        return nil;
-    }
-    if ([controller isKindOfClass:[UITabBarController class]]) {
-        return (UITabBarController *)controller;
-    }
-    for (UIViewController *child in controller.childViewControllers) {
-        UITabBarController *found = LCUpdaterFindHostTabBarController(child);
-        if (found) {
-            return found;
-        }
-    }
-    return nil;
-}
-
 UIViewController *LCUpdaterFindSelectedHostingController(UIViewController *controller,
                                                                  BOOL *outPushedDetail) {
     if (!controller) {
@@ -1566,15 +1551,6 @@ UIViewController *LCUpdaterFindSelectedHostingController(UIViewController *contr
         }
     }
     return nil;
-}
-
-BOOL LCUpdaterControllerHasPresentedModal(UIViewController *controller) {
-    for (UIViewController *current = controller; current; current = current.parentViewController) {
-        if (current.presentedViewController) {
-            return YES;
-        }
-    }
-    return NO;
 }
 
 /// Native-tab embedded root pages: segmented switcher already
@@ -2348,7 +2324,7 @@ static NSAttributedString *LCMarkdownAttributedString(NSString *notes, CGFloat m
     return [out copy];
 }
 
-static NSAttributedString *LCNotesAttributedStringUncached(NSString *notes) {
+static NSAttributedString *LCNotesAttributedStringUncached(NSString *notes, BOOL markdown) {
     // Full notes: the row collapses to 3 lines with Expand, so
     // the text itself must not be pre-truncated (a 480-char cap
     // made expanded/translated notes incomplete). Generous cap
@@ -2358,7 +2334,7 @@ static NSAttributedString *LCNotesAttributedStringUncached(NSString *notes) {
     if (text.length == 0) {
         return nil;
     }
-    NSAttributedString *parsed = LCMarkdownAttributedString(text, 14.0, [UIColor labelColor], YES);
+    NSAttributedString *parsed = LCMarkdownAttributedString(text, 14.0, [UIColor labelColor], markdown);
     if (parsed) {
         return parsed;
     }
@@ -2378,7 +2354,7 @@ static NSAttributedString *LCNotesAttributedStringUncached(NSString *notes) {
 NSAttributedString *LCNotesAttributedString(NSString *notes) {
     if (!notes.length ||
         notes.length > LCUpdaterChangelogHighlightMaxLength) {
-        return LCNotesAttributedStringUncached(notes);
+        return LCNotesAttributedStringUncached(notes, YES);
     }
     static NSCache<NSString *, NSAttributedString *> *cache;
     static dispatch_once_t once;
@@ -2395,7 +2371,7 @@ NSAttributedString *LCNotesAttributedString(NSString *notes) {
         return cached;
     }
     NSAttributedString *rendered =
-        LCNotesAttributedStringUncached(notes);
+        LCNotesAttributedStringUncached(notes, YES);
     if (rendered) {
         [cache setObject:rendered forKey:key];
     }
@@ -2408,23 +2384,7 @@ NSAttributedString *LCNotesAttributedString(NSString *notes) {
 // the cell's own 14pt primary styling. The generous cap is only a safety
 // valve against pathological source metadata.
 NSAttributedString *LCDescriptionAttributedString(NSString *description) {
-    NSString *text = LCUpdaterBoundedTextPrefix(description, 30000, 20000, @"…", NULL);
-    text = [text stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
-    if (text.length == 0) {
-        return nil;
-    }
-    NSAttributedString *parsed = LCMarkdownAttributedString(text, 14.0, [UIColor labelColor], NO);
-    if (parsed) {
-        return parsed;
-    }
-    NSMutableParagraphStyle *style = [[NSMutableParagraphStyle alloc] init];
-    style.lineSpacing = 3.0;
-    style.lineBreakMode = NSLineBreakByWordWrapping;
-    return [[NSAttributedString alloc] initWithString:text attributes:@{
-        NSFontAttributeName: LCScaledFont(14, UIFontWeightRegular),
-        NSForegroundColorAttributeName: [UIColor labelColor],
-        NSParagraphStyleAttributeName: style
-    }];
+    return LCNotesAttributedStringUncached(description, NO);
 }
 
 @interface LCUpdaterActionButton : UIButton
@@ -4151,7 +4111,6 @@ void LCUpdaterConfirmEnableDespiteConflicts(
     double _manualSpeed; NSTimeInterval _manualSampleTime; int64_t _manualSampleBytes;
     int64_t _manualExpected;
     NSString *_manualStatus;
-    UIButton *_pauseButton;
 }
 - (BOOL)userDismissed { return _userDismissed; }
 - (BOOL)backgrounded { return _backgrounded; }
@@ -4260,8 +4219,7 @@ void LCUpdaterConfirmEnableDespiteConflicts(
     header.translatesAutoresizingMaskIntoConstraints = NO;
 
     UIButton *pause = [UIButton buttonWithType:UIButtonTypeSystem];
-    _pauseButton = pause;
-    pause.hidden = !self.showsPause && !self.download;
+    pause.hidden = !self.download;
     pause.translatesAutoresizingMaskIntoConstraints = NO;
     UIButtonConfiguration *pauseConfig = [UIButtonConfiguration grayButtonConfiguration];
     pauseConfig.cornerStyle = UIButtonConfigurationCornerStyleFixed;

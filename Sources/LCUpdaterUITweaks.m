@@ -887,9 +887,14 @@ static UIContextMenuConfiguration *LCUpdaterTweakSourceCopyMenu(LCUpdaterTweakSo
                 failed++; // install/rollback/sign in flight on this file
                 continue;
             }
-            if ([[LCUpdaterTweakManager sharedManager] setItem:item enabled:enabled error:nil]) {
+            NSError *itemError = nil;
+            if ([[LCUpdaterTweakManager sharedManager] setItem:item enabled:enabled error:&itemError]) {
                 [changedItems addObject:item];
             } else {
+                LCUpdaterLog(@"Batch %@ failed for %@: %@",
+                             enabled ? @"enable" : @"disable",
+                             item.relativePath,
+                             itemError.localizedDescription);
                 failed++;
             }
         }
@@ -1256,6 +1261,13 @@ static UIContextMenuConfiguration *LCUpdaterTweakSourceCopyMenu(LCUpdaterTweakSo
         }
         LCUpdaterTweaksViewController *controller = weakSelf;
         if (!controller) {
+            // Record into the shared store so the next page still
+            // shows dead-source warnings (reload clears stale
+            // errors, so the live-page path records after reload).
+            for (NSString *key in errors) {
+                [[LCUpdaterTweakManager sharedManager]
+                    recordSourceError:errors[key] forRelativePath:key];
+            }
             if (errors.count) {
                 LCUpdaterLog(@"Check-all finished with %lu failure(s), no page to report to",
                              (unsigned long)errors.count);

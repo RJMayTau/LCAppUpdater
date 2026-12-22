@@ -396,7 +396,6 @@ NSSet<NSString *> *LCConfigBackupBoolKeys(void);
 /// pushed in via updateManualReceived:expected:status:.
 @property (nonatomic, copy, nullable) NSString *manualTitle;
 @property (nonatomic, copy, nullable) NSString *manualVersion;
-@property (nonatomic, assign) BOOL showsPause;
 @property (nonatomic, copy, nullable) void (^onPause)(void);
 @property (nonatomic, copy, nullable) void (^onCancel)(void);
 /// Tweak/self-update cards: button only closes card, work continues.

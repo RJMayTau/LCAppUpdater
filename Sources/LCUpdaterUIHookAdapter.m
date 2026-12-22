@@ -31,6 +31,19 @@ static LCUpdaterSetViewControllersAnimatedImp LCUpdaterOrigSetTabsAnimated;
 // syncNativeTab writes this on the main thread.
 _Atomic BOOL LCUpdaterHideTweaksActiveFlag;
 
+// Hot swizzle paths: log a guard/filter exception once per site
+// (a persistent exception silently disables Hide Tweaks otherwise).
+static void LCUpdaterLogHookExceptionOnce(const char *site,
+                                          NSException *exception) {
+    static _Atomic int logged[6];
+    int index = site[0] - '0';
+    if (index < 0 || index >= 6) { return; }
+    if (atomic_exchange_explicit(&logged[index], 1,
+                                 memory_order_relaxed)) { return; }
+    LCUpdaterLog(@"Hook guard exception at %s: %@", site + 1,
+                 exception.reason ?: exception.name);
+}
+
 static void LCUpdaterSwizzledSetViewControllers(id self, SEL _cmd,
                                                 NSArray *controllers) {
     NSArray *filtered = nil;
@@ -41,7 +54,8 @@ static void LCUpdaterSwizzledSetViewControllers(id self, SEL _cmd,
             filtered = [[LCUpdaterUI sharedUI]
                 overlayFilteredNativeTabControllers:controllers
                                             forHost:(UITabBarController *)self];
-        } @catch (__unused NSException *exception) {
+        } @catch (NSException *exception) {
+            LCUpdaterLogHookExceptionOnce("0 setViewControllers", exception);
             filtered = nil;
         }
     }
@@ -59,7 +73,8 @@ static void LCUpdaterSwizzledSetViewControllersAnimated(id self, SEL _cmd,
             filtered = [[LCUpdaterUI sharedUI]
                 overlayFilteredNativeTabControllers:controllers
                                             forHost:(UITabBarController *)self];
-        } @catch (__unused NSException *exception) {
+        } @catch (NSException *exception) {
+            LCUpdaterLogHookExceptionOnce("1 setViewControllersAnimated", exception);
             filtered = nil;
         }
     }
@@ -89,7 +104,8 @@ static NSArray *LCUpdaterFilteredTabsForSetTabs(id self, NSArray *tabs) {
         return [[LCUpdaterUI sharedUI]
             overlayFilteredNativeTabs:tabs
                               forHost:(UITabBarController *)self];
-    } @catch (__unused NSException *exception) {
+    } @catch (NSException *exception) {
+        LCUpdaterLogHookExceptionOnce("2 setTabs", exception);
         return nil;
     }
 }
@@ -214,7 +230,10 @@ static void LCUpdaterSwizzledSetSelectedTab(id self, SEL _cmd, id tab) {
         @try {
             guarded = [[LCUpdaterUI sharedUI] guardedSelectedTab:tab
                 forHost:(UITabBarController *)self];
-        } @catch (__unused NSException *exception) { guarded = tab; }
+        } @catch (NSException *exception) {
+            LCUpdaterLogHookExceptionOnce("3 setSelectedTab", exception);
+            guarded = tab;
+        }
     }
     IMP orig = LCUpdaterResolveSelectionOrigImp(
         self, _cmd, (IMP)LCUpdaterOrigSetSelectedTab);
@@ -229,7 +248,10 @@ static void LCUpdaterSwizzledSetSelectedIndex(id self, SEL _cmd,
         @try {
             guarded = [[LCUpdaterUI sharedUI] guardedSelectedIndex:index
                 forHost:(UITabBarController *)self];
-        } @catch (__unused NSException *exception) { guarded = index; }
+        } @catch (NSException *exception) {
+            LCUpdaterLogHookExceptionOnce("4 setSelectedIndex", exception);
+            guarded = index;
+        }
     }
     IMP orig = LCUpdaterResolveSelectionOrigImp(
         self, _cmd, (IMP)LCUpdaterOrigSetSelectedIndex);
@@ -245,7 +267,10 @@ static void LCUpdaterSwizzledSetSelectedViewController(id self, SEL _cmd,
             guarded = [[LCUpdaterUI sharedUI]
                 guardedSelectedViewController:controller
                 forHost:(UITabBarController *)self];
-        } @catch (__unused NSException *exception) { guarded = controller; }
+        } @catch (NSException *exception) {
+            LCUpdaterLogHookExceptionOnce("5 setSelectedViewController", exception);
+            guarded = controller;
+        }
     }
     IMP orig = LCUpdaterResolveSelectionOrigImp(
         self, _cmd, (IMP)LCUpdaterOrigSetSelectedViewController);

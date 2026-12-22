@@ -25,7 +25,7 @@ static LCDecodeOutcome LCDecode(NSData *data, NSString *url,
     LCDecodeOutcome outcome;
     outcome.result = LCUpdaterDecodeSourceData(
         data, [NSURL URLWithString:url], keystream,
-        &out, &refetch, &error);
+        &out, &refetch, &error, nil);
     outcome.out = out;
     outcome.refetch = refetch;
     outcome.error = error;

@@ -24,11 +24,18 @@ BOOL LCUpdaterSourceDataIsAppstoreV2Rejection(NSData *data) {
     return [dict[@"appstore_v2"] isKindOfClass:[NSString class]];
 }
 static LCUpdaterSourceDecodeResult Fail(NSString **e, NSString *m) { if (e) *e = m; return LCUpdaterSourceDecodeError; }
+static LCUpdaterSourceDecodeResult FailArgs(NSString **e, NSArray **args, NSString *m, NSArray *a) {
+    if (e) *e = m;
+    if (args) *args = a;
+    return LCUpdaterSourceDecodeError;
+}
 LCUpdaterSourceDecodeResult LCUpdaterDecodeSourceData(NSData *data, NSURL *url, NSData *keystream,
-    NSData **outData, NSURL **outRefetchURL, NSString **outError) {
+    NSData **outData, NSURL **outRefetchURL, NSString **outError,
+    NSArray **outErrorArguments) {
     if (outData) *outData = nil;
     if (outRefetchURL) *outRefetchURL = nil;
     if (outError) *outError = nil;
+    if (outErrorArguments) *outErrorArguments = nil;
     NSError *parseError = nil;
     id json = data.length ? [NSJSONSerialization JSONObjectWithData:data options:0 error:&parseError] : nil;
     NSDictionary *dict = [json isKindOfClass:[NSDictionary class]] ? json : nil;
@@ -38,10 +45,10 @@ LCUpdaterSourceDecodeResult LCUpdaterDecodeSourceData(NSData *data, NSURL *url, 
         // Surface the parser's reason (position/message) so a broken
         // source is diagnosable from the error alone.
         NSString *reason = parseError.localizedDescription;
-        return Fail(outError, reason.length
-            ? [NSString stringWithFormat:
-                @"Source response is not valid JSON (%@).", reason]
-            : @"Source response is not valid JSON.");
+        return reason.length
+            ? FailArgs(outError, outErrorArguments,
+                       @"Source response is not valid JSON (%@).", @[reason])
+            : Fail(outError, @"Source response is not valid JSON.");
     }
     // appstore_v2 is a rejection token only when it is a string; a
     // non-string value is some other field and must not reject the

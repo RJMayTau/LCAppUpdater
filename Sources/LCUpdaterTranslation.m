@@ -3,6 +3,7 @@
 
 #import "LCUpdaterTranslation.h"
 #import "LCUpdaterLocalization.h"
+#import "LCUpdaterLog.h"
 #import <CommonCrypto/CommonDigest.h>
 #import <Security/Security.h>
 
@@ -348,6 +349,9 @@ NSString *LCUpdaterTranslationAPIKeyRead(void) {
     } else if (result) {
         CFRelease(result);
     }
+    if (status != errSecSuccess && status != errSecItemNotFound) {
+        LCUpdaterLog(@"Translation key Keychain read failed: %d", (int)status);
+    }
     // Keychain is authoritative but unreadable/empty right now.
     // A fallback copy here would be stale (a successful Keychain
     // save removes it; the marker says it is not current), so it
@@ -417,8 +421,14 @@ LCUpdaterTranslationAPIKeyWrite(NSString *key, BOOL allowPlaintext) {
     NSString *keyHostKey = LCKeyHostKeyForProvider(provider);
     NSString *keyStoreKey = LCKeyStoreKeyForProvider(provider);
     if (!key) {
-        SecItemDelete((__bridge CFDictionaryRef)LCKeychainQueryForAccount(
-            LCKeychainAccountForProvider(provider)));
+        OSStatus deleteStatus = SecItemDelete(
+            (__bridge CFDictionaryRef)LCKeychainQueryForAccount(
+                LCKeychainAccountForProvider(provider)));
+        if (deleteStatus != errSecSuccess &&
+            deleteStatus != errSecItemNotFound) {
+            LCUpdaterLog(@"Translation key Keychain delete failed: %d",
+                         (int)deleteStatus);
+        }
         // Legacy single-account cleanup (never read anymore).
         SecItemDelete((__bridge CFDictionaryRef)
             LCKeychainQueryForAccount(kKeychainAccount));

@@ -52,6 +52,10 @@ static void LCTweakTryPatchRPath(NSString *path) {
     LCTweakParseMachOImp parse = (LCTweakParseMachOImp)dlsym(RTLD_DEFAULT, "LCParseMachO");
     LCTweakPatchAddRPathImp patch = (LCTweakPatchAddRPathImp)dlsym(RTLD_DEFAULT, "LCPatchAddRPath");
     if (!parse || !patch) {
+        static dispatch_once_t once;
+        dispatch_once(&once, ^{
+            LCUpdaterLog(@"Tweak rpath patch unavailable (LCParseMachO/LCPatchAddRPath missing)");
+        });
         return;
     }
     @try {
@@ -62,6 +66,9 @@ static void LCTweakTryPatchRPath(NSString *path) {
         });
     } @catch (NSException *exception) {
         // Patching is best-effort; never fail an import over it.
+        LCUpdaterLog(@"Tweak rpath patch failed for %@: %@",
+                     path.lastPathComponent,
+                     exception.reason ?: exception.name);
     }
 }
 

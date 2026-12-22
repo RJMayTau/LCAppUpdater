@@ -794,7 +794,6 @@ static NSError *LCUpdaterDownloadCancelledError(void); // defined with the deleg
 - (void)restoreInFlightExemptionsOnQueue;
 - (NSDictionary<NSString *, NSNumber *> *)pendingOutcomePathDatesAtDate:(NSDate *)now;
 - (NSDictionary<NSString *, NSNumber *> *)pendingOutcomeArchivePathDatesAtDate:(NSDate *)now;
-- (NSDictionary<NSString *, NSNumber *> *)pendingOutcomeBackupPathDatesAtDate:(NSDate *)now;
 /// Queue-only unified exemption map (standardized path ->
 /// LCUpdaterArchiveExemptionReason mask) every automatic
 /// deleter honors: prune, Clear All, Storage bulk clean and
@@ -811,7 +810,6 @@ static NSError *LCUpdaterDownloadCancelledError(void); // defined with the deleg
             expiredExemption:(nullable BOOL *)expiredExemption;
 - (NSDictionary<NSString *, NSNumber *> *)
     exemptArchivePathsAtDate:(NSDate *)now;
-- (nullable NSDate *)nextExemptionExpiryAtDate:(NSDate *)now;
 /// Queue-only: alias recording still owed for this handoff
 /// (narrow predicate; finished/completed does not end the
 /// record's retention, only its file exemption).
@@ -1322,15 +1320,6 @@ static NSDictionary *LCUpdaterArchiveFileFingerprint(NSString *path);
     return seconds;
 }
 
-- (NSDate *)nextExemptionExpiryAtDate:(NSDate *)now {
-    NSDate *next = nil;
-    [self exemptArchivePathsAtDate:now
-                     finishedPaths:nil
-                        nextExpiry:&next
-                  expiredExemption:NULL];
-    return next;
-}
-
 /// Queue-only: pending background-download outcome paths
 /// (standardized) with creation times, for prune exemptions.
 - (NSDictionary<NSString *, NSNumber *> *)
@@ -1364,13 +1353,6 @@ static NSDictionary *LCUpdaterArchiveFileFingerprint(NSString *path);
     pendingOutcomeArchivePathDatesAtDate:(NSDate *)now {
     return [self standardizedPendingDates:
         LCUpdaterPendingOutcomeArchivePathDates(
-            [self pendingOutcomeRecords],
-            now.timeIntervalSince1970)];
-}
-- (NSDictionary<NSString *, NSNumber *> *)
-    pendingOutcomeBackupPathDatesAtDate:(NSDate *)now {
-    return [self standardizedPendingDates:
-        LCUpdaterPendingOutcomeBackupPathDates(
             [self pendingOutcomeRecords],
             now.timeIntervalSince1970)];
 }

@@ -8,6 +8,23 @@ Chinese, kept in the language they were originally written in.
 
 ## Unreleased
 
+- **Next** — EN: Third leftover-review pass: removed dead
+  helpers/wrappers in the large UI/download files, unified
+  notes/description rendering, fixed two source-decode errors
+  showing English in the Chinese UI (structured arguments),
+  GitHub search malformed JSON no longer reads as "no
+  results", and previously silent failures (hook-guard
+  exceptions, translation-key Keychain read/delete, tweak
+  rpath patch, plugin update check, batch tweak toggle,
+  check-all errors when the page is gone) now log or record.
+- **Next**：第三轮遗留 review：删除大文件中的死 helper/
+  wrapper，统一 notes/description 渲染，修复两条软件源
+  解码错误在中文界面显示英文（结构化参数），GitHub
+  搜索返回畸形 JSON 不再当作「无结果」，此前静默的失败
+  （hook 守卫异常、翻译 key 钥匙串读/删、tweak rpath
+  patch、插件更新检查、批量开关 tweak、页面已销毁时
+  check-all 错误）现在会记录日志或落库。
+
 - **Next** — EN: Historical-leftover cleanup, no behavior
   change intended: removed the unreachable Native Tab /
   Replace Sources / Floating machinery (~2,900 lines: tab

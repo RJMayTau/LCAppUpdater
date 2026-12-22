@@ -20,5 +20,6 @@ BOOL LCUpdaterSourceDataIsAppstoreV2Rejection(NSData * _Nullable data);
 /// language switch re-renders instead of freezing the text.
 LCUpdaterSourceDecodeResult LCUpdaterDecodeSourceData(NSData *data, NSURL *url,
     NSData * _Nullable keystream, NSData * _Nullable * _Nullable outData,
-    NSURL * _Nullable * _Nullable outRefetchURL, NSString * _Nullable * _Nullable outError);
+    NSURL * _Nullable * _Nullable outRefetchURL, NSString * _Nullable * _Nullable outError,
+    NSArray * _Nullable * _Nullable outErrorArguments);
 NS_ASSUME_NONNULL_END
