@@ -63,25 +63,19 @@ extern const CGFloat kIconTextGap;
 
 /// Host tab-bar hook adapter (LCUpdaterUIHookAdapter.m): the
 /// only file allowed to replace host method implementations.
-/// Flags are atomic hot-path gates kept in step by
-/// syncNativeTab; installers are idempotent.
-extern _Atomic BOOL LCUpdaterNativeTabSwizzleActive;
-extern _Atomic BOOL LCUpdaterSourcesOverlayActiveFlag;
+/// The flag is the atomic hot-path gate kept in step by
+/// syncNativeTab; installers are idempotent. Hooks only
+/// filter/redirect while Hide Tweaks is on; plain Sources
+/// Overlay passes host setters through untouched.
 extern _Atomic BOOL LCUpdaterHideTweaksActiveFlag;
 void LCUpdaterInstallNativeTabSwizzle(void);
 void LCUpdaterInstallSelectionGuardForHostClass(Class _Nonnull hostClass);
 
-@interface LCUpdaterUI (NativeTabSwizzle)
-- (NSArray<UIViewController *> * _Nullable)augmentedNativeTabControllers:
-    (NSArray<UIViewController *> * _Nullable)incoming
-    forHost:(UITabBarController * _Nonnull)tabs;
-- (NSArray * _Nullable)augmentedNativeTabs:(NSArray * _Nullable)incoming
-                                   forHost:(UITabBarController * _Nonnull)tabs;
-/// Foreground selection guard (beta.13): SwiftUI resets host
-/// selection to Apps on foreground return, flashing it before
-/// sync restores Update. While the guard window is open and
-/// our tab was selected at background, host selection setters
-/// are redirected to our tab synchronously — no flash frame.
+@interface LCUpdaterUI (HideTweaksGuard)
+/// Hide Tweaks selection guard: SwiftUI may select the
+/// (filtered-out) Tweaks tab right after a rebuild; land on
+/// Sources instead. Index setter passes through (index
+/// meaning differs across host representations).
 - (id _Nullable)guardedSelectedTab:(id _Nullable)tab
                            forHost:(UITabBarController * _Nonnull)host;
 - (NSUInteger)guardedSelectedIndex:(NSUInteger)index
@@ -89,7 +83,6 @@ void LCUpdaterInstallSelectionGuardForHostClass(Class _Nonnull hostClass);
 - (UIViewController * _Nullable)guardedSelectedViewController:
     (UIViewController * _Nullable)controller
     forHost:(UITabBarController * _Nonnull)host;
-- (void)selectOurNativeTabAfterSetTabsForHost:(UITabBarController * _Nonnull)host;
 /// Sources Overlay + Hide Tweaks: filter the host Tweaks tab
 /// out of an incoming setter list synchronously, so a SwiftUI
 /// rebuild never renders it for a frame (poll reconcile is
@@ -285,7 +278,6 @@ void LCUpdaterApplySolidSheetBackground(UIViewController * _Nullable controller)
 void LCUpdaterArmWaitingAlert(UIViewController * _Nullable alert);
 UIViewController * _Nullable LCUpdaterPresentableHost(UIViewController * _Nullable host);
 void LCUpdaterPresentFromHost(UIViewController *host, UIViewController *controller);
-void LCUpdaterPresentFromHostWithoutBackdrop(UIViewController *host, UIViewController *controller);
 void LCUpdaterPresentResultWithHandlers(UIViewController *host,
                                                UIViewController *result,
                                                void (^ _Nullable onPresented)(void),
@@ -293,7 +285,7 @@ void LCUpdaterPresentResultWithHandlers(UIViewController *host,
 NSString *LCUpdaterTweakSourceDescription(LCUpdaterTweakSource * _Nullable source);
 UIImage * _Nullable LCUpdaterTweakSymbol(LCUpdaterTweakItem * _Nullable item);
 /// Plugin page container: modal sheet uses UITabBarController,
-/// native tab uses LCUpdaterPageContainerViewController (plain
+/// overlay uses LCUpdaterPageContainerViewController (plain
 /// container, only the selected page's view is in the hierarchy —
 /// a nested UITabBarController with hidden bar ghosted stale
 /// pages on foreground return / segment switch, beta.12 video).
@@ -305,7 +297,7 @@ UIImage * _Nullable LCUpdaterTweakSymbol(LCUpdaterTweakItem * _Nullable item);
 @interface LCUpdaterPageContainerViewController : UIViewController <LCUpdaterPageContainer>
 @end
 /// Nearest plugin page container above controller (modal tab
-/// controller or native page container), never the host's.
+/// controller or overlay page container), never the host's.
 id<LCUpdaterPageContainer> _Nullable LCUpdaterPluginContainer(UIViewController * _Nullable controller);
 void LCUpdaterOpenTweakGitHubImport(id<LCUpdaterPageContainer> _Nullable tabs,
                                            NSString * _Nullable repo);
@@ -335,7 +327,6 @@ typedef NS_ENUM(NSInteger, LCUpdaterSourceHealth) {
 - (void)applyIcon:(nullable UIImage *)icon;
 - (void)applyIconURL:(nullable NSURL *)iconURL;
 - (void)setActionTitle:(nullable NSString *)title style:(LCPillStyle)style;
-- (void)setActionEnabled:(BOOL)enabled;
 - (void)setMetaText:(nullable NSString *)text;
 - (void)setActionAccessibilityLabel:(nullable NSString *)label;
 - (void)configureTitle:(NSString *)title
@@ -381,7 +372,6 @@ void LCUpdaterRecordSearchQuery(NSString * _Nullable query);
 @property (nonatomic, strong) UILabel *detailLabel;
 - (void)setGitHubBadge:(BOOL)github;
 - (void)setHealth:(LCUpdaterSourceHealth)health;
-- (void)setTypeBadge:(NSString *)text color:(UIColor *)color;
 @end
 
 NSDictionary<NSString *, LCUpdaterSourceDisplayIdentity *> *

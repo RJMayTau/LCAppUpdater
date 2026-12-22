@@ -8,6 +8,26 @@ Chinese, kept in the language they were originally written in.
 
 ## Unreleased
 
+- **Next** — EN: Historical-leftover cleanup, no behavior
+  change intended: removed the unreachable Native Tab /
+  Replace Sources / Floating machinery (~2,900 lines: tab
+  injection, foreground guard, snapshot backdrop, dead
+  DisplayPolicy helpers and their tests, no-caller exports),
+  since entry mode is locked to Sources Overlay variants.
+  Also fixed onboarding existing-user detection missing four
+  automatic keys (new users could skip onboarding), config
+  export materializing the native-tab bool inverted, and
+  README install/settings paths; dropped 28 redundant
+  NSUserDefaults synchronize calls.
+- **Next**：历史遗留清理，预期无行为变化：删除不可达的
+  Native Tab / Replace Sources / Floating 机制（约 2,900
+  行：tab 注入、前台守卫、快照 backdrop、DisplayPolicy
+  死函数及其测试、无 caller 导出），入口已锁定 Sources
+  Overlay 两变体。另修复 onboarding 既有用户判定漏排除
+  4 个自动 key（新用户可能被跳过 onboarding）、配置导出
+  把 native-tab bool 物化写反、README 安装/设置路径；
+  删除 28 处多余 NSUserDefaults synchronize。
+
 - **1.5.25-beta.35** — EN: Hide Tweaks no longer flickers:
   the host Tweaks tab is now filtered out synchronously in
   the tab-list setters, so a SwiftUI rebuild (tab switch /

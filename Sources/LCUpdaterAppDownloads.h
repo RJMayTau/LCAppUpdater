@@ -125,7 +125,6 @@ typedef NS_ENUM(NSInteger, LCUpdaterAppDownloadState) {
 /// re-rendered with the key after a language switch.
 @property (nonatomic, copy, nullable) NSArray *errorMessageArguments;
 @property (nonatomic, strong, nullable) NSURL *archivedFileURL; // set when finished
-@property (nonatomic, assign, readonly) BOOL canResume;
 @property (nonatomic, assign, readonly) double progress; // 0..1, -1 when unknown
 @end
 
@@ -214,8 +213,6 @@ typedef NS_ENUM(NSInteger, LCUpdaterAppDownloadState) {
 - (void)pauseDownload:(LCUpdaterAppDownload *)download;
 - (void)resumeDownload:(LCUpdaterAppDownload *)download;
 - (void)cancelDownload:(LCUpdaterAppDownload *)download;
-/// Retry a failed download from the start.
-- (void)retryDownload:(LCUpdaterAppDownload *)download;
 
 /// Verify an archived file against the expected size (when known) and
 /// SHA-256 (when the source declared one) before installing it (S1).
@@ -349,8 +346,6 @@ typedef NS_ENUM(NSInteger, LCUpdaterAppDownloadState) {
                           assetKey:(nullable NSString *)assetKey
                         backupPath:(nullable NSString *)backupPath
                  backupDesignation:(nullable NSString *)backupDesignation;
-/// Legacy alias with no target/backup attribution.
-- (void)protectPathFromPruning:(NSString *)path;
 /// Reconcile pending handoffs against LiveContainer's installed-app metadata.
 /// Safe to call repeatedly; runs off the main thread.
 - (void)reconcileInstallHandoffs;

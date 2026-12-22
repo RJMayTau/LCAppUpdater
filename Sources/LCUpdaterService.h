@@ -209,7 +209,6 @@ targetWasLockedUndownloadable:(BOOL)targetWasLockedUndownloadable
 - (nullable NSDictionary *)followedEntryForBundleIdentifier:(NSString *)bundleIdentifier;
 - (void)followAppName:(nullable NSString *)appName
     forBundleIdentifier:(NSString *)bundleIdentifier;
-- (void)removeFollowedAppForBundleIdentifier:(NSString *)bundleIdentifier;
 /// Unfollow every given identity at once (binding equivalents
 /// of one app), baselines included: a dual follow recorded
 /// under both X and Y is one app, and unfollowing it from any
@@ -281,9 +280,6 @@ targetWasLockedUndownloadable:(BOOL)targetWasLockedUndownloadable
 - (nullable NSString *)gitHubAccount;
 - (void)setGitHubAccount:(nullable NSString *)account;
 
-/// Auto-detect: GitHub repo URL / `owner/repo` → GitHub source; otherwise JSON.
-- (nullable NSError *)addSourceFromInput:(NSString *)input;
-
 /// Completion on the main queue.
 - (void)refreshAllWithCompletion:(void (^)(LCUpdaterSnapshot *snapshot))completion;
 
@@ -312,12 +308,6 @@ targetWasLockedUndownloadable:(BOOL)targetWasLockedUndownloadable
 /// latest snapshot yet, this falls back to a full refresh.
 - (void)refreshSingleSourceWithStatus:(LCSourceStatus *)status
                            completion:(void (^)(LCUpdaterSnapshot *snapshot))completion;
-
-/// Fetch a source once WITHOUT adding it, for the Add Source preview.
-/// On success returns a short human-readable preview (name + app/version count).
-/// Completion on the main queue.
-- (void)previewSourceFromInput:(NSString *)input
-                    completion:(void (^)(NSString * _Nullable title, NSString * _Nullable detail, NSError * _Nullable error))completion;
 
 /// Validate the stored GitHub token via api.github.com/user + /rate_limit.
 /// valid=NO with a 401 error means the token is invalid/revoked; remaining/limit

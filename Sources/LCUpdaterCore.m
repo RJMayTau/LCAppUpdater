@@ -133,7 +133,7 @@ UIWindowScene *LCUpdaterActiveScene(void) {
         // active/inactive: device beta.8 logged no-active-scene
         // while the host UI was on screen (scene momentarily
         // background/unattached in connectedScenes), which
-        // starved native-tab discovery. Any scene with windows
+        // starved overlay/host discovery. Any scene with windows
         // beats nil; a key window breaks ties. Callers still
         // gate on IsHostUI + normal-level root windows, so a
         // background fallback cannot surface UI in a guest.
@@ -264,14 +264,8 @@ NSString *LCUpdaterHomePath(void) {
     // Foreground update alerts need a presentation delegate;
     // installing chains (never clobbers) any host delegate.
     LCUpdaterInstallUpdateNotificationDelegate();
-    // 1.3.0: the pill can no longer be hidden, so a stale OFF can never lock
-    // the user out again. Delete the old key on every start (cheap, idempotent).
-    LCUpdaterClearLegacyFloatingButtonPreference();
-    // The 1.2.4 virtual .app entry is dead without its launch hooks (removed
-    // in 1.2.5); keep deleting the leftover so tapping it cannot strand the
-    // user on a guest launch that goes nowhere. The always-on pill is the
-    // entry now, with long-press on the tab bar as backup.
-    LCUpdaterRemoveLegacyEntryApp();
+    // Legacy floating/entry-app cleanup already ran in the
+    // constructor below (the only caller of -start).
     LCUpdaterAttachFallbackGestures();
     [[LCUpdaterUI sharedUI] installOverlay];
     [[LCUpdaterAppDownloadManager sharedManager] reconcileInstallHandoffs];
@@ -416,9 +410,9 @@ static void LCAppUpdaterEntry(void) {
     if (!LCUpdaterIsHostUI()) {
         return;
     }
-    // Remove the old virtual .app before LiveContainer scans Documents/Applications.
-    // Native tab is the only entry (beta.11)
-    // was added in 1.5.18).
+    // Entry is locked to Sources Overlay. Clear legacy floating
+    // preferences and remove the old virtual .app before
+    // LiveContainer scans Documents/Applications.
     LCUpdaterClearLegacyFloatingButtonPreference();
     LCUpdaterEntryModeMigrateIfNeeded();
     LCUpdaterClearStaleEntrySelection();

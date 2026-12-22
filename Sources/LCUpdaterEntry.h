@@ -21,13 +21,6 @@ void LCUpdaterClearStaleEntrySelection(void);
 void LCUpdaterAttachFallbackGestures(void);
 
 void LCUpdaterClearLegacyFloatingButtonPreference(void);
-/// Native tab entry (always on since beta.11; setter kept
-/// for compatibility, disabling is a no-op).
-BOOL LCUpdaterNativeTabEnabled(void);
-/// Legacy Replace Sources flag: mode removed in beta.21,
-/// always NO (kept so old call sites stay inert).
-BOOL LCUpdaterReplaceSourcesTabEnabled(void);
-void LCUpdaterSetReplaceSourcesTabEnabled(BOOL enabled);
 /// Sources Overlay (default since beta.21): no tab
 /// injection; the plugin container covers the host
 /// Sources page. YES for both overlay variants.
@@ -42,17 +35,10 @@ LCUpdaterEntryMode LCUpdaterEntryModeGet(void);
 void LCUpdaterEntryModeMigrateIfNeeded(void);
 void LCUpdaterEntryModeSet(LCUpdaterEntryMode mode);
 
-/// Diagnostic state for the long-press fallback entry (Settings shows this).
-/// tabBarFound = a real UITabBar was found and got a recognizer; windowAttached
-/// = the window-level fallback recognizer (bottom ~100pt band) is installed.
-/// At least one of the two must be YES for "long-press the bottom bar" to work.
-BOOL LCUpdaterFallbackTabBarFound(void);
-BOOL LCUpdaterFallbackWindowAttached(void);
-
-/// Beta.11: the floating button is removed; the native tab
-/// is the only entry mode (plus Replace Sources). Legacy
-/// floating preferences are deleted/migrated at startup, and
-/// the dock + long-press fallbacks remain if injection fails.
+/// Entry is locked to Sources Overlay (plain or Hide Tweaks).
+/// Legacy floating/native/replace preferences are migrated or
+/// cleared at startup; dock + long-press fallbacks remain if
+/// the overlay cannot attach.
 
 #ifdef __cplusplus
 }

@@ -40,8 +40,9 @@ FOUNDATION_EXPORT void LCUpdaterRecordInstalledReleaseAlias(
     NSString * _Nullable assetKey,
     NSString * _Nullable actualVersion,
     NSString * _Nullable actualBuild);
-/// Whether any recorded alias proves this source produced the
-/// installed app. Whole-source reverse attribution is
+/// Reverse attribution (dictionary layer below): whether any
+/// recorded alias proves a source produced the installed app.
+/// Whole-source reverse attribution is
 /// GitHub-only: a JSON source key is shared by every listing
 /// in that source, so bundle+sourceKey would match them all
 /// (JSON listings attribute by exact asset instead, below).
@@ -50,18 +51,13 @@ FOUNDATION_EXPORT void LCUpdaterRecordInstalledReleaseAlias(
 /// currently installed version/build — upgrading or rolling
 /// back through another route must not lose the link, and a
 /// same-version reinstall must not be what revives it; the
-/// exact-alias Matches check above remains the only
+/// exact-alias Matches check below remains the only
 /// update-suppression test. An unlink tombstone for this
 /// bundle+source blocks reverse attribution (suppression is
 /// kept). Matching fallback for a GitHub source whose declared
 /// bundle is nil/unmatched (#32). Callers that aggregate must
 /// still pick only the most recent source (below): a fork and
 /// the official repo both having aliases must not merge.
-FOUNDATION_EXPORT BOOL LCUpdaterInstalledReleaseAliasHasSource(
-    NSString * _Nullable installedBundleIdentifier,
-    NSString * _Nullable sourceKey,
-    NSString * _Nullable installedVersion,
-    NSString * _Nullable installedBuild);
 FOUNDATION_EXPORT BOOL LCUpdaterInstalledReleaseAliasMatches(
     NSString * _Nullable installedBundleIdentifier,
     NSString * _Nullable sourceKey,

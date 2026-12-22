@@ -49,9 +49,6 @@ BOOL LCVersionsAreComparable(NSString *a, NSString *b) {
     return LCUpdaterVersionsAreComparable(a, b);
 }
 
-BOOL LCVersionIsOlder(NSString *installed, NSString *installedBuild, NSString *latest, NSString *latestBuild) {
-    return LCUpdaterVersionIsOlder(installed, installedBuild, latest, latestBuild);
-}
 
 @implementation LCInstalledApp
 - (void)setBundleIdentifier:(NSString *)bundleIdentifier {

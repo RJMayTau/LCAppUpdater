@@ -1,4 +1,4 @@
-// LCAppUpdater — macOS tests for entry/native-tab policy.
+// LCAppUpdater — macOS tests for entry/host-discovery policy.
 // Copyright (c) 2026 LCAppUpdater contributors. MIT License.
 
 #import <Foundation/Foundation.h>
@@ -17,53 +17,8 @@ static int LCPass(NSString *name) {
 int main(void) {
     int failures = 0;
 
-    struct { id value; BOOL expected; NSString *name; } nativeCases[] = {
-        { nil, NO, @"native tab defaults off" },
-        { @YES, YES, @"native tab stored on is accepted" },
-        { @NO, NO, @"native tab stored off is accepted" },
-        { @"yes", NO, @"native tab non-number falls back off" },
-    };
-    for (NSUInteger i = 0; i < sizeof(nativeCases) / sizeof(nativeCases[0]); i++) {
-        failures += LCUpdaterNativeTabEnabledFromStoredValue(nativeCases[i].value) == nativeCases[i].expected
-            ? LCPass(nativeCases[i].name) : LCFail(nativeCases[i].name);
-    }
-    struct { BOOL enabled; BOOL present; NSUInteger host; LCUpdaterNativeTabAction expected; NSString *name; } reconcileCases[] = {
-        { NO, NO, 4, LCUpdaterNativeTabActionNone, @"native tab off and absent is a no-op" },
-        { NO, YES, 4, LCUpdaterNativeTabActionRemove, @"native tab off removes the extra tab" },
-        { YES, NO, 4, LCUpdaterNativeTabActionAdd, @"native tab on adds a fifth tab" },
-        { YES, NO, 2, LCUpdaterNativeTabActionAdd, @"native tab on adds to a two-tab host" },
-        { YES, YES, 4, LCUpdaterNativeTabActionNone, @"native tab present is not duplicated" },
-        { YES, NO, 0, LCUpdaterNativeTabActionNone, @"native tab waits for a host tab bar" },
-        { YES, NO, 5, LCUpdaterNativeTabActionNone, @"native tab never becomes a hidden sixth tab" },
-        { YES, YES, 5, LCUpdaterNativeTabActionRemove, @"host growing to five removes our tab instead of orphaning it" },
-        { YES, YES, 6, LCUpdaterNativeTabActionRemove, @"host beyond five still removes our tab" },
-    };
-    for (NSUInteger i = 0; i < sizeof(reconcileCases) / sizeof(reconcileCases[0]); i++) {
-        failures += LCUpdaterNativeTabReconcileAction(reconcileCases[i].enabled, reconcileCases[i].present, reconcileCases[i].host) == reconcileCases[i].expected
-            ? LCPass(reconcileCases[i].name) : LCFail(reconcileCases[i].name);
-    }
-    failures += LCUpdaterNativeTabRestoreIndex(2, 4) == 2 ? LCPass(@"native tab removal restores previous host tab") : LCFail(@"native tab removal restores previous host tab");
-    failures += LCUpdaterNativeTabRestoreIndex(9, 4) == 3 ? LCPass(@"native tab restore index clamps") : LCFail(@"native tab restore index clamps");
-    failures += LCUpdaterNativeTabRestoreIndex(-1, 4) == 0 ? LCPass(@"native tab restore index defaults first") : LCFail(@"native tab restore index defaults first");
-    failures += LCUpdaterNativeTabRestoreIndex(2, 0) == 0 ? LCPass(@"native tab restore index handles empty host") : LCFail(@"native tab restore index handles empty host");
-    failures += LCUpdaterNativeTabShouldReassertSelection(YES, YES, YES, NO, 0.2) ? LCPass(@"native tab selection reasserts after SwiftUI reset") : LCFail(@"native tab selection reasserts after SwiftUI reset");
-    failures += LCUpdaterNativeTabShouldReassertSelection(YES, YES, YES, NO, 1.5) ? LCPass(@"native tab desire still fresh at window edge") : LCFail(@"native tab desire still fresh at window edge");
-    failures += !LCUpdaterNativeTabShouldReassertSelection(YES, YES, YES, NO, 1.6) ? LCPass(@"expired desire lets programmatic switch win") : LCFail(@"expired desire lets programmatic switch win");
-    failures += !LCUpdaterNativeTabShouldReassertSelection(YES, YES, YES, NO, 3600) ? LCPass(@"stale desire never reasserts") : LCFail(@"stale desire never reasserts");
-    failures += !LCUpdaterNativeTabShouldReassertSelection(YES, YES, YES, NO, -1) ? LCPass(@"future desire timestamp does not reassert") : LCFail(@"future desire timestamp does not reassert");
-    failures += !LCUpdaterNativeTabShouldReassertSelection(YES, YES, YES, YES, 0.2) ? LCPass(@"native tab selection already selected needs no reassert") : LCFail(@"native tab selection already selected needs no reassert");
-    failures += !LCUpdaterNativeTabShouldReassertSelection(YES, YES, NO, NO, 0.2) ? LCPass(@"native tab untapped selection is not forced") : LCFail(@"native tab untapped selection is not forced");
-    failures += !LCUpdaterNativeTabShouldReassertSelection(NO, YES, YES, NO, 0.2) ? LCPass(@"native tab off never reasserts") : LCFail(@"native tab off never reasserts");
-
     failures += LCUpdaterNativeTabHostCandidateScore(0,4,4,NO,NO,YES,0) < LCUpdaterNativeTabHostCandidateScore(0,4,4,YES,NO,NO,0) ? LCPass(@"stale ours below structural fallback") : LCFail(@"stale ours below structural fallback");
     failures += LCUpdaterNativeTabHostCandidateScore(4,4,4,NO,NO,NO,0) < LCUpdaterNativeTabHostCandidateScore(0,4,4,YES,NO,NO,0) ? LCPass(@"nonstructural identified below structural fallback") : LCFail(@"nonstructural identified below structural fallback");
-    failures += !LCUpdaterNativeTabStripBreakerTripped(@[], 100) ? LCPass(@"strip breaker quiet with no strips") : LCFail(@"strip breaker quiet with no strips");
-    failures += !LCUpdaterNativeTabStripBreakerTripped(@[@97, @98, @99], 100) ? LCPass(@"three strips in window do not trip breaker") : LCFail(@"three strips in window do not trip breaker");
-    failures += !LCUpdaterNativeTabStripBreakerTripped(@[@97, @98, @99, @100], 100) ? LCPass(@"four strips in window do not trip breaker") : LCFail(@"four strips in window do not trip breaker");
-    failures += LCUpdaterNativeTabStripBreakerTripped(@[@93,@94,@95,@96,@97,@98,@99,@100], 100) ? LCPass(@"eight strips in window trip breaker") : LCFail(@"eight strips in window trip breaker");
-    failures += !LCUpdaterNativeTabStripBreakerTripped(@[@80,@82,@84,@86,@88,@89,@100,@100], 100) ? LCPass(@"strips spread beyond window do not trip breaker") : LCFail(@"strips spread beyond window do not trip breaker");
-    failures += LCUpdaterNativeTabStripBreakerTripped(@[@90,@95,@96,@97,@98,@99,@100,@100], 100) ? LCPass(@"strip at window edge still counts") : LCFail(@"strip at window edge still counts");
-    failures += !LCUpdaterNativeTabStripBreakerTripped(@[@101,@102,@103,@104,@105,@106,@107,@108], 100) ? LCPass(@"future strip timestamps do not trip breaker") : LCFail(@"future strip timestamps do not trip breaker");
 
     failures += LCUpdaterNativeTabTitleIsKnown(@"Sources") ? LCPass(@"english sources title known") : LCFail(@"english sources title known");
     failures += LCUpdaterNativeTabTitleIsKnown(@"\u6e90") ? LCPass(@"chinese sources title known") : LCFail(@"chinese sources title known");
@@ -87,29 +42,6 @@ int main(void) {
     [malformedGroups addObject:@[@(1)]];
     [malformedGroups addObject:@"Sources"];
     failures += LCUpdaterNativeTabKnownTopLevelTabCount(malformedGroups) == 0 ? LCPass(@"non-string titles and groups are ignored") : LCFail(@"non-string titles and groups are ignored");
-
-    failures += LCUpdaterNativeTabBreakerRetryDelay(0) == 0 ? LCPass(@"no trip no retry delay") : LCFail(@"no trip no retry delay");
-    failures += LCUpdaterNativeTabBreakerRetryDelay(1) == 30 ? LCPass(@"first trip retries in 30s") : LCFail(@"first trip retries in 30s");
-    failures += LCUpdaterNativeTabBreakerRetryDelay(2) == 60 ? LCPass(@"second trip retries in 60s") : LCFail(@"second trip retries in 60s");
-    failures += LCUpdaterNativeTabBreakerRetryDelay(3) == 120 ? LCPass(@"third trip retries in 120s") : LCFail(@"third trip retries in 120s");
-    failures += LCUpdaterNativeTabBreakerRetryDelay(4) == 240 ? LCPass(@"fourth trip retries in 240s") : LCFail(@"fourth trip retries in 240s");
-    failures += LCUpdaterNativeTabBreakerRetryDelay(9) == 240 ? LCPass(@"retry delay capped at 240s") : LCFail(@"retry delay capped at 240s");
-
-    {
-        NSMutableArray *storm = [NSMutableArray array];
-        for (int i = 0; i < 59; i++) { [storm addObject:@100]; }
-        failures += !LCUpdaterNativeTabRebuildStormTripped(storm, 100) ? LCPass(@"59 rebuilds in window do not trip storm breaker") : LCFail(@"59 rebuilds in window do not trip storm breaker");
-        [storm addObject:@100];
-        failures += LCUpdaterNativeTabRebuildStormTripped(storm, 100) ? LCPass(@"60 rebuilds in window trip storm breaker") : LCFail(@"60 rebuilds in window trip storm breaker");
-        failures += !LCUpdaterNativeTabRebuildStormTripped(storm, 111) ? LCPass(@"rebuild storm ages out of window") : LCFail(@"rebuild storm ages out of window");
-        failures += !LCUpdaterNativeTabRebuildStormTripped(@[@97,@98,@99,@100], 100) ? LCPass(@"normal host refreshes never trip storm breaker") : LCFail(@"normal host refreshes never trip storm breaker");
-    }
-    failures += LCUpdaterNativeTabFirstAdoptionAllowed(4, 0, 5) ? LCPass(@"four-tab bar first-adopts at any depth") : LCFail(@"four-tab bar first-adopts at any depth");
-    failures += LCUpdaterNativeTabFirstAdoptionAllowed(3, 2, 5) ? LCPass(@"title evidence first-adopts at any depth") : LCFail(@"title evidence first-adopts at any depth");
-    failures += LCUpdaterNativeTabFirstAdoptionAllowed(2, 0, 0) ? LCPass(@"root two-tab unreadable host first-adopts") : LCFail(@"root two-tab unreadable host first-adopts");
-    failures += LCUpdaterNativeTabFirstAdoptionAllowed(3, 0, 1) ? LCPass(@"direct-child three-tab unreadable host first-adopts") : LCFail(@"direct-child three-tab unreadable host first-adopts");
-    failures += !LCUpdaterNativeTabFirstAdoptionAllowed(3, 0, 2) ? LCPass(@"deep embedded unreadable bar waits for sync") : LCFail(@"deep embedded unreadable bar waits for sync");
-    failures += !LCUpdaterNativeTabFirstAdoptionAllowed(2, 1, 4) ? LCPass(@"deep bar with one known title waits for sync") : LCFail(@"deep bar with one known title waits for sync");
 
     // Host candidate scoring: known titles outrank the structural
     // fallback, shallow beats deep, invalid shapes never qualify.
@@ -167,15 +99,6 @@ int main(void) {
         [NSMutableArray arrayWithObjects:@(1), @"Apps", nil];
     failures += LCUpdaterNativeTabKnownItemTitleCount(malformedTitles) == 1 ? LCPass(@"non-string item titles ignored") : LCFail(@"non-string item titles ignored");
 
-    // Host tab count / injection support.
-    failures += LCUpdaterNativeTabHostTabCount(0, 4, NO) == 4 ? LCPass(@"host count uses items when vc empty") : LCFail(@"host count uses items when vc empty");
-    failures += LCUpdaterNativeTabHostTabCount(5, 5, YES) == 4 ? LCPass(@"host count excludes our tab") : LCFail(@"host count excludes our tab");
-    failures += LCUpdaterNativeTabHostTabCount(4, 0, NO) == 4 ? LCPass(@"host count uses vc when items unreadable") : LCFail(@"host count uses vc when items unreadable");
-    failures += LCUpdaterNativeTabHostTabCount(0, 0, YES) == 0 ? LCPass(@"host count never negative") : LCFail(@"host count never negative");
-    failures += !LCUpdaterNativeTabInjectionSupported(0) ? LCPass(@"injection refused into vc0 swiftui host") : LCFail(@"injection refused into vc0 swiftui host");
-    failures += !LCUpdaterNativeTabInjectionSupported(1) ? LCPass(@"injection refused into single-tab host") : LCFail(@"injection refused into single-tab host");
-    failures += LCUpdaterNativeTabInjectionSupported(2) ? LCPass(@"injection supported with real tab list") : LCFail(@"injection supported with real tab list");
-
     // Dock visibility decision.
     failures += LCUpdaterNativeTabDockShouldShow(YES, YES, NO, NO, NO) ? LCPass(@"dock shows when real tab not visible") : LCFail(@"dock shows when real tab not visible");
     failures += LCUpdaterNativeTabDockShouldShow(YES, YES, NO, NO, YES) ? LCPass(@"dock stays while embedded open for tap-to-close") : LCFail(@"dock stays while embedded open for tap-to-close");
@@ -215,10 +138,7 @@ int main(void) {
     failures += !LCUpdaterEntryModeMigrationNeeded(@"sourcesOverlay") ? LCPass(@"migration not needed canonical") : LCFail(@"migration not needed canonical");
     failures += !LCUpdaterEntryModeMigrationNeeded(@"sourcesOverlayHideTweaks") ? LCPass(@"migration not needed hide tweaks") : LCFail(@"migration not needed hide tweaks");
 
-    // Replace Sources Tab (experimental, default off).
-    failures += !LCUpdaterReplaceSourcesTabEnabledFromStoredValue(nil) ? LCPass(@"replace sources defaults off") : LCFail(@"replace sources defaults off");
-    failures += LCUpdaterReplaceSourcesTabEnabledFromStoredValue(@YES) ? LCPass(@"replace sources on stored") : LCFail(@"replace sources on stored");
-    failures += !LCUpdaterReplaceSourcesTabEnabledFromStoredValue(@"yes") ? LCPass(@"replace sources non-number off") : LCFail(@"replace sources non-number off");
+    // Sources/Tweaks title + index (overlay attach / hide Tweaks).
     failures += LCUpdaterNativeTabTitleIsSources(@"Sources") ? LCPass(@"sources title EN") : LCFail(@"sources title EN");
     failures += LCUpdaterNativeTabTitleIsSources(@" sources ") ? LCPass(@"sources title trimmed case") : LCFail(@"sources title trimmed case");
     failures += LCUpdaterNativeTabTitleIsSources(@"\u6e90") ? LCPass(@"sources title zh") : LCFail(@"sources title zh");
@@ -242,22 +162,6 @@ int main(void) {
     failures += LCUpdaterReplaceSourcesTweaksTabIndex(@[@"Tweaks", @"Sources"]) == 0 ? LCPass(@"tweaks index first") : LCFail(@"tweaks index first");
     failures += LCUpdaterReplaceSourcesTweaksTabIndex(@[@"Apps", @"Settings"]) == NSNotFound ? LCPass(@"tweaks index missing") : LCFail(@"tweaks index missing");
     failures += LCUpdaterReplaceSourcesTweaksTabIndex(nil) == NSNotFound ? LCPass(@"tweaks index nil") : LCFail(@"tweaks index nil");
-    // Atomic transform: Sources replaced + Tweaks removed.
-    failures += LCUpdaterReplaceSourcesTabShouldApply(YES, YES, YES, YES, 4) ? LCPass(@"replace applies 4-tab host") : LCFail(@"replace applies 4-tab host");
-    failures += LCUpdaterReplaceSourcesTabShouldApply(YES, YES, YES, YES, 5) ? LCPass(@"replace applies 5-tab host") : LCFail(@"replace applies 5-tab host");
-    failures += !LCUpdaterReplaceSourcesTabShouldApply(NO, YES, YES, YES, 4) ? LCPass(@"replace needs native tab") : LCFail(@"replace needs native tab");
-    failures += !LCUpdaterReplaceSourcesTabShouldApply(YES, NO, YES, YES, 4) ? LCPass(@"replace needs experiment on") : LCFail(@"replace needs experiment on");
-    failures += !LCUpdaterReplaceSourcesTabShouldApply(YES, YES, NO, YES, 4) ? LCPass(@"replace needs sources found") : LCFail(@"replace needs sources found");
-    failures += !LCUpdaterReplaceSourcesTabShouldApply(YES, YES, YES, NO, 4) ? LCPass(@"replace needs tweaks found") : LCFail(@"replace needs tweaks found");
-    failures += !LCUpdaterReplaceSourcesTabShouldApply(YES, YES, YES, YES, 3) ? LCPass(@"replace refused 3-tab host") : LCFail(@"replace refused 3-tab host");
-    failures += !LCUpdaterReplaceSourcesTabShouldApply(YES, YES, YES, YES, 2) ? LCPass(@"replace refused 2-tab host") : LCFail(@"replace refused 2-tab host");
-    failures += !LCUpdaterReplaceSourcesTabShouldApply(YES, YES, YES, YES, 6) ? LCPass(@"replace refused 6-tab host") : LCFail(@"replace refused 6-tab host");
-    // Effective count = host tabs remaining after transform.
-    failures += LCUpdaterReplaceSourcesEffectiveHostCount(4, 2) == 2 ? LCPass(@"effective host count pre-transform") : LCFail(@"effective host count pre-transform");
-    failures += LCUpdaterReplaceSourcesEffectiveHostCount(2, 0) == 2 ? LCPass(@"effective host count post-transform") : LCFail(@"effective host count post-transform");
-    failures += LCUpdaterReplaceSourcesEffectiveHostCount(5, 2) == 3 ? LCPass(@"effective host count 5-tab host") : LCFail(@"effective host count 5-tab host");
-    failures += LCUpdaterReplaceSourcesEffectiveHostCount(4, 0) == 4 ? LCPass(@"effective host count plain") : LCFail(@"effective host count plain");
-    failures += LCUpdaterReplaceSourcesEffectiveHostCount(0, 2) == 0 ? LCPass(@"effective host count never negative") : LCFail(@"effective host count never negative");
 
     return failures == 0 ? 0 : 1;
 }

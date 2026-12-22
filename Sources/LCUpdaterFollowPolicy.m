@@ -1415,13 +1415,6 @@ LCUpdaterOrdinaryNewIdentifiersWithFollowNotified(
     return [fresh sortedArrayUsingSelector:@selector(compare:)];
 }
 
-NSArray<NSString *> *LCUpdaterOrdinaryNewIdentifiers(
-    NSArray<NSString *> *visibleIdentifiers,
-    NSArray<NSString *> *seenIdentifiers) {
-    return LCUpdaterOrdinaryNewIdentifiersWithFollowNotified(
-        visibleIdentifiers, seenIdentifiers, nil);
-}
-
 BOOL LCUpdaterShouldNotifyOrdinarySetWithFollowNotified(
     BOOL enabled,
     NSArray<NSString *> *visibleIdentifiers,

@@ -1,4 +1,4 @@
-// LCAppUpdater — pure entry/native-tab policy.
+// LCAppUpdater — pure entry/host-discovery policy.
 // Copyright (c) 2026 LCAppUpdater contributors. MIT License.
 
 #import "LCUpdaterDisplayPolicy.h"
@@ -6,10 +6,6 @@
 NSString * const LCUpdaterNativeTabDefaultsKey = @"LCAppUpdaterNativeTab";
 NSString * const LCUpdaterReplaceSourcesTabDefaultsKey = @"LCAppUpdaterReplaceSourcesTab";
 NSString * const LCUpdaterEntryModeDefaultsKey = @"LCAppUpdaterEntryMode";
-
-BOOL LCUpdaterNativeTabEnabledFromStoredValue(id stored) {
-    return [stored isKindOfClass:[NSNumber class]] && [stored boolValue];
-}
 
 LCUpdaterEntryMode LCUpdaterEntryModeFromStoredValue(id stored) {
     if ([stored isKindOfClass:[NSString class]] &&
@@ -33,10 +29,6 @@ BOOL LCUpdaterEntryModeMigrationNeeded(id stored) {
     LCUpdaterEntryMode mode = LCUpdaterEntryModeFromStoredValue(stored);
     return ![stored isKindOfClass:[NSString class]] ||
         ![stored isEqualToString:LCUpdaterEntryModeStoredValue(mode)];
-}
-
-BOOL LCUpdaterReplaceSourcesTabEnabledFromStoredValue(id stored) {
-    return [stored isKindOfClass:[NSNumber class]] && [stored boolValue];
 }
 
 BOOL LCUpdaterNativeTabTitleIsSources(NSString *title) {
@@ -88,57 +80,6 @@ NSUInteger LCUpdaterReplaceSourcesTweaksTabIndex(
         }
     }
     return NSNotFound;
-}
-
-BOOL LCUpdaterReplaceSourcesTabShouldApply(
-    BOOL nativeTabEnabled, BOOL replaceEnabled,
-    BOOL sourcesFound, BOOL tweaksFound,
-    NSUInteger hostTabCount) {
-    return nativeTabEnabled && replaceEnabled && sourcesFound &&
-        tweaksFound && hostTabCount >= 4 && hostTabCount <= 5;
-}
-
-NSUInteger LCUpdaterReplaceSourcesEffectiveHostCount(
-    NSUInteger hostTabCount, NSUInteger removablePresentCount) {
-    if (removablePresentCount >= hostTabCount) {
-        return 0;
-    }
-    return hostTabCount - removablePresentCount;
-}
-
-LCUpdaterNativeTabAction LCUpdaterNativeTabReconcileAction(
-    BOOL enabled, BOOL present, NSUInteger hostTabCount) {
-    if (!enabled) {
-        return present ? LCUpdaterNativeTabActionRemove
-                       : LCUpdaterNativeTabActionNone;
-    }
-    if (present) {
-        // Host grew to fill the bar while ours was present: remove
-        // ours rather than orphan it behind More.
-        return hostTabCount >= 5 ? LCUpdaterNativeTabActionRemove
-                                 : LCUpdaterNativeTabActionNone;
-    }
-    if (hostTabCount == 0 || hostTabCount >= 5) {
-        return LCUpdaterNativeTabActionNone;
-    }
-    return LCUpdaterNativeTabActionAdd;
-}
-
-NSUInteger LCUpdaterNativeTabRestoreIndex(NSInteger previousIndex,
-                                          NSUInteger remainingCount) {
-    if (remainingCount == 0 || previousIndex < 0) {
-        return 0;
-    }
-    return MIN((NSUInteger)previousIndex, remainingCount - 1);
-}
-
-BOOL LCUpdaterNativeTabShouldReassertSelection(BOOL enabled,
-                                               BOOL present,
-                                               BOOL selectionDesired,
-                                               BOOL pluginSelected,
-                                               NSTimeInterval desireAge) {
-    return enabled && present && selectionDesired && !pluginSelected &&
-        desireAge >= 0 && desireAge <= 1.5;
 }
 
 BOOL LCUpdaterNativeTabTitleIsKnown(NSString *title) {
@@ -204,9 +145,8 @@ NSInteger LCUpdaterNativeTabHostCandidateScore(
     if (viewControllerCount == 0 && !containsOurTab) {
         // SwiftUI UIKitTabBarController (beta.9 device root
         // cause): no UIKit view controllers, real tab-bar
-        // items. Accept as host for dock anchoring and
-        // diagnostics only; LCUpdaterNativeTabInjectionSupported
-        // refuses appending into it. Structural is mandatory —
+        // items. Accept as host for overlay anchoring and
+        // diagnostics. Structural is mandatory —
         // an off-window vc==0 bar proves nothing. Ranked 50
         // below the injectable equivalent so a real UIKit host
         // always wins when both exist.
@@ -268,53 +208,6 @@ NSInteger LCUpdaterNativeTabHostCandidateScore(
     return 2000 - depthPenalty;
 }
 
-BOOL LCUpdaterNativeTabStripBreakerTripped(NSArray<NSNumber *> *stripTimes,
-                                           NSTimeInterval now) {
-    NSUInteger recent = 0;
-    for (NSNumber *time in stripTimes) {
-        if (![time isKindOfClass:[NSNumber class]]) {
-            continue;
-        }
-        NSTimeInterval age = now - time.doubleValue;
-        if (age >= 0 && age <= 10.0) {
-            recent++;
-        }
-    }
-    return recent >= 8;
-}
-
-NSTimeInterval LCUpdaterNativeTabBreakerRetryDelay(NSUInteger giveUpCount) {
-    if (giveUpCount == 0) {
-        return 0;
-    }
-    // 30, 60, 120, then capped at 240 (the doubling formula's
-    // own ceiling at the fourth trip, kept flat after that).
-    NSUInteger doublings = MIN(giveUpCount - 1, (NSUInteger)3);
-    return MIN(30.0 * (NSTimeInterval)(1 << doublings), 240.0);
-}
-
-BOOL LCUpdaterNativeTabRebuildStormTripped(
-    NSArray<NSNumber *> *rebuildTimes, NSTimeInterval now) {
-    NSUInteger recent = 0;
-    for (NSNumber *time in rebuildTimes) {
-        if (![time isKindOfClass:[NSNumber class]]) {
-            continue;
-        }
-        NSTimeInterval age = now - time.doubleValue;
-        if (age >= 0 && age <= 10.0) {
-            recent++;
-        }
-    }
-    return recent >= 60;
-}
-
-BOOL LCUpdaterNativeTabFirstAdoptionAllowed(NSUInteger incomingCount,
-                                           NSUInteger knownTabCount,
-                                           NSUInteger ancestorDepth) {
-    return incomingCount == 4 || knownTabCount >= 2 ||
-        ancestorDepth <= 1;
-}
-
 NSUInteger LCUpdaterNativeTabKnownItemTitleCount(
     NSArray<NSString *> *itemTitles) {
     if (![itemTitles isKindOfClass:[NSArray class]]) {
@@ -327,22 +220,6 @@ NSUInteger LCUpdaterNativeTabKnownItemTitleCount(
         }
     }
     return count;
-}
-
-NSUInteger LCUpdaterNativeTabHostTabCount(
-    NSUInteger viewControllerCount,
-    NSUInteger tabBarItemCount,
-    BOOL ourTabPresent) {
-    NSUInteger count = MAX(viewControllerCount, tabBarItemCount);
-    if (ourTabPresent && count > 0) {
-        count--;
-    }
-    return count;
-}
-
-BOOL LCUpdaterNativeTabInjectionSupported(
-    NSUInteger viewControllerCount) {
-    return viewControllerCount >= 2;
 }
 
 BOOL LCUpdaterNativeTabDockShouldShow(BOOL enabled,
@@ -375,3 +252,4 @@ NSInteger LCUpdaterSceneFallbackRank(NSInteger activationState,
     }
     return base + (hasKeyWindow ? 50 : 0) + 10;
 }
+

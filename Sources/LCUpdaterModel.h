@@ -37,12 +37,6 @@ NSComparisonResult LCCompareVersions(NSString * _Nullable a,
                                      NSString * _Nullable b,
                                      NSString * _Nullable bBuild);
 
-/// YES when the left version is strictly older than the right.
-BOOL LCVersionIsOlder(NSString * _Nullable installed,
-                      NSString * _Nullable installedBuild,
-                      NSString * _Nullable latest,
-                      NSString * _Nullable latestBuild);
-
 /// YES when both sides parsed as numeric versions (not just "nightly" vs "3.8.0").
 BOOL LCVersionsAreComparable(NSString * _Nullable a, NSString * _Nullable b);
 

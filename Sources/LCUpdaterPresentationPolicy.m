@@ -757,6 +757,10 @@ BOOL LCUpdaterDefaultsIndicateExistingUser(
             @"LCAppUpdaterSourceHealth",
             @"LCAppUpdaterLastNotifiedUpdateSet",
             @"LCAppUpdaterReopenHintShown",
+            @"LCAppUpdaterNativeTabWasSelectedAtBackground",
+            @"LCAppUpdaterNativeTabWasSelectedAt",
+            @"LCAppUpdaterLastPluginCheckResult",
+            @"LCAppUpdaterLastTweakCheckResult",
         ]];
     });
     for (NSString *key in defaults) {

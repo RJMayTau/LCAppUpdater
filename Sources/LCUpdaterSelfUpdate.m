@@ -735,10 +735,6 @@ static NSArray<NSDictionary *> *LCUpdaterDylibAssetsInReleaseJSON(NSDictionary *
     return info;
 }
 
-- (void)checkForUpdateWithCompletion:(void (^)(LCUpdaterSelfUpdateInfo *, NSError *))completion {
-    [self checkForUpdateForced:YES completion:completion];
-}
-
 /// Log a check result at most once per distinct outcome per
 /// 10 minutes: beta.8 diagnostics repeated the same
 /// "Plugin update check" line about every second.
@@ -1429,11 +1425,6 @@ static NSArray<NSDictionary *> *LCUpdaterDylibAssetsInReleaseJSON(NSDictionary *
                      LCUpdaterRepoAssetsInReleases(releases ?: @[]),
                      nil);
     }];
-}
-
-- (void)installLatestWithProgress:(void (^)(int64_t, int64_t))progress
-                       completion:(void (^)(BOOL, NSString *, BOOL))completion {
-    [self installInfo:self.latestInfo progress:progress completion:completion];
 }
 
 /// Installs exactly the captured offer; latestInfo is never re-read, so

@@ -588,14 +588,6 @@ NSArray<NSString *> *LCUpdaterOrdinaryVisibleAppIdentifiers(
 NSArray<NSString *> *LCUpdaterPendingAppIdentifiers(
     NSArray<LCUpdaterFollowCandidate *> * _Nullable candidates);
 
-/// Identifiers in `visibleIdentifiers` not present in the stored
-/// seen set. The ordinary notification fires on new identifiers,
-/// not on any set change: a shrinking set (an update installed, an
-/// app followed/ignored) never renotifies the rest.
-NSArray<NSString *> *LCUpdaterOrdinaryNewIdentifiers(
-    NSArray<NSString *> * _Nullable visibleIdentifiers,
-    NSArray<NSString *> * _Nullable seenIdentifiers);
-
 /// Whether the ordinary notification should post: alerts enabled
 /// and at least one visible identifier is new.
 BOOL LCUpdaterShouldNotifyOrdinarySet(

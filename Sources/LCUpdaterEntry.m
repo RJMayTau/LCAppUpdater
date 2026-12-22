@@ -53,7 +53,17 @@ void LCUpdaterEntryModeMigrateIfNeeded(void) {
     id stored = [defaults objectForKey:LCUpdaterEntryModeDefaultsKey];
     if (LCUpdaterEntryModeMigrationNeeded(stored)) {
         LCUpdaterEntryModeSet(LCUpdaterEntryModeFromStoredValue(stored));
+        return;
     }
+    // Entry mode already stored: still materialize the legacy
+    // bools. They are backup-compatibility mirrors of the
+    // locked overlay entry (NativeTab always YES, Replace
+    // Sources always NO); leaving NativeTab absent let config
+    // export materialize it as @NO, and a stale NO from an
+    // old build would export inverted the same way.
+    [defaults setBool:YES forKey:LCUpdaterNativeTabDefaultsKey];
+    [defaults setBool:NO
+               forKey:LCUpdaterReplaceSourcesTabDefaultsKey];
 }
 
 void LCUpdaterEntryModeSet(LCUpdaterEntryMode mode) {
@@ -65,14 +75,6 @@ void LCUpdaterEntryModeSet(LCUpdaterEntryMode mode) {
                forKey:LCUpdaterReplaceSourcesTabDefaultsKey];
 }
 
-BOOL LCUpdaterNativeTabEnabled(void) {
-    return YES;
-}
-
-BOOL LCUpdaterReplaceSourcesTabEnabled(void) {
-    return NO;
-}
-
 BOOL LCUpdaterSourcesOverlayEnabled(void) {
     LCUpdaterEntryMode mode = LCUpdaterEntryModeGet();
     return mode == LCUpdaterEntryModeSourcesOverlay ||
@@ -82,13 +84,6 @@ BOOL LCUpdaterSourcesOverlayEnabled(void) {
 BOOL LCUpdaterSourcesOverlayHideTweaksEnabled(void) {
     return LCUpdaterEntryModeGet() ==
         LCUpdaterEntryModeSourcesOverlayHideTweaks;
-}
-
-void LCUpdaterSetReplaceSourcesTabEnabled(BOOL enabled) {
-    // Legacy shim: hiding Tweaks is the surviving variant.
-    LCUpdaterEntryModeSet(enabled
-        ? LCUpdaterEntryModeSourcesOverlayHideTweaks
-        : LCUpdaterEntryModeSourcesOverlay);
 }
 
 void LCUpdaterRemoveLegacyEntryApp(void) {
@@ -140,24 +135,7 @@ void LCUpdaterClearStaleEntrySelection(void) {
 /// safe area) where the window-level fallback long-press begins.
 static const CGFloat LCUpdaterFallbackBandHeight = 100.0;
 
-// Written on the main thread (attach path), read from anywhere:
-// atomic accessors, no torn/stale reads.
-static BOOL LCUpdaterFallbackTabBarFoundValue = NO;
-static BOOL LCUpdaterFallbackWindowAttachedValue = NO;
 static NSTimeInterval LCUpdaterFallbackLastAttachTime = 0;
-
-BOOL LCUpdaterFallbackTabBarFound(void) {
-    return __atomic_load_n(&LCUpdaterFallbackTabBarFoundValue, __ATOMIC_RELAXED);
-}
-BOOL LCUpdaterFallbackWindowAttached(void) {
-    return __atomic_load_n(&LCUpdaterFallbackWindowAttachedValue, __ATOMIC_RELAXED);
-}
-static void LCUpdaterFallbackMarkTabBarFound(void) {
-    __atomic_store_n(&LCUpdaterFallbackTabBarFoundValue, YES, __ATOMIC_RELAXED);
-}
-static void LCUpdaterFallbackMarkWindowAttached(void) {
-    __atomic_store_n(&LCUpdaterFallbackWindowAttachedValue, YES, __ATOMIC_RELAXED);
-}
 
 @interface LCUpdaterTabBarFallback : NSObject <UIGestureRecognizerDelegate>
 + (instancetype)sharedFallback;
@@ -228,7 +206,6 @@ static void LCAttachLongPressToTabBar(UIView *view) {
             [view addGestureRecognizer:hold];
             objc_setAssociatedObject(view, kFlag, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         }
-        LCUpdaterFallbackMarkTabBarFound();
     }
     for (UIView *child in view.subviews) {
         LCAttachLongPressToTabBar(child);
@@ -238,7 +215,6 @@ static void LCAttachLongPressToTabBar(UIView *view) {
 static void LCAttachWindowFallbackToWindow(UIWindow *window) {
     static const void *kWindowFlag = &kWindowFlag;
     if (objc_getAssociatedObject(window, kWindowFlag)) {
-        LCUpdaterFallbackMarkWindowAttached();
         return;
     }
     UILongPressGestureRecognizer *hold = [[UILongPressGestureRecognizer alloc] initWithTarget:[LCUpdaterTabBarFallback class] action:@selector(handleWindowLongPress:)];
@@ -247,7 +223,6 @@ static void LCAttachWindowFallbackToWindow(UIWindow *window) {
     hold.delegate = [LCUpdaterTabBarFallback sharedFallback];
     [window addGestureRecognizer:hold];
     objc_setAssociatedObject(window, kWindowFlag, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-    LCUpdaterFallbackMarkWindowAttached();
 }
 
 void LCUpdaterAttachFallbackGestures(void) {

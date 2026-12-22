@@ -659,7 +659,6 @@ static NSString * const kUnlockedSourcesKey = @"LCAppUpdaterUnlockedSources";
         NSMutableSet<NSString *> *keys = [[self disabledSourceKeys] mutableCopy];
         if (enabled) { [keys removeObject:key]; } else { [keys addObject:key]; }
         [[self defaults] setObject:keys.allObjects forKey:kDisabledSourcesKey];
-        [[self defaults] synchronize];
     }
     status.enabled = enabled;
     [self bumpStateGeneration];
@@ -671,7 +670,6 @@ static NSString * const kUnlockedSourcesKey = @"LCAppUpdaterUnlockedSources";
         if ([keys containsObject:key]) {
             [keys removeObject:key];
             [[self defaults] setObject:keys.allObjects forKey:kDisabledSourcesKey];
-            [[self defaults] synchronize];
         }
     }
 }
@@ -705,7 +703,6 @@ static NSString * const kUnlockedSourcesKey = @"LCAppUpdaterUnlockedSources";
         if (hasTweak) { [keys addObject:key]; }
         else { [keys removeObject:key]; }
         [[self defaults] setObject:keys.allObjects forKey:kTweakAssetReposKey];
-        [[self defaults] synchronize];
     }
 }
 
@@ -844,7 +841,6 @@ static NSString * const kUnlockedSourcesKey = @"LCAppUpdaterUnlockedSources";
             } else {
                 [[self defaults] removeObjectForKey:kUnlockedSourcesKey];
             }
-            [[self defaults] synchronize];
         }
     }
 }
@@ -976,7 +972,6 @@ static NSString * const kUnlockedSourcesKey = @"LCAppUpdaterUnlockedSources";
             // pending value from an earlier failed attempt.
             [[self defaults]
                 removeObjectForKey:kPendingDeviceUDIDKey];
-            [[self defaults] synchronize];
             return;
         }
         if ([self unlockedSourceKeys].count == 0) {
@@ -986,7 +981,6 @@ static NSString * const kUnlockedSourcesKey = @"LCAppUpdaterUnlockedSources";
         }
         [[self defaults] setObject:trimmedUDID
                              forKey:kPendingDeviceUDIDKey];
-        [[self defaults] synchronize];
     }
 }
 
@@ -1007,7 +1001,6 @@ static NSString * const kUnlockedSourcesKey = @"LCAppUpdaterUnlockedSources";
     // dialog after a different UDID proved itself.
     @synchronized (_persistLock) {
         [[self defaults] removeObjectForKey:kPendingDeviceUDIDKey];
-        [[self defaults] synchronize];
     }
     NSString *previousUDID = [self deviceUDID];
     BOOL udidChanged = previousUDID.length &&
@@ -1049,7 +1042,6 @@ static NSString * const kUnlockedSourcesKey = @"LCAppUpdaterUnlockedSources";
         @synchronized (_persistLock) {
             [[self defaults] setObject:trimmedUDID
                                  forKey:kDeviceUDIDKey];
-            [[self defaults] synchronize];
         }
         if (udidChanged) {
             // Authorized fetches now carry a different UDID:
@@ -1099,7 +1091,6 @@ static NSString * const kUnlockedSourcesKey = @"LCAppUpdaterUnlockedSources";
         } else {
             [[self defaults] removeObjectForKey:kUnlockedSourcesKey];
         }
-        [[self defaults] synchronize];
     }
     // The pre-unlock disk cache must never be served as the
     // post-unlock refresh result: unlocked fetches use a
@@ -1506,7 +1497,6 @@ targetWasLockedUndownloadable:(BOOL)targetWasLockedUndownloadable
             }
             [[self defaults] setObject:merged
                                 forKey:LCUpdaterJSONSourceDefaultsKey];
-            [[self defaults] synchronize];
         }
     }
     NSMutableArray<NSURL *> *urls = [NSMutableArray array];
@@ -1573,7 +1563,6 @@ targetWasLockedUndownloadable:(BOOL)targetWasLockedUndownloadable
             }
         }
         [[self defaults] setObject:next forKey:LCUpdaterJSONSourceDefaultsKey];
-        [[self defaults] synchronize];
     }
 }
 
@@ -1589,7 +1578,6 @@ targetWasLockedUndownloadable:(BOOL)targetWasLockedUndownloadable
         if (changed) {
             [[self defaults] setObject:merged
                                 forKey:LCUpdaterGitHubReposDefaultsKey];
-            [[self defaults] synchronize];
         }
     }
     NSMutableArray<LCGitHubRepo *> *repos = [NSMutableArray array];
@@ -1622,7 +1610,6 @@ targetWasLockedUndownloadable:(BOOL)targetWasLockedUndownloadable
             }
         }
         [[self defaults] setObject:next forKey:LCUpdaterGitHubReposDefaultsKey];
-        [[self defaults] synchronize];
     }
 }
 
@@ -1650,7 +1637,6 @@ targetWasLockedUndownloadable:(BOOL)targetWasLockedUndownloadable
     } else {
         [[self defaults] setObject:trimmed forKey:LCUpdaterGitHubAccountDefaultsKey];
     }
-    [[self defaults] synchronize];
 }
 
 + (BOOL)inputLooksLikeGitHubRepo:(NSString *)input {
@@ -1972,7 +1958,6 @@ targetWasLockedUndownloadable:(BOOL)targetWasLockedUndownloadable
             }
             [defaults removeObjectForKey:
                 LCUpdaterLegacyIgnoredVersionsDefaultsKey];
-            [defaults synchronize];
         }
         return merged;
     }
@@ -1997,7 +1982,6 @@ targetWasLockedUndownloadable:(BOOL)targetWasLockedUndownloadable
         all[key] = name.length ? @{@"appName": name} : @{};
         [[self defaults] setObject:all
                             forKey:LCUpdaterIgnoredAppsDefaultsKey];
-        [[self defaults] synchronize];
     }
     [self bumpStateGeneration];
 }
@@ -2019,7 +2003,6 @@ targetWasLockedUndownloadable:(BOOL)targetWasLockedUndownloadable
         } else {
             [[self defaults] removeObjectForKey:LCUpdaterIgnoredAppsDefaultsKey];
         }
-        [[self defaults] synchronize];
     }
     [self bumpStateGeneration];
 }
@@ -2029,7 +2012,6 @@ targetWasLockedUndownloadable:(BOOL)targetWasLockedUndownloadable
         [[self defaults] removeObjectForKey:LCUpdaterIgnoredAppsDefaultsKey];
         [[self defaults] removeObjectForKey:
             LCUpdaterLegacyIgnoredVersionsDefaultsKey];
-        [[self defaults] synchronize];
     }
     [self bumpStateGeneration];
 }
@@ -2155,7 +2137,6 @@ static void LCUpdaterClearSeedPendingForBundleIdentifiers(
             @{key: entry})[key] ?: @{};
         [[self defaults] setObject:all
                             forKey:LCUpdaterFollowedAppsDefaultsKey];
-        [[self defaults] synchronize];
     }
     [self bumpStateGeneration];
 }
@@ -2216,14 +2197,8 @@ static void LCUpdaterClearSeedPendingForBundleIdentifiers(
         if (changed) {
             [[self defaults] setObject:all
                                 forKey:LCUpdaterFollowedAppsDefaultsKey];
-            [[self defaults] synchronize];
         }
     }
-}
-
-- (void)removeFollowedAppForBundleIdentifier:(NSString *)bundleIdentifier {
-    [self removeFollowedAppsForBundleIdentifiers:
-        bundleIdentifier ? @[bundleIdentifier] : @[]];
 }
 
 - (void)removeFollowedAppsForBundleIdentifiers:
@@ -2242,7 +2217,6 @@ static void LCUpdaterClearSeedPendingForBundleIdentifiers(
             LCUpdaterFollowedAppsRemovingBundleKeys(
                 all, bundleIdentifiers);
         if (remaining.count == all.count) {
-            [[self defaults] synchronize];
             return;
         }
         if (remaining.count) {
@@ -2272,7 +2246,6 @@ static void LCUpdaterClearSeedPendingForBundleIdentifiers(
             [[self defaults] removeObjectForKey:
                 LCUpdaterFollowBaselinesDefaultsKey];
         }
-        [[self defaults] synchronize];
     }
     [self bumpStateGeneration];
 }
@@ -2285,7 +2258,6 @@ static void LCUpdaterClearSeedPendingForBundleIdentifiers(
             LCUpdaterFollowBaselinesDefaultsKey];
         [[self defaults] removeObjectForKey:
             LCUpdaterFollowBaselineSeedPendingDefaultsKey];
-        [[self defaults] synchronize];
     }
     [self bumpStateGeneration];
 }
@@ -2322,7 +2294,6 @@ static NSString * const kSourceHealthDefaultsKey =
         }
         [all removeObjectForKey:key];
         [[self defaults] setObject:all forKey:kSourceHealthDefaultsKey];
-        [[self defaults] synchronize];
     }
 }
 
@@ -2430,7 +2401,6 @@ static NSString * const kSourceHealthDefaultsKey =
         all[survivorKey] = survivor;
         [all removeObjectForKey:droppedKey];
         [[self defaults] setObject:all forKey:kSourceHealthDefaultsKey];
-        [[self defaults] synchronize];
     }
 }
 
@@ -2587,7 +2557,6 @@ static NSString * const kSourceHealthDefaultsKey =
         }
         all[key] = entry;
         [[self defaults] setObject:all forKey:kSourceHealthDefaultsKey];
-        [[self defaults] synchronize];
     }
     [self applyStoredHealthToStatus:status];
 }
@@ -2900,13 +2869,6 @@ static NSString *LCUpdaterSourceKeyForBinding(NSDictionary *binding) {
     return LCUpdaterFollowEquivalentBundleKeys(
         bundleIdentifier,
         [self followBindingPairsForSnapshot:snapshot]);
-}
-
-- (NSError *)addSourceFromInput:(NSString *)input {
-    if ([LCUpdaterService inputLooksLikeGitHubRepo:input]) {
-        return [self addGitHubRepoFromInput:input];
-    }
-    return [self addJSONSourceURLString:input];
 }
 
 #pragma mark - Caches
@@ -4938,81 +4900,6 @@ static NSString *LCUpdaterSourceKeyForBinding(NSDictionary *binding) {
                 completion(snapshot);
             }
         });
-    });
-}
-
-- (void)previewSourceFromInput:(NSString *)input
-                    completion:(void (^)(NSString * _Nullable title, NSString * _Nullable detail, NSError * _Nullable error))completion {
-    void (^done)(NSString *, NSString *, NSError *) = ^(NSString *title, NSString *detail, NSError *error) {
-        if (completion) { dispatch_async(dispatch_get_main_queue(), ^{ completion(title, detail, error); }); }
-    };
-    NSString *text = [LCSafeString(input) stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
-    if (text.length == 0) {
-        done(nil, nil, [self errorWithCode:1 message:LCLocalized(@"Enter a source URL.")]);
-        return;
-    }
-    // Duplicate check first: no network call for a source that is already added.
-    if ([LCUpdaterService inputLooksLikeGitHubRepo:text]) {
-        NSString *owner = nil, *repoName = nil;
-        [LCGitHubRepo parseInput:text owner:&owner repo:&repoName];
-        for (LCGitHubRepo *existing in [self gitHubRepos]) {
-            if ([existing.owner.lowercaseString isEqualToString:owner.lowercaseString] &&
-                [existing.repo.lowercaseString isEqualToString:repoName.lowercaseString]) {
-                done(nil, nil, [self errorWithCode:5 message:LCLocalized(@"This GitHub repository has already been added.")]);
-                return;
-            }
-        }
-    } else {
-        NSURL *probe = LCSafeURL(text, nil) ?: LCSafeURL([@"https://" stringByAppendingString:text], nil);
-        if (probe) {
-            NSString *probeKey =
-                LCUpdaterCanonicalJSONSourceKey(probe.absoluteString);
-            for (NSURL *existing in [self jsonSourceURLs]) {
-                BOOL duplicate = probeKey.length
-                    ? [probeKey isEqualToString:
-                        LCUpdaterCanonicalJSONSourceKey(existing.absoluteString) ?: @""]
-                    : [existing.absoluteString isEqualToString:probe.absoluteString];
-                if (duplicate) {
-                    done(nil, nil, [self errorWithCode:3 message:LCLocalized(@"This JSON source has already been added.")]);
-                    return;
-                }
-            }
-        }
-    }
-    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
-        if ([LCUpdaterService inputLooksLikeGitHubRepo:text]) {
-            LCGitHubRepo *repo = [[LCGitHubRepo alloc] init];
-            NSString *owner = nil, *repoName = nil;
-            [LCGitHubRepo parseInput:text owner:&owner repo:&repoName];
-            repo.owner = owner; repo.repo = repoName;
-            LCSourceStatus *status = [[LCSourceStatus alloc] init];
-            NSArray<LCSourceApp *> *apps = [self loadGitHubRepo:repo installed:[self scanInstalledApps] status:status];
-            if (status.errorMessage.length && apps.count == 0) {
-                done(nil, nil, [self errorWithCode:6 message:status.errorMessage]);
-                return;
-            }
-            NSUInteger versions = 0;
-            for (LCSourceApp *app in apps) { versions += app.versions.count; }
-            done(status.name.length ? status.name : repo.fullName,
-                 LCLocalizedFormat(@"GitHub repository · Installable versions: %lu", (unsigned long)versions), nil);
-        } else {
-            NSURL *url = LCSafeURL(text, nil);
-            if (!url && ![text containsString:@"://"]) {
-                url = LCSafeURL([@"https://" stringByAppendingString:text], nil);
-            }
-            if (!url) {
-                done(nil, nil, [self errorWithCode:2 message:LCLocalized(@"That is not a valid URL.")]);
-                return;
-            }
-            LCSourceStatus *status = [[LCSourceStatus alloc] init];
-            NSArray<LCSourceApp *> *apps = [self loadJSONSource:url status:status];
-            if (status.errorMessage.length && apps.count == 0) {
-                done(nil, nil, [self errorWithCode:6 message:status.errorMessage]);
-                return;
-            }
-            done(status.name.length ? status.name : url.host,
-                 LCLocalizedFormat(@"JSON source · Apps: %lu", (unsigned long)apps.count), nil);
-        }
     });
 }
 

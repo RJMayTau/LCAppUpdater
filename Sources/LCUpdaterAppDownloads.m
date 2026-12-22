@@ -645,12 +645,6 @@ static NSError *LCUpdaterDownloadCancelledError(void); // defined with the deleg
     return -1;
 }
 - (double)etaSeconds { return LCUpdaterDownloadETASeconds(self.receivedBytes,self.expectedBytes,self.speedBytesPerSecond); }
-- (BOOL)canResume {
-    if (self.state != LCUpdaterAppDownloadStatePaused) {
-        return NO;
-    }
-    return self.resumeFileName.length > 0;
-}
 @end
 
 @implementation LCUpdaterAppDownloadRequest
@@ -2118,22 +2112,6 @@ willPerformHTTPRedirection:(NSHTTPURLResponse *)response
     LCUpdaterParseArchiveFileName(fileName, appName, version);
 }
 
-/// fileName -> bundleIdentifier, from the index (UserDefaults). The
-/// directory scan is authoritative for what exists; the index only
-/// adds metadata the file name cannot carry.
-- (NSDictionary<NSString *, NSString *> *)archiveBundleIDIndex {
-    NSMutableDictionary *map = [NSMutableDictionary dictionary];
-    for (id item in [self.archiveStore indexEntries]) {
-        NSDictionary *d = LCSafeDictionary(item);
-        NSString *file = LCSafeString(d[@"file"]);
-        NSString *bid = LCSafeString(d[@"bundleIdentifier"]);
-        if (file.length && bid.length) {
-            map[file] = bid;
-        }
-    }
-    return map;
-}
-
 /// fileName -> full index entry, from UserDefaults. The directory
 /// scan is authoritative for what exists; the index only adds
 /// metadata the file name cannot carry.
@@ -3193,15 +3171,6 @@ willPerformHTTPRedirection:(NSHTTPURLResponse *)response
     } else {
         dispatch_sync(_queue, recordHandoff);
     }
-}
-
-- (void)protectPathFromPruning:(NSString *)path {
-    [self beginInstallHandoffForPath:path
-                    bundleIdentifier:nil
-                       targetVersion:nil
-                         targetBuild:nil
-                          backupPath:nil
-                   backupDesignation:nil];
 }
 
 - (void)reconcileInstallHandoffs {
@@ -5876,10 +5845,6 @@ didReceiveResponse:(NSURLResponse *)response
             [self completeDownload:download archivedFileURL:nil error:LCUpdaterDownloadCancelledError()];
         }
     });
-}
-
-- (void)retryDownload:(LCUpdaterAppDownload *)download {
-    [self resumeDownload:download];
 }
 
 #pragma mark - Resume data (Caches, UUID files)

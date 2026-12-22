@@ -204,7 +204,6 @@ static NSDictionary<NSString *, NSString *> *LCUpdaterChineseStrings(void) {
             @"Enter a source URL.": @"请输入软件源地址。",
             @"Failed to Load": @"加载失败",
             @"GitHub repositories · %lu": @"GitHub 仓库 · %lu",
-            @"GitHub repository · Installable versions: %lu": @"GitHub 仓库 · 可安装版本：%lu",
             @"https://example.com/apps.json or owner/repo": @"https://example.com/apps.json 或 owner/repo",
             @"Ignore This App": @"忽略此应用",
                         @"Import Sources from Clipboard?": @"从剪贴板导入软件源？",
@@ -212,7 +211,6 @@ static NSDictionary<NSString *, NSString *> *LCUpdaterChineseStrings(void) {
             @"Invalid entries: %lu": @"无效条目：%lu",
             @"JSON Source": @"JSON 软件源",
             @"JSON source or GitHub repository": @"JSON 软件源或 GitHub 仓库",
-            @"JSON source · Apps: %lu": @"JSON 软件源 · 应用：%lu",
             @"JSON sources · %lu": @"JSON 软件源 · %lu",
             @"JSON sources: %lu · GitHub repos: %lu": @"JSON 软件源：%lu · GitHub 仓库：%lu",
             @"Last Failure": @"上次失败",
@@ -1288,14 +1286,3 @@ NSString *LCLocalizedFormat(NSString *format, ...) {
     return result;
 }
 
-NSString *LCUpdaterLocalizedPairFormat(NSString *chineseFormat,
-                                       NSString *englishFormat,
-                                       ...) {
-    NSString *format = LCUpdaterUsesEnglish() ? (englishFormat ?: @"")
-                                               : (chineseFormat ?: @"");
-    va_list args;
-    va_start(args, englishFormat);
-    NSString *result = [[NSString alloc] initWithFormat:format arguments:args];
-    va_end(args);
-    return result;
-}

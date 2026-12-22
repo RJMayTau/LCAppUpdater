@@ -130,8 +130,7 @@ install flow.
   permission requested only when enabled or when following an app, the
   same update set is not renotified; Followed Apps and Ignored Apps
   lists), Sources, Downloads, Interface (language, translation,
-  floating-button pages, optional Native Tab), LCAppUpdater (Check Updates, Beta toggle),
-  GitHub Access, and Data (config backup/restore — sources,
+  entry mode), GitHub Access, and Data (config backup/restore — sources,
   tweak update sources, links, ignored apps, followed apps, and
   settings; the GitHub
   token and translation keys are never exported — diagnostic logs,
@@ -193,8 +192,8 @@ install flow.
 4. Open LiveContainer **Settings**, tap the version number at the bottom
    **5 times** to enter Developer Settings, and enable
    **Load Tweaks to LiveContainer Itself** (`LCLoadTweaksToSelf`).
-5. Force-quit LiveContainer and reopen it. An Update tab should appear
-   in LiveContainer's tab bar; tap it to open the interface.
+5. Force-quit LiveContainer and reopen it, then tap the Sources tab —
+   the plugin interface overlays the native Sources page.
 
 > With "Load Tweaks to LiveContainer Itself" on, **every** eligible global
 > tweak loads into LiveContainer's own UI. An incompatible tweak can prevent
@@ -204,7 +203,7 @@ install flow.
 
 ## Upgrade & uninstall
 
-- **In-plugin upgrade** — Settings → LCAppUpdater → **Check Updates**;
+- **In-plugin upgrade** — Settings → Update Checks → **Check Updates**;
   restart LiveContainer after installing. Enable **Beta** there to also
   receive prerelease builds (see [Beta channel](#beta-channel)).
 - **Manual upgrade** — download the new `LCAppUpdater.dylib`, replace the
@@ -321,7 +320,7 @@ link, or a `.deb` link.
 
 ## Beta channel
 
-Settings → LCAppUpdater → **Beta** (off by default). When enabled,
+Settings → Update Checks → **Beta** (off by default). When enabled,
 self-update also offers GitHub prerelease builds (e.g. `1.5.25-beta.2`);
 when disabled, only stable releases are offered. Beta builds are for
 testing and may be less stable.

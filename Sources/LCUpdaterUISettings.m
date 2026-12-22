@@ -44,7 +44,7 @@ static void LCUpdaterPushChoiceAttempt(UIViewController *host, NSString *title,
     // is not its navigation stack's top page (the choice would pop
     // back to a different page than the one that asked).
     UIViewController *visible = LCUpdaterPresentableHost(host);
-    // PresentableHost deliberately returns the native-tab/overlay
+    // PresentableHost deliberately returns the overlay
     // container ancestor (sheet-background context), not the leaf
     // page, so visible != host is the normal in-container state —
     // not a covered host. Covered means: the host is not its
@@ -1629,7 +1629,6 @@ void LCUpdaterPushChoiceWhenFree(UIViewController *host,
                      [NSUserDefaults standardUserDefaults];
                  [defaults setObject:@(index)
                               forKey:LCUpdaterAppArchiveKeepCountDefaultsKey];
-                 [defaults synchronize];
                  [[LCUpdaterAppDownloadManager sharedManager] pruneArchivesNow];
                  [weakSelf.tableView reloadData];
              }];
@@ -1695,13 +1694,13 @@ void LCUpdaterPushChoiceWhenFree(UIViewController *host,
                      LCUpdaterEntryModeSet(
                          (LCUpdaterEntryMode)
                              modes[(NSUInteger)index].integerValue);
-                     // Fresh attempt: forget breaker /
-                     // replace-ineffective latch.
+                     // Fresh attempt: forget the strip
+                     // circuit-breaker latch.
                      [[LCUpdaterUI sharedUI]
                          resetNativeTabCircuitBreaker];
                      LCUpdaterLightHaptic();
                      [weakSelf.tableView reloadData];
-                     // Deferred: leaving a native mode from
+                     // Deferred: switching overlay variant from
                      // inside it removes this very page.
                      dispatch_async(dispatch_get_main_queue(), ^{
                          [[LCUpdaterUI sharedUI]
@@ -2024,7 +2023,9 @@ void LCUpdaterPushChoiceWhenFree(UIViewController *host,
                 [key isEqualToString:
                     LCUpdaterFallbackSourceDefaultsKey] ||
                 [key isEqualToString:
-                    LCUpdaterMultiThreadDownloadDefaultsKey];
+                    LCUpdaterMultiThreadDownloadDefaultsKey] ||
+                [key isEqualToString:
+                    LCUpdaterNativeTabDefaultsKey];
             prefs[key] = @(defaultOn);
             continue;
         }
@@ -2146,7 +2147,7 @@ void LCUpdaterPushChoiceWhenFree(UIViewController *host,
         if (![value isKindOfClass:expected]) { continue; }
         if (expected == [NSNumber class]) {
             if ([LCConfigBackupBoolKeys() containsObject:key]) {
-                // Bool toggles (incl. Native Tab) normalize to a
+                // Bool toggles (incl. legacy entry bools) normalize to a
                 // real BOOL; JSON true/false arrive as CFBoolean,
                 // which the numeric validator below would reject.
                 // Restoring notify=ON never requests permission
@@ -2310,21 +2311,22 @@ void LCUpdaterPushChoiceWhenFree(UIViewController *host,
     // Sources, tweak sources and bindings are read from defaults on
     // demand, so they take effect as soon as the snapshot refreshes.
     // Entry mode applies now; language and the saved
-    // position apply on next launch. The native tab is the exception:
-    // unless this restore is running inside it, its container is
-    // replaced now so its title/pages do not stay in the old language.
+    // position apply on next launch. The overlay container is
+    // the exception: unless this restore is running inside it,
+    // it is replaced now so its title/pages do not stay in the
+    // old language.
     if (languageRestored) {
         [[LCUpdaterUI sharedUI]
             invalidateNativeTabContainerForLanguageChangeReplacingSelected:NO];
     }
     if (nativeTabRestored) {
-        // A restored ON is a fresh attempt, like flipping the
-        // toggle: sync never saw an OFF state to reset the
-        // strip breaker from a previous give-up.
+        // A restored entry mode is a fresh attempt, like picking
+        // it in Settings: reset the strip breaker from any
+        // previous give-up.
         [[LCUpdaterUI sharedUI] resetNativeTabCircuitBreaker];
     }
-    // Deferred like the manual toggle: restoring NativeTab=OFF
-    // from inside the native tab must not tear down this page
+    // Deferred like the manual pick: applying a restored entry
+    // mode from inside the overlay must not tear down this page
     // synchronously before the success alert presents.
     dispatch_async(dispatch_get_main_queue(), ^{
         [[LCUpdaterUI sharedUI] reloadOverlayPreference];

@@ -2429,8 +2429,7 @@ void LCUpdaterPresentAddSource(UIViewController *host) {
         return;
     }
     // Next runloop: let the tap / menu dismissal finish
-    // before building and presenting the sheet, and skip
-    // the snapshot backdrop (present/cancel stutter).
+    // before building and presenting the sheet.
     __weak UIViewController *weakHost = host;
     dispatch_async(dispatch_get_main_queue(), ^{
         UIViewController *host = weakHost;
@@ -2449,7 +2448,7 @@ void LCUpdaterPresentAddSource(UIViewController *host) {
                           UISheetPresentationControllerDetent.mediumDetent];
         sheet.prefersGrabberVisible = YES;
     }
-    LCUpdaterPresentFromHostWithoutBackdrop(host, nav);
+    LCUpdaterPresentFromHost(host, nav);
     });
 }
 

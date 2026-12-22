@@ -201,10 +201,6 @@ void LCUpdaterTranslationCacheEvictFIFO(
     NSMutableArray<NSString *> *order,
     NSUInteger limit);
 
-/// Cached translation for text into targetLanguage under the
-/// current provider/model, or nil.
-NSString * _Nullable LCUpdaterTranslationCached(NSString *text,
-                                                NSString * _Nullable targetLanguage);
 /// Drop every cached translation.
 void LCUpdaterTranslationClearCache(void);
 

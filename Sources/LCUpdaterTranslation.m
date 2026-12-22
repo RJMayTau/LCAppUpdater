@@ -904,22 +904,6 @@ static void LCSaveCacheLocked(NSDictionary<NSString *, NSString *> *cache,
     [data writeToURL:LCCacheFileURL() atomically:YES];
 }
 
-NSString *LCUpdaterTranslationCached(NSString *text, NSString *targetLanguage) {
-    if (!text.length) {
-        return nil;
-    }
-    NSString *model = LCUpdaterTranslationModel();
-    if (!model) {
-        return nil;
-    }
-    NSString *key = LCUpdaterTranslationCacheKey(
-        text, LCUpdaterTranslationProvider(), model, targetLanguage);
-    [LCTranslationCacheLock() lock];
-    NSString *hit = LCTrimmed(LCInMemoryCacheLocked(nil)[key]);
-    [LCTranslationCacheLock() unlock];
-    return hit;
-}
-
 void LCUpdaterTranslationClearCache(void) {
     [LCTranslationCacheLock() lock];
     [LCInMemoryCacheLocked(nil) removeAllObjects];

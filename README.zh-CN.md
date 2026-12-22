@@ -103,7 +103,7 @@ GitHub 仓库软件源、管理插件（Tweaks），并把安装交给 LiveConta
 - 设置分为更新检查（自动检查间隔 1/3/6/12/24 小时或手动；更新通知默认关，
   仅在开启或关注应用时请求通知权限，同一组更新不重复通知；已关注应用与
   已忽略应用列表）、软件源、下载、界面
-  （语言、翻译、入口方式）、本插件更新（检查更新、测试版开关）、
+  （语言、翻译、入口方式）、
   GitHub 授权、数据（配置备份 / 恢复——软件源、插件更新源、
   关联、已忽略应用、已关注应用与设置，GitHub Token 与翻译 Key 永不进备份——诊断日志、
   导出诊断包与存储空间）。
@@ -149,8 +149,8 @@ GitHub 仓库软件源、管理插件（Tweaks），并把安装交给 LiveConta
 4. 打开 LiveContainer **设置**，连点底部版本号 **5 次**进入 Developer
    Settings，打开**向 LiveContainer 加载模块**
    （`Load Tweaks to LiveContainer Itself` / `LCLoadTweaksToSelf`）。
-5. **彻底退出** LiveContainer 再重新打开。标签栏应出现「更新」标签，点按
-   打开界面。
+5. **彻底退出** LiveContainer 再重新打开，点按「软件源」标签，插件界面
+   覆盖在原生软件源页上。
 
 > 打开「向 LiveContainer 加载模块」后，**全局 Tweaks 目录里所有合格模块都会
 > 加载进 LC 主界面**。不兼容的模块可能导致 LC 无法启动；遇到时用系统「文件」
@@ -159,7 +159,7 @@ GitHub 仓库软件源、管理插件（Tweaks），并把安装交给 LiveConta
 
 ## 升级与卸载
 
-- **插件内升级**：「设置 → 本插件更新 → 检查更新」，安装后重启 LiveContainer
+- **插件内升级**：「设置 → 更新检查 → 检查更新」，安装后重启 LiveContainer
   生效；在同一处打开「测试版」可接收 prerelease 测试版（见下）。
 - **手动升级**：下载新版 `LCAppUpdater.dylib`，替换全局 Tweaks 根目录中的
   旧文件，重新签名，再重启 LiveContainer。
@@ -258,7 +258,7 @@ LiveContainer `UserDefaults` 里的 Token 会在首次读取时自动迁移；�
 
 ## 测试版渠道
 
-「设置 → 本插件更新 → **测试版**」开关（默认关）。打开后自更新会接收 GitHub
+「设置 → 更新检查 → **测试版**」开关（默认关）。打开后自更新会接收 GitHub
 prerelease 测试版（如 `1.5.25-beta.2`）；关闭只接收正式版。测试版用于验证
 新功能，稳定性可能不如正式版。
 

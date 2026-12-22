@@ -444,151 +444,17 @@ UIViewController *LCUpdaterPresentableHost(UIViewController *host) {
     return controller;
 }
 
-
-/// PageSheet ignores definesPresentationContext (only
-/// CurrentContext styles honor it): UIKit presents it from the
-/// window root, so the area above the sheet shows whatever the
-/// host currently renders — Apps if SwiftUI rebuilt/reset
-/// selection under the sheet, despite presenting from the
-/// native container. Pin a dimmed snapshot of the native
-/// Update page in the window under the sheet for its lifetime;
-/// removed once the sheet is gone (polled, self-cleaning).
-static void LCUpdaterPinNativeSheetBackdrop(
-    UIViewController *presenter, UIViewController *sheet) {
-    // Sources Overlay (the only entry mode since beta.21):
-    // the container covers the host Sources page and LC owns
-    // tab selection, so the sheet background is the live
-    // overlay page itself — there is no Apps page to mask.
-    // The snapshot backdrop only hurts here: it is a static,
-    // touch-through copy pinned over the real page, so after
-    // Cancel it lingers dimmed until the poll notices the
-    // dismissal finished, freezes the tapped row's highlight,
-    // and ghosts duplicate rows when the real page scrolls or
-    // pushes underneath it (Hui beta.34 video). The system
-    // page-sheet dimming is enough. Keep the snapshot for a
-    // future non-overlay mode, where SwiftUI could rebuild
-    // selection to Apps under the sheet.
-    if (LCUpdaterSourcesOverlayEnabled()) { return; }
-    if (!presenter || !sheet ||
-        ![presenter.restorationIdentifier
-            isEqualToString:@"LCUpdaterNativeTab"] ||
-        sheet.modalPresentationStyle !=
-            UIModalPresentationPageSheet) {
-        return;
-    }
-    UIWindow *window = presenter.view.window;
-    if (!window) { return; }
-    // The snapshot must not freeze the tapped row's highlight:
-    // didSelect already deselected it (animated), but the
-    // snapshot captures the fading highlight, which then sits
-    // frozen in the backdrop after the sheet is gone. Finish
-    // the deselection instantly before snapshotting.
-    NSMutableArray<UIView *> *walk =
-        [NSMutableArray arrayWithObject:presenter.view];
-    NSUInteger walked = 0;
-    while (walk.count && walked < 4096) {
-        UIView *view = walk.lastObject;
-        [walk removeLastObject];
-        walked++;
-        // Single-selection tables only: a multi-select table
-        // (Tweaks select mode) keeps its selection.
-        if ([view isKindOfClass:[UITableView class]] &&
-            !((UITableView *)view).allowsMultipleSelection) {
-            UITableView *table = (UITableView *)view;
-            for (NSIndexPath *path in
-                 table.indexPathsForSelectedRows ?: @[]) {
-                [table deselectRowAtIndexPath:path animated:NO];
-            }
-        }
-        [walk addObjectsFromArray:view.subviews];
-    }
-    UIView *snapshot = [presenter.view
-        snapshotViewAfterScreenUpdates:NO];
-    if (!snapshot) { return; }
-    UIView *backdrop = [[UIView alloc] initWithFrame:window.bounds];
-    backdrop.autoresizingMask = UIViewAutoresizingFlexibleWidth |
-        UIViewAutoresizingFlexibleHeight;
-    backdrop.userInteractionEnabled = NO;
-    snapshot.frame = backdrop.bounds;
-    snapshot.autoresizingMask = backdrop.autoresizingMask;
-    [backdrop addSubview:snapshot];
-    UIView *dim = [[UIView alloc] initWithFrame:backdrop.bounds];
-    dim.backgroundColor = [[UIColor blackColor]
-        colorWithAlphaComponent:0.3];
-    dim.autoresizingMask = backdrop.autoresizingMask;
-    [backdrop addSubview:dim];
-    [window addSubview:backdrop];
-    __weak UIViewController *weakSheet = sheet;
-    __weak UIView *weakBackdrop = backdrop;
-    // Remove as soon as the sheet is actually gone. The old
-    // poll (0.5s, minimum ~2s lifetime) left the dimmed
-    // snapshot hanging 1-2s after Cancel: screen stayed grey,
-    // the frozen row highlight showed, and scrolling the real
-    // page under the static snapshot ghosted duplicate rows.
-    // seenUp guards the pin-before-present gap (every caller
-    // presents synchronously right after pinning, so the sheet
-    // is up within the first poll); the attempt cap is the
-    // failsafe for a presentation that never happened.
-    __block BOOL seenUp = NO;
-    __block void (^check)(NSUInteger) = ^(NSUInteger attempt) {
-        UIViewController *liveSheet = weakSheet;
-        BOOL up = liveSheet &&
-            (liveSheet.presentingViewController ||
-             liveSheet.isBeingPresented);
-        if (up) { seenUp = YES; }
-        if (!up && (seenUp || attempt > 20)) {
-            UIView *liveBackdrop = weakBackdrop;
-            [UIView animateWithDuration:0.2 animations:^{
-                liveBackdrop.alpha = 0;
-            } completion:^(__unused BOOL finished) {
-                [liveBackdrop removeFromSuperview];
-            }];
-            check = nil;
-            return;
-        }
-        dispatch_after(dispatch_time(DISPATCH_TIME_NOW,
-                                     (int64_t)(0.1 * NSEC_PER_SEC)),
-                       dispatch_get_main_queue(), ^{
-            if (check) { check(attempt + 1); }
-        });
-    };
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW,
-                                 (int64_t)(0.1 * NSEC_PER_SEC)),
-                   dispatch_get_main_queue(), ^{
-        if (check) { check(0); }
-    });
-}
-
 /// Present a sheet/alert from the correct presenter for the
-/// host (native container in native mode, else the resolved
-/// visible page). Direct [leaf presentViewController:] made
-/// every sheet's background the host Apps page in native mode.
-static void LCUpdaterPresentFromHostInternal(
-    UIViewController *host, UIViewController *controller,
-    BOOL pinBackdrop) {
+/// host (the overlay container, else the resolved visible
+/// page). Direct [leaf presentViewController:] made every
+/// sheet's background the host Apps page.
+void LCUpdaterPresentFromHost(UIViewController *host,
+                              UIViewController *controller) {
     if (!controller) { return; }
     UIViewController *presenter = LCUpdaterPresentableHost(host) ?: host;
     if (!presenter || presenter.presentedViewController) { return; }
-    if (pinBackdrop) {
-        LCUpdaterPinNativeSheetBackdrop(presenter, controller);
-    }
     [presenter presentViewController:controller animated:YES
                           completion:nil];
-}
-
-void LCUpdaterPresentFromHost(UIViewController *host,
-                              UIViewController *controller) {
-    LCUpdaterPresentFromHostInternal(host, controller, YES);
-}
-
-/// No snapshot backdrop: full-page snapshotView compositing
-/// during the sheet animation stuttered present/cancel for
-/// the Add Source sheet (beta.18). Its exposed background
-/// may show the host page after a SwiftUI rebuild; selection
-/// protection still keeps Update selected underneath.
-void LCUpdaterPresentFromHostWithoutBackdrop(
-    UIViewController *host, UIViewController *controller) {
-    LCUpdaterPresentFromHostInternal(host, controller, NO);
 }
 
 /// In-flight registry for waiting-alert operations. The waiting alert
@@ -730,7 +596,6 @@ void LCUpdaterPresentResultAttempt(UIViewController *host,
         return;
     }
     __weak UIViewController *weakPresenter = presenter;
-    LCUpdaterPinNativeSheetBackdrop(presenter, result);
     [presenter presentViewController:result animated:YES completion:^{
         if (result.presentingViewController) {
             if (onPresented) { onPresented(); }
@@ -825,7 +690,6 @@ void LCUpdaterPresentWaitingAlertAttempt(UIViewController *host,
         alert.sheetPresentationController.preferredCornerRadius = 28;
         LCUpdaterApplySolidSheetBackground(alert);
     }
-    LCUpdaterPinNativeSheetBackdrop(presenter, alert);
     [presenter presentViewController:alert animated:YES completion:^{
         if (alert.presentingViewController) {
             if (start) { start(); }
@@ -3713,7 +3577,6 @@ static void LCUpdaterPresentConfirmSheetAttempt(UIViewController *host,
         LCUpdaterApplySolidSheetBackground(sheet);
     }
     __weak UIViewController *weakPresenter = presenter;
-    LCUpdaterPinNativeSheetBackdrop(presenter, sheet);
     [presenter presentViewController:sheet animated:YES completion:^{
         if (weakPresenter.presentedViewController != sheet &&
             !sheet.presentingViewController) {
@@ -4819,7 +4682,6 @@ void LCUpdaterPresentDownloadProgressAttempt(UIViewController *host,
         card.sheetPresentationController.preferredCornerRadius = 28;
         LCUpdaterApplySolidSheetBackground(card);
     }
-    LCUpdaterPinNativeSheetBackdrop(presenter, card);
     [presenter presentViewController:card animated:YES completion:nil];
 }
 static LCUpdaterDownloadProgressViewController *
@@ -5462,7 +5324,6 @@ static void LCUpdaterSavePersistedPendingOutcomes(
     } else {
         [defaults removeObjectForKey:kPendingDownloadOutcomesKey];
     }
-    [defaults synchronize];
 }
 static void LCUpdaterReleasePersistedBackup(NSDictionary *record) {
     NSString *backupPath = record[@"backupPath"];
@@ -6989,7 +6850,6 @@ static void LCUpdaterPresentUnlockCardAttempt(UIViewController *host,
         card.sheetPresentationController.preferredCornerRadius = 28;
         LCUpdaterApplySolidSheetBackground(card);
     }
-    LCUpdaterPinNativeSheetBackdrop(presenter, card);
     [presenter presentViewController:card animated:YES completion:nil];
 }
 
@@ -8782,10 +8642,6 @@ UIView *LCMakeTabHeader(CGFloat width,
     LCStylePillButton(self.actionButton, title, style);
     self.actionButton.layer.cornerRadius = kActionPillRadius;
 }
-- (void)setActionEnabled:(BOOL)enabled {
-    self.actionButton.enabled = enabled;
-    self.actionButton.alpha = enabled ? 1.0 : 0.5;
-}
 - (void)configureTitle:(NSString *)title
            versionFrom:(NSString *)from
              versionTo:(NSString *)to
@@ -8901,11 +8757,6 @@ UIView *LCMakeTabHeader(CGFloat width,
 }
 - (void)setGitHubBadge:(BOOL)github {
     LCStyleTypeBadge(self.badgeLabel, github);
-}
-- (void)setTypeBadge:(NSString *)text color:(UIColor *)color {
-    BOOL github = [text.lowercaseString containsString:@"github"];
-    (void)color;
-    [self setGitHubBadge:github];
 }
 - (void)setHealth:(LCUpdaterSourceHealth)health {
     UIColor *color = [UIColor systemGreenColor];

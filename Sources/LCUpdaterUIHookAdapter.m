@@ -2,15 +2,16 @@
 // LCUpdaterUINativeTab.m, 2.0 clearance round).
 // Copyright (c) 2026 LCAppUpdater contributors. MIT License.
 //
-// ALL runtime method replacement for the native-tab entry
-// lives in this file and nowhere else: the eight
+// ALL runtime method replacement for the Hide Tweaks entry
+// variant lives in this file and nowhere else: the
 // method_setImplementation sites (base + host-subclass
 // hooks for setViewControllers:/setTabs:/selection setters)
 // plus the original-IMP registry. Everything else in the
 // plugin talks to the host through ordinary APIs; if an iOS
 // update changes these setters, this is the only file that
-// should need to change. Behaviour is identical to the
-// pre-split code — this was a pure move.
+// should need to change. Plain Sources Overlay installs no
+// filtering: while the flag below is off every hook passes
+// straight through to the original implementation.
 
 #import "LCUpdaterUIInternal.h"
 
@@ -20,164 +21,98 @@ static LCUpdaterSetViewControllersImp LCUpdaterOrigSetViewControllers;
 static LCUpdaterSetViewControllersAnimatedImp LCUpdaterOrigSetViewControllersAnimated;
 static LCUpdaterSetViewControllersImp LCUpdaterOrigSetTabs;
 static LCUpdaterSetViewControllersAnimatedImp LCUpdaterOrigSetTabsAnimated;
-// Cheap hot-path gate: while Native Tab is off the swizzled
-// setters must not read defaults or walk incoming controllers
-// for every tab bar in the process. syncNativeTab (0.15s tick)
-// keeps this in step with the preference.
-// Atomic: the swizzled setters can be entered from any thread
-// (they bail to the original off-main), while syncNativeTab
-// writes this on the main thread.
-_Atomic BOOL LCUpdaterNativeTabSwizzleActive;
-// Sources Overlay mode: the swizzled setters/guard must pass
-// through untouched (no injection, no selection redirect).
-// syncNativeTab keeps this in step; hot paths read the flag
-// instead of defaults.
-_Atomic BOOL LCUpdaterSourcesOverlayActiveFlag;
 // Sources Overlay + Hide Tweaks: while set, the tab-list
 // setters filter the host Tweaks tab out of incoming lists
 // synchronously. Without this the hide was poll-only and a
 // SwiftUI rebuild (tab switch / foreground) rendered Tweaks
 // until the next reconcile tick (1Hz in steady state).
+// Atomic: the swizzled setters can be entered from any
+// thread (they bail to the original off-main), while
+// syncNativeTab writes this on the main thread.
 _Atomic BOOL LCUpdaterHideTweaksActiveFlag;
 
 static void LCUpdaterSwizzledSetViewControllers(id self, SEL _cmd,
                                                 NSArray *controllers) {
-    NSArray *augmented = nil;
-    if (atomic_load_explicit(&LCUpdaterNativeTabSwizzleActive,
-                                 memory_order_relaxed) &&
+    NSArray *filtered = nil;
+    if (atomic_load_explicit(&LCUpdaterHideTweaksActiveFlag,
+                             memory_order_relaxed) &&
         [NSThread isMainThread]) {
         @try {
-            augmented = [[LCUpdaterUI sharedUI]
-                augmentedNativeTabControllers:controllers
-                                      forHost:(UITabBarController *)self];
-        } @catch (__unused NSException *exception) {
-            augmented = nil;
-        }
-    } else if (atomic_load_explicit(&LCUpdaterHideTweaksActiveFlag,
-                                     memory_order_relaxed) &&
-               [NSThread isMainThread]) {
-        @try {
-            augmented = [[LCUpdaterUI sharedUI]
+            filtered = [[LCUpdaterUI sharedUI]
                 overlayFilteredNativeTabControllers:controllers
                                             forHost:(UITabBarController *)self];
         } @catch (__unused NSException *exception) {
-            augmented = nil;
+            filtered = nil;
         }
     }
-    LCUpdaterOrigSetViewControllers(self, _cmd, augmented ?: controllers);
+    LCUpdaterOrigSetViewControllers(self, _cmd, filtered ?: controllers);
 }
 
 static void LCUpdaterSwizzledSetViewControllersAnimated(id self, SEL _cmd,
                                                         NSArray *controllers,
                                                         BOOL animated) {
-    NSArray *augmented = nil;
-    if (atomic_load_explicit(&LCUpdaterNativeTabSwizzleActive,
-                                 memory_order_relaxed) &&
+    NSArray *filtered = nil;
+    if (atomic_load_explicit(&LCUpdaterHideTweaksActiveFlag,
+                             memory_order_relaxed) &&
         [NSThread isMainThread]) {
         @try {
-            augmented = [[LCUpdaterUI sharedUI]
-                augmentedNativeTabControllers:controllers
-                                      forHost:(UITabBarController *)self];
-        } @catch (__unused NSException *exception) {
-            augmented = nil;
-        }
-    } else if (atomic_load_explicit(&LCUpdaterHideTweaksActiveFlag,
-                                     memory_order_relaxed) &&
-               [NSThread isMainThread]) {
-        @try {
-            augmented = [[LCUpdaterUI sharedUI]
+            filtered = [[LCUpdaterUI sharedUI]
                 overlayFilteredNativeTabControllers:controllers
                                             forHost:(UITabBarController *)self];
         } @catch (__unused NSException *exception) {
-            augmented = nil;
+            filtered = nil;
         }
     }
     LCUpdaterOrigSetViewControllersAnimated(self, _cmd,
-                                           augmented ?: controllers, animated);
+                                           filtered ?: controllers, animated);
 }
 
 // iOS 18+ tabs API: SwiftUI's UIKitTabBarController installs
 // [UITab] through setTabs:animated: (viewControllers stays
-// empty), so augment there exactly like the viewControllers
+// empty), so filter there exactly like the viewControllers
 // setter. Selectors resolved dynamically: pre-iOS18 systems
 // simply have no such methods to swizzle. A host subclass
 // overriding setTabs: without calling super bypasses the
-// base swizzle (host rebuild lands ours=0), so subclass
+// base swizzle (host rebuild re-adds Tweaks), so subclass
 // overrides are hooked too and originals resolved per class
 // through the same registry as the selection setters.
 static IMP LCUpdaterResolveSelectionOrigImp(id object, SEL sel, IMP fallback);
 static void LCUpdaterCallSelectionOrig(id object, SEL sel, IMP imp,
                                        void (^call)(IMP));
-static NSArray *LCUpdaterAugmentedTabsForSetTabs(id self, NSArray *tabs) {
-    if (![NSThread isMainThread]) {
+static NSArray *LCUpdaterFilteredTabsForSetTabs(id self, NSArray *tabs) {
+    if (![NSThread isMainThread] ||
+        !atomic_load_explicit(&LCUpdaterHideTweaksActiveFlag,
+                              memory_order_relaxed)) {
         return nil;
     }
     @try {
-        if (atomic_load_explicit(&LCUpdaterNativeTabSwizzleActive,
-                                 memory_order_relaxed)) {
-            return [[LCUpdaterUI sharedUI]
-                augmentedNativeTabs:tabs
-                            forHost:(UITabBarController *)self];
-        }
-        if (atomic_load_explicit(&LCUpdaterHideTweaksActiveFlag,
-                                 memory_order_relaxed)) {
-            return [[LCUpdaterUI sharedUI]
-                overlayFilteredNativeTabs:tabs
-                                  forHost:(UITabBarController *)self];
-        }
+        return [[LCUpdaterUI sharedUI]
+            overlayFilteredNativeTabs:tabs
+                              forHost:(UITabBarController *)self];
     } @catch (__unused NSException *exception) {
         return nil;
     }
-    return nil;
-}
-static void LCUpdaterSelectAfterSetTabs(id self, NSArray *augmented) {
-    // Same gate as augmentation: the swizzled setters can be
-    // entered off-main (they bail to the original there), and
-    // the select path touches UIKit plus shared UI state, so
-    // it must bail too. While the entry is off (overlay or
-    // disabled) selection is the host's — a stale desire from
-    // before the toggle must not reselect our tab.
-    if (!atomic_load_explicit(&LCUpdaterNativeTabSwizzleActive,
-                              memory_order_relaxed) ||
-        ![NSThread isMainThread]) {
-        return;
-    }
-    // Even when augmented is nil: our tab may already be in
-    // the incoming list while selection was reset to Apps in
-    // the same setTabs: — select checks desire/guard itself.
-    (void)augmented;
-    @try {
-        [[LCUpdaterUI sharedUI]
-            selectOurNativeTabAfterSetTabsForHost:
-                (UITabBarController *)self];
-    } @catch (__unused NSException *exception) {}
 }
 static void LCUpdaterSwizzledSetTabs(id self, SEL _cmd,
                                      NSArray *tabs) {
-    NSArray *augmented = LCUpdaterAugmentedTabsForSetTabs(self, tabs);
+    NSArray *filtered = LCUpdaterFilteredTabsForSetTabs(self, tabs);
     IMP orig = LCUpdaterResolveSelectionOrigImp(
         self, _cmd, (IMP)LCUpdaterOrigSetTabs);
     LCUpdaterCallSelectionOrig(self, _cmd, orig, ^(IMP imp) {
         ((LCUpdaterSetViewControllersImp)imp)(self, _cmd,
-                                              augmented ?: tabs);
+                                              filtered ?: tabs);
     });
-    // Host rebuilt its tabs without us (ours=0) and we just
-    // injected synchronously; if selection was desired, select
-    // ours in the same runloop turn — no Apps flash frame
-    // waiting for the 0.15s sync tick.
-    LCUpdaterSelectAfterSetTabs(self, augmented);
 }
 
 static void LCUpdaterSwizzledSetTabsAnimated(id self, SEL _cmd,
                                              NSArray *tabs, BOOL animated) {
-    NSArray *augmented = LCUpdaterAugmentedTabsForSetTabs(self, tabs);
+    NSArray *filtered = LCUpdaterFilteredTabsForSetTabs(self, tabs);
     IMP orig = LCUpdaterResolveSelectionOrigImp(
         self, _cmd, (IMP)LCUpdaterOrigSetTabsAnimated);
     LCUpdaterCallSelectionOrig(self, _cmd, orig, ^(IMP imp) {
         ((LCUpdaterSetViewControllersAnimatedImp)imp)(
-            self, _cmd, augmented ?: tabs, animated);
+            self, _cmd, filtered ?: tabs, animated);
     });
-    LCUpdaterSelectAfterSetTabs(self, augmented);
 }
 
 typedef void (*LCUpdaterSetSelectedTabImp)(id, SEL, id);
@@ -188,7 +123,7 @@ static LCUpdaterSetSelectedTabImp LCUpdaterOrigSetSelectedViewController;
 // Original IMPs per class (base + any host subclass that
 // overrides a selection setter without calling super, e.g.
 // SwiftUI.UIKitTabBarController): a base-only swizzle is
-// bypassed entirely by such an override, so the foreground
+// bypassed entirely by such an override, so the selection
 // guard never sees the reset. Keyed by class pointer ->
 // selector name -> IMP. In-progress entries let a subclass
 // original that calls super fall through to the next
@@ -267,12 +202,10 @@ static void LCUpdaterCallSelectionOrig(id object, SEL sel, IMP imp,
     }
 }
 static BOOL LCUpdaterSelectionGuardActive(void) {
-    // Hide Tweaks also guards selection: SwiftUI may select
-    // the (filtered-out) Tweaks tab right after a rebuild.
-    return (atomic_load_explicit(&LCUpdaterNativeTabSwizzleActive,
-                                 memory_order_relaxed) ||
-            atomic_load_explicit(&LCUpdaterHideTweaksActiveFlag,
-                                 memory_order_relaxed)) &&
+    // Hide Tweaks guards selection: SwiftUI may select the
+    // (filtered-out) Tweaks tab right after a rebuild.
+    return atomic_load_explicit(&LCUpdaterHideTweaksActiveFlag,
+                                memory_order_relaxed) &&
         [NSThread isMainThread];
 }
 static void LCUpdaterSwizzledSetSelectedTab(id self, SEL _cmd, id tab) {
@@ -433,7 +366,7 @@ void LCUpdaterInstallNativeTabSwizzle(void) {
         // Base swizzle + per-subclass hooks (installed with
         // the selection guard): a subclass overriding setTabs:
         // without calling super otherwise rebuilds the host
-        // tabs with ours=0 and augmentation never runs.
+        // tabs with Tweaks back and filtering never runs.
         Method tabsPlain = class_getInstanceMethod(
             [UITabBarController class],
             NSSelectorFromString(@"setTabs:"));

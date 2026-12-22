@@ -1180,21 +1180,6 @@ BOOL LCUpdaterInstalledReleaseAliasMatches(
         [NSDate date].timeIntervalSince1970);
 }
 
-BOOL LCUpdaterInstalledReleaseAliasHasSource(
-    NSString *installedBundleIdentifier,
-    NSString *sourceKey,
-    NSString *installedVersion,
-    NSString *installedBuild) {
-    (void)installedVersion;
-    (void)installedBuild;
-    return LCUpdaterReleaseAliasDictionaryHasSourceWithTombstones(
-        LCUpdaterStoredAliasDictionary(
-            LCUpdaterReleaseAliasesDefaultsKey),
-        LCUpdaterStoredAliasDictionary(
-            LCUpdaterReleaseAliasUnlinkedDefaultsKey),
-        installedBundleIdentifier, sourceKey,
-        [NSDate date].timeIntervalSince1970);
-}
 NSString *LCUpdaterInstalledReleaseAliasMostRecentSourceKey(
     NSString *installedBundleIdentifier) {
     return LCUpdaterInstalledReleaseAliasMostRecentSourceKeyWithRecordedAt(
