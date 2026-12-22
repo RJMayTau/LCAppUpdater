@@ -155,6 +155,7 @@ static UIContextMenuConfiguration *LCUpdaterTweakSourceCopyMenu(LCUpdaterTweakSo
     NSArray<LCUpdaterTweakItem *> *_visibleFolders;
     NSString *_searchQuery;
     UISearchBar *_searchBar;
+    UILongPressGestureRecognizer *_folderLongPress;
 }
 - (instancetype)initWithFolder:(NSString *)relativeFolderPath {
     self = [super initWithStyle:UITableViewStyleInsetGrouped];
@@ -276,21 +277,26 @@ static UIContextMenuConfiguration *LCUpdaterTweakSourceCopyMenu(LCUpdaterTweakSo
             [searchRow.trailingAnchor constraintEqualToAnchor:header.trailingAnchor],
             [searchRow.bottomAnchor constraintEqualToAnchor:header.bottomAnchor
                                                    constant:-4],
-            [header.heightAnchor constraintEqualToConstant:60],
+            [header.heightAnchor constraintGreaterThanOrEqualToConstant:LCScaledValue(60)],
         ]];
         // tableHeaderView sizes from frame, not constraints:
         // a zero frame let the first section header ("Global
         // Tweaks") slide up over the search row (beta.18).
         header.frame = CGRectMake(0, 0,
-            MAX(self.tableView.bounds.size.width, 320), 60);
+            MAX(self.tableView.bounds.size.width, 320),
+            LCScaledValue(60));
         self.tableView.tableHeaderView = header;
     }
     _refresh = [[UIRefreshControl alloc] init];
     [_refresh addTarget:self action:@selector(reload) forControlEvents:UIControlEventValueChanged];
     self.tableView.refreshControl = _refresh;
     // Long-press a folder row for its management page (tap still drills down).
-    UILongPressGestureRecognizer *folderLongPress = [[UILongPressGestureRecognizer alloc] initWithTarget:self action:@selector(handleFolderLongPress:)];
-    [self.tableView addGestureRecognizer:folderLongPress];
+    // C10: delegate allows simultaneous recognition with the table's
+    // context-menu long-press (tweak rows), which otherwise wins the
+    // gesture and the folder press never fires (or vice versa).
+    _folderLongPress = [[UILongPressGestureRecognizer alloc] initWithTarget:self action:@selector(handleFolderLongPress:)];
+    _folderLongPress.delegate = self;
+    [self.tableView addGestureRecognizer:_folderLongPress];
     [self.tableView registerClass:[LCUpdaterTweakCell class] forCellReuseIdentifier:@"tweak"];
     [self.tableView registerClass:[LCUpdaterEmptyCell class] forCellReuseIdentifier:@"empty"];
     self.tableView.rowHeight = UITableViewAutomaticDimension;
@@ -440,7 +446,7 @@ static UIContextMenuConfiguration *LCUpdaterTweakSourceCopyMenu(LCUpdaterTweakSo
 - (CGFloat)tableView:(UITableView *)tableView heightForHeaderInSection:(NSInteger)section {
     // Native root search header: give the first section title
     // its own band so it cannot overlap the search row.
-    if (_searchBar && section == 0) { return 34; }
+    if (_searchBar && section == 0) { return LCScaledValue(34); }
     return UITableViewAutomaticDimension;
 }
 - (NSString *)tableView:(UITableView *)tableView titleForFooterInSection:(NSInteger)section {
@@ -612,6 +618,15 @@ static UIContextMenuConfiguration *LCUpdaterTweakSourceCopyMenu(LCUpdaterTweakSo
         ? LCLocalizedFormat(@"%lu selected", (unsigned long)selected)
         : LCLocalized(@"Select tweaks");
 }
+- (BOOL)gestureRecognizer:(UIGestureRecognizer *)gestureRecognizer
+    shouldRecognizeSimultaneouslyWithGestureRecognizer:
+        (UIGestureRecognizer *)otherGestureRecognizer {
+    // Only pair our folder press with another long-press (the
+    // context-menu interaction's); never with pan/selection.
+    return gestureRecognizer == _folderLongPress &&
+        [otherGestureRecognizer isKindOfClass:
+            [UILongPressGestureRecognizer class]];
+}
 - (void)handleFolderLongPress:(UILongPressGestureRecognizer *)gesture {
     if (gesture.state != UIGestureRecognizerStateBegan || _folder.length ||
         self.isEditing) {
@@ -779,8 +794,8 @@ static UIContextMenuConfiguration *LCUpdaterTweakSourceCopyMenu(LCUpdaterTweakSo
     CGFloat width = self.tableView.bounds.size.width;
     if (header && _searchBar && width > 0 &&
         (fabs(header.frame.size.width - width) > 0.5 ||
-         fabs(header.frame.size.height - 60) > 0.5)) {
-        header.frame = CGRectMake(0, 0, width, 60);
+         fabs(header.frame.size.height - LCScaledValue(60)) > 0.5)) {
+        header.frame = CGRectMake(0, 0, width, LCScaledValue(60));
         self.tableView.tableHeaderView = header;
     }
     // Rotation / Dynamic Type while selecting: bar height changes.
@@ -2986,7 +3001,7 @@ static UIView *LCMakeTweakSummaryHeader(CGFloat width,
         _item = item;
         _onChange = [onChange copy];
         _source = [[LCUpdaterTweakManager sharedManager] sourceForRelativePath:item.relativePath];
-        _updateInfo = [LCUpdaterTweakManager sharedManager].sharedUpdateResults[item.relativePath];
+        _updateInfo = [[LCUpdaterTweakManager sharedManager] sharedUpdateResultsSnapshot][item.relativePath];
     }
     return self;
 }
@@ -3041,7 +3056,7 @@ static UIView *LCMakeTweakSummaryHeader(CGFloat width,
     }
     _item = current;
     _source = [manager sourceForRelativePath:_item.relativePath];
-    _updateInfo = manager.sharedUpdateResults[_item.relativePath];
+    _updateInfo = [manager sharedUpdateResultsSnapshot][_item.relativePath];
     _latestBackupDate = [manager latestBackupDateForRelativePath:_item.relativePath];
     _folderCount = _item.isFolder
         ? [[manager scanFolderItems:_item.relativePath] count]

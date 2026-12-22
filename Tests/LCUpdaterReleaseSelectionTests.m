@@ -243,5 +243,13 @@ int main(void) {
     failures += !LCUpdaterOfferIsActionable(NO, NO, NO, YES)
         ? LCPass(@"no offer not actionable") : LCFail(@"no offer not actionable");
 
+    // A04: malformed prerelease reads as prerelease, never stable.
+    NSArray *malformedPre = @[@{@"tag_name": @"2.0.0", @"draft": @NO,
+        @"prerelease": @[], @"assets": @[@{@"name": @"T.dylib"}]}];
+    failures += LCUpdaterSelectReleaseForDylib(malformedPre, nil, nil)
+                    .isPrerelease
+        ? LCPass(@"A04 malformed prerelease not stable")
+        : LCFail(@"A04 malformed prerelease not stable");
+
     return failures == 0 ? 0 : 1;
 }

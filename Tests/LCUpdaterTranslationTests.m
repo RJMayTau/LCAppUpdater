@@ -455,6 +455,22 @@ int main(void) {
         CHECK(LCUpdaterTranslationChunks(@"", 4000).count == 0,
               "empty text no chunks");
 
+        // B08 FIFO eviction: oldest first, re-store refreshes.
+        NSMutableDictionary *fifoCache = [@{@"a": @"1", @"b": @"2",
+                                            @"c": @"3"} mutableCopy];
+        NSMutableArray *fifoOrder = [@[@"a", @"b", @"c"] mutableCopy];
+        LCUpdaterTranslationCacheEvictFIFO(fifoCache, fifoOrder, 2);
+        CHECK(fifoCache.count == 2 && !fifoCache[@"a"] &&
+              fifoCache[@"b"] && fifoCache[@"c"] &&
+              [fifoOrder isEqualToArray:@[@"b", @"c"]],
+              "B08 FIFO evicts oldest");
+        NSMutableDictionary *legacyCache = [@{@"z": @"1", @"a": @"2",
+                                              @"m": @"3"} mutableCopy];
+        NSMutableArray *legacyOrder = [NSMutableArray array];
+        LCUpdaterTranslationCacheEvictFIFO(legacyCache, legacyOrder, 2);
+        CHECK(!legacyCache[@"a"] && legacyCache[@"m"] && legacyCache[@"z"],
+              "B08 legacy order evicts deterministically");
+
         // Restore every defaults key touched above.
         for (NSString *key in touchedKeys) {
             id value = snapshot[key];

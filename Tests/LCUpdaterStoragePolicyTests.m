@@ -397,6 +397,16 @@ int main(void) {
                   @[buildOnlyA, buildOnlyB]).count == 0,
               "65-hex SHA strings are not proof");
 
+        // A05 disk precheck decision.
+        CHECK(LCUpdaterFreeSpaceAllowsBytes(100, YES, 100) &&
+              !LCUpdaterFreeSpaceAllowsBytes(99, YES, 100) &&
+              !LCUpdaterFreeSpaceAllowsBytes(0, YES, 1) &&
+              LCUpdaterFreeSpaceAllowsBytes(0, NO, 1000000) &&
+              LCUpdaterFreeSpaceAllowsBytes(0, YES, 0) &&
+              LCUpdaterFreeDiskBytesAtPath(nil) == -1 &&
+              LCUpdaterFreeDiskBytesAtPath(@"/") >= 0,
+              "A05 free-space precheck decision");
+
         if (failures) {
             fprintf(stderr, "%d storage policy test(s) failed\n", failures);
             return 1;

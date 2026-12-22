@@ -960,7 +960,7 @@ typedef NS_ENUM(NSInteger, LCUpdaterVersionsSectionKind) {
         return nil;
     }
     UIView *footer = [[UIView alloc] initWithFrame:
-        CGRectMake(0, 0, tableView.bounds.size.width, 52)];
+        CGRectMake(0, 0, tableView.bounds.size.width, LCScaledValue(52))];
     UIButton *button = [UIButton buttonWithType:UIButtonTypeSystem];
     button.frame = footer.bounds;
     button.autoresizingMask =

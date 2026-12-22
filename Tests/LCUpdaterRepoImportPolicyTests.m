@@ -213,6 +213,16 @@ int main(void) {
             LCUpdaterDebBoundTargetIndex(@[], @"Renamed.dylib", @[]) == -1,
             @"bound .deb target mapping incl. renamed and ambiguous");
 
+        // A04: malformed draft counts as draft, not a release.
+        failures += LCExpect(
+            LCUpdaterRepoAssetsInReleases(@[
+                @{@"draft": @[], @"assets": @[@{@"name": @"A.ipa"}]}]) ==
+                LCUpdaterRepoAssetNone &&
+            LCUpdaterRepoAssetsInReleases(@[
+                @{@"assets": @[@{@"name": @"A.ipa"}]}]) !=
+                LCUpdaterRepoAssetNone,
+            @"A04 malformed draft is not a release");
+
         if (failures) {
             fprintf(stderr, "%d failure(s)\n", failures);
             return 1;

@@ -557,5 +557,36 @@ int main(void) {
     failures += LCCheck(!LCUpdaterDefaultsIndicateExistingUser(nil),
                         @"nil defaults: new user");
 
+    // B06 indexed grouping: transitive union via prefix + measured
+    // head across many unrelated inputs; only the chain collides.
+    NSMutableArray *many = [NSMutableArray array];
+    for (NSUInteger i = 0; i < 200; i++) {
+        NSString *key = [NSString stringWithFormat:
+            @"https://h%lu.example/a.json", (unsigned long)i];
+        [many addObject:LCInput(key,
+            [NSString stringWithFormat:@"%08lu Source", (unsigned long)i],
+            key)];
+    }
+    [many addObject:LCInput(@"https://x.example/a.json",
+                            @"Community Alpha", @"https://x.example/a.json")];
+    [many addObject:LCInput(@"https://y.example/a.json",
+                            @"Community Beta", @"https://y.example/a.json")];
+    [many addObject:LCInput(@"https://z.example/a.json",
+                            @"Different Name", @"https://z.example/a.json")];
+    NSArray *grouped = LCUpdaterResolveSourceDisplayIdentities(
+        many,
+        @{@"https://y.example/a.json": @"Same Head",
+          @"https://z.example/a.json": @"same head"},
+        @"Unnamed source", @"Source");
+    NSUInteger marked = 0;
+    for (LCUpdaterSourceDisplayIdentity *identity in grouped) {
+        marked += identity.collisionMarked ? 1 : 0;
+    }
+    failures += LCCheck(grouped.count == 203 && marked == 3 &&
+                        grouped[200].collisionMarked &&
+                        grouped[201].collisionMarked &&
+                        grouped[202].collisionMarked,
+                        @"B06 indexed grouping unions transitively");
+
     return failures == 0 ? 0 : 1;
 }

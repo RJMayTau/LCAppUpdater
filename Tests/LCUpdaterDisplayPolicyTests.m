@@ -191,14 +191,14 @@ int main(void) {
     failures += LCUpdaterSceneFallbackRank(1, NO, YES) < 0 ? LCPass(@"inactive windowless scene refused") : LCFail(@"inactive windowless scene refused");
 
     // Entry mode + legacy migration (mutually exclusive).
-    failures += LCUpdaterEntryModeFromStoredValue(nil, NO, NO) == LCUpdaterEntryModeSourcesOverlay ? LCPass(@"entry mode defaults sources overlay") : LCFail(@"entry mode defaults sources overlay");
-    failures += LCUpdaterEntryModeFromStoredValue(@"nativeTab", YES, NO) == LCUpdaterEntryModeSourcesOverlay ? LCPass(@"entry mode legacy native migrates overlay") : LCFail(@"entry mode legacy native migrates overlay");
-    failures += LCUpdaterEntryModeFromStoredValue(@"replaceSources", YES, YES) == LCUpdaterEntryModeSourcesOverlay ? LCPass(@"entry mode legacy replace migrates overlay") : LCFail(@"entry mode legacy replace migrates overlay");
-    failures += LCUpdaterEntryModeFromStoredValue(nil, YES, YES) == LCUpdaterEntryModeSourcesOverlay ? LCPass(@"entry mode legacy bools migrate overlay") : LCFail(@"entry mode legacy bools migrate overlay");
-    failures += LCUpdaterEntryModeFromStoredValue(@"floating", YES, YES) == LCUpdaterEntryModeSourcesOverlay ? LCPass(@"entry mode legacy floating migrates overlay") : LCFail(@"entry mode legacy floating migrates overlay");
-    failures += LCUpdaterEntryModeFromStoredValue(@"bogus", YES, NO) == LCUpdaterEntryModeSourcesOverlay ? LCPass(@"entry mode bogus falls back overlay") : LCFail(@"entry mode bogus falls back overlay");
-    failures += LCUpdaterEntryModeFromStoredValue(@"sourcesOverlay", NO, NO) == LCUpdaterEntryModeSourcesOverlay ? LCPass(@"entry mode stored sources overlay") : LCFail(@"entry mode stored sources overlay");
-    failures += LCUpdaterEntryModeFromStoredValue(@"sourcesOverlayHideTweaks", NO, NO) == LCUpdaterEntryModeSourcesOverlayHideTweaks ? LCPass(@"entry mode stored overlay hide tweaks") : LCFail(@"entry mode stored overlay hide tweaks");
+    failures += LCUpdaterEntryModeFromStoredValue(nil) == LCUpdaterEntryModeSourcesOverlay ? LCPass(@"entry mode defaults sources overlay") : LCFail(@"entry mode defaults sources overlay");
+    failures += LCUpdaterEntryModeFromStoredValue(@"nativeTab") == LCUpdaterEntryModeSourcesOverlay ? LCPass(@"entry mode legacy native migrates overlay") : LCFail(@"entry mode legacy native migrates overlay");
+    failures += LCUpdaterEntryModeFromStoredValue(@"replaceSources") == LCUpdaterEntryModeSourcesOverlay ? LCPass(@"entry mode legacy replace migrates overlay") : LCFail(@"entry mode legacy replace migrates overlay");
+    failures += LCUpdaterEntryModeFromStoredValue(nil) == LCUpdaterEntryModeSourcesOverlay ? LCPass(@"entry mode missing migrates overlay") : LCFail(@"entry mode missing migrates overlay");
+    failures += LCUpdaterEntryModeFromStoredValue(@"floating") == LCUpdaterEntryModeSourcesOverlay ? LCPass(@"entry mode legacy floating migrates overlay") : LCFail(@"entry mode legacy floating migrates overlay");
+    failures += LCUpdaterEntryModeFromStoredValue(@"bogus") == LCUpdaterEntryModeSourcesOverlay ? LCPass(@"entry mode bogus falls back overlay") : LCFail(@"entry mode bogus falls back overlay");
+    failures += LCUpdaterEntryModeFromStoredValue(@"sourcesOverlay") == LCUpdaterEntryModeSourcesOverlay ? LCPass(@"entry mode stored sources overlay") : LCFail(@"entry mode stored sources overlay");
+    failures += LCUpdaterEntryModeFromStoredValue(@"sourcesOverlayHideTweaks") == LCUpdaterEntryModeSourcesOverlayHideTweaks ? LCPass(@"entry mode stored overlay hide tweaks") : LCFail(@"entry mode stored overlay hide tweaks");
     failures += [LCUpdaterEntryModeStoredValue(LCUpdaterEntryModeSourcesOverlay) isEqualToString:@"sourcesOverlay"] ? LCPass(@"entry mode stored sources overlay value") : LCFail(@"entry mode stored sources overlay value");
     failures += [LCUpdaterEntryModeStoredValue(LCUpdaterEntryModeSourcesOverlayHideTweaks) isEqualToString:@"sourcesOverlayHideTweaks"] ? LCPass(@"entry mode stored overlay hide tweaks value") : LCFail(@"entry mode stored overlay hide tweaks value");
     failures += [LCUpdaterEntryModeStoredValue(LCUpdaterEntryModeNativeTab) isEqualToString:@"sourcesOverlay"] ? LCPass(@"entry mode legacy native normalizes overlay") : LCFail(@"entry mode legacy native normalizes overlay");
@@ -224,7 +224,7 @@ int main(void) {
     failures += LCUpdaterNativeTabTitleIsTweaks(@"\u88dc\u4e01") ? LCPass(@"tweaks title zh-Hant") : LCFail(@"tweaks title zh-Hant");
     failures += LCUpdaterNativeTabTitleIsTweaks(@"\u8865\u4e01") ? LCPass(@"tweaks title zh-Hans patch") : LCFail(@"tweaks title zh-Hans patch");
     failures += LCUpdaterNativeTabTitleIsTweaks(@"\u6a21\u7d44") ? LCPass(@"tweaks title zh-Hant module") : LCFail(@"tweaks title zh-Hant module");
-    failures += LCUpdaterEntryModeFromStoredValue(@"bogus", YES, YES) == LCUpdaterEntryModeSourcesOverlay ? LCPass(@"entry mode bogus never resurrects replace") : LCFail(@"entry mode bogus never resurrects replace");
+    failures += LCUpdaterEntryModeFromStoredValue(@"bogus") == LCUpdaterEntryModeSourcesOverlay ? LCPass(@"entry mode bogus never resurrects replace") : LCFail(@"entry mode bogus never resurrects replace");
     failures += !LCUpdaterNativeTabTitleIsTweaks(@"Sources") ? LCPass(@"sources is not tweaks") : LCFail(@"sources is not tweaks");
     failures += !LCUpdaterNativeTabTitleIsTweaks(nil) ? LCPass(@"nil is not tweaks") : LCFail(@"nil is not tweaks");
     failures += LCUpdaterReplaceSourcesTweaksTabIndex(@[@"Sources", @"Apps", @"Tweaks", @"Settings"]) == 2 ? LCPass(@"tweaks index host order") : LCFail(@"tweaks index host order");
