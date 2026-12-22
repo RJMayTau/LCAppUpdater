@@ -739,6 +739,18 @@ int main(void) {
             @{@"Foo.dylib": @1, @"foo.dylib": @2}, @"FOO.dylib") == nil,
         @"registry key case-only lookup");
 
+    // B10: unbalanced unmark reports underflow, balanced pairs OK.
+    LCUpdaterTweakBackupMarkInUse(tempRoot, @"B10.dylib");
+    LCUpdaterTweakBackupMarkInUse(tempRoot, @"B10.dylib");
+    failures += LCExpect(
+        LCUpdaterTweakBackupUnmarkInUse(tempRoot, @"B10.dylib") &&
+        LCUpdaterTweakBackupPathIsInUse(
+            [tempRoot stringByAppendingPathComponent:@"B10.dylib"]) &&
+        LCUpdaterTweakBackupUnmarkInUse(tempRoot, @"B10.dylib") &&
+        !LCUpdaterTweakBackupUnmarkInUse(tempRoot, @"B10.dylib") &&
+        !LCUpdaterTweakBackupUnmarkInUse(tempRoot, @"NeverMarked.dylib"),
+        @"B10 backup in-use underflow is reported");
+
     [fm removeItemAtPath:tempRoot error:nil];
     return failures == 0 ? 0 : 1;
 }
