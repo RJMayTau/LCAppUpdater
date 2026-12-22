@@ -325,7 +325,13 @@ void LCUpdaterPushChoiceWhenFree(UIViewController *host,
 }
 
 - (NSInteger)tableView:(UITableView *)tableView numberOfRowsInSection:(NSInteger)section {
-    return section == 0 ? 4 : 1;
+    return section == 0 ? 5 : 1;
+}
+
+- (void)translationEnabledToggled:(UISwitch *)toggle {
+    LCUpdaterSetTranslationEnabled(toggle.on);
+    LCUpdaterLightHaptic();
+    [self.tableView reloadData];
 }
 
 - (NSString *)providerDisplayName:(NSString *)provider {
@@ -346,18 +352,34 @@ void LCUpdaterPushChoiceWhenFree(UIViewController *host,
     cell.detailTextLabel.textColor = [UIColor secondaryLabelColor];
     cell.detailTextLabel.lineBreakMode = NSLineBreakByTruncatingMiddle;
     cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
+    cell.accessoryView = nil;
     cell.textLabel.textColor = [UIColor labelColor];
     cell.selectionStyle = UITableViewCellSelectionStyleDefault;
-    if (indexPath.section == 1) {
+    if (indexPath.section == 0 && indexPath.row == 0) {
+        // Master switch, default off: while off there is no
+        // auto-translation and no Translate entry anywhere;
+        // provider/key/model below stay editable and retained.
+        cell.textLabel.text = LCLocalized(@"Enable Translation");
+        cell.detailTextLabel.text = nil;
+        UISwitch *toggle = [[UISwitch alloc] init];
+        toggle.on = LCUpdaterTranslationEnabled();
+        toggle.accessibilityLabel = LCLocalized(@"Enable Translation");
+        [toggle addTarget:self
+                   action:@selector(translationEnabledToggled:)
+         forControlEvents:UIControlEventValueChanged];
+        cell.accessoryView = toggle;
+        cell.accessoryType = UITableViewCellAccessoryNone;
+        cell.selectionStyle = UITableViewCellSelectionStyleNone;
+    } else if (indexPath.section == 1) {
         cell.textLabel.text = LCLocalized(@"Clear Translation Cache");
         cell.textLabel.textColor = [UIColor systemRedColor];
         cell.detailTextLabel.text = nil;
         cell.accessoryType = UITableViewCellAccessoryNone;
-    } else if (indexPath.row == 0) {
+    } else if (indexPath.row == 1) {
         cell.textLabel.text = LCLocalized(@"Provider");
         cell.detailTextLabel.text =
             [self providerDisplayName:LCUpdaterTranslationProvider()];
-    } else if (indexPath.row == 1) {
+    } else if (indexPath.row == 2) {
         cell.textLabel.text = @"API Key";
         BOOL keyFallback = LCUpdaterTranslationAPIKeyRead() &&
             LCUpdaterTranslationAPIKeyStoredInFallback();
@@ -369,7 +391,7 @@ void LCUpdaterPushChoiceWhenFree(UIViewController *host,
         if (keyFallback) {
             cell.detailTextLabel.textColor = [UIColor systemOrangeColor];
         }
-    } else if (indexPath.row == 2) {
+    } else if (indexPath.row == 3) {
         cell.textLabel.text = LCLocalized(@"API Base URL");
         cell.detailTextLabel.text = LCUpdaterTranslationBaseURL()
             ?: LCLocalized(@"Not configured");
@@ -618,6 +640,9 @@ void LCUpdaterPushChoiceWhenFree(UIViewController *host,
         return;
     }
     if (indexPath.row == 0) {
+        return; // Enable Translation switch row
+    }
+    if (indexPath.row == 1) {
         NSArray<NSString *> *providers = LCUpdaterTranslationProviders();
         NSMutableArray<NSString *> *names = [NSMutableArray array];
         for (NSString *provider in providers) {
@@ -633,11 +658,11 @@ void LCUpdaterPushChoiceWhenFree(UIViewController *host,
         });
         return;
     }
-    if (indexPath.row == 1) {
+    if (indexPath.row == 2) {
         [self editAPIKey];
         return;
     }
-    if (indexPath.row == 2) {
+    if (indexPath.row == 3) {
         [self editBaseURLWithCompletion:nil];
         return;
     }
@@ -1248,10 +1273,12 @@ void LCUpdaterPushChoiceWhenFree(UIViewController *host,
         [self styleSettingsCell:cell];
         [self setSettingsRowIcon:cell symbol:@"character.book.closed" tint:[UIColor systemBlueColor]];
         cell.textLabel.text = LCLocalized(@"Translation");
-        cell.detailTextLabel.text = LCUpdaterTranslationAPIKeyRead()
-            ? (LCUpdaterTranslationModel()
-                   ?: LCLocalized(@"Not configured"))
-            : LCLocalized(@"Not configured");
+        cell.detailTextLabel.text = !LCUpdaterTranslationEnabled()
+            ? LCLocalized(@"Off")
+            : (LCUpdaterTranslationAPIKeyRead()
+                   ? (LCUpdaterTranslationModel()
+                          ?: LCLocalized(@"Not configured"))
+                   : LCLocalized(@"Not configured"));
         cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
         return cell;
     }

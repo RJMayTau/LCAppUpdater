@@ -6,6 +6,19 @@ Chinese, kept in the language they were originally written in.
 
 [English README](README.md) · [简体中文 README](README.zh-CN.md)
 
+## Unreleased
+
+- **Next** — EN: Translation is now behind an Enable
+  Translation switch in Translation settings, off by default.
+  While off there is no auto-translation and no Translate entry
+  on description, release-notes, full-notes, or install-confirm
+  pages; an already configured provider/key/model is retained
+  and works again once turned on.
+- **Next**：翻译功能新增开关（翻译设置页「启用翻译」），
+  默认关闭。关闭时不自动翻译，描述/更新说明/完整说明/
+  安装确认页也不再出现翻译入口；已配置的服务商/Key/模型
+  保留，打开后继续可用。
+
 ## 1.5.25-beta.37
 
 - **1.5.25-beta.37** — EN: Fix the Sources tab badge flickering

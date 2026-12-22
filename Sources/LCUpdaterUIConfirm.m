@@ -202,7 +202,8 @@ NSAttributedString *LCUpdaterConfirmNotesText(NSString *rawNotes);
     NSString *raw = self.notesRawText;
     NSString *language = LCUpdaterUsesEnglish()
         ? @"English" : @"Simplified Chinese";
-    if (!raw.length || !LCUpdaterTranslationAPIKeyRead() ||
+    if (!LCUpdaterTranslationEnabled() || !raw.length ||
+        !LCUpdaterTranslationAPIKeyRead() ||
         !LCUpdaterTextNeedsTranslation(raw, language)) {
         return;
     }

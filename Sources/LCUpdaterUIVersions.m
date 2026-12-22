@@ -1168,7 +1168,8 @@ typedef NS_ENUM(NSInteger, LCUpdaterVersionsSectionKind) {
     cell.metaLabel.text = [meta componentsJoinedByString:@" · "];
     cell.metaLabel.hidden = meta.count == 0;
     NSString *translatedNotes = _translatedNotes[@(versionIndex)];
-    BOOL showingTranslation = translatedNotes.length &&
+    BOOL showingTranslation = LCUpdaterTranslationEnabled() &&
+        translatedNotes.length &&
         ![_translationHidden containsObject:@(versionIndex)];
     NSAttributedString *notes = LCNotesAttributedString(
         showingTranslation ? translatedNotes : version.localizedDescription);
@@ -1186,7 +1187,8 @@ typedef NS_ENUM(NSInteger, LCUpdaterVersionsSectionKind) {
     BOOL needsTranslation = LCUpdaterTextNeedsTranslation(
         version.localizedDescription,
         LCUpdaterTranslationTargetLanguage());
-    if (version.localizedDescription.length &&
+    if (LCUpdaterTranslationEnabled() &&
+        version.localizedDescription.length &&
         (needsTranslation || showingTranslation ||
          [_translatingRows containsObject:@(versionIndex)])) {
         [cell setTranslateTitle:[_translatingRows containsObject:@(versionIndex)]
@@ -1315,6 +1317,9 @@ typedef NS_ENUM(NSInteger, LCUpdaterVersionsSectionKind) {
 
 - (void)translateNotesForRow:(NSInteger)versionIndex
                      version:(LCSourceVersion *)version {
+    if (!LCUpdaterTranslationEnabled()) {
+        return;
+    }
     NSNumber *key = @(versionIndex);
     if (_translatedNotes[key].length) {
         if ([_translationHidden containsObject:key]) {

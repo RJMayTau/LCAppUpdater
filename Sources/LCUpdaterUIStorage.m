@@ -1032,6 +1032,8 @@ NSDictionary<NSString *, Class> *LCConfigBackupWhitelist(void) {
             // scheme/host/port/path all match the origin it was
             // entered for, so a same-host https->http downgrade in
             // a restored backup cannot receive it).
+            // Translation master switch (default off).
+            @"LCAppUpdaterTranslationEnabled": [NSNumber class],
             @"LCAppUpdaterTranslationProvider": [NSString class],
             @"LCAppUpdaterTranslationBaseURL": [NSString class],
             @"LCAppUpdaterTranslationModel.openai": [NSString class],
@@ -1059,6 +1061,7 @@ NSSet<NSString *> *LCConfigBackupBoolKeys(void) {
             LCUpdaterFallbackSourceDefaultsKey,
             LCUpdaterMultiThreadDownloadDefaultsKey,
             LCUpdaterNotifyUpdatesDefaultsKey,
+            @"LCAppUpdaterTranslationEnabled",
         ]];
     });
     return keys;

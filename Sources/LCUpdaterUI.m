@@ -5589,19 +5589,22 @@ NSString *LCUpdaterTranslationTargetLanguage(void) {
         LCUpdaterTextNeedsTranslation(_subtitle, language);
 }
 - (NSString *)displayDescription {
-    return _showing && _translatedDescription.length
+    return LCUpdaterTranslationEnabled() && _showing &&
+            _translatedDescription.length
         ? _translatedDescription : _description;
 }
 - (NSString *)displaySubtitle {
-    return _showing && _translatedSubtitle.length
+    return LCUpdaterTranslationEnabled() && _showing &&
+            _translatedSubtitle.length
         ? _translatedSubtitle : _subtitle;
 }
 - (BOOL)hasTranslation {
     return _translatedDescription.length || _translatedSubtitle.length;
 }
 - (BOOL)showsToggle {
-    return _needsDescription || _needsSubtitle ||
-        _showing || _translating;
+    return LCUpdaterTranslationEnabled() &&
+        (_needsDescription || _needsSubtitle ||
+         _showing || _translating);
 }
 - (NSString *)toggleTitle {
     if (_translating) {
@@ -5690,7 +5693,8 @@ NSString *LCUpdaterTranslationTargetLanguage(void) {
     }
 }
 - (void)autoTranslateWithReload:(void (^)(void))reload {
-    if (_autoAttempted || _translating || _showing ||
+    if (!LCUpdaterTranslationEnabled() ||
+        _autoAttempted || _translating || _showing ||
         [self hasTranslation] ||
         (!_needsDescription && !_needsSubtitle) ||
         !LCUpdaterTranslationAPIKeyRead()) {
@@ -5701,7 +5705,7 @@ NSString *LCUpdaterTranslationTargetLanguage(void) {
 }
 - (void)toggleFromHost:(UIViewController *)host
                 reload:(void (^)(void))reload {
-    if (_translating) {
+    if (!LCUpdaterTranslationEnabled() || _translating) {
         return;
     }
     if (_showing) {
@@ -5775,7 +5779,7 @@ void LCUpdaterPresentFullNotes(UIViewController *host, NSString *title, NSString
         [weakPage dismissViewControllerAnimated:YES completion:nil];
     }];
     page.navigationItem.rightBarButtonItem = doneItem;
-    if (markdown && notes.length) {
+    if (markdown && notes.length && LCUpdaterTranslationEnabled()) {
         __block BOOL showingTranslation = NO;
         __block NSString *translated = nil;
         __weak UITextView *weakText = textView;

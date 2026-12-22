@@ -25,6 +25,8 @@ static NSString * const kKeyHostKeyPrefix = @"LCAppUpdaterTranslationKeyHost.";
 // LCAppUpdaterTranslationKeyStore.<provider>. Also never backed up.
 static NSString * const kKeyStoreKeyPrefix = @"LCAppUpdaterTranslationKeyStore.";
 static NSString * const kProviderKey = @"LCAppUpdaterTranslationProvider";
+// Master switch, default OFF (absent key reads NO).
+static NSString * const kEnabledKey = @"LCAppUpdaterTranslationEnabled";
 static NSString * const kOpenAIBaseURL = @"https://api.openai.com/v1";
 static const NSUInteger kCacheLimit = 200;
 
@@ -35,6 +37,15 @@ static NSString *LCTrimmed(NSString *value) {
     NSString *trimmed = [value stringByTrimmingCharactersInSet:
         [NSCharacterSet whitespaceAndNewlineCharacterSet]];
     return trimmed.length ? trimmed : nil;
+}
+
+BOOL LCUpdaterTranslationEnabled(void) {
+    return [[NSUserDefaults standardUserDefaults] boolForKey:kEnabledKey];
+}
+
+void LCUpdaterSetTranslationEnabled(BOOL enabled) {
+    [[NSUserDefaults standardUserDefaults] setBool:enabled
+                                            forKey:kEnabledKey];
 }
 
 #pragma mark - Providers
@@ -1139,6 +1150,12 @@ void LCUpdaterTranslateText(NSString *text, NSString *targetLanguage,
             }
         });
     };
+    if (!LCUpdaterTranslationEnabled()) {
+        // Central gate: no caller (auto or manual, present or
+        // future) reaches the cache or the network while off.
+        finish(nil, LCLocalized(@"Translation is off"));
+        return;
+    }
     if (!text.length) {
         finish(nil, LCLocalized(@"Nothing to translate"));
         return;

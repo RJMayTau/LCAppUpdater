@@ -52,6 +52,14 @@
 
 NS_ASSUME_NONNULL_BEGIN
 
+/// Master switch for the whole translation feature. Default OFF:
+/// a fresh install, and an existing user who never turned it on,
+/// get no auto-translation and no Translate entry points, even
+/// with a provider/key already configured (the key is retained
+/// untouched and works again once this is turned on).
+BOOL LCUpdaterTranslationEnabled(void);
+void LCUpdaterSetTranslationEnabled(BOOL enabled);
+
 /// Saved API key for the current provider (trimmed), or nil when
 /// none is saved OR the key's bound origin does not match the
 /// current effective base origin (see origin binding above).
