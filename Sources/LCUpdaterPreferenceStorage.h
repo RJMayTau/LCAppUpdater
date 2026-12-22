@@ -9,6 +9,11 @@ NS_ASSUME_NONNULL_BEGIN
 /// from any queue (the NSUserDefaults adapter is). Individual
 /// calls are atomic; read-modify-write sequences are NOT — a
 /// caller doing load-then-save must serialize itself.
+/// A-07: writes accept property-list values only (NSString /
+/// NSNumber / NSDate / NSData / NSArray / NSDictionary with
+/// string keys, nested); anything else is dropped, never
+/// stored. Reads are untyped at this layer — callers must use
+/// the LCUpdaterTyped*/LCUpdaterStorage* helpers below.
 @protocol LCUpdaterPreferenceStorage <NSObject>
 - (nullable id)objectForKey:(NSString *)key;
 - (void)setObject:(nullable id)value forKey:(NSString *)key;

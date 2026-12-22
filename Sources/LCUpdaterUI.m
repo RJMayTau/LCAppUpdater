@@ -553,7 +553,7 @@ NSString *LCUpdaterConflictingOperationKey(NSString *key) {
     NSMutableDictionary<NSString *, NSArray *> *operations =
         LCUpdaterWaitingOperations();
     NSDate *now = [NSDate date];
-    for (NSString *existingKey in [operations.allKeys copy]) {
+    for (NSString *existingKey in operations.allKeys) {
         NSArray *existing = operations[existingKey];
         NSDate *started = existing.count > 1 ? existing[1] : nil;
         if (LCUpdaterGuardEntryExpired(existingKey, started, now)) {
@@ -5370,7 +5370,7 @@ static void LCUpdaterSweepExpiredPendingOutcomes(void) {
     NSTimeInterval now = [NSDate date].timeIntervalSince1970;
     NSMutableDictionary *pending = LCUpdaterPendingDownloadOutcomes();
     BOOL discarded = NO;
-    for (NSString *identifier in [pending.allKeys copy]) {
+    for (NSString *identifier in pending.allKeys) {
         NSArray *entry = pending[identifier];
         NSTimeInterval created = entry.count > 3
             ? [entry[3] doubleValue] : 0;
@@ -5383,7 +5383,7 @@ static void LCUpdaterSweepExpiredPendingOutcomes(void) {
     }
     NSMutableDictionary *records = LCUpdaterPersistedPendingOutcomes();
     BOOL changed = NO;
-    for (NSString *identifier in [records.allKeys copy]) {
+    for (NSString *identifier in records.allKeys) {
         NSDictionary *record = records[identifier];
         if (pending[identifier]) { continue; }
         if (LCUpdaterPendingDownloadOutcomeExpired(

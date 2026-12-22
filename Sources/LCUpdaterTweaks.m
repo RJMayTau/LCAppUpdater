@@ -380,7 +380,7 @@ static NSString * const kLastTweakCheckResultKey =
 
 - (void)pruneStaleSourceErrors {
     [[self sharedStateLock] lock];
-    NSArray<NSString *> *keys = [[self sharedSourceErrors].allKeys copy];
+    NSArray<NSString *> *keys = [self sharedSourceErrors].allKeys;
     [[self sharedStateLock] unlock];
     for (NSString *key in keys) {
         (void)[self sourceErrorForRelativePath:key];
@@ -399,7 +399,7 @@ static NSString * const kLastTweakCheckResultKey =
     NSMutableDictionary<NSString *, NSArray *> *errors =
         [self sharedSourceErrors];
     NSString *childPrefix = [oldPrefix stringByAppendingString:@"/"];
-    for (NSString *key in [errors.allKeys copy]) {
+    for (NSString *key in errors.allKeys) {
         if (![key isEqualToString:oldPrefix] &&
             ![key hasPrefix:childPrefix]) {
             continue;
@@ -423,7 +423,7 @@ static NSString * const kLastTweakCheckResultKey =
     NSMutableDictionary<NSString *, NSArray *> *errors =
         [self sharedSourceErrors];
     NSString *childPrefix = [prefix stringByAppendingString:@"/"];
-    for (NSString *key in [errors.allKeys copy]) {
+    for (NSString *key in errors.allKeys) {
         if ([key isEqualToString:prefix] ||
             [key hasPrefix:childPrefix]) {
             [errors removeObjectForKey:key];

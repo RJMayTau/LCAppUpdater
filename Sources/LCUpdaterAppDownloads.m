@@ -1073,7 +1073,7 @@ static NSDictionary *LCUpdaterArchiveFileFingerprint(NSString *path);
         if (!self->_inFlightExemptionExpiries.count) return;
         NSDate *now = [NSDate date];
         for (NSString *path in
-             [self->_inFlightExemptionExpiries.allKeys copy]) {
+             self->_inFlightExemptionExpiries.allKeys) {
             self->_inFlightExemptionExpiries[path] =
                 LCUpdaterExemptionRenewedExpiry(
                     self->_inFlightExemptionExpiries[path], now,
@@ -1212,7 +1212,7 @@ static NSDictionary *LCUpdaterArchiveFileFingerprint(NSString *path);
     }
     // Confirm card on screen/queued, with a backstop expiry
     // so a leaked pin cannot exempt the archive forever.
-    for (NSString *path in [_confirmPresentingCounts.allKeys copy]) {
+    for (NSString *path in _confirmPresentingCounts.allKeys) {
         NSDate *expiry = _confirmPresentingExpiries[path];
         if (expiry) {
             addExpiry(path, expiry);
@@ -1232,7 +1232,7 @@ static NSDictionary *LCUpdaterArchiveFileFingerprint(NSString *path);
     BOOL appActive = [UIApplication sharedApplication]
         .applicationState == UIApplicationStateActive;
     for (NSString *path in
-         [_inFlightExemptionExpiries.allKeys copy]) {
+         _inFlightExemptionExpiries.allKeys) {
         NSDate *expiry = _inFlightExemptionExpiries[path];
         if (!LCUpdaterPathIsContainedInDirectory(
                 path, archiveDir, YES)) {
@@ -1659,7 +1659,7 @@ static BOOL LCUpdaterIndexEntryFingerprintMatches(
     // Handoffs for unindexed archives carry their own
     // fingerprint: a replaced file drops the handoff instead
     // of being auto-deleted as if it were the handed-off IPA.
-    for (NSString *path in [_handoffs.allKeys copy]) {
+    for (NSString *path in _handoffs.allKeys) {
         LCUpdaterInstallHandoff *handoff = _handoffs[path];
         if (!handoff.fileFingerprint.count) {
             continue;
@@ -3790,7 +3790,7 @@ willPerformHTTPRedirection:(NSHTTPURLResponse *)response
                 BOOL legacyToken =
                     [record.token isEqualToString:
                         LCUpdaterLegacyBackupDesignationToken];
-                for (NSString *path in [_handoffs.allKeys copy]) {
+                for (NSString *path in _handoffs.allKeys) {
                     LCUpdaterInstallHandoff *handoff =
                         _handoffs[path];
                     BOOL stamped =
@@ -3930,7 +3930,7 @@ willPerformHTTPRedirection:(NSHTTPURLResponse *)response
             changed = YES;
         }
     }
-    for (NSString *path in [_handoffs.allKeys copy]) {
+    for (NSString *path in _handoffs.allKeys) {
         LCUpdaterInstallHandoff *handoff = _handoffs[path];
         BOOL wasAmbiguousFinished = handoff.ambiguousFinished;
         NSDate *expiry = handoff.protectionExpiry;
@@ -5465,7 +5465,7 @@ willPerformHTTPRedirection:(NSHTTPURLResponse *)response
     for (LCUpdaterRangeTaskContext *context in
          download.multiActiveChunks.allValues) {
         // The task itself is the _byDataTask key; find and cancel.
-        for (NSURLSessionDataTask *task in [_byDataTask.allKeys copy]) {
+        for (NSURLSessionDataTask *task in _byDataTask.allKeys) {
             if (_byDataTask[task] == context) {
                 [_byDataTask removeObjectForKey:task];
                 [task cancel];
@@ -6893,7 +6893,7 @@ didCompleteWithError:(nullable NSError *)error {
     // retention no longer wants (keep-count/cap satisfied
     // meanwhile) drops its retry state — delete-pending stays
     // dormant in the index for a later keep-0.
-    for (NSString *path in [_pruneRetryNextDates.allKeys copy]) {
+    for (NSString *path in _pruneRetryNextDates.allKeys) {
         if ([_pruneRetryNextDates[path]
                 timeIntervalSinceDate:now] > 0) {
             continue;

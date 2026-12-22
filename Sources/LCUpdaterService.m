@@ -306,6 +306,13 @@ willPerformHTTPRedirection:(__unused NSHTTPURLResponse *)response
     return self;
 }
 
+// C-09: singleton in practice, but pair the observer
+// registration above so teardown stays correct if the
+// service is ever recreated (tests, host reload).
+- (void)dealloc {
+    [[NSNotificationCenter defaultCenter] removeObserver:self];
+}
+
 #pragma mark - Icons
 
 static UIImage *LCIconFromInfo(NSString *bundlePath, NSDictionary *info) {

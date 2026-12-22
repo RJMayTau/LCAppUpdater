@@ -499,7 +499,7 @@ NSDictionary *LCUpdaterReleaseAliasDictionaryRecording(
     NSMutableDictionary *result = [aliases isKindOfClass:[NSDictionary class]]
         ? [aliases mutableCopy] : [NSMutableDictionary dictionary];
     // Sweep expired/legacy records on every write.
-    for (NSString *existing in [result.allKeys copy]) {
+    for (NSString *existing in result.allKeys) {
         if (LCUpdaterAliasRecordExpired(result[existing], now)) {
             [result removeObjectForKey:existing];
         }
@@ -528,7 +528,7 @@ NSDictionary *LCUpdaterReleaseAliasDictionaryRecording(
                 .lowercaseString;
         NSString *sourceNorm =
             LCUpdaterAliasCleanSourceKey(sourceKey);
-        for (NSString *existing in [result.allKeys copy]) {
+        for (NSString *existing in result.allKeys) {
             // Length-prefixed bundle|source|... fields.
             NSRange c1 = [existing rangeOfString:@":"];
             if (c1.location == NSNotFound) continue;
@@ -722,7 +722,7 @@ NSDictionary *LCUpdaterReleaseAliasTombstonesRecording(
         [tombstones isKindOfClass:[NSDictionary class]]
             ? [tombstones mutableCopy]
             : [NSMutableDictionary dictionary];
-    for (NSString *existing in [result.allKeys copy]) {
+    for (NSString *existing in result.allKeys) {
         NSArray<NSString *> *fields =
             LCUpdaterAliasKeyFieldsCount(existing, 2);
         if (fields.count == 2 &&
@@ -749,7 +749,7 @@ NSDictionary *LCUpdaterReleaseAliasTombstonesClearing(
     NSString *source = sourceKey.length
         ? LCUpdaterAliasCleanSourceKey(sourceKey) : nil;
     NSMutableDictionary *result = [tombstones mutableCopy];
-    for (NSString *existing in [result.allKeys copy]) {
+    for (NSString *existing in result.allKeys) {
         NSArray<NSString *> *fields =
             LCUpdaterAliasKeyFieldsCount(existing, 2);
         if (fields.count != 2 ||

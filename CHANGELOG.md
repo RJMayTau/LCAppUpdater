@@ -8,6 +8,15 @@ Chinese, kept in the language they were originally written in.
 
 ## Unreleased
 
+- **Next** — EN: Structural debt batch 1. Typed-storage
+  contract (A-07): the NSUserDefaults adapter now drops
+  non-property-list writes (nested / non-string keys /
+  cyclic) instead of letting NSUserDefaults raise in the
+  host app. Snapshot-iterate cleanup (A-13): 19 redundant
+  copies of allKeys/allValues removed (already snapshots).
+  Dealloc hygiene (C-09): service pairs its observer
+  registration with removeObserver in dealloc.
+
 - **Next** — EN: Presentation and restore hardening
   (Batch 3+4). Hide Tweaks now merges the cached tab
   across host representations and restores across a flip

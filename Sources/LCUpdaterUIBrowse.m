@@ -945,7 +945,7 @@ measuredSourceHeadsForCurrentSurfacesWithViewport:(CGFloat)viewport {
         [orderedKeys addObject:LCUpdaterSourceKeyForStatus(status)];
     }
     NSMutableSet<NSString *> *wanted = [NSMutableSet setWithArray:orderedKeys];
-    for (NSString *key in [_pillButtons.allKeys copy]) {
+    for (NSString *key in _pillButtons.allKeys) {
         if (![wanted containsObject:key]) {
             UIButton *gone = _pillButtons[key];
             [_pillStack removeArrangedSubview:gone];
