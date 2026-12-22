@@ -775,14 +775,15 @@ static BOOL LCUpdaterInstallHandoffMatches(
         if (!marker.installationDate || marker.bundleIdentifier.length == 0) {
             continue;
         }
-        BOOL bundleMatches =
-            [LCUpdaterTrimmedBundleID(marker.bundleIdentifier)
-                caseInsensitiveCompare:expectedBundleIdentifier] ==
-                NSOrderedSame ||
-            [LCUpdaterTrimmedBundleID(marker.alternateBundleIdentifier)
-                caseInsensitiveCompare:expectedBundleIdentifier] ==
-                NSOrderedSame;
-        if (!bundleMatches) {
+        // Observed Info.plist identity only. The alternate ID
+        // comes from untrusted LCAppInfo override fields and
+        // cannot be distinguished from a forged claim for a
+        // different app, so it never confirms finish/success
+        // here (auto-delete/alias attribution keep their own
+        // version+uniqueness gates). Messaging nil would also
+        // compare NSOrderedSame, matching every marker.
+        if ([LCUpdaterTrimmedBundleID(marker.bundleIdentifier)
+                caseInsensitiveCompare:expectedBundleIdentifier] != NSOrderedSame) {
             continue;
         }
         // Strict actual-version/build equality is required for

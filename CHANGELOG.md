@@ -20,8 +20,7 @@ Chinese, kept in the language they were originally written in.
   with preflight before any install/delete, HEAD baseline
   needs ETag or Last-Modified+length, storage failures no
   longer labelled protected, log redaction covers GitHub
-  tokens, alternate bundle ID recognized in install handoffs,
-  2^63 declared-size UB fixed.
+  tokens, 2^63 declared-size UB fixed.
 - **Next**：第四轮全量 review 安全/阻塞子集：修复归档
   重定向降级 http（跟随 policy 解析 URL）、卸载克隆不再
   删除其他克隆数据容器、无效 tweak repo 不再回退插件
@@ -31,8 +30,7 @@ Chinese, kept in the language they were originally written in.
   修复（API key 字段不再泄漏）、.deb plan 入口即占用
   且安装/删除前预检、HEAD baseline 需 ETag 或
   Last-Modified+长度、存储删除失败不再误报受保护、
-  日志脱敏覆盖 GitHub token、安装交接识别 alternate
-  bundle ID、2^63 声明大小 UB 修复。
+  日志脱敏覆盖 GitHub token、2^63 声明大小 UB 修复。
 
 - **Next** — EN: Third leftover-review pass: removed dead
   helpers/wrappers in the large UI/download files, unified

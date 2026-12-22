@@ -315,6 +315,15 @@ int main(void) {
     failures += LCExpect([observedLegitimateIdentity isEqualToString:@"app.a"] &&
                          LCUpdaterInstallHandoffSucceeded(@"app.a", handoff, @[legitimateIdentityMarker]),
                          @"installed Info.plist identity still matches its expected handoff");
+    // Same forgery via the marker's alternate ID (populated
+    // from LCAppInfo in production): finish/success must not
+    // confirm on the override claim alone.
+    forgedIdentityMarker.alternateBundleIdentifier = @"app.a";
+    failures += LCExpect(
+        !LCUpdaterInstallHandoffFinished(@"app.a", handoff, @[forgedIdentityMarker]) &&
+        !LCUpdaterInstallHandoffSucceeded(@"app.a", handoff, @[forgedIdentityMarker]),
+        @"alternate bundle-ID override cannot forge a handoff confirmation");
+    forgedIdentityMarker.alternateBundleIdentifier = nil;
 
     // An install completion releases manual protection for every handoff
     // whose bundle finished, but keep=0 auto-deletion requires unambiguous
