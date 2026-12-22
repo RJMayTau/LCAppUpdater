@@ -184,37 +184,37 @@ static UIContextMenuConfiguration *LCUpdaterTweakSourceCopyMenu(LCUpdaterTweakSo
         createFolderAction = [UIAction actionWithTitle:LCLocalized(@"New Folder")
                                                  image:[UIImage systemImageNamed:@"folder"]
                                             identifier:nil
-                                               handler:^(__kindof UIAction *action) { [weakSelf createFolderTapped]; }];
+                                               handler:^(__unused __kindof UIAction *action) { [weakSelf createFolderTapped]; }];
     }
     NSMutableArray<UIMenuElement *> *menuChildren = [NSMutableArray arrayWithArray:@[
         [UIAction actionWithTitle:LCLocalized(@"Import from Files")
                             image:[UIImage systemImageNamed:@"square.and.arrow.down"]
                        identifier:nil
-                          handler:^(__kindof UIAction *action) { [weakSelf importFromFileTapped]; }],
+                          handler:^(__unused __kindof UIAction *action) { [weakSelf importFromFileTapped]; }],
         [UIAction actionWithTitle:LCLocalized(@"Import from URL")
                             image:[UIImage systemImageNamed:@"link"]
                        identifier:nil
-                          handler:^(__kindof UIAction *action) { [weakSelf importFromURLTapped]; }],
+                          handler:^(__unused __kindof UIAction *action) { [weakSelf importFromURLTapped]; }],
         [UIAction actionWithTitle:LCLocalized(@"Import from GitHub Repo")
                             image:[UIImage systemImageNamed:@"arrow.down.app"]
                        identifier:nil
-                          handler:^(__kindof UIAction *action) { [weakSelf importFromGitHubTapped]; }],
+                          handler:^(__unused __kindof UIAction *action) { [weakSelf importFromGitHubTapped]; }],
         (_selectAction = [UIAction actionWithTitle:LCLocalized(@"Select to Enable/Disable…")
                             image:[UIImage systemImageNamed:@"checkmark.circle"]
                        identifier:nil
-                          handler:^(__kindof UIAction *action) { [weakSelf beginBatchSelect]; }]),
+                          handler:^(__unused __kindof UIAction *action) { [weakSelf beginBatchSelect]; }]),
         [UIAction actionWithTitle:LCLocalized(@"Back Up All Tweaks")
                             image:[UIImage systemImageNamed:@"archivebox"]
                        identifier:nil
-                          handler:^(__kindof UIAction *action) { [weakSelf backupAllTweaks]; }],
+                          handler:^(__unused __kindof UIAction *action) { [weakSelf backupAllTweaks]; }],
         [UIAction actionWithTitle:LCLocalized(@"Restore from Backup…")
                             image:[UIImage systemImageNamed:@"arrow.counterclockwise"]
                        identifier:nil
-                          handler:^(__kindof UIAction *action) { [weakSelf restoreFromBackup]; }],
+                          handler:^(__unused __kindof UIAction *action) { [weakSelf restoreFromBackup]; }],
         [UIAction actionWithTitle:LCLocalized(@"Sign Current Folder")
                             image:[UIImage systemImageNamed:@"signature"]
                        identifier:nil
-                          handler:^(__kindof UIAction *action) { [weakSelf signAllTapped]; }]
+                          handler:^(__unused __kindof UIAction *action) { [weakSelf signAllTapped]; }]
     ]];
     if (createFolderAction) {
         [menuChildren insertObject:createFolderAction atIndex:0];
@@ -1666,7 +1666,7 @@ static UIContextMenuConfiguration *LCUpdaterTweakSourceCopyMenu(LCUpdaterTweakSo
         }];
         return;
     }
-    [[LCUpdaterTweakManager sharedManager] importLocalFileAtURL:url intoFolder:_folder completion:^(NSArray<LCUpdaterTweakItem *> *items, NSString *kind, NSError *error) {
+    [[LCUpdaterTweakManager sharedManager] importLocalFileAtURL:url intoFolder:_folder completion:^(NSArray<LCUpdaterTweakItem *> *items, __unused NSString *kind, NSError *error) {
         LCUpdaterTweaksViewController *controller = weakSelf;
         finish();
         if (!controller) {

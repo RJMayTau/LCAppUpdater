@@ -2258,7 +2258,7 @@ static NSAttributedString *LCMarkdownAttributedString(NSString *notes, CGFloat m
             CGFloat target = LCScaledFont(bodySize, UIFontWeightRegular).pointSize;
             NSMutableArray<NSDictionary *> *runs = [NSMutableArray array];
             [out enumerateAttribute:NSFontAttributeName inRange:lineRange options:0
-                         usingBlock:^(id value, NSRange range, BOOL *stop) {
+                         usingBlock:^(id value, NSRange range, __unused BOOL *stop) {
                 [runs addObject:@{ @"range": [NSValue valueWithRange:range],
                                    @"font": value ?: [NSNull null] }];
             }];
@@ -2301,7 +2301,7 @@ static NSAttributedString *LCMarkdownAttributedString(NSString *notes, CGFloat m
             NSMutableArray<NSValue *> *excluded = [NSMutableArray array];
             [out enumerateAttribute:NSLinkAttributeName inRange:lineRange
                             options:0
-                         usingBlock:^(id value, NSRange range, BOOL *stop) {
+                         usingBlock:^(id value, NSRange range, __unused BOOL *stop) {
                 if (value) {
                     [excluded addObject:[NSValue valueWithRange:
                         NSMakeRange(range.location - lineRange.location,
@@ -2310,7 +2310,7 @@ static NSAttributedString *LCMarkdownAttributedString(NSString *notes, CGFloat m
             }];
             [out enumerateAttribute:NSFontAttributeName inRange:lineRange
                             options:0
-                         usingBlock:^(id value, NSRange range, BOOL *stop) {
+                         usingBlock:^(id value, NSRange range, __unused BOOL *stop) {
                 if ([value isKindOfClass:[UIFont class]] &&
                     (((UIFont *)value).fontDescriptor.symbolicTraits &
                      UIFontDescriptorTraitMonoSpace)) {
@@ -2321,7 +2321,7 @@ static NSAttributedString *LCMarkdownAttributedString(NSString *notes, CGFloat m
             }];
             [out enumerateAttribute:@"NSInlinePresentationIntent"
                             inRange:lineRange options:0
-                         usingBlock:^(id value, NSRange range, BOOL *stop) {
+                         usingBlock:^(id value, NSRange range, __unused BOOL *stop) {
                 // InlinePresentationIntent.code == 1 << 2.
                 if ([value isKindOfClass:[NSNumber class]] &&
                     ([(NSNumber *)value unsignedIntegerValue] & (1 << 2))) {
@@ -2383,7 +2383,7 @@ static NSAttributedString *LCMarkdownAttributedString(NSString *notes, CGFloat m
         [out enumerateAttribute:NSFontAttributeName inRange:range
                         options:0
                      usingBlock:^(id fontValue, NSRange runRange,
-                                  BOOL *stop) {
+                                  __unused BOOL *stop) {
             [runs addObject:@{
                 @"range": [NSValue valueWithRange:runRange],
                 @"font": fontValue ?: [NSNull null],
@@ -3120,7 +3120,7 @@ NSAttributedString *LCUpdaterConfirmNotesText(NSString *rawNotes);
     // the cache instantly; the excerpt renderer caps display anyway.
     __weak typeof(self) weakSelf = self;
     LCUpdaterTranslateText(raw, language,
-        ^(NSString *result, NSString *error) {
+        ^(NSString *result, __unused NSString *error) {
         LCUpdaterConfirmInstallViewController *sheet = weakSelf;
         if (!sheet || !result.length || sheet->_resolved) {
             return; // failure keeps the original excerpt, silently
@@ -6345,7 +6345,7 @@ static void LCUpdaterDownloadThenInstallAttempt(
             // undetermined (follow-alert pattern); denied still
             // backgrounds — Downloads/confirm remain in-app.
             LCUpdaterUpdateNotificationAuthorization(
-                ^(BOOL authorized, BOOL determined) {
+                ^(__unused BOOL authorized, BOOL determined) {
                 if (!determined) {
                     LCUpdaterRequestUpdateNotificationPermission(
                         ^(__unused BOOL granted) {});
@@ -10162,12 +10162,12 @@ NSString *LCUpdaterInstallAccessibilityLabel(LCUpdaterTargetResolution *resoluti
 UIView *LCMakeAppSummaryHeader(CGFloat width,
                                       NSString *name,
                                       LCInstalledApp *installed,
-                                      LCAppUpdateMatch *match,
+                                      __unused LCAppUpdateMatch *match,
                                       LCUpdaterTargetResolution *resolution,
                                       BOOL directSource,
                                       NSString *bundleIdentifier,
                                       NSURL *iconURL,
-                                      NSArray<LCSourceVersion *> *versions,
+                                      __unused NSArray<LCSourceVersion *> *versions,
                                       NSString *subtitle,
                                       NSDictionary<NSString *, LCUpdaterSourceDisplayIdentity *> *displayMap,
                                       void (^manageHandler)(void),

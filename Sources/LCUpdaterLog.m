@@ -53,7 +53,6 @@ void LCUpdaterLog(NSString *format, ...) {
         if (!url) {
             return;
         }
-        NSFileManager *fm = [NSFileManager defaultManager];
         NSData *existing = [NSData dataWithContentsOfURL:url];
         if (existing.length + [line lengthOfBytesUsingEncoding:NSUTF8StringEncoding] > LCUpdaterLogMaxBytes) {
             // Drop the oldest half (cut at a line boundary) instead of

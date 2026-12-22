@@ -38,7 +38,7 @@ typedef NS_ENUM(NSInteger, LCUpdaterSigningReadiness) {
 /// `utils` is LCUtils, `shared` is LCSharedUtils; either may be nil.
 /// On return, *outSelector is the usable selector, or NULL when none
 /// exists. Also logs which selector was resolved (diagnostics).
-LCUpdaterSigningReadiness LCUpdaterSigningReadinessForUtils(Class _Nullable utils, Class _Nullable shared, SEL * _Nullable outSelector);
+LCUpdaterSigningReadiness LCUpdaterSigningReadinessForUtils(Class _Nullable utils, Class _Nullable shared, SEL _Nullable * _Nullable outSelector);
 
 /// App Group container path (without the `LiveContainer` suffix), or nil.
 NSString * _Nullable LCUpdaterAppGroupPath(void);

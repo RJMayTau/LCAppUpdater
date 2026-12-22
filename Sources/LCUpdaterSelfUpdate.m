@@ -237,7 +237,7 @@ static void LCUpdaterTryPatchRPath(NSString *path) {
         return;
     }
     @try {
-        parse(path.fileSystemRepresentation, false, ^(const char *p, struct mach_header_64 *header, int fd, void *filePtr) {
+        parse(path.fileSystemRepresentation, false, ^(const char *p, struct mach_header_64 *header, __unused int fd, __unused void *filePtr) {
             if (p && header) {
                 patch(p, header);
             }

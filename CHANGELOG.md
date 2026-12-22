@@ -8,6 +8,19 @@ Chinese, kept in the language they were originally written in.
 
 ## Unreleased
 
+- **1.5.25-beta.32** — EN: CI fix. Nullability annotations
+  completed in LCUpdaterCore.h (SEL out-parameter) and
+  LCUpdaterUIInternal.h (mixed declarations); unused block/C
+  parameters marked __unused and unused locals removed after
+  a repo-wide scan, clearing the restored -Werror
+  nullability-completeness and unused warnings in the dylib
+  build.
+- **1.5.25-beta.32**：CI 修复。补齐 LCUpdaterCore.h
+  （SEL 出参）与 LCUpdaterUIInternal.h（混合标注声明）的
+  nullability 标注；全仓扫描后未用 block/C 参数标
+  __unused、删除未用局部变量，消除 dylib 构建中恢复的
+  -Werror nullability-completeness 与 unused 警告。
+
 - **1.5.25-beta.31** — EN: CI fix. The translation cache
   loader now receives its order out-parameter through a local
   temporary instead of the static mirror variable, clearing

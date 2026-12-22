@@ -5111,7 +5111,6 @@ willPerformHTTPRedirection:(NSHTTPURLResponse *)response
                          error:LCUpdaterDownloadErrorWithKey(@"Download unavailable", nil)];
         return;
     }
-    NSURLSessionDownloadTask *task = nil;
     BOOL redactedURL = [download.remoteURL.absoluteString containsString:@"__lc_query_sha256="] ||
         [download.remoteURL.absoluteString containsString:@"__lc_userinfo_sha256="];
     if (!resumeData.length && redactedURL) {

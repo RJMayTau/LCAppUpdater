@@ -66,27 +66,27 @@ extern const CGFloat kIconTextGap;
 extern _Atomic BOOL LCUpdaterNativeTabSwizzleActive;
 extern _Atomic BOOL LCUpdaterSourcesOverlayActiveFlag;
 void LCUpdaterInstallNativeTabSwizzle(void);
-void LCUpdaterInstallSelectionGuardForHostClass(Class hostClass);
+void LCUpdaterInstallSelectionGuardForHostClass(Class _Nonnull hostClass);
 
 @interface LCUpdaterUI (NativeTabSwizzle)
 - (NSArray<UIViewController *> * _Nullable)augmentedNativeTabControllers:
     (NSArray<UIViewController *> * _Nullable)incoming
-    forHost:(UITabBarController *)tabs;
+    forHost:(UITabBarController * _Nonnull)tabs;
 - (NSArray * _Nullable)augmentedNativeTabs:(NSArray * _Nullable)incoming
-                                   forHost:(UITabBarController *)tabs;
+                                   forHost:(UITabBarController * _Nonnull)tabs;
 /// Foreground selection guard (beta.13): SwiftUI resets host
 /// selection to Apps on foreground return, flashing it before
 /// sync restores Update. While the guard window is open and
 /// our tab was selected at background, host selection setters
 /// are redirected to our tab synchronously — no flash frame.
 - (id _Nullable)guardedSelectedTab:(id _Nullable)tab
-                           forHost:(UITabBarController *)host;
+                           forHost:(UITabBarController * _Nonnull)host;
 - (NSUInteger)guardedSelectedIndex:(NSUInteger)index
-                           forHost:(UITabBarController *)host;
+                           forHost:(UITabBarController * _Nonnull)host;
 - (UIViewController * _Nullable)guardedSelectedViewController:
     (UIViewController * _Nullable)controller
-    forHost:(UITabBarController *)host;
-- (void)selectOurNativeTabAfterSetTabsForHost:(UITabBarController *)host;
+    forHost:(UITabBarController * _Nonnull)host;
+- (void)selectOurNativeTabAfterSetTabsForHost:(UITabBarController * _Nonnull)host;
 @end
 extern const CGFloat kActionPillWidth;
 extern const CGFloat kActionPillHeight;
@@ -97,7 +97,7 @@ extern const CGFloat kCurrentBadgeHeight;
 @property (nonatomic, assign) UIAlertActionStyle style;
 @property (nonatomic, assign) BOOL enabled;
 @property (nonatomic, copy, nullable) void (^handler)(LCUpdaterCardAction *action);
-+ (instancetype)actionWithTitle:(NSString *)title
++ (instancetype)actionWithTitle:(NSString * _Nonnull)title
                           style:(UIAlertActionStyle)style
                         handler:(void (^ _Nullable)(LCUpdaterCardAction *action))handler;
 @end
@@ -106,14 +106,14 @@ extern const CGFloat kCurrentBadgeHeight;
 @property (nonatomic, strong, readonly) NSArray<LCUpdaterCardAction *> *actions;
 @property (nonatomic, strong, readonly, nullable) NSArray<UITextField *> *textFields;
 @property (nonatomic, strong, nullable) LCUpdaterCardAction *preferredAction;
-+ (instancetype)alertControllerWithTitle:(NSString *)title
-                                 message:(NSString *)message
++ (instancetype)alertControllerWithTitle:(NSString * _Nonnull)title
+                                 message:(NSString * _Nullable)message
                           preferredStyle:(UIAlertControllerStyle)style;
 - (void)addAction:(LCUpdaterCardAction *)action;
-- (void)addTextFieldWithConfigurationHandler:(void (^)(UITextField *textField))handler;
+- (void)addTextFieldWithConfigurationHandler:(void (^ _Nonnull)(UITextField * _Nonnull textField))handler;
 @end
 @interface LCUpdaterTweakSourceViewController : UITableViewController <UIAdaptivePresentationControllerDelegate>
-- (instancetype)initWithItem:(LCUpdaterTweakItem *)item
+- (instancetype)initWithItem:(LCUpdaterTweakItem * _Nonnull)item
                   presetKind:(nullable NSString *)kind
                    presetURL:(nullable NSString *)url
                   presetRepo:(nullable NSString *)repo;
@@ -139,7 +139,7 @@ extern const CGFloat kCurrentBadgeHeight;
 @property (nonatomic, copy, nullable) void (^onDismissed)(void);
 @end
 @interface LCUpdaterTweakManageViewController : UITableViewController
-- (instancetype)initWithItem:(LCUpdaterTweakItem *)item onChange:(void (^)(void))onChange;
+- (instancetype)initWithItem:(LCUpdaterTweakItem * _Nonnull)item onChange:(void (^)(void))onChange;
 - (void)refreshFromDisk;
 @end
 @interface LCUpdaterTweaksViewController : UITableViewController <UIDocumentPickerDelegate, UISearchBarDelegate, UIGestureRecognizerDelegate>
@@ -295,7 +295,7 @@ UIImage *LCUpdaterTweakSymbol(LCUpdaterTweakItem *item);
 /// Nearest plugin page container above controller (modal tab
 /// controller or native page container), never the host's.
 id<LCUpdaterPageContainer> LCUpdaterPluginContainer(UIViewController *controller);
-void LCUpdaterOpenTweakGitHubImport(id<LCUpdaterPageContainer> tabs,
+void LCUpdaterOpenTweakGitHubImport(id<LCUpdaterPageContainer> _Nonnull tabs,
                                            NSString * _Nullable repo);
 NSArray<LCUpdaterTweakItem *> *LCUpdaterAllTweakItemsOnDisk(void);
 
@@ -418,14 +418,14 @@ NSSet<NSString *> *LCConfigBackupBoolKeys(void);
 @end
 @interface LCUpdaterIconLoader : NSObject
 + (instancetype)sharedLoader;
-- (void)loadIconURL:(NSURL *)url completion:(void (^)(UIImage * _Nullable image))completion;
+- (void)loadIconURL:(NSURL * _Nonnull)url completion:(void (^ _Nonnull)(UIImage * _Nullable image))completion;
 /// Drop in-memory icons (storage page Icon Cache clean; the disk
 /// files are deleted by the page, next display re-fetches).
 - (void)clearMemoryCache;
 @end
 void LCDismissAndInstall(UIViewController *from, NSURL *url, NSString *bundleIdentifier, NSString *targetVersion, NSString *targetBuildVersion);
-NSString *LCUpdaterBackupStatusText(LCUpdaterArchivedIPA * _Nullable backup, BOOL protectedFlag, NSString * _Nullable currentVersion, BOOL * _Nullable outWarning);
-void LCUpdaterConfirmInstall(UIViewController *host, NSString *appName, NSString *fromVersion, NSString *toVersion, LCSourceVersion *version, LCUpdaterSourceDisplayIdentity * _Nullable sourceIdentity, NSString *confirmTitle, NSURL * _Nullable iconURL, UIImage * _Nullable iconImage, NSString * _Nullable ipaPath, NSString * _Nullable expectedBundleIdentifier, NSString * _Nullable backupStatus, BOOL backupStatusWarning, NSString * _Nullable declaredVersion, NSString * _Nullable declaredBuild, NSNumber * _Nullable declaredSize, BOOL strictIdentity, NSString * _Nullable installedBuild, void (^onConfirm)(NSString * _Nullable actualBundleIdentifier), void (^ _Nullable onCancel)(void));
+NSString * _Nonnull LCUpdaterBackupStatusText(LCUpdaterArchivedIPA * _Nullable backup, BOOL protectedFlag, NSString * _Nullable currentVersion, BOOL * _Nullable outWarning);
+void LCUpdaterConfirmInstall(UIViewController * _Nonnull host, NSString * _Nonnull appName, NSString * _Nonnull fromVersion, NSString * _Nonnull toVersion, LCSourceVersion * _Nonnull version, LCUpdaterSourceDisplayIdentity * _Nullable sourceIdentity, NSString * _Nonnull confirmTitle, NSURL * _Nullable iconURL, UIImage * _Nullable iconImage, NSString * _Nullable ipaPath, NSString * _Nullable expectedBundleIdentifier, NSString * _Nullable backupStatus, BOOL backupStatusWarning, NSString * _Nullable declaredVersion, NSString * _Nullable declaredBuild, NSNumber * _Nullable declaredSize, BOOL strictIdentity, NSString * _Nullable installedBuild, void (^ _Nonnull onConfirm)(NSString * _Nullable actualBundleIdentifier), void (^ _Nullable onCancel)(void));
 NSString *LCUpdaterDownloadProgressText(LCUpdaterAppDownload *download);
 NSString *LCUpdaterTruncatedNameList(NSArray<NSString *> *names);
 void LCUpdaterPresentDownloadProgressAttempt(UIViewController *host, LCUpdaterDownloadProgressViewController *card, NSUInteger attempt);
@@ -442,9 +442,9 @@ BOOL LCUpdaterSourceAppsSameListing(LCSourceApp *a, LCSourceApp *b);
 NSString *LCUpdaterTranslationTargetLanguage(void);
 
 @interface LCUpdaterVersionsViewController : UITableViewController
-- (instancetype)initWithTitle:(NSString *)title
+- (instancetype)initWithTitle:(NSString * _Nonnull)title
                     installed:(LCInstalledApp * _Nullable)installed
-                     versions:(NSArray<LCSourceVersion *> *)versions
+                     versions:(NSArray<LCSourceVersion *> * _Nonnull)versions
                         match:(LCAppUpdateMatch * _Nullable)match
            bundleIdentifier:(NSString * _Nullable)bundleIdentifier
                       iconURL:(NSURL * _Nullable)iconURL;
@@ -527,18 +527,18 @@ UIView *LCMakeAppSummaryHeader(CGFloat width,
                                       void (^primaryHandler)(void),
                                       NSString *latestLine,
                                       NSString *fileSizeLine);
-UIView *LCMakeTabHeader(CGFloat width,
-                               LCUpdaterSnapshot *snapshot,
+UIView * _Nonnull LCMakeTabHeader(CGFloat width,
+                               LCUpdaterSnapshot * _Nonnull snapshot,
                                NSDictionary<NSString *, LCUpdaterSourceDisplayIdentity *> * _Nullable displayMap,
-                               void (^warningHandler)(LCSourceStatus *status),
+                               void (^ _Nonnull warningHandler)(LCSourceStatus * _Nonnull status),
                                BOOL showReopenHint);
 BOOL LCTableHeaderNeedsRefresh(UITableView *tableView, CGFloat width);
 NSArray<LCSourceStatus *> *LCUpdaterAllSourceStatuses(LCUpdaterSnapshot *snapshot);
 @interface LCUpdaterBrowseGridCell : UICollectionViewCell
 @property (nonatomic, copy, nullable) NSString *iconToken;
 @property (nonatomic, copy, nullable) void (^detailsHandler)(void);
-- (void)configureName:(NSString *)name
-              version:(NSString *)version
+- (void)configureName:(NSString * _Nonnull)name
+              version:(NSString * _Nonnull)version
                status:(NSString * _Nullable)status
               iconURL:(NSURL * _Nullable)iconURL
                  icon:(UIImage * _Nullable)icon;
@@ -581,13 +581,13 @@ NSNumber *LCUpdaterDisplaySizeForVersion(
     NSString *bundleIdentifier,
     NSArray<LCUpdaterArchivedIPA *> *archives);
 void LCUpdaterDownloadThenInstallWithSourceIdentity(
-    UIViewController *host,
-    NSString *appName,
-    NSString *fromVersion,
-    NSString *toVersion,
-    LCSourceVersion *version,
-    NSString *bundleIdentifier,
-    NSString *confirmTitle,
+    UIViewController * _Nonnull host,
+    NSString * _Nonnull appName,
+    NSString * _Nonnull fromVersion,
+    NSString * _Nonnull toVersion,
+    LCSourceVersion * _Nonnull version,
+    NSString * _Nonnull bundleIdentifier,
+    NSString * _Nonnull confirmTitle,
     LCUpdaterSourceDisplayIdentity * _Nullable sourceIdentity,
     NSURL * _Nullable iconURL, UIImage * _Nullable iconImage);
 @interface LCUpdaterExpandedHitButton : UIButton
@@ -602,13 +602,13 @@ NSArray<NSString *> *LCUpdaterFollowEquivalentKeysForBundle(
 NSString *LCUpdaterFollowedKeyForBundle(
     NSString *bundleIdentifier, LCUpdaterSnapshot *snapshot);
 CGFloat LCUpdaterGridCellHeight(void);
-NSString *LCUpdaterGridPlainVersion(LCUpdaterTargetResolution *resolution,
+NSString * _Nonnull LCUpdaterGridPlainVersion(LCUpdaterTargetResolution * _Nonnull resolution,
                                            LCInstalledApp * _Nullable installed,
                                            NSString * _Nullable fallback);
 BOOL LCUpdaterIgnoreApp(NSString *appName, NSString *bundleIdentifier);
 BOOL LCUpdaterIgnoreMatch(LCAppUpdateMatch *match);
 void LCUpdaterInstallArchivedIPA(
-    UIViewController *host, LCUpdaterArchivedIPA *archived,
+    UIViewController * _Nonnull host, LCUpdaterArchivedIPA * _Nonnull archived,
     NSString * _Nullable installedVersion,
     NSString * _Nullable installedBuild,
     UIImage * _Nullable installedIcon,
@@ -637,11 +637,11 @@ NSString *LCUpdaterResolutionCurrentVersionString(
     LCUpdaterTargetResolution *resolution,
     LCInstalledApp *installed);
 LCUpdaterTargetResolution *LCUpdaterResolutionForMatch(LCAppUpdateMatch *match);
-NSString *LCUpdaterResolutionListVersionString(
-    LCUpdaterTargetResolution *resolution,
-    LCInstalledApp *installed,
+NSString * _Nonnull LCUpdaterResolutionListVersionString(
+    LCUpdaterTargetResolution * _Nonnull resolution,
+    LCInstalledApp * _Nonnull installed,
     NSString * _Nullable fallback);
-NSString *LCUpdaterResolutionVersionString(LCUpdaterTargetResolution *resolution,
+NSString * _Nonnull LCUpdaterResolutionVersionString(LCUpdaterTargetResolution * _Nonnull resolution,
                                                   NSString * _Nullable fallback);
 void LCUpdaterRestoreIgnoredBundle(NSString *bundleIdentifier);
 NSString *LCUpdaterSnapshotDisplaySignatureCached(
@@ -676,7 +676,7 @@ void LCUpdaterToggleFollowApp(UIViewController *host,
 
 
 @interface LCUpdaterInstalledManageViewController : UITableViewController
-- (instancetype)initWithApp:(LCInstalledApp *)app match:(LCAppUpdateMatch * _Nullable)match;
+- (instancetype)initWithApp:(LCInstalledApp * _Nonnull)app match:(LCAppUpdateMatch * _Nullable)match;
 @end
 
 @interface LCUpdaterIgnoredAppsViewController : UITableViewController
@@ -686,15 +686,15 @@ void LCUpdaterToggleFollowApp(UIViewController *host,
 @end
 
 BOOL LCUpdaterAppNeedsUnlock(LCSourceApp *app);
-NSString *LCUpdaterDetailsAccessibilityLabel(NSString *appName,
-                                                    NSString *version,
-                                                    LCUpdaterTargetResolution *resolution,
+NSString * _Nonnull LCUpdaterDetailsAccessibilityLabel(NSString * _Nonnull appName,
+                                                    NSString * _Nonnull version,
+                                                    LCUpdaterTargetResolution * _Nonnull resolution,
                                                     LCInstalledApp * _Nullable installed,
                                                     NSString * _Nullable subtitle,
                                                     LCUpdaterSourceDisplayIdentity * _Nullable sourceIdentity);
-NSString *LCUpdaterInstallAccessibilityLabel(LCUpdaterTargetResolution *resolution,
-                                                    NSString *appName,
-                                                    NSString *version,
+NSString * _Nonnull LCUpdaterInstallAccessibilityLabel(LCUpdaterTargetResolution * _Nonnull resolution,
+                                                    NSString * _Nonnull appName,
+                                                    NSString * _Nonnull version,
                                                     LCUpdaterSourceDisplayIdentity * _Nullable sourceIdentity);
 NSUInteger LCUpdaterMeasuredGridMarkerBudget(UIFont *font, CGFloat width, NSUInteger lines);
 NSDictionary<NSString *, NSString *> *
@@ -717,9 +717,9 @@ NSString *LCUpdaterResolutionGridStatus(LCUpdaterTargetResolution *resolution,
                                                LCInstalledApp *installed);
 NSString *LCUpdaterResolutionHeaderStatus(LCUpdaterTargetResolution *resolution,
                                                  LCInstalledApp *installed);
-NSDictionary<NSString *, LCUpdaterSourceDisplayIdentity *> *
+NSDictionary<NSString *, LCUpdaterSourceDisplayIdentity *> * _Nonnull
 LCUpdaterSourceDisplayMapWithMeasuredSurfaces(
-    LCUpdaterSnapshot *snapshot,
+    LCUpdaterSnapshot * _Nonnull snapshot,
     NSArray<NSDictionary<NSString *, NSString *> *> * _Nullable measuredHeadsBySurface,
     NSDictionary<NSString *, NSNumber *> * _Nullable gridMarkerBudgets);
 extern const CGFloat kAppIconSize;

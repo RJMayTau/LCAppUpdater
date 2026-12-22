@@ -3207,7 +3207,7 @@ static NSString *LCUpdaterSourceKeyForBinding(NSDictionary *binding) {
     // (Redirects are guarded by LCUpdaterServiceRedirector.)
     BOOL gitHubAPI = [url.scheme.lowercaseString isEqualToString:@"https"] &&
                      [url.host.lowercaseString isEqualToString:@"api.github.com"];
-    [headers enumerateKeysAndObjectsUsingBlock:^(NSString *key, NSString *value, BOOL *stop) {
+    [headers enumerateKeysAndObjectsUsingBlock:^(NSString *key, NSString *value, __unused BOOL *stop) {
         if (!gitHubAPI &&
             [key caseInsensitiveCompare:@"Authorization"] == NSOrderedSame) {
             return;

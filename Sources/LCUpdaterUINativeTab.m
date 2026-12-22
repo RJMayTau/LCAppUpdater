@@ -5394,7 +5394,6 @@ static NSString * const kLCUpdaterNativeTabIdentifier =
         });
         return;
     }
-    UITabBarController *tabs = controller.tabBarController;
     BOOL inNative = _nativeTabContainer &&
         LCUpdaterPluginContainer(controller) ==
             (id<LCUpdaterPageContainer>)_nativeTabContainer.pluginTabs;

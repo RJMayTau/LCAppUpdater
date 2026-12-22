@@ -55,7 +55,7 @@ static void LCTweakTryPatchRPath(NSString *path) {
         return;
     }
     @try {
-        parse(path.fileSystemRepresentation, false, ^(const char *p, struct mach_header_64 *header, int fd, void *filePtr) {
+        parse(path.fileSystemRepresentation, false, ^(const char *p, struct mach_header_64 *header, __unused int fd, __unused void *filePtr) {
             if (p && header) {
                 patch(p, header);
             }
@@ -2408,7 +2408,7 @@ static NSString *LCUpdaterVersionFromFileName(NSString *fileName) {
                                                 toDestination:installDestination
                                                  versionLabel:nil
                                                  needsRestart:needsRestart
-                                                   completion:^(BOOL ok, NSString *message, BOOL restart) {
+                                                   completion:^(BOOL ok, NSString *message, __unused BOOL restart) {
             if (!ok) {
                 [self installExtractedDylibs:paths folder:folder root:root source:source targetRelativePath:targetRelativePath needsRestart:needsRestart index:index + 1 success:successCount error:LCTweakError(message) completion:completion];
                 return;
