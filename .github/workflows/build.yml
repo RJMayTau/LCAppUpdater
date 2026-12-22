@@ -46,7 +46,9 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: LCAppUpdater-dylib
-          path: dist/LCAppUpdater.dylib
+          path: |
+           dist/LCAppUpdater.dylib
+           dist/LCAppUpdater.dylib.sha256
           if-no-files-found: error
           retention-days: 14
 
@@ -74,12 +76,14 @@ jobs:
           set -euo pipefail
           TAG="${GITHUB_REF_NAME}"
           BINARY="dist/LCAppUpdater.dylib"
+          SIDECAR="dist/LCAppUpdater.dylib.sha256"
           test -s "$BINARY"
+          test -s "$SIDECAR"
           NOTES="LCAppUpdater ${TAG} (arm64 dylib) from ${GITHUB_SHA}."
           if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
-            gh release upload "$TAG" "$BINARY" --repo "$GITHUB_REPOSITORY" --clobber
+            gh release upload "$TAG" "$BINARY" "$SIDECAR" --repo "$GITHUB_REPOSITORY" --clobber
           else
-            gh release create "$TAG" "$BINARY" \
+            gh release create "$TAG" "$BINARY" "$SIDECAR" \
               --repo "$GITHUB_REPOSITORY" \
               --title "LCAppUpdater ${TAG}" \
               --notes "$NOTES"
