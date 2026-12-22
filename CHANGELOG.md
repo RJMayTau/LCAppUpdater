@@ -8,6 +8,11 @@ Chinese, kept in the language they were originally written in.
 
 ## Unreleased
 
+- **Next** — EN: Structural debt batch 3. Locked-source
+  unlock card split from LCUpdaterUI.m into
+  LCUpdaterUIUnlock.m (799 lines, pure move; symbol list
+  verified identical, build glob picks the file up).
+
 - **Next** — EN: Structural debt batch 2. Search setup and
   pill scroll/stack construction shared between Sources and
   Installed (C-06): LCUpdaterInstallSearch /
