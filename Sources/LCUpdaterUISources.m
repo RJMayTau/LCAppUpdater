@@ -70,6 +70,7 @@ static void LCUpdaterConfirmSourceDeletion(UIViewController *host,
     LCUpdaterSnapshot *_snapshot;
     NSDictionary<NSString *, LCUpdaterSourceDisplayIdentity *> *_displayMap;
     UIRefreshControl *_refresh;
+    NSString *_lastDisplaySignature; // C08
 }
 - (void)viewDidLoad {
     [super viewDidLoad];
@@ -159,14 +160,50 @@ static void LCUpdaterConfirmSourceDeletion(UIViewController *host,
     display.updateCount = _snapshot.updateCount;
     display.stateGeneration = _snapshot.stateGeneration;
     _snapshot = display;
+    // Display no longer matches the last applied signature; a
+    // re-added identical source must not be deduped away (C08).
+    _lastDisplaySignature = nil;
     _displayMap = LCUpdaterSourceDisplayMap(_snapshot);
     [self.tableView reloadData];
 }
 - (void)applySnapshot:(LCUpdaterSnapshot *)snapshot {
-    _snapshot = snapshot;
-    _displayMap = LCUpdaterSourceDisplayMap(_snapshot);
+    // C08: badge-poll ticks with no display change skip the
+    // reload entirely (Browse/Installed already dedupe this way);
+    // same source rows in same order reload visible rows only.
+    NSString *signature = LCUpdaterSnapshotDisplaySignatureCached(snapshot);
     [_refresh endRefreshing];
-    [self.tableView reloadData];
+    if (_snapshot && signature.length &&
+        [signature isEqualToString:_lastDisplaySignature]) {
+        return;
+    }
+    NSMutableArray<NSString *> *oldKeys = [NSMutableArray array];
+    for (LCSourceStatus *status in _snapshot.jsonStatuses ?: @[]) {
+        [oldKeys addObject:LCUpdaterSourceKeyForStatus(status) ?: @""];
+    }
+    for (LCSourceStatus *status in _snapshot.gitHubStatuses ?: @[]) {
+        [oldKeys addObject:LCUpdaterSourceKeyForStatus(status) ?: @""];
+    }
+    BOOL hadSnapshot = _snapshot != nil;
+    _snapshot = snapshot;
+    _lastDisplaySignature = signature;
+    _displayMap = LCUpdaterSourceDisplayMap(_snapshot);
+    NSMutableArray<NSString *> *newKeys = [NSMutableArray array];
+    for (LCSourceStatus *status in _snapshot.jsonStatuses ?: @[]) {
+        [newKeys addObject:LCUpdaterSourceKeyForStatus(status) ?: @""];
+    }
+    for (LCSourceStatus *status in _snapshot.gitHubStatuses ?: @[]) {
+        [newKeys addObject:LCUpdaterSourceKeyForStatus(status) ?: @""];
+    }
+    NSArray<NSIndexPath *> *rows = self.tableView.indexPathsForVisibleRows;
+    if (hadSnapshot && newKeys.count > 0 &&
+        [newKeys isEqualToArray:oldKeys] && rows.count) {
+        [self.tableView beginUpdates];
+        [self.tableView reloadRowsAtIndexPaths:rows
+                              withRowAnimation:UITableViewRowAnimationNone];
+        [self.tableView endUpdates];
+    } else {
+        [self.tableView reloadData];
+    }
 }
 - (void)manualRefresh {
     [_refresh beginRefreshing];
@@ -510,6 +547,7 @@ typedef NS_ENUM(NSInteger, LCUpdaterSourceManageRow) {
     LCUpdaterBrowseSort _sort;
     NSArray<LCSourceApp *> *_displayedApps;
     NSUInteger _searchGeneration;
+    NSString *_lastDisplaySignature; // C08
 }
 - (instancetype)initWithStatus:(LCSourceStatus *)status repo:(LCGitHubRepo *)repo {
     self = [super initWithStyle:UITableViewStyleInsetGrouped];
@@ -603,9 +641,16 @@ typedef NS_ENUM(NSInteger, LCUpdaterSourceManageRow) {
         : [status.url.absoluteString isEqualToString:_status.url.absoluteString];
 }
 - (void)applySnapshot:(LCUpdaterSnapshot *)snapshot {
-    _snapshot = snapshot;
-    _displayMap = LCUpdaterSourceDisplayMap(snapshot);
+    NSString *signature = LCUpdaterSnapshotDisplaySignatureCached(snapshot);
     [_refresh endRefreshing];
+    if (_snapshot && signature.length &&
+        [signature isEqualToString:_lastDisplaySignature]) {
+        return; // C08: no display change
+    }
+    NSArray<LCSourceApp *> *oldDisplayed = _displayedApps;
+    _snapshot = snapshot;
+    _lastDisplaySignature = signature;
+    _displayMap = LCUpdaterSourceDisplayMap(snapshot);
     NSArray<LCSourceStatus *> *items = _status.isGitHub ? snapshot.gitHubStatuses : snapshot.jsonStatuses;
     for (LCSourceStatus *status in items) {
         if ([self statusMatches:status]) {
@@ -619,7 +664,31 @@ typedef NS_ENUM(NSInteger, LCUpdaterSourceManageRow) {
         ? identity.wideDisplayName : LCLocalized(@"Source Details");
     [self refreshRepo];
     [self rebuildDisplayedApps];
-    [self.tableView reloadData];
+    // C08: same apps in same order -> visible rows only. Identity
+    // by bundle+name with occurrence suffix (duplicates distinct).
+    BOOL sameOrder = oldDisplayed.count > 0 &&
+        oldDisplayed.count == _displayedApps.count;
+    if (sameOrder) {
+        for (NSUInteger idx = 0; idx < oldDisplayed.count; idx++) {
+            LCSourceApp *a = oldDisplayed[idx];
+            LCSourceApp *b = _displayedApps[idx];
+            if (![(a.bundleIdentifier ?: @"")
+                    isEqualToString:(b.bundleIdentifier ?: @"")] ||
+                ![(a.name ?: @"") isEqualToString:(b.name ?: @"")]) {
+                sameOrder = NO;
+                break;
+            }
+        }
+    }
+    NSArray<NSIndexPath *> *rows = self.tableView.indexPathsForVisibleRows;
+    if (sameOrder && rows.count) {
+        [self.tableView beginUpdates];
+        [self.tableView reloadRowsAtIndexPaths:rows
+                              withRowAnimation:UITableViewRowAnimationNone];
+        [self.tableView endUpdates];
+    } else {
+        [self.tableView reloadData];
+    }
 }
 - (NSString *)sortTitle:(LCUpdaterBrowseSort)sort {
     switch (sort) {

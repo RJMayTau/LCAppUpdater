@@ -164,6 +164,28 @@ static NSString *LCUpdaterBrowseEntryStableKey(LCSourceApp *app) {
 }
 
 
+/// C08 diffing key: stable identity per entry, occurrence-suffixed
+/// so duplicate listings stay distinct. Same key sequence = same
+/// rows in same order, so only visible cells need reconfiguring.
+static NSArray<NSString *> *LCUpdaterBrowseEntryKeys(
+    NSArray<LCSourceApp *> *entries) {
+    NSMutableArray<NSString *> *keys =
+        [NSMutableArray arrayWithCapacity:entries.count];
+    NSMutableDictionary<NSString *, NSNumber *> *seen =
+        [NSMutableDictionary dictionary];
+    for (LCSourceApp *app in entries) {
+        NSString *base = [NSString stringWithFormat:@"%@|%@|%@|%@",
+            app.sourceURL.absoluteString ?: @"",
+            app.gitHubFullName ?: @"",
+            app.bundleIdentifier ?: @"", app.name ?: @""];
+        NSUInteger n = seen[base].unsignedIntegerValue;
+        seen[base] = @(n + 1);
+        [keys addObject:[NSString stringWithFormat:@"%@#%lu", base,
+            (unsigned long)n]];
+    }
+    return keys;
+}
+
 @implementation LCUpdaterBrowseViewController {
     LCUpdaterSnapshot *_snapshot;
     NSArray<LCSourceStatus *> *_sources;
@@ -203,6 +225,7 @@ static NSString *LCUpdaterBrowseEntryStableKey(LCSourceApp *app) {
     BOOL _retrying;
     NSString *_retrySourceKey;
     NSUInteger _retryGeneration;
+    NSArray<NSString *> *_lastReloadedEntryKeys; // C08
 }
 - (void)loadView {
     self.view = [[LCUpdaterExpandedHitRootView alloc] initWithFrame:UIScreen.mainScreen.bounds];
@@ -1393,8 +1416,30 @@ measuredSourceHeadsForCurrentSurfacesWithViewport:(CGFloat)viewport {
     }
     [self refreshPillSelection];
     [self updateContentVisibility];
-    [_tableView reloadData];
-    [_collectionView reloadData];
+    // C08: identical row identity/order -> reload visible cells
+    // only (off-screen cells reconfigure when dequeued). Any
+    // insert/delete/reorder/empty-state change falls back to a
+    // full reload. begin/endUpdates drops cached row heights.
+    NSArray<NSString *> *entryKeys = LCUpdaterBrowseEntryKeys(_entries);
+    if (_entries.count > 0 &&
+        [entryKeys isEqualToArray:_lastReloadedEntryKeys]) {
+        NSArray<NSIndexPath *> *rows = _tableView.indexPathsForVisibleRows;
+        if (rows.count) {
+            [_tableView beginUpdates];
+            [_tableView reloadRowsAtIndexPaths:rows
+                              withRowAnimation:UITableViewRowAnimationNone];
+            [_tableView endUpdates];
+        }
+        NSArray<NSIndexPath *> *items =
+            _collectionView.indexPathsForVisibleItems;
+        if (items.count) {
+            [_collectionView reloadItemsAtIndexPaths:items];
+        }
+    } else {
+        [_tableView reloadData];
+        [_collectionView reloadData];
+    }
+    _lastReloadedEntryKeys = entryKeys;
     if (focusedInstallKey.length > 0) {
         [_tableView layoutIfNeeded];
         [_collectionView layoutIfNeeded];

@@ -112,7 +112,7 @@ extern const CGFloat kCurrentBadgeHeight;
 - (instancetype)initWithItem:(LCUpdaterTweakItem *)item onChange:(void (^)(void))onChange;
 - (void)refreshFromDisk;
 @end
-@interface LCUpdaterTweaksViewController : UITableViewController <UIDocumentPickerDelegate, UISearchBarDelegate>
+@interface LCUpdaterTweaksViewController : UITableViewController <UIDocumentPickerDelegate, UISearchBarDelegate, UIGestureRecognizerDelegate>
 - (instancetype)initWithFolder:(nullable NSString *)relativeFolderPath;
 /// Unified GitHub import entry (Issue #30): prompt for a repo,
 /// or run detection/routing for an already-entered one. The
@@ -181,6 +181,10 @@ NSString *LCFormatSize(NSNumber *size);
 UIButton *LCMakePillButton(NSString *title, LCPillStyle style);
 UIFont *LCScaledFont(CGFloat size, UIFontWeight weight);
 UIFont *LCScaledMono(CGFloat size, UIFontWeight weight);
+/// C05: Dynamic Type-scaled height for card/header fixed heights
+/// (UIFontMetrics, clamped 0.75x-2x so AX sizes grow without the
+/// sheet exploding). NOT for Hui's fixed pill/badge dimensions.
+CGFloat LCScaledValue(CGFloat value);
 void LCSizeTableHeader(UITableView *tableView, UIView *header);
 UIBarButtonItem *LCSymbolBarItem(NSString *symbol, NSString *fallbackTitle, id target, SEL action);
 BOOL LCUpdaterBeginWaitingOperation(NSString *key, id alert);

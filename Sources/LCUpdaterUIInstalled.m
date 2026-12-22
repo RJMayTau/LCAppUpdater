@@ -78,6 +78,31 @@ void LCUpdaterApplySearchSuggestions(UISearchController *search) {
 /// one-row sort/layout/count toolbar, list/grid layouts sharing
 /// the browse layout preference. Tap opens version history; the list
 /// Detail header gear and long-press context menu open the Manage page.
+/// C08 diffing key (see Browse): stable identity per item,
+/// occurrence-suffixed for duplicates.
+static NSArray<NSString *> *LCUpdaterInstalledItemKeys(NSArray *items) {
+    NSMutableArray<NSString *> *keys =
+        [NSMutableArray arrayWithCapacity:items.count];
+    NSMutableDictionary<NSString *, NSNumber *> *seen =
+        [NSMutableDictionary dictionary];
+    for (id item in items) {
+        LCInstalledApp *installed = [item isKindOfClass:
+            [LCAppUpdateMatch class]]
+            ? ((LCAppUpdateMatch *)item).installed
+            : (LCInstalledApp *)item;
+        NSString *base = [NSString stringWithFormat:@"%@|%@|%@|%@",
+            NSStringFromClass([item class]),
+            installed.bundlePath ?: @"",
+            installed.bundleIdentifier ?: @"",
+            installed.folderName ?: @""];
+        NSUInteger n = seen[base].unsignedIntegerValue;
+        seen[base] = @(n + 1);
+        [keys addObject:[NSString stringWithFormat:@"%@#%lu", base,
+            (unsigned long)n]];
+    }
+    return keys;
+}
+
 @implementation LCUpdaterInstalledViewController {
     LCUpdaterSnapshot *_snapshot;
     NSString *_lastDisplaySignature;
@@ -102,6 +127,7 @@ void LCUpdaterApplySearchSuggestions(UISearchController *search) {
     CGFloat _lastLayoutWidth;
     LCUpdaterTopBarCollapser *_topCollapser;
     BOOL _autoLinkInFlight;
+    NSArray<NSString *> *_lastReloadedItemKeys; // C08
 }
 - (void)loadView {
     self.view = [[LCUpdaterExpandedHitRootView alloc] initWithFrame:UIScreen.mainScreen.bounds];
@@ -434,8 +460,29 @@ void LCUpdaterApplySearchSuggestions(UISearchController *search) {
     BOOL showTable = _layout == LCUpdaterBrowseLayoutList || _items.count == 0;
     _tableView.hidden = !showTable;
     _collectionView.hidden = showTable;
-    [_tableView reloadData];
-    [_collectionView reloadData];
+    // C08: same identity/order -> visible cells only; otherwise
+    // full reload (filter/sort/insert/delete/empty-state).
+    NSArray<NSString *> *itemKeys = LCUpdaterInstalledItemKeys(_items);
+    if (_items.count > 0 &&
+        [itemKeys isEqualToArray:_lastReloadedItemKeys]) {
+        NSArray<NSIndexPath *> *rows = _tableView.indexPathsForVisibleRows;
+        if (rows.count) {
+            [_tableView beginUpdates];
+            [_tableView reloadRowsAtIndexPaths:rows
+                              withRowAnimation:UITableViewRowAnimationNone];
+            [_tableView endUpdates];
+        }
+        [_collectionView.collectionViewLayout invalidateLayout];
+        NSArray<NSIndexPath *> *items =
+            _collectionView.indexPathsForVisibleItems;
+        if (items.count) {
+            [_collectionView reloadItemsAtIndexPaths:items];
+        }
+    } else {
+        [_tableView reloadData];
+        [_collectionView reloadData];
+    }
+    _lastReloadedItemKeys = itemKeys;
 }
 - (void)refreshWarningHeader {
     for (UIView *subview in [_headerContainer.subviews copy]) {
