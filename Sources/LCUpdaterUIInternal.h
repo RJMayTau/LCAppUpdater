@@ -628,6 +628,25 @@ BOOL LCUpdaterMatchOrSourcesAreSelfPlugin(
 @end
 UIView *LCUpdaterPillRowWithControl(UIScrollView * _Nullable pillScrollView,
                                            LCUpdaterSortLayoutControl * _Nullable control);
+/// C-06: shared pill scroll view + stack construction for
+/// Sources/Installed (36pt row, 14pt side insets, 8pt spacing).
+/// outHeight receives the activated 36pt height constraint for
+/// callers that collapse the row by priority/constant.
+UIScrollView *LCUpdaterMakePillScrollView(BOOL showsHorizontalIndicator,
+                                          UIStackView * _Nullable * _Nullable outStack,
+                                          NSLayoutConstraint * _Nullable * _Nullable outHeight);
+/// Shared search setup for Sources/Installed: embedded mode
+/// gets a plain UISearchBar for the header stack (a manually
+/// embedded UISearchController bar fights stack constraints on
+/// activation, beta.20); modal mode keeps the search
+/// controller with suggestions. Host must conform to
+/// UISearchBarDelegate/UISearchControllerDelegate/
+/// UISearchResultsUpdating. Exactly one of outSearch /
+/// outEmbeddedBar is set; outBar always receives the bar.
+void LCUpdaterInstallSearch(UIViewController *host, BOOL embedded,
+                            UISearchController * _Nullable * _Nullable outSearch,
+                            UISearchBar * _Nullable * _Nullable outEmbeddedBar,
+                            UISearchBar * _Nullable * _Nullable outBar);
 void LCUpdaterPushChoiceSelected(UIViewController *host, NSString * _Nullable title,
                                         NSArray<NSString *> *options,
                                         NSInteger selectedIndex,

@@ -8,6 +8,13 @@ Chinese, kept in the language they were originally written in.
 
 ## Unreleased
 
+- **Next** — EN: Structural debt batch 2. Search setup and
+  pill scroll/stack construction shared between Sources and
+  Installed (C-06): LCUpdaterInstallSearch /
+  LCUpdaterMakePillScrollView, behavior unchanged (embedded
+  plain bar vs modal controller, indicator visibility and
+  the 36pt height constraint preserved per page).
+
 - **Next** — EN: Structural debt batch 1. Typed-storage
   contract (A-07): the NSUserDefaults adapter now drops
   non-property-list writes (nested / non-string keys /

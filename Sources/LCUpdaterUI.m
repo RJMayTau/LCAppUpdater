@@ -1017,6 +1017,78 @@ UIView *LCUpdaterPillRowWithControl(UIScrollView *pillScrollView,
     return row;
 }
 
+UIScrollView *LCUpdaterMakePillScrollView(BOOL showsHorizontalIndicator,
+                                          UIStackView **outStack,
+                                          NSLayoutConstraint **outHeight) {
+    UIScrollView *scrollView = [[UIScrollView alloc] init];
+    scrollView.translatesAutoresizingMaskIntoConstraints = NO;
+    scrollView.showsHorizontalScrollIndicator = showsHorizontalIndicator;
+    scrollView.alwaysBounceHorizontal = NO;
+    scrollView.directionalLockEnabled = YES;
+    UIStackView *stack = [[UIStackView alloc] init];
+    stack.axis = UILayoutConstraintAxisHorizontal;
+    stack.spacing = 8;
+    stack.alignment = UIStackViewAlignmentCenter;
+    stack.translatesAutoresizingMaskIntoConstraints = NO;
+    [scrollView addSubview:stack];
+    NSLayoutConstraint *height =
+        [scrollView.heightAnchor constraintEqualToConstant:36];
+    height.priority = UILayoutPriorityRequired;
+    [NSLayoutConstraint activateConstraints:@[
+        height,
+        [stack.leadingAnchor constraintEqualToAnchor:scrollView.contentLayoutGuide.leadingAnchor constant:14],
+        [stack.trailingAnchor constraintEqualToAnchor:scrollView.contentLayoutGuide.trailingAnchor constant:-14],
+        [stack.topAnchor constraintEqualToAnchor:scrollView.contentLayoutGuide.topAnchor constant:2],
+        [stack.bottomAnchor constraintEqualToAnchor:scrollView.contentLayoutGuide.bottomAnchor constant:-2]
+    ]];
+    if (outStack) { *outStack = stack; }
+    if (outHeight) { *outHeight = height; }
+    return scrollView;
+}
+
+void LCUpdaterInstallSearch(UIViewController *host, BOOL embedded,
+                            UISearchController **outSearch,
+                            UISearchBar **outEmbeddedBar,
+                            UISearchBar **outBar) {
+    if (embedded) {
+        // Plain search bar in the header stack, like Tweaks.
+        // Tradeoff: no iOS search-suggestion list in embedded
+        // mode; history is still recorded (Search button /
+        // end editing) and suggestions still show in the modal
+        // manager, which keeps the search controller below.
+        UISearchBar *bar = [[UISearchBar alloc] init];
+        bar.delegate = (id<UISearchBarDelegate>)host;
+        bar.placeholder =
+            LCLocalized(@"Search apps, bundle IDs, or sources");
+        bar.searchBarStyle = UISearchBarStyleMinimal;
+        bar.translatesAutoresizingMaskIntoConstraints = NO;
+        if (outEmbeddedBar) { *outEmbeddedBar = bar; }
+        if (outBar) { *outBar = bar; }
+        return;
+    }
+    UISearchController *search =
+        [[UISearchController alloc] initWithSearchResultsController:nil];
+    search.searchResultsUpdater = (id<UISearchResultsUpdating>)host;
+    search.delegate = (id<UISearchControllerDelegate>)host;
+    search.searchBar.delegate = (id<UISearchBarDelegate>)host;
+    LCUpdaterApplySearchSuggestions(search);
+    search.obscuresBackgroundDuringPresentation = NO;
+    search.automaticallyShowsCancelButton = YES;
+    // System Cancel title follows the device language; pin it to
+    // the UI language like the Done/Cancel bar buttons.
+    @try {
+        [search.searchBar setValue:LCLocalized(@"Cancel")
+                            forKey:@"cancelButtonText"];
+    } @catch (__unused NSException *exception) {
+    }
+    search.searchBar.placeholder =
+        LCLocalized(@"Search apps, bundle IDs, or sources");
+    search.searchBar.searchBarStyle = UISearchBarStyleMinimal;
+    host.navigationItem.searchController = search;
+    if (outSearch) { *outSearch = search; }
+    if (outBar) { *outBar = search.searchBar; }
+}
+
 
 /// Scroll-linked collapsing top stack, overlay design (Hui
 /// 2026-12-17, replacing the height-constraint design whose

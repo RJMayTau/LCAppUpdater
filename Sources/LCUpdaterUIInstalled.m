@@ -144,44 +144,8 @@ static NSArray<NSString *> *LCUpdaterInstalledItemKeys(NSArray *items) {
     }
     [self refreshNavigationButtons];
     BOOL nativeEmbedded = LCUpdaterIsNativeEmbedded(self);
-    if (nativeEmbedded) {
-        // Plain search bar in the header stack, like Tweaks.
-        // A UISearchController searchBar manually embedded in a
-        // stack view breaks on activation: the controller takes
-        // over its layout (Cancel button, full-width capsule)
-        // and fights the stack constraints (beta.20 device
-        // video on Sources; Installed shared the embedding).
-        // Tradeoff: no iOS search-suggestion list in embedded
-        // mode; history is still recorded (Search button /
-        // end editing) and suggestions still show in the modal
-        // manager, which keeps the search controller below.
-        _embeddedSearchBar = [[UISearchBar alloc] init];
-        _embeddedSearchBar.delegate = self;
-        _embeddedSearchBar.placeholder =
-            LCLocalized(@"Search apps, bundle IDs, or sources");
-        _embeddedSearchBar.searchBarStyle = UISearchBarStyleMinimal;
-        _embeddedSearchBar.translatesAutoresizingMaskIntoConstraints = NO;
-        _searchBar = _embeddedSearchBar;
-    } else {
-        _search = [[UISearchController alloc] initWithSearchResultsController:nil];
-        _search.searchResultsUpdater = self;
-        _search.delegate = self;
-        _search.searchBar.delegate = self;
-        LCUpdaterApplySearchSuggestions(_search);
-        _search.obscuresBackgroundDuringPresentation = NO;
-        _search.automaticallyShowsCancelButton = YES;
-        // System Cancel title follows the device language; pin it to
-        // the UI language like the Done/Cancel bar buttons.
-        @try {
-            [_search.searchBar setValue:LCLocalized(@"Cancel")
-                                 forKey:@"cancelButtonText"];
-        } @catch (__unused NSException *exception) {
-        }
-        _search.searchBar.placeholder = LCLocalized(@"Search apps, bundle IDs, or sources");
-        _search.searchBar.searchBarStyle = UISearchBarStyleMinimal;
-        _searchBar = _search.searchBar;
-        self.navigationItem.searchController = _search;
-    }
+    LCUpdaterInstallSearch(self, nativeEmbedded, &_search,
+                           &_embeddedSearchBar, &_searchBar);
     // Search bar and inline title stay fixed: the native large-title/
     // search collapse (hidesSearchBarWhenScrolling + content scroll
     // view) reappeared over content on pull-down refresh, ghosting
@@ -198,24 +162,7 @@ static NSArray<NSString *> *LCUpdaterInstalledItemKeys(NSArray *items) {
 
     _headerContainer = [[UIView alloc] init];
     _headerContainer.translatesAutoresizingMaskIntoConstraints = NO;
-    _pillScrollView = [[UIScrollView alloc] init];
-    _pillScrollView.translatesAutoresizingMaskIntoConstraints = NO;
-    _pillScrollView.showsHorizontalScrollIndicator = NO;
-    _pillScrollView.alwaysBounceHorizontal = NO;
-    _pillScrollView.directionalLockEnabled = YES;
-    _pillStack = [[UIStackView alloc] init];
-    _pillStack.axis = UILayoutConstraintAxisHorizontal;
-    _pillStack.spacing = 8;
-    _pillStack.alignment = UIStackViewAlignmentCenter;
-    _pillStack.translatesAutoresizingMaskIntoConstraints = NO;
-    [_pillScrollView addSubview:_pillStack];
-    [NSLayoutConstraint activateConstraints:@[
-        [_pillScrollView.heightAnchor constraintEqualToConstant:36],
-        [_pillStack.leadingAnchor constraintEqualToAnchor:_pillScrollView.contentLayoutGuide.leadingAnchor constant:14],
-        [_pillStack.trailingAnchor constraintEqualToAnchor:_pillScrollView.contentLayoutGuide.trailingAnchor constant:-14],
-        [_pillStack.topAnchor constraintEqualToAnchor:_pillScrollView.contentLayoutGuide.topAnchor constant:2],
-        [_pillStack.bottomAnchor constraintEqualToAnchor:_pillScrollView.contentLayoutGuide.bottomAnchor constant:-2]
-    ]];
+    _pillScrollView = LCUpdaterMakePillScrollView(NO, &_pillStack, NULL);
     for (NSInteger i = 0; i < 4; i++) {
         UIButton *pill = [self pillButtonForFilter:(LCUpdaterInstalledFilter)i];
         NSLayoutConstraint *width = [pill.widthAnchor constraintEqualToConstant:44];
