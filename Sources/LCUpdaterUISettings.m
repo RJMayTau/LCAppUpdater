@@ -771,7 +771,14 @@ void LCUpdaterPushChoiceWhenFree(UIViewController *host,
         [card.leadingAnchor constraintEqualToAnchor:wrap.leadingAnchor constant:20],
         [card.trailingAnchor constraintEqualToAnchor:wrap.trailingAnchor constant:-20],
         [card.topAnchor constraintEqualToAnchor:wrap.topAnchor constant:4],
-        [card.bottomAnchor constraintEqualToAnchor:wrap.bottomAnchor constant:-4]
+        // Bottom 17, not 4: insetGrouped adds its inter-section
+        // spacing between sections but not after the table header,
+        // so the first section title sat ~13pt closer to this card
+        // than later titles sit to the card above (measured on
+        // device: card-to-card 26.7pt first vs 40pt between
+        // sections, header height 24 + footer 2 + top padding 2
+        // in both). The extra 13 here equalizes all six titles.
+        [card.bottomAnchor constraintEqualToAnchor:wrap.bottomAnchor constant:-17]
     ]];
     // Check / Update lives on the header card's right side; no
     // separate Check row in the LCAppUpdater section below.
