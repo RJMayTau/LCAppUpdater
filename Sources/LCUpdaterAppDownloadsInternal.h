@@ -173,14 +173,10 @@ NSArray<LCUpdaterInstalledAppMarker *> *LCUpdaterInstalledAppMarkers(
 - (void)persistHandoffsOnQueue;
 - (void)restoreInstallHandoffsOnQueue;
 - (void)syncReconcileTimerForPending:(BOOL)pending;
-- (void)pruneArchivesExceptPath:(nullable NSString *)exceptPath;
-- (void)pruneArchivesExceptPath:(nullable NSString *)exceptPath
-                     forceRetry:(BOOL)forceRetry
-                scannedArchives:(nullable NSArray<LCUpdaterArchivedIPA *> *)scannedArchives;
-- (void)cleanStorageArchivesAtPaths:(NSArray<NSString *> *)paths
-                     duplicatesOnly:(BOOL)duplicatesOnly
-                         completion:(nullable void (^)(NSUInteger, int64_t, NSUInteger, NSUInteger))completion;
-- (NSSet<NSString *> *)protectedResumeFileNamesOnQueue;
+- (NSArray<LCUpdaterArchivedIPA *> *)scanArchivedIPAs;
+- (void)postChangeNotification;
+- (NSString *)resumeDataDirectory;
+- (NSDictionary<NSString *, NSDictionary *> *)archiveIndexByFileName;
 - (BOOL)commitDestinationProtectedAtPath:(NSString *)destinationPath;
 - (void)removeArchiveIndexForFileName:(NSString *)fileName;
 - (BOOL)writeBackupDesignations:
@@ -244,6 +240,22 @@ NSArray<LCUpdaterInstalledAppMarker *> *LCUpdaterInstalledAppMarkers(
                declaredBundle:(nullable NSString *)declaredBundle
                       appName:(nullable NSString *)appName
                       boundAt:(NSTimeInterval)boundAt;
+@end
+
+/// Prune-category internals, implemented in
+/// LCUpdaterAppDownloadsPrune.m. Category (not class
+/// extension) declarations so the primary @implementation
+/// in LCUpdaterAppDownloads.m is not incomplete for them.
+@interface LCUpdaterAppDownloadManager (PruneInternal)
+- (void)pruneArchivesExceptPath:(nullable NSString *)exceptPath;
+- (void)pruneArchivesExceptPath:(nullable NSString *)exceptPath
+                     forceRetry:(BOOL)forceRetry
+                scannedArchives:(nullable NSArray<LCUpdaterArchivedIPA *> *)scannedArchives;
+- (void)cleanStorageArchivesAtPaths:(NSArray<NSString *> *)paths
+                     duplicatesOnly:(BOOL)duplicatesOnly
+                         completion:(nullable void (^)(NSUInteger, int64_t, NSUInteger, NSUInteger))completion;
+- (NSSet<NSString *> *)protectedResumeFileNamesOnQueue;
+- (NSArray<LCUpdaterStorageItem *> *)storageArchiveItemsOnQueue;
 @end
 
 NS_ASSUME_NONNULL_END

@@ -192,17 +192,6 @@ typedef NS_ENUM(NSInteger, LCUpdaterAppDownloadState) {
 /// failed downloads outlive the rebuilt manager UI).
 - (void)relocalizeDownloadErrorMessages;
 
-/// Request-bound automatic cache preflight and verification. Missing or
-/// mismatched provenance is a cache miss, never a destructive verification
-/// failure.
-- (void)lookupReusableArchiveForRequest:(LCUpdaterAppDownloadRequest *)request
-                             completion:(void (^)(NSURL * _Nullable fileURL,
-                                                  BOOL contentConflict,
-                                                  NSError * _Nullable error))completion;
-- (void)verifyArchiveForRequest:(LCUpdaterAppDownloadRequest *)request
-                       filePath:(NSString *)filePath
-                     completion:(void (^)(BOOL valid, BOOL provenanceMiss))completion;
-
 /// Start (or resume) a download. The returned object is tracked until it
 /// finishes, fails, or is cancelled; completion runs on the main queue.
 /// If the exact version is already archived, completion is called at
@@ -214,32 +203,6 @@ typedef NS_ENUM(NSInteger, LCUpdaterAppDownloadState) {
 - (void)resumeDownload:(LCUpdaterAppDownload *)download;
 - (void)cancelDownload:(LCUpdaterAppDownload *)download;
 
-/// Verify an archived file against the expected size (when known) and
-/// SHA-256 (when the source declared one) before installing it (S1).
-/// Runs off the main thread; completion runs on the main queue.
-- (void)verifyArchivedFileAtPath:(NSString *)path
-                    expectedSize:(nullable NSNumber *)expectedSize
-                  expectedSHA256:(nullable NSString *)expectedSHA256
-                      completion:(void (^)(BOOL valid))completion;
-
-/// Delete one archived file (and its index entry). Completion runs on the
-/// main queue with nil on success, or a localized LCUpdaterAppDownloadsDeleteErrorDomain
-/// error explaining a protection window, missing file, busy file, permission
-/// failure, or other filesystem error.
-- (void)deleteArchivedIPA:(LCUpdaterArchivedIPA *)archived completion:(nullable void (^)(NSError * _Nullable error))completion;
-/// Delete one archived file by path (and its index entry).
-- (void)deleteArchivedFileAtPath:(NSString *)path completion:(nullable void (^)(NSError * _Nullable error))completion;
-/// Delete every archived file that is not protected by an unconfirmed
-/// install handoff. Completion runs on the main queue with the deleted count
-/// and localized messages for files that were skipped or failed.
-- (void)clearAllArchivesWithCompletion:(nullable void (^)(NSUInteger deletedCount, NSArray<NSString *> *skippedMessages))completion;
-/// Re-run pruning now (e.g. after the keep count changes).
-- (void)pruneArchivesNow;
-/// Pin/unpin an archive while its install confirm card is on
-/// screen (or queued): keep-0 prune must not delete the IPA
-/// before the user answers. Refcounted; pair every begin.
-- (void)beginConfirmPresentingForArchiveAtPath:(nullable NSString *)path;
-- (void)endConfirmPresentingForArchiveAtPath:(nullable NSString *)path;
 /// Designate the archived copy of the currently installed version
 /// as the pre-update backup before an update/rollback install
 /// starts downloading, so the download's own pruning cannot delete
@@ -360,6 +323,51 @@ typedef NS_ENUM(NSInteger, LCUpdaterAppDownloadState) {
 /// completion callback. Balanced pairs, main queue.
 - (void)beginBackgroundWork;
 - (void)endBackgroundWork;
+
+@end
+
+/// Archive prune / delete / storage cleanup, implemented in
+/// LCUpdaterAppDownloadsPrune.m (structural batch 5 split).
+/// Declared as a category so the primary @implementation
+/// is not incomplete for methods it does not define.
+@interface LCUpdaterAppDownloadManager (Prune)
+/// Request-bound automatic cache preflight and verification. Missing or
+/// mismatched provenance is a cache miss, never a destructive verification
+/// failure.
+- (void)lookupReusableArchiveForRequest:(LCUpdaterAppDownloadRequest *)request
+                             completion:(void (^)(NSURL * _Nullable fileURL,
+                                                  BOOL contentConflict,
+                                                  NSError * _Nullable error))completion;
+- (void)verifyArchiveForRequest:(LCUpdaterAppDownloadRequest *)request
+                       filePath:(NSString *)filePath
+                     completion:(void (^)(BOOL valid, BOOL provenanceMiss))completion;
+
+/// Verify an archived file against the expected size (when known) and
+/// SHA-256 (when the source declared one) before installing it (S1).
+/// Runs off the main thread; completion runs on the main queue.
+- (void)verifyArchivedFileAtPath:(NSString *)path
+                    expectedSize:(nullable NSNumber *)expectedSize
+                  expectedSHA256:(nullable NSString *)expectedSHA256
+                      completion:(void (^)(BOOL valid))completion;
+
+/// Delete one archived file (and its index entry). Completion runs on the
+/// main queue with nil on success, or a localized LCUpdaterAppDownloadsDeleteErrorDomain
+/// error explaining a protection window, missing file, busy file, permission
+/// failure, or other filesystem error.
+- (void)deleteArchivedIPA:(LCUpdaterArchivedIPA *)archived completion:(nullable void (^)(NSError * _Nullable error))completion;
+/// Delete one archived file by path (and its index entry).
+- (void)deleteArchivedFileAtPath:(NSString *)path completion:(nullable void (^)(NSError * _Nullable error))completion;
+/// Delete every archived file that is not protected by an unconfirmed
+/// install handoff. Completion runs on the main queue with the deleted count
+/// and localized messages for files that were skipped or failed.
+- (void)clearAllArchivesWithCompletion:(nullable void (^)(NSUInteger deletedCount, NSArray<NSString *> *skippedMessages))completion;
+/// Re-run pruning now (e.g. after the keep count changes).
+- (void)pruneArchivesNow;
+/// Pin/unpin an archive while its install confirm card is on
+/// screen (or queued): keep-0 prune must not delete the IPA
+/// before the user answers. Refcounted; pair every begin.
+- (void)beginConfirmPresentingForArchiveAtPath:(nullable NSString *)path;
+- (void)endConfirmPresentingForArchiveAtPath:(nullable NSString *)path;
 
 /// Storage page (Settings > Data > Storage): every archived IPA as
 /// a policy item with its current protection (pending install
