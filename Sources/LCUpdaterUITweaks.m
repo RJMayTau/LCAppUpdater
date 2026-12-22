@@ -500,12 +500,13 @@ static UIContextMenuConfiguration *LCUpdaterTweakSourceCopyMenu(LCUpdaterTweakSo
     if (item.isSelfPlugin) {
         [parts addObject:LCLocalized(@"Official Source")];
     }
-    LCUpdaterTweakUpdateInfo *info = _updateResults[item.relativePath];
-    if (!info && item.isSelfPlugin) {
-        // #34: share the self-update status even before a Tweaks
-        // check has cached a result for the plugin's own row.
-        info = [[LCUpdaterTweakManager sharedManager] selfPluginUpdateInfo];
-    }
+    // #34: the plugin's own row always reads the live self-update
+    // offer, never a cached tweak result — a channel switch or a
+    // failed refresh invalidates the offer, and a stale cached
+    // result would keep offering (and installing) it.
+    LCUpdaterTweakUpdateInfo *info = item.isSelfPlugin
+        ? [[LCUpdaterTweakManager sharedManager] selfPluginUpdateInfo]
+        : _updateResults[item.relativePath];
     if (info && info.available) {
         if (info.version.length) {
             [parts addObject:LCLocalizedFormat(@"Update available: %@", info.version)];
@@ -554,10 +555,9 @@ static UIContextMenuConfiguration *LCUpdaterTweakSourceCopyMenu(LCUpdaterTweakSo
     // Batch selection owns the row: the switch / update button must
     // not fire underneath a selection tap.
     cell.enableSwitch.enabled = !tableView.isEditing;
-    LCUpdaterTweakUpdateInfo *info = _updateResults[item.relativePath];
-    if (!info && item.isSelfPlugin) {
-        info = [[LCUpdaterTweakManager sharedManager] selfPluginUpdateInfo];
-    }
+    LCUpdaterTweakUpdateInfo *info = item.isSelfPlugin
+        ? [[LCUpdaterTweakManager sharedManager] selfPluginUpdateInfo]
+        : _updateResults[item.relativePath];
     cell.actionButton.hidden = !(info && info.available);
     cell.actionButton.enabled = !tableView.isEditing;
     __weak typeof(self) weakSelf = self;
@@ -3104,10 +3104,10 @@ static UIView *LCMakeTweakSummaryHeader(CGFloat width,
     }
     _item = current;
     _source = [manager sourceForRelativePath:_item.relativePath];
-    _updateInfo = [manager sharedUpdateResultsSnapshot][_item.relativePath];
-    if (!_updateInfo && _item.isSelfPlugin) {
-        _updateInfo = [manager selfPluginUpdateInfo];
-    }
+    // #34: live self-update offer only (see the list row).
+    _updateInfo = _item.isSelfPlugin
+        ? [manager selfPluginUpdateInfo]
+        : [manager sharedUpdateResultsSnapshot][_item.relativePath];
     _latestBackupDate = [manager latestBackupDateForRelativePath:_item.relativePath];
     _folderCount = _item.isFolder
         ? [[manager scanFolderItems:_item.relativePath] count]

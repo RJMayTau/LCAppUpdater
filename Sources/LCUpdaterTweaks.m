@@ -1390,9 +1390,21 @@ static NSNumber *LCTweakContentLength(NSString *value) {
             checkForUpdateForced:YES
                       completion:^(LCUpdaterSelfUpdateInfo *info,
                                    NSError *error) {
-            if (error || !info) {
-                done(nil, error ?: LCTweakError(
-                    LCLocalized(@"Unable to fetch GitHub Releases.")));
+            if (error) {
+                done(nil, error);
+                return;
+            }
+            if (!info) {
+                // Throttled inside the attempt floor with no cached
+                // offer: the self-update check answers nil/nil
+                // (Settings reads that as up to date). Mirror it
+                // instead of inventing a fetch error that would
+                // flag the official source unavailable.
+                LCUpdaterTweakUpdateInfo *result =
+                    [[LCUpdaterTweakUpdateInfo alloc] init];
+                result.available = NO;
+                result.version = LCUpdaterVersion;
+                done(result, nil);
                 return;
             }
             LCUpdaterTweakUpdateInfo *result = [self selfPluginUpdateInfo];
