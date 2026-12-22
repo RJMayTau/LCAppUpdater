@@ -74,11 +74,14 @@ int main(void) {
         CHECK([storage objectForKey:@"cycle"] == nil, "cyclic dropped");
 
         // nil/empty keys are fail-soft, never an exception.
-        [storage setObject:@"x" forKey:nil];
+        // Via a variable: the key parameters are nonnull, so a
+        // literal nil is a compile error under -Werror.
+        NSString *nilKey = nil;
+        [storage setObject:@"x" forKey:nilKey];
         [storage setObject:@"x" forKey:@""];
-        CHECK([storage objectForKey:nil] == nil, "nil key read safe");
+        CHECK([storage objectForKey:nilKey] == nil, "nil key read safe");
         CHECK([storage objectForKey:@""] == nil, "empty key read safe");
-        [storage removeObjectForKey:nil];
+        [storage removeObjectForKey:nilKey];
 
         // nil removes.
         [storage setObject:nil forKey:@"s"];
