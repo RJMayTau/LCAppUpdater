@@ -80,8 +80,9 @@ static BOOL LCUpdaterIndexEntryBackupDeletePending(
 }
 
 NSUInteger LCUpdaterAppArchiveKeepCount(void) {
-    id stored = [[NSUserDefaults standardUserDefaults] objectForKey:LCUpdaterAppArchiveKeepCountDefaultsKey];
-    return LCUpdaterNormalizeAppArchiveKeepCount(stored);
+    return LCUpdaterNormalizeAppArchiveKeepCount(
+        LCUpdaterTypedNumber([[NSUserDefaults standardUserDefaults]
+            objectForKey:LCUpdaterAppArchiveKeepCountDefaultsKey]));
 }
 
 static NSString * const kResumeDataDirectoryName = @"LCAppUpdaterResumeData";
@@ -2260,9 +2261,11 @@ willPerformHTTPRedirection:(NSHTTPURLResponse *)response
         return;
     }
     static NSMutableDictionary<NSString *, id> *readCache;
+    static NSMutableArray<NSString *> *readCacheOrder;
     static dispatch_once_t once;
     dispatch_once(&once, ^{
         readCache = [NSMutableDictionary dictionary];
+        readCacheOrder = [NSMutableArray array];
     });
     NSString *stamp = [NSString stringWithFormat:@"%@|%lld|%.6f",
         item.filePath, (long long)item.size,
@@ -2273,10 +2276,13 @@ willPerformHTTPRedirection:(NSHTTPURLResponse *)response
             ? cached : nil;
     if (!cached) {
         info = LCUpdaterReadIPAInfo(item.filePath);
-        if (readCache.count > 512) {
-            [readCache removeAllObjects];
+        // B08 FIFO: evict oldest stamps, not the whole cache.
+        while (readCache.count >= 512 && readCacheOrder.count) {
+            [readCache removeObjectForKey:readCacheOrder.firstObject];
+            [readCacheOrder removeObjectAtIndex:0];
         }
         readCache[stamp] = info ?: [NSNull null];
+        [readCacheOrder addObject:stamp];
     }
     NSDictionary<NSString *, NSString *> *fields =
         LCUpdaterArchiveActualIdentityBackfillFields(
@@ -5199,8 +5205,27 @@ willPerformHTTPRedirection:(NSHTTPURLResponse *)response
     if (!resumeData.length && download.multiTotalBytes > 0 &&
         download.multiPartialPath.length) {
         // Paused multi-thread download: resume the missing chunks.
+        // The partial file is already preallocated at full size,
+        // so no new disk space is needed.
         [self startChunkWorkersForDownload:download];
         return;
+    }
+    if (!resumeData.length && download.expectedSize.longLongValue > 0) {
+        // A05: fresh download (single or range probe) needs the
+        // declared size on the archive volume. Resume-data and
+        // unknown-size downloads skip: remaining bytes unknown.
+        int64_t needed = download.expectedSize.longLongValue;
+        int64_t freeBytes =
+            LCUpdaterFreeDiskBytesAtPath([self archiveDirectory]);
+        if (!LCUpdaterFreeSpaceAllowsBytes(freeBytes, freeBytes >= 0,
+                                           needed)) {
+            LCUpdaterLog(@"Download disk precheck failed: %@ free %lld need %lld",
+                         download.appName, freeBytes, needed);
+            [self completeDownload:download archivedFileURL:nil
+                             error:LCUpdaterDownloadErrorWithKey(
+                                 @"Not enough free space to download this app.", nil)];
+            return;
+        }
     }
     if (!resumeData.length &&
         LCUpdaterRangeDownloadShouldProbe(
@@ -5290,13 +5315,19 @@ willPerformHTTPRedirection:(NSHTTPURLResponse *)response
                              redactedURL:NO];
         return;
     }
-    // A05: free-disk precheck before preallocating the partial file.
-    NSDictionary *fsAttrs = [fm attributesOfFileSystemForPath:dir error:nil];
-    int64_t freeBytes = [fsAttrs[NSFileSystemFreeSize] longLongValue];
-    if (freeBytes > 0 && freeBytes < totalBytes) {
+    // A05: free-disk precheck before preallocating the partial
+    // file. The probed total can exceed the declared size the
+    // startTask precheck used. Known-insufficient space fails
+    // the download: falling back to single-connection would
+    // need the same bytes and fail later, less clearly.
+    int64_t freeBytes = LCUpdaterFreeDiskBytesAtPath(dir);
+    if (!LCUpdaterFreeSpaceAllowsBytes(freeBytes, freeBytes >= 0,
+                                       totalBytes)) {
         LCUpdaterLog(@"Download range disk precheck failed: %@ free %lld need %lld", download.appName, freeBytes, totalBytes);
         [fm removeItemAtPath:path error:nil];
-        [self startSingleTaskForDownload:download resumeData:nil provenanceKey:[self provenanceKeyForIdentity:[self identityForDownload:download]] redactedURL:NO];
+        [self completeDownload:download archivedFileURL:nil
+                         error:LCUpdaterDownloadErrorWithKey(
+                             @"Not enough free space to download this app.", nil)];
         return;
     }
     NSFileHandle *handle = [NSFileHandle fileHandleForWritingAtPath:path];

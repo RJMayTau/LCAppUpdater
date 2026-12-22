@@ -36,6 +36,11 @@ typedef NS_ENUM(NSInteger, LCUpdaterArchiveStoreLookupStatus) {
 /// Foundation-only filesystem/index core. It never enumerates tuple filenames
 /// as automatic cache candidates and never deletes a file because provenance
 /// is missing or mismatched.
+///
+/// B09 thread contract: NOT thread-safe. Index read-modify-write
+/// and commit must be serialized by the caller (the download
+/// manager's serial queue in production). Synchronous only; no
+/// completions, no queue hops.
 @interface LCUpdaterArchiveStore : NSObject
 @property (nonatomic, copy, readonly) NSString *archiveDirectory;
 @property (nonatomic, strong, readonly) id<LCUpdaterPreferenceStorage> storage;

@@ -2,6 +2,7 @@
 // Copyright (c) 2026 LCAppUpdater contributors. MIT License.
 
 #import "LCUpdaterAutoCheckPolicy.h"
+#import "LCUpdaterPreferenceStorage.h"
 
 NSString * const LCUpdaterAutoCheckIntervalDefaultsKey = @"LCAppUpdaterAutoCheckInterval";
 
@@ -69,9 +70,9 @@ static NSString *LCUpdaterAutoCheckLastCheckKey(LCUpdaterAutoCheckLeg leg) {
 }
 
 NSTimeInterval LCUpdaterAutoCheckInterval(void) {
-    id stored = [[NSUserDefaults standardUserDefaults]
-        objectForKey:LCUpdaterAutoCheckIntervalDefaultsKey];
-    return LCUpdaterAutoCheckIntervalFromStoredValue(stored);
+    return LCUpdaterAutoCheckIntervalFromStoredValue(
+        LCUpdaterTypedNumber([[NSUserDefaults standardUserDefaults]
+            objectForKey:LCUpdaterAutoCheckIntervalDefaultsKey]));
 }
 
 void LCUpdaterSetAutoCheckInterval(NSTimeInterval interval) {
@@ -82,9 +83,8 @@ void LCUpdaterSetAutoCheckInterval(NSTimeInterval interval) {
 }
 
 NSDate *LCUpdaterAutoCheckLastCheckDate(LCUpdaterAutoCheckLeg leg) {
-    id stored = [[NSUserDefaults standardUserDefaults]
-        objectForKey:LCUpdaterAutoCheckLastCheckKey(leg)];
-    return [stored isKindOfClass:[NSDate class]] ? stored : nil;
+    return LCUpdaterTypedDate([[NSUserDefaults standardUserDefaults]
+        objectForKey:LCUpdaterAutoCheckLastCheckKey(leg)]);
 }
 
 void LCUpdaterAutoCheckMarkChecked(LCUpdaterAutoCheckLeg leg) {

@@ -185,7 +185,8 @@ LCUpdaterBrowseStateResolution *LCUpdaterResolveBrowseState(
 LCUpdaterBrowseLayout LCUpdaterLoadBrowseLayout(id<LCUpdaterPreferenceStorage> storage) {
     id stored = [storage objectForKey:LCUpdaterBrowseLayoutDefaultsKey];
     LCUpdaterBrowseLayout layout = LCUpdaterBrowseLayoutFromStoredValue(
-        LCUpdaterNormalizePreferenceIsValid(stored) ? stored : nil);
+        LCUpdaterNormalizePreferenceIsValid(stored)
+            ? LCUpdaterTypedString(stored) : nil);
     // Persist the migration for removed/unknown string values (legacy
     // "cards" -> "list") so the stored preference, config backups and
     // every later load agree instead of re-mapping on each load.
@@ -204,7 +205,9 @@ void LCUpdaterSaveBrowseLayout(id<LCUpdaterPreferenceStorage> storage, LCUpdater
 
 LCUpdaterBrowseSort LCUpdaterLoadBrowseSort(id<LCUpdaterPreferenceStorage> storage) {
     id stored = [storage objectForKey:LCUpdaterBrowseSortDefaultsKey];
-    return LCUpdaterBrowseSortFromStoredValue(LCUpdaterNormalizePreferenceIsValid(stored) ? stored : nil);
+    return LCUpdaterBrowseSortFromStoredValue(
+        LCUpdaterNormalizePreferenceIsValid(stored)
+            ? LCUpdaterTypedString(stored) : nil);
 }
 
 void LCUpdaterSaveBrowseSort(id<LCUpdaterPreferenceStorage> storage, LCUpdaterBrowseSort sort) {

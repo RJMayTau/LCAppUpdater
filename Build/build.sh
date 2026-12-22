@@ -27,7 +27,7 @@ fi
 
 mkdir -p "$(dirname "$OUT")"
 
-if ! xcrun clang -Wall -Wextra -fstack-protector-strong \
+if ! xcrun clang -Wall -Wextra -Werror -fstack-protector-strong \
   -arch arm64 \
   -isysroot "$SDK" \
   -miphoneos-version-min=15.0 \
@@ -42,6 +42,7 @@ if ! xcrun clang -Wall -Wextra -fstack-protector-strong \
   -framework UserNotifications \
   -framework Security \
   -lz \
+  -lSystem \
   -install_name '@rpath/LCAppUpdater.dylib' \
   "$ROOT"/Sources/*.m \
   -o "$OUT" 2>"$LOG"; then

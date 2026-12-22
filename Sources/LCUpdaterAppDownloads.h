@@ -162,6 +162,12 @@ typedef NS_ENUM(NSInteger, LCUpdaterAppDownloadState) {
                     expectedSHA256:(nullable NSString *)expectedSHA256;
 @end
 
+/// B09 thread contract: all mutable state lives on the
+/// manager's serial queue; public methods may be called from
+/// any queue and completions run on the main queue unless a
+/// method doc says otherwise. Synchronous accessors
+/// (archivedIPAs, allDownloads, totals) block briefly on the
+/// manager queue — do not call them from that queue.
 @interface LCUpdaterAppDownloadManager : NSObject
 + (instancetype)sharedManager;
 

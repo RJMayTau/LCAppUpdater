@@ -103,8 +103,10 @@ static NSDictionary *LCUpdaterArchiveStoreSanitizedIndexEntry(NSDictionary *entr
 }
 
 - (NSArray<NSDictionary *> *)indexEntries {
-    id stored = [self.storage objectForKey:self.indexDefaultsKey];
-    if (![stored isKindOfClass:[NSArray class]]) {
+    // A07 typed storage: wrong-class index reads as empty.
+    NSArray *stored = LCUpdaterStorageArray(self.storage,
+                                            self.indexDefaultsKey);
+    if (!stored) {
         return @[];
     }
     NSMutableArray<NSDictionary *> *out = [NSMutableArray array];
@@ -138,8 +140,9 @@ static NSDictionary *LCUpdaterArchiveStoreSanitizedIndexEntry(NSDictionary *entr
 }
 
 - (void)sanitizePersistedIndexEntries {
-    id stored = [self.storage objectForKey:self.indexDefaultsKey];
-    if (![stored isKindOfClass:[NSArray class]]) {
+    NSArray *stored = LCUpdaterStorageArray(self.storage,
+                                            self.indexDefaultsKey);
+    if (!stored) {
         return;
     }
     NSArray<NSDictionary *> *sanitized = [self indexEntries];

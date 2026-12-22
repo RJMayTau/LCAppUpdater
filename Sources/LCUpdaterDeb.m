@@ -299,6 +299,21 @@ static NSArray<NSString *> * _Nullable LCDebExtractTar(NSData *tarData,
                 }
                 NSData *content = [NSData dataWithBytes:bytes + dataOffset
                                                   length:(NSUInteger)size];
+                // A05: known-insufficient free space fails before
+                // the atomic write (unknown free space proceeds).
+                NSDictionary *fsAttrs = [[NSFileManager defaultManager]
+                    attributesOfFileSystemForPath:directory error:nil];
+                id freeSize = fsAttrs[NSFileSystemFreeSize];
+                if ([freeSize isKindOfClass:[NSNumber class]] &&
+                    [(NSNumber *)freeSize longLongValue] <
+                        (int64_t)content.length) {
+                    if (error) {
+                        *error = LCDebError(
+                            LCUpdaterDebErrorCorruptArchive,
+                            @"Not enough free space to install this update.");
+                    }
+                    return nil;
+                }
                 NSError *writeError = nil;
                 if (![content writeToFile:destination options:NSDataWritingAtomic error:&writeError]) {
                     if (error) {

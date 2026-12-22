@@ -8,6 +8,14 @@ Chinese, kept in the language they were originally written in.
 
 ## Unreleased
 
+- **1.5.25-beta.24** — EN: Remaining review items. Disk-space
+  prechecks, strict JSON type whitelists, typed storage reads,
+  indexed source grouping, LRU cache eviction, Tweaks locking,
+  Dynamic Type card heights, snapshot diffing, -Werror build.
+- **1.5.25-beta.24**：剩余审查项。磁盘预检、JSON 类型白名单、
+  类型化存储读取、软件源分组索引、缓存 LRU 淘汰、Tweaks 加锁、
+  卡片高度跟随 Dynamic Type、快照差分、-Werror 构建。
+
 - **1.5.25-beta.23** — EN: Full review sweep (54 findings).
   .deb gzip/member caps, SelfUpdate cache lock, translation
   API key never over plain http (loopback exempt), archive
