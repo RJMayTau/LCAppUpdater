@@ -6,18 +6,72 @@ Chinese, kept in the language they were originally written in.
 
 [English README](README.md) · [简体中文 README](README.zh-CN.md)
 
-## Unreleased
+## v2.0 — Sources Overlay, hardening & cleanup / 覆盖软件源页、安全加固与清理
 
-- EN: Documentation alignment only (version stays 1.5.25-beta.38):
-  README (EN/中文) now states translation is off by default behind
-  Enable Translation, retention 0 retains none, HTTP tweak sources
-  warn but never block, and token/translation-key plaintext fallback
-  needs explicit consent; the Chinese README trust note is translated;
-  issue-template version example and diagnostics path updated.
-- 文档对齐（版本号保持 1.5.25-beta.38）：README（EN/中文）补明翻译
-  默认关闭（启用翻译开关）、保留 0 份即不保留、HTTP 插件源警告不
-  阻断、Token/翻译 Key 明文回退需明确同意；中文 README 信任说明
-  已翻译；issue 模板版本示例与诊断路径更新。
+> Formal release consolidating 1.5.25-beta.1 to beta.38. Detailed
+> per-beta entries follow below.
+> 正式版，汇总 1.5.25-beta.1 至 beta.38；各 beta 详细条目见下。
+
+- EN: **New entry: Sources Overlay.** The plugin page now covers
+  LiveContainer's own Sources tab (Installed / Sources / Tweaks /
+  Settings inside); no extra tab is injected and LiveContainer keeps
+  owning tab selection, so returning from the background no longer
+  flashes the Apps page. Optional **Hide Tweaks** variant also hides
+  LiveContainer's Tweaks tab and restores it on switch back. The
+  floating button and Native Tab / Replace entry modes are removed;
+  old preferences migrate automatically. A docked fallback button
+  remains for secondary LiveContainer installs with no Sources page.
+- EN: **Self-update hardening.** Install now requires a valid
+  SHA-256 digest from GitHub (missing digest = no install), downloads
+  stream to disk with size caps, and each release ships a
+  `LCAppUpdater.dylib.sha256` sidecar for manual verification. There
+  is no separate publisher signature: trust rests on TLS plus the
+  integrity of the RainHuih/LCAppUpdater repository.
+- EN: **Credentials.** GitHub token and translation keys stay in the
+  Keychain; a plaintext fallback is saved only after explicit consent
+  in Settings. Neither is ever included in config backups or
+  diagnostics exports.
+- EN: **Translation is off by default** behind the Enable Translation
+  switch (Settings → Interface → Translation); while off there is no
+  auto-translation and no Translate entry. Configured provider/key/
+  model are retained.
+- EN: **Matching fixes.** A bound GitHub tag that differs from the
+  IPA's internal version no longer false-prompts or loops; retention
+  0 now really retains none; a manually linked repository with no IPA
+  shows Linked + No installable version instead of Unmatched.
+- EN: **UI.** Detail header actions are a right column of pills
+  (Update/Reinstall/Install + Manage) instead of full-width bars;
+  Settings insets and spacing unified; Sources badge no longer
+  flickers after foreground/tab switches; embedded search no longer
+  collapses its layout or leaves the keyboard up.
+- EN: **Under the hood.** ~3,200 lines of dead code removed, large
+  modules split, `-Werror` restored, and five full review rounds
+  (download/archive/token/source-parsing hardening, HTTP tweak-source
+  warning without blocking). Known limits stay documented in the
+  README trust note.
+- **新入口：覆盖软件源页。** 插件页直接覆盖 LiveContainer 原生
+  Sources 页（内含已安装/软件源/插件/设置），不再注入额外标签，
+  标签选中归 LiveContainer 管，回前台不再闪 Apps 页。可选
+  「覆盖 + 隐藏插件页」同时隐藏原生 Tweaks 页，切回自动恢复。
+  悬浮按钮、Native Tab / Replace 入口已移除，旧偏好自动迁移；
+  无 Sources 页的副 LiveContainer 仍有底部悬浮入口兜底。
+- **自更新加固。** 安装强制要求 GitHub 提供的有效 SHA-256
+  （无 digest 不安装），下载流式落盘并限大小，Release 附带
+  `LCAppUpdater.dylib.sha256` 供手动校验。无独立发布者签名：
+  信任边界为 TLS + RainHuih/LCAppUpdater 仓库完整性。
+- **凭据。** GitHub Token 与翻译 Key 存 Keychain；明文回退仅在
+  设置里明确同意后保存；两者永不进配置备份与诊断导出。
+- **翻译默认关闭**（设置 → 界面 → 翻译 → 启用翻译）；关闭时不
+  自动翻译、无翻译入口；已配置的服务商/Key/模型保留。
+- **匹配修复。** 绑定仓库标签与 IPA 实际版本不一致不再误报更新/
+  循环；保留 0 份真的不保留；手动关联但无 IPA 的仓库显示
+  已关联 + 没有可安装的版本，不再报未匹配。
+- **界面。** 详情头部操作改右侧 pill 列（更新/重装/安装 + 管理），
+  去掉整宽条；设置页边距间距统一；Sources 角标回前台/切页不再
+  闪烁；嵌入搜索不再挤压布局或残留键盘。
+- **内部清理。** 删除约 3,200 行死代码，拆分大模块，恢复
+  `-Werror`，五轮全量审查加固（下载/归档/Token/源解析；HTTP
+  插件源仅警告不阻断）。已知限制见 README 信任说明。
 
 ## 1.5.25-beta.38
 
