@@ -1446,7 +1446,7 @@ void LCUpdaterInstallSearch(UIViewController *host, BOOL embedded,
         self->_stack.userInteractionEnabled = [self progress] < 0.5;
         self->_stack.accessibilityElementsHidden = [self progress] > 0.5;
     };
-    void (^completion)(BOOL) = ^(BOOL finished) {
+    void (^completion)(BOOL) = ^(__unused BOOL finished) {
         // Generation-gated: an interrupted snap (finished=NO,
         // e.g. animations removed on disappear) must still
         // clear _snapping or handleScrollView: ignores every
