@@ -535,15 +535,24 @@ static NSString * const LCUpdaterTweakOriginalSHA256DefaultsKey = @"LCAppUpdater
     return sha.length ? sha : nil;
 }
 
+/// The stash as a mutable dictionary, whatever defaults holds:
+/// a corrupted/foreign non-dictionary value must start fresh,
+/// not crash on the first subscript write through a mutable
+/// copy of e.g. an NSString.
+- (NSMutableDictionary *)mutableOriginalPayloadHashes {
+    id stored = [[NSUserDefaults standardUserDefaults]
+        objectForKey:LCUpdaterTweakOriginalSHA256DefaultsKey];
+    return [stored isKindOfClass:[NSDictionary class]]
+        ? [stored mutableCopy]
+        : [NSMutableDictionary dictionary];
+}
+
 - (void)noteOriginalPayloadHash:(NSString *)sha forRelativePath:(NSString *)relativePath {
     if (!sha.length || !relativePath.length) {
         return;
     }
     NSUserDefaults *defaults = [NSUserDefaults standardUserDefaults];
-    NSMutableDictionary *all = [[defaults objectForKey:LCUpdaterTweakOriginalSHA256DefaultsKey] mutableCopy];
-    if (!all) {
-        all = [NSMutableDictionary dictionary];
-    }
+    NSMutableDictionary *all = [self mutableOriginalPayloadHashes];
     NSString *variant = LCUpdaterRegistryKeyForPath(all, relativePath);
     if (variant && ![variant isEqualToString:relativePath]) {
         [all removeObjectForKey:variant];
@@ -558,8 +567,8 @@ static NSString * const LCUpdaterTweakOriginalSHA256DefaultsKey = @"LCAppUpdater
         return;
     }
     NSUserDefaults *defaults = [NSUserDefaults standardUserDefaults];
-    NSMutableDictionary *all = [[defaults objectForKey:LCUpdaterTweakOriginalSHA256DefaultsKey] mutableCopy];
-    if (!all) {
+    NSMutableDictionary *all = [self mutableOriginalPayloadHashes];
+    if (!all.count) {
         return;
     }
     NSString *childPrefix = [oldPrefix stringByAppendingString:@"/"];
@@ -587,8 +596,8 @@ static NSString * const LCUpdaterTweakOriginalSHA256DefaultsKey = @"LCAppUpdater
         return;
     }
     NSUserDefaults *defaults = [NSUserDefaults standardUserDefaults];
-    NSMutableDictionary *all = [[defaults objectForKey:LCUpdaterTweakOriginalSHA256DefaultsKey] mutableCopy];
-    if (!all) {
+    NSMutableDictionary *all = [self mutableOriginalPayloadHashes];
+    if (!all.count) {
         return;
     }
     NSString *childPrefix = [prefix stringByAppendingString:@"/"];
@@ -951,7 +960,12 @@ static NSString * const LCUpdaterTweakOriginalSHA256DefaultsKey = @"LCAppUpdater
                                      toName:(NSString *)name
                                       error:(NSError **)error {
     NSString *clean = [name stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
-    if (!item || clean.length == 0 || [clean rangeOfString:@"/"].location != NSNotFound) {
+    // A leading dot hides the item from every scan (dotfiles are
+    // skipped), exactly why createFolderWithName: rejects it:
+    // renaming to ".Foo.dylib" made the tweak vanish from the UI
+    // while still loading.
+    if (!item || clean.length == 0 || [clean hasPrefix:@"."] ||
+        [clean rangeOfString:@"/"].location != NSNotFound) {
         if (error) {
             *error = LCTweakError(LCLocalized(@"Enter a valid new name (no / allowed)."));
         }
@@ -1136,6 +1150,26 @@ static NSString *LCUpdaterVersionFromFileName(NSString *fileName) {
     return [fileName substringWithRange:[match rangeAtIndex:1]];
 }
 
+/// Strict Content-Length parse: the whole trimmed value must be
+/// a non-negative integer. longLongValue accepted "123abc" and
+/// "-5", which then compared equal to a stored baseline built
+/// from the same malformed value. nil = unusable header.
+static NSNumber *LCTweakContentLength(NSString *value) {
+    NSString *trimmed = [value
+        stringByTrimmingCharactersInSet:
+            [NSCharacterSet whitespaceAndNewlineCharacterSet]];
+    if (!trimmed.length) {
+        return nil;
+    }
+    NSScanner *scanner = [NSScanner scannerWithString:trimmed];
+    long long length = 0;
+    if (![scanner scanLongLong:&length] || !scanner.atEnd ||
+        length < 0) {
+        return nil;
+    }
+    return @(length);
+}
+
 /// Header lookup that does not depend on the server's casing of the field
 /// name (allHeaderFields preserves whatever the server sent).
 - (nullable NSString *)headerValue:(NSString *)name fromResponse:(NSHTTPURLResponse *)response {
@@ -1170,10 +1204,12 @@ static NSString *LCUpdaterVersionFromFileName(NSString *fileName) {
             return NO;
         }
     }
-    NSString *length = [self headerValue:@"Content-Length" fromResponse:response];
-    if (length.length) {
+    NSNumber *length = LCTweakContentLength(
+        [self headerValue:@"Content-Length" fromResponse:response]);
+    if (length) {
         sawLength = YES;
-        if (!source.headContentLength || source.headContentLength.longLongValue != length.longLongValue) {
+        if (!source.headContentLength ||
+            source.headContentLength.longLongValue != length.longLongValue) {
             return NO;
         }
     }
@@ -1201,9 +1237,10 @@ static NSString *LCUpdaterVersionFromFileName(NSString *fileName) {
     if (modified.length) {
         source.headLastModified = modified;
     }
-    NSString *length = [self headerValue:@"Content-Length" fromResponse:response];
-    if (length.length) {
-        source.headContentLength = @(length.longLongValue);
+    NSNumber *length = LCTweakContentLength(
+        [self headerValue:@"Content-Length" fromResponse:response]);
+    if (length) {
+        source.headContentLength = length;
     }
     [self saveSource:source forRelativePath:relativePath];
 }
@@ -1312,7 +1349,7 @@ static NSString *LCUpdaterVersionFromFileName(NSString *fileName) {
             // (GitHub's digest matches the recorded payload SHA), there is
             // nothing to install for this tweak.
             if (result.available && info.assetSHA256.length && source.installedSHA256.length &&
-                [info.assetSHA256 isEqualToString:source.installedSHA256]) {
+                [info.assetSHA256 caseInsensitiveCompare:source.installedSHA256] == NSOrderedSame) {
                 result.available = NO;
             }
             result.unknownInstalled = installed.length == 0;
@@ -1350,7 +1387,8 @@ static NSString *LCUpdaterVersionFromFileName(NSString *fileName) {
                 NSString *sha = LCSHA256HexOfData(data);
                 LCUpdaterTweakUpdateInfo *result = [[LCUpdaterTweakUpdateInfo alloc] init];
                 result.unknownInstalled = source.installedSHA256.length == 0;
-                result.available = result.unknownInstalled || ![sha isEqualToString:source.installedSHA256];
+                result.available = result.unknownInstalled ||
+                    [sha caseInsensitiveCompare:source.installedSHA256] != NSOrderedSame;
                 result.sha256 = sha;
                 result.size = @(data.length);
                 result.downloadURL = url;
@@ -1401,7 +1439,8 @@ static NSString *LCUpdaterVersionFromFileName(NSString *fileName) {
             NSString *sha = LCSHA256HexOfData(dylibData);
             LCUpdaterTweakUpdateInfo *result = [[LCUpdaterTweakUpdateInfo alloc] init];
             result.unknownInstalled = source.installedSHA256.length == 0;
-            result.available = result.unknownInstalled || ![sha isEqualToString:source.installedSHA256];
+            result.available = result.unknownInstalled ||
+                    [sha caseInsensitiveCompare:source.installedSHA256] != NSOrderedSame;
             result.sha256 = sha;
             result.size = @(dylibData.length);
             result.downloadURL = url;
@@ -2468,6 +2507,38 @@ static NSString *LCUpdaterVersionFromFileName(NSString *fileName) {
 // Import
 // ---------------------------------------------------------------------------
 
+/// Plain tweak file name for an import destination: no path
+/// separators or traversal, no leading dot (scans skip dotfiles,
+/// so the import would be invisible), a .dylib suffix, and never
+/// LiveContainer's own loader (the .deb paths already refuse it;
+/// a direct/GitHub/local import must not replace it either).
+static BOOL LCTweakImportFileNameIsValid(NSString *fileName) {
+    return fileName.length > @".dylib".length &&
+        ![fileName hasPrefix:@"."] &&
+        [fileName rangeOfString:@"/"].location == NSNotFound &&
+        [fileName.lowercaseString hasSuffix:@".dylib"] &&
+        ![fileName.lowercaseString isEqualToString:@"tweakloader.dylib"];
+}
+
+/// Folder for an import destination, relative to the Tweaks
+/// root: nil/empty is the root; every component must be a plain
+/// visible name (no "..", ".", absolute or empty components).
+static BOOL LCTweakImportFolderIsValid(NSString *folder) {
+    if (!folder.length) {
+        return YES;
+    }
+    if ([folder hasPrefix:@"/"]) {
+        return NO;
+    }
+    for (NSString *component in
+         [folder componentsSeparatedByString:@"/"]) {
+        if (!component.length || [component hasPrefix:@"."]) {
+            return NO;
+        }
+    }
+    return YES;
+}
+
 - (void)importDylibData:(NSData *)data
                fileName:(NSString *)fileName
              intoFolder:(NSString *)relativeFolderPath
@@ -2485,6 +2556,11 @@ static NSString *LCUpdaterVersionFromFileName(NSString *fileName) {
     }
     if (!data.length || !LCUpdaterDataIsMachODylib(data)) {
         done(nil, LCTweakError(LCLocalized(@"The download is not a valid arm64 Mach-O tweak (it may be a login page or error JSON). Replacement was cancelled to avoid damaging LiveContainer.")));
+        return;
+    }
+    if (!LCTweakImportFileNameIsValid(fileName) ||
+        !LCTweakImportFolderIsValid(relativeFolderPath)) {
+        done(nil, LCTweakError(LCLocalized(@"Enter a valid new name (no / allowed).")));
         return;
     }
     NSString *root = [self tweaksRootPath];
@@ -2920,8 +2996,14 @@ static NSString *LCUpdaterVersionFromFileName(NSString *fileName) {
     for (NSString *path in plan.extractedPaths) {
         BOOL isLoader = [path.lastPathComponent.lowercaseString
             isEqualToString:@"tweakloader.dylib"];
-        NSData *data = isLoader ? nil : [NSData dataWithContentsOfFile:path];
-        if (isLoader || !data.length || !LCUpdaterDataIsMachODylib(data)) {
+        // Name validity too, before anything installs: an
+        // invisible dotfile member must fail the whole plan
+        // here, not after earlier members already landed.
+        BOOL badName = !LCTweakImportFileNameIsValid(
+            path.lastPathComponent);
+        NSData *data = (isLoader || badName)
+            ? nil : [NSData dataWithContentsOfFile:path];
+        if (isLoader || badName || !data.length || !LCUpdaterDataIsMachODylib(data)) {
             [plan discard];
             dispatch_async(dispatch_get_main_queue(), ^{
                 if (completion) {
@@ -3232,6 +3314,12 @@ static NSString *LCUpdaterVersionFromFileName(NSString *fileName) {
         return;
     }
     NSString *bundleName = fileURL.lastPathComponent;
+    if (!bundleName.length || [bundleName hasPrefix:@"."] ||
+        ![bundleName.lowercaseString hasSuffix:@".framework"] ||
+        !LCTweakImportFolderIsValid(relativeFolderPath)) {
+        done(nil, LCTweakError(LCLocalized(@"Not a valid .framework folder.")));
+        return;
+    }
     NSString *root = [self tweaksRootPath];
     if (!root.length) {
         done(nil, LCTweakError(LCLocalized(@"Tweaks folder not found.")));

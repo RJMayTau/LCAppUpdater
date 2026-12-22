@@ -71,6 +71,13 @@ int main(void) {
         CHECK(![key1 isEqualToString:key4], "cache key varies by text");
         CHECK(![key1 isEqualToString:key5],
               "cache key varies by provider (same model name)");
+        // Field-boundary collision: newline in a crafted model
+        // name must not alias another provider/model pair.
+        CHECK(![LCUpdaterTranslationCacheKey(
+                    @"notes", @"a\nb", @"c", @"English")
+                isEqualToString:LCUpdaterTranslationCacheKey(
+                    @"notes", @"a", @"b\nc", @"English")],
+              "cache key fields cannot collide across boundaries");
 
         // --- Parse: happy paths ---
         NSString *error = nil;

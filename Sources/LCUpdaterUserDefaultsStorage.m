@@ -47,10 +47,14 @@ static BOOL LCUpdaterIsPlistValue(id value, NSUInteger depth) {
 }
 
 - (id)objectForKey:(NSString *)key {
+    // NSUserDefaults raises on a nil key; the storage contract
+    // is fail-soft like the non-plist write drop below.
+    if (!key.length) { return nil; }
     return [_defaults objectForKey:key];
 }
 
 - (void)setObject:(id)value forKey:(NSString *)key {
+    if (!key.length) { return; }
     if (value) {
         if (!LCUpdaterIsPlistValue(value, 0)) { return; }
         [_defaults setObject:value forKey:key];
@@ -60,6 +64,7 @@ static BOOL LCUpdaterIsPlistValue(id value, NSUInteger depth) {
 }
 
 - (void)removeObjectForKey:(NSString *)key {
+    if (!key.length) { return; }
     [_defaults removeObjectForKey:key];
 }
 @end

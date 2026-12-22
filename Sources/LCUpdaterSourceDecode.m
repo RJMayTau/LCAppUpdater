@@ -82,8 +82,11 @@ LCUpdaterSourceDecodeResult LCUpdaterDecodeSourceData(NSData *data, NSURL *url, 
     // A plaintext AltStore source wins over the y/d/s wrapper markers:
     // a real source may carry unrelated y/d/s fields, and re-fetching it
     // without its signature would break a working source.
-    if (([dict[@"name"] isKindOfClass:[NSString class]] &&
-         [dict[@"name"] length] > 0) ||
+    NSString *sourceName = [dict[@"name"] isKindOfClass:[NSString class]]
+        ? [dict[@"name"] stringByTrimmingCharactersInSet:
+              [NSCharacterSet whitespaceAndNewlineCharacterSet]]
+        : nil;
+    if (sourceName.length > 0 ||
         [dict[@"apps"] isKindOfClass:[NSArray class]]) {
         if (outData) *outData = data;
         return LCUpdaterSourceDecodePlaintext;

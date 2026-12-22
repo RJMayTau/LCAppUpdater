@@ -134,6 +134,12 @@ int main(void) { @autoreleasepool {
                                         @"https://a/b", nil);
         CHECK(bare.result == LCUpdaterSourceDecodeError);
     }
+    // Whitespace-only name with no apps is not a source.
+    {
+        LCDecodeOutcome o = LCDecode(
+            LCJSON(@"{\"name\":\"  \"}"), @"https://a/b", nil);
+        CHECK(o.result == LCUpdaterSourceDecodeError);
+    }
     // Non-string appstore is an error, not plaintext.
     {
         LCDecodeOutcome o = LCDecode(LCJSON(@"{\"appstore\":123}"),

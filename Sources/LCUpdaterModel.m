@@ -230,6 +230,12 @@ BOOL LCVersionsAreComparable(NSString *a, NSString *b) {
     if (text.length == 0) {
         return NO;
     }
+    // Strip trailing slashes before ".git" (and again after):
+    // "owner/repo.git/" otherwise kept the suffix as part of
+    // the repo name.
+    while ([text hasSuffix:@"/"]) {
+        text = [text substringToIndex:text.length - 1];
+    }
     if ([text hasSuffix:@".git"]) {
         text = [text substringToIndex:text.length - 4];
     }
@@ -255,6 +261,12 @@ BOOL LCVersionsAreComparable(NSString *a, NSString *b) {
             }
             ownerValue = clean[0];
             repoValue = clean[1];
+            // A clone URL with a query/fragment reaches here
+            // with the suffix still on the path component.
+            if ([repoValue hasSuffix:@".git"]) {
+                repoValue = [repoValue
+                    substringToIndex:repoValue.length - 4];
+            }
         }
     } else if (!url.scheme.length) {
         NSString *path = text;
@@ -282,7 +294,11 @@ BOOL LCVersionsAreComparable(NSString *a, NSString *b) {
     NSCharacterSet *allowed = [NSCharacterSet characterSetWithCharactersInString:
                                @"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789.-_"];
     NSCharacterSet *invalid = [allowed invertedSet];
-    if (ownerValue.length == 0 || repoValue.length == 0) {
+    if (ownerValue.length == 0 || repoValue.length == 0 ||
+        [ownerValue isEqualToString:@"."] ||
+        [ownerValue isEqualToString:@".."] ||
+        [repoValue isEqualToString:@"."] ||
+        [repoValue isEqualToString:@".."]) {
         return NO;
     }
     if ([ownerValue rangeOfCharacterFromSet:invalid].location != NSNotFound ||

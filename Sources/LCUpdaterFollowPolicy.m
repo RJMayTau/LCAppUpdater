@@ -56,8 +56,14 @@ static NSArray<NSString *> *LCUpdaterFollowSanitizedSourceRepos(
     NSMutableSet<NSString *> *seen = [NSMutableSet set];
     for (id item in (NSArray *)raw) {
         NSString *repo = LCUpdaterFollowTrimmedName(item);
+        // Exactly "owner/repo": one slash, neither side empty.
+        // "a/b/c", "/repo" and "owner/" never name a repo the
+        // recorder wrote and must not match by accident.
+        NSArray<NSString *> *repoParts =
+            [repo componentsSeparatedByString:@"/"];
         if (!repo || repo.length > 200 ||
-            ![repo containsString:@"/"] ||
+            repoParts.count != 2 ||
+            ![repoParts[0] length] || ![repoParts[1] length] ||
             [repo rangeOfCharacterFromSet:
                 [NSCharacterSet whitespaceAndNewlineCharacterSet]]
                     .location != NSNotFound) {

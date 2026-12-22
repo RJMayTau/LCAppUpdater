@@ -105,6 +105,22 @@ int main(void) {
     failures += LCExpect(roundTripOK, @"source dictionary round-trips installed and HEAD state");
     failures += LCExpect([LCUpdaterTweakSource fromDictionary:@{@"kind": @"unknown"}] == nil,
                          @"unknown source kind is rejected");
+    // Fingerprint fields cannot collide across boundaries, and
+    // a crafted headContentLength must be a finite length.
+    LCUpdaterTweakSource *fpA = LCMakeSource(@"github", @"a|b", @"c", nil);
+    LCUpdaterTweakSource *fpB = LCMakeSource(@"github", @"a", @"b|c", nil);
+    failures += LCExpect(![fpA.identityFingerprint
+                             isEqualToString:fpB.identityFingerprint],
+                         @"identity fingerprint has no boundary collision");
+    for (id badLength in @[@"inf", @"nan", @(-5)]) {
+        LCUpdaterTweakSource *bad = [LCUpdaterTweakSource fromDictionary:@{
+            @"kind": @"direct",
+            @"url": @"https://example.com/Foo.dylib",
+            @"headContentLength": badLength,
+        }];
+        failures += LCExpect(bad && bad.headContentLength == nil,
+                             @"non-finite/negative head length dropped");
+    }
 
     LCUpdaterTweakSource *newSource = LCMakeSource(@"github", @"owner/repo", nil, @"Foo.dylib");
     newSource.installedVersion = @"1.4.0";

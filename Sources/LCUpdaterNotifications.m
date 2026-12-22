@@ -135,10 +135,14 @@ void LCUpdaterSetDownloadNotificationTapHandler(
     id<UNUserNotificationCenterDelegate> host = self.hostDelegate;
     if ([host respondsToSelector:
             @selector(userNotificationCenter:willPresentNotification:withCompletionHandler:)]) {
+        __block BOOL completed = NO;
         [host userNotificationCenter:center
              willPresentNotification:notification
                withCompletionHandler:^(UNNotificationPresentationOptions options) {
-            completionHandler(ours ? (options | oursOptions) : options);
+            if (!completed) {
+                completed = YES;
+                completionHandler(ours ? (options | oursOptions) : options);
+            }
         }];
         return;
     }

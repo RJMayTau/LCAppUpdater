@@ -790,8 +790,16 @@ void LCUpdaterTranslationFetchModels(
 NSString *LCUpdaterTranslationCacheKey(NSString *text, NSString *provider,
                                        NSString *model,
                                        NSString *targetLanguage) {
-    NSString *material = [NSString stringWithFormat:@"%@\n%@\n%@\n%@",
-        provider ?: @"", model ?: @"", targetLanguage ?: @"", text ?: @""];
+    // Length-prefixed fields: a newline join let a crafted
+    // model name collide across field boundaries and serve
+    // another provider/model's cached translation. Existing
+    // cache entries simply miss once under the new key.
+    NSMutableString *material = [NSMutableString string];
+    for (NSString *field in @[provider ?: @"", model ?: @"",
+                              targetLanguage ?: @"", text ?: @""]) {
+        [material appendFormat:@"%lu:%@",
+            (unsigned long)field.length, field];
+    }
     NSData *data = [material dataUsingEncoding:NSUTF8StringEncoding];
     unsigned char digest[CC_SHA256_DIGEST_LENGTH];
     CC_SHA256(data.bytes, (CC_LONG)data.length, digest);
@@ -883,6 +891,9 @@ static NSMutableDictionary<NSString *, NSString *> *LCLoadCacheLocked(
             }
         }
     }
+    // A tampered/oversized cache file must not load without
+    // bound: evict to the same FIFO limit stores enforce.
+    LCUpdaterTranslationCacheEvictFIFO(cache, order, kCacheLimit);
     if (outOrder) {
         *outOrder = order;
     }
@@ -1143,7 +1154,10 @@ void LCUpdaterTranslateText(NSString *text, NSString *targetLanguage,
         return;
     }
     [LCTranslationCacheLock() lock];
-    NSString *cached = LCTrimmed(LCLoadCacheLocked(nil)[
+    // In-memory mirror, like stores: re-reading/re-parsing the
+    // whole cache file on every lookup defeated it, and a
+    // failed file write made a just-stored entry unfindable.
+    NSString *cached = LCTrimmed(LCInMemoryCacheLocked(nil)[
         LCUpdaterTranslationCacheKey(text, provider, model, targetLanguage)]);
     [LCTranslationCacheLock() unlock];
     if (cached) {

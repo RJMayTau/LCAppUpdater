@@ -73,6 +73,13 @@ int main(void) {
         [storage setObject:cycle forKey:@"cycle"];
         CHECK([storage objectForKey:@"cycle"] == nil, "cyclic dropped");
 
+        // nil/empty keys are fail-soft, never an exception.
+        [storage setObject:@"x" forKey:nil];
+        [storage setObject:@"x" forKey:@""];
+        CHECK([storage objectForKey:nil] == nil, "nil key read safe");
+        CHECK([storage objectForKey:@""] == nil, "empty key read safe");
+        [storage removeObjectForKey:nil];
+
         // nil removes.
         [storage setObject:nil forKey:@"s"];
         CHECK([storage objectForKey:@"s"] == nil, "nil removes key");

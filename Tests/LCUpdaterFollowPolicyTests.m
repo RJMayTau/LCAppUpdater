@@ -1521,6 +1521,7 @@ int main(void) {
                 @"appName": @"Example",
                 @"sourceRepos": @[@"Owner/Repo", @"owner/repo",
                                   @"no-slash", @"has space/x",
+                                  @"a/b/c", @"/repo", @"owner/",
                                   @7, @"  Other/App  "],
             },
             @"com.example.app": @{

@@ -221,8 +221,7 @@ willPerformHTTPRedirection:(__unused NSHTTPURLResponse *)response
     }
     NSMutableURLRequest *next = [request mutableCopy];
     BOOL api = [next.URL.scheme.lowercaseString isEqualToString:@"https"] &&
-               [next.URL.host.lowercaseString isEqualToString:@"api.github.com"] &&
-               (!next.URL.port || next.URL.port.integerValue == 443);
+               [next.URL.host.lowercaseString isEqualToString:@"api.github.com"];
     NSString *authorization =
         [task.originalRequest valueForHTTPHeaderField:@"Authorization"];
     if (api && authorization.length) {
@@ -671,7 +670,12 @@ static NSArray<NSString *> *LCUpdaterCappedKeyArray(
     NSMutableArray<NSString *> *kept =
         [[sorted subarrayWithRange:NSMakeRange(0, 2000)]
             mutableCopy];
-    if (keepKey.length && ![kept containsObject:keepKey]) {
+    // keepKey names the key just written; on a removal the key is
+    // deliberately absent from the set, and forcing it into the
+    // capped array would resurrect the entry just removed
+    // (re-disabling a source the user just enabled at the cap).
+    if (keepKey.length && [keys containsObject:keepKey] &&
+        ![kept containsObject:keepKey]) {
         kept[kept.count - 1] = keepKey;
     }
     return kept;
@@ -2648,7 +2652,11 @@ static NSString * const kSourceHealthDefaultsKey =
         entry[success ? @"lastSuccess" : @"lastFailure"] =
             @(date.timeIntervalSince1970);
         if (!success && status.errorMessage.length) {
-            entry[@"lastError"] = status.errorMessage;
+            // Cap the persisted text: a server-supplied error
+            // body must not bloat defaults via the health store.
+            entry[@"lastError"] = status.errorMessage.length > 500
+                ? [status.errorMessage substringToIndex:500]
+                : status.errorMessage;
             entry[@"lastErrorLanguage"] =
                 LCUpdaterUsesEnglish() ? @"en" : @"zh";
         }
@@ -3472,8 +3480,7 @@ static NSString *LCUpdaterSourceKeyForBinding(NSDictionary *binding) {
     // ever goes to https://api.github.com, whatever a caller built.
     // (Redirects are guarded by LCUpdaterServiceRedirector.)
     BOOL gitHubAPI = [url.scheme.lowercaseString isEqualToString:@"https"] &&
-                     [url.host.lowercaseString isEqualToString:@"api.github.com"] &&
-                     (!url.port || url.port.integerValue == 443);
+                     [url.host.lowercaseString isEqualToString:@"api.github.com"];
     [headers enumerateKeysAndObjectsUsingBlock:^(NSString *key, NSString *value, __unused BOOL *stop) {
         if (!gitHubAPI &&
             [key caseInsensitiveCompare:@"Authorization"] == NSOrderedSame) {
