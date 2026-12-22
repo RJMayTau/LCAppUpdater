@@ -68,7 +68,8 @@ int main(void) {
 
         // Cyclic structure hits the depth cap, no hang/crash.
         NSMutableArray *cycle = [NSMutableArray array];
-        [cycle addObject:cycle];
+        NSMutableArray *holder = [NSMutableArray arrayWithObject:cycle];
+        [cycle addObject:holder];
         [storage setObject:cycle forKey:@"cycle"];
         CHECK([storage objectForKey:@"cycle"] == nil, "cyclic dropped");
 
