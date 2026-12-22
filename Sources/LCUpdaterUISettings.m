@@ -984,16 +984,19 @@ void LCUpdaterPushChoiceWhenFree(UIViewController *host,
     UIEdgeInsets margins = cell.contentView.layoutMargins;
     margins.top = 5;
     margins.bottom = 5;
-    // Left must be explicit: with preservesSuperviewLayoutMargins
-    // off, the inherited left margin is the plain-view default
-    // (~8pt), so row icons sat ~8pt from the card edge while the
-    // header icon and section titles sit at 16/20pt (Hui device
-    // screenshot, beta.37). kCellMargin aligns the icon column
-    // with the header icon; the title column and separator move
-    // with it. Right stays inherited so switches, detail text
+    // Left/right must be explicit: with preservesSuperview-
+    // LayoutMargins off, inherited margins are the plain-view
+    // default (~8pt), so row icons sat ~8pt from the card's
+    // left edge and chevron-less detail text (Account/Token)
+    // ~8pt from the right, while the header icon sits at
+    // 16pt (Hui device screenshots, beta.37). kCellMargin on
+    // the content view aligns both columns symmetrically;
+    // the cell's own right margin stays inherited so switches
     // and chevrons keep their current trailing inset.
     margins.left = kCellMargin;
+    margins.right = kCellMargin;
     cell.contentView.layoutMargins = margins;
+    margins.right = cell.layoutMargins.right;
     cell.layoutMargins = margins;
     cell.textLabel.font = LCScaledFont(16, UIFontWeightRegular);
     cell.textLabel.adjustsFontForContentSizeCategory = YES;
