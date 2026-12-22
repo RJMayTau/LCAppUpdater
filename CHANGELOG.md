@@ -8,6 +8,15 @@ Chinese, kept in the language they were originally written in.
 
 ## Unreleased
 
+- **1.5.25-beta.25** — EN: Embedded search bar fix. Sources /
+  Installed in overlay mode now use a plain search bar in the
+  header (like Tweaks); the search-controller bar embedded in
+  the stack broke its layout on tap. Switching pages now
+  dismisses the keyboard.
+- **1.5.25-beta.25**：嵌入搜索栏修复。覆盖模式下 Sources /
+  Installed 改用普通搜索栏（与 Tweaks 一致）；原搜索控制器
+  栏嵌入栈布局后点按即变形。切换页面时收起键盘。
+
 - **1.5.25-beta.24** — EN: Remaining review items. Disk-space
   prechecks, strict JSON type whitelists, typed storage reads,
   indexed source grouping, LRU cache eviction, Tweaks locking,

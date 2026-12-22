@@ -108,6 +108,8 @@ static NSArray<NSString *> *LCUpdaterInstalledItemKeys(NSArray *items) {
     NSString *_lastDisplaySignature;
     NSDictionary<NSString *, LCUpdaterSourceDisplayIdentity *> *_displayMap;
     UISearchController *_search;
+    UISearchBar *_searchBar;
+    UISearchBar *_embeddedSearchBar;
     LCUpdaterInstalledFilter _filter;
     BOOL _sortByName;
     LCUpdaterBrowseLayout _layout;
@@ -141,24 +143,43 @@ static NSArray<NSString *> *LCUpdaterInstalledItemKeys(NSArray *items) {
         self.navigationItem.leftBarButtonItem = LCSymbolBarItem(@"xmark", LCLocalized(@"Close"), self, @selector(close));
     }
     [self refreshNavigationButtons];
-    _search = [[UISearchController alloc] initWithSearchResultsController:nil];
-    _search.searchResultsUpdater = self;
-    _search.delegate = self;
-    _search.searchBar.delegate = self;
-    LCUpdaterApplySearchSuggestions(_search);
-    _search.obscuresBackgroundDuringPresentation = NO;
-    _search.automaticallyShowsCancelButton = YES;
-    // System Cancel title follows the device language; pin it to
-    // the UI language like the Done/Cancel bar buttons.
-    @try {
-        [_search.searchBar setValue:LCLocalized(@"Cancel")
-                             forKey:@"cancelButtonText"];
-    } @catch (__unused NSException *exception) {
-    }
-    _search.searchBar.placeholder = LCLocalized(@"Search apps, bundle IDs, or sources");
-    _search.searchBar.searchBarStyle = UISearchBarStyleMinimal;
     BOOL nativeEmbedded = LCUpdaterIsNativeEmbedded(self);
-    if (!nativeEmbedded) {
+    if (nativeEmbedded) {
+        // Plain search bar in the header stack, like Tweaks.
+        // A UISearchController searchBar manually embedded in a
+        // stack view breaks on activation: the controller takes
+        // over its layout (Cancel button, full-width capsule)
+        // and fights the stack constraints (beta.20 device
+        // video on Sources; Installed shared the embedding).
+        // Tradeoff: no iOS search-suggestion list in embedded
+        // mode; history is still recorded (Search button /
+        // end editing) and suggestions still show in the modal
+        // manager, which keeps the search controller below.
+        _embeddedSearchBar = [[UISearchBar alloc] init];
+        _embeddedSearchBar.delegate = self;
+        _embeddedSearchBar.placeholder =
+            LCLocalized(@"Search apps, bundle IDs, or sources");
+        _embeddedSearchBar.searchBarStyle = UISearchBarStyleMinimal;
+        _embeddedSearchBar.translatesAutoresizingMaskIntoConstraints = NO;
+        _searchBar = _embeddedSearchBar;
+    } else {
+        _search = [[UISearchController alloc] initWithSearchResultsController:nil];
+        _search.searchResultsUpdater = self;
+        _search.delegate = self;
+        _search.searchBar.delegate = self;
+        LCUpdaterApplySearchSuggestions(_search);
+        _search.obscuresBackgroundDuringPresentation = NO;
+        _search.automaticallyShowsCancelButton = YES;
+        // System Cancel title follows the device language; pin it to
+        // the UI language like the Done/Cancel bar buttons.
+        @try {
+            [_search.searchBar setValue:LCLocalized(@"Cancel")
+                                 forKey:@"cancelButtonText"];
+        } @catch (__unused NSException *exception) {
+        }
+        _search.searchBar.placeholder = LCLocalized(@"Search apps, bundle IDs, or sources");
+        _search.searchBar.searchBarStyle = UISearchBarStyleMinimal;
+        _searchBar = _search.searchBar;
         self.navigationItem.searchController = _search;
     }
     // Search bar and inline title stay fixed: the native large-title/
@@ -209,8 +230,7 @@ static NSArray<NSString *> *LCUpdaterInstalledItemKeys(NSArray *items) {
     if (nativeEmbedded) {
         // No navigation bar in native mode (blank title row);
         // search lives in the header stack instead.
-        _search.searchBar.translatesAutoresizingMaskIntoConstraints = NO;
-        [topRows addObject:_search.searchBar];
+        [topRows addObject:_searchBar];
     }
     [topRows addObjectsFromArray:@[_headerContainer, pillRow]];
     UIStackView *topStack = [[UIStackView alloc]
@@ -375,7 +395,7 @@ static NSArray<NSString *> *LCUpdaterInstalledItemKeys(NSArray *items) {
         : ((LCInstalledApp *)item).displayName;
 }
 - (void)rebuildItems {
-    NSString *query = LCUpdaterNormalizeBrowseQuery(_search.searchBar.text).lowercaseString;
+    NSString *query = LCUpdaterNormalizeBrowseQuery(_searchBar.text).lowercaseString;
     NSMutableArray *updates = [NSMutableArray array];
     NSMutableArray *latest = [NSMutableArray array];
     NSMutableArray *unmatched = [NSMutableArray array];
@@ -431,7 +451,7 @@ static NSArray<NSString *> *LCUpdaterInstalledItemKeys(NSArray *items) {
     if (scrollView != _tableView && scrollView != _collectionView) {
         return;
     }
-    if (_search.isActive) {
+    if (_search.isActive || _embeddedSearchBar.isFirstResponder) {
         [_topCollapser expandAnimated:YES];
         return;
     }
@@ -879,9 +899,27 @@ static NSArray<NSString *> *LCUpdaterInstalledItemKeys(NSArray *items) {
     [_sortLayoutControl setLayoutSymbol:layoutSymbols[(NSUInteger)_layout]
                                   value:[self layoutTitle:_layout]];
 }
+- (void)searchBar:(UISearchBar *)searchBar
+    textDidChange:(NSString *)searchText {
+    // Embedded plain bar only; the search controller path
+    // already routes through updateSearchResultsForSearchController:.
+    if (searchBar == _embeddedSearchBar) {
+        [self updateSearchResultsForSearchController:nil];
+    }
+}
+- (void)searchBarTextDidEndEditing:(UISearchBar *)searchBar {
+    if (searchBar == _embeddedSearchBar) {
+        LCUpdaterRecordSearchQuery(searchBar.text);
+    }
+}
 - (void)searchBarSearchButtonClicked:(UISearchBar *)searchBar {
     LCUpdaterRecordSearchQuery(searchBar.text);
-    LCUpdaterApplySearchSuggestions(_search);
+    if (_search) {
+        LCUpdaterApplySearchSuggestions(_search);
+    }
+    if (searchBar == _embeddedSearchBar) {
+        [searchBar resignFirstResponder];
+    }
 }
 - (void)didDismissSearchController:(UISearchController *)searchController {
     LCUpdaterRecordSearchQuery(searchController.searchBar.text);

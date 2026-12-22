@@ -53,6 +53,11 @@ typedef NS_ENUM(NSInteger, LCUpdaterReplacedHostTabKind) {
 - (void)setViewControllers:(NSArray<UIViewController *> *)pages {
     UIViewController *old = self.selectedViewController;
     if (old) {
+        // Replacing pages must not leave the keyboard up over
+        // the incoming page (search field first responder in
+        // the outgoing page's view tree). Presented sheets
+        // live outside old.view and are untouched.
+        [old.view endEditing:YES];
         [old willMoveToParentViewController:nil];
         [old.view removeFromSuperview];
         [old removeFromParentViewController];
@@ -83,6 +88,11 @@ typedef NS_ENUM(NSInteger, LCUpdaterReplacedHostTabKind) {
     [self didChangeValueForKey:@"selectedIndex"];
     if (!self.isViewLoaded) { return; }
     if (old) {
+        // Segment switch dismisses the keyboard: the outgoing
+        // page (Installed/Sources/Tweaks search) must not keep
+        // first responder over the incoming page. Presented
+        // sheets live outside old.view and are untouched.
+        [old.view endEditing:YES];
         [old willMoveToParentViewController:nil];
         [old.view removeFromSuperview];
         [old removeFromParentViewController];

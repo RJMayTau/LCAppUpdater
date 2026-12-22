@@ -199,6 +199,8 @@ static NSArray<NSString *> *LCUpdaterBrowseEntryKeys(
     LCUpdaterBrowseSort _sort;
     id<LCUpdaterPreferenceStorage> _preferenceStorage;
     UISearchController *_search;
+    UISearchBar *_searchBar;
+    UISearchBar *_embeddedSearchBar;
     UIView *_headerContainer;
     UIScrollView *_pillScrollView;
     UIStackView *_pillStack;
@@ -249,23 +251,43 @@ static NSArray<NSString *> *LCUpdaterBrowseEntryKeys(
             LCSymbolBarItem(@"plus", LCLocalized(@"Add"), self, @selector(addSource))
         ];
     }
-    _search = [[UISearchController alloc] initWithSearchResultsController:nil];
-    _search.searchResultsUpdater = self;
-    _search.delegate = self;
-    _search.searchBar.delegate = self;
-    LCUpdaterApplySearchSuggestions(_search);
-    _search.obscuresBackgroundDuringPresentation = NO;
-    _search.automaticallyShowsCancelButton = YES;
-    // System Cancel title follows the device language; pin it to
-    // the UI language like the Done/Cancel bar buttons.
-    @try {
-        [_search.searchBar setValue:LCLocalized(@"Cancel")
-                             forKey:@"cancelButtonText"];
-    } @catch (__unused NSException *exception) {
-    }
-    _search.searchBar.placeholder = LCLocalized(@"Search apps, bundle IDs, or sources");
-    _search.searchBar.searchBarStyle = UISearchBarStyleMinimal;
-    if (!nativeEmbedded) {
+    if (nativeEmbedded) {
+        // Plain search bar in the header stack, like Tweaks.
+        // A UISearchController searchBar manually embedded in a
+        // stack view breaks on activation: the controller takes
+        // over its layout (Cancel button, full-width capsule)
+        // and fights the stack constraints, so the magnifier
+        // flew to the edge, the placeholder vanished and the
+        // "+" button landed mid-row (beta.20 device video).
+        // Tradeoff: no iOS search-suggestion list in embedded
+        // mode; history is still recorded (Search button /
+        // end editing) and suggestions still show in the modal
+        // manager, which keeps the search controller below.
+        _embeddedSearchBar = [[UISearchBar alloc] init];
+        _embeddedSearchBar.delegate = self;
+        _embeddedSearchBar.placeholder =
+            LCLocalized(@"Search apps, bundle IDs, or sources");
+        _embeddedSearchBar.searchBarStyle = UISearchBarStyleMinimal;
+        _embeddedSearchBar.translatesAutoresizingMaskIntoConstraints = NO;
+        _searchBar = _embeddedSearchBar;
+    } else {
+        _search = [[UISearchController alloc] initWithSearchResultsController:nil];
+        _search.searchResultsUpdater = self;
+        _search.delegate = self;
+        _search.searchBar.delegate = self;
+        LCUpdaterApplySearchSuggestions(_search);
+        _search.obscuresBackgroundDuringPresentation = NO;
+        _search.automaticallyShowsCancelButton = YES;
+        // System Cancel title follows the device language; pin it to
+        // the UI language like the Done/Cancel bar buttons.
+        @try {
+            [_search.searchBar setValue:LCLocalized(@"Cancel")
+                                 forKey:@"cancelButtonText"];
+        } @catch (__unused NSException *exception) {
+        }
+        _search.searchBar.placeholder = LCLocalized(@"Search apps, bundle IDs, or sources");
+        _search.searchBar.searchBarStyle = UISearchBarStyleMinimal;
+        _searchBar = _search.searchBar;
         self.navigationItem.searchController = _search;
     }
     // Search bar and inline title stay fixed: the native large-title/
@@ -397,12 +419,11 @@ static NSArray<NSString *> *LCUpdaterBrowseEntryKeys(
     if (nativeEmbedded) {
         // Search + Add in the header area; navigation bar is
         // hidden in native mode, so "+" must live here.
-        _search.searchBar.translatesAutoresizingMaskIntoConstraints = NO;
         UIButton *addButton = LCUpdaterMakePlusButton(LCLocalized(@"Add"));
         [addButton addTarget:self action:@selector(addSource)
             forControlEvents:UIControlEventTouchUpInside];
         UIStackView *searchRow = [[UIStackView alloc]
-            initWithArrangedSubviews:@[_search.searchBar, addButton]];
+            initWithArrangedSubviews:@[_searchBar, addButton]];
         searchRow.axis = UILayoutConstraintAxisHorizontal;
         searchRow.alignment = UIStackViewAlignmentCenter;
         searchRow.spacing = 8;
@@ -1270,7 +1291,7 @@ measuredSourceHeadsForCurrentSurfacesWithViewport:(CGFloat)viewport {
     }
     _selectedSourceKey = LCUpdaterBrowseEffectiveSourceKey(_selectedSourceKey, availableKeys);
 
-    NSString *query = LCUpdaterNormalizeBrowseQuery(_search.searchBar.text);
+    NSString *query = LCUpdaterNormalizeBrowseQuery(_searchBar.text);
     NSMutableArray<LCSourceApp *> *entries = [NSMutableArray array];
     NSMutableArray<LCSourceApp *> *fullEntries = [NSMutableArray array];
     NSMutableSet<LCSourceApp *> *matched = [NSMutableSet set];
@@ -1460,7 +1481,7 @@ measuredSourceHeadsForCurrentSurfacesWithViewport:(CGFloat)viewport {
     if (scrollView != _tableView && scrollView != _collectionView) {
         return;
     }
-    if (_search.isActive) {
+    if (_search.isActive || _embeddedSearchBar.isFirstResponder) {
         [_topCollapser expandAnimated:YES];
         return;
     }
@@ -1490,9 +1511,27 @@ measuredSourceHeadsForCurrentSurfacesWithViewport:(CGFloat)viewport {
     _collectionView.hidden = showTable;
 }
 
+- (void)searchBar:(UISearchBar *)searchBar
+    textDidChange:(NSString *)searchText {
+    // Embedded plain bar only; the search controller path
+    // already routes through updateSearchResultsForSearchController:.
+    if (searchBar == _embeddedSearchBar) {
+        [self updateSearchResultsForSearchController:nil];
+    }
+}
+- (void)searchBarTextDidEndEditing:(UISearchBar *)searchBar {
+    if (searchBar == _embeddedSearchBar) {
+        LCUpdaterRecordSearchQuery(searchBar.text);
+    }
+}
 - (void)searchBarSearchButtonClicked:(UISearchBar *)searchBar {
     LCUpdaterRecordSearchQuery(searchBar.text);
-    LCUpdaterApplySearchSuggestions(_search);
+    if (_search) {
+        LCUpdaterApplySearchSuggestions(_search);
+    }
+    if (searchBar == _embeddedSearchBar) {
+        [searchBar resignFirstResponder];
+    }
 }
 - (void)didDismissSearchController:(UISearchController *)searchController {
     LCUpdaterRecordSearchQuery(searchController.searchBar.text);
@@ -1510,7 +1549,7 @@ measuredSourceHeadsForCurrentSurfacesWithViewport:(CGFloat)viewport {
 - (void)updateSearchResultsForSearchController:(UISearchController *)searchController {
     // Debounce typing; clearing the query applies immediately.
     NSUInteger generation = ++_searchGeneration;
-    if (LCUpdaterNormalizeBrowseQuery(_search.searchBar.text).length == 0) {
+    if (LCUpdaterNormalizeBrowseQuery(_searchBar.text).length == 0) {
         [self applyFilter];
         return;
     }
