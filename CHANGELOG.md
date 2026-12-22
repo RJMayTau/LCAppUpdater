@@ -6,29 +6,29 @@ Chinese, kept in the language they were originally written in.
 
 [English README](README.md) · [简体中文 README](README.zh-CN.md)
 
-## Unreleased
+## 1.5.25-beta.38
 
-- **Next** — EN: A manually linked repository with no IPA in
+- **1.5.25-beta.38** — EN: A manually linked repository with no IPA in
   its Releases is no longer reported as unmatched. It now
   shows Linked + No installable version in the list, detail
   header and empty version list (Linked to owner/repo · no
   IPA available yet), leaves the Unmatched filter, and keeps
   Change/Unlink in Manage.
-- **Next**：手动关联但 Releases 里没有 IPA 的仓库不再报
+- **1.5.25-beta.38**：手动关联但 Releases 里没有 IPA 的仓库不再报
   未匹配。列表、详情头部、空版本区统一显示已关联 + 没有
   可安装的版本（已关联 owner/repo · 暂无可用 IPA），退出
   未匹配筛选，Manage 里保留更换/取消关联。
-- **Next** — EN: Detail header actions are now a right
+- **1.5.25-beta.38** — EN: Detail header actions are now a right
   column of same-width trailing pills (Update/Reinstall
   filled on top, Manage light below; unmatched shows only
   Manage at top right) instead of full-width bars; meta
   lines run full width below the icon row and long names
   wrap clear of the pills.
-- **Next**：详情头部操作改为右侧同宽 pill 列（更新/重装
+- **1.5.25-beta.38**：详情头部操作改为右侧同宽 pill 列（更新/重装
   实心在上、管理浅色在下；未匹配只有右上管理），不再是
   整宽条；meta 行在图标行下方全宽，长名称避开 pill。
 
-- **Next** — EN: Installed Manage header no longer squeezes
+- **1.5.25-beta.38** — EN: Installed Manage header no longer squeezes
   its text lines. Without header buttons the icon was pinned
   top == 12 and centerY == card center at once, locking the
   card at 72pt and compressing the taller label stack (the
@@ -36,13 +36,13 @@ Chinese, kept in the language they were originally written in.
   centered with a top floor so the card grows with the text.
   Same guard added to the Settings header and self-update
   banner; detail headers with buttons are unchanged.
-- **Next**：已安装 Manage 头部不再挤压文字行。无按钮时图标
+- **1.5.25-beta.38**：已安装 Manage 头部不再挤压文字行。无按钮时图标
   同时被 top=12 和垂直居中锁死，卡片高度固定 72pt，更高的
   文字栈被压缩（已安装版本行真机被裁）；现图标居中加顶部
   下限，卡片随文字高度生长。设置页头部与自更新横幅同加
   保护；带按钮的详情头部不变。
 
-- **Next** — EN: Settings row icons no longer hug the card's
+- **1.5.25-beta.38** — EN: Settings row icons no longer hug the card's
   left edge. The compact-row styling disabled superview margin
   inheritance and only set vertical margins, leaving the
   plain-view default (~8pt) on the left while the header icon
@@ -50,19 +50,19 @@ Chinese, kept in the language they were originally written in.
   16pt cell margin on both sides, so the icon, title,
   separator and chevron-less detail text (Account/Token)
   line up symmetrically. Switches/chevrons unchanged.
-- **Next**：设置页行图标不再贴卡片左边缘。紧凑行样式关了
+- **1.5.25-beta.38**：设置页行图标不再贴卡片左边缘。紧凑行样式关了
   父视图边距继承又只设上下边距，左侧留了默认约 8pt，头部
   图标却是 16pt；现左侧显式设为统一的 16pt 单元格边距，
   图标、标题、分隔线与无箭头右侧文字（账号/Token）左右
   对称对齐，开关/箭头不变。
 
-- **Next** — EN: Translation is now behind an Enable
+- **1.5.25-beta.38** — EN: Translation is now behind an Enable
   Translation switch in Translation settings, off by default.
   While off there is no auto-translation and no Translate entry
   on description, release-notes, full-notes, or install-confirm
   pages; an already configured provider/key/model is retained
   and works again once turned on.
-- **Next**：翻译功能新增开关（翻译设置页「启用翻译」），
+- **1.5.25-beta.38**：翻译功能新增开关（翻译设置页「启用翻译」），
   默认关闭。关闭时不自动翻译，描述/更新说明/完整说明/
   安装确认页也不再出现翻译入口；已配置的服务商/Key/模型
   保留，打开后继续可用。
