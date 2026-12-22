@@ -126,11 +126,11 @@ static int LCPass(NSString *name) {
     return 0;
 }
 
-static int LCExpect(BOOL condition, NSString *name) {
+static int __attribute__((unused)) LCExpect(BOOL condition, NSString *name) {
     return condition ? LCPass(name) : LCFail(name);
 }
 
-static NSString *LCActiveSignedDylibFixturePath(void) {
+static NSString *__attribute__((unused)) LCActiveSignedDylibFixturePath(void) {
     NSFileManager *fm = [NSFileManager defaultManager];
     NSMutableArray<NSString *> *developerDirs = [NSMutableArray array];
     NSString *environmentDeveloperDir = [NSProcessInfo processInfo].environment[@"DEVELOPER_DIR"];
@@ -274,7 +274,7 @@ static void LCDiagnoseSignedExecutable(NSString *path, NSString *label) {
 // auto-deletion of the only archived IPA. Writes an untouched copy and a
 // copy with one covered code byte flipped; only the untouched copy may
 // validate.
-static BOOL LCTamperedCopyIsRejected(NSString *sourcePath,
+static BOOL __attribute__((unused)) LCTamperedCopyIsRejected(NSString *sourcePath,
                                      NSString *tamperedPath,
                                      NSString *untouchedPath) {
     NSData *original = [NSData dataWithContentsOfFile:sourcePath];
