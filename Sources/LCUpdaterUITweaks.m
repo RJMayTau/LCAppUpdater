@@ -497,13 +497,24 @@ static UIContextMenuConfiguration *LCUpdaterTweakSourceCopyMenu(LCUpdaterTweakSo
         NSString *version = source.installedVersion.length ? source.installedVersion : LCLocalized(@"Unknown Version");
         [parts addObject:LCLocalizedFormat(@"Version: %@", version)];
     }
-    LCUpdaterTweakUpdateInfo *info = _updateResults[item.relativePath];
+    if (item.isSelfPlugin) {
+        [parts addObject:LCLocalized(@"Official Source")];
+    }
+    // #34: the plugin's own row always reads the live self-update
+    // offer, never a cached tweak result — a channel switch or a
+    // failed refresh invalidates the offer, and a stale cached
+    // result would keep offering (and installing) it.
+    LCUpdaterTweakUpdateInfo *info = item.isSelfPlugin
+        ? [[LCUpdaterTweakManager sharedManager] selfPluginUpdateInfo]
+        : _updateResults[item.relativePath];
     if (info && info.available) {
         if (info.version.length) {
             [parts addObject:LCLocalizedFormat(@"Update available: %@", info.version)];
         } else {
             [parts addObject:LCLocalized(@"Update available")];
         }
+    } else if (item.isSelfPlugin && info) {
+        [parts addObject:LCLocalized(@"Up to Date")];
     } else if (!item.isFramework && !item.isTweakLoader && !source) {
         [parts addObject:LCLocalized(@"No update source")];
     }
@@ -544,7 +555,9 @@ static UIContextMenuConfiguration *LCUpdaterTweakSourceCopyMenu(LCUpdaterTweakSo
     // Batch selection owns the row: the switch / update button must
     // not fire underneath a selection tap.
     cell.enableSwitch.enabled = !tableView.isEditing;
-    LCUpdaterTweakUpdateInfo *info = _updateResults[item.relativePath];
+    LCUpdaterTweakUpdateInfo *info = item.isSelfPlugin
+        ? [[LCUpdaterTweakManager sharedManager] selfPluginUpdateInfo]
+        : _updateResults[item.relativePath];
     cell.actionButton.hidden = !(info && info.available);
     cell.actionButton.enabled = !tableView.isEditing;
     __weak typeof(self) weakSelf = self;
@@ -1402,7 +1415,7 @@ static UIContextMenuConfiguration *LCUpdaterTweakSourceCopyMenu(LCUpdaterTweakSo
     // Hui 2026-12-17: download first, confirm after, then replace.
     // Direct/.deb payloads already arrived with the update check;
     // GitHub downloads now (verified) before the sheet appears.
-    if ([source.kind isEqualToString:@"github"] && !info.downloadedData.length) {
+    if (!item.isSelfPlugin && [source.kind isEqualToString:@"github"] && !info.downloadedData.length) {
         UIViewController *wait = LCUpdaterMakeTweakDownloadCard(item.displayName, info.version, LCLocalized(@"Downloading and verifying…"));
         if (!LCUpdaterBeginWaitingOperation(
                 LCUpdaterFileGuardKey(item.relativePath), wait)) {
@@ -2733,6 +2746,16 @@ static UIContextMenuConfiguration *LCUpdaterTweakSourceCopyMenu(LCUpdaterTweakSo
     LCUpdaterPresentResult(self, alert);
 }
 - (void)openSourceEditorForItems:(NSArray<LCUpdaterTweakItem *> *)items presetKind:(NSString *)kind presetURL:(NSString *)url presetRepo:(NSString *)repo presetAssetName:(NSString *)assetName presetVersion:(NSString *)version afterEditorDismissed:(nullable void (^)(void))afterDismissed {
+    // #34: the plugin's own official source is fixed; never offer
+    // the editor for it (duplicate-import bind included).
+    NSMutableArray<LCUpdaterTweakItem *> *editable =
+        [NSMutableArray array];
+    for (LCUpdaterTweakItem *candidate in items) {
+        if (!candidate.isSelfPlugin) {
+            [editable addObject:candidate];
+        }
+    }
+    items = editable;
     LCUpdaterTweakItem *item = items.firstObject;
     if (!item) {
         if (afterDismissed) {
@@ -3081,7 +3104,10 @@ static UIView *LCMakeTweakSummaryHeader(CGFloat width,
     }
     _item = current;
     _source = [manager sourceForRelativePath:_item.relativePath];
-    _updateInfo = [manager sharedUpdateResultsSnapshot][_item.relativePath];
+    // #34: live self-update offer only (see the list row).
+    _updateInfo = _item.isSelfPlugin
+        ? [manager selfPluginUpdateInfo]
+        : [manager sharedUpdateResultsSnapshot][_item.relativePath];
     _latestBackupDate = [manager latestBackupDateForRelativePath:_item.relativePath];
     _folderCount = _item.isFolder
         ? [[manager scanFolderItems:_item.relativePath] count]
@@ -3201,7 +3227,9 @@ static UIView *LCMakeTweakSummaryHeader(CGFloat width,
         case LCUpdaterTweakManageSectionUpdates:
             return (NSInteger)[self updateRows].count;
         case LCUpdaterTweakManageSectionSource:
-            return 2;
+            // #34: the official self source is fixed — status row
+            // only, no Edit/Set action.
+            return _item.isSelfPlugin ? 1 : 2;
         case LCUpdaterTweakManageSectionInfo:
             return (NSInteger)[self infoRows].count;
         case LCUpdaterTweakManageSectionActions:
@@ -3294,7 +3322,11 @@ static UIView *LCMakeTweakSummaryHeader(CGFloat width,
     if (row == LCUpdaterTweakManageSourceStatus) {
         LCUpdaterStyleManageCell(cell, @"link", [UIColor secondaryLabelColor], [UIColor labelColor]);
         cell.textLabel.text = LCLocalized(@"Current Update Source");
-        cell.detailTextLabel.text = LCUpdaterTweakSourceDescription(_source);
+        cell.detailTextLabel.text = _item.isSelfPlugin
+            ? [NSString stringWithFormat:@"%@ · %@",
+                  LCUpdaterTweakSourceDescription(_source),
+                  LCLocalized(@"Official Source")]
+            : LCUpdaterTweakSourceDescription(_source);
         cell.selectionStyle = UITableViewCellSelectionStyleNone;
         return cell;
     }
@@ -3573,7 +3605,7 @@ static UIView *LCMakeTweakSummaryHeader(CGFloat width,
         };
         LCUpdaterPresentConfirmSheet(controller, sheet);
     };
-    if ([source.kind isEqualToString:@"github"] && !info.downloadedData.length) {
+    if (!item.isSelfPlugin && [source.kind isEqualToString:@"github"] && !info.downloadedData.length) {
         UIViewController *wait = LCUpdaterMakeTweakDownloadCard(item.displayName, info.version, LCLocalized(@"Downloading and verifying…"));
         if (!LCUpdaterBeginWaitingOperation(
                 LCUpdaterFileGuardKey(item.relativePath), wait)) {
@@ -3709,6 +3741,9 @@ static UIView *LCMakeTweakSummaryHeader(CGFloat width,
 }
 
 - (void)openSourceEditor {
+    if (_item.isSelfPlugin) {
+        return; // #34: official source cannot be edited/unbound.
+    }
     LCUpdaterTweakSourceViewController *page =
         [[LCUpdaterTweakSourceViewController alloc] initWithItem:_item
                                                      presetKind:nil

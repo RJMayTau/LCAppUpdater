@@ -36,6 +36,17 @@ BOOL LCUpdaterBadgeKeyIsSelfPlugin(NSString *relativePath,
         [base isEqualToString:[kSelfDylibName stringByAppendingString:@".disabled"]];
 }
 
+BOOL LCUpdaterIsSelfPluginRelativePath(NSString *relativePath,
+                                       NSString *ownRelativePath) {
+    if (!relativePath.length ||
+        !LCUpdaterBadgeKeyIsSelfPlugin(relativePath, ownRelativePath)) {
+        return NO;
+    }
+    NSString *base = relativePath.lastPathComponent.lowercaseString;
+    return [base isEqualToString:kSelfDylibName] ||
+        [base isEqualToString:[kSelfDylibName stringByAppendingString:@".disabled"]];
+}
+
 /// Percent-decoded, lowercased path components of a source URL,
 /// with dot segments normalized away. Parsing host + path
 /// (instead of substring-matching the raw string) is what

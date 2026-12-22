@@ -25,7 +25,7 @@ updates, browse app sources, manage JSON sources and GitHub repository
 sources, manage tweaks, and hand installs off to LiveContainer's native
 install flow.
 
-- Latest stable: **2.0**
+- Latest stable: **2.0.1**
 - Requires: iOS 15+, arm64 · License: MIT
 - Four tabs: **Installed / Sources / Tweaks / Settings**. There is no separate
   Update tab and no "Update All" — updatable apps are filtered and updated one
