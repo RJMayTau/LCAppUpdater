@@ -10,13 +10,18 @@ Chinese, kept in the language they were originally written in.
 
 - **1.5.25-beta.32** — EN: CI fix. Nullability annotations
   completed in LCUpdaterCore.h (SEL out-parameter) and
-  LCUpdaterUIInternal.h (mixed declarations); unused block/C
+  LCUpdaterUIInternal.h (whole file wrapped in
+  NS_ASSUME_NONNULL like the other headers, with genuinely
+  nullable parameters, returns and handlers marked
+  _Nullable); unused block/C
   parameters marked __unused and unused locals removed after
   a repo-wide scan, clearing the restored -Werror
   nullability-completeness and unused warnings in the dylib
   build.
 - **1.5.25-beta.32**：CI 修复。补齐 LCUpdaterCore.h
-  （SEL 出参）与 LCUpdaterUIInternal.h（混合标注声明）的
+  （SEL 出参）与 LCUpdaterUIInternal.h（整文件包
+  NS_ASSUME_NONNULL，与其他头文件一致，真实可为 nil 的
+  参数/返回值/handler 逐个标 _Nullable）的
   nullability 标注；全仓扫描后未用 block/C 参数标
   __unused、删除未用局部变量，消除 dylib 构建中恢复的
   -Werror nullability-completeness 与 unused 警告。
