@@ -258,7 +258,7 @@ NSString *LCUpdaterEntryModeLabel(LCUpdaterEntryMode mode) {
         [rows addObject:message];
     }
     for (UITextField *field in _textFields ?: @[]) {
-        [field.heightAnchor constraintEqualToConstant:44].active = YES;
+        [field.heightAnchor constraintGreaterThanOrEqualToConstant:44].active = YES;
         [rows addObject:field];
     }
     UIStackView *stack = [[UIStackView alloc] initWithArrangedSubviews:rows];
@@ -309,7 +309,7 @@ NSString *LCUpdaterEntryModeLabel(LCUpdaterEntryMode mode) {
         _buttonsBottom,
     ]];
     for (UIButton *button in _buttons) {
-        [button.heightAnchor constraintEqualToConstant:50].active = YES;
+        [button.heightAnchor constraintGreaterThanOrEqualToConstant:LCScaledValue(50)].active = YES;
     }
     if (self.sheetPresentationController) {
         __weak typeof(self) weakSelf = self;
@@ -359,8 +359,9 @@ NSString *LCUpdaterEntryModeLabel(LCUpdaterEntryMode mode) {
         CGSizeMake(width - 40, UILayoutFittingCompressedSize.height)
         withHorizontalFittingPriority:UILayoutPriorityRequired
         verticalFittingPriority:UILayoutPriorityFittingSizeLevel];
-    CGFloat buttonsHeight = _buttons.count <= 2 ? 50
-        : _buttons.count * 50 + (_buttons.count - 1) * 12;
+    CGFloat buttonHeight = LCScaledValue(50);
+    CGFloat buttonsHeight = _buttons.count <= 2 ? buttonHeight
+        : _buttons.count * buttonHeight + (_buttons.count - 1) * 12;
     CGFloat total = 20 + ceil(fitting.height) + 14 + buttonsHeight + 16 + 12;
     if (fabs(self.preferredContentSize.height - total) > 1) {
         self.preferredContentSize = CGSizeMake(width, total);
@@ -742,7 +743,7 @@ void LCUpdaterPresentWaitingAlertAttempt(UIViewController *host,
     if (ringCard) {
         CGFloat width = CGRectGetWidth(presenter.view.bounds);
         if (width > 0) {
-            alert.view.frame = CGRectMake(0, 0, width, 220);
+            alert.view.frame = CGRectMake(0, 0, width, LCScaledValue(220));
             [alert.view layoutIfNeeded];
         }
     }
@@ -757,10 +758,10 @@ void LCUpdaterPresentWaitingAlertAttempt(UIViewController *host,
                         if (ringCard) {
                             CGFloat height =
                                 weakAlert.preferredContentSize.height;
-                            return MIN(height > 0 ? height : 220,
+                            return MIN(height > 0 ? height : LCScaledValue(220),
                                        context.maximumDetentValue);
                         }
-                        return MIN(240, context.maximumDetentValue);
+                        return MIN(LCScaledValue(240), context.maximumDetentValue);
                     }]];
         } else {
             alert.sheetPresentationController.detents = @[
@@ -2084,6 +2085,12 @@ UIFont *LCScaledMono(CGFloat size, UIFontWeight weight) {
     return [[UIFontMetrics metricsForTextStyle:UIFontTextStyleBody] scaledFontForFont:font];
 }
 
+CGFloat LCScaledValue(CGFloat value) {
+    CGFloat scaled = [[UIFontMetrics metricsForTextStyle:UIFontTextStyleBody]
+        scaledValueForValue:value];
+    return MIN(MAX(scaled, value * 0.75), value * 2.0);
+}
+
 NSAttributedString *LCVersionTransitionText(NSString *from, NSString *to, BOOL emphasizeNew) {
     NSMutableAttributedString *text = [[NSMutableAttributedString alloc] init];
     UIFont *font = LCScaledMono(13, UIFontWeightMedium);
@@ -3390,11 +3397,11 @@ NSAttributedString *LCUpdaterConfirmNotesText(NSString *rawNotes);
         [buttons.leadingAnchor constraintEqualToAnchor:safe.leadingAnchor constant:20],
         [buttons.trailingAnchor constraintEqualToAnchor:safe.trailingAnchor constant:-20],
         [buttons.bottomAnchor constraintEqualToAnchor:safe.bottomAnchor constant:-16],
-        [buttons.heightAnchor constraintEqualToConstant:50],
+        [buttons.heightAnchor constraintGreaterThanOrEqualToConstant:LCScaledValue(50)],
         [stack.bottomAnchor constraintEqualToAnchor:buttons.topAnchor constant:-14]
     ]];
     if (notes) {
-        _notesHeight = [notes.heightAnchor constraintEqualToConstant:64];
+        _notesHeight = [notes.heightAnchor constraintEqualToConstant:LCScaledValue(64)];
         // Yield when the detent is capped below the content height
         // (large Dynamic Type / short screen): the notes card shrinks
         // and scrolls instead of pushing the buttons off-sheet or
@@ -3413,7 +3420,7 @@ NSAttributedString *LCUpdaterConfirmNotesText(NSString *rawNotes);
     if (_notesView && _notesHeight) {
         CGFloat fitting = [_notesView sizeThatFits:
             CGSizeMake(width - 40, CGFLOAT_MAX)].height;
-        CGFloat height = MIN(MAX(ceil(fitting), 44), 180);
+        CGFloat height = MIN(MAX(ceil(fitting), LCScaledValue(44)), LCScaledValue(180));
         _notesView.scrollEnabled = fitting > height + 1 ||
             CGRectGetHeight(_notesView.bounds) < height - 1;
         if (fabs(_notesHeight.constant - height) > 0.5) {
@@ -3593,7 +3600,7 @@ static void LCUpdaterPresentConfirmSheetAttempt(UIViewController *host,
     // viewDidLayoutSubviews) actually moves the sheet.
     CGFloat width = CGRectGetWidth(presenter.view.bounds);
     if (width > 0) {
-        sheet.view.frame = CGRectMake(0, 0, width, 600);
+        sheet.view.frame = CGRectMake(0, 0, width, LCScaledValue(600));
         [sheet.view layoutIfNeeded];
     }
     if (sheet.sheetPresentationController) {
@@ -4042,7 +4049,7 @@ static LCUpdaterAppDownloadRequest *LCUpdaterDownloadRequestForVersion(NSString 
         [stack.leadingAnchor constraintEqualToAnchor:safe.leadingAnchor constant:24],
         [stack.trailingAnchor constraintEqualToAnchor:safe.trailingAnchor constant:-24],
         [stack.bottomAnchor constraintLessThanOrEqualToAnchor:safe.bottomAnchor constant:-24],
-        [cancel.heightAnchor constraintEqualToConstant:44],
+        [cancel.heightAnchor constraintGreaterThanOrEqualToConstant:44],
         [cancel.widthAnchor constraintGreaterThanOrEqualToConstant:160],
     ]];
 }
@@ -4328,7 +4335,7 @@ void LCUpdaterConfirmEnableDespiteConflicts(
     buttons.spacing = 10;
     buttons.distribution = UIStackViewDistributionFillEqually;
     buttons.translatesAutoresizingMaskIntoConstraints = NO;
-    [buttons.heightAnchor constraintEqualToConstant:44].active = YES;
+    [buttons.heightAnchor constraintGreaterThanOrEqualToConstant:LCScaledValue(44)].active = YES;
     // App downloads only (not plugin self-update): send the
     // download to the background; progress stays in Downloads
     // and completion posts a notification.
@@ -4349,7 +4356,7 @@ void LCUpdaterConfirmEnableDespiteConflicts(
         LCLocalized(@"Download in Background");
     [background addTarget:self action:@selector(backgroundTapped)
         forControlEvents:UIControlEventTouchUpInside];
-    [background.heightAnchor constraintEqualToConstant:44].active = YES;
+    [background.heightAnchor constraintGreaterThanOrEqualToConstant:LCScaledValue(44)].active = YES;
 
     UIStackView *stack = [[UIStackView alloc]
         initWithArrangedSubviews:@[header, buttons, background]];
@@ -4700,7 +4707,7 @@ void LCUpdaterPresentDownloadProgressAttempt(UIViewController *host,
     card.modalPresentationStyle = UIModalPresentationPageSheet;
     CGFloat width = CGRectGetWidth(presenter.view.bounds);
     if (width > 0) {
-        card.view.frame = CGRectMake(0, 0, width, 220);
+        card.view.frame = CGRectMake(0, 0, width, LCScaledValue(220));
         [card.view layoutIfNeeded];
     }
     if (card.sheetPresentationController) {
@@ -4712,7 +4719,7 @@ void LCUpdaterPresentDownloadProgressAttempt(UIViewController *host,
                     resolver:^CGFloat(id<UISheetPresentationControllerDetentResolutionContext> context) {
                         CGFloat height = weakCard.preferredContentSize.height;
                         if (height <= 0) {
-                            return 200;
+                            return LCScaledValue(200);
                         }
                         return MIN(height, context.maximumDetentValue);
                     }];
@@ -6728,7 +6735,7 @@ static void LCUpdaterDownloadThenInstallAttempt(
         [_stack.widthAnchor constraintEqualToAnchor:scroll.frameLayoutGuide.widthAnchor constant:-40],
         [buttons.leadingAnchor constraintEqualToAnchor:safe.leadingAnchor constant:20],
         [buttons.trailingAnchor constraintEqualToAnchor:safe.trailingAnchor constant:-20],
-        [buttons.heightAnchor constraintEqualToConstant:50],
+        [buttons.heightAnchor constraintGreaterThanOrEqualToConstant:LCScaledValue(50)],
     ]];
     // Buttons ride above the keyboard; hidden, the guide rests at
     // the safe-area bottom, so this is also the resting position.
@@ -6870,7 +6877,7 @@ static void LCUpdaterPresentUnlockCardAttempt(UIViewController *host,
     card.modalPresentationStyle = UIModalPresentationPageSheet;
     CGFloat width = CGRectGetWidth(presenter.view.bounds);
     if (width > 0) {
-        card.view.frame = CGRectMake(0, 0, width, 520);
+        card.view.frame = CGRectMake(0, 0, width, LCScaledValue(520));
         [card.view layoutIfNeeded];
     }
     if (card.sheetPresentationController) {
@@ -6882,7 +6889,7 @@ static void LCUpdaterPresentUnlockCardAttempt(UIViewController *host,
                     resolver:^CGFloat(id<UISheetPresentationControllerDetentResolutionContext> context) {
                         CGFloat height = weakCard.preferredContentSize.height;
                         if (height <= 0) {
-                            return MIN(480, context.maximumDetentValue);
+                            return MIN(LCScaledValue(480), context.maximumDetentValue);
                         }
                         return MIN(height, context.maximumDetentValue);
                     }];
