@@ -1490,22 +1490,32 @@ void LCUpdaterTweakBackupMarkInUse(NSString *backupsRoot,
     }
 }
 
-void LCUpdaterTweakBackupUnmarkInUse(NSString *backupsRoot,
+BOOL LCUpdaterTweakBackupUnmarkInUse(NSString *backupsRoot,
                                      NSString *relativePath) {
     NSString *directory =
         LCTweakBackupDirectoryForUse(backupsRoot, relativePath);
     if (!directory.length) {
-        return;
+        return NO;
     }
     NSMutableDictionary<NSString *, NSNumber *> *counts =
         LCTweakBackupInUseCounts();
     @synchronized (counts) {
-        NSInteger next = counts[directory].integerValue - 1;
-        if (next <= 0) {
+        NSInteger current = counts[directory].integerValue;
+        if (current <= 0) {
+            // B10: underflow diagnostic — an unmark without a
+            // matching mark means a begin/end pair is unbalanced
+            // somewhere; log it instead of silently absorbing.
+            NSLog(@"LCAppUpdater: backup in-use underflow for %@ "
+                  @"(unmark without mark)", relativePath ?: @"?");
+            [counts removeObjectForKey:directory];
+            return NO;
+        }
+        if (current == 1) {
             [counts removeObjectForKey:directory];
         } else {
-            counts[directory] = @(next);
+            counts[directory] = @(current - 1);
         }
+        return YES;
     }
 }
 

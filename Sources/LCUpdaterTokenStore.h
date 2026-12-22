@@ -32,6 +32,9 @@
 
 NS_ASSUME_NONNULL_BEGIN
 
+/// B09 thread contract: all functions in this header are
+/// lock-guarded and safe to call from any queue.
+///
 /// Current token (trimmed), or nil when none is saved. Triggers the
 /// one-time UserDefaults → Keychain migration described above.
 NSString * _Nullable LCUpdaterGitHubTokenRead(void);

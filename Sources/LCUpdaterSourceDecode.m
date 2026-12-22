@@ -22,6 +22,7 @@ LCUpdaterSourceDecodeResult LCUpdaterDecodeSourceData(NSData *data, NSURL *url, 
     NSData **outData, NSURL **outRefetchURL, NSString **outError) {
     if (outData) *outData = nil;
     if (outRefetchURL) *outRefetchURL = nil;
+    if (outError) *outError = nil;
     NSError *parseError = nil;
     id json = data.length ? [NSJSONSerialization JSONObjectWithData:data options:0 error:&parseError] : nil;
     NSDictionary *dict = [json isKindOfClass:[NSDictionary class]] ? json : nil;

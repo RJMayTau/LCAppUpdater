@@ -15,6 +15,7 @@
 #import "LCUpdaterNotifications.h"
 #import "LCUpdaterRepoImportPolicy.h"
 #import "LCUpdaterService.h"
+#import "LCUpdaterStoragePolicy.h"
 #import <dlfcn.h>
 #import <mach-o/loader.h>
 #import <objc/message.h>
@@ -185,8 +186,7 @@ static NSString * const kLastTweakCheckResultKey =
     _restoredTweakCheckResultLoaded = YES;
     NSDictionary *stored = [[NSUserDefaults standardUserDefaults]
         dictionaryForKey:kLastTweakCheckResultKey];
-    if (![stored[@"succeeded"] respondsToSelector:@selector(boolValue)] ||
-        ![stored[@"succeeded"] boolValue]) {
+    if (!LCSafeBool(stored[@"succeeded"], NO)) {
         return;
     }
     _backgroundTweakCheckSucceeded = YES;
@@ -266,31 +266,44 @@ static NSString * const kLastTweakCheckResultKey =
         return _sharedStateLock;
     }
 }
+/// B01: the live mutable collections below never escape the manager.
+/// Creation is @synchronized; every read/write of their contents must
+/// hold sharedStateLock (recursive, so locked helpers may nest).
+- (NSMutableDictionary<NSString *, LCUpdaterTweakUpdateInfo *> *)
+    mutableSharedUpdateResults {
+    @synchronized (self) {
+        if (!_sharedUpdateResults) {
+            _sharedUpdateResults = [NSMutableDictionary dictionary];
+        }
+        return _sharedUpdateResults;
+    }
+}
+- (NSDictionary<NSString *, LCUpdaterTweakUpdateInfo *> *)sharedUpdateResults {
+    return [self sharedUpdateResultsSnapshot];
+}
 - (NSDictionary<NSString *, LCUpdaterTweakUpdateInfo *> *)sharedUpdateResultsSnapshot {
     [[self sharedStateLock] lock];
-    NSDictionary *copy = [self.sharedUpdateResults copy];
+    NSDictionary *copy = [[self mutableSharedUpdateResults] copy];
     [[self sharedStateLock] unlock];
     return copy;
 }
-- (NSMutableDictionary<NSString *, LCUpdaterTweakUpdateInfo *> *)sharedUpdateResults {
-    if (!_sharedUpdateResults) {
-        _sharedUpdateResults = [NSMutableDictionary dictionary];
-    }
-    return _sharedUpdateResults;
-}
 
 - (NSMutableDictionary<NSString *, NSArray *> *)sharedSourceErrors {
-    if (!_sharedSourceErrors) {
-        _sharedSourceErrors = [NSMutableDictionary dictionary];
+    @synchronized (self) {
+        if (!_sharedSourceErrors) {
+            _sharedSourceErrors = [NSMutableDictionary dictionary];
+        }
+        return _sharedSourceErrors;
     }
-    return _sharedSourceErrors;
 }
 
 - (nullable NSError *)sourceErrorForRelativePath:(NSString *)relativePath {
     if (!relativePath.length) {
         return nil;
     }
+    [[self sharedStateLock] lock];
     NSArray *entry = [self sharedSourceErrors][relativePath];
+    [[self sharedStateLock] unlock];
     if (!entry) {
         return nil;
     }
@@ -303,7 +316,12 @@ static NSString * const kLastTweakCheckResultKey =
     if (!current ||
         ![[LCUpdaterTweakManager fingerprintForSource:current]
             isEqualToString:fingerprint]) {
-        [[self sharedSourceErrors] removeObjectForKey:relativePath];
+        // Remove only if nobody recorded a fresher error meanwhile.
+        [[self sharedStateLock] lock];
+        if ([self sharedSourceErrors][relativePath] == entry) {
+            [[self sharedSourceErrors] removeObjectForKey:relativePath];
+        }
+        [[self sharedStateLock] unlock];
         return nil;
     }
     return [entry.firstObject isKindOfClass:[NSError class]]
@@ -317,20 +335,27 @@ static NSString * const kLastTweakCheckResultKey =
     }
     LCUpdaterTweakSource *source =
         [self sourceForRelativePath:relativePath];
+    [[self sharedStateLock] lock];
     [self sharedSourceErrors][relativePath] = @[
         error,
         [LCUpdaterTweakManager fingerprintForSource:source] ?: @"",
     ];
+    [[self sharedStateLock] unlock];
 }
 
 - (void)clearSourceErrorForRelativePath:(NSString *)relativePath {
     if (relativePath.length) {
+        [[self sharedStateLock] lock];
         [[self sharedSourceErrors] removeObjectForKey:relativePath];
+        [[self sharedStateLock] unlock];
     }
 }
 
 - (void)pruneStaleSourceErrors {
-    for (NSString *key in [[self sharedSourceErrors].allKeys copy]) {
+    [[self sharedStateLock] lock];
+    NSArray<NSString *> *keys = [[self sharedSourceErrors].allKeys copy];
+    [[self sharedStateLock] unlock];
+    for (NSString *key in keys) {
         (void)[self sourceErrorForRelativePath:key];
     }
 }
@@ -343,6 +368,7 @@ static NSString * const kLastTweakCheckResultKey =
     if (!oldPrefix.length || [oldPrefix isEqualToString:newPrefix]) {
         return;
     }
+    [[self sharedStateLock] lock];
     NSMutableDictionary<NSString *, NSArray *> *errors =
         [self sharedSourceErrors];
     NSString *childPrefix = [oldPrefix stringByAppendingString:@"/"];
@@ -359,12 +385,14 @@ static NSString * const kLastTweakCheckResultKey =
         errors[newKey] = errors[key];
         [errors removeObjectForKey:key];
     }
+    [[self sharedStateLock] unlock];
 }
 
 - (void)removeSourceErrorsWithPrefix:(NSString *)prefix {
     if (!prefix.length) {
         return;
     }
+    [[self sharedStateLock] lock];
     NSMutableDictionary<NSString *, NSArray *> *errors =
         [self sharedSourceErrors];
     NSString *childPrefix = [prefix stringByAppendingString:@"/"];
@@ -374,13 +402,16 @@ static NSString * const kLastTweakCheckResultKey =
             [errors removeObjectForKey:key];
         }
     }
+    [[self sharedStateLock] unlock];
 }
 
 - (NSMutableSet<LCUpdaterTweakUpdateInfo *> *)pinnedUpdateResults {
-    if (!_pinnedUpdateResults) {
-        _pinnedUpdateResults = [NSMutableSet set];
+    @synchronized (self) {
+        if (!_pinnedUpdateResults) {
+            _pinnedUpdateResults = [NSMutableSet set];
+        }
+        return _pinnedUpdateResults;
     }
-    return _pinnedUpdateResults;
 }
 
 - (void)pinUpdateResult:(LCUpdaterTweakUpdateInfo *)info {
@@ -415,17 +446,17 @@ static NSString * const kLastTweakCheckResultKey =
     [[self sharedStateLock] lock];
     NSString *childPrefix = [relativePath stringByAppendingString:@"/"];
     NSMutableArray<NSString *> *keys = [NSMutableArray array];
-    for (NSString *key in self.sharedUpdateResults) {
+    for (NSString *key in [self mutableSharedUpdateResults]) {
         if ([key isEqualToString:relativePath] || [key hasPrefix:childPrefix]) {
             [keys addObject:key];
         }
     }
     for (NSString *key in keys) {
-        LCUpdaterTweakUpdateInfo *old = self.sharedUpdateResults[key];
+        LCUpdaterTweakUpdateInfo *old = [self mutableSharedUpdateResults][key];
         if (old.extractionTempDir.length && ![[self pinnedUpdateResults] containsObject:old]) {
             [[NSFileManager defaultManager] removeItemAtPath:old.extractionTempDir error:nil];
         }
-        [self.sharedUpdateResults removeObjectForKey:key];
+        [[self mutableSharedUpdateResults] removeObjectForKey:key];
     }
     [[self sharedStateLock] unlock];
     if (notify && keys.count) {
@@ -443,7 +474,7 @@ static NSString * const kLastTweakCheckResultKey =
     }
     [self discardCachedUpdateResultsForRelativePath:relativePath notify:NO];
     [[self sharedStateLock] lock];
-    self.sharedUpdateResults[relativePath] = info;
+    [self mutableSharedUpdateResults][relativePath] = info;
     [[self sharedStateLock] unlock];
     [[NSNotificationCenter defaultCenter]
         postNotificationName:LCUpdaterTweakUpdatesDidChangeNotification object:nil];
@@ -1431,7 +1462,7 @@ static NSString *LCUpdaterVersionFromFileName(NSString *fileName) {
 /// Cached results reduced to badge-policy entries (counting and
 /// stale-pruning decisions live in LCUpdaterBadgePolicy, tested).
 - (NSArray<LCUpdaterBadgePolicyEntry *> *)badgePolicyEntries {
-    return [self badgePolicyEntriesForResults:self.sharedUpdateResults];
+    return [self badgePolicyEntriesForResults:[self sharedUpdateResultsSnapshot]];
 }
 
 - (NSArray<LCUpdaterBadgePolicyEntry *> *)badgePolicyEntriesForResults:
@@ -1483,8 +1514,10 @@ static NSString *LCUpdaterVersionFromFileName(NSString *fileName) {
     NSMutableSet<NSString *> *disabled = nil;
     [self scanEnabledPaths:&enabled disabledPaths:&disabled];
     NSMutableArray<NSString *> *identifiers = [NSMutableArray array];
-    for (NSString *key in self.sharedUpdateResults) {
-        LCUpdaterTweakUpdateInfo *info = self.sharedUpdateResults[key];
+    NSDictionary<NSString *, LCUpdaterTweakUpdateInfo *> *results =
+        [self sharedUpdateResultsSnapshot];
+    for (NSString *key in results) {
+        LCUpdaterTweakUpdateInfo *info = results[key];
         // Same self-exclusion as the badge count (own path, its
         // .disabled form, or the unresolved top-level plugin name):
         // the plugin update is announced separately, never also as
@@ -2443,6 +2476,13 @@ static NSString *LCUpdaterVersionFromFileName(NSString *fileName) {
         [[NSFileManager defaultManager]
             fileExistsAtPath:[destination stringByAppendingString:@".disabled"]]) {
         done(nil, LCTweakError(LCLocalized(@"A file with the same name already exists.")));
+        return;
+    }
+    // A05: atomic write needs data.length free (temp + rename).
+    int64_t freeBytes = LCUpdaterFreeDiskBytesAtPath(directory);
+    if (!LCUpdaterFreeSpaceAllowsBytes(freeBytes, freeBytes >= 0,
+                                       (int64_t)data.length)) {
+        done(nil, LCTweakError(LCLocalized(@"Not enough free space to install this update.")));
         return;
     }
     NSError *writeError = nil;

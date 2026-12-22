@@ -10,6 +10,7 @@
 #import "LCUpdaterFollowPolicy.h"
 #import "LCUpdaterLocalization.h"
 #import "LCUpdaterNotifications.h"
+#import "LCUpdaterPreferenceStorage.h"
 #import "LCUpdaterLog.h"
 #import "LCUpdaterReleaseAliasPolicy.h"
 #import "LCUpdaterSelfUpdate.h"
@@ -80,8 +81,10 @@ NSString * const LCUpdaterSourceRefreshIntervalDefaultsKey = @"LCAppUpdaterSourc
 /// directory, same file name), so a refresh done on either side counts
 /// for both.
 NSTimeInterval LCUpdaterSourceCacheTTL(void) {
-    id stored = [[NSUserDefaults standardUserDefaults] objectForKey:LCUpdaterSourceRefreshIntervalDefaultsKey];
-    if ([stored isKindOfClass:[NSNumber class]]) {
+    NSNumber *stored = LCUpdaterTypedNumber(
+        [[NSUserDefaults standardUserDefaults]
+            objectForKey:LCUpdaterSourceRefreshIntervalDefaultsKey]);
+    if (stored) {
         NSTimeInterval value = [stored doubleValue];
         if (value == 0 || value == 900 || value == 3600 || value == 28800) {
             return value;
@@ -295,7 +298,7 @@ static UIImage *LCLoadAppIcon(NSString *bundlePath, NSDictionary *info) {
             [seen addObject:canonical];
             NSDictionary *lcInfo = LCSafeDictionary(lc) ?: @{};
             NSString *bundle = nil;
-            if ([lcInfo[@"doUseLCBundleId"] respondsToSelector:@selector(boolValue)] && [lcInfo[@"doUseLCBundleId"] boolValue]) {
+            if (LCSafeBool(lcInfo[@"doUseLCBundleId"], NO)) {
                 bundle = LCSafeString(lcInfo[@"LCOrignalBundleIdentifier"]);
             }
             if (bundle.length == 0) {
@@ -327,8 +330,8 @@ static UIImage *LCLoadAppIcon(NSString *bundlePath, NSDictionary *info) {
             app.bundlePath = folder;
             app.remark = LCSafeString(lcInfo[@"remark"]);
             app.isShared = shared;
-            app.isHidden = [lcInfo[@"isHidden"] respondsToSelector:@selector(boolValue)] ? [lcInfo[@"isHidden"] boolValue] : NO;
-            app.isLocked = [lcInfo[@"isLocked"] respondsToSelector:@selector(boolValue)] ? [lcInfo[@"isLocked"] boolValue] : NO;
+            app.isHidden = LCSafeBool(lcInfo[@"isHidden"], NO);
+            app.isLocked = LCSafeBool(lcInfo[@"isLocked"], NO);
             app.icon = LCLoadAppIcon(folder, info);
             [list addObject:app];
         }
@@ -3742,10 +3745,11 @@ static NSString *LCUpdaterSourceKeyForBinding(NSDictionary *binding) {
         if (!release) {
             continue;
         }
-        if ([release[@"draft"] respondsToSelector:@selector(boolValue)] && [release[@"draft"] boolValue]) {
+        if (LCSafeBool(release[@"draft"], release[@"draft"] != nil)) {
             continue;
         }
-        BOOL prerelease = [release[@"prerelease"] respondsToSelector:@selector(boolValue)] && [release[@"prerelease"] boolValue];
+        BOOL prerelease = LCSafeBool(release[@"prerelease"],
+                                     release[@"prerelease"] != nil);
         NSString *tag = LCSafeString(release[@"tag_name"]);
         if (tag.length == 0) {
             tag = LCSafeString(release[@"name"]);

@@ -174,6 +174,16 @@ NSString * _Nullable LCUpdaterTranslationParseResponse(NSData * _Nullable data,
 NSArray<NSString *> * _Nullable LCUpdaterTranslationParseModels(NSData * _Nullable data,
                                                                 NSString * _Nullable * _Nullable errorMessage);
 
+/// B08 FIFO eviction for the translation cache: `order` is
+/// insertion order (oldest first); entries beyond `limit` are
+/// evicted oldest-first, never by dictionary enumeration order.
+/// Keys in `order` missing from `cache` are dropped; cache keys
+/// missing from `order` are appended (sorted) before evicting.
+void LCUpdaterTranslationCacheEvictFIFO(
+    NSMutableDictionary<NSString *, NSString *> *cache,
+    NSMutableArray<NSString *> *order,
+    NSUInteger limit);
+
 /// Cached translation for text into targetLanguage under the
 /// current provider/model, or nil.
 NSString * _Nullable LCUpdaterTranslationCached(NSString *text,

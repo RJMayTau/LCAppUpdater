@@ -189,6 +189,20 @@ LCUpdaterStorageDuplicateEligiblePaths(
     NSArray<LCUpdaterStorageItem *> * _Nullable freshArchiveItems,
     NSArray<NSString *> * _Nullable requestedPaths);
 
+/// A05 disk precheck decision: YES when the write may proceed.
+/// Unknown free space (filesystem attrs unavailable) and
+/// non-positive need always proceed — the precheck must never
+/// block on missing information; a known free amount (zero
+/// included) below the need blocks.
+FOUNDATION_EXPORT BOOL LCUpdaterFreeSpaceAllowsBytes(
+    int64_t freeBytes, BOOL freeKnown, int64_t neededBytes);
+
+/// Free bytes on the volume holding `path` (nearest existing
+/// ancestor), or -1 when unknown. Pair with
+/// LCUpdaterFreeSpaceAllowsBytes(free, free >= 0, needed).
+FOUNDATION_EXPORT int64_t LCUpdaterFreeDiskBytesAtPath(
+    NSString * _Nullable path);
+
 /// Grand total across category summaries. The duplicate summary
 /// must NOT be passed in: its bytes are already inside the
 /// downloaded-IPAs total.

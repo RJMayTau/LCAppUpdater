@@ -78,13 +78,22 @@ FOUNDATION_EXPORT NSString * const LCUpdaterTweakUpdatesDidChangeNotification;
 - (void)discard;
 @end
 
+/// B09 thread contract: completions run on the main queue
+/// unless a method doc says otherwise. Methods marked
+/// "Main queue only" must be called on the main queue; the
+/// lock-guarded snapshot/error accessors below are safe from
+/// any queue. Synchronous file operations run on the caller's
+/// queue — call them off the main thread for large trees.
 @interface LCUpdaterTweakManager : NSObject
 + (instancetype)sharedManager;
 
 /// Update-check results shared by every Tweaks controller (root + folder
-/// drill-downs), keyed by relative path. Mutated on the main queue only.
-@property (nonatomic, strong, readonly) NSMutableDictionary<NSString *, LCUpdaterTweakUpdateInfo *> *sharedUpdateResults;
-/// C07: immutable snapshot for UI reads (thread-safe).
+/// drill-downs), keyed by relative path. B01: this is an immutable
+/// snapshot copy taken under the manager lock — the live mutable
+/// dictionary never escapes, so reads are safe from any queue and
+/// cannot mutate (or be mutated under) the cache.
+@property (nonatomic, copy, readonly) NSDictionary<NSString *, LCUpdaterTweakUpdateInfo *> *sharedUpdateResults;
+/// Immutable snapshot for UI reads (thread-safe); same as the property.
 - (NSDictionary<NSString *, LCUpdaterTweakUpdateInfo *> *)sharedUpdateResultsSnapshot;
 
 /// Stable identity of a source (kind + repo/url + asset), used to detect
@@ -96,7 +105,7 @@ FOUNDATION_EXPORT NSString * const LCUpdaterTweakUpdatesDidChangeNotification;
 /// row warning must not vanish because the page was recreated.
 /// Entries carry the source fingerprint they failed against and
 /// prune themselves when the source changes or is removed.
-/// Main queue only, like sharedUpdateResults.
+/// Access is lock-guarded (B01); safe from any queue.
 - (nullable NSError *)sourceErrorForRelativePath:(NSString *)relativePath;
 - (void)recordSourceError:(NSError *)error
         forRelativePath:(NSString *)relativePath;

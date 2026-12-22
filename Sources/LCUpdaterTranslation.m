@@ -775,29 +775,88 @@ static NSURL *LCCacheFileURL(void) {
 }
 
 static NSLock *LCTranslationCacheLock(void) { static NSLock *lock; static dispatch_once_t once; dispatch_once(&once, ^{ lock = [[NSLock alloc] init]; }); return lock; }
-static NSMutableDictionary<NSString *, NSString *> *LCLoadCacheLocked(void) {
+void LCUpdaterTranslationCacheEvictFIFO(
+    NSMutableDictionary<NSString *, NSString *> *cache,
+    NSMutableArray<NSString *> *order,
+    NSUInteger limit) {
+    // Normalize order: keep known keys once, append unknown
+    // cache keys sorted so legacy files evict deterministically.
+    NSMutableArray<NSString *> *normalized = [NSMutableArray array];
+    NSMutableSet<NSString *> *seen = [NSMutableSet set];
+    for (id key in order ?: @[]) {
+        if ([key isKindOfClass:[NSString class]] && cache[key] &&
+            ![seen containsObject:key]) {
+            [seen addObject:key];
+            [normalized addObject:key];
+        }
+    }
+    for (NSString *key in [cache.allKeys
+             sortedArrayUsingSelector:@selector(compare:)]) {
+        if (![seen containsObject:key]) {
+            [normalized addObject:key];
+        }
+    }
+    while (cache.count > limit && normalized.count) {
+        NSString *oldest = normalized.firstObject;
+        [normalized removeObjectAtIndex:0];
+        [cache removeObjectForKey:oldest];
+    }
+    [order removeAllObjects];
+    [order addObjectsFromArray:normalized];
+}
+
+/// Cache file: {"entries": {...}, "order": [oldest...]}.
+/// Legacy plain-dictionary files load as entries with sorted-key
+/// order and are rewritten in the new shape on next store.
+static NSMutableDictionary<NSString *, NSString *> *LCLoadCacheLocked(
+    NSMutableArray<NSString *> **outOrder) {
     NSData *data = [NSData dataWithContentsOfURL:LCCacheFileURL()];
     id parsed = data ? [NSJSONSerialization JSONObjectWithData:data
                                                         options:0 error:nil] : nil;
     NSMutableDictionary<NSString *, NSString *> *cache =
         [NSMutableDictionary dictionary];
+    NSMutableArray<NSString *> *order = [NSMutableArray array];
     if ([parsed isKindOfClass:[NSDictionary class]]) {
+        NSDictionary *root = (NSDictionary *)parsed;
+        NSDictionary *entries =
+            [root[@"entries"] isKindOfClass:[NSDictionary class]] &&
+            [root[@"order"] isKindOfClass:[NSArray class]]
+                ? root[@"entries"] : root;
         // Keep string->string entries only; anything else in the
         // file (corruption, tampering) is dropped, never trusted.
-        for (id key in (NSDictionary *)parsed) {
-            id value = parsed[key];
+        for (id key in entries) {
+            id value = entries[key];
             if ([key isKindOfClass:[NSString class]] &&
                 [value isKindOfClass:[NSString class]]) {
                 cache[key] = value;
             }
         }
+        if (entries != root) {
+            for (id key in (NSArray *)root[@"order"]) {
+                if ([key isKindOfClass:[NSString class]] && cache[key] &&
+                    ![order containsObject:key]) {
+                    [order addObject:key];
+                }
+            }
+        }
+        for (NSString *key in [cache.allKeys
+                 sortedArrayUsingSelector:@selector(compare:)]) {
+            if (![order containsObject:key]) {
+                [order addObject:key];
+            }
+        }
+    }
+    if (outOrder) {
+        *outOrder = order;
     }
     return cache;
 }
 
-static void LCSaveCacheLocked(NSDictionary<NSString *, NSString *> *cache) {
-    NSData *data = [NSJSONSerialization dataWithJSONObject:cache
-                                                   options:0 error:nil];
+static void LCSaveCacheLocked(NSDictionary<NSString *, NSString *> *cache,
+                              NSArray<NSString *> *order) {
+    NSData *data = [NSJSONSerialization
+        dataWithJSONObject:@{@"entries": cache, @"order": order ?: @[]}
+                   options:0 error:nil];
     [data writeToURL:LCCacheFileURL() atomically:YES];
 }
 
@@ -812,7 +871,7 @@ NSString *LCUpdaterTranslationCached(NSString *text, NSString *targetLanguage) {
     NSString *key = LCUpdaterTranslationCacheKey(
         text, LCUpdaterTranslationProvider(), model, targetLanguage);
     [LCTranslationCacheLock() lock];
-    NSString *hit = LCTrimmed(LCLoadCacheLocked()[key]);
+    NSString *hit = LCTrimmed(LCLoadCacheLocked(nil)[key]);
     [LCTranslationCacheLock() unlock];
     return hit;
 }
@@ -833,13 +892,16 @@ static void LCStoreTranslation(NSString *text, NSString *targetLanguage,
                                NSString *provider, NSString *model,
                                NSString *translated) {
     [LCTranslationCacheLock() lock];
-    NSMutableDictionary *cache = LCLoadCacheLocked();
-    cache[LCUpdaterTranslationCacheKey(text, provider, model,
-                                       targetLanguage)] = translated;
-    while (cache.count > kCacheLimit) {
-        [cache removeObjectForKey:cache.allKeys.firstObject];
-    }
-    LCSaveCacheLocked(cache);
+    NSMutableArray<NSString *> *order = nil;
+    NSMutableDictionary *cache = LCLoadCacheLocked(&order);
+    NSString *key = LCUpdaterTranslationCacheKey(text, provider, model,
+                                                 targetLanguage);
+    // Re-storing refreshes FIFO position (newest).
+    [order removeObject:key];
+    [order addObject:key];
+    cache[key] = translated;
+    LCUpdaterTranslationCacheEvictFIFO(cache, order, kCacheLimit);
+    LCSaveCacheLocked(cache, order);
     [LCTranslationCacheLock() unlock];
 }
 
@@ -1031,7 +1093,7 @@ void LCUpdaterTranslateText(NSString *text, NSString *targetLanguage,
         return;
     }
     [LCTranslationCacheLock() lock];
-    NSString *cached = LCTrimmed(LCLoadCacheLocked()[
+    NSString *cached = LCTrimmed(LCLoadCacheLocked(nil)[
         LCUpdaterTranslationCacheKey(text, provider, model, targetLanguage)]);
     [LCTranslationCacheLock() unlock];
     if (cached) {

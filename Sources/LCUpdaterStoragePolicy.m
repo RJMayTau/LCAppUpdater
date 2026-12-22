@@ -300,3 +300,30 @@ int64_t LCUpdaterStorageGrandTotalBytes(
     }
     return total;
 }
+
+BOOL LCUpdaterFreeSpaceAllowsBytes(int64_t freeBytes, BOOL freeKnown,
+                                   int64_t neededBytes) {
+    if (!freeKnown || neededBytes <= 0) {
+        return YES;
+    }
+    return freeBytes >= neededBytes;
+}
+
+int64_t LCUpdaterFreeDiskBytesAtPath(NSString *path) {
+    if (!path.length) {
+        return -1;
+    }
+    NSFileManager *fm = [NSFileManager defaultManager];
+    NSString *probe = path;
+    while (probe.length > 1 && ![fm fileExistsAtPath:probe]) {
+        probe = probe.stringByDeletingLastPathComponent;
+    }
+    NSDictionary *attrs = [fm attributesOfFileSystemForPath:probe
+                                                      error:nil];
+    id freeSize = attrs[NSFileSystemFreeSize];
+    if (![freeSize isKindOfClass:[NSNumber class]]) {
+        return -1;
+    }
+    int64_t freeBytes = [(NSNumber *)freeSize longLongValue];
+    return freeBytes >= 0 ? freeBytes : -1;
+}
