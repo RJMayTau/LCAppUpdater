@@ -7774,6 +7774,7 @@ UIView *LCMakeAppSummaryHeader(CGFloat width,
                 return updated;
             };
         manageButton.configuration = manageConfig;
+        manageButton.titleLabel.lineBreakMode = NSLineBreakByTruncatingTail;
         manageButton.titleLabel.adjustsFontForContentSizeCategory = YES;
         manageButton.accessibilityLabel = LCLocalized(@"Manage");
         manageButton.accessibilityHint = LCLocalized(@"Open source linking, archives, and app options");
@@ -7833,9 +7834,15 @@ UIView *LCMakeAppSummaryHeader(CGFloat width,
     if (pills.count) {
         UIView *above = nil;
         for (UIButton *pill in pills) {
-            [pill setContentHuggingPriority:UILayoutPriorityRequired
+            // Hugging must yield to the equal-width constraint
+            // below (the narrower pill stretches to match), and
+            // compression must yield to the 180pt cap (a long
+            // "Update <version>" title truncates instead of
+            // breaking constraints); 999 still beats the title
+            // stack's compression, so the name wraps first.
+            [pill setContentHuggingPriority:UILayoutPriorityDefaultHigh
                                     forAxis:UILayoutConstraintAxisHorizontal];
-            [pill setContentCompressionResistancePriority:UILayoutPriorityRequired
+            [pill setContentCompressionResistancePriority:UILayoutPriorityRequired - 1
                                                  forAxis:UILayoutConstraintAxisHorizontal];
             [constraints addObjectsFromArray:@[
                 [pill.trailingAnchor constraintEqualToAnchor:card.trailingAnchor constant:-kCellMargin],

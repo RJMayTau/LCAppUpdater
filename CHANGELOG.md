@@ -6,6 +6,19 @@ Chinese, kept in the language they were originally written in.
 
 [English README](README.md) · [简体中文 README](README.zh-CN.md)
 
+## Unreleased
+
+- **Next** — EN: Detail header pills no longer fight their own
+  layout: required hugging/compression conflicted with the
+  equal-width constraint and the 180pt cap, so a long
+  "Update <version>" title (or large Dynamic Type) broke
+  constraints instead of truncating. Hugging now yields to
+  equal width and compression to the cap.
+- **Next**：详情头部 pill 不再与自身布局打架：Required 的
+  hugging/compression 与等宽约束、180pt 上限冲突，长
+  「更新 <版本号>」标题（或大字号）会破约束而不是截断；
+  现 hugging 让位于等宽、compression 让位于上限。
+
 ## 1.5.25-beta.38
 
 - **1.5.25-beta.38** — EN: A manually linked repository with no IPA in
