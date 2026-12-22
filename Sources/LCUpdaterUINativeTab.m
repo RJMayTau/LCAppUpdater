@@ -2266,7 +2266,14 @@ static void *LCUpdaterPluginTabsKVOContext =
                 _savedSourcesBadgeValue;
         }
         _sourcesBadgeItem = item;
-        _savedSourcesBadgeValue = item.badgeValue;
+        // A rebuilt item may already carry our badge
+        // (host propagated it); capturing it as the host's
+        // own would resurrect it on clear.
+        _savedSourcesBadgeValue =
+            _sourcesBadgeApplied &&
+                    [item.badgeValue isEqualToString:badge]
+                ? nil
+                : item.badgeValue;
     }
     if (item) {
         NSString *wanted = badge ?: _savedSourcesBadgeValue;
@@ -2289,13 +2296,24 @@ static void *LCUpdaterPluginTabsKVOContext =
             ? ((id (*)(id, SEL))objc_msgSend)(tab, badgeGetter)
             : nil;
         _savedSourcesTabBadgeValue =
-            [current isKindOfClass:[NSString class]]
+            [current isKindOfClass:[NSString class]] &&
+                    !(_sourcesBadgeApplied &&
+                      [current isEqualToString:badge])
                 ? current : nil;
     }
     if (tab && [tab respondsToSelector:badgeSetter]) {
-        ((void (*)(id, SEL, id))objc_msgSend)(
-            tab, badgeSetter,
-            badge ?: _savedSourcesTabBadgeValue);
+        // Guarded like the item write above: re-setting the
+        // same value every poll can notify SwiftUI into a
+        // tab rebuild that drops the badge until the next
+        // re-assert — visible flicker.
+        NSString *wanted = badge ?: _savedSourcesTabBadgeValue;
+        id current = [tab respondsToSelector:badgeGetter]
+            ? ((id (*)(id, SEL))objc_msgSend)(tab, badgeGetter)
+            : nil;
+        if (![current isEqual:wanted] && (current || wanted)) {
+            ((void (*)(id, SEL, id))objc_msgSend)(
+                tab, badgeSetter, wanted);
+        }
     }
     _sourcesBadgeApplied = item != nil || tab != nil;
 }
@@ -3428,6 +3446,17 @@ static void *LCUpdaterPluginTabsKVOContext =
                       NSNotFound;
         }
         if (!tweaksVisible) {
+            // Badge backstop, same reasoning: a host rebuild
+            // (foreground return, tab switch) recreates the
+            // Sources item/tab without our badge, and the
+            // rebuild lands after DidBecomeActive's sync, so
+            // without this the badge stays gone until the
+            // 1Hz full sync — up to a second of flicker.
+            // applySourcesOverlayBadge is a no-op write when
+            // the badge already matches.
+            if (_lastBadgeTotal > 0) {
+                [self applySourcesOverlayBadge];
+            }
             return;
         }
     }
