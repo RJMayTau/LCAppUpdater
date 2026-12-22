@@ -15,7 +15,9 @@ concurrency:
 jobs:
   build:
     name: Compile iOS arm64 dylib
-    runs-on: macos-15
+    # Jia fork: Intel runner avoids the arm64 macOS queue; build.sh
+    # still cross-compiles the arm64 iOS dylib.
+    runs-on: macos-15-intel
     timeout-minutes: 20
     steps:
       - name: Checkout
