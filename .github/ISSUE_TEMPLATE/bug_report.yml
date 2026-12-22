@@ -14,7 +14,7 @@ body:
     attributes:
       label: LCAppUpdater version
       description: Exact version, including any beta suffix（请填写完整版本号，包括 beta 后缀）.
-      placeholder: "e.g. 2.0 or 2.1-beta.1"
+      placeholder: "e.g. 2.0.1 or 2.1-beta.1"
     validations:
       required: true
 
