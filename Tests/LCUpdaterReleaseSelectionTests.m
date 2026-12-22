@@ -246,7 +246,7 @@ int main(void) {
     // A04: malformed prerelease reads as prerelease, never stable.
     NSArray *malformedPre = @[@{@"tag_name": @"2.0.0", @"draft": @NO,
         @"prerelease": @[], @"assets": @[@{@"name": @"T.dylib"}]}];
-    failures += LCUpdaterSelectReleaseForDylib(malformedPre, nil, nil)
+    failures += LCUpdaterSelectReleaseForDylib(malformedPre, nil, nil, YES)
                     .isPrerelease
         ? LCPass(@"A04 malformed prerelease not stable")
         : LCFail(@"A04 malformed prerelease not stable");
