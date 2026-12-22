@@ -24,6 +24,11 @@
 static NSString *const kPendingInstallQueueKey =
     @"LCAppUpdaterPendingInstallQueue";
 static BOOL LCUpdaterUpdateAllRunning = NO;
+// Strong holder for the recursive batch-download block while a
+// batch runs (guarded by LCUpdaterUpdateAllRunning); cleared
+// when the download phase finishes. Referencing this instead
+// of capturing the block itself avoids a retain cycle.
+static void (^LCUpdaterUpdateAllDownloadNext)(NSUInteger);
 
 #pragma mark - Plan
 
@@ -533,6 +538,13 @@ void LCUpdaterStartUpdateAll(
             }
             downloadsFinished = YES;
             LCUpdaterUpdateAllRunning = NO;
+            void (^finishedNext)(NSUInteger) =
+                LCUpdaterUpdateAllDownloadNext;
+            dispatch_async(dispatch_get_main_queue(), ^{
+                if (LCUpdaterUpdateAllDownloadNext == finishedNext) {
+                    LCUpdaterUpdateAllDownloadNext = nil;
+                }
+            });
             // Enqueue ready entries, replacing any older queued
             // entry for the same app.
             NSMutableArray<NSDictionary *> *queue =
@@ -643,7 +655,7 @@ void LCUpdaterStartUpdateAll(
                     @"name": match.installed.displayName ?: @"",
                     @"message": LCLocalized(
                         @"No downloadable update.")}];
-                downloadNext(index + 1);
+                LCUpdaterUpdateAllDownloadNext(index + 1);
                 return;
             }
             attempted++;
@@ -677,19 +689,20 @@ void LCUpdaterStartUpdateAll(
                     [ready addObject:stored];
                     LCUpdaterPinPendingPath(
                         LCSafeString(stored[@"localPath"]));
-                    downloadNext(index + 1);
+                    LCUpdaterUpdateAllDownloadNext(index + 1);
                 },
                 ^(NSString *message) {
                     [failures addObject:@{
                         @"name": match.installed.displayName ?: @"",
                         @"message": message ?: @""}];
-                    downloadNext(index + 1);
+                    LCUpdaterUpdateAllDownloadNext(index + 1);
                 },
                 ^{
                     cancelled = YES;
                     finishDownloads();
                 });
         };
+        LCUpdaterUpdateAllDownloadNext = downloadNext;
         downloadNext(0);
     }];
     [alert addAction:confirm];
