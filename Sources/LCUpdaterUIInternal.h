@@ -214,6 +214,9 @@ NSString * _Nullable LCFormatDate(NSDate * _Nullable date);
 NSString * _Nullable LCFormatDateTime(NSDate * _Nullable date);
 NSString * _Nullable LCFormatSize(NSNumber * _Nullable size);
 UIButton *LCMakePillButton(NSString *title, LCPillStyle style);
+UIButton *LCMakeSizedPill(NSString *title, LCPillStyle style, CGFloat width, CGFloat height, CGFloat radius);
+UIButton *LCMakeCTAButton(NSString *title);
+void LCStyleTypeBadge(UILabel *badge, BOOL github);
 UIButton *LCMakeAdaptivePillButton(NSString *title, LCPillStyle style);
 /// Header cards sit at a 20pt inset; insetGrouped sections default
 /// to 16 and look wider than the card above them. Narrow the

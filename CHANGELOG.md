@@ -8,6 +8,11 @@ Chinese, kept in the language they were originally written in.
 
 ## Unreleased
 
+- **Next** — EN: Structural debt batch 7. Row/grid cells,
+  recommended sources and empty-state cell split from
+  LCUpdaterUI.m into LCUpdaterUICells.m (855 lines, pure
+  move; implementation list verified identical).
+
 - **Next** — EN: Structural debt batch 6 (tests). Host
   tests for the typed-storage contract (wrong-class reads,
   non-plist/cyclic write drops) and streaming file SHA-256
