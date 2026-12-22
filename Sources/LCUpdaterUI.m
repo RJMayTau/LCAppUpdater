@@ -2017,9 +2017,9 @@ BOOL LCUpdaterNotesLineIsBareLabel(NSString *trimmed) {
 // the fixed column keeps rows aligned and matches the settled design.
 const CGFloat kActionPillWidth = 68.0;
 const CGFloat kActionPillHeight = 30.0;
-static const CGFloat kActionPillRadius = 15.0;
-static const CGFloat kTypeBadgeWidth = 54.0;
-static const CGFloat kTypeBadgeHeight = 20.0;
+const CGFloat kActionPillRadius = 15.0;
+const CGFloat kTypeBadgeWidth = 54.0;
+const CGFloat kTypeBadgeHeight = 20.0;
 const CGFloat kCurrentBadgeWidth = 40.0;
 const CGFloat kCurrentBadgeHeight = 20.0;
 const CGFloat kAppIconSize = 48.0;
@@ -2027,7 +2027,7 @@ const CGFloat kCellMargin = 16.0;
 const CGFloat kCellPaddingY = 12.0;
 // 1.5.0: tighter vertical padding for app rows (LCUpdaterAppCell only);
 // other cells keep kCellPaddingY.
-static const CGFloat kAppCellPaddingY = 10.0;
+const CGFloat kAppCellPaddingY = 10.0;
 const CGFloat kIconTextGap = 12.0;
 const CGFloat kTextButtonGap = 10.0;
 NSString * const LCUpdaterSnapshotDidRefreshNotification = @"LCUpdaterSnapshotDidRefresh";
@@ -2512,8 +2512,6 @@ NSAttributedString *LCDescriptionAttributedString(NSString *description) {
     return LCNotesAttributedStringUncached(description, NO);
 }
 
-@interface LCUpdaterActionButton : UIButton
-@end
 @implementation LCUpdaterActionButton
 - (void)setHighlighted:(BOOL)highlighted {
     [super setHighlighted:highlighted];
@@ -3694,7 +3692,7 @@ LCUpdaterPresentDownloadProgressAlert(UIViewController *host,
 /// the confirm dialog; `bundleIdentifier` keys the archive index.
 /// `toVersion` is display text only — archive names and lookups use the
 /// clean version (N4), never displayVersion.
-static void LCUpdaterDownloadThenInstall(UIViewController *host,
+void LCUpdaterDownloadThenInstall(UIViewController *host,
                                          NSString *appName,
                                          NSString *fromVersion,
                                          NSString *toVersion,
@@ -3927,7 +3925,7 @@ static LCUpdaterFallbackCandidate *LCUpdaterNextFallbackCandidate(
 static void LCUpdaterDownloadThenInstallAttempt(
     UIViewController *host, LCUpdaterDownloadFallbackState *state);
 
-static void LCUpdaterDownloadThenInstallWithOptions(UIViewController *host,
+void LCUpdaterDownloadThenInstallWithOptions(UIViewController *host,
                                                     NSString *appName,
                                                     NSString *fromVersion,
                                                     NSString *toVersion,

@@ -810,7 +810,7 @@ NSString *LCUpdaterBackupStatusText(
 // chips, size/date meta, backup status, notes excerpt. Nothing
 // installs without this tap; the handoff itself is unchanged.
 // onCancel releases the prepared pre-update backup protection.
-static void LCUpdaterConfirmInstallQueued(UIViewController *host, BOOL queued,
+void LCUpdaterConfirmInstallQueued(UIViewController *host, BOOL queued,
                                     NSString *appName,
                                     NSString *fromVersion,
                                     NSString *toVersion,
@@ -1030,30 +1030,6 @@ void LCUpdaterConfirmInstall(UIViewController *host,
         installedBuild, nil, onConfirm, onCancel);
 }
 
-static void LCUpdaterDownloadThenInstall(UIViewController *host,
-                                         NSString *appName,
-                                         NSString *fromVersion,
-                                         NSString *toVersion,
-                                         LCSourceVersion *version,
-                                         NSString *bundleIdentifier,
-                                         NSString *confirmTitle);
-static void LCUpdaterDownloadThenInstallWithOptions(
-    UIViewController *host, NSString *appName, NSString *fromVersion,
-    NSString *toVersion, LCSourceVersion *version,
-    NSString *bundleIdentifier, NSString *confirmTitle,
-    LCUpdaterSourceDisplayIdentity *sourceIdentity,
-    NSURL * _Nullable iconURL, UIImage * _Nullable iconImage,
-    BOOL requiresConfirmation);
-void LCUpdaterDownloadThenInstallWithSourceIdentity(
-    UIViewController *host,
-    NSString *appName,
-    NSString *fromVersion,
-    NSString *toVersion,
-    LCSourceVersion *version,
-    NSString *bundleIdentifier,
-    NSString *confirmTitle,
-    LCUpdaterSourceDisplayIdentity * _Nullable sourceIdentity,
-    NSURL * _Nullable iconURL, UIImage * _Nullable iconImage);
 
 // 1.5.17: download-then-install. Every install entry point (Updates row,
 // Versions page, Installed Manage) goes through here instead of handing
@@ -1081,7 +1057,7 @@ static NSString *LCUpdaterArchiveVersionForSourceVersion(LCSourceVersion *versio
     return version.version ?: @"";
 }
 
-static LCUpdaterAppDownloadRequest *LCUpdaterDownloadRequestForVersion(NSString *appName,
+LCUpdaterAppDownloadRequest *LCUpdaterDownloadRequestForVersion(NSString *appName,
                                                                        NSString *bundleIdentifier,
                                                                        LCSourceVersion *version) {
     if (!version.downloadURL) { return nil; }

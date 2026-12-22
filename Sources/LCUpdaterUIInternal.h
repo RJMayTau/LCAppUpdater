@@ -95,6 +95,14 @@ void LCUpdaterInstallSelectionGuardForHostClass(Class _Nonnull hostClass);
 @end
 extern const CGFloat kActionPillWidth;
 extern const CGFloat kActionPillHeight;
+extern const CGFloat kActionPillRadius;
+extern const CGFloat kTypeBadgeWidth;
+extern const CGFloat kTypeBadgeHeight;
+extern const CGFloat kAppCellPaddingY;
+/// Pill button with press feedback + expanded hit area
+/// (implemented in LCUpdaterUI.m).
+@interface LCUpdaterActionButton : UIButton
+@end
 extern const CGFloat kCurrentBadgeWidth;
 extern const CGFloat kCurrentBadgeHeight;
 @interface LCUpdaterCardAction : NSObject
@@ -592,6 +600,51 @@ NSNumber * _Nullable LCUpdaterDisplaySizeForVersion(
     LCSourceVersion * _Nullable version,
     NSString * _Nullable bundleIdentifier,
     NSArray<LCUpdaterArchivedIPA *> * _Nullable archives);
+void LCUpdaterDownloadThenInstall(
+    UIViewController * _Nonnull host,
+    NSString * _Nullable appName,
+    NSString * _Nullable fromVersion,
+    NSString * _Nullable toVersion,
+    LCSourceVersion * _Nonnull version,
+    NSString * _Nullable bundleIdentifier,
+    NSString * _Nullable confirmTitle);
+void LCUpdaterDownloadThenInstallWithOptions(
+    UIViewController * _Nonnull host,
+    NSString * _Nullable appName,
+    NSString * _Nullable fromVersion,
+    NSString * _Nullable toVersion,
+    LCSourceVersion * _Nonnull version,
+    NSString * _Nullable bundleIdentifier,
+    NSString * _Nullable confirmTitle,
+    LCUpdaterSourceDisplayIdentity * _Nullable sourceIdentity,
+    NSURL * _Nullable iconURL, UIImage * _Nullable iconImage,
+    BOOL requiresConfirmation);
+void LCUpdaterConfirmInstallQueued(
+    UIViewController * _Nonnull host, BOOL queued,
+    NSString * _Nullable appName,
+    NSString * _Nullable fromVersion,
+    NSString * _Nullable toVersion,
+    LCSourceVersion * _Nullable version,
+    LCUpdaterSourceDisplayIdentity * _Nullable sourceIdentity,
+    NSString * _Nullable confirmTitle,
+    NSURL * _Nullable iconURL,
+    UIImage * _Nullable iconImage,
+    NSString * _Nullable ipaPath,
+    NSString * _Nullable expectedBundleIdentifier,
+    NSString * _Nullable backupStatus,
+    BOOL backupStatusWarning,
+    NSString * _Nullable declaredVersion,
+    NSString * _Nullable declaredBuild,
+    NSNumber * _Nullable declaredSize,
+    BOOL strictIdentity,
+    NSString * _Nullable installedBuild,
+    NSString * _Nullable footnote,
+    void (^ _Nonnull onConfirm)(NSString * _Nullable actualBundleIdentifier),
+    void (^ _Nullable onCancel)(void));
+LCUpdaterAppDownloadRequest * _Nullable LCUpdaterDownloadRequestForVersion(
+    NSString * _Nullable appName,
+    NSString * _Nullable bundleIdentifier,
+    LCSourceVersion * _Nonnull version);
 void LCUpdaterDownloadThenInstallWithSourceIdentity(
     UIViewController * _Nonnull host,
     NSString * _Nonnull appName,

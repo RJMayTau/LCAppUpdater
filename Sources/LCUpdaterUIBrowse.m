@@ -251,8 +251,16 @@ static NSArray<NSString *> *LCUpdaterBrowseEntryKeys(
             LCSymbolBarItem(@"plus", LCLocalized(@"Add"), self, @selector(addSource))
         ];
     }
-    LCUpdaterInstallSearch(self, nativeEmbedded, &_search,
-                           &_embeddedSearchBar, &_searchBar);
+    // Local temps: out-params are __autoreleasing, ivars are
+    // __strong; passing &_search directly is an ARC error.
+    UISearchController *search = nil;
+    UISearchBar *embeddedSearchBar = nil;
+    UISearchBar *searchBar = nil;
+    LCUpdaterInstallSearch(self, nativeEmbedded, &search,
+                           &embeddedSearchBar, &searchBar);
+    _search = search;
+    _embeddedSearchBar = embeddedSearchBar;
+    _searchBar = searchBar;
     // Search bar and inline title stay fixed: the native large-title/
     // search collapse (hidesSearchBarWhenScrolling + content scroll
     // view) reappeared over content on pull-down refresh, ghosting
@@ -274,8 +282,12 @@ static NSArray<NSString *> *LCUpdaterBrowseEntryKeys(
     _headerContainer = [[UIView alloc] init];
     _headerContainer.translatesAutoresizingMaskIntoConstraints = NO;
 
-    _pillScrollView = LCUpdaterMakePillScrollView(YES, &_pillStack,
-                                                  &_pillScrollHeight);
+    UIStackView *pillStack = nil;
+    NSLayoutConstraint *pillScrollHeight = nil;
+    _pillScrollView = LCUpdaterMakePillScrollView(YES, &pillStack,
+                                                  &pillScrollHeight);
+    _pillStack = pillStack;
+    _pillScrollHeight = pillScrollHeight;
     _allPillButton = [self pillButtonWithKey:nil];
 
     _errorLabel = [[UILabel alloc] init];

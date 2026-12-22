@@ -108,6 +108,18 @@ NSArray<LCUpdaterInstalledAppMarker *> *LCUpdaterInstalledAppMarkers(
 @property (nonatomic, strong, nullable) NSURL *probeFinalURL;
 @end
 
+/// Read-only view of the class-extension state in
+/// LCUpdaterAppDownloads.m that the Prune category reads.
+/// Readwrite redeclaration stays in that extension, which
+/// also drives ivar synthesis.
+@interface LCUpdaterAppDownload (PruneInternal)
+@property (nonatomic, copy, readonly, nullable) NSString *resumeFileName;
+@property (nonatomic, copy, readonly, nullable) NSString *verifiedArchivePath;
+@property (nonatomic, copy, readonly, nullable) NSString *stagedPath;
+@property (nonatomic, assign, readonly) BOOL verifying;
+@property (nonatomic, assign, readonly) BOOL pausing;
+@end
+
 @interface LCUpdaterAppDownloadManager () <NSURLSessionDownloadDelegate, NSURLSessionDataDelegate>
 @property (nonatomic, strong) NSURLSession *session;
 @property (nonatomic, strong) dispatch_queue_t queue;
