@@ -669,7 +669,49 @@ NSDictionary *LCUpdaterSanitizedAppBindings(NSDictionary *bindings) {
                 (NSString *)key) stringByTrimmingCharactersInSet:
                     [NSCharacterSet whitespaceAndNewlineCharacterSet]]
                 .lowercaseString;
-            out[bundleKey] = sanitized;
+            if (bundleKey.length) {
+                out[bundleKey] = sanitized;
+            }
+        }
+    }
+    if (out.count > 1000) {
+        // Write cap, one sort (never a rescan per
+        // eviction): manual bindings outrank auto ones
+        // (a manual Link carries no boundAt, so ranking
+        // by boundAt alone evicted explicit user links
+        // first), then most recently bound (boundAt,
+        // missing = oldest), key order breaking ties so
+        // the kept set is deterministic.
+        NSArray<NSString *> *ranked =
+            [out.allKeys sortedArrayUsingComparator:
+                ^NSComparisonResult(NSString *a, NSString *b) {
+                    BOOL autoA = LCUpdaterPersistedBoolIsTrue(
+                        out[a][@"auto"]);
+                    BOOL autoB = LCUpdaterPersistedBoolIsTrue(
+                        out[b][@"auto"]);
+                    if (autoA != autoB) {
+                        return autoA ? NSOrderedDescending
+                                     : NSOrderedAscending;
+                    }
+                    id atA = out[a][@"boundAt"];
+                    id atB = out[b][@"boundAt"];
+                    NSTimeInterval timeA =
+                        [atA isKindOfClass:[NSNumber class]]
+                            ? [(NSNumber *)atA doubleValue] : 0;
+                    NSTimeInterval timeB =
+                        [atB isKindOfClass:[NSNumber class]]
+                            ? [(NSNumber *)atB doubleValue] : 0;
+                    if (timeA != timeB) {
+                        return timeA > timeB
+                            ? NSOrderedAscending
+                            : NSOrderedDescending;
+                    }
+                    return [a compare:b];
+                }];
+        for (NSString *key in
+             [ranked subarrayWithRange:
+                 NSMakeRange(1000, ranked.count - 1000)]) {
+            [out removeObjectForKey:key];
         }
     }
     return out;

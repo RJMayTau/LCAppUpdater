@@ -14,4 +14,13 @@ NS_ASSUME_NONNULL_BEGIN
 FOUNDATION_EXPORT NSString * _Nullable
 LCSHA256HexOfFileAtPath(NSString * _Nullable path);
 
+/// As above, hashing an already-open descriptor from offset
+/// 0 (the descriptor is rewound first and left at EOF; the
+/// caller keeps ownership). Lets a commit hash the exact
+/// inode it later renames, instead of hashing by path and
+/// renaming whatever the path names by then. Same
+/// stability rule: size/mtime must not move while reading.
+FOUNDATION_EXPORT NSString * _Nullable
+LCSHA256HexOfFileDescriptor(int fd);
+
 NS_ASSUME_NONNULL_END

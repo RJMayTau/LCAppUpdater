@@ -2096,10 +2096,23 @@ void LCUpdaterPushChoiceWhenFree(UIViewController *host,
 
 - (void)restoreConfigFromURL:(NSURL *)url {
     BOOL accessing = [url startAccessingSecurityScopedResource];
-    NSData *data = [NSData dataWithContentsOfURL:url];
+    // Reject oversized backups whole, before reading one
+    // into memory: a picked file must not force an
+    // unbounded read/parse/sanitize/defaults write. The
+    // byte cap is checked on the file size first, then
+    // again with the parsed collections below
+    // (LCUpdaterConfigBackupExceedsCaps).
+    NSNumber *fileSize = nil;
+    [url getResourceValue:&fileSize
+                   forKey:NSURLFileSizeKey error:nil];
+    BOOL oversized = fileSize &&
+        LCUpdaterConfigBackupExceedsCaps(
+            fileSize.unsignedLongLongValue, nil);
+    NSData *data = oversized
+        ? nil : [NSData dataWithContentsOfURL:url];
     if (accessing) { [url stopAccessingSecurityScopedResource]; }
     if (!data) {
-        [self showConfigBackupAlertWithTitle:LCLocalized(@"Restore Failed") message:LCLocalized(@"Could not read the backup file.") success:NO];
+        [self showConfigBackupAlertWithTitle:LCLocalized(@"Restore Failed") message:LCLocalized(oversized ? @"Not a valid LCAppUpdater backup file" : @"Could not read the backup file.") success:NO];
         return;
     }
     NSError *error = nil;
@@ -2112,7 +2125,8 @@ void LCUpdaterPushChoiceWhenFree(UIViewController *host,
         // preferences dictionary is accepted.
         prefs = [inner isKindOfClass:[NSDictionary class]] ? inner : doc;
     }
-    if (!prefs) {
+    if (!prefs ||
+        LCUpdaterConfigBackupExceedsCaps(data.length, prefs)) {
         [self showConfigBackupAlertWithTitle:LCLocalized(@"Restore Failed") message:LCLocalized(@"Not a valid LCAppUpdater backup file") success:NO];
         return;
     }

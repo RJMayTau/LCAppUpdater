@@ -326,25 +326,46 @@ static void LCUpdaterCollectInstalledMarkersAtRoot(
             close(bundleFd);
             continue;
         }
-        struct stat lcFileStat;
-        memset(&lcFileStat, 0, sizeof(lcFileStat));
-        NSDictionary *lcInfo = LCUpdaterReadPlistAtDirectoryFD(bundleFd, @"LCAppInfo.plist", &lcFileStat);
-        NSDictionary *info = LCUpdaterReadPlistAtDirectoryFD(bundleFd, @"Info.plist", NULL);
-        if (!lcInfo || !info) {
-            close(bundleFd);
-            continue;
-        }
+        // Cost gates before any plist read/parse: reconcile
+        // rescans every installed bundle on its throttle
+        // interval, and reading+parsing both plists of
+        // every bundle first made each scan O(all apps x
+        // plist size). fstatat the LCAppInfo mtime first
+        // (the modifiedAfter gate needs nothing else),
+        // then LCAppInfo alone (installationDate gate),
+        // and only then Info.plist for bundles still in
+        // play. Same verdicts, in the same order of
+        // evidence: a bundle failing any gate was skipped
+        // before too.
         if (modifiedAfter) {
-            NSTimeInterval modifiedSeconds = (NSTimeInterval)lcFileStat.st_mtimespec.tv_sec +
-                (NSTimeInterval)lcFileStat.st_mtimespec.tv_nsec / 1000000000.0;
-            NSDate *modified = [NSDate dateWithTimeIntervalSince1970:modifiedSeconds];
-            if (modified && [modified compare:modifiedAfter] == NSOrderedAscending) {
+            struct stat lcStat;
+            memset(&lcStat, 0, sizeof(lcStat));
+            if (fstatat(bundleFd, "LCAppInfo.plist", &lcStat,
+                        AT_SYMLINK_NOFOLLOW) != 0 ||
+                !S_ISREG(lcStat.st_mode)) {
+                close(bundleFd);
+                continue;
+            }
+            NSTimeInterval modifiedSeconds = (NSTimeInterval)lcStat.st_mtimespec.tv_sec +
+                (NSTimeInterval)lcStat.st_mtimespec.tv_nsec / 1000000000.0;
+            if (modifiedSeconds <
+                modifiedAfter.timeIntervalSince1970) {
                 close(bundleFd);
                 continue;
             }
         }
+        NSDictionary *lcInfo = LCUpdaterReadPlistAtDirectoryFD(bundleFd, @"LCAppInfo.plist", NULL);
+        if (!lcInfo) {
+            close(bundleFd);
+            continue;
+        }
         NSDate *installed = LCSafeDate(lcInfo[@"installationDate"]);
         if (!installed) {
+            close(bundleFd);
+            continue;
+        }
+        NSDictionary *info = LCUpdaterReadPlistAtDirectoryFD(bundleFd, @"Info.plist", NULL);
+        if (!info) {
             close(bundleFd);
             continue;
         }

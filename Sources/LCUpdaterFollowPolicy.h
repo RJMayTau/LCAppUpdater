@@ -227,6 +227,24 @@ BOOL LCUpdaterSingleSourceMergeCanPublish(
     NSUInteger generationAtCapture,
     NSUInteger currentGeneration);
 
+/// Whether a full/cache-only refresh build may publish over
+/// the snapshot that was current when the build started.
+/// The base identity AND the publish sequence must both be
+/// unchanged (a single-source merge publishing during the
+/// build advances the sequence and replaces the base; the
+/// full build's per-source data may predate that merge, so
+/// publishing would overwrite the newer source state), and
+/// the state generation must not have moved. The caller
+/// checks and assigns atomically (main queue +
+/// persist lock, like the single-source merge) and
+/// rebuilds once instead of publishing when this fails.
+BOOL LCUpdaterFullRefreshCanPublish(
+    BOOL latestSnapshotIsBase,
+    NSUInteger basePublishSequence,
+    NSUInteger currentPublishSequence,
+    NSUInteger buildGeneration,
+    NSUInteger currentGeneration);
+
 /// Cache policy for source-payload fetches (JSON source and
 /// its ysign refetch, GitHub Releases): always
 /// NSURLRequestReloadIgnoringLocalCacheData. Provenance

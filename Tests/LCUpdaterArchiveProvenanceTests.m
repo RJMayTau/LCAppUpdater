@@ -1155,6 +1155,94 @@ int main(void) {
                     @"https://example.com/a.ipa?x=~")],
         @"canonical URL percent-encoding equivalence");
 
+    // Binding write cap: manual bindings outrank auto
+    // ones (manual carries no boundAt), newest auto next.
+    {
+        NSMutableDictionary *many =
+            [NSMutableDictionary dictionary];
+        for (NSUInteger i = 0; i < 1005; i++) {
+            many[[NSString stringWithFormat:
+                @"com.example.auto%04lu", (unsigned long)i]] =
+                @{@"kind": @"github", @"repo": @"o/r",
+                  @"auto": @YES, @"boundAt": @(1000 + i)};
+        }
+        many[@"com.example.manual"] =
+            @{@"kind": @"github", @"repo": @"o/r"};
+        NSDictionary *capped =
+            LCUpdaterSanitizedAppBindings(many);
+        failures += LCCheck(
+            capped.count == 1000 &&
+                capped[@"com.example.manual"] &&
+                capped[@"com.example.auto1004"] &&
+                !capped[@"com.example.auto0000"],
+            @"binding cap keeps manual then newest auto");
+    }
+    // Commit refuses a planted symlink at the destination
+    // slot and leaves it untouched.
+    {
+        LCUpdaterArchiveIdentity *identity =
+            LCIdentity(@"Symlink", @"com.example.symlink",
+                       @"1.0", @"https://alpha.example/apps.json",
+                       @"https://cdn.example/symlink.ipa",
+                       @"https");
+        NSString *slotPath = [archiveDir
+            stringByAppendingPathComponent:identity.slotFileName];
+        NSString *targetPath = [archiveDir
+            stringByAppendingPathComponent:@"symlink-target"];
+        LCWriteData(targetPath, @"TARGET");
+        [[NSFileManager defaultManager]
+            createSymbolicLinkAtPath:slotPath
+                 withDestinationPath:targetPath error:nil];
+        NSString *staged = [archiveDir
+            stringByAppendingPathComponent:@"symlink.part"];
+        LCWriteData(staged, @"STAGED");
+        NSError *symlinkError = nil;
+        failures += LCCheck(
+            ![store commitStagedFileAtPath:staged
+                                  identity:identity
+                              declaredSize:nil
+                            declaredSHA256:nil
+                                  finalURL:nil
+                                     error:&symlinkError] &&
+                [LCReadText(targetPath)
+                    isEqualToString:@"TARGET"] &&
+                [LCReadText(staged)
+                    isEqualToString:@"STAGED"],
+            @"commit refuses planted symlink destination");
+        [[NSFileManager defaultManager]
+            removeItemAtPath:slotPath error:nil];
+        // Same commit succeeds once the slot is clear, and
+        // the published file is the staged bytes.
+        NSURL *committedURL = nil;
+        failures += LCCheck(
+            [store commitStagedFileAtPath:staged
+                                 identity:identity
+                             declaredSize:nil
+                           declaredSHA256:nil
+                                 finalURL:&committedURL
+                                    error:nil] &&
+                [LCReadText(committedURL.path)
+                    isEqualToString:@"STAGED"],
+            @"commit publishes staged bytes after slot clears");
+    }
+    // Archive index write cap keeps the newest 2000.
+    {
+        NSMutableArray *seed = [NSMutableArray array];
+        for (NSUInteger i = 0; i < 2005; i++) {
+            [seed addObject:@{
+                @"file": [NSString stringWithFormat:
+                    @"cap%04lu.ipa", (unsigned long)i]}];
+        }
+        [storage setObject:seed forKey:indexKey];
+        [store putIndexEntry:@{@"file": @"cap2005.ipa"}];
+        NSArray *entries = [store indexEntries];
+        failures += LCCheck(
+            entries.count == 2000 &&
+                [entries.lastObject[@"file"]
+                    isEqualToString:@"cap2005.ipa"],
+            @"archive index capped at newest 2000");
+    }
+
     [[NSFileManager defaultManager] removeItemAtPath:archiveDir error:nil];
     [[NSFileManager defaultManager] removeItemAtPath:outsidePath error:nil];
     return failures == 0 ? 0 : 1;

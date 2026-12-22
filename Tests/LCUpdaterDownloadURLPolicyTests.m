@@ -214,5 +214,47 @@ int main(void) {
     failures += LCCheck(!LCUpdaterURLCarriesCredentials(nil),
                         @"missing URL carries no credentials");
 
+    // Redirect base: final response URL wins, credentials
+    // stripped; unusable response falls back to the
+    // configured URL, likewise stripped.
+    failures += LCCheck(
+        [LCUpdaterSourceRedirectBaseURL(
+             [NSURL URLWithString:
+                 @"https://cdn.example/new/apps.json?token=secret#x"],
+             [NSURL URLWithString:
+                 @"https://old.example/apps.json"])
+            .absoluteString
+            isEqualToString:@"https://cdn.example/new/apps.json"],
+        @"redirect base is final URL without credentials");
+    failures += LCCheck(
+        [LCUpdaterSourceRedirectBaseURL(
+             [NSURL URLWithString:@"ftp://cdn.example/apps.json"],
+             [NSURL URLWithString:
+                 @"https://user:pass@old.example/apps.json?udid=1"])
+            .absoluteString
+            isEqualToString:@"https://old.example/apps.json"],
+        @"redirect base falls back stripped configured URL");
+    failures += LCCheck(
+        LCUpdaterSourceRedirectBaseURL(nil, nil) == nil,
+        @"redirect base nil without usable URLs");
+    // Relative download resolves under the redirect base.
+    failures += LCCheck(
+        LCUpdaterEvaluateRawArchiveDownloadURL(
+            @"app.ipa",
+            LCUpdaterSourceRedirectBaseURL(
+                [NSURL URLWithString:
+                    @"https://cdn.example/new/apps.json"],
+                [NSURL URLWithString:
+                    @"https://old.example/apps.json"]),
+            NO).resolvedURL.absoluteString
+            .length &&
+        [LCUpdaterEvaluateRawArchiveDownloadURL(
+             @"app.ipa",
+             [NSURL URLWithString:
+                 @"https://cdn.example/new/apps.json"],
+             NO).resolvedURL.absoluteString
+            isEqualToString:@"https://cdn.example/new/app.ipa"],
+        @"relative download resolves under redirect base");
+
     return failures == 0 ? 0 : 1;
 }

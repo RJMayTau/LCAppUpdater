@@ -965,6 +965,21 @@ LCUpdaterMergedIgnoredApps(NSDictionary *current, NSDictionary *legacy) {
         NSString *name = LCBatchIgnoredAppName(entry);
         merged[bundleID] = name.length ? @{@"appName": name} : @{};
     }
+    if (merged.count > 1000) {
+        // Write cap (deterministic: sorted keys keep the
+        // first 1000; entries carry no timestamp to rank
+        // by). Current entries already won over legacy
+        // above, so truncation never resurrects a legacy
+        // spelling over a current one for a kept key.
+        NSArray<NSString *> *ranked =
+            [merged.allKeys sortedArrayUsingSelector:
+                @selector(compare:)];
+        for (NSString *key in
+             [ranked subarrayWithRange:
+                 NSMakeRange(1000, ranked.count - 1000)]) {
+            [merged removeObjectForKey:key];
+        }
+    }
     return merged;
 }
 

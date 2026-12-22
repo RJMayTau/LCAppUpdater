@@ -127,6 +127,14 @@ LCUpdaterSanitizedFollowedApps(id raw) {
             sanitized[key] = [merged copy];
             continue;
         }
+        if (sanitized.count >= 1000) {
+            // Write cap: a restored/corrupted store cannot
+            // grow defaults without bound. Keys are visited
+            // in sorted order, so the kept set is
+            // deterministic; case-variant merges above still
+            // apply to kept entries.
+            continue;
+        }
         NSMutableDictionary *clean =
             [NSMutableDictionary dictionary];
         if (name) {
@@ -231,6 +239,11 @@ LCUpdaterSanitizedFollowBaselines(id raw) {
             : @{@"version": version};
         NSMutableArray<NSDictionary *> *entries = grouped[key];
         if (!entries) {
+            if (grouped.count >= 1000) {
+                // Write cap, deterministic by the sorted
+                // raw-key visit order (see followed apps).
+                continue;
+            }
             entries = [NSMutableArray array];
             grouped[key] = entries;
         }
@@ -516,6 +529,17 @@ BOOL LCUpdaterSingleSourceMergeCanPublish(
     return latestSnapshotIsBase &&
         baseGeneration == generationAtCapture &&
         generationAtCapture == currentGeneration;
+}
+
+BOOL LCUpdaterFullRefreshCanPublish(
+    BOOL latestSnapshotIsBase,
+    NSUInteger basePublishSequence,
+    NSUInteger currentPublishSequence,
+    NSUInteger buildGeneration,
+    NSUInteger currentGeneration) {
+    return latestSnapshotIsBase &&
+        basePublishSequence == currentPublishSequence &&
+        buildGeneration == currentGeneration;
 }
 
 NSURLRequestCachePolicy LCUpdaterSourcePayloadCachePolicy(void) {

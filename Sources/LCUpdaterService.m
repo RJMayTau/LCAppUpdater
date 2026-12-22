@@ -37,6 +37,16 @@ typedef NS_ENUM(NSInteger, LCUpdaterRefreshMode) {
 - (NSArray<LCSourceApp *> *)appsFromCachedJSONSourceData:(NSData *)data
                                                      url:(NSURL *)url
                                                   status:(LCSourceStatus *)status;
+- (NSArray<LCSourceApp *> *)appsFromCachedJSONSourceData:(NSData *)data
+                                                     url:(NSURL *)url
+                                                 baseURL:(NSURL *)baseURL
+                                                  status:(LCSourceStatus *)status;
+- (NSURL *)persistedRedirectBaseForCacheURL:(NSURL *)cacheURL
+                            configuredURL:(NSURL *)configuredURL;
+- (void)removeCacheAndRedirectBaseAtURL:(NSURL *)cacheURL;
+- (NSURL *)redirectBaseSidecarURLForCacheURL:(NSURL *)cacheURL;
+- (void)persistRedirectBase:(NSURL *)base
+              forCacheURL:(NSURL *)cacheURL;
 - (void)prepareStatus:(LCSourceStatus *)status forGitHubRepo:(LCGitHubRepo *)repo;
 - (NSArray<LCSourceApp *> *)loadJSONSource:(NSURL *)url
                                    status:(LCSourceStatus *)status
@@ -609,6 +619,56 @@ static NSString * const kPendingDeviceUDIDKey =
     @"LCAppUpdaterPendingDeviceUDID";
 static NSString * const kUnlockedSourcesKey = @"LCAppUpdaterUnlockedSources";
 
+/// Persisted-store write caps. Sanitizers cap what a
+/// restore/corrupted store can read back at 1000 entries;
+/// the add-one write paths below start from that capped
+/// read, so without a cap here they persist 1001 and the
+/// just-added entry (the user's own action) is the one
+/// the next capped read drops when it sorts last. Trim
+/// deterministically (sorted keys), always keeping the
+/// key just written.
+static void LCUpdaterTrimStoreToCap(
+    NSMutableDictionary *store, NSUInteger cap,
+    NSString *keepKey) {
+    if (store.count <= cap) {
+        return;
+    }
+    NSArray<NSString *> *ranked =
+        [store.allKeys sortedArrayUsingSelector:
+            @selector(compare:)];
+    NSUInteger excess = store.count - cap;
+    for (NSString *key in ranked) {
+        if (excess == 0) {
+            break;
+        }
+        if ([key isEqualToString:keepKey ?: @""]) {
+            continue;
+        }
+        [store removeObjectForKey:key];
+        excess--;
+    }
+}
+
+/// Key-set stores (disabled sources, tweak-asset repos):
+/// same cap rule, array form. 2000 matches the config-
+/// backup per-collection restore cap.
+static NSArray<NSString *> *LCUpdaterCappedKeyArray(
+    NSSet<NSString *> *keys, NSString *keepKey) {
+    NSArray<NSString *> *sorted =
+        [keys.allObjects sortedArrayUsingSelector:
+            @selector(compare:)];
+    if (sorted.count <= 2000) {
+        return sorted;
+    }
+    NSMutableArray<NSString *> *kept =
+        [[sorted subarrayWithRange:NSMakeRange(0, 2000)]
+            mutableCopy];
+    if (keepKey.length && ![kept containsObject:keepKey]) {
+        kept[kept.count - 1] = keepKey;
+    }
+    return kept;
+}
+
 - (NSString *)disabledKeyForJSONURL:(NSURL *)url {
     NSString *key = LCUpdaterCanonicalJSONSourceKey(url.absoluteString);
     return key.length ? key : (url.absoluteString.length
@@ -676,7 +736,8 @@ static NSString * const kUnlockedSourcesKey = @"LCAppUpdaterUnlockedSources";
     @synchronized (_persistLock) {
         NSMutableSet<NSString *> *keys = [[self disabledSourceKeys] mutableCopy];
         if (enabled) { [keys removeObject:key]; } else { [keys addObject:key]; }
-        [[self defaults] setObject:keys.allObjects forKey:kDisabledSourcesKey];
+        [[self defaults] setObject:LCUpdaterCappedKeyArray(keys, key)
+                            forKey:kDisabledSourcesKey];
     }
     status.enabled = enabled;
     [self bumpStateGeneration];
@@ -720,7 +781,8 @@ static NSString * const kUnlockedSourcesKey = @"LCAppUpdaterUnlockedSources";
         if (!changed) { return; }
         if (hasTweak) { [keys addObject:key]; }
         else { [keys removeObject:key]; }
-        [[self defaults] setObject:keys.allObjects forKey:kTweakAssetReposKey];
+        [[self defaults] setObject:LCUpdaterCappedKeyArray(keys, key)
+                            forKey:kTweakAssetReposKey];
     }
 }
 
@@ -854,8 +916,9 @@ static NSString * const kUnlockedSourcesKey = @"LCAppUpdaterUnlockedSources";
             [[self defaults] arrayForKey:kUnlockedSourcesKey]);
         if (keys.count != before || stored.count != keys.count) {
             if (keys.count) {
-                [[self defaults] setObject:keys.allObjects
-                                     forKey:kUnlockedSourcesKey];
+                [[self defaults]
+                    setObject:LCUpdaterCappedKeyArray(keys, nil)
+                       forKey:kUnlockedSourcesKey];
             } else {
                 [[self defaults] removeObjectForKey:kUnlockedSourcesKey];
             }
@@ -1043,10 +1106,7 @@ static NSString * const kUnlockedSourcesKey = @"LCAppUpdaterUnlockedSources";
             [seen addObject:url.absoluteString];
             NSURL *cache = [self cacheFileURLForJSONSource:url
                                               unlockedUDID:previousUDID];
-            if (cache) {
-                [[NSFileManager defaultManager]
-                    removeItemAtURL:cache error:nil];
-            }
+            [self removeCacheAndRedirectBaseAtURL:cache];
         }
         for (LCSourceStatus *status in
              self.latestSnapshot.jsonStatuses ?: @[]) {
@@ -1104,8 +1164,9 @@ static NSString * const kUnlockedSourcesKey = @"LCAppUpdaterUnlockedSources";
             [keys addObject:key];
         }
         if (keys.count) {
-            [[self defaults] setObject:keys.allObjects
-                                 forKey:kUnlockedSourcesKey];
+            [[self defaults]
+                setObject:LCUpdaterCappedKeyArray(keys, key)
+                   forKey:kUnlockedSourcesKey];
         } else {
             [[self defaults] removeObjectForKey:kUnlockedSourcesKey];
         }
@@ -1115,10 +1176,7 @@ static NSString * const kUnlockedSourcesKey = @"LCAppUpdaterUnlockedSources";
     // separate cache file, and the locked one is dropped.
     NSURL *lockedCache =
         [self cacheFileURLForJSONSource:sourceURL unlocked:NO];
-    if (lockedCache) {
-        [[NSFileManager defaultManager] removeItemAtURL:lockedCache
-                                                  error:nil];
-    }
+    [self removeCacheAndRedirectBaseAtURL:lockedCache];
     [self bumpStateGeneration];
     return YES;
 }
@@ -1768,9 +1826,7 @@ targetWasLockedUndownloadable:(BOOL)targetWasLockedUndownloadable
         for (NSNumber *unlocked in @[@NO, @YES]) {
             NSURL *cache = [self cacheFileURLForJSONSource:item
                                                    unlocked:unlocked.boolValue];
-            if (cache) {
-                [[NSFileManager defaultManager] removeItemAtURL:cache error:nil];
-            }
+            [self removeCacheAndRedirectBaseAtURL:cache];
         }
         [self removeHealthEntryForKey:[self healthKeyForJSONURL:item]];
     }
@@ -1998,6 +2054,7 @@ targetWasLockedUndownloadable:(BOOL)targetWasLockedUndownloadable
             stringByTrimmingCharactersInSet:
                 [NSCharacterSet whitespaceAndNewlineCharacterSet]];
         all[key] = name.length ? @{@"appName": name} : @{};
+        LCUpdaterTrimStoreToCap(all, 1000, key);
         [[self defaults] setObject:all
                             forKey:LCUpdaterIgnoredAppsDefaultsKey];
     }
@@ -2153,6 +2210,7 @@ static void LCUpdaterClearSeedPendingForBundleIdentifiers(
         // what a later read returns (dedupe/cap included).
         all[key] = LCUpdaterSanitizedFollowedApps(
             @{key: entry})[key] ?: @{};
+        LCUpdaterTrimStoreToCap(all, 1000, key);
         [[self defaults] setObject:all
                             forKey:LCUpdaterFollowedAppsDefaultsKey];
     }
@@ -2346,9 +2404,7 @@ static NSString * const kSourceHealthDefaultsKey =
     NSURL *survivorCache = [self cacheFileURLForJSONSource:survivorURL unlocked:NO];
     NSURL *droppedUnlockedCache =
         [self cacheFileURLForJSONSource:droppedURL unlocked:YES];
-    if (droppedUnlockedCache) {
-        [fm removeItemAtURL:droppedUnlockedCache error:nil];
-    }
+    [self removeCacheAndRedirectBaseAtURL:droppedUnlockedCache];
     if (droppedCache && survivorCache &&
         ![droppedCache.path isEqualToString:survivorCache.path] &&
         [fm fileExistsAtPath:droppedCache.path]) {
@@ -2358,6 +2414,21 @@ static NSString * const kSourceHealthDefaultsKey =
             if ([fm copyItemAtURL:droppedCache
                             toURL:survivorCache
                             error:nil]) {
+                // The redirect base describes the copied
+                // payload; it migrates with it (only when
+                // the survivor has no base of its own).
+                NSURL *droppedBase =
+                    [self redirectBaseSidecarURLForCacheURL:
+                        droppedCache];
+                NSURL *survivorBase =
+                    [self redirectBaseSidecarURLForCacheURL:
+                        survivorCache];
+                if (droppedBase && survivorBase &&
+                    [fm fileExistsAtPath:droppedBase.path] &&
+                    ![fm fileExistsAtPath:survivorBase.path]) {
+                    [fm copyItemAtURL:droppedBase
+                                toURL:survivorBase error:nil];
+                }
                 NSDate *modified =
                     LCSafeDate(attributes[NSFileModificationDate]);
                 if (modified) {
@@ -2367,7 +2438,7 @@ static NSString * const kSourceHealthDefaultsKey =
                 }
             }
         }
-        [fm removeItemAtURL:droppedCache error:nil];
+        [self removeCacheAndRedirectBaseAtURL:droppedCache];
     }
     NSString *droppedKey = [self healthKeyForJSONURL:droppedURL];
     NSString *survivorKey = [self healthKeyForJSONURL:survivorURL];
@@ -2574,6 +2645,48 @@ static NSString * const kSourceHealthDefaultsKey =
                 LCUpdaterUsesEnglish() ? @"en" : @"zh";
         }
         all[key] = entry;
+        if (all.count > 1000) {
+            // Write cap: health is per-source transient
+            // state; a corrupted/restored store must not
+            // grow it without bound. Keep the 1000 most
+            // recently active (max of success/failure),
+            // never the entry just recorded. One sort.
+            NSArray<NSString *> *ranked =
+                [all.allKeys sortedArrayUsingComparator:
+                    ^NSComparisonResult(NSString *a, NSString *b) {
+                        if ([a isEqualToString:key]) {
+                            return NSOrderedAscending;
+                        }
+                        if ([b isEqualToString:key]) {
+                            return NSOrderedDescending;
+                        }
+                        NSDictionary *entryA =
+                            LCSafeDictionary(all[a]);
+                        NSDictionary *entryB =
+                            LCSafeDictionary(all[b]);
+                        NSTimeInterval timeA = MAX(
+                            LCSafeNumber(entryA[@"lastSuccess"])
+                                .doubleValue,
+                            LCSafeNumber(entryA[@"lastFailure"])
+                                .doubleValue);
+                        NSTimeInterval timeB = MAX(
+                            LCSafeNumber(entryB[@"lastSuccess"])
+                                .doubleValue,
+                            LCSafeNumber(entryB[@"lastFailure"])
+                                .doubleValue);
+                        if (timeA != timeB) {
+                            return timeA > timeB
+                                ? NSOrderedAscending
+                                : NSOrderedDescending;
+                        }
+                        return [a compare:b];
+                    }];
+            for (NSString *stale in
+                 [ranked subarrayWithRange:
+                     NSMakeRange(1000, ranked.count - 1000)]) {
+                [all removeObjectForKey:stale];
+            }
+        }
         [[self defaults] setObject:all forKey:kSourceHealthDefaultsKey];
     }
     [self applyStoredHealthToStatus:status];
@@ -2633,7 +2746,12 @@ static NSString * const kSourceHealthDefaultsKey =
     @synchronized (_persistLock) {
         NSMutableDictionary *all = [[self sanitizedStoredAppBindings] mutableCopy];
         all[key] = manual;
-        [[self defaults] setObject:all forKey:LCUpdaterAppBindingsDefaultsKey];
+        // Through the sanitizer so the write cap applies
+        // to this write too (manual-first eviction keeps
+        // the link just made).
+        [[self defaults]
+            setObject:LCUpdaterSanitizedAppBindings(all)
+               forKey:LCUpdaterAppBindingsDefaultsKey];
         // Explicit Link ends the unlink tombstone for the linked
         // source only: clearing the whole bundle revived every
         // other source the user had unlinked.
@@ -2699,7 +2817,9 @@ static NSString * const kSourceHealthDefaultsKey =
             : [NSDate date].timeIntervalSince1970);
         NSMutableDictionary *all = [[self sanitizedStoredAppBindings] mutableCopy];
         all[key] = autoBinding;
-        [[self defaults] setObject:all forKey:LCUpdaterAppBindingsDefaultsKey];
+        [[self defaults]
+            setObject:LCUpdaterSanitizedAppBindings(all)
+               forKey:LCUpdaterAppBindingsDefaultsKey];
         [self bumpStateGeneration];
         return YES;
     }
@@ -2994,6 +3114,84 @@ static NSString *LCUpdaterSourceKeyForBinding(NSDictionary *binding) {
                                   [self fetchUDIDForJSONSource:url]];
 }
 
+/// Redirect base persisted beside a source cache file
+/// (<hash>.json.base): the final response URL after
+/// redirects, credential-stripped by
+/// LCUpdaterSourceRedirectBaseURL, so relative
+/// icon/download/unlock URLs in the CACHED payload
+/// resolve under the moved location exactly as they did
+/// on the fetch that cached it. Without it, a cache-only
+/// rebuild resolved them against the configured URL and
+/// every relative download pointed at the pre-move path.
+/// The sidecar is keyed by the cache file (locked and
+/// unlocked variants keep separate bases) and dies with
+/// it (removeCacheAndRedirectBaseAtURL:).
+- (NSURL *)redirectBaseSidecarURLForCacheURL:(NSURL *)cacheURL {
+    return cacheURL.path.length
+        ? [NSURL fileURLWithPath:
+              [cacheURL.path stringByAppendingString:@".base"]]
+        : nil;
+}
+
+- (NSURL *)persistedRedirectBaseForCacheURL:(NSURL *)cacheURL
+                            configuredURL:(NSURL *)configuredURL {
+    NSURL *sidecar =
+        [self redirectBaseSidecarURLForCacheURL:cacheURL];
+    NSNumber *size = nil;
+    [sidecar getResourceValue:&size
+                       forKey:NSURLFileSizeKey error:nil];
+    NSString *stored = nil;
+    if (sidecar && size &&
+        size.unsignedLongLongValue <= 4096) {
+        stored = [NSString
+            stringWithContentsOfURL:sidecar
+                           encoding:NSUTF8StringEncoding
+                              error:nil];
+    }
+    NSURL *parsed = stored.length
+        ? [NSURL URLWithString:
+              [stored stringByTrimmingCharactersInSet:
+                  [NSCharacterSet
+                      whitespaceAndNewlineCharacterSet]]]
+        : nil;
+    // Re-run the strip/validate policy on the stored
+    // value: a planted or corrupted sidecar can at most
+    // name an http/https/file resolution base, never
+    // carry credentials into resolved URLs.
+    return LCUpdaterSourceRedirectBaseURL(parsed,
+                                          configuredURL);
+}
+
+- (void)persistRedirectBase:(NSURL *)base
+              forCacheURL:(NSURL *)cacheURL {
+    NSURL *sidecar =
+        [self redirectBaseSidecarURLForCacheURL:cacheURL];
+    if (!sidecar) {
+        return;
+    }
+    if (!base.absoluteString.length) {
+        [[NSFileManager defaultManager] removeItemAtURL:sidecar
+                                                  error:nil];
+        return;
+    }
+    [[base.absoluteString
+        dataUsingEncoding:NSUTF8StringEncoding]
+        writeToURL:sidecar atomically:YES];
+}
+
+- (void)removeCacheAndRedirectBaseAtURL:(NSURL *)cacheURL {
+    if (!cacheURL) {
+        return;
+    }
+    NSFileManager *fm = [NSFileManager defaultManager];
+    [fm removeItemAtURL:cacheURL error:nil];
+    NSURL *sidecar =
+        [self redirectBaseSidecarURLForCacheURL:cacheURL];
+    if (sidecar) {
+        [fm removeItemAtURL:sidecar error:nil];
+    }
+}
+
 - (NSURL *)gitHubCacheDirectory {
     NSURL *caches = [[NSFileManager defaultManager] URLsForDirectory:NSCachesDirectory inDomains:NSUserDomainMask].firstObject;
     if (!caches) {
@@ -3049,7 +3247,12 @@ static NSString *LCUpdaterSourceKeyForBinding(NSDictionary *binding) {
         return nil;
     }
     LCSourceStatus *status = [[LCSourceStatus alloc] init];
-    if (![self appsFromCachedJSONSourceData:data url:url status:status].count) {
+    NSURL *cachedBase =
+        [self persistedRedirectBaseForCacheURL:cacheURL
+                               configuredURL:url];
+    if (![self appsFromCachedJSONSourceData:data url:url
+                                    baseURL:cachedBase
+                                     status:status].count) {
         // An empty cached payload ({} / {"apps":[]} / error
         // object, e.g. cached before zero apps counted as a
         // failure) must not pin an empty source for the TTL:
@@ -3591,7 +3794,23 @@ static NSString *LCUpdaterSourceKeyForBinding(NSDictionary *binding) {
     // against the URL that actually produced the bytes, and relative
     // download URLs resolve against it. rawDataForCache keeps the
     // pre-decode bytes: decrypted plaintext is never written to cache.
+    // baseURL is separate from currentURL (decode keeps
+    // the configured/refetch URL, query included, for
+    // ysign stripping). The initial base is the final
+    // response URL after
+    // redirects (credential-stripped): a moved source's
+    // relative paths live under the new location, not the
+    // configured one. Cache-served bytes use the base
+    // persisted beside the cache instead. Identity stays
+    // the configured URL either way.
     NSURL *currentURL = url;
+    NSURL *baseURL = fromCache
+        ? [self persistedRedirectBaseForCacheURL:cacheURL
+                                  configuredURL:url]
+        : LCUpdaterSourceRedirectBaseURL(response.URL, url);
+    if (!baseURL) {
+        baseURL = url;
+    }
     NSData *rawDataForCache = nil;
     // Structured, so the message (and a "Using cache. %@" detail
     // built from it) re-renders after a language switch.
@@ -3662,6 +3881,8 @@ static NSString *LCUpdaterSourceKeyForBinding(NSDictionary *binding) {
             }
             data = reData;
             currentURL = refetchURL;
+            baseURL = LCUpdaterSourceRedirectBaseURL(
+                reResponse.URL, refetchURL) ?: refetchURL;
             continue;
         }
         if (result == LCUpdaterSourceDecodeError) {
@@ -3696,6 +3917,8 @@ static NSString *LCUpdaterSourceKeyForBinding(NSDictionary *binding) {
         if (cachedDict) {
             data = cachedDecoded;
             fromCache = YES;
+            baseURL = [self persistedRedirectBaseForCacheURL:
+                           cacheURL configuredURL:url] ?: url;
             rawDataForCache = nil;
             error = decodeFailure;
         } else {
@@ -3722,6 +3945,10 @@ static NSString *LCUpdaterSourceKeyForBinding(NSDictionary *binding) {
                 dict = LCSafeDictionary(json);
                 if (dict) {
                     fromCache = YES;
+                    baseURL = [self
+                        persistedRedirectBaseForCacheURL:cacheURL
+                                         configuredURL:url]
+                        ?: url;
                     rawDataForCache = nil;
                     error = [self errorWithCode:4
                                      messageKey:@"The source is not valid AltStore JSON."
@@ -3743,7 +3970,7 @@ static NSString *LCUpdaterSourceKeyForBinding(NSDictionary *binding) {
     // while health claimed a successful fetch. Zero apps is a
     // failure, exactly like a malformed payload.
     NSArray<LCSourceApp *> *apps =
-        [self appsFromSourceJSON:dict baseURL:currentURL
+        [self appsFromSourceJSON:dict baseURL:baseURL
                      identityURL:url status:status];
     if (apps.count == 0) {
         NSError *emptyError = [self errorWithCode:4
@@ -3761,7 +3988,11 @@ static NSString *LCUpdaterSourceKeyForBinding(NSDictionary *binding) {
                                  options:0 error:nil])
                 : nil;
             NSArray<LCSourceApp *> *cachedApps = cachedDict
-                ? [self appsFromSourceJSON:cachedDict baseURL:url
+                ? [self appsFromSourceJSON:cachedDict
+                                   baseURL:[self
+                                       persistedRedirectBaseForCacheURL:
+                                           cacheURL
+                                       configuredURL:url] ?: url
                                identityURL:url status:status]
                 : @[];
             if (cachedApps.count) {
@@ -3805,7 +4036,14 @@ static NSString *LCUpdaterSourceKeyForBinding(NSDictionary *binding) {
     if (!fromCache && cacheURL && rawDataForCache.length) {
         // Cache the bytes as fetched (encrypted wrapper included), so
         // the next load decodes again; plaintext never lands on disk.
-        [rawDataForCache writeToURL:cacheURL atomically:YES];
+        // The redirect base persists beside it so cache-only
+        // rebuilds resolve relative URLs under the same
+        // (possibly moved) location this fetch landed on.
+        if ([rawDataForCache writeToURL:cacheURL
+                             atomically:YES]) {
+            [self persistRedirectBase:baseURL
+                        forCacheURL:cacheURL];
+        }
     }
     status.usedCache = fromCache;
     status.payloadSuccessfullyFetched = !fromCache;
@@ -3842,6 +4080,14 @@ static NSString *LCUpdaterSourceKeyForBinding(NSDictionary *binding) {
 - (NSArray<LCSourceApp *> *)appsFromCachedJSONSourceData:(NSData *)data
                                                      url:(NSURL *)url
                                                   status:(LCSourceStatus *)status {
+    return [self appsFromCachedJSONSourceData:data url:url
+                                      baseURL:url status:status];
+}
+
+- (NSArray<LCSourceApp *> *)appsFromCachedJSONSourceData:(NSData *)data
+                                                     url:(NSURL *)url
+                                                 baseURL:(NSURL *)baseURL
+                                                  status:(LCSourceStatus *)status {
     if (!data.length) {
         return nil;
     }
@@ -3861,7 +4107,9 @@ static NSString *LCUpdaterSourceKeyForBinding(NSDictionary *binding) {
     if (!status.name.length) {
         status.name = url.host.length ? url.host : LCLocalized(@"JSON Source");
     }
-    return [self appsFromSourceJSON:dict baseURL:url identityURL:url status:status];
+    return [self appsFromSourceJSON:dict
+                            baseURL:baseURL ?: url
+                        identityURL:url status:status];
 }
 
 #pragma mark - GitHub
@@ -4467,6 +4715,13 @@ static NSString *LCUpdaterSourceKeyForBinding(NSDictionary *binding) {
                       usableForJSONSource:url]) {
             status = nil;
         }
+        // A status built fresh from the disk cache is not
+        // shared with any published snapshot: reuse it
+        // as-is instead of shallow-copying every status
+        // on every cache-only rebuild. Only the previous-
+        // snapshot fallback below needs the copy, so the
+        // published snapshot never changes under the UI.
+        BOOL statusIsFresh = status != nil;
         if (!status) {
             // Previous-status fallback, guarded like the full
             // build: a status fetched under the old UDID (or
@@ -4482,7 +4737,9 @@ static NSString *LCUpdaterSourceKeyForBinding(NSDictionary *binding) {
             }
         }
         if (status) {
-            status = [status shallowCopy];
+            if (!statusIsFresh) {
+                status = [status shallowCopy];
+            }
             status.enabled = YES;
             [jsonStatuses addObject:status];
             [library addObjectsFromArray:status.apps];
@@ -4493,10 +4750,15 @@ static NSString *LCUpdaterSourceKeyForBinding(NSDictionary *binding) {
             [gitHubStatuses addObject:[self disabledStatusForGitHubRepo:repo]];
             continue;
         }
-        LCSourceStatus *status = [self cachedStatusForGitHubRepo:repo installed:installed]
-            ?: previous[LCUpdaterGitHubSourceKey(repo.fullName) ?: @""];
+        LCSourceStatus *status = [self cachedStatusForGitHubRepo:repo installed:installed];
+        BOOL statusIsFresh = status != nil;
+        if (!status) {
+            status = previous[LCUpdaterGitHubSourceKey(repo.fullName) ?: @""];
+        }
         if (status) {
-            status = [status shallowCopy];
+            if (!statusIsFresh) {
+                status = [status shallowCopy];
+            }
             status.enabled = YES;
             [gitHubStatuses addObject:status];
             [library addObjectsFromArray:status.apps];

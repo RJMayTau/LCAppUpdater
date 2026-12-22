@@ -485,6 +485,23 @@ int main(void) {
         paddedPlan.alreadyLinkedCount == 1,
         @"auto-link trims bundle IDs");
 
+    // Ignored-apps write cap: deterministic 1000, current
+    // entries win over legacy for kept keys.
+    {
+        NSMutableDictionary *many = [NSMutableDictionary dictionary];
+        for (NSUInteger i = 0; i < 1005; i++) {
+            many[[NSString stringWithFormat:@"com.example.app%04lu",
+                  (unsigned long)i]] = @{@"appName": @"App"};
+        }
+        NSDictionary *capped =
+            LCUpdaterMergedIgnoredApps(many, nil);
+        failures += LCCheck(
+            capped.count == 1000 &&
+                capped[@"com.example.app0000"] &&
+                !capped[@"com.example.app1004"],
+            @"ignored apps capped at 1000 sorted");
+    }
+
     if (failures > 0) {
         fprintf(stderr, "%d batch policy tests failed\n", failures);
         return 1;

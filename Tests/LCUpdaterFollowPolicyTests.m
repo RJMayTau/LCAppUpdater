@@ -1602,6 +1602,43 @@ int main(void) {
                   [capped.lastObject isEqualToString:@"id500"],
               "cap 501 to newest 500");
 
+        // Persisted write caps: sanitizers keep a
+        // deterministic 1000 (sorted keys), case-variant
+        // merges still apply to kept entries.
+        {
+            NSMutableDictionary *many = [NSMutableDictionary dictionary];
+            for (NSUInteger i = 0; i < 1005; i++) {
+                many[[NSString stringWithFormat:@"com.example.app%04lu",
+                      (unsigned long)i]] = @{@"appName": @"App"};
+            }
+            NSDictionary *cappedFollows =
+                LCUpdaterSanitizedFollowedApps(many);
+            CHECK(cappedFollows.count == 1000 &&
+                      cappedFollows[@"com.example.app0000"] &&
+                      !cappedFollows[@"com.example.app1004"],
+                  "followed apps capped at 1000 sorted");
+            NSMutableDictionary *manyBaselines =
+                [NSMutableDictionary dictionary];
+            for (NSUInteger i = 0; i < 1005; i++) {
+                manyBaselines[[NSString stringWithFormat:
+                    @"com.example.app%04lu", (unsigned long)i]] =
+                    @{@"version": @"1.0"};
+            }
+            CHECK(LCUpdaterSanitizedFollowBaselines(manyBaselines)
+                      .count == 1000,
+                  "follow baselines capped at 1000");
+        }
+        // Full-refresh publish sequence: base identity,
+        // sequence and generation must all be unchanged.
+        CHECK(LCUpdaterFullRefreshCanPublish(YES, 7, 7, 3, 3),
+              "full refresh publishes over unchanged base");
+        CHECK(!LCUpdaterFullRefreshCanPublish(NO, 7, 7, 3, 3),
+              "full refresh blocked when base replaced");
+        CHECK(!LCUpdaterFullRefreshCanPublish(YES, 7, 8, 3, 3),
+              "full refresh blocked when sequence advanced");
+        CHECK(!LCUpdaterFullRefreshCanPublish(YES, 7, 7, 3, 4),
+              "full refresh blocked when generation moved");
+
         if (failures) {
             NSLog(@"%d follow policy test(s) failed", failures);
             return 1;

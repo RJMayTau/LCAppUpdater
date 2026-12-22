@@ -103,6 +103,55 @@ Chinese, kept in the language they were originally written in.
   presentation 与宿主 setViewControllers: override
   现在有日志。
 
+- **Next** — EN: Persisted-store caps and commit/scan
+  hardening. Config-backup restore rejects an oversized
+  backup whole (16 MiB file, 2000 entries per collection,
+  20000 total) before reading or writing anything, instead
+  of half-restoring a hostile/corrupted file. Followed
+  apps, follow baselines, ignored apps and app bindings
+  cap at 1000 entries on every write (manual bindings
+  outrank auto ones, which evict oldest-first in one
+  sort); source health caps at 1000, disabled/tweak-asset/
+  unlocked key sets at 2000, and the archive index at the
+  newest 2000 — a restored or corrupted store can no
+  longer grow defaults without bound, and the entry just
+  written is never the one evicted. A JSON source that
+  redirects to a new location now resolves its relative
+  icon/download/unlock URLs under the final response URL
+  (credentials stripped), and that base persists beside
+  the source cache so cache-only rebuilds resolve the
+  same way instead of pointing at the pre-move path.
+  Archive commit hashes the exact staged inode it
+  publishes (directory-fd walk, inode rechecked before
+  and after the rename; a swapped-in file is discarded,
+  never indexed under the verified record, and a planted
+  symlink at the destination slot is refused). Installed-
+  app marker scans gate on LCAppInfo mtime/installation
+  date before reading Info.plist, so reconcile rescans no
+  longer parse both plists of every installed bundle.
+  Cache-only rebuilds reuse freshly built source statuses
+  instead of shallow-copying every one.
+- **Next**：持久化存储上限与 commit/scan 加固。配置备份
+  恢复整份拒绝超限备份（文件 16 MiB、单集合 2000 条、
+  总计 20000 条），在读取/写入任何内容之前判定，不再
+  半恢复敌意或损坏文件。关注应用、关注基线、忽略应用
+  与应用绑定每次写入上限 1000 条（手动绑定优先于自动
+  绑定，自动绑定按最旧优先一次排序淘汰）；软件源健康
+  上限 1000，禁用/tweak 资产/已解锁 key 集上限 2000，
+  归档索引保留最新 2000——恢复或损坏的存储不再能让
+  defaults 无界增长，刚写入的条目也永不被淘汰。JSON
+  源重定向到新位置后，相对 icon/download/unlock URL
+  改在最终响应 URL 下解析（凭据已剥离），该 base 随
+  软件源缓存一并持久化，cache-only 重建解析结果一致，
+  不再指向搬迁前路径。归档 commit 对实际发布的 staged
+  inode 做 hash（目录 fd 遍历，rename 前后复核 inode；
+  被换入的文件直接丢弃，永不以已验证记录入索引，目标
+  slot 上的植入符号链接直接拒绝）。已安装应用 marker
+  扫描先以 LCAppInfo mtime/安装日期过滤再读
+  Info.plist，reconcile 重扫不再解析每个已安装 bundle
+  的两份 plist。Cache-only 重建复用新建的软件源状态，
+  不再逐个 shallow-copy。
+
 - **1.5.25-beta.35** — EN: Hide Tweaks no longer flickers:
   the host Tweaks tab is now filtered out synchronously in
   the tab-list setters, so a SwiftUI rebuild (tab switch /

@@ -2015,6 +2015,35 @@ int main(void) {
             @"expired handoff retained while install protected");
     }
 
+    // Config-backup restore caps: byte size, per-
+    // collection count, and total count each reject
+    // whole; a normal backup passes.
+    failures += LCExpect(
+        LCUpdaterConfigBackupExceedsCaps(17 * 1024 * 1024, nil),
+        @"config backup over byte cap rejected");
+    failures += LCExpect(
+        !LCUpdaterConfigBackupExceedsCaps(1024, @{@"a": @[@1, @2]}),
+        @"normal config backup within caps");
+    {
+        NSMutableArray *big = [NSMutableArray array];
+        for (NSUInteger i = 0; i < 2001; i++) {
+            [big addObject:@(i)];
+        }
+        failures += LCExpect(
+            LCUpdaterConfigBackupExceedsCaps(1024, @{@"a": big}),
+            @"config backup collection over cap rejected");
+        NSMutableDictionary *wide =
+            [NSMutableDictionary dictionary];
+        for (NSUInteger i = 0; i < 11; i++) {
+            wide[[NSString stringWithFormat:@"k%lu",
+                  (unsigned long)i]] =
+                [big subarrayWithRange:NSMakeRange(0, 2000)];
+        }
+        failures += LCExpect(
+            LCUpdaterConfigBackupExceedsCaps(1024, wide),
+            @"config backup total over cap rejected");
+    }
+
     [fm removeItemAtPath:tempRoot error:nil];
 
     return failures == 0 ? 0 : 1;
