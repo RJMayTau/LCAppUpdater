@@ -1370,8 +1370,18 @@ void LCUpdaterRestoreInstalledReleaseAliasStore(
                    LCUpdaterReleaseAliasUnlinkedDefaultsKey]) {
         key = LCUpdaterReleaseAliasUnlinkedDefaultsKey;
     }
-    if (!key ||
-        ![value isKindOfClass:[NSDictionary class]]) {
+    if (!key) {
+        return;
+    }
+    if (!value) {
+        // Absent-key sentinel: remove under the store lock.
+        @synchronized (LCUpdaterAliasStoreLock()) {
+            [[NSUserDefaults standardUserDefaults]
+                removeObjectForKey:key];
+        }
+        return;
+    }
+    if (![value isKindOfClass:[NSDictionary class]]) {
         return;
     }
     // Restored store obeys the same 200-record write cap

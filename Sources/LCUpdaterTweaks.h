@@ -125,6 +125,11 @@ FOUNDATION_EXPORT NSString * const LCUpdaterTweakUpdatesDidChangeNotification;
 /// Drops cached results whose source was removed or re-identified
 /// (delete/rename/restore), so badges never count a ghost update.
 - (void)pruneStaleUpdateResults;
+/// Config restore replaced the tweak-source registry: drop the
+/// persisted/restored last-check result so it cannot count
+/// updates (or mark the leg completed) against pre-restore
+/// sources.
+- (void)invalidateRestoredCheckResult;
 
 /// Documents/Tweaks (or the App Group LiveContainer/Tweaks fallback).
 - (nullable NSString *)tweaksRootPath;

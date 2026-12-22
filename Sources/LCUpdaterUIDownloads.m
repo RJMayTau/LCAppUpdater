@@ -255,54 +255,13 @@ NSString *LCUpdaterDownloadsCompactSummary(void) {
 }
 @end
 
-static UIViewController *LCUpdaterPluginPresentableController(UIViewController *preferred) {
-    if (!preferred) {
-        return nil;
-    }
-    UIViewController *root = (UIViewController *)LCUpdaterPluginContainer(preferred) ?: preferred.navigationController ?: preferred;
-    if (!root.isViewLoaded || !root.view.window) {
-        return nil;
-    }
-    if ([root conformsToProtocol:@protocol(LCUpdaterPageContainer)]) {
-        UIViewController *selected = ((id<LCUpdaterPageContainer>)root).selectedViewController;
-        UINavigationController *nav = [selected isKindOfClass:[UINavigationController class]]
-            ? (UINavigationController *)selected
-            : selected.navigationController;
-        return nav.topViewController ?: selected;
-    }
-    if ([root isKindOfClass:[UINavigationController class]]) {
-        return ((UINavigationController *)root).topViewController;
-    }
-    return root;
-}
-
-static void LCUpdaterPresentAlertRetrying(UIViewController *preferred,
-                                          UIAlertController *alert,
-                                          NSUInteger attempt) {
-    UIViewController *presenter = LCUpdaterPluginPresentableController(preferred);
-    if (!presenter) {
-        LCUpdaterLog(@"Delete result alert skipped (plugin UI is no longer visible)");
-        return;
-    }
-    if (presenter.presentedViewController &&
-        !presenter.presentedViewController.isBeingDismissed &&
-        attempt < 3) {
-        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.15 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-            LCUpdaterPresentAlertRetrying(preferred, alert, attempt + 1);
-        });
-        return;
-    }
-    if (presenter.presentedViewController) {
-        LCUpdaterLog(@"Delete result alert skipped (another modal is presented)");
-        return;
-    }
-    LCUpdaterPresentFromHost(presenter, alert);
-}
-
+/// Deletion-result alerts (damaged IPA, delete failure,
+/// partial clear) queue through PresentResult: the old
+/// 0.15s x 3 retry dropped the alert whenever a modal was
+/// still up ~0.6s after the delete finished, so a failed
+/// deletion could pass silently.
 static void LCUpdaterPresentAlertFromController(UIViewController *preferred, UIAlertController *alert) {
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.15 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-        LCUpdaterPresentAlertRetrying(preferred, alert, 0);
-    });
+    LCUpdaterPresentResult(preferred, alert);
 }
 
 

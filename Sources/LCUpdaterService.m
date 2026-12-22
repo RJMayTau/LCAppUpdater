@@ -2895,13 +2895,23 @@ static NSString *LCUpdaterSourceKeyForBinding(NSDictionary *binding) {
 /// directly and racing a concurrent save/remove. No
 /// generation bump: restore owns the deferred-evaluation /
 /// bump timing for the whole configuration.
-- (void)restoreAppBindings:(NSDictionary *)bindings {
-    NSDictionary *sanitized = LCUpdaterSanitizedAppBindings(
-        [bindings isKindOfClass:[NSDictionary class]]
-            ? bindings : nil);
+- (void)restoreAppBindings:(nullable NSDictionary *)bindings {
+    // nil = the backup's absent-key sentinel: remove the
+    // store under the same lock instead of writing an
+    // empty dictionary the merge semantics would keep.
+    NSDictionary *sanitized = bindings
+        ? LCUpdaterSanitizedAppBindings(
+              [bindings isKindOfClass:[NSDictionary class]]
+                  ? bindings : nil)
+        : nil;
     @synchronized (_persistLock) {
-        [[self defaults] setObject:sanitized
-                            forKey:LCUpdaterAppBindingsDefaultsKey];
+        if (sanitized) {
+            [[self defaults] setObject:sanitized
+                                forKey:LCUpdaterAppBindingsDefaultsKey];
+        } else {
+            [[self defaults]
+                removeObjectForKey:LCUpdaterAppBindingsDefaultsKey];
+        }
     }
 }
 

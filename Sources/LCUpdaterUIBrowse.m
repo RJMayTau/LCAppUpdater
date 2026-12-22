@@ -2392,7 +2392,7 @@ LCUpdaterDetectSourcesInText(NSString *text) {
 }
 - (void)addEntries:(NSArray<NSDictionary *> *)entries {
     NSUInteger added = 0;
-    NSMutableArray<NSString *> *errors = [NSMutableArray array];
+    NSMutableArray<NSString *> *failures = [NSMutableArray array];
     for (NSDictionary *entry in entries) {
         NSError *error = nil;
         if ([entry[LCUpdaterSourceEntryKindKey]
@@ -2404,20 +2404,32 @@ LCUpdaterDetectSourcesInText(NSString *text) {
                 addJSONSourceURLString:entry[LCUpdaterSourceEntryValueKey]];
         }
         if (error) {
-            [errors addObject:LCUpdaterLocalizedErrorMessage(error) ?: @""];
+            [failures addObject:[NSString stringWithFormat:@"%@: %@",
+                entry[LCUpdaterSourceEntryValueKey] ?: @"",
+                LCUpdaterLocalizedErrorMessage(error) ?: @""]];
         } else {
             added++;
         }
     }
-    if (added > 0) {
-        LCUpdaterNotifyHaptic(errors.count == 0);
+    if (added > 0 && failures.count == 0) {
+        LCUpdaterNotifyHaptic(YES);
         [self dismissViewControllerAnimated:YES completion:^{
             LCUpdaterRefreshAfterSourceChange();
         }];
         return;
     }
-    _errorLabel.text = errors.firstObject.length
-        ? errors.firstObject : LCLocalized(@"Unable to Add");
+    // Partial (or total) failure: keep the sheet up with the
+    // added/failed counts and the failed entries, instead of
+    // dismissing as if everything landed. Sources that did
+    // land refresh now; the preview re-dedupes against them.
+    if (added > 0) {
+        LCUpdaterRefreshAfterSourceChange();
+    }
+    _errorLabel.text = failures.count
+        ? LCLocalizedFormat(@"Added %lu, failed %lu:\n%@",
+              (unsigned long)added, (unsigned long)failures.count,
+              [failures componentsJoinedByString:@"\n"])
+        : LCLocalized(@"Unable to Add");
     _errorLabel.hidden = NO;
     LCUpdaterNotifyHaptic(NO);
     [self updatePreview];
@@ -2565,6 +2577,7 @@ void LCUpdaterImportSourcesFromClipboard(UIViewController *host) {
                 handler:^(__unused UIAlertAction *action) {
         UIViewController *controller = weakHost;
         NSUInteger added = 0;
+        NSMutableArray<NSString *> *failures = [NSMutableArray array];
         for (NSDictionary *entry in addedEntries) {
             NSError *error = nil;
             if ([entry[LCUpdaterSourceEntryKindKey]
@@ -2579,6 +2592,10 @@ void LCUpdaterImportSourcesFromClipboard(UIViewController *host) {
             }
             if (!error) {
                 added++;
+            } else {
+                [failures addObject:[NSString stringWithFormat:@"%@: %@",
+                    entry[LCUpdaterSourceEntryValueKey] ?: @"",
+                    LCUpdaterLocalizedErrorMessage(error) ?: @""]];
             }
         }
         if (added > 0) {
@@ -2586,8 +2603,15 @@ void LCUpdaterImportSourcesFromClipboard(UIViewController *host) {
         }
         LCUpdaterShowSourceListAlert(controller,
             LCLocalized(@"Import Sources"),
-            LCLocalizedFormat(@"Sources added: %lu", (unsigned long)added),
-            added > 0);
+            failures.count
+                ? LCLocalizedFormat(
+                      @"Sources added: %lu, failed: %lu\n%@",
+                      (unsigned long)added,
+                      (unsigned long)failures.count,
+                      [failures componentsJoinedByString:@"\n"])
+                : LCLocalizedFormat(@"Sources added: %lu",
+                      (unsigned long)added),
+            added > 0 && failures.count == 0);
     }];
     confirm.enabled = classified.addedEntries.count > 0;
     [alert addAction:confirm];

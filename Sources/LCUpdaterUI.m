@@ -453,23 +453,70 @@ UIViewController *LCUpdaterPresentableHost(UIViewController *host) {
 /// Present a sheet/alert from the correct presenter for the
 /// host (the overlay container, else the resolved visible
 /// page). Direct [leaf presentViewController:] made every
-/// sheet's background the host Apps page.
+/// sheet's background the host Apps page. A transiently busy
+/// presenter (mid-dismissal, an alert or a waiting/download/
+/// confirm card on top — the same busy definition as
+/// LCUpdaterPresentResult, presenting on a transient card
+/// would lose this sheet when the card goes away) retries
+/// briefly (0.2s x 8) instead of dropping on the first busy
+/// tick; a controller already presented/presenting is never
+/// presented twice, and the completion verifies the sheet
+/// actually landed before giving up.
+static void LCUpdaterPresentFromHostAttempt(UIViewController *host,
+                                            UIViewController *controller,
+                                            NSUInteger attempt) {
+    if (!controller || controller.presentingViewController ||
+        controller.isBeingPresented) {
+        return;
+    }
+    UIViewController *presenter = LCUpdaterPresentableHost(host);
+    BOOL transientCard =
+        [presenter isKindOfClass:NSClassFromString(@"LCUpdaterWaitingViewController")] ||
+        [presenter isKindOfClass:NSClassFromString(@"LCUpdaterDownloadProgressViewController")] ||
+        [presenter isKindOfClass:NSClassFromString(@"LCUpdaterConfirmInstallViewController")];
+    BOOL busy = !presenter || transientCard ||
+        [presenter isKindOfClass:[UIAlertController class]] ||
+        presenter.presentedViewController != nil ||
+        presenter.isBeingPresented || presenter.isBeingDismissed ||
+        !presenter.view.window;
+    if (busy) {
+        if (attempt < 8) {
+            __weak UIViewController *weakHost = host;
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW,
+                                         (int64_t)(0.2 * NSEC_PER_SEC)),
+                           dispatch_get_main_queue(), ^{
+                LCUpdaterPresentFromHostAttempt(weakHost, controller,
+                                                attempt + 1);
+            });
+        } else {
+            LCUpdaterLog(@"Presentation dropped (presenter busy): %@",
+                         NSStringFromClass([controller class]));
+        }
+        return;
+    }
+    __weak UIViewController *weakHost = host;
+    __weak UIViewController *weakPresenter = presenter;
+    [presenter presentViewController:controller animated:YES
+                          completion:^{
+        if (controller.presentingViewController ||
+            weakPresenter.presentedViewController == controller) {
+            return;
+        }
+        // UIKit silently refused (presenter left the window
+        // mid-flight): retry within the same budget instead
+        // of losing the sheet.
+        if (attempt < 8) {
+            LCUpdaterPresentFromHostAttempt(weakHost, controller,
+                                            attempt + 1);
+        } else {
+            LCUpdaterLog(@"Presentation dropped (not landed): %@",
+                         NSStringFromClass([controller class]));
+        }
+    }];
+}
 void LCUpdaterPresentFromHost(UIViewController *host,
                               UIViewController *controller) {
-    if (!controller) { return; }
-    UIViewController *presenter = LCUpdaterPresentableHost(host) ?: host;
-    if (!presenter) {
-        LCUpdaterLog(@"Presentation dropped (no presenter): %@",
-                     NSStringFromClass([controller class]));
-        return;
-    }
-    if (presenter.presentedViewController) {
-        LCUpdaterLog(@"Presentation dropped (presenter busy): %@",
-                     NSStringFromClass([controller class]));
-        return;
-    }
-    [presenter presentViewController:controller animated:YES
-                          completion:nil];
+    LCUpdaterPresentFromHostAttempt(host, controller, 0);
 }
 
 /// In-flight registry for waiting-alert operations. The waiting alert
@@ -6770,6 +6817,39 @@ static void LCUpdaterDownloadThenInstallAttempt(
 static __weak LCUpdaterUnlockViewController *LCUpdaterActiveUnlockCard;
 static void LCUpdaterPresentUnlockCardAttempt(UIViewController *host,
                                               LCUpdaterUnlockViewController *card,
+                                              NSUInteger attempt);
+/// Unlock card never landed (host busy for the whole retry
+/// window, or UIKit refused the presentation): say so with a
+/// Retry that re-runs the presentation, instead of the tap
+/// silently doing nothing. Queued via PresentResult so the
+/// alert itself survives whatever is covering the host.
+static void LCUpdaterPresentUnlockCardTimeout(UIViewController *host,
+                                              LCUpdaterUnlockViewController *card) {
+    if (LCUpdaterActiveUnlockCard == card) {
+        LCUpdaterActiveUnlockCard = nil;
+    }
+    LCUpdaterLog(@"Unlock card not presented (host busy)");
+    UIAlertController *failed = [UIAlertController
+        alertControllerWithTitle:LCLocalized(@"Unlock Failed")
+                         message:LCLocalized(@"Unlock could not start. Try again.")
+                  preferredStyle:UIAlertControllerStyleAlert];
+    __weak UIViewController *weakHost = host;
+    [failed addAction:[UIAlertAction
+        actionWithTitle:LCLocalized(@"Cancel")
+                  style:UIAlertActionStyleCancel handler:nil]];
+    [failed addAction:[UIAlertAction
+        actionWithTitle:LCLocalized(@"Retry")
+                  style:UIAlertActionStyleDefault
+                handler:^(__unused UIAlertAction *action) {
+        UIViewController *retryHost = weakHost;
+        if (retryHost && !card.presentingViewController) {
+            LCUpdaterPresentUnlockCardAttempt(retryHost, card, 0);
+        }
+    }]];
+    LCUpdaterPresentResult(host, failed);
+}
+static void LCUpdaterPresentUnlockCardAttempt(UIViewController *host,
+                                              LCUpdaterUnlockViewController *card,
                                               NSUInteger attempt) {
     // Double-tap guard: a second Unlock tap while a card is up (or
     // still presenting) must not stack another card on top.
@@ -6788,10 +6868,7 @@ static void LCUpdaterPresentUnlockCardAttempt(UIViewController *host,
                 LCUpdaterPresentUnlockCardAttempt(host, card, attempt + 1);
             });
         } else {
-            if (LCUpdaterActiveUnlockCard == card) {
-                LCUpdaterActiveUnlockCard = nil;
-            }
-            LCUpdaterLog(@"Unlock card not presented (host busy)");
+            LCUpdaterPresentUnlockCardTimeout(host, card);
         }
         return;
     }
@@ -6823,7 +6900,30 @@ static void LCUpdaterPresentUnlockCardAttempt(UIViewController *host,
         card.sheetPresentationController.preferredCornerRadius = 28;
         LCUpdaterApplySolidSheetBackground(card);
     }
-    [presenter presentViewController:card animated:YES completion:nil];
+    __weak UIViewController *weakHost = host;
+    __weak UIViewController *weakPresenter = presenter;
+    [presenter presentViewController:card animated:YES completion:^{
+        if (card.presentingViewController ||
+            weakPresenter.presentedViewController == card) {
+            return;
+        }
+        // Presentation silently refused: retry within the
+        // same budget, then surface the timeout alert.
+        UIViewController *retryHost = weakHost;
+        if (!retryHost) {
+            return;
+        }
+        if (attempt < 50) {
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW,
+                                         (int64_t)(0.2 * NSEC_PER_SEC)),
+                           dispatch_get_main_queue(), ^{
+                LCUpdaterPresentUnlockCardAttempt(retryHost, card,
+                                                  attempt + 1);
+            });
+        } else {
+            LCUpdaterPresentUnlockCardTimeout(retryHost, card);
+        }
+    }];
 }
 
 BOOL LCUpdaterAppNeedsUnlock(LCSourceApp *app);
@@ -8758,6 +8858,7 @@ UIView *LCMakeTabHeader(CGFloat width,
     NSArray<NSDictionary<NSString *, NSString *> *> *_sources;
     NSMutableArray<UIButton *> *_addButtons;
     UIButton *_addAllButton;
+    UILabel *_errorLabel;
 }
 - (instancetype)initWithFrame:(CGRect)frame {
     self = [super initWithFrame:frame];
@@ -8783,7 +8884,16 @@ UIView *LCMakeTabHeader(CGFloat width,
         headerRow.alignment = UIStackViewAlignmentCenter;
         headerRow.spacing = 10;
 
-        NSMutableArray<UIView *> *rows = [NSMutableArray arrayWithObject:headerRow];
+        // Partial-failure report (Add / Add All): which
+        // entries failed and why, instead of silently
+        // counting only the successes.
+        _errorLabel = [[UILabel alloc] init];
+        _errorLabel.font = LCScaledFont(13, UIFontWeightRegular);
+        _errorLabel.textColor = [UIColor systemRedColor];
+        _errorLabel.numberOfLines = 0;
+        _errorLabel.adjustsFontForContentSizeCategory = YES;
+        _errorLabel.hidden = YES;
+        NSMutableArray<UIView *> *rows = [NSMutableArray arrayWithObjects:headerRow, _errorLabel, nil];
         for (NSUInteger i = 0; i < _sources.count; i++) {
             NSDictionary<NSString *, NSString *> *source = _sources[i];
             UILabel *name = [[UILabel alloc] init];
@@ -8904,9 +9014,11 @@ UIView *LCMakeTabHeader(CGFloat width,
         (allAdded ? UIAccessibilityTraitNotEnabled : 0);
 }
 /// Adds every not-yet-configured source in `indexes`; returns how
-/// many were actually added. Already-added entries are skipped, so
+/// many were actually added and collects one failure line per
+/// rejected entry. Already-added entries are skipped, so
 /// a double tap (row gesture + pill) can never duplicate a source.
-- (NSUInteger)addSourcesAtIndexes:(NSArray<NSNumber *> *)indexes {
+- (NSUInteger)addSourcesAtIndexes:(NSArray<NSNumber *> *)indexes
+                         failures:(NSMutableArray<NSString *> *)failures {
     NSUInteger added = 0;
     for (NSNumber *index in indexes) {
         NSDictionary<NSString *, NSString *> *source =
@@ -8919,20 +9031,35 @@ UIView *LCMakeTabHeader(CGFloat width,
             addJSONSourceURLString:source[LCUpdaterRecommendedSourceURLKey]];
         if (!error) {
             added++;
+        } else {
+            [failures addObject:[NSString stringWithFormat:@"%@: %@",
+                source[LCUpdaterRecommendedSourceNameKey] ?:
+                    source[LCUpdaterRecommendedSourceURLKey] ?: @"",
+                LCUpdaterLocalizedErrorMessage(error) ?: @""]];
         }
     }
     return added;
 }
-- (void)finishAdding:(NSUInteger)added {
+- (void)finishAdding:(NSUInteger)added
+            failures:(NSArray<NSString *> *)failures {
     // Retain across the refresh: it reloads the hosting table, which
     // can release this view (empty-state cell) mid-handler.
     LCUpdaterRecommendedSourcesView *strongSelf = self;
     [strongSelf refreshState];
+    if (failures.count) {
+        strongSelf->_errorLabel.text = LCLocalizedFormat(
+            @"Added %lu, failed %lu:\n%@",
+            (unsigned long)added, (unsigned long)failures.count,
+            [failures componentsJoinedByString:@"\n"]);
+        strongSelf->_errorLabel.hidden = NO;
+    } else {
+        strongSelf->_errorLabel.hidden = YES;
+    }
     if (added == 0) {
         LCUpdaterNotifyHaptic(NO);
         return;
     }
-    LCUpdaterNotifyHaptic(YES);
+    LCUpdaterNotifyHaptic(failures.count == 0);
     LCUpdaterRefreshAfterSourceChange();
     if (strongSelf.onSourcesChanged) {
         strongSelf.onSourcesChanged();
@@ -8948,7 +9075,10 @@ UIView *LCMakeTabHeader(CGFloat width,
         [self refreshState];
         return;
     }
-    [self finishAdding:[self addSourcesAtIndexes:@[@(index)]]];
+    NSMutableArray<NSString *> *failures = [NSMutableArray array];
+    [self finishAdding:[self addSourcesAtIndexes:@[@(index)]
+                                        failures:failures]
+              failures:failures];
 }
 - (void)addSourceFromButton:(UIButton *)button {
     [self addSourceAtIndex:(NSUInteger)button.tag];
@@ -8961,7 +9091,10 @@ UIView *LCMakeTabHeader(CGFloat width,
     for (NSUInteger i = 0; i < _sources.count; i++) {
         [indexes addObject:@(i)];
     }
-    [self finishAdding:[self addSourcesAtIndexes:indexes]];
+    NSMutableArray<NSString *> *failures = [NSMutableArray array];
+    [self finishAdding:[self addSourcesAtIndexes:indexes
+                                        failures:failures]
+              failures:failures];
 }
 /// Row taps add the source; touches on the pill itself go to the
 /// pill only, so one tap never fires both paths.

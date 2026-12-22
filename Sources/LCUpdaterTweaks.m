@@ -215,6 +215,27 @@ static NSString * const kLastTweakCheckResultKey =
     } forKey:kLastTweakCheckResultKey];
 }
 
+/// Config restore replaced the tweak-source registry: the
+/// persisted last-check result (and its restored identifiers)
+/// describes the pre-restore sources, so it must not keep
+/// counting updates — or marking the tweak leg completed —
+/// against sources that may no longer exist. Drops the
+/// in-memory and persisted result, prunes cached results /
+/// source errors the new registry re-identifies, and posts
+/// the badge change. The next real check repopulates it.
+- (void)invalidateRestoredCheckResult {
+    _restoredTweakUpdateIdentifiers = nil;
+    _restoredTweakCheckResultLoaded = YES;
+    _backgroundTweakCheckSucceeded = NO;
+    [[NSUserDefaults standardUserDefaults]
+        removeObjectForKey:kLastTweakCheckResultKey];
+    [self pruneStaleUpdateResults];
+    [self pruneStaleSourceErrors];
+    [[NSNotificationCenter defaultCenter]
+        postNotificationName:LCUpdaterTweakUpdatesDidChangeNotification
+                      object:nil];
+}
+
 /// Enabled/disabled tweak paths (".disabled" stripped, lowercase)
 /// across root + per-app folders, for filtering cached results of
 /// tweaks the user has since disabled.

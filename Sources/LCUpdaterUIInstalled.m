@@ -2584,7 +2584,9 @@ static BOOL LCManageHasDescription(LCAppUpdateMatch *match) {
             [titles addObject:[NSString stringWithFormat:@"%@ · %ld\n%@",
                 candidate.fullName, (long)candidate.score, reasonText]];
         }
-        LCUpdaterPushChoice(controller, LCLocalized(@"Search GitHub"), titles,
+        // Async completion: a dialog may be up by now; queue
+        // for a free host instead of the short retry.
+        LCUpdaterPushChoiceWhenFree(controller, LCLocalized(@"Search GitHub"), titles,
             ^(NSInteger index) {
                 LCUpdaterInstalledManageViewController *host = weakSelf;
                 if (host && index >= 0 && index < (NSInteger)candidates.count) {

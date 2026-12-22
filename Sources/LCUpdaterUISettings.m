@@ -2009,6 +2009,11 @@ void LCUpdaterPushChoiceWhenFree(UIViewController *host,
     LCUpdaterEntryModeMigrateIfNeeded();
     for (NSString *key in allowed) {
         if ([key isEqualToString:LCUpdaterLegacyIgnoredVersionsDefaultsKey]) {
+            // Legacy ignores migrated into the per-app store
+            // above; the sentinel makes restore clear the
+            // target's legacy store instead of re-merging
+            // its stale per-version ignores over the backup.
+            prefs[key] = [NSNull null];
             continue;
         }
         id value = [defaults objectForKey:key];
@@ -2029,17 +2034,31 @@ void LCUpdaterPushChoiceWhenFree(UIViewController *host,
             prefs[key] = @(defaultOn);
             continue;
         }
-        if (!value || ![value isKindOfClass:expected]) { continue; }
+        // Absent (or unexportable) non-bool keys export as an
+        // NSNull sentinel: restore removes the target's value
+        // instead of merge-keeping it, so a backup taken on a
+        // device without e.g. follows/bindings/language really
+        // restores that state. Bool keys materialize above.
+        // Older builds skip NSNull on restore (class check),
+        // degrading to the old merge semantics, never a crash.
+        if (!value || ![value isKindOfClass:expected]) {
+            prefs[key] = [NSNull null];
+            continue;
+        }
         if ([LCConfigBackupBoolKeys() containsObject:key]) {
             value = LCUpdaterConfigNormalizedBool(value);
             if (!value) { continue; }
         } else if (expected == [NSNumber class] &&
                    !LCUpdaterConfigNumberIsValid(value)) {
+            prefs[key] = [NSNull null];
             continue;
         }
         // NSString/NSNumber are always JSON-safe; containers are checked.
         if (([value isKindOfClass:[NSArray class]] || [value isKindOfClass:[NSDictionary class]]) &&
-            ![NSJSONSerialization isValidJSONObject:value]) { continue; }
+            ![NSJSONSerialization isValidJSONObject:value]) {
+            prefs[key] = [NSNull null];
+            continue;
+        }
         if ([key isEqualToString:LCUpdaterAppBindingsDefaultsKey]) {
             // Bindings persisted before credential redaction must not
             // leak source-URL credentials into an exported file.
@@ -2133,19 +2152,25 @@ void LCUpdaterPushChoiceWhenFree(UIViewController *host,
     NSUserDefaults *defaults = [NSUserDefaults standardUserDefaults];
     NSDictionary<NSString *, Class> *allowed = LCConfigBackupWhitelist();
     NSUInteger restored = 0;
-    BOOL needsRelaunchNote = NO;
-    BOOL languageRestored = NO;
-    BOOL nativeTabRestored = NO;
+    __block BOOL needsRelaunchNote = NO;
+    __block BOOL languageRestored = NO;
+    __block BOOL nativeTabRestored = NO;
     NSString *restoredEntryMode = nil;
-    BOOL archiveKeepChanged = NO;
+    __block BOOL archiveKeepChanged = NO;
     // Follows + baselines restore as one reconciled pair, not
     // two independent keys (see LCUpdaterApplyRestoredFollowState).
+    // The absent-key sentinel is a distinct reset state, not
+    // "not in the backup": nil means keep the device pair,
+    // reset means the backup had none and the pair clears.
     NSDictionary *restoredFollows = nil;
     NSDictionary *restoredBaselines = nil;
+    BOOL followsReset = NO;
+    BOOL baselinesReset = NO;
     // Sources/bindings in the backup make the current snapshot
     // stale for seeding/evaluation until the refresh below.
-    BOOL sourcesOrBindingsRestored = NO;
-    BOOL aliasesRestored = NO;
+    __block BOOL sourcesOrBindingsRestored = NO;
+    __block BOOL tweakSourcesRestored = NO;
+    __block BOOL aliasesRestored = NO;
     // Ignored apps (including the legacy per-version store)
     // and follows/baselines are classification state a
     // snapshot build reads: restoring them must bump the
@@ -2153,11 +2178,88 @@ void LCUpdaterPushChoiceWhenFree(UIViewController *host,
     // mutations do, or an in-flight build (or a
     // single-source merge into the pre-restore snapshot)
     // classified from the old sets could still publish.
-    BOOL classificationRestored = NO;
+    __block BOOL classificationRestored = NO;
+    // Side-effect flags shared by the value path and the
+    // absent-key (NSNull) path: removing a key must trigger
+    // exactly the refreshes writing it would.
+    void (^noteRestoredKey)(NSString *) = ^(NSString *key) {
+        if ([key isEqualToString:LCUpdaterJSONSourceDefaultsKey] ||
+            [key isEqualToString:LCUpdaterGitHubReposDefaultsKey] ||
+            [key isEqualToString:LCUpdaterAppBindingsDefaultsKey] ||
+            [key isEqualToString:LCUpdaterTweakSourcesDefaultsKey] ||
+            // Alias/tombstone stores drive attribution exactly
+            // like bindings: restoring them alone must bump the
+            // state generation (deferred evaluation below), or
+            // classification and the match-claims cache keep
+            // attributing from the pre-restore aliases.
+            [key isEqualToString:@"LCAppUpdaterInstalledReleaseAliases"] ||
+            [key isEqualToString:@"LCAppUpdaterReleaseAliasUnlinked"] ||
+            [key isEqualToString:@"LCAppUpdaterDisabledSources"]) {
+            sourcesOrBindingsRestored = YES;
+        }
+        if ([key isEqualToString:LCUpdaterTweakSourcesDefaultsKey]) {
+            tweakSourcesRestored = YES;
+        }
+        if ([key isEqualToString:@"LCAppUpdaterInstalledReleaseAliases"] ||
+            [key isEqualToString:@"LCAppUpdaterReleaseAliasUnlinked"]) {
+            aliasesRestored = YES;
+        }
+        if ([key isEqualToString:LCUpdaterIgnoredAppsDefaultsKey] ||
+            [key isEqualToString:LCUpdaterLegacyIgnoredVersionsDefaultsKey]) {
+            classificationRestored = YES;
+        }
+        if ([key isEqualToString:LCUpdaterAppArchiveKeepCountDefaultsKey]) {
+            archiveKeepChanged = YES;
+        }
+        if ([key isEqualToString:LCUpdaterLanguageDefaultsKey]) {
+            needsRelaunchNote = YES;
+            languageRestored = YES;
+        }
+        if ([key isEqualToString:LCUpdaterNativeTabDefaultsKey] ||
+            [key isEqualToString:LCUpdaterReplaceSourcesTabDefaultsKey] ||
+            [key isEqualToString:LCUpdaterEntryModeDefaultsKey]) {
+            nativeTabRestored = YES;
+        }
+    };
     for (NSString *key in prefs) {
         Class expected = allowed[key];
         if (!expected) { continue; } // never write arbitrary keys; the token is not whitelisted
         id value = prefs[key];
+        if ([value isKindOfClass:[NSNull class]]) {
+            // Absent-key sentinel (new backups): the backup
+            // device had no value, so remove the target's
+            // instead of merge-keeping it. Locked stores
+            // remove through their locked entry points;
+            // follows/baselines reset as a reconciled pair.
+            // Old backups carry no sentinel and keep the old
+            // merge semantics for absent keys.
+            if ([key isEqualToString:LCUpdaterFollowedAppsDefaultsKey]) {
+                followsReset = YES;
+                classificationRestored = YES;
+                restored++;
+                continue;
+            }
+            if ([key isEqualToString:LCUpdaterFollowBaselinesDefaultsKey]) {
+                baselinesReset = YES;
+                classificationRestored = YES;
+                restored++;
+                continue;
+            }
+            if ([key isEqualToString:LCUpdaterAppBindingsDefaultsKey]) {
+                [[LCUpdaterService sharedService]
+                    restoreAppBindings:nil];
+            } else if ([key isEqualToString:
+                            @"LCAppUpdaterInstalledReleaseAliases"] ||
+                       [key isEqualToString:
+                            @"LCAppUpdaterReleaseAliasUnlinked"]) {
+                LCUpdaterRestoreInstalledReleaseAliasStore(key, nil);
+            } else {
+                [defaults removeObjectForKey:key];
+            }
+            restored++;
+            noteRestoredKey(key);
+            continue;
+        }
         if (![value isKindOfClass:expected]) { continue; }
         if (expected == [NSNumber class]) {
             if ([LCConfigBackupBoolKeys() containsObject:key]) {
@@ -2232,45 +2334,10 @@ void LCUpdaterPushChoiceWhenFree(UIViewController *host,
             [defaults setObject:value forKey:key];
         }
         restored++;
-        if ([key isEqualToString:LCUpdaterJSONSourceDefaultsKey] ||
-            [key isEqualToString:LCUpdaterGitHubReposDefaultsKey] ||
-            [key isEqualToString:LCUpdaterAppBindingsDefaultsKey] ||
-            // Alias/tombstone stores drive attribution exactly
-            // like bindings: restoring them alone must bump the
-            // state generation (deferred evaluation below), or
-            // classification and the match-claims cache keep
-            // attributing from the pre-restore aliases.
-            [key isEqualToString:@"LCAppUpdaterInstalledReleaseAliases"] ||
-            [key isEqualToString:@"LCAppUpdaterReleaseAliasUnlinked"] ||
-            [key isEqualToString:@"LCAppUpdaterDisabledSources"]) {
-            sourcesOrBindingsRestored = YES;
-        }
-        if ([key isEqualToString:@"LCAppUpdaterInstalledReleaseAliases"] ||
-            [key isEqualToString:@"LCAppUpdaterReleaseAliasUnlinked"]) {
-            aliasesRestored = YES;
-        }
-        if ([key isEqualToString:LCUpdaterIgnoredAppsDefaultsKey] ||
-            [key isEqualToString:LCUpdaterLegacyIgnoredVersionsDefaultsKey]) {
-            classificationRestored = YES;
-        }
-        if ([key isEqualToString:LCUpdaterAppArchiveKeepCountDefaultsKey]) {
-            archiveKeepChanged = YES;
-        }
-        if ([key isEqualToString:LCUpdaterLanguageDefaultsKey]) {
-            needsRelaunchNote = YES;
-        }
-        if ([key isEqualToString:LCUpdaterLanguageDefaultsKey]) {
-            languageRestored = YES;
-        }
-        if ([key isEqualToString:LCUpdaterNativeTabDefaultsKey] ||
-            [key isEqualToString:
-                LCUpdaterReplaceSourcesTabDefaultsKey]) {
-            nativeTabRestored = YES;
-        }
         if ([key isEqualToString:LCUpdaterEntryModeDefaultsKey]) {
             restoredEntryMode = value;
-            nativeTabRestored = YES;
         }
+        noteRestoredKey(key);
     }
     if (restored == 0) {
         [self showConfigBackupAlertWithTitle:LCLocalized(@"Restore Failed") message:LCLocalized(@"Not a valid LCAppUpdater backup file") success:NO];
@@ -2335,9 +2402,11 @@ void LCUpdaterPushChoiceWhenFree(UIViewController *host,
     // the source appears) before evaluating or refreshing, so
     // no wave can alert a restored follow for the version
     // that was already current.
-    if (restoredFollows || restoredBaselines) {
-        LCUpdaterApplyRestoredFollowState(restoredFollows,
-                                          restoredBaselines);
+    if (restoredFollows || restoredBaselines ||
+        followsReset || baselinesReset) {
+        LCUpdaterApplyRestoredFollowState(
+            followsReset ? @{} : restoredFollows,
+            baselinesReset ? @{} : restoredBaselines);
     }
     // Sources, tweak sources and bindings are read from defaults on
     // demand, so they take effect as soon as the snapshot refreshes.
@@ -2362,8 +2431,17 @@ void LCUpdaterPushChoiceWhenFree(UIViewController *host,
     dispatch_async(dispatch_get_main_queue(), ^{
         [[LCUpdaterUI sharedUI] reloadOverlayPreference];
     });
-    // Restored tweak sources may re-identify cached check results.
-    [[LCUpdaterTweakManager sharedManager] pruneStaleUpdateResults];
+    // Restored tweak sources may re-identify cached check
+    // results; a backup carrying the registry (value or
+    // absent-key sentinel) also invalidates the persisted
+    // last-check result, which describes pre-restore sources.
+    if (tweakSourcesRestored) {
+        [[LCUpdaterTweakManager sharedManager]
+            invalidateRestoredCheckResult];
+    } else {
+        [[LCUpdaterTweakManager sharedManager]
+            pruneStaleUpdateResults];
+    }
     if (archiveKeepChanged) {
         [[LCUpdaterAppDownloadManager sharedManager] pruneArchivesNow];
     }

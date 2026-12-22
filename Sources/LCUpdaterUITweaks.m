@@ -219,6 +219,18 @@ static UIContextMenuConfiguration *LCUpdaterTweakSourceCopyMenu(LCUpdaterTweakSo
     if (createFolderAction) {
         [menuChildren insertObject:createFolderAction atIndex:0];
     }
+    if (!_folder.length) {
+        // Native root has no toolbar check button (search row
+        // + "+" only), so the plus menu carries the check
+        // entry; the modal root keeps its toolbar button and
+        // gains the same menu item. No layout change.
+        [menuChildren insertObject:
+            [UIAction actionWithTitle:LCLocalized(@"Check for Updates")
+                                image:[UIImage systemImageNamed:@"arrow.clockwise"]
+                           identifier:nil
+                              handler:^(__unused __kindof UIAction *action) { [weakSelf checkAllTapped]; }]
+                           atIndex:0];
+    }
     _plusMenu = [UIMenu menuWithTitle:@"" children:menuChildren];
 }
 - (void)viewDidLoad {
@@ -3889,6 +3901,12 @@ static UIView *LCMakeTweakSummaryHeader(CGFloat width,
     [presenter dismissViewControllerAnimated:YES completion:completion];
 }
 - (void)cancel {
+    if (_matchingSHA) {
+        // Source already saved; SHA match in flight. Cancel
+        // is disabled and the sheet is modal in presentation
+        // until it finishes (see matchSHAAndFinishSaving:).
+        return;
+    }
     _cancelled = YES;
     // Deliberately retain self in the completion: the callback must still
     // run if UIKit has already released the presented controller by the
@@ -4180,7 +4198,9 @@ static UIView *LCMakeTweakSummaryHeader(CGFloat width,
             [strongSelf showErrorMessage:LCLocalized(@"This repository has no .dylib or .deb file in its recent releases. For an .ipa repo, add it as an app source instead.")];
             return;
         }
-        LCUpdaterPushChoice(strongSelf, LCLocalized(@"Choose Asset"), names, ^(NSInteger index) {
+        // Async completion: queue for a free host (a dialog
+        // may have opened while the asset list loaded).
+        LCUpdaterPushChoiceWhenFree(strongSelf, LCLocalized(@"Choose Asset"), names, ^(NSInteger index) {
             LCUpdaterTweakSourceViewController *controller = weakSelf;
             if (!controller || controller->_cancelled) return;
             source.assetName = names[(NSUInteger)index];
@@ -4192,7 +4212,16 @@ static UIView *LCMakeTweakSummaryHeader(CGFloat width,
 - (void)matchSHAAndFinishSaving:(LCUpdaterTweakSource *)source {
     (void)source;
     _matchingSHA = YES;
+    // Saving state: the source is already written and the
+    // SHA match must finish (or fail) before dismissal, or
+    // the list re-check reports a phantom update. Cancel
+    // disabled, swipe-down blocked, Save reads Saving….
+    self.navigationItem.leftBarButtonItem.enabled = NO;
+    self.navigationItem.rightBarButtonItem.title =
+        LCLocalized(@"Saving…");
     self.navigationItem.rightBarButtonItem.enabled = NO;
+    self.isModalInPresentation = YES;
+    self.navigationController.isModalInPresentation = YES;
     [self.tableView reloadData];
     // Multi-dylib .deb: every bound sibling needs its own SHA
     // match (the .deb check hashes the dylib matching each
@@ -4214,7 +4243,12 @@ static UIView *LCMakeTweakSummaryHeader(CGFloat width,
             return;
         }
         _matchingSHA = NO;
+        self.navigationItem.leftBarButtonItem.enabled = YES;
+        self.navigationItem.rightBarButtonItem.title =
+            LCLocalized(@"Save");
         self.navigationItem.rightBarButtonItem.enabled = YES;
+        self.isModalInPresentation = NO;
+        self.navigationController.isModalInPresentation = NO;
         [self.tableView reloadData];
         if (failure.length) {
             // The source is saved; only the SHA match failed. Tell the

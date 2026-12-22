@@ -8,6 +8,61 @@ Chinese, kept in the language they were originally written in.
 
 ## Unreleased
 
+- **Next** — EN: Presentation and restore hardening
+  (Batch 3+4). Hide Tweaks now merges the cached tab
+  across host representations and restores across a flip
+  (building a UITab around the cached controller, or
+  inserting the cached tab's controller), logging the
+  mismatch. PresentFromHost retries briefly (0.2s x 8)
+  with PresentResult's busy definition (alert / transient
+  card / mid-presentation), verifies the sheet landed,
+  and never presents twice. Version-notes translation is
+  generation-guarded across refresh/source switch (stale
+  results and failure alerts dropped, auto-translate
+  attempts reset). Deletion-result alerts queue through
+  PresentResult instead of a ~0.6s retry; async choice
+  pages (GitHub candidates, tweak asset list) wait for a
+  free host; an unlock card that never lands now shows
+  Unlock Failed with Retry. Restoring tweak sources
+  invalidates the persisted tweak check result and counts
+  as a sources restore. The tweak source editor locks
+  Cancel/swipe-down with a Saving state while a direct/
+  .deb SHA match runs. Add Source keeps the sheet on
+  partial failure with added/failed counts and entries;
+  clipboard import and recommended Add/Add All report
+  failures too. The Tweaks root plus menu gains Check
+  for Updates (the native root had no check entry).
+  Config backup exports absent non-bool whitelist keys
+  as an NSNull sentinel (legacy ignores included), and
+  restore removes those keys with the same side effects
+  as writing them; follows/baselines reset as a pair.
+  Old backups keep merge semantics; new backups on old
+  builds degrade to merge semantics.
+- **Next**：呈现与恢复加固（Batch 3+4）。Hide Tweaks
+  缓存跨 host 表示合并，恢复可跨表示翻转（用缓存
+  controller 构造 UITab，或插入缓存 tab 的
+  controller），并记录 mismatch。PresentFromHost
+  短重试（0.2s x 8），busy 判定与 PresentResult
+  对齐（alert/瞬态卡/呈现中），完成时校验落地，
+  不重复呈现。版本说明翻译加 generation 守卫，
+  刷新/切源后丢弃过期结果与失败 alert，自动翻译
+  尝试清零。删除结果 alert 改走 PresentResult
+  队列，不再 0.6s 重试后丢弃；异步 choice 页
+  （GitHub 候选、插件 asset 列表）等 host 空闲；
+  unlock 卡始终没落地时弹 Unlock Failed + Retry。
+  恢复插件源会失效持久化的插件检查结果，并计入
+  sources 恢复。插件源编辑器在 direct/.deb SHA
+  匹配期间锁定 Cancel/下滑，显示 Saving 状态。
+  Add Source 部分失败时保留 sheet 并报已添加/
+  失败数与条目；剪贴板导入与推荐源 Add/Add All
+  同样报告失败。Tweaks 根页 plus 菜单新增
+  Check for Updates（native 根页此前无检查入口）。
+  配置备份把缺失的非 bool 白名单键导出为 NSNull
+  哨兵（含 legacy ignores），恢复时删除这些键并
+  触发与写入相同的副作用；follows/baselines
+  成对重置。旧备份保持 merge 语义；新备份在旧
+  版本上降级为 merge 语义。
+
 - **Next** — EN: Empty-source and credential hardening.
   A JSON source returning {}, {"apps":[]} or an error
   object, or a GitHub repo whose Releases yield no

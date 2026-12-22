@@ -7,9 +7,10 @@
 
 /// One host tab filtered out by Hide Tweaks, retained so
 /// switching back to plain overlay restores it at its
-/// original index. Exactly one of uiTab /
-/// controller is set, matching the host representation it
-/// was taken from.
+/// original index. uiTab / controller merge across host
+/// representations: a host that flips between the [UITab]
+/// and viewControllers shapes keeps whichever fields were
+/// captured, and restore derives the missing side.
 typedef NS_ENUM(NSInteger, LCUpdaterReplacedHostTabKind) {
     LCUpdaterReplacedHostTabKindTweaks = 0,
 };
@@ -855,9 +856,60 @@ static void *LCUpdaterPluginTabsKVOContext =
         entry.kind = kind;
         [_replacedHostTabs addObject:entry];
     }
-    entry.uiTab = uiTab;
-    entry.controller = controller;
+    // Merge, never clobber: caching from one representation
+    // (uiTab-only or controller-only) must not erase the
+    // other side captured earlier, or a representation flip
+    // between hide and restore loses the tab for good.
+    if (uiTab) {
+        entry.uiTab = uiTab;
+    }
+    if (controller) {
+        entry.controller = controller;
+    }
     entry.index = (NSInteger)index;
+}
+
+/// Controller behind a cached UITab (cross-representation
+/// restore into a viewControllers host), or nil when the
+/// tab has not materialized one.
+- (UIViewController *)controllerOfNativeTab:(id)tab {
+    SEL sel = NSSelectorFromString(@"viewController");
+    if (!tab || ![tab respondsToSelector:sel]) {
+        return nil;
+    }
+    id controller = ((id (*)(id, SEL))objc_msgSend)(tab, sel);
+    return [controller isKindOfClass:[UIViewController class]]
+        ? controller : nil;
+}
+
+/// UITab wrapping a cached controller (cross-representation
+/// restore into a [UITab] host), built dynamically — the
+/// iOS 18+ UITab API is not in the deployment SDK surface
+/// this file compiles against. Title/image come from the
+/// controller's tab bar item so the restored tab reads the
+/// same as the one that was hidden.
+- (id)nativeTabForController:(UIViewController *)controller {
+    Class tabClass = NSClassFromString(@"UITab");
+    SEL sel = NSSelectorFromString(
+        @"initWithTitle:image:identifier:viewControllerProvider:");
+    if (!controller || !tabClass ||
+        ![tabClass instancesRespondToSelector:sel]) {
+        return nil;
+    }
+    NSString *title = controller.tabBarItem.title ?:
+        controller.navigationItem.title ?:
+        controller.title ?: @"Tweaks";
+    UIImage *image = controller.tabBarItem.image;
+    NSString *identifier = controller.restorationIdentifier.length
+        ? controller.restorationIdentifier : title;
+    UIViewController *captured = controller;
+    id (^provider)(id) = ^id(__unused id tab) {
+        return captured;
+    };
+    id tab = [tabClass alloc];
+    tab = ((id (*)(id, SEL, id, id, id, id))objc_msgSend)(
+        tab, sel, title, image, identifier, provider);
+    return tab;
 }
 
 /// Drop cache entries whose tab is present again in the
@@ -865,38 +917,22 @@ static void *LCUpdaterPluginTabsKVOContext =
 /// stay cached so a later tick retries instead of leaving
 /// Tweaks permanently missing.
 - (void)pruneReplacedHostTabsPresentInNativeTabs:(NSArray *)tabs {
-    NSMutableArray<LCUpdaterReplacedHostTab *> *kept =
-        [NSMutableArray array];
-    for (LCUpdaterReplacedHostTab *entry in _replacedHostTabs ?: @[]) {
-        if (!entry.uiTab) {
-            [kept addObject:entry];
-            continue;
-        }
-        NSUInteger found =
-            [self tweaksIndexInNativeTabs:tabs];
-        if (found == NSNotFound) {
-            [kept addObject:entry];
-        }
+    // Presence is by title, not by which representation was
+    // cached: a controller-only entry restored as a built
+    // UITab is just as present as a captured one.
+    if ([self tweaksIndexInNativeTabs:tabs] == NSNotFound) {
+        return;
     }
-    _replacedHostTabs = kept.count ? kept : nil;
+    _replacedHostTabs = nil;
 }
 
 - (void)pruneReplacedHostTabsPresentInControllers:
     (NSArray<UIViewController *> *)controllers {
-    NSMutableArray<LCUpdaterReplacedHostTab *> *kept =
-        [NSMutableArray array];
-    for (LCUpdaterReplacedHostTab *entry in _replacedHostTabs ?: @[]) {
-        if (!entry.controller) {
-            [kept addObject:entry];
-            continue;
-        }
-        NSUInteger found =
-            [self tweaksIndexInControllers:controllers];
-        if (found == NSNotFound) {
-            [kept addObject:entry];
-        }
+    if ([self tweaksIndexInControllers:controllers] ==
+            NSNotFound) {
+        return;
     }
-    _replacedHostTabs = kept.count ? kept : nil;
+    _replacedHostTabs = nil;
 }
 
 /// Install `tabs` on the host through the setTabs: setter,
@@ -2503,6 +2539,16 @@ static void *LCUpdaterPluginTabsKVOContext =
         LCUpdaterReplacedHostTab *cached =
             [self replacedHostTabOfKind:
                 LCUpdaterReplacedHostTabKindTweaks];
+        if (cached && !cached.uiTab && cached.controller) {
+            // Representation flip: hidden as a controller,
+            // host now speaks [UITab]. Build the tab around
+            // the cached controller instead of leaving
+            // Tweaks missing until the host rebuilds.
+            LCUpdaterLog(
+                @"Sources overlay: Tweaks restore representation mismatch (controller cached, tabs host)");
+            cached.uiTab =
+                [self nativeTabForController:cached.controller];
+        }
         if (cached.uiTab) {
             NSMutableArray *restored = [tabs mutableCopy];
             NSUInteger at = cached.index < 0 ? restored.count
@@ -2570,6 +2616,19 @@ static void *LCUpdaterPluginTabsKVOContext =
     LCUpdaterReplacedHostTab *cached =
         [self replacedHostTabOfKind:
             LCUpdaterReplacedHostTabKindTweaks];
+    if (cached && !cached.controller && cached.uiTab) {
+        // Representation flip the other way: hidden as a
+        // UITab, host now speaks viewControllers. Insert
+        // the tab's own controller.
+        LCUpdaterLog(
+            @"Sources overlay: Tweaks restore representation mismatch (tab cached, controllers host)");
+        cached.controller =
+            [self controllerOfNativeTab:cached.uiTab];
+        if (!cached.controller) {
+            LCUpdaterLog(
+                @"Sources overlay: cached Tweaks tab has no controller yet; restore deferred");
+        }
+    }
     if (cached.controller) {
         NSMutableArray<UIViewController *> *restored =
             [controllers mutableCopy];

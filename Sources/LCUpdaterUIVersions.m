@@ -185,6 +185,12 @@ typedef NS_ENUM(NSInteger, LCUpdaterVersionsSectionKind) {
     NSMutableSet<NSNumber *> *_translationHidden;
     NSMutableSet<NSNumber *> *_translatingRows;
     NSMutableSet<NSNumber *> *_autoTranslateAttempted;
+    /// Bumped whenever _versions is replaced (snapshot
+    /// refresh / source switch): row indexes are reused by
+    /// the new list, so a translation completing after the
+    /// swap must not land on (or alert over) a different
+    /// version's row.
+    NSUInteger _translationGeneration;
     LCUpdaterDescriptionTranslator *_descriptionTranslator;
     BOOL _showAllVersions;
     NSArray<NSNumber *> *_collapsedVersionIndexes;
@@ -450,6 +456,7 @@ typedef NS_ENUM(NSInteger, LCUpdaterVersionsSectionKind) {
     [_translationHidden removeAllObjects];
     [_translatingRows removeAllObjects];
     [_autoTranslateAttempted removeAllObjects];
+    _translationGeneration++;
     _collapsedVersionIndexes = nil;
     _archivedIPAsCache = nil;
     _archivedIPAsLoaded = NO;
@@ -664,6 +671,7 @@ typedef NS_ENUM(NSInteger, LCUpdaterVersionsSectionKind) {
     [_translationHidden removeAllObjects];
     [_translatingRows removeAllObjects];
     [_autoTranslateAttempted removeAllObjects];
+    _translationGeneration++;
     _showAllVersions = NO;
     _collapsedVersionIndexes = nil;
     LCUpdaterLightHaptic();
@@ -1201,9 +1209,16 @@ typedef NS_ENUM(NSInteger, LCUpdaterVersionsSectionKind) {
             ![_autoTranslateAttempted containsObject:@(versionIndex)] &&
             LCUpdaterTranslationAPIKeyRead()) {
             [_autoTranslateAttempted addObject:@(versionIndex)];
+            NSUInteger generation = _translationGeneration;
             dispatch_async(dispatch_get_main_queue(), ^{
-                [weakSelfForExpand translateNotesForRow:expandRow
-                                                version:translateVersion];
+                LCUpdaterVersionsViewController *controller =
+                    weakSelfForExpand;
+                if (!controller ||
+                    controller->_translationGeneration != generation) {
+                    return;
+                }
+                [controller translateNotesForRow:expandRow
+                                         version:translateVersion];
             });
         }
     } else {
@@ -1322,12 +1337,17 @@ typedef NS_ENUM(NSInteger, LCUpdaterVersionsSectionKind) {
     }
     [_translatingRows addObject:key];
     [self reloadVersionRow:versionIndex];
+    NSUInteger generation = _translationGeneration;
     __weak typeof(self) weakSelf = self;
     LCUpdaterTranslateText(version.localizedDescription,
         LCUpdaterTranslationTargetLanguage(),
         ^(NSString *result, NSString *error) {
         LCUpdaterVersionsViewController *controller = weakSelf;
-        if (!controller) {
+        if (!controller ||
+            controller->_translationGeneration != generation) {
+            // Stale: refresh/source switch replaced the rows
+            // under this index. Drop the result and the
+            // failure alert alike.
             return;
         }
         [controller->_translatingRows removeObject:key];
