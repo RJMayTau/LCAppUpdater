@@ -4,11 +4,23 @@
 
 // Own-repo identity, single source for every spelling below.
 // Lowercase: all comparisons run on lowercased components.
-static NSString * const kSelfRepoOwner = @"rainhuih";
+// Jia fork: both the upstream repo and the fork are "self" —
+// installing either replaces this plugin, so neither may be
+// treated as an ordinary app/tweak update source.
 static NSString * const kSelfRepoName = @"lcappupdater";
-static NSString * const kSelfRepoFullName = @"rainhuih/lcappupdater";
-static NSString * const kSelfPagesHost = @"rainhuih.github.io";
 static NSString * const kSelfDylibName = @"lcappupdater.dylib";
+static BOOL LCUpdaterIsSelfRepoOwner(NSString *owner) {
+    return [owner isEqualToString:@"rainhuih"] ||
+        [owner isEqualToString:@"rjmaytau"];
+}
+static BOOL LCUpdaterIsSelfRepoFullName(NSString *repo) {
+    return [repo isEqualToString:@"rainhuih/lcappupdater"] ||
+        [repo isEqualToString:@"rjmaytau/lcappupdater"];
+}
+static BOOL LCUpdaterIsSelfPagesHost(NSString *host) {
+    return [host isEqualToString:@"rainhuih.github.io"] ||
+        [host isEqualToString:@"rjmaytau.github.io"];
+}
 
 @implementation LCUpdaterBadgePolicyEntry
 @end
@@ -201,8 +213,7 @@ static BOOL LCUpdaterComponentsNameSelfRepo(
     if (components.count <= ownerIndex + 1) {
         return NO;
     }
-    return [components[ownerIndex]
-               isEqualToString:kSelfRepoOwner] &&
+    return LCUpdaterIsSelfRepoOwner(components[ownerIndex]) &&
         [LCUpdaterNormalizedRepoComponent(
              components[ownerIndex + 1])
             isEqualToString:kSelfRepoName];
@@ -370,8 +381,10 @@ static BOOL LCUpdaterAppMatchIsSelfPluginAtDepth(
     }
     NSString *repo = [gitHubFullName stringByTrimmingCharactersInSet:
         [NSCharacterSet whitespaceAndNewlineCharacterSet]].lowercaseString;
-    if ([repo isEqualToString:kSelfRepoFullName] ||
-        [repo isEqualToString:[kSelfRepoFullName stringByAppendingString:@".git"]]) {
+    if (LCUpdaterIsSelfRepoFullName(repo) ||
+        ([repo hasSuffix:@".git"] &&
+         LCUpdaterIsSelfRepoFullName(
+             [repo substringToIndex:repo.length - 4]))) {
         return YES;
     }
     NSString *host = nil;
@@ -405,7 +418,7 @@ static BOOL LCUpdaterAppMatchIsSelfPluginAtDepth(
             // registries and never match.
             direct = [components[0] isEqualToString:@"gh"] &&
                 LCUpdaterComponentsNameSelfRepo(components, 1);
-        } else if ([host isEqualToString:kSelfPagesHost]) {
+        } else if (LCUpdaterIsSelfPagesHost(host)) {
             // GitHub Pages project site: /<repo>/… with the
             // owner in the host. Bare /LCAppUpdater and any
             // path under it; LCAppUpdater2 is another project.

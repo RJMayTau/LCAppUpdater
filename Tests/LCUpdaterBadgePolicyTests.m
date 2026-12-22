@@ -147,6 +147,14 @@ int main(void) {
             !LCUpdaterAppMatchIsSelfPlugin(@"someone/LCAppUpdater",
                 @"https://example.com/source.json"),
             @"other repo same name counts");
+        // Jia fork: the fork repo is self too.
+        failures += LCExpect(
+            LCUpdaterAppMatchIsSelfPlugin(@"RJMayTau/LCAppUpdater", nil),
+            @"fork repo app match excluded");
+        failures += LCExpect(
+            LCUpdaterAppMatchIsSelfPlugin(nil,
+                @"https://github.com/RJMayTau/LCAppUpdater/releases"),
+            @"fork repo URL app match excluded");
         failures += LCExpect(
             !LCUpdaterAppMatchIsSelfPlugin(nil,
                 @"https://github.com/RainHuih/LCAppUpdater2/releases"),

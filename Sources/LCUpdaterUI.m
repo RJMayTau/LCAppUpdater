@@ -3985,26 +3985,168 @@ static LCUpdaterFallbackCandidate *LCUpdaterNextFallbackCandidate(
 @property (nonatomic, assign) BOOL isRollbackDownload;
 /// Background task held across lookup/download/verify/identity.
 @property (nonatomic, assign) BOOL backgroundWorkHeld;
+/// Update All batch mode (Jia fork): download + verify +
+/// identity-check only, then report a pending-install entry
+/// instead of presenting the confirm sheet. The batch
+/// coordinator persists entries and presents each confirm
+/// after the whole batch has downloaded. Exactly one of the
+/// three callbacks fires, guarded by batchResolved; fallback
+/// attempts keep the same callbacks, so a fallback success is
+/// indistinguishable from a first-source success.
+@property (nonatomic, assign) BOOL batchDownloadOnly;
+@property (nonatomic, assign) BOOL batchResolved;
+@property (nonatomic, copy, nullable) void (^batchOnReady)(
+    NSDictionary *entry);
+@property (nonatomic, copy, nullable) void (^batchOnFailed)(
+    NSString *message);
+@property (nonatomic, copy, nullable) void (^batchOnCancelled)(void);
 @end
 
 @implementation LCUpdaterDownloadFallbackState
 @end
 
+/// Batch resolution, exactly once. Each returns YES when the
+/// flow was a batch flow (handled), so callers can skip their
+/// single-app presentation.
+static BOOL LCUpdaterBatchResolveReady(
+    LCUpdaterDownloadFallbackState *state, NSDictionary *entry) {
+    if (!state.batchDownloadOnly || state.batchResolved) {
+        return state.batchDownloadOnly;
+    }
+    state.batchResolved = YES;
+    if (state.batchOnReady) {
+        state.batchOnReady(entry ?: @{});
+    }
+    return YES;
+}
+static BOOL LCUpdaterBatchResolveFailed(
+    LCUpdaterDownloadFallbackState *state, NSString *message) {
+    if (!state.batchDownloadOnly || state.batchResolved) {
+        return state.batchDownloadOnly;
+    }
+    state.batchResolved = YES;
+    if (state.batchOnFailed) {
+        state.batchOnFailed(message.length
+            ? message : LCLocalized(@"Download Failed"));
+    }
+    return YES;
+}
+static BOOL LCUpdaterBatchResolveCancelled(
+    LCUpdaterDownloadFallbackState *state) {
+    if (!state.batchDownloadOnly || state.batchResolved) {
+        return state.batchDownloadOnly;
+    }
+    state.batchResolved = YES;
+    if (state.batchOnCancelled) {
+        state.batchOnCancelled();
+    }
+    return YES;
+}
+
+/// Pending-install entry for a downloaded batch item: every
+/// field the later confirm + handoff needs, with URLs already
+/// in canonical (credential-redacted) form so the persisted
+/// queue never carries a signed URL. The local archive is the
+/// install source; `url` is identity only.
+static NSDictionary *LCUpdaterBatchReadyEntry(
+    LCUpdaterDownloadFallbackState *state, LCSourceVersion *version,
+    NSString *toVersion, NSString *localPath, BOOL strictIdentity,
+    NSString *actualVersion, NSString *actualBuild,
+    NSString *sourceKey, NSString *assetKey) {
+    NSMutableDictionary *entry = [NSMutableDictionary dictionary];
+    entry[@"name"] = state.appName ?: @"";
+    entry[@"from"] = state.fromVersion ?: @"";
+    entry[@"to"] = toVersion ?: version.displayVersion ?: @"";
+    entry[@"bundleIdentifier"] = state.bundleIdentifier ?: @"";
+    NSString *canonicalURL =
+        LCUpdaterCanonicalArchiveURLString(version.downloadURL);
+    entry[@"url"] = canonicalURL ?: @"";
+    entry[@"canonicalDownloadURL"] = canonicalURL ?: @"";
+    entry[@"localPath"] = localPath ?: @"";
+    NSString *canonicalSource =
+        LCUpdaterCanonicalArchiveURLString(version.sourceURL);
+    if (canonicalSource.length) {
+        entry[@"sourceURL"] = canonicalSource;
+    }
+    entry[@"sourceName"] = version.sourceName ?: @"";
+    entry[@"sourceKey"] = sourceKey.length
+        ? sourceKey
+        : (LCUpdaterNormalizedSourceKey(version.sourceKey) ?: @"");
+    entry[@"sourceIsGitHub"] = @(version.isGitHub);
+    entry[@"archiveVersion"] = version.version ?: @"";
+    entry[@"declaredVersion"] = version.version ?: @"";
+    if (version.buildVersion.length) {
+        entry[@"declaredBuild"] = version.buildVersion;
+    }
+    NSNumber *expectedSize =
+        LCUpdaterNormalizedDeclaredSize(version.size);
+    if (expectedSize) {
+        entry[@"expectedSize"] = expectedSize;
+    }
+    NSString *expectedSHA =
+        LCUpdaterNormalizedDeclaredSHA256(version.assetSHA256);
+    if (expectedSHA.length) {
+        entry[@"expectedSHA256"] = expectedSHA;
+    }
+    entry[@"confirmTitle"] = state.confirmTitle ?: @"";
+    NSString *canonicalIcon =
+        LCUpdaterCanonicalArchiveURLString(state.iconURL);
+    if (canonicalIcon.length) {
+        entry[@"iconURL"] = canonicalIcon;
+    }
+    if (state.backupPath.length) {
+        entry[@"backupPath"] = state.backupPath;
+    }
+    if (state.backupDesignation.length) {
+        entry[@"backupDesignation"] = state.backupDesignation;
+    }
+    if (state.backupStatus.length) {
+        entry[@"backupStatus"] = state.backupStatus;
+    }
+    entry[@"backupStatusWarning"] = @(state.backupStatusWarning);
+    entry[@"strictIdentity"] = @(strictIdentity);
+    if (state.fromBuildVersion.length) {
+        entry[@"fromBuild"] = state.fromBuildVersion;
+    }
+    if (actualVersion.length) {
+        entry[@"actualVersion"] = actualVersion;
+    }
+    if (actualBuild.length) {
+        entry[@"actualBuild"] = actualBuild;
+    }
+    if (assetKey.length) {
+        entry[@"assetKey"] = assetKey;
+    }
+    if (version.localizedDescription.length) {
+        NSString *notes = version.localizedDescription;
+        if (notes.length > 4000) {
+            notes = [notes substringToIndex:4000];
+        }
+        entry[@"notes"] = notes;
+    }
+    if (version.releaseDate) {
+        entry[@"releaseDate"] =
+            @([version.releaseDate timeIntervalSince1970]);
+    }
+    return entry;
+}
+
 static void LCUpdaterDownloadThenInstallAttempt(
     UIViewController *host, LCUpdaterDownloadFallbackState *state);
 
-void LCUpdaterDownloadThenInstallWithOptions(UIViewController *host,
-                                                    NSString *appName,
-                                                    NSString *fromVersion,
-                                                    NSString *toVersion,
-                                                    LCSourceVersion *version,
-                                                    NSString *bundleIdentifier,
-                                                    NSString *confirmTitle,
-                                                    LCUpdaterSourceDisplayIdentity *sourceIdentity,
-                                                    NSURL *iconURL,
-                                                    UIImage *iconImage,
-                                                    BOOL requiresConfirmation) {
+static void LCUpdaterDownloadThenInstallWithBatchOptions(
+    UIViewController *host, NSString *appName, NSString *fromVersion,
+    NSString *toVersion, LCSourceVersion *version,
+    NSString *bundleIdentifier, NSString *confirmTitle,
+    LCUpdaterSourceDisplayIdentity *sourceIdentity, NSURL *iconURL,
+    UIImage *iconImage, BOOL requiresConfirmation,
+    void (^batchOnReady)(NSDictionary *entry),
+    void (^batchOnFailed)(NSString *message),
+    void (^batchOnCancelled)(void)) {
     if (!host) {
+        if (batchOnFailed) {
+            batchOnFailed(LCLocalized(@"Download Failed"));
+        }
         return;
     }
     LCUpdaterDownloadFallbackState *state =
@@ -4021,6 +4163,10 @@ void LCUpdaterDownloadThenInstallWithOptions(UIViewController *host,
     state.attemptVersion = version;
     state.attemptToVersion = toVersion;
     state.attemptIdentity = sourceIdentity;
+    state.batchDownloadOnly = batchOnReady != nil;
+    state.batchOnReady = batchOnReady;
+    state.batchOnFailed = batchOnFailed;
+    state.batchOnCancelled = batchOnCancelled;
     state.triedSourceKeys = [NSMutableSet set];
     state.triedDownloadKeys = [NSMutableSet set];
     // Re-entry guard BEFORE the async archive lookup: a second tap
@@ -4039,6 +4185,10 @@ void LCUpdaterDownloadThenInstallWithOptions(UIViewController *host,
     if (inFlight[state.flowKey]) {
         LCUpdaterLog(@"Download install already in flight, ignoring "
                      @"duplicate: %@ %@", appName ?: @"", toVersion ?: @"");
+        // A batch item must still resolve, or the batch hangs
+        // waiting on a flow that will never report.
+        LCUpdaterBatchResolveFailed(
+            state, LCLocalized(@"This app is already downloading."));
         return;
     }
     inFlight[state.flowKey] = state.flowToken;
@@ -4084,6 +4234,44 @@ void LCUpdaterDownloadThenInstallWithOptions(UIViewController *host,
         state.backupStatusWarning = warning;
     }
     LCUpdaterDownloadThenInstallAttempt(host, state);
+}
+
+void LCUpdaterDownloadThenInstallWithOptions(UIViewController *host,
+                                                    NSString *appName,
+                                                    NSString *fromVersion,
+                                                    NSString *toVersion,
+                                                    LCSourceVersion *version,
+                                                    NSString *bundleIdentifier,
+                                                    NSString *confirmTitle,
+                                                    LCUpdaterSourceDisplayIdentity *sourceIdentity,
+                                                    NSURL *iconURL,
+                                                    UIImage *iconImage,
+                                                    BOOL requiresConfirmation) {
+    LCUpdaterDownloadThenInstallWithBatchOptions(
+        host, appName, fromVersion, toVersion, version,
+        bundleIdentifier, confirmTitle, sourceIdentity, iconURL,
+        iconImage, requiresConfirmation, nil, nil, nil);
+}
+
+/// Update All (Jia fork): the same download pipeline — archive
+/// reuse, progress card, fallback sources, SHA/size verify,
+/// IPA identity check, pre-update backup designation — but a
+/// verified download resolves as a pending-install entry
+/// instead of presenting its confirm sheet, so the batch can
+/// download everything first and confirm installs afterwards.
+void LCUpdaterDownloadForUpdateAll(
+    UIViewController *host, NSString *appName, NSString *fromVersion,
+    NSString *toVersion, LCSourceVersion *version,
+    NSString *bundleIdentifier, NSString *confirmTitle,
+    LCUpdaterSourceDisplayIdentity *sourceIdentity, NSURL *iconURL,
+    UIImage *iconImage,
+    void (^onReady)(NSDictionary *entry),
+    void (^onFailed)(NSString *message),
+    void (^onCancelled)(void)) {
+    LCUpdaterDownloadThenInstallWithBatchOptions(
+        host, appName, fromVersion, toVersion, version,
+        bundleIdentifier, confirmTitle, sourceIdentity, iconURL,
+        iconImage, YES, onReady, onFailed, onCancelled);
 }
 
 /// Release a flow's prepared backup when the install never reaches
@@ -4961,6 +5149,8 @@ static void LCUpdaterDownloadThenInstallAttempt(
         endFlow();
         LCUpdaterReleaseFlowBackup(state);
         if (!message.length && !state.fallbacksUsed) {
+            // Silent for single-app; a batch item must resolve.
+            LCUpdaterBatchResolveFailed(state, nil);
             return;
         }
         NSString *shown = !message.length
@@ -4971,6 +5161,12 @@ static void LCUpdaterDownloadThenInstallAttempt(
                 : message);
         if (!title.length) {
             title = LCLocalized(@"Download Failed");
+        }
+        // Batch: record and let the coordinator continue with
+        // the next app; failures are summarized once at the
+        // end instead of one alert per app.
+        if (LCUpdaterBatchResolveFailed(state, shown)) {
+            return;
         }
         // Backgrounded: error card on notification tap, not
         // auto-popped on return. Foreground: immediate, as
@@ -5084,6 +5280,7 @@ static void LCUpdaterDownloadThenInstallAttempt(
         if (!controller && !state.backgrounded) {
             endFlow();
             LCUpdaterReleaseFlowBackup(state);
+            LCUpdaterBatchResolveFailed(state, nil);
             return;
         }
         __block LCUpdaterDownloadProgressViewController *progressAlert = nil;
@@ -5099,6 +5296,7 @@ static void LCUpdaterDownloadThenInstallAttempt(
             if (LCUpdaterDownloadProgressAlertUserDismissed(alert)) {
                 endFlow();
                 LCUpdaterReleaseFlowBackup(state);
+                LCUpdaterBatchResolveCancelled(state);
                 return;
             }
             if (error) {
@@ -5109,6 +5307,7 @@ static void LCUpdaterDownloadThenInstallAttempt(
                     endFlow();
                     LCUpdaterReleaseFlowBackup(state);
                     LCUpdaterDismissWaitingAlert(alert, nil);
+                    LCUpdaterBatchResolveCancelled(state);
                     return;
                 }
                 // Not the user's cancel: try a fallback source
@@ -5241,6 +5440,32 @@ static void LCUpdaterDownloadThenInstallAttempt(
                                     LCUpdaterNormalizedDeclaredSize(version.size),
                                     info.fileSize);
                             endFlow();
+                            // Batch: a verified download queues
+                            // for the install phase; a blocked
+                            // identity is a batch failure, never
+                            // a queued un-installable entry. The
+                            // backup designation stays held for
+                            // the queued confirm.
+                            if (state.batchDownloadOnly) {
+                                if (verdict ==
+                                        LCUpdaterIPAIdentityBlocked) {
+                                    LCUpdaterReleaseFlowBackup(state);
+                                    LCUpdaterBatchResolveFailed(
+                                        state,
+                                        LCLocalized(@"Install is blocked because this IPA does not match the listing."));
+                                } else {
+                                    LCUpdaterBatchResolveReady(
+                                        state,
+                                        LCUpdaterBatchReadyEntry(
+                                            state, version, toVersion,
+                                            fileURL.path,
+                                            strictIdentity(),
+                                            actualVersion, actualBuild,
+                                            LCUpdaterFallbackSourceKeyForVersion(version),
+                                            LCUpdaterAliasAssetKeyForVersion(version, policy)));
+                                }
+                                return;
+                            }
                             // No-confirmation path: a clean IPA
                             // hands off directly; any mismatch
                             // (bundle/version/size, or a strict
@@ -5330,12 +5555,14 @@ static void LCUpdaterDownloadThenInstallAttempt(
             endFlow();
             LCUpdaterReleaseFlowBackup(state);
             if (originalPause) { originalPause(); }
+            LCUpdaterBatchResolveCancelled(state);
         };
         void (^originalCancel)(void) = progressAlert.onCancel;
         progressAlert.onCancel = ^{
             endFlow();
             LCUpdaterReleaseFlowBackup(state);
             if (originalCancel) { originalCancel(); }
+            LCUpdaterBatchResolveCancelled(state);
         };
     };
     [manager lookupReusableArchiveForRequest:request completion:^(NSURL *archived, __unused BOOL contentConflict, __unused NSError *lookupError) {
@@ -5419,6 +5646,39 @@ static void LCUpdaterDownloadThenInstallAttempt(
                                 return;
                             }
                             endFlow();
+                            // Batch reuse of an archived IPA:
+                            // same queueing as a fresh download,
+                            // with the identity verdict computed
+                            // here so a blocked package fails the
+                            // batch item instead of queueing.
+                            if (state.batchDownloadOnly) {
+                                LCUpdaterIPAIdentityVerdict verdict =
+                                    LCUpdaterIPAIdentityCheckWithInstalled(
+                                        info, bundleIdentifier,
+                                        version.version,
+                                        version.buildVersion,
+                                        strictIdentity(),
+                                        fromVersion,
+                                        state.fromBuildVersion);
+                                if (verdict ==
+                                        LCUpdaterIPAIdentityBlocked) {
+                                    LCUpdaterReleaseFlowBackup(state);
+                                    LCUpdaterBatchResolveFailed(
+                                        state,
+                                        LCLocalized(@"Install is blocked because this IPA does not match the listing."));
+                                } else {
+                                    LCUpdaterBatchResolveReady(
+                                        state,
+                                        LCUpdaterBatchReadyEntry(
+                                            state, version, toVersion,
+                                            archived.path,
+                                            strictIdentity(),
+                                            actualVersion, actualBuild,
+                                            LCUpdaterFallbackSourceKeyForVersion(version),
+                                            LCUpdaterAliasAssetKeyForVersion(version, policy)));
+                                }
+                                return;
+                            }
                             // Already downloaded: this confirm is
                             // the post-download one; cancel keeps
                             // the archive. No-confirmation installs

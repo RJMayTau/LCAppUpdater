@@ -6,6 +6,37 @@ Chinese, kept in the language they were originally written in.
 
 [English README](README.md) · [简体中文 README](README.zh-CN.md)
 
+## v2.0.2-jia.1 — Update All restored / 加回「全部更新」（Jia fork）
+
+- EN: Jia fork of RainHuih/LCAppUpdater v2.0.1. **Update All** is back
+  (removed upstream in v1.5.22): the Installed tab shows
+  **Update All (N)** while updates are available. Confirm the list
+  (ignored apps excluded; locked apps listed as skipped, never
+  unlock-bypassed), IPAs download one at a time through the existing
+  single-app pipeline (archive reuse, fallback sources, SHA/size
+  verification, IPA identity check, pre-update backup), failures skip
+  and are summarized, and cancelling a download stops the batch.
+  Downloaded apps queue in a persisted pending-install list and each
+  asks before installing; confirming hands off to LiveContainer and
+  the rest resume via **Continue Installing (N)** on the Installed
+  tab, across plugin restarts. Cancelling an install confirm drops
+  that app from the queue, keeping its IPA in Download Manager.
+- EN: Self-update now checks **RJMayTau/LCAppUpdater** (fixed, not
+  editable; mandatory SHA-256 unchanged), and self-plugin recognition
+  covers both the upstream and fork repositories, so an official
+  update can no longer overwrite the fork build.
+- Jia 维护版，基于上游 RainHuih/LCAppUpdater v2.0.1。**「全部更新」**
+  加回（上游 v1.5.22 移除）：有可更新应用时「已安装」页出现
+  「全部更新（N）」。先确认清单（已忽略不参与；锁定列为跳过、不绕
+  解锁），逐个下载 IPA，走现有单应用管线（归档复用、备用源切换、
+  SHA/大小校验、IPA 身份检查、更新前备份），失败跳过并汇总，取消
+  下载停止整批。下载完进持久化待安装队列，逐个弹安装确认；确认交
+  LiveContainer，其余靠「已安装」页「继续安装（N）」接着装，重启
+  插件不丢。取消安装确认则移出队列，IPA 留在下载管理。
+- 插件自更新改为检查 **RJMayTau/LCAppUpdater**（固定不可改，强制
+  SHA-256 不变）；自身插件识别同时覆盖上游与 fork 仓库，官方更新
+  不会再覆盖维护版。
+
 ## v2.0.1 — Self plugin recognition / 自身插件识别
 
 - EN: The Tweaks page now recognises

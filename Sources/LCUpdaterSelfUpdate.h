@@ -7,7 +7,7 @@
 
 NS_ASSUME_NONNULL_BEGIN
 
-FOUNDATION_EXPORT NSString * const LCUpdaterSelfUpdateDefaultRepo;     // RainHuih/LCAppUpdater
+FOUNDATION_EXPORT NSString * const LCUpdaterSelfUpdateDefaultRepo;     // RJMayTau/LCAppUpdater
 FOUNDATION_EXPORT NSString * const LCUpdaterSelfUpdateDidChangeNotification;
 FOUNDATION_EXPORT NSString * const LCUpdaterBetaChannelDefaultsKey; // LCAppUpdaterBetaChannel
 
@@ -44,7 +44,7 @@ BOOL LCUpdaterBetaChannelEnabled(void);
 @property (nonatomic, readonly) BOOL updateCheckInFlight;
 @property (nonatomic, readonly) BOOL lastUpdateCheckSucceeded;
 @property (nonatomic, copy, readonly) NSString *installedVersion;
-/// Fixed self-update repository (RainHuih/LCAppUpdater); not configurable.
+/// Fixed self-update repository (RJMayTau/LCAppUpdater); not configurable.
 @property (nonatomic, copy, readonly) NSString *repositoryFullName;
 
 - (nullable NSString *)installedDylibPath;

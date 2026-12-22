@@ -122,6 +122,9 @@ static NSArray<NSString *> *LCUpdaterInstalledItemKeys(NSArray *items) {
     NSMutableArray<UIButton *> *_pillButtons;
     NSMutableArray<NSLayoutConstraint *> *_pillWidths;
     LCUpdaterSortLayoutControl *_sortLayoutControl;
+    UIStackView *_updateAllRow;
+    UIButton *_updateAllButton;
+    UIButton *_continueInstallButton;
     UITableView *_tableView;
     UICollectionView *_collectionView;
     UIRefreshControl *_tableRefresh;
@@ -183,13 +186,32 @@ static NSArray<NSString *> *LCUpdaterInstalledItemKeys(NSArray *items) {
     }
     _sortLayoutControl = [[LCUpdaterSortLayoutControl alloc] init];
     UIView *pillRow = LCUpdaterPillRowWithControl(_pillScrollView, _sortLayoutControl);
+    // Update All entry (Jia fork): a row under the filter pills,
+    // shown only while eligible updates or queued installs
+    // exist. In the header stack, so list and grid layouts and
+    // both embedded/modal modes share it.
+    _updateAllButton = [self updateAllRowButtonWithAction:
+        @selector(startUpdateAllTapped)];
+    _continueInstallButton = [self updateAllRowButtonWithAction:
+        @selector(continueInstallsTapped)];
+    _updateAllRow = [[UIStackView alloc] initWithArrangedSubviews:
+        @[_continueInstallButton, _updateAllButton]];
+    _updateAllRow.axis = UILayoutConstraintAxisVertical;
+    _updateAllRow.alignment = UIStackViewAlignmentLeading;
+    _updateAllRow.spacing = 6;
+    _updateAllRow.layoutMarginsRelativeArrangement = YES;
+    _updateAllRow.directionalLayoutMargins =
+        NSDirectionalEdgeInsetsMake(2, 14, 4, 14);
+    _updateAllRow.hidden = YES;
+    LCUpdaterPinPendingInstallArchives();
     NSMutableArray<UIView *> *topRows = [NSMutableArray array];
     if (nativeEmbedded) {
         // No navigation bar in native mode (blank title row);
         // search lives in the header stack instead.
         [topRows addObject:_searchBar];
     }
-    [topRows addObjectsFromArray:@[_headerContainer, pillRow]];
+    [topRows addObjectsFromArray:@[_headerContainer, pillRow,
+                                    _updateAllRow]];
     UIStackView *topStack = [[UIStackView alloc]
         initWithArrangedSubviews:topRows];
     topStack.axis = UILayoutConstraintAxisVertical;
@@ -264,6 +286,7 @@ static NSArray<NSString *> *LCUpdaterInstalledItemKeys(NSArray *items) {
 }
 - (void)viewWillAppear:(BOOL)animated {
     [super viewWillAppear:animated];
+    [self refreshUpdateAllRow];
     LCUpdaterSyncRootNavigationBar(self, YES, animated);
     [_topCollapser expandAnimated:NO];
     LCUpdaterBrowseLayout layout = LCUpdaterLoadBrowseLayout(_preferenceStorage);
@@ -403,6 +426,7 @@ static NSArray<NSString *> *LCUpdaterInstalledItemKeys(NSArray *items) {
     }
     _items = items;
     [self refreshPills];
+    [self refreshUpdateAllRow];
 }
 - (void)scrollViewDidScroll:(UIScrollView *)scrollView {
     if (scrollView != _tableView && scrollView != _collectionView) {
@@ -534,6 +558,76 @@ static NSArray<NSString *> *LCUpdaterInstalledItemKeys(NSArray *items) {
             @{NSFontAttributeName: [UIFont systemFontOfSize:13 weight:UIFontWeightSemibold]}];
         _pillWidths[i].constant = MIN(ceil(textSize.width) + 28.0, MAX(44.0, viewport - 28.0));
     }
+}
+- (UIButton *)updateAllRowButtonWithAction:(SEL)action {
+    UIButton *button = [LCUpdaterExpandedHitButton
+        buttonWithType:UIButtonTypeSystem];
+    button.translatesAutoresizingMaskIntoConstraints = NO;
+    [button.heightAnchor constraintEqualToConstant:36].active = YES;
+    [button addTarget:self action:action
+        forControlEvents:UIControlEventTouchUpInside];
+    return button;
+}
+- (void)styleUpdateAllButton:(UIButton *)button
+                       title:(NSString *)title
+                     primary:(BOOL)primary {
+    UIButtonConfiguration *config = primary
+        ? [UIButtonConfiguration filledButtonConfiguration]
+        : [UIButtonConfiguration plainButtonConfiguration];
+    if (!primary) {
+        config.background.backgroundColor =
+            [UIColor tertiarySystemFillColor];
+        config.baseForegroundColor = [UIColor labelColor];
+    }
+    config.cornerStyle = UIButtonConfigurationCornerStyleCapsule;
+    config.contentInsets = NSDirectionalEdgeInsetsMake(8, 16, 8, 16);
+    config.title = title;
+    LCApplyBrowseButtonFont(config);
+    button.configuration = config;
+    button.accessibilityLabel = title;
+}
+- (void)refreshUpdateAllRow {
+    if (!_updateAllRow) {
+        return;
+    }
+    BOOL running = LCUpdaterUpdateAllInFlight();
+    NSUInteger eligible = LCUpdaterUpdateAllPlanForMatches(
+        _snapshot.updates).eligibleIndexes.count;
+    NSUInteger pending = LCUpdaterPendingInstallCount();
+    _updateAllButton.hidden = running || eligible == 0;
+    if (!_updateAllButton.hidden) {
+        [self styleUpdateAllButton:_updateAllButton
+            title:LCLocalizedFormat(@"Update All (%lu)",
+                                    (unsigned long)eligible)
+            primary:YES];
+    }
+    _continueInstallButton.hidden = running || pending == 0;
+    if (!_continueInstallButton.hidden) {
+        [self styleUpdateAllButton:_continueInstallButton
+            title:LCLocalizedFormat(@"Continue Installing (%lu)",
+                                    (unsigned long)pending)
+            primary:NO];
+    }
+    BOOL hidden = _updateAllButton.hidden &&
+        _continueInstallButton.hidden;
+    if (_updateAllRow.hidden != hidden) {
+        _updateAllRow.hidden = hidden;
+        [_topCollapser refreshMetrics];
+    }
+}
+- (void)startUpdateAllTapped {
+    __weak typeof(self) weakSelf = self;
+    LCUpdaterStartUpdateAll(self, _snapshot.updates ?: @[],
+        _displayMap, ^{
+            [weakSelf refreshUpdateAllRow];
+        });
+    [self refreshUpdateAllRow];
+}
+- (void)continueInstallsTapped {
+    __weak typeof(self) weakSelf = self;
+    LCUpdaterResumePendingInstalls(self, ^{
+        [weakSelf refreshUpdateAllRow];
+    });
 }
 - (void)showUpdatesFilter {
     if (!self.isViewLoaded) {

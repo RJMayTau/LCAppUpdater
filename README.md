@@ -5,9 +5,9 @@
 
 <div align="center">
 
-[![Release](https://img.shields.io/github/v/release/RainHuih/LCAppUpdater?style=for-the-badge&label=Release&color=2F7BFF)](https://github.com/RainHuih/LCAppUpdater/releases/latest)
+[![Release](https://img.shields.io/github/v/release/RJMayTau/LCAppUpdater?style=for-the-badge&label=Release&color=2F7BFF)](https://github.com/RJMayTau/LCAppUpdater/releases/latest)
 [![Platform](https://img.shields.io/badge/Platform-iOS%2015%2B%20%7C%20LiveContainer-4F93FF?style=for-the-badge)](https://github.com/LiveContainer/LiveContainer)
-[![License](https://img.shields.io/github/license/RainHuih/LCAppUpdater?style=for-the-badge&label=License&color=22C55E)](./LICENSE)
+[![License](https://img.shields.io/github/license/RJMayTau/LCAppUpdater?style=for-the-badge&label=License&color=22C55E)](./LICENSE)
 
 </div>
 
@@ -25,11 +25,13 @@ updates, browse app sources, manage JSON sources and GitHub repository
 sources, manage tweaks, and hand installs off to LiveContainer's native
 install flow.
 
-- Latest stable: **2.0.1**
+- Latest stable: **2.0.2-jia.1** (Jia fork of RainHuih/LCAppUpdater;
+  restores **Update All**, removed upstream in v1.5.22)
 - Requires: iOS 15+, arm64 · License: MIT
 - Four tabs: **Installed / Sources / Tweaks / Settings**. There is no separate
-  Update tab and no "Update All" — updatable apps are filtered and updated one
-  by one from the Installed tab. First launch shows a short onboarding
+  Update tab; updatable apps are filtered on the Installed tab, where an
+  **Update All (N)** button appears while updates are available. First launch
+  shows a short onboarding
   (add a source → link apps → update); existing users are not interrupted.
 
 ## Features
@@ -164,7 +166,7 @@ install flow.
   back). With no Sources page (secondary LiveContainer), a
   docked fallback button above the tab bar (and
   long-pressing the tab bar) still opens it.
-- **Self-update** — checks `RainHuih/LCAppUpdater` (fixed, not editable),
+- **Self-update** — checks `RJMayTau/LCAppUpdater` (fixed, not editable),
   verifies the downloaded dylib (arm64 Mach-O, size, SHA-256), replaces and
   re-signs it, then prompts to restart LiveContainer.
 - **Translation** — off by default behind the **Enable Translation**
@@ -190,7 +192,7 @@ install flow.
 ## Install
 
 1. Download `LCAppUpdater.dylib` from
-   [Releases](https://github.com/RainHuih/LCAppUpdater/releases)
+   [Releases](https://github.com/RJMayTau/LCAppUpdater/releases)
    (or build it yourself, see below).
 2. In LiveContainer, open **Tweaks**, and import the dylib into the **global**
    Tweaks root (not an app subfolder).
@@ -234,6 +236,18 @@ row, or swipe left / long-press → **Manage** → **Update to …**. The IPA
 downloads first; confirm on the sheet that follows, and LiveContainer
 performs the install (choose "Replace" to keep the app's data container).
 The badge refreshes automatically afterwards.
+
+**Update All (Jia fork):** while updates are available, the Installed tab
+shows **Update All (N)** under the filter pills. Confirm the list (ignored
+apps are excluded; locked apps are listed as skipped, never unlock-bypassed),
+and the IPAs download one at a time through the same pipeline as a single
+update (fallback sources, SHA/size verification, pre-update backup). A
+failed download skips that app and is summarized at the end; cancelling a
+download stops the batch. Downloaded apps then ask one by one before
+installing; confirming hands off to LiveContainer, and the rest stay queued
+behind **Continue Installing (N)** on the Installed tab — across plugin
+restarts. Cancelling an install confirm drops that app from the queue and
+keeps its IPA in Download Manager.
 
 ### 3. Add a source
 
@@ -343,7 +357,7 @@ dylib** workflow (pushing a `v*` tag also attaches it to the matching
 Release).
 
 ```bash
-git clone https://github.com/RainHuih/LCAppUpdater.git
+git clone https://github.com/RJMayTau/LCAppUpdater.git
 cd LCAppUpdater
 sh Build/build.sh        # output: dist/LCAppUpdater.dylib
 sh Tests/run_tests.sh    # unit tests
@@ -364,4 +378,4 @@ Version history and release notes: [CHANGELOG.md](CHANGELOG.md).
 use at your own risk, and back up your data first.
 
 
-> Note: the bundled XOR keystream for encrypted sources is obfuscation, not encryption. Default sources are trusted upstream JSON without content signatures. Self-update trust boundary: the plugin only installs a dylib whose SHA-256 matches the digest GitHub reports for the release asset (missing digest = no install); there is no separate publisher signature, so trust rests on TLS plus the integrity of the RainHuih/LCAppUpdater GitHub account and repository. Manual installs can verify the same way: each release ships `LCAppUpdater.dylib.sha256` next to the dylib — run `shasum -a 256 -c LCAppUpdater.dylib.sha256` before injecting. Built-in default sources are third-party JSON fetched over HTTPS from their configured hosts; their content is not signed or hash-pinned (pinning would break legitimate source updates), so treat source contents as untrusted input — the plugin validates structure, size and download integrity, but a compromised source can still list wrong metadata. Prerelease (beta) builds are tagged separately from stable releases.
+> Note: the bundled XOR keystream for encrypted sources is obfuscation, not encryption. Default sources are trusted upstream JSON without content signatures. Self-update trust boundary: the plugin only installs a dylib whose SHA-256 matches the digest GitHub reports for the release asset (missing digest = no install); there is no separate publisher signature, so trust rests on TLS plus the integrity of the RJMayTau/LCAppUpdater GitHub account and repository. Manual installs can verify the same way: each release ships `LCAppUpdater.dylib.sha256` next to the dylib — run `shasum -a 256 -c LCAppUpdater.dylib.sha256` before injecting. Built-in default sources are third-party JSON fetched over HTTPS from their configured hosts; their content is not signed or hash-pinned (pinning would break legitimate source updates), so treat source contents as untrusted input — the plugin validates structure, size and download integrity, but a compromised source can still list wrong metadata. Prerelease (beta) builds are tagged separately from stable releases.

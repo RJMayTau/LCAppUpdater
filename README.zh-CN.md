@@ -5,9 +5,9 @@
 
 <div align="center">
 
-[![Release](https://img.shields.io/github/v/release/RainHuih/LCAppUpdater?style=for-the-badge&label=Release&color=2F7BFF)](https://github.com/RainHuih/LCAppUpdater/releases/latest)
+[![Release](https://img.shields.io/github/v/release/RJMayTau/LCAppUpdater?style=for-the-badge&label=Release&color=2F7BFF)](https://github.com/RJMayTau/LCAppUpdater/releases/latest)
 [![Platform](https://img.shields.io/badge/Platform-iOS%2015%2B%20%7C%20LiveContainer-4F93FF?style=for-the-badge)](https://github.com/LiveContainer/LiveContainer)
-[![License](https://img.shields.io/github/license/RainHuih/LCAppUpdater?style=for-the-badge&label=License&color=22C55E)](./LICENSE)
+[![License](https://img.shields.io/github/license/RJMayTau/LCAppUpdater?style=for-the-badge&label=License&color=22C55E)](./LICENSE)
 
 </div>
 
@@ -23,10 +23,12 @@ LCAppUpdater 是给 [LiveContainer](https://github.com/LiveContainer/LiveContain
 GitHub 仓库软件源、管理插件（Tweaks），并把安装交给 LiveContainer 的原生
 安装流程。
 
-- 最新正式版：**2.0.1**
+- 最新正式版：**2.0.2-jia.1**（Jia 维护版，fork 自 RainHuih/LCAppUpdater；
+  加回上游 v1.5.22 移除的「全部更新」）
 - 系统要求：iOS 15+，arm64 · 许可：MIT
-- 四个标签页：**已安装 / 软件源 / 插件 / 设置**。没有单独的「更新」页，也没有
-  「全部更新」——可更新应用在「已安装」页筛选后逐个更新。首次启动有简短引导
+- 四个标签页：**已安装 / 软件源 / 插件 / 设置**。没有单独的「更新」页；
+  可更新应用在「已安装」页筛选，有更新时筛选胶囊下方出现「全部更新（N）」。
+  首次启动有简短引导
   （添加软件源 → 关联应用 → 更新），老用户不打扰。
 
 ## 功能特性
@@ -126,7 +128,7 @@ GitHub 仓库软件源、管理插件（Tweaks），并把安装交给 LiveConta
   覆盖软件源页为默认；或覆盖软件源页+隐藏模块，同时隐藏
   LiveContainer 的模块标签，切回恢复）。没有软件源页（副
   LiveContainer）时，底栏上方停靠按钮（及长按底部标签栏）仍可打开。
-- **插件自更新**：检查 `RainHuih/LCAppUpdater`（固定，不可改），下载后校验
+- **插件自更新**：检查 `RJMayTau/LCAppUpdater`（固定，不可改），下载后校验
   （arm64 Mach-O、大小、SHA-256），原子替换并重新签名，然后提示重启
   LiveContainer。
 - **翻译**：默认关闭，由「启用翻译」开关控制（设置 → 界面 → 翻译）；
@@ -146,7 +148,7 @@ GitHub 仓库软件源、管理插件（Tweaks），并把安装交给 LiveConta
 
 ## 安装
 
-1. 从 [Releases](https://github.com/RainHuih/LCAppUpdater/releases) 下载
+1. 从 [Releases](https://github.com/RJMayTau/LCAppUpdater/releases) 下载
    `LCAppUpdater.dylib`（或自行编译，见下）。
 2. 打开 LiveContainer 的 **Tweaks（模块）** 页，把 dylib 导入**全局** Tweaks
    根目录（不要只放到某个应用的子文件夹）。
@@ -184,6 +186,14 @@ GitHub 仓库软件源、管理插件（Tweaks），并把安装交给 LiveConta
 的更新按钮，或左滑 / 长按进「管理」点「更新到 …」。先下载 IPA，再在确认窗
 确认，由 LiveContainer 完成安装（选「替换」保留应用数据）。安装后角标
 自动刷新。
+
+**全部更新（Jia 维护版）**：有可更新应用时，「已安装」页筛选胶囊下方出现
+「全部更新（N）」。先确认清单（已忽略的应用不参与；锁定应用列为跳过，
+不绕解锁），然后逐个下载 IPA，走与单个更新相同的管线（备用源切换、
+SHA/大小校验、更新前备份）。下载失败跳过该应用、最后汇总；取消某个下载
+则停止整批。下载完逐个弹安装确认，确认后交给 LiveContainer，其余留在
+待安装队列里，回到「已安装」页点「继续安装（N）」接着装，重启插件也
+不丢。取消某个安装确认则该应用移出队列，IPA 保留在下载管理。
 
 ### 3. 添加软件源
 
@@ -276,7 +286,7 @@ GitHub Actions：推送到 GitHub 仓库后，在 **Build LCAppUpdater dylib** �
 对应 Release 上）。
 
 ```bash
-git clone https://github.com/RainHuih/LCAppUpdater.git
+git clone https://github.com/RJMayTau/LCAppUpdater.git
 cd LCAppUpdater
 sh Build/build.sh        # 产物：dist/LCAppUpdater.dylib
 sh Tests/run_tests.sh    # 运行单元测试
@@ -299,7 +309,7 @@ sh Tests/run_tests.sh    # 运行单元测试
 > 说明：加密源内置的 XOR keystream 只是混淆，不是加密。默认软件源是上游
 > JSON，没有内容签名。自更新信任边界：插件只安装 SHA-256 与 GitHub 报告的
 > Release 资产摘要一致的 dylib（缺摘要则不安装）；没有独立的发布者签名，
-> 信任建立在 TLS 以及 RainHuih/LCAppUpdater GitHub 账号与仓库的完整性上。
+> 信任建立在 TLS 以及 RJMayTau/LCAppUpdater GitHub 账号与仓库的完整性上。
 > 手动安装可用同样方式校验：每个 Release 都附带
 > `LCAppUpdater.dylib.sha256`，注入前运行
 > `shasum -a 256 -c LCAppUpdater.dylib.sha256`。内置默认源是经 HTTPS 从其

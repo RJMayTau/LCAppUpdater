@@ -28,6 +28,7 @@
 #import "LCUpdaterPresentationPolicy.h"
 #import "LCUpdaterRingPolicy.h"
 #import "LCUpdaterSwipeSwitchPolicy.h"
+#import "LCUpdaterUpdateAllPolicy.h"
 #import "LCUpdaterTweakConflictPolicy.h"
 #import "LCUpdaterReleaseAliasPolicy.h"
 #import "LCUpdaterRollbackPolicy.h"
@@ -655,6 +656,36 @@ void LCUpdaterDownloadThenInstallWithSourceIdentity(
     NSString * _Nonnull confirmTitle,
     LCUpdaterSourceDisplayIdentity * _Nullable sourceIdentity,
     NSURL * _Nullable iconURL, UIImage * _Nullable iconImage);
+/// Update All batch download (Jia fork, LCUpdaterUI.m): same
+/// pipeline as above, but a verified download resolves as a
+/// pending-install entry instead of presenting its confirm.
+void LCUpdaterDownloadForUpdateAll(
+    UIViewController * _Nonnull host,
+    NSString * _Nonnull appName,
+    NSString * _Nullable fromVersion,
+    NSString * _Nonnull toVersion,
+    LCSourceVersion * _Nonnull version,
+    NSString * _Nonnull bundleIdentifier,
+    NSString * _Nonnull confirmTitle,
+    LCUpdaterSourceDisplayIdentity * _Nullable sourceIdentity,
+    NSURL * _Nullable iconURL, UIImage * _Nullable iconImage,
+    void (^ _Nonnull onReady)(NSDictionary *entry),
+    void (^ _Nonnull onFailed)(NSString *message),
+    void (^ _Nonnull onCancelled)(void));
+/// Update All coordinator (LCUpdaterUIUpdateAll.m, Jia fork).
+LCUpdaterUpdateAllPlan *LCUpdaterUpdateAllPlanForMatches(
+    NSArray<LCAppUpdateMatch *> * _Nullable matches);
+BOOL LCUpdaterUpdateAllInFlight(void);
+NSUInteger LCUpdaterPendingInstallCount(void);
+void LCUpdaterPinPendingInstallArchives(void);
+void LCUpdaterStartUpdateAll(
+    UIViewController * _Nonnull host,
+    NSArray<LCAppUpdateMatch *> * _Nonnull matches,
+    NSDictionary<NSString *, LCUpdaterSourceDisplayIdentity *> * _Nullable displayMap,
+    void (^ _Nullable onStateChange)(void));
+void LCUpdaterResumePendingInstalls(
+    UIViewController * _Nonnull host,
+    void (^ _Nullable onStateChange)(void));
 @interface LCUpdaterExpandedHitButton : UIButton
 @end
 

@@ -141,7 +141,7 @@ FOUNDATION_EXPORT NSString * const LCUpdaterTweakUpdatesDidChangeNotification;
 - (NSArray<LCUpdaterTweakItem *> *)scanFolderItems:(NSString *)relativeFolderPath;
 
 /// The registered source, or — for LCAppUpdater's own dylib (#34) —
-/// a synthesized official source (github RainHuih/LCAppUpdater,
+/// a synthesized official source (github RJMayTau/LCAppUpdater,
 /// installed version = the running build). The synthesized source
 /// is never written to the registry; save/remove for the self
 /// path are no-ops, so it cannot be unbound or re-pointed.
