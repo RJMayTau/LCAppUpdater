@@ -2166,15 +2166,7 @@ void LCUpdaterPushChoiceWhenFree(UIViewController *host,
         // Derive from the backup itself, never local defaults:
         // a legacy backup without Replace must not inherit a
         // Replace value left on this device.
-        BOOL legacyNative = LCUpdaterNativeTabEnabledFromStoredValue(
-            LCUpdaterConfigNormalizedBool(
-                prefs[LCUpdaterNativeTabDefaultsKey]));
-        BOOL legacyReplace =
-            LCUpdaterReplaceSourcesTabEnabledFromStoredValue(
-                LCUpdaterConfigNormalizedBool(prefs[
-                    LCUpdaterReplaceSourcesTabDefaultsKey]));
-        LCUpdaterEntryModeSet(LCUpdaterEntryModeFromStoredValue(
-            restoredEntryMode, legacyNative, legacyReplace));
+        LCUpdaterEntryModeSet(LCUpdaterEntryModeFromStoredValue(restoredEntryMode));
     }
     if (aliasesRestored) {
         // Direct defaults writes bypass alias recording: post
