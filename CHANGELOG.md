@@ -27,6 +27,37 @@ Chinese, kept in the language they were originally written in.
   4 个自动 key（新用户可能被跳过 onboarding）、配置导出
   把 native-tab bool 物化写反、README 安装/设置路径；
   删除 28 处多余 NSUserDefaults synchronize。
+- **Next** — EN: Second leftover-cleanup pass, no behavior
+  change intended except where noted: removed the dead
+  native-tab teardown chain and the Sources-kind cache
+  branches (Hide Tweaks is the only cached tab), the
+  no-caller Sources Overlay export, and the always-NO /
+  ignored DisplayPolicy parameters (host-candidate scoring
+  and dock visibility) with their tests; deleted 26 dead
+  localization keys and added the missing Chinese string
+  for the source-metadata size-mismatch error; unified
+  the two file SHA-256 implementations into one hardened
+  helper (symlink/non-regular/unstable files now fail
+  closed in self-update verification too). Fixes: Hide
+  Tweaks now reconciles while the dock-fallback overlay
+  is open, so toggling it no longer waits for the overlay
+  to close; entry-mode migration preserves Replace
+  Sources existing-user evidence so upgraders are not
+  re-onboarded; dropped presentations and host
+  setViewControllers: overrides are now logged.
+- **Next**：第二轮历史遗留清理，除注明外预期无行为变化：
+  删除 native-tab 死 teardown 链与 Sources 类缓存分支
+  （缓存只剩 Hide Tweaks）、无 caller 的 Sources Overlay
+  导出、DisplayPolicy 恒 NO/被忽略参数（宿主候选评分与
+  dock 可见性）及其测试；删除 26 个死本地化 key，补上
+  软件源大小不一致错误的中文；两处文件 SHA-256 合并为
+  一个加固实现（自更新校验对符号链接/非常规/读取中变化
+  的文件同样 fail-closed）。修复：dock fallback overlay
+  打开期间 Hide Tweaks 也会 reconcile，切换不再等
+  overlay 关闭；入口迁移保留 Replace Sources 既有用户
+  证据，升级用户不再被重新 onboarding；被丢弃的
+  presentation 与宿主 setViewControllers: override
+  现在有日志。
 
 - **1.5.25-beta.35** — EN: Hide Tweaks no longer flickers:
   the host Tweaks tab is now filtered out synchronously in

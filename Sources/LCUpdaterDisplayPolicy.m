@@ -125,24 +125,12 @@ NSInteger LCUpdaterNativeTabHostCandidateScore(
     NSUInteger tabBarItemCount,
     BOOL structurallyValid,
     BOOL excluded,
-    BOOL containsOurTab,
     NSUInteger depth) {
     if (excluded) {
         return -1;
     }
     NSInteger depthPenalty = (NSInteger)MIN(depth, (NSUInteger)99);
-    if (viewControllerCount == 0 && containsOurTab) {
-        // Our UITab already sits in this vc==0 host: it must
-        // outrank every rival so sync keeps managing it
-        // (mirrors the contains-ours vc path below).
-        if (tabBarItemCount > 6) {
-            return -1;
-        }
-        return structurallyValid
-            ? 5000 + (NSInteger)knownTabCount * 100 - depthPenalty
-            : 1500 + (NSInteger)knownTabCount * 10 - depthPenalty;
-    }
-    if (viewControllerCount == 0 && !containsOurTab) {
+    if (viewControllerCount == 0) {
         // SwiftUI UIKitTabBarController (beta.9 device root
         // cause): no UIKit view controllers, real tab-bar
         // items. Accept as host for overlay anchoring and
@@ -168,19 +156,6 @@ NSInteger LCUpdaterNativeTabHostCandidateScore(
     }
     if (viewControllerCount < 2) {
         return -1;
-    }
-    if (containsOurTab) {
-        // Ours plus up to five host tabs (host grew while present).
-        if (viewControllerCount > 6) {
-            return -1;
-        }
-        // Non-structural (off-window / sheet-embedded) ranks
-        // below every structural candidate, incl. the known=0
-        // fallback, so a stale bar holding our tab cannot beat
-        // the live host.
-        return structurallyValid
-            ? 5000 + (NSInteger)knownTabCount * 100 - depthPenalty
-            : 1500 + (NSInteger)knownTabCount * 10 - depthPenalty;
     }
     if (viewControllerCount > 5) {
         return -1;
@@ -222,13 +197,10 @@ NSUInteger LCUpdaterNativeTabKnownItemTitleCount(
     return count;
 }
 
-BOOL LCUpdaterNativeTabDockShouldShow(BOOL enabled,
-                                      BOOL hostUI,
+BOOL LCUpdaterNativeTabDockShouldShow(BOOL hostUI,
                                       BOOL modalPresented,
-                                      BOOL realTabVisible,
-                                      BOOL embeddedOpen) {
-    (void)embeddedOpen; // stays up: tap again closes the overlay
-    return enabled && hostUI && !modalPresented && !realTabVisible;
+                                      BOOL realTabVisible) {
+    return hostUI && !modalPresented && !realTabVisible;
 }
 
 NSInteger LCUpdaterSceneFallbackRank(NSInteger activationState,

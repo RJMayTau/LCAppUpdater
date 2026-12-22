@@ -46,7 +46,6 @@
 #import "LCUpdaterRollbackPolicy.h"
 #import "LCUpdaterService.h"
 #import "LCUpdaterUserDefaultsStorage.h"
-#import <CommonCrypto/CommonDigest.h>
 #import <dirent.h>
 #import <errno.h>
 #import <fcntl.h>

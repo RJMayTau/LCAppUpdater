@@ -72,7 +72,7 @@ body:
       label: Steps to reproduce
       description: Minimal steps from a fresh LiveContainer launch, if possible. Name the tab and the exact taps（复现步骤；请写明所在标签页和具体操作）.
       placeholder: |
-        1. Open LiveContainer and tap the floating button
+        1. Open LiveContainer and open the Sources tab (or tap the dock fallback button if it is shown)
         2. Go to the Installed tab
         3. ...
     validations:

@@ -2248,13 +2248,14 @@ void LCUpdaterPushChoiceWhenFree(UIViewController *host,
         return;
     }
     if (nativeTabRestored) {
-        // Entry mode in the backup wins over legacy bools
-        // (order-independent); a legacy-only backup derives
-        // the mode from its bools. Either way legacy keys are
-        // re-synced from the resulting mode.
-        // Derive from the backup itself, never local defaults:
-        // a legacy backup without Replace must not inherit a
-        // Replace value left on this device.
+        // Entry mode in the backup wins (order-independent).
+        // A legacy-only backup has no entry mode, so it
+        // resolves to plain Sources Overlay — the legacy
+        // bools no longer derive a mode. Either way the
+        // legacy keys are re-synced to their locked values.
+        // Resolve from the backup itself, never local
+        // defaults: a backup without an entry mode must not
+        // inherit a mode left on this device.
         LCUpdaterEntryModeSet(LCUpdaterEntryModeFromStoredValue(restoredEntryMode));
     }
     if (aliasesRestored) {

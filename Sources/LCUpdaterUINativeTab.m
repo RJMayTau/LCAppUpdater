@@ -6,13 +6,12 @@
 #pragma mark - Sources Overlay entry
 
 /// One host tab filtered out by Hide Tweaks, retained so
-/// switching back to plain overlay — or teardown — restores
-/// it at its original index. Exactly one of uiTab /
+/// switching back to plain overlay restores it at its
+/// original index. Exactly one of uiTab /
 /// controller is set, matching the host representation it
 /// was taken from.
 typedef NS_ENUM(NSInteger, LCUpdaterReplacedHostTabKind) {
-    LCUpdaterReplacedHostTabKindSources = 0,
-    LCUpdaterReplacedHostTabKindTweaks,
+    LCUpdaterReplacedHostTabKindTweaks = 0,
 };
 
 @interface LCUpdaterReplacedHostTab : NSObject
@@ -25,10 +24,11 @@ typedef NS_ENUM(NSInteger, LCUpdaterReplacedHostTabKind) {
 @implementation LCUpdaterReplacedHostTab
 @end
 
-/// Placeholder for the optional LiveContainer native tab. The
+/// Container for the Sources Overlay / dock-fallback entry. The
 /// plugin's own tab bar controller is built lazily on first
-/// selection, so enabling the tab does not load the Installed /
-/// Sources lists at LiveContainer launch. The child is pinned to
+/// selection, so attaching the overlay does not load the
+/// Installed / Sources lists at LiveContainer launch. The
+/// child is pinned to
 /// this controller's bounds (not its safe area): the host tab bar
 /// controller already insets this view / propagates the bottom
 /// safe area, and the plugin tab bar then sits above the native
@@ -326,8 +326,8 @@ static void *LCUpdaterPluginTabsKVOContext =
 @property (nonatomic, assign) NSTimeInterval lastDockDiagLog;
 @property (nonatomic, copy, nullable) NSString *lastDockDiagReason;
 // Hide Tweaks: the filtered-out host Tweaks tab/controller
-// is retained so switching back to plain overlay (or
-// teardown) restores it at its old index.
+// is retained so switching back to plain overlay restores
+// it at its old index.
 @property (nonatomic, strong, nullable)
     NSMutableArray<LCUpdaterReplacedHostTab *> *replacedHostTabs;
 // Last non-Sources host UITab seen selected, so close /
@@ -379,8 +379,6 @@ static void *LCUpdaterPluginTabsKVOContext =
 - (void)prepareManagerForDisplay:(UIViewController *)tabs;
 - (UITabBarController * _Nullable)findNativeHostTabBarController;
 - (BOOL)isSourcesHostController:(UIViewController *)controller;
-- (void)removeNativeTabFromHost:(UITabBarController *)tabs;
-- (void)detachNativeTabTapObserver:(UITabBarController *)tabs;
 - (NSString *)nativeTabDiagTitle:(NSString * _Nullable)title;
 - (void)restoreSourcesOverlayChrome;
 - (void)restoreSourcesOverlayNavBar;
@@ -413,10 +411,6 @@ static void *LCUpdaterPluginTabsKVOContext =
 - (NSUInteger)tweaksIndexInControllers:(NSArray<UIViewController *> * _Nullable)controllers;
 - (LCUpdaterReplacedHostTab * _Nullable)replacedHostTabOfKind:(LCUpdaterReplacedHostTabKind)kind;
 - (void)cacheReplacedHostTabOfKind:(LCUpdaterReplacedHostTabKind)kind uiTab:(id _Nullable)uiTab controller:(UIViewController * _Nullable)controller index:(NSUInteger)index;
-- (BOOL)replacedHostTabsOwedInNativeTabs:(NSArray * _Nullable)tabs;
-- (BOOL)replacedHostTabsOwedInControllers:(NSArray<UIViewController *> * _Nullable)controllers;
-- (NSMutableArray *)nativeTabsByRestoringReplaced:(NSArray * _Nullable)tabs;
-- (NSMutableArray<UIViewController *> *)controllersByRestoringReplaced:(NSArray<UIViewController *> * _Nullable)controllers;
 - (void)pruneReplacedHostTabsPresentInNativeTabs:(NSArray * _Nullable)tabs;
 - (void)pruneReplacedHostTabsPresentInControllers:(NSArray<UIViewController *> * _Nullable)controllers;
 @end
@@ -429,7 +423,7 @@ static void *LCUpdaterPluginTabsKVOContext =
     static dispatch_once_t once;
     dispatch_once(&once, ^{
         instance = [[LCUpdaterUI alloc] init];
-        // 1.5.1: refresh the floating-button badge when a plugin update
+        // 1.5.1: refresh the entry badge when a plugin update
         // check finishes (the singleton never deallocates, so no
         // removal is needed).
         [[NSNotificationCenter defaultCenter] addObserver:instance
@@ -866,112 +860,10 @@ static void *LCUpdaterPluginTabsKVOContext =
     entry.index = (NSInteger)index;
 }
 
-/// Whether any cached tab is still missing from `tabs`
-/// (restore owed). Kind-based, not identity: a host rebuild
-/// may have re-added its own fresh Sources/Tweaks object.
-- (BOOL)replacedHostTabsOwedInNativeTabs:(NSArray *)tabs {
-    for (LCUpdaterReplacedHostTab *entry in _replacedHostTabs ?: @[]) {
-        if (!entry.uiTab) {
-            continue;
-        }
-        NSUInteger found = entry.kind ==
-                LCUpdaterReplacedHostTabKindSources
-            ? [self sourcesIndexInNativeTabs:tabs]
-            : [self tweaksIndexInNativeTabs:tabs];
-        if (found == NSNotFound) {
-            return YES;
-        }
-    }
-    return NO;
-}
-
-- (BOOL)replacedHostTabsOwedInControllers:
-    (NSArray<UIViewController *> *)controllers {
-    for (LCUpdaterReplacedHostTab *entry in _replacedHostTabs ?: @[]) {
-        if (!entry.controller) {
-            continue;
-        }
-        NSUInteger found = entry.kind ==
-                LCUpdaterReplacedHostTabKindSources
-            ? [self sourcesIndexInControllers:controllers]
-            : [self tweaksIndexInControllers:controllers];
-        if (found == NSNotFound) {
-            return YES;
-        }
-    }
-    return NO;
-}
-
-/// `tabs` plus every cached UITab whose kind is absent,
-/// reinserted at its original index (ascending, so earlier
-/// insertions do not shift later slots). Caller appends our
-/// tab afterwards when it should stay (Native Tab mode /
-/// fallback) or not (teardown).
-- (NSMutableArray *)nativeTabsByRestoringReplaced:(NSArray *)tabs {
-    NSMutableArray *restored =
-        [tabs mutableCopy] ?: [NSMutableArray array];
-    NSArray<LCUpdaterReplacedHostTab *> *entries =
-        [_replacedHostTabs sortedArrayUsingComparator:
-            ^NSComparisonResult(LCUpdaterReplacedHostTab *a,
-                                LCUpdaterReplacedHostTab *b) {
-                return a.index < b.index ? NSOrderedAscending
-                    : a.index > b.index ? NSOrderedDescending
-                    : NSOrderedSame;
-            }] ?: @[];
-    for (LCUpdaterReplacedHostTab *entry in entries) {
-        if (!entry.uiTab) {
-            continue;
-        }
-        NSUInteger found = entry.kind ==
-                LCUpdaterReplacedHostTabKindSources
-            ? [self sourcesIndexInNativeTabs:restored]
-            : [self tweaksIndexInNativeTabs:restored];
-        if (found != NSNotFound) {
-            continue;
-        }
-        NSUInteger at = entry.index < 0 ? 0
-            : MIN((NSUInteger)entry.index, restored.count);
-        [restored insertObject:entry.uiTab atIndex:at];
-    }
-    return restored;
-}
-
-/// View-controller twin of nativeTabsByRestoringReplaced:.
-- (NSMutableArray<UIViewController *> *)
-    controllersByRestoringReplaced:
-        (NSArray<UIViewController *> *)controllers {
-    NSMutableArray<UIViewController *> *restored =
-        [controllers mutableCopy] ?: [NSMutableArray array];
-    NSArray<LCUpdaterReplacedHostTab *> *entries =
-        [_replacedHostTabs sortedArrayUsingComparator:
-            ^NSComparisonResult(LCUpdaterReplacedHostTab *a,
-                                LCUpdaterReplacedHostTab *b) {
-                return a.index < b.index ? NSOrderedAscending
-                    : a.index > b.index ? NSOrderedDescending
-                    : NSOrderedSame;
-            }] ?: @[];
-    for (LCUpdaterReplacedHostTab *entry in entries) {
-        if (!entry.controller) {
-            continue;
-        }
-        NSUInteger found = entry.kind ==
-                LCUpdaterReplacedHostTabKindSources
-            ? [self sourcesIndexInControllers:restored]
-            : [self tweaksIndexInControllers:restored];
-        if (found != NSNotFound) {
-            continue;
-        }
-        NSUInteger at = entry.index < 0 ? 0
-            : MIN((NSUInteger)entry.index, restored.count);
-        [restored insertObject:entry.controller atIndex:at];
-    }
-    return restored;
-}
-
-/// Drop cache entries whose kind is present again in the
+/// Drop cache entries whose tab is present again in the
 /// installed list (restore readback). Entries still absent
-/// stay cached so a later tick / teardown retries instead
-/// of leaving Sources or Tweaks permanently missing.
+/// stay cached so a later tick retries instead of leaving
+/// Tweaks permanently missing.
 - (void)pruneReplacedHostTabsPresentInNativeTabs:(NSArray *)tabs {
     NSMutableArray<LCUpdaterReplacedHostTab *> *kept =
         [NSMutableArray array];
@@ -980,10 +872,8 @@ static void *LCUpdaterPluginTabsKVOContext =
             [kept addObject:entry];
             continue;
         }
-        NSUInteger found = entry.kind ==
-                LCUpdaterReplacedHostTabKindSources
-            ? [self sourcesIndexInNativeTabs:tabs]
-            : [self tweaksIndexInNativeTabs:tabs];
+        NSUInteger found =
+            [self tweaksIndexInNativeTabs:tabs];
         if (found == NSNotFound) {
             [kept addObject:entry];
         }
@@ -1000,10 +890,8 @@ static void *LCUpdaterPluginTabsKVOContext =
             [kept addObject:entry];
             continue;
         }
-        NSUInteger found = entry.kind ==
-                LCUpdaterReplacedHostTabKindSources
-            ? [self sourcesIndexInControllers:controllers]
-            : [self tweaksIndexInControllers:controllers];
+        NSUInteger found =
+            [self tweaksIndexInControllers:controllers];
         if (found == NSNotFound) {
             [kept addObject:entry];
         }
@@ -1459,11 +1347,10 @@ static void *LCUpdaterPluginTabsKVOContext =
         }
         NSUInteger depth = [self nativeTabCandidateDepth:tabs];
         // No tab is injected in overlay mode, so no candidate
-        // ever contains ours; the policy keeps the parameter
-        // for its scoring contract.
+        // ever contains ours.
         NSInteger score = LCUpdaterNativeTabHostCandidateScore(
             known, vcCount, itemCount, structural, excluded,
-            NO, depth);
+            depth);
         if (score > bestScore) {
             bestScore = score;
             best = tabs;
@@ -1575,46 +1462,6 @@ static void *LCUpdaterPluginTabsKVOContext =
     tap.delegate = self;
     tap.cancelsTouchesInView = NO;
     [tabs.tabBar addGestureRecognizer:tap];
-}
-
-- (void)detachNativeTabTapObserver:(UITabBarController *)tabs {
-    for (UIGestureRecognizer *recognizer in
-         [tabs.tabBar.gestureRecognizers copy]) {
-        if ([recognizer isKindOfClass:[UITapGestureRecognizer class]] &&
-            recognizer.delegate == self) {
-            [tabs.tabBar removeGestureRecognizer:recognizer];
-        }
-    }
-}
-
-/// Full entry teardown: overlay detached,
-/// embedded closed, dock dropped, any cached host tab
-/// (Hide Tweaks) restored to the recorded host, container
-/// dropped so a later install builds fresh title/pages/
-/// navigation in the current language, host reference
-/// released.
-- (void)teardownNativeTab {
-    [self detachSourcesOverlay];
-    [self closeEmbeddedNativeTab];
-    [_dockButton removeFromSuperview];
-    _dockButton = nil;
-    if (_hostTabBarController) {
-        [self removeNativeTabFromHost:_hostTabBarController];
-        [self detachNativeTabTapObserver:_hostTabBarController];
-    }
-    if (_nativeTabContainer.parentViewController) {
-        [_nativeTabContainer willMoveToParentViewController:nil];
-        [_nativeTabContainer removeFromParentViewController];
-    }
-    _nativeTabContainer = nil;
-    // removeNativeTabFromHost above already restored any
-    // cached host tab into the host; dropping the cache
-    // here only forgets entries no live host could take
-    // back (host gone), which a rebuild recreates.
-    _replacedHostTabs = nil;
-    _lastHostUITab = nil;
-    _hostTabBarController = nil;
-    _nativePreparedForSelection = NO;
 }
 
 - (void)resetNativeTabCircuitBreaker {
@@ -1795,42 +1642,6 @@ static void *LCUpdaterPluginTabsKVOContext =
     [self updateBadgeLabel];
     [self prepareManagerForDisplay:tabs];
     _nativePreparedForSelection = YES;
-}
-
-/// Restore any cached host tab (Hide Tweaks) still missing
-/// from `tabs`, at its original slot, and prune the cache
-/// entries the host took back. No tab of ours is injected
-/// in overlay mode, so there is nothing of ours to remove;
-/// this is the teardown/un-hide restore path. Entries the
-/// host ignores stay cached so a later tick retries instead
-/// of leaving Tweaks permanently missing.
-- (void)removeNativeTabFromHost:(UITabBarController *)tabs {
-    if (!tabs) {
-        return;
-    }
-    NSArray *hostTabs = [self nativeTabsOfHost:tabs];
-    if (hostTabs.count > 0 &&
-        [self replacedHostTabsOwedInNativeTabs:hostTabs]) {
-        NSMutableArray *restored =
-            [self nativeTabsByRestoringReplaced:hostTabs];
-        [self applyNativeTabs:restored forHost:tabs animated:NO];
-        [self pruneReplacedHostTabsPresentInNativeTabs:
-            [self nativeTabsOfHost:tabs]];
-    } else if (tabs.viewControllers.count > 0 &&
-               [self replacedHostTabsOwedInControllers:
-                   tabs.viewControllers]) {
-        NSMutableArray<UIViewController *> *restored =
-            [self controllersByRestoringReplaced:
-                tabs.viewControllers];
-        _nativeTabSuppressReaddDepth++;
-        @try {
-            tabs.viewControllers = restored;
-        } @finally {
-            _nativeTabSuppressReaddDepth--;
-        }
-        [self pruneReplacedHostTabsPresentInControllers:
-            tabs.viewControllers];
-    }
 }
 
 - (void)syncNativeTab {
@@ -2782,7 +2593,13 @@ static void *LCUpdaterPluginTabsKVOContext =
     if (_embeddedOpen) {
         // Dock fallback overlay owns the container
         // (single-container invariant); attach resumes
-        // after it closes.
+        // after it closes. Hide Tweaks reconcile still runs
+        // so toggling it while embedded hides/restores the
+        // host Tweaks tab instead of waiting for close.
+        if (_hostTabBarController) {
+            [self reconcileOverlayTweaksTabForHost:
+                      _hostTabBarController];
+        }
         return;
     }
     NSTimeInterval now = [NSDate timeIntervalSinceReferenceDate];
@@ -3302,7 +3119,7 @@ static void *LCUpdaterPluginTabsKVOContext =
     BOOL realVisible = _sourcesOverlayAttached ||
         !_sourcesOverlayFallbackActive;
     BOOL show = LCUpdaterNativeTabDockShouldShow(
-        YES, hostUI, modal, realVisible, _embeddedOpen) &&
+        hostUI, modal, realVisible) &&
         root && root.isViewLoaded;
     NSString *reason = !hostUI ? @"not-host-ui"
         : !root ? @"no-root"

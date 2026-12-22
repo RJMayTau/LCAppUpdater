@@ -50,7 +50,7 @@ run_test LCUpdaterDisplayPolicy "" Sources/LCUpdaterDisplayPolicy.m Tests/LCUpda
 run_test LCUpdaterTweakState "" Sources/LCUpdaterTweakState.m Tests/LCUpdaterTweakStateTests.m
 run_test LCUpdaterBrowsePolicy "" Sources/LCUpdaterBrowsePolicy.m Tests/LCUpdaterBrowsePolicyTests.m
 run_test LCUpdaterDownloadURLPolicy "" Sources/LCUpdaterDownloadURLPolicy.m Tests/LCUpdaterDownloadURLPolicyTests.m
-run_test LCUpdaterArchiveProvenance "" Sources/LCUpdaterDownloadURLPolicy.m Sources/LCUpdaterVersionOrder.m Sources/LCUpdaterArchivePolicy.m Sources/LCUpdaterArchiveProvenance.m Sources/LCUpdaterArchiveStore.m Tests/LCUpdaterArchiveProvenanceTests.m
+run_test LCUpdaterArchiveProvenance "" Sources/LCUpdaterDownloadURLPolicy.m Sources/LCUpdaterVersionOrder.m Sources/LCUpdaterArchivePolicy.m Sources/LCUpdaterArchiveProvenance.m Sources/LCUpdaterArchiveStore.m Sources/LCUpdaterFileHashPolicy.m Tests/LCUpdaterArchiveProvenanceTests.m
 run_test LCUpdaterTargetPolicy "" Sources/LCUpdaterVersionOrder.m Sources/LCUpdaterDownloadURLPolicy.m Sources/LCUpdaterArchivePolicy.m Sources/LCUpdaterArchiveProvenance.m Sources/LCUpdaterReleaseAliasPolicy.m Sources/LCUpdaterTargetPolicy.m Tests/LCUpdaterTargetPolicyTests.m
 run_test LCUpdaterReleaseAliasPolicy "" Sources/LCUpdaterReleaseAliasPolicy.m Tests/LCUpdaterReleaseAliasPolicyTests.m
 run_test LCUpdaterPresentationPolicy "" Sources/LCUpdaterPresentationPolicy.m Tests/LCUpdaterPresentationPolicyTests.m

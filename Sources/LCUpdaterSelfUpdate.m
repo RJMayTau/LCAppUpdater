@@ -7,6 +7,7 @@
 #import "LCUpdaterCore.h"
 #import "LCUpdaterLocalization.h"
 #import "LCUpdaterLog.h"
+#import "LCUpdaterFileHashPolicy.h"
 #import "LCUpdaterModel.h"
 #import "LCUpdaterReleaseSelection.h"
 #import "LCUpdaterService.h"
@@ -15,7 +16,6 @@
 #import "LCUpdaterVersionOrder.h"
 #import <objc/message.h>
 #import <objc/runtime.h>
-#import <CommonCrypto/CommonDigest.h>
 #import <dlfcn.h>
 #import <mach-o/loader.h>
 #import <stdio.h>
@@ -85,7 +85,7 @@ willPerformHTTPRedirection:(__unused NSHTTPURLResponse *)response
 
 // Download delegate for the self-update install (1.5.7): the install
 // used to be a data task with a completion handler, which reports no
-// progress until the whole file arrives — the "Updating Tweak" alert
+// progress until the whole file arrives — the updating alert
 // sat on one static line. A download task reports incremental progress;
 // this delegate forwards it (main queue) and hands the finished data
 // back. Redirects go through the same auth redirector as _session, so
@@ -232,29 +232,6 @@ didCompleteWithError:(NSError *)error {
 }
 @end
 
-
-/// Streaming SHA-256 of a file (64 KB chunks); nil on read failure.
-static NSString *LCUpdaterSHA256HexOfFile(NSString *path) {
-    NSInputStream *stream = [NSInputStream inputStreamWithFileAtPath:path];
-    if (!stream) return nil;
-    [stream open];
-    CC_SHA256_CTX ctx;
-    CC_SHA256_Init(&ctx);
-    uint8_t buffer[65536];
-    NSInteger read = 0;
-    while ((read = [stream read:buffer maxLength:sizeof(buffer)]) > 0) {
-        CC_SHA256_Update(&ctx, buffer, (CC_LONG)read);
-    }
-    [stream close];
-    if (read < 0) return nil;
-    unsigned char digest[CC_SHA256_DIGEST_LENGTH];
-    CC_SHA256_Final(digest, &ctx);
-    NSMutableString *hex = [NSMutableString stringWithCapacity:CC_SHA256_DIGEST_LENGTH * 2];
-    for (NSUInteger i = 0; i < CC_SHA256_DIGEST_LENGTH; i++) {
-        [hex appendFormat:@"%02x", digest[i]];
-    }
-    return hex;
-}
 
 static NSError *LCUpdateError(NSString *message) {
     return [NSError errorWithDomain:@"LCAppUpdater.SelfUpdate" code:1 userInfo:@{NSLocalizedDescriptionKey: message ?: LCLocalized(@"Update Failed")}];
@@ -1550,7 +1527,7 @@ static NSArray<NSDictionary *> *LCUpdaterDylibAssetsInReleaseJSON(NSDictionary *
             done(NO, LCLocalized(@"The download size does not match the GitHub Release metadata. Replacement was cancelled."), NO);
             return;
         }
-        NSString *payloadSHA = LCUpdaterSHA256HexOfFile(fileURL.path);
+        NSString *payloadSHA = LCSHA256HexOfFileAtPath(fileURL.path);
         if (!payloadSHA ||
             [payloadSHA caseInsensitiveCompare:info.assetSHA256] != NSOrderedSame) {
             cleanup();

@@ -33,9 +33,10 @@ typedef NS_ENUM(NSInteger, LCUpdaterEntryMode) {
 /// -> SourcesOverlayHideTweaks; everything else
 /// ("sourcesOverlay", legacy "nativeTab"/"replaceSources"/
 /// "floating", unknown, missing) -> SourcesOverlay.
-/// B07: the legacy native/replace booleans are gone — they were
-/// ignored since beta.21 (every legacy value migrates to
-/// Overlay), so callers no longer read or pass them.
+/// The legacy native/replace booleans no longer influence
+/// parsing (every legacy value migrates to Overlay); entry
+/// mode writes still re-sync them to their locked values
+/// for backup compatibility.
 FOUNDATION_EXPORT LCUpdaterEntryMode LCUpdaterEntryModeFromStoredValue(
     id _Nullable stored);
 
@@ -102,9 +103,7 @@ FOUNDATION_EXPORT NSUInteger LCUpdaterNativeTabKnownTopLevelTabCount(
 /// least one tab-bar item is accepted even when no title is
 /// known. Shallower candidates (closer to the window root) win
 /// ties, so a nested secondary tab bar does not beat the host.
-/// A candidate already containing our tab outranks all others so
-/// sync keeps managing the bar our tab actually sits in. A
-/// title-identified candidate that is momentarily not structural
+/// A title-identified candidate that is momentarily not structural
 /// (view not yet in the window during a SwiftUI rebuild) still
 /// ranks, below every structural candidate; `excluded` candidates (a
 /// presented ancestor, or a loaded view in a hidden / non-normal
@@ -121,7 +120,6 @@ FOUNDATION_EXPORT NSInteger LCUpdaterNativeTabHostCandidateScore(
     NSUInteger tabBarItemCount,
     BOOL structurallyValid,
     BOOL excluded,
-    BOOL containsOurTab,
     NSUInteger depth);
 
 /// Known host titles among tab-bar item titles, counted per
@@ -135,19 +133,17 @@ FOUNDATION_EXPORT NSInteger LCUpdaterNativeTabHostCandidateScore(
 FOUNDATION_EXPORT NSUInteger LCUpdaterNativeTabKnownItemTitleCount(
     NSArray<NSString *> * _Nullable itemTitles);
 
-/// Docked tab-accessory visibility: shown whenever the entry
-/// is enabled, we are in the host UI, no modal covers the
-/// host, and the overlay/real tab is not visibly rendered
-/// (judged by the caller). It stays visible while the
-/// embedded plugin overlay is open, because tapping it again
-/// is how the overlay closes. No host found does not hide
-/// it: that is exactly when it is the only entry.
+/// Docked tab-accessory visibility: shown whenever we are
+/// in the host UI, no modal covers the host, and the
+/// overlay/real tab is not visibly rendered (judged by the
+/// caller; embedded-open keeps realTabVisible NO, so the
+/// dock stays up as the tap-to-close affordance). No host
+/// found does not hide it: that is exactly when it is the
+/// only entry.
 FOUNDATION_EXPORT BOOL LCUpdaterNativeTabDockShouldShow(
-    BOOL enabled,
     BOOL hostUI,
     BOOL modalPresented,
-    BOOL realTabVisible,
-    BOOL embeddedOpen);
+    BOOL realTabVisible);
 
 /// Window-scene fallback ranking for LCUpdaterActiveScene.
 /// `activationState` mirrors UISceneActivationState raw values

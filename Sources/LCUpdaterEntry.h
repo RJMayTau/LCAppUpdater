@@ -21,11 +21,9 @@ void LCUpdaterClearStaleEntrySelection(void);
 void LCUpdaterAttachFallbackGestures(void);
 
 void LCUpdaterClearLegacyFloatingButtonPreference(void);
-/// Sources Overlay (default since beta.21): no tab
-/// injection; the plugin container covers the host
-/// Sources page. YES for both overlay variants.
-BOOL LCUpdaterSourcesOverlayEnabled(void);
-/// Sources Overlay + Hide Tweaks variant.
+/// Sources Overlay + Hide Tweaks variant (plain overlay is
+/// the default since beta.21: no tab injection; the plugin
+/// container covers the host Sources page).
 BOOL LCUpdaterSourcesOverlayHideTweaksEnabled(void);
 /// Primary entry mode (mutually exclusive). Getter is a pure
 /// read; call LCUpdaterEntryModeMigrateIfNeeded() once at

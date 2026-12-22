@@ -285,6 +285,8 @@ void LCUpdaterInstallSelectionGuardForHostClass(Class hostClass) {
                     if ([name isEqualToString:@"setSelectedTab:"] ||
                         [name isEqualToString:@"setSelectedIndex:"] ||
                         [name isEqualToString:@"setSelectedViewController:"] ||
+                        [name isEqualToString:@"setViewControllers:"] ||
+                        [name isEqualToString:@"setViewControllers:animated:"] ||
                         [name isEqualToString:@"setTabs:"] ||
                         [name isEqualToString:@"setTabs:animated:"]) {
                         NSString *entry = [NSString stringWithFormat:

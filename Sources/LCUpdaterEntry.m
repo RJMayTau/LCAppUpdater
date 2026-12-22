@@ -51,6 +51,25 @@ LCUpdaterEntryMode LCUpdaterEntryModeGet(void) {
 void LCUpdaterEntryModeMigrateIfNeeded(void) {
     NSUserDefaults *defaults = [NSUserDefaults standardUserDefaults];
     id stored = [defaults objectForKey:LCUpdaterEntryModeDefaultsKey];
+    // Preserve existing-user evidence before migration
+    // overwrites it: a legacy "replaceSources" mode or a
+    // Replace Sources bool of YES proves prior use (the
+    // onboarding policy counts both), but the writes below
+    // normalize them to sourcesOverlay / NO, after which a
+    // long-time user would look brand-new and get onboarded.
+    // Only this evidence is honored here — plain legacy
+    // nativeTab/floating values are also written by older
+    // automatic migration, so they prove nothing. Key is
+    // kOnboardingSeenKey (LCUpdaterUI.m); literal here to
+    // avoid importing the UI-internal header.
+    BOOL legacyReplaceEvidence =
+        ([stored isKindOfClass:[NSString class]] &&
+         [(NSString *)stored isEqualToString:@"replaceSources"]) ||
+        [defaults boolForKey:LCUpdaterReplaceSourcesTabDefaultsKey];
+    if (legacyReplaceEvidence &&
+        ![defaults boolForKey:@"LCAppUpdaterOnboardingSeen"]) {
+        [defaults setBool:YES forKey:@"LCAppUpdaterOnboardingSeen"];
+    }
     if (LCUpdaterEntryModeMigrationNeeded(stored)) {
         LCUpdaterEntryModeSet(LCUpdaterEntryModeFromStoredValue(stored));
         return;
@@ -73,12 +92,6 @@ void LCUpdaterEntryModeSet(LCUpdaterEntryMode mode) {
     [defaults setBool:YES forKey:LCUpdaterNativeTabDefaultsKey];
     [defaults setBool:NO
                forKey:LCUpdaterReplaceSourcesTabDefaultsKey];
-}
-
-BOOL LCUpdaterSourcesOverlayEnabled(void) {
-    LCUpdaterEntryMode mode = LCUpdaterEntryModeGet();
-    return mode == LCUpdaterEntryModeSourcesOverlay ||
-        mode == LCUpdaterEntryModeSourcesOverlayHideTweaks;
 }
 
 BOOL LCUpdaterSourcesOverlayHideTweaksEnabled(void) {

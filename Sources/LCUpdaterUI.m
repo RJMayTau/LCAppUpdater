@@ -452,7 +452,16 @@ void LCUpdaterPresentFromHost(UIViewController *host,
                               UIViewController *controller) {
     if (!controller) { return; }
     UIViewController *presenter = LCUpdaterPresentableHost(host) ?: host;
-    if (!presenter || presenter.presentedViewController) { return; }
+    if (!presenter) {
+        LCUpdaterLog(@"Presentation dropped (no presenter): %@",
+                     NSStringFromClass([controller class]));
+        return;
+    }
+    if (presenter.presentedViewController) {
+        LCUpdaterLog(@"Presentation dropped (presenter busy): %@",
+                     NSStringFromClass([controller class]));
+        return;
+    }
     [presenter presentViewController:controller animated:YES
                           completion:nil];
 }
@@ -2801,7 +2810,7 @@ void LCDismissAndInstall(UIViewController *from, NSURL *url,
         });
     };
     if (modal.presentingViewController) {
-        // Inside the floating-entry sheet (or a sheet above it):
+        // Inside the manager sheet (or a sheet above it):
         // dismiss first, then hand off.
         [modal dismissViewControllerAnimated:YES completion:trigger];
         return;
