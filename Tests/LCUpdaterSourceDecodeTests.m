@@ -19,13 +19,16 @@ typedef struct {
 /// One independent decode: fresh sentinel out-params per call.
 static LCDecodeOutcome LCDecode(NSData *data, NSString *url,
                                 NSData *keystream) {
+    NSData *out = [@"sentinel" dataUsingEncoding:NSUTF8StringEncoding];
+    NSURL *refetch = [NSURL URLWithString:@"https://sentinel.invalid/"];
+    NSString *error = @"sentinel";
     LCDecodeOutcome outcome;
-    outcome.out = [@"sentinel" dataUsingEncoding:NSUTF8StringEncoding];
-    outcome.refetch = [NSURL URLWithString:@"https://sentinel.invalid/"];
-    outcome.error = @"sentinel";
     outcome.result = LCUpdaterDecodeSourceData(
         data, [NSURL URLWithString:url], keystream,
-        &outcome.out, &outcome.refetch, &outcome.error);
+        &out, &refetch, &error);
+    outcome.out = out;
+    outcome.refetch = refetch;
+    outcome.error = error;
     return outcome;
 }
 
