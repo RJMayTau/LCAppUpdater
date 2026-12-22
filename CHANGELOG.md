@@ -8,6 +8,18 @@ Chinese, kept in the language they were originally written in.
 
 ## Unreleased
 
+- **Next** — EN: Settings row icons no longer hug the card's
+  left edge. The compact-row styling disabled superview margin
+  inheritance and only set vertical margins, leaving the
+  plain-view default (~8pt) on the left while the header icon
+  sits at 16pt; the left margin is now explicitly the shared
+  16pt cell margin, so the icon, title and separator columns
+  line up with the header card. Trailing controls unchanged.
+- **Next**：设置页行图标不再贴卡片左边缘。紧凑行样式关了
+  父视图边距继承又只设上下边距，左侧留了默认约 8pt，头部
+  图标却是 16pt；现左侧显式设为统一的 16pt 单元格边距，
+  图标、标题、分隔线与头部卡片对齐，右侧开关/箭头不变。
+
 - **Next** — EN: Translation is now behind an Enable
   Translation switch in Translation settings, off by default.
   While off there is no auto-translation and no Translate entry
