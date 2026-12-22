@@ -8,6 +8,12 @@ Chinese, kept in the language they were originally written in.
 
 ## Unreleased
 
+- **Next** — EN: Structural debt batch 4. Onboarding,
+  confirm-install card and download-then-install flow split
+  from LCUpdaterUI.m into LCUpdaterUIConfirm.m (1,103 lines,
+  pure move; six shared helpers de-static'd into
+  LCUpdaterUIInternal.h; symbol list verified identical).
+
 - **Next** — EN: Structural debt batch 3. Locked-source
   unlock card split from LCUpdaterUI.m into
   LCUpdaterUIUnlock.m (799 lines, pure move; symbol list

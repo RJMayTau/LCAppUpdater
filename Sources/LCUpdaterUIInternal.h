@@ -340,6 +340,14 @@ typedef NS_ENUM(NSInteger, LCUpdaterSourceHealth) {
 @end
 
 void LCUpdaterApplySearchSuggestions(UISearchController *search);
+/// Shared UI helpers defined in LCUpdaterUI.m (de-static'd for
+/// the LCUpdaterUIConfirm.m split, structural batch 4).
+BOOL LCUpdaterNotesLineIsBareLabel(NSString *trimmed);
+NSString * _Nullable LCUpdaterWideSourceLabel(LCUpdaterSourceDisplayIdentity * _Nullable identity);
+NSAttributedString *LCMarkdownAttributedString(NSString *notes, CGFloat maxFontSize, UIColor *textColor, BOOL highlightKeywords);
+void LCApplyIconBorder(UIImageView *view);
+UIImageView *LCMakeAppIconView(void);
+void LCApplyIcon(UIImageView *view, UIImage * _Nullable icon);
 @interface LCUpdaterBindViewController : UITableViewController
 - (instancetype)initWithRepo:(LCGitHubRepo *)repo installed:(NSArray<LCInstalledApp *> *)installed;
 @end
