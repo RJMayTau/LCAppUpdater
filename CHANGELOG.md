@@ -8,6 +8,31 @@ Chinese, kept in the language they were originally written in.
 
 ## Unreleased
 
+- **1.5.25-beta.27** — EN: Pre-2.0 clearance round. Hook
+  replacements isolated into a dedicated adapter file;
+  entry-mode migration moved out of the read path; source
+  decode errors surfaced and unrecognized JSON rejected;
+  Mach-O fat-arch cap unified at 64; -Werror restored with
+  FORTIFY; hostile-size guards for range plans, service
+  fetches (64 MB cap), IPA downloads (8 GB cap) and deb
+  extraction; UDID no longer follows cross-host redirects;
+  uninstall captures data containers before deleting the
+  bundle and validates containment; refresh rebuilds capped
+  and source fetches concurrency-limited; snapshot statuses
+  copied before mutation; download waiters keyed by stored
+  provenance; commit errors distinguish SHA mismatch from
+  I/O failure.
+- **1.5.25-beta.27**：2.0 前清零轮。Hook 替换隔离到专用适配
+  文件；入口模式迁移移出读路径；源解码错误透出、无法识别的
+  JSON 改为报错；Mach-O fat arch 上限统一 64；恢复 -Werror
+  并加 FORTIFY；Range 计划、服务抓取（64MB 上限）、IPA 下载
+  （8GB 上限）、deb 解包加恶意尺寸防护；UDID 不再跟随跨 host
+  重定向；卸载先捕获数据容器再删 bundle 并校验 containment；
+  refresh 重建设上限、源抓取限并发；快照 status 变更前拷贝；
+  下载 waiter 用存储的 provenance key；commit 错误区分 SHA
+  不匹配与 IO 失败。
+
+
 - **1.5.25-beta.26** — EN: Settings header fixes. The Check
   Updates button now sizes to its title instead of squeezing
   into the fixed row pill, and section cards plus the page

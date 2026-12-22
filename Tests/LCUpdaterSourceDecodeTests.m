@@ -122,12 +122,17 @@ int main(void) { @autoreleasepool {
             plainYS, @"https://a/b?signature=x", nil);
         CHECK(o.result == LCUpdaterSourceDecodePlaintext);
     }
-    // Lone y marker does not trigger a ysign refetch.
+    // Lone y marker does not trigger a ysign refetch; a JSON
+    // object with no source markers is an error, not an empty
+    // plaintext success.
     {
         LCDecodeOutcome o = LCDecode(LCJSON(@"{\"y\":\"1\"}"),
                                      @"https://a/b?signature=x", nil);
-        CHECK(o.result == LCUpdaterSourceDecodePlaintext);
-        CHECK(o.refetch == nil);
+        CHECK(o.result == LCUpdaterSourceDecodeError);
+        CHECK(o.refetch == nil && o.out == nil && o.error.length);
+        LCDecodeOutcome bare = LCDecode(LCJSON(@"{\"foo\":1}"),
+                                        @"https://a/b", nil);
+        CHECK(bare.result == LCUpdaterSourceDecodeError);
     }
     // Non-string appstore is an error, not plaintext.
     {

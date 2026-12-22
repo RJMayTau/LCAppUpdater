@@ -420,6 +420,7 @@ static void LCAppUpdaterEntry(void) {
     // Native tab is the only entry (beta.11)
     // was added in 1.5.18).
     LCUpdaterClearLegacyFloatingButtonPreference();
+    LCUpdaterEntryModeMigrateIfNeeded();
     LCUpdaterClearStaleEntrySelection();
     LCUpdaterRemoveLegacyEntryApp();
     dispatch_async(dispatch_get_main_queue(), ^{

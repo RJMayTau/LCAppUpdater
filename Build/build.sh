@@ -27,7 +27,7 @@ fi
 
 mkdir -p "$(dirname "$OUT")"
 
-if ! xcrun clang -Wall -Wextra -fstack-protector-strong \
+if ! xcrun clang -Wall -Wextra -Werror -fstack-protector-strong -D_FORTIFY_SOURCE=2 \
   -arch arm64 \
   -isysroot "$SDK" \
   -miphoneos-version-min=15.0 \

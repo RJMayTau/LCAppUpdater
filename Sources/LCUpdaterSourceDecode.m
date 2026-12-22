@@ -8,12 +8,18 @@ static NSData *LCUpdaterXORDecryptedJSON(NSData *cipher, NSData *keystream) {
     const uint8_t *c = cipher.bytes, *k = keystream.bytes;
     uint8_t *p = plain.mutableBytes;
     for (NSUInteger i = 0; i < cipher.length; i++) p[i] = c[i] ^ k[i];
-    id decrypted = [NSJSONSerialization JSONObjectWithData:plain options:0 error:nil];
+    NSError *decryptParseError = nil;
+    id decrypted = [NSJSONSerialization JSONObjectWithData:plain
+        options:0 error:&decryptParseError];
+    (void)decryptParseError; // non-JSON plaintext == wrong keystream
     return [decrypted isKindOfClass:[NSDictionary class]] ? plain : nil;
 }
 BOOL LCUpdaterSourceDataIsAppstoreV2Rejection(NSData *data) {
     if (!data.length) return NO;
-    id json = [NSJSONSerialization JSONObjectWithData:data options:0 error:nil];
+    NSError *parseError = nil;
+    id json = [NSJSONSerialization JSONObjectWithData:data
+        options:0 error:&parseError];
+    (void)parseError; // unparseable == not a v2 rejection token
     NSDictionary *dict = [json isKindOfClass:[NSDictionary class]] ? json : nil;
     return [dict[@"appstore_v2"] isKindOfClass:[NSString class]];
 }
@@ -29,8 +35,13 @@ LCUpdaterSourceDecodeResult LCUpdaterDecodeSourceData(NSData *data, NSURL *url, 
     if (!dict) {
         // An HTML error page / truncated body is an error, never a
         // plaintext source handed to the parser as an empty success.
-        (void)parseError;
-        return Fail(outError, @"Source response is not valid JSON.");
+        // Surface the parser's reason (position/message) so a broken
+        // source is diagnosable from the error alone.
+        NSString *reason = parseError.localizedDescription;
+        return Fail(outError, reason.length
+            ? [NSString stringWithFormat:
+                @"Source response is not valid JSON (%@).", reason]
+            : @"Source response is not valid JSON.");
     }
     // appstore_v2 is a rejection token only when it is a string; a
     // non-string value is some other field and must not reject the
@@ -90,6 +101,10 @@ LCUpdaterSourceDecodeResult LCUpdaterDecodeSourceData(NSData *data, NSURL *url, 
         if (outRefetchURL) *outRefetchURL = refetch;
         return LCUpdaterSourceDecodeYSignRefetch;
     }
-    if (outData) *outData = data;
-    return LCUpdaterSourceDecodePlaintext;
+    // A JSON object with no source markers (no name/apps, no
+    // appstore wrapper, no y/d/s) is not a source: handing it to
+    // the parser as plaintext produced an empty "success" that
+    // masked broken/moved source URLs. Fail loudly instead.
+    return Fail(outError,
+        @"Source response is JSON but not a recognized source format.");
 }

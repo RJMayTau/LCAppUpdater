@@ -1722,6 +1722,8 @@ static NSArray<NSDictionary *> *LCUpdaterDylibAssetsInReleaseJSON(NSDictionary *
     @try {
         ((LCSignFilesImp)objc_msgSend)(utils, signSel, @[[NSURL fileURLWithPath:destination]], signedResult);
     } @catch (NSException *exception) {
+        LCUpdaterLog(@"signing API raised %@: %@",
+                     exception.name, exception.reason);
         signedResult(NO, LCUpdateError(LCLocalized(@"LiveContainer's signing API raised an exception.")));
     }
 }
@@ -1746,11 +1748,14 @@ static NSArray<NSDictionary *> *LCUpdaterDylibAssetsInReleaseJSON(NSDictionary *
     [defaults removeObjectForKey:@"selectedContainer"];
     [defaults removeObjectForKey:@"launchAppUrlScheme"];
     [defaults setBool:NO forKey:@"LCOpenSideStore"];
-    [defaults synchronize];
+    // No -synchronize: deprecated since iOS 12 and a no-op for
+    // persistence timing; defaults are flushed by the system.
     BOOL accepted = NO;
     @try {
         accepted = ((LCLaunchClassicImp)objc_msgSend)(shared, launcher, NO);
     } @catch (NSException *exception) {
+        LCUpdaterLog(@"restart launcher raised %@: %@",
+                     exception.name, exception.reason);
         accepted = NO;
     }
     if (!accepted && error) {

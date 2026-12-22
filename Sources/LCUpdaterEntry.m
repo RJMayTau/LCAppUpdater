@@ -38,17 +38,25 @@ void LCUpdaterClearLegacyFloatingButtonPreference(void) {
     [defaults removeObjectForKey:@"LCAppUpdater.pillY"];
 }
 
+/// Pure read: no defaults writes on the getter path (callers on
+/// hot paths poll this). Legacy/unknown stored values resolve to
+/// the current default in memory; persistence is the explicit
+/// migration below, run once at startup / Settings entry.
 LCUpdaterEntryMode LCUpdaterEntryModeGet(void) {
+    id stored = [[NSUserDefaults standardUserDefaults]
+        objectForKey:LCUpdaterEntryModeDefaultsKey];
+    return LCUpdaterEntryModeFromStoredValue(stored);
+}
+
+void LCUpdaterEntryModeMigrateIfNeeded(void) {
     NSUserDefaults *defaults = [NSUserDefaults standardUserDefaults];
     id stored = [defaults objectForKey:LCUpdaterEntryModeDefaultsKey];
     LCUpdaterEntryMode mode = LCUpdaterEntryModeFromStoredValue(stored);
     if (![stored isKindOfClass:[NSString class]] ||
         ![stored isEqualToString:
             LCUpdaterEntryModeStoredValue(mode)]) {
-        // Migration / normalization: persist once, sync legacy.
         LCUpdaterEntryModeSet(mode);
     }
-    return mode;
 }
 
 void LCUpdaterEntryModeSet(LCUpdaterEntryMode mode) {
@@ -61,7 +69,6 @@ void LCUpdaterEntryModeSet(LCUpdaterEntryMode mode) {
 }
 
 BOOL LCUpdaterNativeTabEnabled(void) {
-    (void)LCUpdaterEntryModeGet(); // migrate legacy floating
     return YES;
 }
 
@@ -120,7 +127,7 @@ void LCUpdaterClearStaleEntrySelection(void) {
 //  1. UITabBar recognizer (original): only works if LC's host UI actually uses
 //     a UITabBar. If LC uses a SwiftUI TabView or a custom bottom bar there is
 //     no UITabBar instance to attach to, so nothing was ever attached.
-//  2. Window-level recognizer (new, 1.3.0): attached to each normal UIWindow.
+//  2. Window-level recognizer (since 1.3.0): attached to each normal UIWindow.
 //     Its delegate only lets it begin when the touch is inside the bottom
 //     ~100pt band (the tab-bar band — LC's app grid sits above it), so it works
 //     whatever the bottom bar is made of. cancelsTouchesInView = NO and the
@@ -131,6 +138,10 @@ void LCUpdaterClearStaleEntrySelection(void) {
 // resort: delete LCAppUpdater.dylib from Documents/Tweaks and
 // re-import it (see README, Troubleshooting).
 // ---------------------------------------------------------------------------
+
+/// Height of the bottom tab-bar band (above the home-indicator
+/// safe area) where the window-level fallback long-press begins.
+static const CGFloat LCUpdaterFallbackBandHeight = 100.0;
 
 // Written on the main thread (attach path), read from anywhere:
 // atomic accessors, no torn/stale reads.
@@ -181,7 +192,7 @@ static void LCUpdaterFallbackMarkWindowAttached(void) {
     // Bottom ~100pt band only: the tab-bar band. Anything higher is app
     // content and must never open the plugin.
     CGPoint point = [hold locationInView:view];
-    CGFloat band = 100.0 + view.safeAreaInsets.bottom;
+    CGFloat band = LCUpdaterFallbackBandHeight + view.safeAreaInsets.bottom;
     if (point.y < CGRectGetHeight(view.bounds) - band) {
         return;
     }
@@ -199,7 +210,7 @@ static void LCUpdaterFallbackMarkWindowAttached(void) {
         [gestureRecognizer isKindOfClass:[UILongPressGestureRecognizer class]]) {
         CGPoint point = [(UILongPressGestureRecognizer *)gestureRecognizer locationInView:gestureRecognizer.view];
         // Reject early so a long-press on app content never even begins.
-        CGFloat band = 100.0 + gestureRecognizer.view.safeAreaInsets.bottom;
+        CGFloat band = LCUpdaterFallbackBandHeight + gestureRecognizer.view.safeAreaInsets.bottom;
         return point.y >= CGRectGetHeight(gestureRecognizer.view.bounds) - band;
     }
     return YES;

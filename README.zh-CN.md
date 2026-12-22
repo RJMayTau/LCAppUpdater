@@ -288,4 +288,4 @@ sh Tests/run_tests.sh    # 运行单元测试
 备份数据并评估风险。
 
 
-> Note: the bundled XOR keystream for encrypted sources is obfuscation, not encryption. Default sources are trusted upstream JSON without content signatures. This branch is a preview (beta) line; stable releases are tagged separately.
+> Note: the bundled XOR keystream for encrypted sources is obfuscation, not encryption. Default sources are trusted upstream JSON without content signatures. Self-update trust boundary: the plugin only installs a dylib whose SHA-256 matches the digest GitHub reports for the release asset (missing digest = no install); there is no separate publisher signature, so trust rests on TLS plus the integrity of the RainHuih/LCAppUpdater GitHub account and repository. This branch is a preview (beta) line; stable releases are tagged separately.

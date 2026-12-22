@@ -24,6 +24,11 @@ static NSError *LCUpdaterArchiveStoreError(NSString *message) {
                                code:LCUpdaterArchiveStoreErrorGeneric
                            userInfo:@{NSLocalizedDescriptionKey: message ?: @"archive store error"}];
 }
+static NSError *LCUpdaterArchiveStoreSHAError(NSString *message) {
+    return [NSError errorWithDomain:LCUpdaterArchiveStoreErrorDomain
+                               code:LCUpdaterArchiveStoreErrorSHAMismatch
+                           userInfo:@{NSLocalizedDescriptionKey: message ?: @"archive SHA-256 mismatch"}];
+}
 
 static NSDictionary *LCUpdaterArchiveStoreSanitizedIndexEntry(NSDictionary *entry) {
     NSMutableDictionary *copy = [entry mutableCopy];
@@ -404,7 +409,7 @@ static NSDictionary *LCUpdaterArchiveStoreSanitizedIndexEntry(NSDictionary *entr
     if (normalizedDeclaredSHA.length &&
         [normalizedDeclaredSHA caseInsensitiveCompare:actualSHA] != NSOrderedSame) {
         if (error) {
-            *error = LCUpdaterArchiveStoreError(@"archive SHA-256 does not match the declared digest");
+            *error = LCUpdaterArchiveStoreSHAError(@"archive SHA-256 does not match the declared digest");
         }
         return NO;
     }
@@ -513,7 +518,7 @@ static NSDictionary *LCUpdaterArchiveStoreSanitizedIndexEntry(NSDictionary *entr
         NSString *sha = [self SHA256OfContainedFileAtPath:path];
         if (!sha || [sha caseInsensitiveCompare:normalizedExpectedSHA] != NSOrderedSame) {
             if (error) {
-                *error = LCUpdaterArchiveStoreError(@"selected archive SHA-256 does not match");
+                *error = LCUpdaterArchiveStoreSHAError(@"selected archive SHA-256 does not match");
             }
             return NO;
         }

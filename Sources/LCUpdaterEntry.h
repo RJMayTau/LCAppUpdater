@@ -34,10 +34,12 @@ void LCUpdaterSetReplaceSourcesTabEnabled(BOOL enabled);
 BOOL LCUpdaterSourcesOverlayEnabled(void);
 /// Sources Overlay + Hide Tweaks variant.
 BOOL LCUpdaterSourcesOverlayHideTweaksEnabled(void);
-/// Primary entry mode (mutually exclusive). Getter migrates
-/// legacy Native/Replace bools on first read; setter keeps
-/// the legacy bools in sync for backup compatibility.
+/// Primary entry mode (mutually exclusive). Getter is a pure
+/// read; call LCUpdaterEntryModeMigrateIfNeeded() once at
+/// startup to persist legacy/unknown values. Setter keeps the
+/// legacy bools in sync for backup compatibility.
 LCUpdaterEntryMode LCUpdaterEntryModeGet(void);
+void LCUpdaterEntryModeMigrateIfNeeded(void);
 void LCUpdaterEntryModeSet(LCUpdaterEntryMode mode);
 
 /// Diagnostic state for the long-press fallback entry (Settings shows this).

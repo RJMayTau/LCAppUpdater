@@ -1820,7 +1820,7 @@ void LCUpdaterPushChoiceWhenFree(UIViewController *host,
     NSDictionary<NSString *, Class> *whitelist = LCConfigBackupWhitelist();
     NSMutableDictionary *rawSettings = [NSMutableDictionary dictionary];
     (void)[service ignoredApps]; // migrate legacy ignores first
-    (void)LCUpdaterEntryModeGet(); // migrate entry mode first
+    LCUpdaterEntryModeMigrateIfNeeded();
     for (NSString *key in whitelist) {
         if ([key isEqualToString:LCUpdaterLegacyIgnoredVersionsDefaultsKey]) {
             continue;
@@ -1936,7 +1936,7 @@ void LCUpdaterPushChoiceWhenFree(UIViewController *host,
     (void)[[LCUpdaterService sharedService] ignoredApps];
     // Migrate entry mode first so legacy bools collected below
     // already match it.
-    (void)LCUpdaterEntryModeGet();
+    LCUpdaterEntryModeMigrateIfNeeded();
     for (NSString *key in allowed) {
         if ([key isEqualToString:LCUpdaterLegacyIgnoredVersionsDefaultsKey]) {
             continue;

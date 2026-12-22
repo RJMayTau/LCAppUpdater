@@ -246,6 +246,11 @@ BOOL LCVersionsAreComparable(NSString * _Nullable a, NSString * _Nullable b);
 /// a disabled source keeps the marker; a successful Releases
 /// fetch refreshes it.
 @property (nonatomic, assign) BOOL hasTweakReleaseAssets;
+/// Shallow copy (apps array shared, treated immutable). A
+/// status reused from a published snapshot must be copied
+/// before any field is mutated, so the published snapshot
+/// never changes under the UI.
+- (instancetype)shallowCopy;
 @end
 
 @interface LCGitHubRepo : NSObject

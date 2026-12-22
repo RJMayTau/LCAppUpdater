@@ -600,7 +600,9 @@ BOOL LCUpdaterUnlockRedirectIsAllowed(NSURL *originalURL, NSURL *redirectURL) {
     if (!LCUpdaterURLIsHTTPS(redirectURL)) {
         return NO;
     }
-    if (hasCode &&
+    // UDID and code alike: neither may follow a cross-host
+    // redirect to a host the user never configured.
+    if ((hasCode || hasUDID) &&
         [redirectURL.host.lowercaseString
             compare:originalURL.host.lowercaseString ?: @"" ] != NSOrderedSame) {
         return NO;

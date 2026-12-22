@@ -119,8 +119,6 @@ static const NSTimeInterval LCUpdaterHandoffPruneProtectionInterval =
     24 * 60 * 60;
 static const NSTimeInterval LCUpdaterReconcileTimerInterval = 1.0;
 static const NSTimeInterval LCUpdaterMarkerScanFastWindow = 30.0;
-static const NSTimeInterval LCUpdaterMarkerScanMediumWindow = 300.0;
-static const NSTimeInterval LCUpdaterMarkerScanMediumInterval = 5.0;
 static const NSTimeInterval LCUpdaterMarkerScanSlowInterval = 15.0;
 /// Extra time an expired identified handoff still counts toward
 /// backup attribution ambiguity before it decays (see
@@ -147,90 +145,8 @@ static const NSTimeInterval LCUpdaterFinishedAmbiguityWindow =
 
 #pragma mark - Helpers
 
-/// File-name safe: keep letters, digits, '-', '.', '_'; everything else
-/// becomes '_', runs collapse, leading dots/underscores are trimmed so
-/// the name can never escape the archive directory or hide as a dotfile.
-static NSString *LCUpdaterSanitizeFileComponent(NSString *value) {
-    NSString *text = value.length ? value : @"App";
-    NSCharacterSet *keep = [NSCharacterSet characterSetWithCharactersInString:@"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._"];
-    NSMutableString *out = [NSMutableString stringWithCapacity:text.length];
-    BOOL lastWasUnderscore = NO;
-    for (NSUInteger i = 0; i < text.length; i++) {
-        unichar c = [text characterAtIndex:i];
-        if ([keep characterIsMember:c]) {
-            [out appendFormat:@"%C", c];
-            lastWasUnderscore = NO;
-        } else if (!lastWasUnderscore) {
-            [out appendString:@"_"];
-            lastWasUnderscore = YES;
-        }
-    }
-    while (out.length && ([out characterAtIndex:0] == '.' || [out characterAtIndex:0] == '_')) {
-        [out deleteCharactersInRange:NSMakeRange(0, 1)];
-    }
-    while (out.length && [out characterAtIndex:out.length - 1] == '_') {
-        [out deleteCharactersInRange:NSMakeRange(out.length - 1, 1)];
-    }
-    if (out.length == 0) {
-        return @"App";
-    }
-    // Cap the component so the full name stays well under NAME_MAX.
-    if (out.length > 120) {
-        return [out substringToIndex:120];
-    }
-    return out;
-}
 
-/// First 8 hex chars (lowercase) of the SHA-256 of a string. Archive
-/// file names carry this short hash of the bundle ID (B1): the
-/// sanitizer folds every non-ASCII character to '_', so two different
-/// apps with pure-Chinese display names would otherwise collide on
-/// the same "<name>_<version>.ipa".
-static NSString *LCUpdaterShortHashOfString(NSString *value) {
-    NSData *data = [value dataUsingEncoding:NSUTF8StringEncoding];
-    if (!data.length) {
-        return nil;
-    }
-    unsigned char digest[CC_SHA256_DIGEST_LENGTH];
-    CC_SHA256(data.bytes, (CC_LONG)data.length, digest);
-    NSMutableString *hex = [NSMutableString stringWithCapacity:8];
-    for (NSUInteger i = 0; i < 4; i++) {
-        [hex appendFormat:@"%02x", digest[i]];
-    }
-    return hex;
-}
 
-/// Streaming SHA-256 of a file (64 KB chunks — a whole IPA must never
-/// be loaded into memory just to hash it).
-static NSString *LCUpdaterSHA256OfFileAtPath(NSString *path) {
-    NSInputStream *stream = [NSInputStream inputStreamWithFileAtPath:path];
-    if (!stream) {
-        return nil;
-    }
-    [stream open];
-    CC_SHA256_CTX ctx;
-    CC_SHA256_Init(&ctx);
-    uint8_t buffer[64 * 1024];
-    while ([stream hasBytesAvailable]) {
-        NSInteger read = [stream read:buffer maxLength:sizeof(buffer)];
-        if (read < 0) {
-            [stream close];
-            return nil;
-        }
-        if (read == 0) {
-            break;
-        }
-        CC_SHA256_Update(&ctx, buffer, (CC_LONG)read);
-    }
-    [stream close];
-    unsigned char digest[CC_SHA256_DIGEST_LENGTH];
-    CC_SHA256_Final(digest, &ctx);
-    NSMutableString *hex = [NSMutableString stringWithCapacity:CC_SHA256_DIGEST_LENGTH * 2];
-    for (NSUInteger i = 0; i < CC_SHA256_DIGEST_LENGTH; i++) {
-        [hex appendFormat:@"%02x", digest[i]];
-    }
-    return hex;
-}
 
 /// Structured download error: key + arguments ride in userInfo so
 /// a failed download's message re-renders after a UI language
@@ -651,6 +567,10 @@ static NSError *LCUpdaterDownloadCancelledError(void); // defined with the deleg
 @end
 
 @interface LCUpdaterAppDownload ()
+/// Provenance key captured at registration. completeDownload:
+/// must use this stored key, never recompute it from mutable
+/// public fields (a recompute that yields nil leaks waiters).
+@property (nonatomic, copy, nullable) NSString *provenanceKey;
 /// Live task, or nil when paused/finished/failed.
 @property (nonatomic, strong, nullable) NSURLSessionDownloadTask *task;
 /// Resume-data file name in Caches/LCAppUpdaterResumeData, or nil.
@@ -4946,7 +4866,9 @@ willPerformHTTPRedirection:(NSHTTPURLResponse *)response
     // Failed downloads stay in _downloads (the Downloads page offers
     // Retry); finished and cancelled ones leave — they are archives now,
     // or gone.
-    NSString *key = [self provenanceKeyForIdentity:[self identityForDownload:download]];
+    NSString *key = download.provenanceKey.length
+        ? download.provenanceKey
+        : [self provenanceKeyForIdentity:[self identityForDownload:download]];
     NSMutableArray *waiters = key.length ? _waitersByURL[key] : nil;
     if (key.length) {
         [_waitersByURL removeObjectForKey:key];
@@ -5168,6 +5090,7 @@ willPerformHTTPRedirection:(NSHTTPURLResponse *)response
     download.state = LCUpdaterAppDownloadStateDownloading;
     download.expectedBytes = request.expectedSize.longLongValue;
     [_downloads insertObject:download atIndex:0];
+    download.provenanceKey = key;
     _byURL[key] = download;
     if (completion) {
         NSMutableArray *waiters = [NSMutableArray arrayWithObject:[completion copy]];
@@ -5300,6 +5223,19 @@ willPerformHTTPRedirection:(NSHTTPURLResponse *)response
                       eTag:(nullable NSString *)eTag
               lastModified:(nullable NSString *)lastModified
                resolvedURL:(nullable NSURL *)resolvedURL {
+    // Hostile/corrupt probed total: reject before allocating a
+    // chunk plan or preallocating the partial file. A total far
+    // above the declared size is not the file we asked for.
+    if (totalBytes > LCUpdaterRangeDownloadMaxBytes ||
+        (download.expectedBytes > 0 &&
+         totalBytes > download.expectedBytes * 2 + 64LL * 1024 * 1024)) {
+        LCUpdaterLog(@"Download range total rejected: %@ probed %lld expected %lld",
+                     download.appName, totalBytes, download.expectedBytes);
+        [self completeDownload:download archivedFileURL:nil
+                         error:LCUpdaterDownloadErrorWithKey(
+                             @"The download size does not match the source metadata.", nil)];
+        return;
+    }
     NSArray<LCUpdaterRangeChunk *> *chunks = LCUpdaterRangeDownloadPlan(totalBytes);
     NSString *dir = [self resumeDataDirectory];
     NSFileManager *fm = [NSFileManager defaultManager];
@@ -5880,6 +5816,7 @@ didReceiveResponse:(NSURLResponse *)response
         // downloadApp: for the same URL attaches instead of duplicating).
         NSString *key = [self provenanceKeyForIdentity:[self identityForDownload:download]];
         if (key.length) {
+            download.provenanceKey = key;
             self->_byURL[key] = download;
             if (!self->_waitersByURL[key]) {
                 self->_waitersByURL[key] = [NSMutableArray array];
@@ -6193,6 +6130,7 @@ didReceiveResponse:(NSURLResponse *)response
             };
         }
         [_downloads addObject:download];
+        download.provenanceKey = mapKey;
         _byURL[mapKey] = download;
         NSMutableDictionary *sanitized = [@{
             @"file": fileName,
@@ -6259,6 +6197,14 @@ totalBytesExpectedToWrite:(int64_t)totalBytesExpectedToWrite {
         download.receivedBytes = totalBytesWritten;
         if (totalBytesExpectedToWrite > 0) {
             download.expectedBytes = totalBytesExpectedToWrite;
+        }
+        // Absolute ceiling: an unknown-size download must not be
+        // able to fill the device. Same 8 GB bound as range plans.
+        if (totalBytesWritten > LCUpdaterRangeDownloadMaxBytes) {
+            download.finishError = LCUpdaterDownloadErrorWithKey(
+                @"The download size does not match the source metadata.", nil);
+            [downloadTask cancel];
+            return;
         }
         [self postProgressNotificationForDownload:download];
     });
@@ -6340,7 +6286,11 @@ didFinishDownloadingToURL:(NSURL *)location {
     if (LCUpdaterPathIsContainedInDirectory(staged, dir, YES)) {
         LCUpdaterRemoveContainedRegularFile(staged, dir, nil);
     }
-    if (![fm moveItemAtPath:path toPath:staged error:nil]) {
+    NSError *moveError = nil;
+    if (![fm moveItemAtPath:path toPath:staged error:&moveError]) {
+        LCUpdaterLog(@"Download stage move failed: %@ (%@)",
+                     download.appName,
+                     moveError.localizedDescription ?: @"unknown");
         download.finishError = LCUpdaterDownloadErrorWithKey(@"Could not save the downloaded IPA file.", nil);
         return NO;
     }
@@ -6406,9 +6356,19 @@ didFinishDownloadingToURL:(NSURL *)location {
         BOOL protectedDestination =
             [commitError.domain isEqualToString:LCUpdaterArchiveStoreErrorDomain] &&
             commitError.code == LCUpdaterArchiveStoreErrorDestinationProtected;
+        BOOL shaMismatch =
+            [commitError.domain isEqualToString:LCUpdaterArchiveStoreErrorDomain] &&
+            commitError.code == LCUpdaterArchiveStoreErrorSHAMismatch;
         NSString *failureKey = protectedDestination
             ? @"This IPA is still install-protected, so the new download did not overwrite it. Try again after installation finishes."
-            : @"The download does not match the source's declared SHA-256. Not saved.";
+            : (shaMismatch
+                ? @"The download does not match the source's declared SHA-256. Not saved."
+                : @"Could not save the downloaded IPA file.");
+        if (!protectedDestination && !shaMismatch) {
+            LCUpdaterLog(@"Download commit failed: %@ %@ (%@)",
+                         download.appName, download.version,
+                         commitError.localizedDescription ?: @"unknown");
+        }
         if (protectedDestination) {
             LCUpdaterLog(@"Download commit refused (install-protected destination): %@ %@",
                          download.appName, download.version);

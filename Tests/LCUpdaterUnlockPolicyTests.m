@@ -473,6 +473,10 @@ int main(void) {
             [NSURL URLWithString:@"https://h/appstore"],
             [NSURL URLWithString:@"http://cdn.example/appstore"]),
             @"plain source redirect untouched");
+        Check(!LCUpdaterUnlockRedirectIsAllowed(
+            [NSURL URLWithString:@"https://h/appstore?udid=U"],
+            [NSURL URLWithString:@"https://other.example/appstore?udid=U"]),
+            @"udid cross-host refused");
 
         NSString *message = nil;
         NSData *ok = JSON(@"{\"code\":1,\"msg\":\"解锁成功\"}");

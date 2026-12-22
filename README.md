@@ -354,4 +354,4 @@ Version history and release notes: [CHANGELOG.md](CHANGELOG.md).
 use at your own risk, and back up your data first.
 
 
-> Note: the bundled XOR keystream for encrypted sources is obfuscation, not encryption. Default sources are trusted upstream JSON without content signatures. This branch is a preview (beta) line; stable releases are tagged separately.
+> Note: the bundled XOR keystream for encrypted sources is obfuscation, not encryption. Default sources are trusted upstream JSON without content signatures. Self-update trust boundary: the plugin only installs a dylib whose SHA-256 matches the digest GitHub reports for the release asset (missing digest = no install); there is no separate publisher signature, so trust rests on TLS plus the integrity of the RainHuih/LCAppUpdater GitHub account and repository. This branch is a preview (beta) line; stable releases are tagged separately.

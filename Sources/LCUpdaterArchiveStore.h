@@ -12,7 +12,9 @@ typedef NS_ENUM(NSInteger, LCUpdaterArchiveStoreErrorCode) {
     LCUpdaterArchiveStoreErrorGeneric = 1,
     /// Destination is still protected by an unexpired install handoff;
     /// commit refused without touching the existing archive or its record.
-    LCUpdaterArchiveStoreErrorDestinationProtected = 2
+    LCUpdaterArchiveStoreErrorDestinationProtected = 2,
+    /// Declared SHA-256 does not match the archive bytes.
+    LCUpdaterArchiveStoreErrorSHAMismatch = 3
 };
 
 typedef NS_ENUM(NSInteger, LCUpdaterArchiveStoreLookupStatus) {

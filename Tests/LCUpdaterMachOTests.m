@@ -55,6 +55,30 @@ static NSMutableData *LCFatMachO(uint32_t cputype, uint32_t filetype, BOOL break
     return data;
 }
 
+/// Fat file with `archCount` entries: entry 0 is a valid arm64
+/// dylib slice, the rest are x86_64 entries pointing at the
+/// same slice bytes (skipped by the sniffer).
+static NSMutableData *LCFatMachOWithArchCount(uint32_t archCount) {
+    NSUInteger headerSize = 8 + (NSUInteger)archCount * 20;
+    NSUInteger sliceOffset = (headerSize + 4095) / 4096 * 4096;
+    NSUInteger sliceSize = 512;
+    NSMutableData *data = [NSMutableData dataWithLength:sliceOffset + sliceSize];
+    LCWriteU32BE(data, 0, kFatMagic);
+    LCWriteU32BE(data, 4, archCount);
+    for (uint32_t i = 0; i < archCount; i++) {
+        NSUInteger base = 8 + (NSUInteger)i * 20;
+        LCWriteU32BE(data, base, i == 0 ? kCPUTypeARM64 : kCPUTypeX8664);
+        LCWriteU32BE(data, base + 4, 0);
+        LCWriteU32BE(data, base + 8, (uint32_t)sliceOffset);
+        LCWriteU32BE(data, base + 12, (uint32_t)sliceSize);
+        LCWriteU32BE(data, base + 16, 12);
+    }
+    NSMutableData *slice = LCThinMachO(kCPUTypeARM64, kMHDylib);
+    [data replaceBytesInRange:NSMakeRange(sliceOffset, slice.length)
+                    withBytes:slice.bytes length:slice.length];
+    return data;
+}
+
 static NSMutableData *LCSignedMachO(uint32_t cputype,
                                     uint32_t filetype,
                                     uint32_t signatureOffset,
@@ -335,6 +359,25 @@ int main(void) {
         failures += LCFail(@"fat arm64 executable rejected");
     } else {
         failures += LCPass(@"fat arm64 executable rejected");
+    }
+    if (!LCUpdaterDataIsMachODylib(LCFatMachOWithArchCount(17))) {
+        failures += LCFail(@"fat 17 archs accepted (unified 64 cap)");
+    } else {
+        failures += LCPass(@"fat 17 archs accepted (unified 64 cap)");
+    }
+    if (LCUpdaterDataIsMachODylib(LCFatMachOWithArchCount(65))) {
+        failures += LCFail(@"fat 65 archs rejected");
+    } else {
+        failures += LCPass(@"fat 65 archs rejected");
+    }
+    {
+        NSMutableData *huge = LCThinMachO(kCPUTypeARM64, kMHDylib);
+        [huge setLength:32 * 1024 * 1024 + 1];
+        if (LCUpdaterDataIsMachODylib(huge)) {
+            failures += LCFail(@"over 32MB dylib rejected");
+        } else {
+            failures += LCPass(@"over 32MB dylib rejected");
+        }
     }
 
     LCUpdaterMachOCodeSignature signatures[2];

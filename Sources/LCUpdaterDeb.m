@@ -144,7 +144,10 @@ static NSData * _Nullable LCDebGunzip(NSData *data, NSError **error) {
         }
         return nil;
     }
-    NSMutableData *out = [NSMutableData dataWithCapacity:data.length * 3];
+    // Cap the preallocation: member cap is 256 MB, 3x would try
+    // to reserve 768 MB up front. Grow by chunks instead.
+    NSMutableData *out = [NSMutableData
+        dataWithCapacity:MIN(data.length * 3, (NSUInteger)1024 * 1024)];
     uint8_t buffer[32768];
     int result;
     do {
@@ -279,6 +282,10 @@ static NSArray<NSString *> * _Nullable LCDebExtractTar(NSData *tarData,
                 [NSCharacterSet characterSetWithCharactersInString:@"\0"]];
         } else if (typeflag == '0' || typeflag == '\0') {
             if ([name.lowercaseString hasSuffix:@".dylib"]) {
+                if (extracted.count >= 64) {
+                    if (error) { *error = LCDebError(LCUpdaterDebErrorCorruptArchive, @"Corrupt .deb file."); }
+                    return nil;
+                }
                 NSString *base = [name lastPathComponent];
                 NSString *candidate = base;
                 NSUInteger suffix = 2;

@@ -6,7 +6,7 @@
 #import "LCUpdaterVersionOrder.h"
 #import <CommonCrypto/CommonDigest.h>
 
-NSString * const LCUpdaterVersion = @"1.5.25-beta.26";
+NSString * const LCUpdaterVersion = @"1.5.25-beta.27";
 NSString * const LCUpdaterJSONSourceDefaultsKey = @"LCAltStoreSourceURLs";
 NSString * const LCUpdaterGitHubReposDefaultsKey = @"LCAppUpdaterGitHubRepos";
 NSString * const LCUpdaterAppBindingsDefaultsKey = @"LCAppUpdaterAppBindings";
@@ -147,53 +147,6 @@ NSString *LCSHA256Hex(NSString *string) {
     return LCSHA256HexOfData([string dataUsingEncoding:NSUTF8StringEncoding]);
 }
 
-static void LCParseVersion(NSString *raw, NSMutableArray<NSNumber *> **outNums, NSString **outSuffix) {
-    *outNums = [NSMutableArray array];
-    *outSuffix = @"";
-    NSString *text = [LCSafeString(raw) stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
-    if (text.length == 0) {
-        return;
-    }
-    if ([text.lowercaseString hasPrefix:@"v"] && text.length > 1) {
-        unichar c = [text characterAtIndex:1];
-        if (c >= '0' && c <= '9') {
-            text = [text substringFromIndex:1];
-        }
-    }
-    NSMutableString *suffix = [NSMutableString string];
-    NSUInteger i = 0;
-    NSUInteger len = text.length;
-    while (i < len) {
-        unichar ch = [text characterAtIndex:i];
-        if (ch >= '0' && ch <= '9') {
-            NSUInteger start = i;
-            while (i < len) {
-                unichar d = [text characterAtIndex:i];
-                if (d < '0' || d > '9') {
-                    break;
-                }
-                i++;
-            }
-            long long value = [[text substringWithRange:NSMakeRange(start, i - start)] longLongValue];
-            [*outNums addObject:@(value)];
-            if (i < len && [text characterAtIndex:i] == '.') {
-                i++;
-                continue;
-            }
-            break;
-        } else {
-            break;
-        }
-    }
-    if (i < len) {
-        NSString *rest = [[text substringFromIndex:i] stringByTrimmingCharactersInSet:
-                          [NSCharacterSet characterSetWithCharactersInString:@".-+_ "]];
-        if (rest.length) {
-            [suffix appendString:rest.lowercaseString];
-        }
-    }
-    *outSuffix = [suffix copy];
-}
 
 NSComparisonResult LCCompareVersions(NSString *a, NSString *aBuild, NSString *b, NSString *bBuild) {
     return LCUpdaterVersionCompare(a, aBuild, b, bBuild);
@@ -304,6 +257,32 @@ BOOL LCVersionIsOlder(NSString *installed, NSString *installedBuild, NSString *l
         _enabled = YES;
     }
     return self;
+}
+- (instancetype)shallowCopy {
+    LCSourceStatus *copy = [[LCSourceStatus alloc] init];
+    copy.url = self.url;
+    copy.name = self.name;
+    copy.appCount = self.appCount;
+    copy.apps = self.apps;
+    copy.errorMessage = self.errorMessage;
+    copy.error = self.error;
+    copy.errorMessageKey = self.errorMessageKey;
+    copy.errorMessageArguments = self.errorMessageArguments;
+    copy.usedCache = self.usedCache;
+    copy.payloadSuccessfullyFetched = self.payloadSuccessfullyFetched;
+    copy.lastRefresh = self.lastRefresh;
+    copy.lastSuccessAt = self.lastSuccessAt;
+    copy.lastFailureAt = self.lastFailureAt;
+    copy.isGitHub = self.isGitHub;
+    copy.gitHubFullName = self.gitHubFullName;
+    copy.boundBundleIdentifier = self.boundBundleIdentifier;
+    copy.enabled = self.enabled;
+    copy.unlockURL = self.unlockURL;
+    copy.payURL = self.payURL;
+    copy.unlockedFetch = self.unlockedFetch;
+    copy.unlockedUDIDHash = self.unlockedUDIDHash;
+    copy.hasTweakReleaseAssets = self.hasTweakReleaseAssets;
+    return copy;
 }
 @end
 

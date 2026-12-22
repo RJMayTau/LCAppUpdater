@@ -58,6 +58,36 @@ extern const CGFloat kCellMargin;
 extern const CGFloat kCellPaddingY;
 extern const CGFloat kTextButtonGap;
 extern const CGFloat kIconTextGap;
+
+/// Host tab-bar hook adapter (LCUpdaterUIHookAdapter.m): the
+/// only file allowed to replace host method implementations.
+/// Flags are atomic hot-path gates kept in step by
+/// syncNativeTab; installers are idempotent.
+extern _Atomic BOOL LCUpdaterNativeTabSwizzleActive;
+extern _Atomic BOOL LCUpdaterSourcesOverlayActiveFlag;
+void LCUpdaterInstallNativeTabSwizzle(void);
+void LCUpdaterInstallSelectionGuardForHostClass(Class hostClass);
+
+@interface LCUpdaterUI (NativeTabSwizzle)
+- (NSArray<UIViewController *> * _Nullable)augmentedNativeTabControllers:
+    (NSArray<UIViewController *> * _Nullable)incoming
+    forHost:(UITabBarController *)tabs;
+- (NSArray * _Nullable)augmentedNativeTabs:(NSArray * _Nullable)incoming
+                                   forHost:(UITabBarController *)tabs;
+/// Foreground selection guard (beta.13): SwiftUI resets host
+/// selection to Apps on foreground return, flashing it before
+/// sync restores Update. While the guard window is open and
+/// our tab was selected at background, host selection setters
+/// are redirected to our tab synchronously — no flash frame.
+- (id _Nullable)guardedSelectedTab:(id _Nullable)tab
+                           forHost:(UITabBarController *)host;
+- (NSUInteger)guardedSelectedIndex:(NSUInteger)index
+                           forHost:(UITabBarController *)host;
+- (UIViewController * _Nullable)guardedSelectedViewController:
+    (UIViewController * _Nullable)controller
+    forHost:(UITabBarController *)host;
+- (void)selectOurNativeTabAfterSetTabsForHost:(UITabBarController *)host;
+@end
 extern const CGFloat kActionPillWidth;
 extern const CGFloat kActionPillHeight;
 extern const CGFloat kCurrentBadgeWidth;

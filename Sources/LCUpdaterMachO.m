@@ -27,6 +27,11 @@ static const uint32_t kLinkeditDataCommandSize = 16;
 static const uint32_t kMaxLoadCommandBytes = 16 * 1024 * 1024;
 static const uint32_t kMaxLoadCommands = 65536;
 static const uint32_t kMaxFatArchs = 64;
+/// Upper bound for a tweak dylib we will validate/replace.
+/// Current LCAppUpdater.dylib is ~3.2 MB; 32 MB leaves 10x
+/// headroom for plugin growth while still rejecting absurd
+/// payloads (error pages, wrong assets) before parsing.
+static const NSUInteger kMaxDylibBytes = 32 * 1024 * 1024;
 
 static BOOL LCReadU32(const unsigned char *bytes, NSUInteger length, NSUInteger offset, BOOL swap, uint32_t *out) {
     if (!bytes || !out || offset > length || length - offset < 4) {
@@ -88,7 +93,7 @@ static BOOL LCDataLooksLikeFatArm64Dylib(NSData *data, uint32_t magic) {
     BOOL swap = (magic == kFatCigam || magic == kFatCigam64);
     BOOL isFat64 = (magic == kFatMagic64 || magic == kFatCigam64);
     uint32_t count = 0;
-    if (!LCReadU32(bytes, length, 4, swap, &count) || count == 0 || count > 16) {
+    if (!LCReadU32(bytes, length, 4, swap, &count) || count == 0 || count > kMaxFatArchs) {
         return NO;
     }
     NSUInteger archSize = isFat64 ? 32 : 20;
@@ -127,7 +132,7 @@ static BOOL LCDataLooksLikeFatArm64Dylib(NSData *data, uint32_t magic) {
 }
 
 BOOL LCUpdaterDataIsMachODylib(NSData *data) {
-    if (![data isKindOfClass:[NSData class]] || data.length < 32 || data.length > 32 * 1024 * 1024) {
+    if (![data isKindOfClass:[NSData class]] || data.length < 32 || data.length > kMaxDylibBytes) {
         return NO;
     }
     const unsigned char *bytes = data.bytes;

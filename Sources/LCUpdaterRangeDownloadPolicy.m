@@ -10,6 +10,11 @@ const int64_t LCUpdaterRangeDownloadMinBytes = 16LL * 1024 * 1024;
 const int64_t LCUpdaterRangeDownloadChunkBytes = 8LL * 1024 * 1024;
 const NSUInteger LCUpdaterRangeDownloadMaxConnections = 4;
 const NSUInteger LCUpdaterRangeDownloadMaxChunkRetries = 2;
+/// Absolute ceiling for a range plan: a probed/persisted total
+/// above this is treated as hostile/corrupt, never allocated.
+/// 8 GB is far above any real IPA and bounds the chunk array
+/// to 1024 entries.
+const int64_t LCUpdaterRangeDownloadMaxBytes = 8LL * 1024 * 1024 * 1024;
 
 BOOL LCUpdaterMultiThreadEnabledFromStoredValue(id stored) {
     if ([stored isKindOfClass:[NSNumber class]]) {
@@ -49,7 +54,8 @@ BOOL LCUpdaterRangeDownloadShouldProbe(BOOL featureEnabled,
 }
 
 NSArray<LCUpdaterRangeChunk *> *LCUpdaterRangeDownloadPlan(int64_t totalBytes) {
-    if (totalBytes < LCUpdaterRangeDownloadMinBytes) {
+    if (totalBytes < LCUpdaterRangeDownloadMinBytes ||
+        totalBytes > LCUpdaterRangeDownloadMaxBytes) {
         return @[];
     }
     NSMutableArray<LCUpdaterRangeChunk *> *chunks = [NSMutableArray array];

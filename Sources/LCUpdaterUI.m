@@ -1981,21 +1981,6 @@ static BOOL LCUpdaterNotesLineIsBareLabel(NSString *trimmed) {
     return [labels containsObject:bare];
 }
 
-// First line of release notes, for list rows: no newlines, truncated.
-static NSString *LCUpdaterFirstLineOfNotes(NSString *notes) {
-    BOOL truncated = NO;
-    NSString *text = LCUpdaterBoundedTextPrefix(notes, 1024, 80, @"…", &truncated);
-    text = [text stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
-    if (text.length == 0) { return nil; }
-    for (NSString *line in [text componentsSeparatedByCharactersInSet:
-             [NSCharacterSet newlineCharacterSet]]) {
-        NSString *trimmed = [line stringByTrimmingCharactersInSet:
-            [NSCharacterSet whitespaceCharacterSet]];
-        if (LCUpdaterNotesLineIsBareLabel(trimmed)) { continue; }
-        return trimmed.length ? trimmed : nil;
-    }
-    return nil;
-}
 
 
 
@@ -9961,10 +9946,6 @@ LCUpdaterTargetResolution *LCUpdaterResolutionForMatch(LCAppUpdateMatch *match) 
     return LCUpdaterResolveAggregateTarget(@[], match.installed.version, match.installed.buildVersion);
 }
 
-static LCInstalledApp *LCUpdaterInstalledForResolution(LCAppUpdateMatch *match,
-                                                       LCInstalledApp *installed) {
-    return match.installed ?: installed;
-}
 
 LCSourceVersion *LCUpdaterTargetVersionForResolution(LCUpdaterTargetResolution *resolution) {
     id version = resolution.targetCandidate.originalVersion;
@@ -10136,20 +10117,6 @@ NSString *LCUpdaterResolutionListVersionString(
     return LCUpdaterResolutionVersionString(resolution, fallback);
 }
 
-static UIColor *LCUpdaterResolutionStatusColor(LCUpdaterTargetResolution *resolution) {
-    if (resolution.state == LCUpdaterTargetStateUpdate ||
-        resolution.state == LCUpdaterTargetStateInstall) {
-        return [UIColor systemBlueColor];
-    }
-    if (resolution.state == LCUpdaterTargetStateCurrent) {
-        return [UIColor systemGreenColor];
-    }
-    if (resolution.state == LCUpdaterTargetStateDownloadUnavailable ||
-        resolution.state == LCUpdaterTargetStateNoMatchedSource) {
-        return [UIColor systemOrangeColor];
-    }
-    return [UIColor secondaryLabelColor];
-}
 
 NSString *LCUpdaterDetailsAccessibilityLabel(NSString *appName,
                                                     NSString *version,
