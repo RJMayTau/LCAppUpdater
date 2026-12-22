@@ -3013,6 +3013,7 @@ static UIView *LCMakeTweakSummaryHeader(CGFloat width,
     self.view.backgroundColor = [UIColor systemGroupedBackgroundColor];
     self.tableView.rowHeight = UITableViewAutomaticDimension;
     self.tableView.estimatedRowHeight = 58;
+    LCApplyCardSectionInset(self.tableView);
     [self refreshFromDisk];
 }
 

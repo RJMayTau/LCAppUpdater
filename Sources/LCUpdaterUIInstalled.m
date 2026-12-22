@@ -1492,6 +1492,7 @@ static BOOL LCManageHasDescription(LCAppUpdateMatch *match) {
     self.view.backgroundColor = [UIColor systemGroupedBackgroundColor];
     self.tableView.rowHeight = UITableViewAutomaticDimension;
     self.tableView.estimatedRowHeight = 60;
+    LCApplyCardSectionInset(self.tableView);
     [[NSNotificationCenter defaultCenter] addObserver:self
                                              selector:@selector(snapshotArrived:)
                                                  name:LCUpdaterSnapshotDidRefreshNotification

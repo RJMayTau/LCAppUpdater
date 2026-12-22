@@ -8,6 +8,15 @@ Chinese, kept in the language they were originally written in.
 
 ## Unreleased
 
+- **1.5.25-beta.26** — EN: Settings header fixes. The Check
+  Updates button now sizes to its title instead of squeezing
+  into the fixed row pill, and section cards plus the page
+  switcher narrow to the header card's inset (app detail,
+  tweak manage and the self-update banner included).
+- **1.5.25-beta.26**：设置页头部修复。「检查更新」按钮按文案
+  自适应宽度，不再挤进固定行 pill；分区卡片与顶部段选收窄
+  到头部卡片的边距对齐（应用详情、模块管理、自更新横幅一并）。
+
 - **1.5.25-beta.25** — EN: Embedded search bar fix. Sources /
   Installed in overlay mode now use a plain search bar in the
   header (like Tweaks); the search-controller bar embedded in

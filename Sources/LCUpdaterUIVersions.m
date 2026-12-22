@@ -236,6 +236,7 @@ typedef NS_ENUM(NSInteger, LCUpdaterVersionsSectionKind) {
     self.view.backgroundColor = [UIColor systemGroupedBackgroundColor];
     self.tableView.rowHeight = UITableViewAutomaticDimension;
     self.tableView.estimatedRowHeight = 128;
+    LCApplyCardSectionInset(self.tableView);
     [self.tableView registerClass:[LCUpdaterVersionCell class] forCellReuseIdentifier:@"ver"];
     [self.tableView registerClass:[LCUpdaterEmptyCell class] forCellReuseIdentifier:@"empty"];
     _displayMap = self.sourceDisplayMap ?:

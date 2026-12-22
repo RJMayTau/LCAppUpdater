@@ -77,6 +77,7 @@ static void LCUpdaterConfirmSourceDeletion(UIViewController *host,
     self.title = LCLocalized(@"Manage");
     self.view.backgroundColor = [UIColor systemGroupedBackgroundColor];
     self.navigationItem.rightBarButtonItem = LCSymbolBarItem(@"plus", LCLocalized(@"Add"), self, @selector(addSource));
+    LCApplyCardSectionInset(self.tableView);
     [self.tableView registerClass:[LCUpdaterSourceCell class] forCellReuseIdentifier:@"src"];
     [self.tableView registerClass:[LCUpdaterEmptyCell class] forCellReuseIdentifier:@"empty"];
     _refresh = [[UIRefreshControl alloc] init];

@@ -179,6 +179,17 @@ NSString *LCFormatDate(NSDate *date);
 NSString *LCFormatDateTime(NSDate *date);
 NSString *LCFormatSize(NSNumber *size);
 UIButton *LCMakePillButton(NSString *title, LCPillStyle style);
+UIButton *LCMakeAdaptivePillButton(NSString *title, LCPillStyle style);
+/// Header cards sit at a 20pt inset; insetGrouped sections default
+/// to 16 and look wider than the card above them. Narrow the
+/// sections to the card (Hui: align narrow, not wide) — section
+/// inset follows the table's layout margins.
+static inline void LCApplyCardSectionInset(UITableView *tableView) {
+    tableView.insetsLayoutMarginsFromSafeArea = NO;
+    tableView.layoutMargins = UIEdgeInsetsMake(0, 20, 0, 20);
+    tableView.directionalLayoutMargins =
+        NSDirectionalEdgeInsetsMake(0, 20, 0, 20);
+}
 UIFont *LCScaledFont(CGFloat size, UIFontWeight weight);
 UIFont *LCScaledMono(CGFloat size, UIFontWeight weight);
 /// C05: Dynamic Type-scaled height for card/header fixed heights

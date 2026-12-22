@@ -611,6 +611,7 @@ void LCUpdaterPushChoiceWhenFree(UIViewController *host,
         // large gaps between the six sections.
         self.tableView.sectionHeaderTopPadding = 2;
     }
+    LCApplyCardSectionInset(self.tableView);
     [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(selfUpdateChanged) name:LCUpdaterSelfUpdateDidChangeNotification object:nil];
     [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(selfUpdateChanged) name:LCUpdaterSourcesDidChangeNotification object:nil];
     [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(selfUpdateChanged) name:LCUpdaterSnapshotDidRefreshNotification object:nil];
@@ -722,7 +723,7 @@ void LCUpdaterPushChoiceWhenFree(UIViewController *host,
     version.font = LCScaledMono(13, UIFontWeightMedium);
     version.textColor = [UIColor secondaryLabelColor];
     version.adjustsFontForContentSizeCategory = YES;
-    version.text = LCLocalizedFormat(@"Version %@", LCUpdaterVersion);
+    version.text = LCUpdaterVersion;
     UILabel *state = [[UILabel alloc] init];
     state.translatesAutoresizingMaskIntoConstraints = NO;
     state.font = LCScaledFont(13, UIFontWeightRegular);
@@ -740,8 +741,17 @@ void LCUpdaterPushChoiceWhenFree(UIViewController *host,
         state.text = LCLocalized(@"Update Check Failed");
         state.textColor = [UIColor systemRedColor];
     } else {
-        state.text = LCLocalizedFormat(@"Up to date: %@", LCUpdaterVersion);
+        state.text = LCLocalized(@"Up to date");
         state.textColor = [UIColor systemGreenColor];
+    }
+    // Header text truncates before the action pill deforms: the
+    // button keeps its intrinsic width (required hugging/compression),
+    // labels give way at large Dynamic Type / long state text.
+    for (UILabel *label in @[name, version, state]) {
+        label.numberOfLines = 1;
+        label.lineBreakMode = NSLineBreakByTruncatingTail;
+        [label setContentCompressionResistancePriority:UILayoutPriorityDefaultLow
+                                                forAxis:UILayoutConstraintAxisHorizontal];
     }
     UIStackView *text = [[UIStackView alloc] initWithArrangedSubviews:@[name, version, state]];
     text.axis = UILayoutConstraintAxisVertical;
@@ -766,7 +776,7 @@ void LCUpdaterPushChoiceWhenFree(UIViewController *host,
     // Check / Update lives on the header card's right side; no
     // separate Check row in the LCAppUpdater section below.
     BOOL canUpdate = info.isNewer && !_checkingUpdate;
-    UIButton *action = LCMakePillButton(
+    UIButton *action = LCMakeAdaptivePillButton(
         _checkingUpdate ? LCLocalized(@"Checking…")
             : (canUpdate ? LCLocalized(@"Update")
                          : LCLocalized(@"Check Updates")),

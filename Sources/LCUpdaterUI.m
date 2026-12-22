@@ -2588,6 +2588,54 @@ UIButton *LCMakePillButton(NSString *title, LCPillStyle style) {
     return LCMakeSizedPill(title, style, kActionPillWidth, kActionPillHeight, kActionPillRadius);
 }
 
+/// Content-sized pill for header-card actions whose title cannot fit
+/// the fixed 68x30 row pill ("Check Updates" / "Checking…"): width
+/// follows the title with 12pt padding each side, height 32. Row
+/// pills keep Hui's fixed 68x30; only header actions use this.
+UIButton *LCMakeAdaptivePillButton(NSString *title, LCPillStyle style) {
+    UIButton *button = [LCUpdaterActionButton buttonWithType:UIButtonTypeCustom];
+    UIButtonConfiguration *config =
+        [UIButtonConfiguration plainButtonConfiguration];
+    config.title = title;
+    config.contentInsets = NSDirectionalEdgeInsetsMake(0, 12, 0, 12);
+    config.background.cornerRadius = 16;
+    config.titleTextAttributesTransformer =
+        ^NSDictionary<NSAttributedStringKey, id> *
+        (NSDictionary<NSAttributedStringKey, id> *attributes) {
+            NSMutableDictionary<NSAttributedStringKey, id> *updated =
+                [attributes mutableCopy];
+            updated[NSFontAttributeName] =
+                LCScaledFont(13, UIFontWeightSemibold);
+            return updated;
+        };
+    if (style == LCPillStylePrimary) {
+        config.background.backgroundColor = [UIColor systemBlueColor];
+        config.baseForegroundColor = [UIColor whiteColor];
+    } else if (style == LCPillStyleSecondary) {
+        config.background.backgroundColor =
+            [[UIColor systemBlueColor] colorWithAlphaComponent:0.14];
+        config.baseForegroundColor = [UIColor systemBlueColor];
+    } else {
+        config.background.backgroundColor =
+            [UIColor tertiarySystemFillColor];
+        config.baseForegroundColor = [UIColor labelColor];
+    }
+    button.configuration = config;
+    button.titleLabel.numberOfLines = 1;
+    button.titleLabel.lineBreakMode = NSLineBreakByTruncatingTail;
+    button.titleLabel.adjustsFontForContentSizeCategory = YES;
+    button.translatesAutoresizingMaskIntoConstraints = NO;
+    [button setContentHuggingPriority:UILayoutPriorityRequired
+                              forAxis:UILayoutConstraintAxisHorizontal];
+    [button setContentCompressionResistancePriority:UILayoutPriorityRequired
+                                            forAxis:UILayoutConstraintAxisHorizontal];
+    [NSLayoutConstraint activateConstraints:@[
+        [button.heightAnchor constraintEqualToConstant:32],
+        [button.widthAnchor constraintGreaterThanOrEqualToConstant:kActionPillWidth]
+    ]];
+    return button;
+}
+
 static UIButton *LCMakeCTAButton(NSString *title) {
     return LCMakeSizedPill(title, LCPillStylePrimary, 132.0, 36.0, 18.0);
 }

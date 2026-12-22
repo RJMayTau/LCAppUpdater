@@ -3424,9 +3424,9 @@ static NSString * const kLCUpdaterNativeTabIdentifier =
         [switcher.topAnchor constraintEqualToAnchor:safe.topAnchor
                                             constant:8],
         [switcher.leadingAnchor constraintEqualToAnchor:safe.leadingAnchor
-                                                constant:16],
+                                                constant:20],
         [switcher.trailingAnchor constraintEqualToAnchor:safe.trailingAnchor
-                                                 constant:-16],
+                                                 constant:-20],
         [switcher.heightAnchor constraintEqualToConstant:36],
         [tabs.view.topAnchor constraintEqualToAnchor:switcher.bottomAnchor
                                             constant:8],
