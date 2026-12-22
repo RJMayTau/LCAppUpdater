@@ -1114,7 +1114,15 @@ typedef NS_ENUM(NSInteger, LCUpdaterVersionsSectionKind) {
     }
     if (_versions.count == 0) {
         LCUpdaterEmptyCell *empty = [tableView dequeueReusableCellWithIdentifier:@"empty" forIndexPath:indexPath];
-        if (_installed) {
+        if (_installed && _match.bound) {
+            // Bound source exists but offers no IPA/version:
+            // distinct from unmatched (which claims no linked
+            // repository exists at all).
+            NSString *linked = _match.sourceApp.gitHubFullName.length
+                ? _match.sourceApp.gitHubFullName
+                : _match.sourceApp.sourceName;
+            [empty configureSymbol:@"link" title:LCLocalized(@"No installable version") detail:linked.length ? LCLocalizedFormat(@"Linked to %@ · no IPA available yet.", linked) : LCLocalized(@"Linked source has no IPA available yet.") actionTitle:nil];
+        } else if (_installed) {
             [empty configureSymbol:@"questionmark.circle" title:LCLocalized(@"No matching source") detail:LCLocalized(@"No JSON source or linked GitHub repository matches this bundle ID.") actionTitle:nil];
         } else {
             [empty configureSymbol:@"clock" title:LCLocalized(@"No installable version") detail:LCLocalized(@"No downloadable IPA for this app exists in the current sources.") actionTitle:nil];

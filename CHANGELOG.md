@@ -8,6 +8,22 @@ Chinese, kept in the language they were originally written in.
 
 ## Unreleased
 
+- **Next** — EN: A manually linked repository with no IPA in
+  its Releases is no longer reported as unmatched. It now
+  shows Linked + No installable version in the list, detail
+  header and empty version list (Linked to owner/repo · no
+  IPA available yet), leaves the Unmatched filter, and keeps
+  Change/Unlink in Manage.
+- **Next**：手动关联但 Releases 里没有 IPA 的仓库不再报
+  未匹配。列表、详情头部、空版本区统一显示已关联 + 没有
+  可安装的版本（已关联 owner/repo · 暂无可用 IPA），退出
+  未匹配筛选，Manage 里保留更换/取消关联。
+- **Next** — EN: Detail header Manage is now a gear pill at
+  the top right beside the title instead of a full-width
+  blue bar; long names wrap clear of it.
+- **Next**：详情头部「管理」改为标题右侧的齿轮 pill，
+  不再是整宽蓝条；长名称避开 pill 换行。
+
 - **Next** — EN: Installed Manage header no longer squeezes
   its text lines. Without header buttons the icon was pinned
   top == 12 and centerY == card center at once, locking the

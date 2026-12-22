@@ -346,6 +346,8 @@ static NSDictionary<NSString *, NSString *> *LCUpdaterChineseStrings(void) {
             @"Link unavailable": @"关联失效",
             @"Link Update Source": @"关联更新源",
             @"Linked": @"已关联",
+            @"Linked to %@ · no IPA available yet.": @"已关联 %@ · 暂无可用 IPA。",
+            @"Linked source has no IPA available yet.": @"已关联的软件源暂无可用 IPA。",
             @"Linking Failed": @"关联失败",
             @"Metadata source: %@": @"元数据来源：%@",
             @"Name in description": @"名称在简介中",

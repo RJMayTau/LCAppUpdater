@@ -7713,8 +7713,9 @@ UIView *LCMakeAppSummaryHeader(CGFloat width,
     sources.accessibilityLabel = accessibleSourceLines.count
         ? [accessibleSourceLines componentsJoinedByString:@"\n"] : nil;
     sources.hidden = sources.text.length == 0;
-    // Prominent Manage entry below the app info (the nav-bar gear alone
-    // was too easy to miss, especially coming from the grid).
+    // Manage entry as a pill at the header's top right, parallel
+    // with the title (like Settings' Check Updates pill); the
+    // full-width blue bar below the info was too heavy (Hui).
     UIButton *primaryButton = nil;
     if (primaryHandler && primaryTitle.length) {
         primaryButton = [UIButton buttonWithType:UIButtonTypeCustom];
@@ -7742,10 +7743,10 @@ UIView *LCMakeAppSummaryHeader(CGFloat width,
             [UIButtonConfiguration plainButtonConfiguration];
         manageConfig.background.backgroundColor =
             [[UIColor systemBlueColor] colorWithAlphaComponent:0.14];
-        manageConfig.background.cornerRadius = 12;
+        manageConfig.background.cornerRadius = 16;
         manageConfig.baseForegroundColor = [UIColor systemBlueColor];
-        manageConfig.contentInsets = NSDirectionalEdgeInsetsMake(0, 0, 0, 0);
-        manageConfig.imagePadding = 12;
+        manageConfig.contentInsets = NSDirectionalEdgeInsetsMake(0, 12, 0, 12);
+        manageConfig.imagePadding = 6;
         manageConfig.title = LCLocalized(@"Manage");
         UIImageSymbolConfiguration *gearConfig =
             [UIImageSymbolConfiguration configurationWithPointSize:15 weight:UIImageSymbolWeightSemibold];
@@ -7757,7 +7758,7 @@ UIView *LCMakeAppSummaryHeader(CGFloat width,
                 NSMutableDictionary<NSAttributedStringKey, id> *updated =
                     [attributes mutableCopy];
                 updated[NSFontAttributeName] =
-                    LCScaledFont(15, UIFontWeightSemibold);
+                    LCScaledFont(13, UIFontWeightSemibold);
                 return updated;
             };
         manageButton.configuration = manageConfig;
@@ -7786,16 +7787,31 @@ UIView *LCMakeAppSummaryHeader(CGFloat width,
         [icon.heightAnchor constraintEqualToConstant:kAppIconSize],
         [icon.leadingAnchor constraintEqualToAnchor:card.leadingAnchor constant:kCellMargin],
         [text.leadingAnchor constraintEqualToAnchor:icon.trailingAnchor constant:kIconTextGap],
-        [text.trailingAnchor constraintEqualToAnchor:card.trailingAnchor constant:-kCellMargin],
         [text.topAnchor constraintEqualToAnchor:card.topAnchor constant:kCellPaddingY],
         [card.leadingAnchor constraintEqualToAnchor:wrap.leadingAnchor constant:20],
         [card.trailingAnchor constraintEqualToAnchor:wrap.trailingAnchor constant:-20],
         [card.topAnchor constraintEqualToAnchor:wrap.topAnchor constant:8],
         [card.bottomAnchor constraintEqualToAnchor:wrap.bottomAnchor constant:-4]
     ]];
+    if (manageButton) {
+        // Pill parallel with the title row; the text stack
+        // yields its trailing edge so long names wrap/truncate
+        // instead of running under the pill.
+        [manageButton setContentHuggingPriority:UILayoutPriorityRequired
+                                        forAxis:UILayoutConstraintAxisHorizontal];
+        [constraints addObjectsFromArray:@[
+            [manageButton.trailingAnchor constraintEqualToAnchor:card.trailingAnchor constant:-kCellMargin],
+            [manageButton.topAnchor constraintEqualToAnchor:card.topAnchor constant:kCellPaddingY],
+            [manageButton.heightAnchor constraintEqualToConstant:32],
+            [manageButton.widthAnchor constraintLessThanOrEqualToConstant:160],
+            [text.trailingAnchor constraintEqualToAnchor:manageButton.leadingAnchor constant:-kTextButtonGap]
+        ]];
+    } else {
+        [constraints addObject:
+            [text.trailingAnchor constraintEqualToAnchor:card.trailingAnchor constant:-kCellMargin]];
+    }
     NSMutableArray<UIButton *> *headerButtons = [NSMutableArray array];
     if (primaryButton) [headerButtons addObject:primaryButton];
-    if (manageButton) [headerButtons addObject:manageButton];
     if (headerButtons.count) {
         UIView *above = text;
         for (UIButton *button in headerButtons) {

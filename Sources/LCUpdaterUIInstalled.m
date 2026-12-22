@@ -930,7 +930,16 @@ static NSArray<NSString *> *LCUpdaterInstalledItemKeys(NSArray *items) {
             return LCLocalizedFormat(@"Update to %@",
                 LCUpdaterResolutionVersionString(resolution, match.installed.version));
         }
-        case LCUpdaterInstalledFilterLatest: return LCLocalized(@"Up to date");
+        case LCUpdaterInstalledFilterLatest: {
+            // Bound-but-no-IPA matches sit in Latest (not
+            // Unmatched, no update) but are not up to date.
+            LCAppUpdateMatch *match = (LCAppUpdateMatch *)item;
+            if (LCUpdaterResolutionForMatch(match).state ==
+                    LCUpdaterTargetStateNoInstallableVersion) {
+                return LCLocalized(@"No installable version");
+            }
+            return LCLocalized(@"Up to date");
+        }
         default: return LCLocalized(@"No matching source");
     }
 }

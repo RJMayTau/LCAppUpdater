@@ -4969,6 +4969,41 @@ static NSString *LCUpdaterSourceKeyForBinding(NSDictionary *binding) {
                 }
             }
         }
+        if (matches.count == 0 && manualBinding) {
+            // Bound but no installable listing: the bound repo
+            // has no .ipa/.tipa in its Releases (applyGitHub-
+            // Releases yields zero apps, so it never enters the
+            // library) or the bound JSON source is gone. That
+            // is NOT unmatched — synthesize a version-less
+            // bound match so list/detail/Manage all show
+            // Linked + No installable version instead of
+            // No matching source, and the app leaves the
+            // Unmatched filter. Auto bindings stay unmatched
+            // (stale attribution, alias/bundle fallback above).
+            LCSourceApp *placeholder = [[LCSourceApp alloc] init];
+            NSString *repo = LCSafeString(binding[@"repo"]);
+            BOOL github = [binding[@"kind"] isEqualToString:@"github"];
+            placeholder.name = LCSafeString(binding[@"appName"]).length
+                ? binding[@"appName"] : app.displayName;
+            placeholder.bundleIdentifier = app.bundleIdentifier;
+            placeholder.versions = @[];
+            placeholder.isGitHub = github;
+            placeholder.gitHubFullName = github ? repo : nil;
+            placeholder.sourceName =
+                LCSafeString(binding[@"sourceName"]).length
+                    ? binding[@"sourceName"]
+                    : (github
+                        ? [NSString stringWithFormat:@"GitHub · %@", repo]
+                        : LCSafeString(binding[@"url"]));
+            placeholder.sourceURL = github && repo.length
+                ? [NSURL URLWithString:
+                      [@"https://github.com/"
+                          stringByAppendingString:repo]]
+                : [NSURL URLWithString:
+                      LCSafeString(binding[@"url"]) ?: @""];
+            [matches addObject:placeholder];
+            boundDerived = YES;
+        }
         if (matches.count == 0) {
             [unmatched addObject:app];
             continue;
