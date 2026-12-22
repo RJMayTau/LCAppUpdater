@@ -17,9 +17,13 @@ BOOL LCUpdaterUsesEnglish(void) {
     // cached.
     NSString *override = [[NSUserDefaults standardUserDefaults]
         stringForKey:LCUpdaterLanguageDefaultsKey];
-    if (override.length) {
-        return [override.lowercaseString hasPrefix:@"en"];
+    if ([override.lowercaseString hasPrefix:@"en"]) {
+        return YES;
     }
+    if ([override.lowercaseString hasPrefix:@"zh"]) {
+        return NO;
+    }
+    // Unknown override (corrupt import): fall through to system.
     static BOOL systemEnglish = NO;
     static dispatch_once_t once;
     dispatch_once(&once, ^{

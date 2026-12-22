@@ -775,8 +775,14 @@ static BOOL LCUpdaterInstallHandoffMatches(
         if (!marker.installationDate || marker.bundleIdentifier.length == 0) {
             continue;
         }
-        if ([LCUpdaterTrimmedBundleID(marker.bundleIdentifier)
-                caseInsensitiveCompare:expectedBundleIdentifier] != NSOrderedSame) {
+        BOOL bundleMatches =
+            [LCUpdaterTrimmedBundleID(marker.bundleIdentifier)
+                caseInsensitiveCompare:expectedBundleIdentifier] ==
+                NSOrderedSame ||
+            [LCUpdaterTrimmedBundleID(marker.alternateBundleIdentifier)
+                caseInsensitiveCompare:expectedBundleIdentifier] ==
+                NSOrderedSame;
+        if (!bundleMatches) {
             continue;
         }
         // Strict actual-version/build equality is required for
@@ -2111,7 +2117,7 @@ BOOL LCUpdaterRecordedSizeMatches(id recordedSize,
     }
     double value = [(NSNumber *)recordedSize doubleValue];
     if (!(value > 0) || value != floor(value) ||
-        value > (double)INT64_MAX) {
+        value >= 9223372036854775808.0) {
         return YES;
     }
     return (int64_t)value == currentSize;

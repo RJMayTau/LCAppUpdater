@@ -613,7 +613,10 @@ NSString *LCUpdaterTranslationParseResponse(NSData *data,
     if ([finishReason isKindOfClass:[NSString class]] &&
         [finishReason isEqualToString:@"length"]) {
         if (errorMessage) {
-            *errorMessage = LCLocalized(@"Translation truncated (output limit reached)");
+            // English key, not localized text: the caller matches
+            // it to drive split-and-retry, which must work in any
+            // UI language. Localized at presentation time.
+            *errorMessage = @"Translation truncated (output limit reached)";
         }
         return nil;
     }
@@ -1072,7 +1075,8 @@ static void LCTranslateChunk(NSString *chunk, NSURL *endpoint,
             return;
         }
         if (!translated) {
-            BOOL truncated = [parseError containsString:@"truncated"];
+            BOOL truncated = [parseError isEqualToString:
+                @"Translation truncated (output limit reached)"];
             if (truncated && chunk.length > 800) {
                 NSArray<NSString *> *halves =
                     LCUpdaterTranslationChunks(chunk, chunk.length / 2 + 1);
@@ -1083,6 +1087,7 @@ static void LCTranslateChunk(NSString *chunk, NSURL *endpoint,
                     __block void (^next)(void);
                     void (^step)(void) = ^{
                         if (index >= halves.count) {
+                            next = nil;
                             completion([parts componentsJoinedByString:@"\n\n"],
                                        nil);
                             return;
@@ -1091,6 +1096,7 @@ static void LCTranslateChunk(NSString *chunk, NSURL *endpoint,
                                          model, targetLanguage,
                             ^(NSString *part, NSString *error) {
                             if (!part) {
+                                next = nil;
                                 completion(nil, error);
                                 return;
                             }
@@ -1103,7 +1109,9 @@ static void LCTranslateChunk(NSString *chunk, NSURL *endpoint,
                     return;
                 }
             }
-            completion(nil, parseError ?: LCLocalized(@"Empty translation"));
+            completion(nil, truncated
+                ? LCLocalized(parseError)
+                : (parseError ?: LCLocalized(@"Empty translation")));
             return;
         }
         completion(translated, nil);
@@ -1162,6 +1170,7 @@ void LCUpdaterTranslateText(NSString *text, NSString *targetLanguage,
     __block void (^next)(void);
     void (^step)(void) = ^{
         if (index >= chunks.count) {
+            next = nil;
             NSString *translated =
                 [parts componentsJoinedByString:@"\n\n"];
             if (!translated.length) {
@@ -1177,6 +1186,7 @@ void LCUpdaterTranslateText(NSString *text, NSString *targetLanguage,
                          targetLanguage,
             ^(NSString *part, NSString *error) {
             if (!part) {
+                next = nil;
                 finish(nil, error);
                 return;
             }

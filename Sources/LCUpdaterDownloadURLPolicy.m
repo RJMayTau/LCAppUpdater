@@ -65,9 +65,11 @@ LCUpdaterEvaluateArchiveDownloadURL(NSURL *downloadURL,
         // (loopback exempt for local testing).
         if ([scheme isEqualToString:@"http"] &&
             ![absolute.host.lowercaseString isEqualToString:@"localhost"] &&
-            ![absolute.host isEqualToString:@"127.0.0.1"]) {
+            ![absolute.host isEqualToString:@"127.0.0.1"] &&
+            ![absolute.host isEqualToString:@"::1"]) {
             NSURLComponents *c = [NSURLComponents componentsWithURL:absolute resolvingAgainstBaseURL:NO];
             c.scheme = @"https";
+            if (c.port.integerValue == 80) { c.port = nil; }
             if (c.URL) { absolute = c.URL; }
         }
         return LCUpdaterDownloadPolicyResult(LCUpdaterDownloadURLDecisionAllowed,

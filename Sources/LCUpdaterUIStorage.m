@@ -158,7 +158,7 @@ static void LCUpdaterStorageDeleteItems(
             deleted++;
             freed += item.size > 0 ? item.size : 0;
         } else if (!gone) {
-            kept++;
+            failed++;
         }
     }
     if (outDeleted) { *outDeleted = deleted; }

@@ -478,8 +478,10 @@ static UIImage *LCLoadAppIcon(NSString *bundlePath, NSDictionary *info) {
                 continue;
             }
             BOOL match = NO;
-            if (dataUUID.length && [entry isEqualToString:dataUUID]) {
-                match = YES;
+            if (dataUUID.length) {
+                // Exact identity only: a bundle-ID fallback here
+                // would also match every clone's container.
+                match = [entry isEqualToString:dataUUID];
             } else {
                 NSDictionary *container = [NSDictionary dictionaryWithContentsOfFile:[folder stringByAppendingPathComponent:@"LCContainerInfo.plist"]];
                 if ([LCSafeString(LCSafeDictionary(container)[@"appIdentifier"]) isEqualToString:app.bundleIdentifier]) {
@@ -491,6 +493,14 @@ static UIImage *LCLoadAppIcon(NSString *bundlePath, NSDictionary *info) {
                 [found addObject:folder];
             }
         }
+    }
+    // Without a data UUID, bundle-ID matching cannot tell clones
+    // apart; deleting all matches would wipe other clones' data.
+    // Only a unique match is safe to return for deletion.
+    if (!dataUUID.length && found.count > 1) {
+        LCUpdaterLog(@"Ambiguous data containers for %@ (%lu), refusing bundle-ID match",
+                     app.bundleIdentifier, (unsigned long)found.count);
+        return @[];
     }
     return found;
 }

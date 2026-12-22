@@ -230,6 +230,12 @@ NSString *LCUpdaterEntryModeLabel(LCUpdaterEntryMode mode) {
     [self.view endEditing:YES];
     [self dismissViewControllerAnimated:YES completion:^{
         if (handler) { handler(action); }
+        // Break alert -> actions -> handler -> alert cycles
+        // (text-input handlers capture the alert to read fields);
+        // otherwise every such alert leaks, secret field included.
+        self->_actions = nil;
+        self->_textFields = nil;
+        self->_buttons = nil;
     }];
 }
 - (void)viewDidLoad {

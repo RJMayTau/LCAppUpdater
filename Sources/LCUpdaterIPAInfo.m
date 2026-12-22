@@ -133,7 +133,8 @@ BOOL LCUpdaterDeclaredSizeMismatch(NSNumber *declaredSize,
         return NO;
     }
     double declared = declaredSize.doubleValue;
-    if (!(declared > 0) || declared != (double)(int64_t)declared) {
+    if (!(declared > 0) || declared >= 9223372036854775808.0 ||
+        declared != floor(declared)) {
         return NO; // invalid declaration is advisory noise
     }
     return (int64_t)declared != actualSize;

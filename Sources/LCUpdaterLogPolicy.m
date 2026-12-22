@@ -22,6 +22,10 @@ NSString *LCUpdaterLogRedactedLine(NSString *line,
             [NSMutableArray array];
         for (NSString *pattern in @[@"Bearer\\s+\\S+",
                                     @"sk-[A-Za-z0-9_-]{8,}",
+                                    @"gh[pousr]_[A-Za-z0-9]{8,}",
+                                    @"github_pat_[A-Za-z0-9_]{8,}",
+                                    @"(?i)Basic\\s+[A-Za-z0-9+/=]{8,}",
+                                    @"(?i)(token|password|secret|api[_-]?key)=[^&\\s]+",
                                     @"(?i)(udid|code)=[^&\\s]+",
                                     @"[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}",
                                     @"[0-9A-Fa-f]{8}-[0-9A-Fa-f]{16}"]) {

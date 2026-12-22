@@ -128,9 +128,8 @@ static void LCTweakTryPatchRPath(NSString *path) {
     return names;
 }
 - (void)discard {
-    if (self.consumed) {
-        return;
-    }
+    // Idempotent: install claims consumed at entry, finish and
+    // preflight failure still discard to delete the temp dir.
     self.consumed = YES;
     if (self.tempDir.length) {
         [[NSFileManager defaultManager] removeItemAtPath:self.tempDir
@@ -1133,29 +1132,35 @@ static NSString *LCUpdaterVersionFromFileName(NSString *fileName) {
 /// Last-Modified / Content-Length, or a source with no baseline, can never
 /// prove the file is unchanged — the caller must download.
 - (BOOL)headBaselineMatchesSource:(LCUpdaterTweakSource *)source response:(NSHTTPURLResponse *)response {
-    BOOL sawAny = NO;
+    BOOL sawETag = NO;
+    BOOL sawModified = NO;
+    BOOL sawLength = NO;
     NSString *etag = [self headerValue:@"ETag" fromResponse:response];
     if (etag.length) {
-        sawAny = YES;
+        sawETag = YES;
         if (!source.headETag.length || ![etag isEqualToString:source.headETag]) {
             return NO;
         }
     }
     NSString *modified = [self headerValue:@"Last-Modified" fromResponse:response];
     if (modified.length) {
-        sawAny = YES;
+        sawModified = YES;
         if (!source.headLastModified.length || ![modified isEqualToString:source.headLastModified]) {
             return NO;
         }
     }
     NSString *length = [self headerValue:@"Content-Length" fromResponse:response];
     if (length.length) {
-        sawAny = YES;
+        sawLength = YES;
         if (!source.headContentLength || source.headContentLength.longLongValue != length.longLongValue) {
             return NO;
         }
     }
-    return sawAny;
+    // Content-Length alone (or Last-Modified alone, second
+    // granularity) cannot prove unchanged: a same-size rebuild
+    // would read as no update forever. Require ETag, or both
+    // Last-Modified and Content-Length matching.
+    return sawETag || (sawModified && sawLength);
 }
 
 /// Records whatever the server sent (missing fields keep their old value)
@@ -2884,6 +2889,28 @@ static NSString *LCUpdaterVersionFromFileName(NSString *fileName) {
             }
         });
         return;
+    }
+    // Claim the plan now: a second install of the same plan
+    // must not run concurrently and race discard/temp deletion.
+    plan.consumed = YES;
+    // Preflight every extracted dylib before installing or
+    // deleting anything, so a TweakLoader/invalid member cannot
+    // leave a partial install behind.
+    for (NSString *path in plan.extractedPaths) {
+        BOOL isLoader = [path.lastPathComponent.lowercaseString
+            isEqualToString:@"tweakloader.dylib"];
+        NSData *data = isLoader ? nil : [NSData dataWithContentsOfFile:path];
+        if (isLoader || !data.length || !LCUpdaterDataIsMachODylib(data)) {
+            [plan discard];
+            dispatch_async(dispatch_get_main_queue(), ^{
+                if (completion) {
+                    completion(nil, LCTweakError(LCLocalized(isLoader
+                        ? @"TweakLoader.dylib is LiveContainer's built-in loader and cannot be installed from a .deb."
+                        : @"The .dylib in this .deb is not a valid arm64 Mach-O tweak.")));
+                }
+            });
+            return;
+        }
     }
     [self installDebPlan:plan
                    index:0

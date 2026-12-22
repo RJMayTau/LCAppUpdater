@@ -449,6 +449,7 @@ typedef NS_ENUM(NSInteger, LCUpdaterVersionsSectionKind) {
     [_translatedNotes removeAllObjects];
     [_translationHidden removeAllObjects];
     [_translatingRows removeAllObjects];
+    [_autoTranslateAttempted removeAllObjects];
     _collapsedVersionIndexes = nil;
     _archivedIPAsCache = nil;
     _archivedIPAsLoaded = NO;
@@ -662,6 +663,7 @@ typedef NS_ENUM(NSInteger, LCUpdaterVersionsSectionKind) {
     [_translatedNotes removeAllObjects];
     [_translationHidden removeAllObjects];
     [_translatingRows removeAllObjects];
+    [_autoTranslateAttempted removeAllObjects];
     _showAllVersions = NO;
     _collapsedVersionIndexes = nil;
     LCUpdaterLightHaptic();

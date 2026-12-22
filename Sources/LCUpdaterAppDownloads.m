@@ -2066,8 +2066,19 @@ willPerformHTTPRedirection:(NSHTTPURLResponse *)response
         }
     }
     NSMutableURLRequest *next = [request mutableCopy];
+    if (download) {
+        // Follow the policy-resolved URL, not the raw redirect:
+        // an https download redirected to http must be upgraded
+        // (or rejected above), never followed in plaintext.
+        LCUpdaterDownloadURLPolicyResult *policy =
+            LCUpdaterEvaluateArchiveDownloadURL(request.URL, download.sourceURL, download.sourceIsGitHub);
+        if (policy.resolvedURL) {
+            next.URL = policy.resolvedURL;
+        }
+    }
     BOOL api = [next.URL.scheme.lowercaseString isEqualToString:@"https"] &&
-               [next.URL.host.lowercaseString isEqualToString:@"api.github.com"];
+               [next.URL.host.lowercaseString isEqualToString:@"api.github.com"] &&
+               (!next.URL.port || next.URL.port.integerValue == 443);
     if (!api) {
         [next setValue:nil forHTTPHeaderField:@"Authorization"];
     }

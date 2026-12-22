@@ -806,9 +806,8 @@ typedef NS_ENUM(NSInteger, LCUpdaterSourceManageRow) {
                 return;
             }
         }
-    } else {
-        _repo = nil;
     }
+    _repo = nil;
 }
 - (NSArray<LCInstalledApp *> *)installedApps {
     NSArray *apps = _snapshot.installedApps;

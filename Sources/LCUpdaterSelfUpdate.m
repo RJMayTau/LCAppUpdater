@@ -72,7 +72,8 @@ willPerformHTTPRedirection:(__unused NSHTTPURLResponse *)response
     // to https://api.github.com. Checking the host alone would attach it
     // to a cleartext http://api.github.com redirect.
     BOOL api = [next.URL.scheme.lowercaseString isEqualToString:@"https"] &&
-               [next.URL.host.lowercaseString isEqualToString:@"api.github.com"];
+               [next.URL.host.lowercaseString isEqualToString:@"api.github.com"] &&
+               (!next.URL.port || next.URL.port.integerValue == 443);
     if (api && self.token.length) {
         [next setValue:[NSString stringWithFormat:@"Bearer %@", self.token] forHTTPHeaderField:@"Authorization"];
         [next setValue:@"application/octet-stream" forHTTPHeaderField:@"Accept"];
@@ -282,11 +283,11 @@ static void LCUpdaterTryPatchRPath(NSString *path) {
 static NSString *LCNormalizeRepo(NSString *input) {
     NSString *text = [LCSafeString(input) stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
     if (text.length == 0) {
-        return LCUpdaterSelfUpdateDefaultRepo;
+        return nil;
     }
     NSString *candidate = text;
     NSURL *url = [NSURL URLWithString:text];
-    if (url.host.length && [url.host.lowercaseString containsString:@"github.com"]) {
+    if (url.host.length && ([url.host.lowercaseString isEqualToString:@"github.com"] || [url.host.lowercaseString isEqualToString:@"www.github.com"])) {
         NSArray *parts = [url.path componentsSeparatedByString:@"/"];
         NSMutableArray *clean = [NSMutableArray array];
         for (NSString *part in parts) {
@@ -305,7 +306,7 @@ static NSString *LCNormalizeRepo(NSString *input) {
         [ok numberOfMatchesInString:parts[1] options:0 range:NSMakeRange(0, [parts[1] length])] > 0) {
         return [NSString stringWithFormat:@"%@/%@", parts[0], parts[1]];
     }
-    return LCUpdaterSelfUpdateDefaultRepo;
+    return nil;
 }
 
 @interface LCUpdaterSelfUpdate ()
@@ -440,6 +441,30 @@ static NSString *LCNormalizeRepo(NSString *input) {
         LCSafeBool(stored[@"isPrerelease"], stored[@"isPrerelease"] != nil);
     info.assetSHA256 = [stored[@"assetSHA256"]
         isKindOfClass:[NSString class]] ? stored[@"assetSHA256"] : nil;
+    // A persisted offer is not trusted input: drop download URLs
+    // that are not https GitHub hosts and digests that are not
+    // well-formed, so a corrupted/tampered defaults entry cannot
+    // point the installer at an arbitrary URL.
+    for (NSURL *candidate in @[info.browserDownloadURL ?: [NSURL new],
+                               info.apiAssetURL ?: [NSURL new]]) {
+        NSString *host = candidate.host.lowercaseString;
+        BOOL ok = [candidate.scheme.lowercaseString isEqualToString:@"https"] &&
+            ([host isEqualToString:@"github.com"] ||
+             [host isEqualToString:@"api.github.com"] ||
+             [host hasSuffix:@".githubusercontent.com"]);
+        if (!ok && candidate == info.browserDownloadURL) {
+            info.browserDownloadURL = nil;
+        }
+        if (!ok && candidate == info.apiAssetURL) {
+            info.apiAssetURL = nil;
+        }
+    }
+    if (info.assetSHA256.length != 64 ||
+        [info.assetSHA256 rangeOfCharacterFromSet:
+            [[NSCharacterSet characterSetWithCharactersInString:
+                @"0123456789abcdefABCDEF"] invertedSet]].location != NSNotFound) {
+        info.assetSHA256 = nil;
+    }
     // Recompute against the now-installed version: the plugin may
     // have been updated since the result was persisted.
     info.isNewer = LCUpdaterSelfUpdateVersionIsNewer(self.installedVersion,
@@ -603,7 +628,8 @@ static NSString *LCNormalizeRepo(NSString *input) {
     // already strips it when leaving api.github.com; this covers the
     // initial request itself.)
     BOOL isGitHubAPI = [url.scheme.lowercaseString isEqualToString:@"https"] &&
-                       [url.host.lowercaseString isEqualToString:@"api.github.com"];
+                       [url.host.lowercaseString isEqualToString:@"api.github.com"] &&
+                       (!url.port || url.port.integerValue == 443);
     if (isGitHubAPI && token.length) {
         [request setValue:[NSString stringWithFormat:@"Bearer %@", token] forHTTPHeaderField:@"Authorization"];
     }
@@ -1295,6 +1321,11 @@ static NSArray<NSDictionary *> *LCUpdaterDylibAssetsInReleaseJSON(NSDictionary *
             }
         });
     };
+    if (!normalized.length) {
+        finishOnMain(nil, LCUpdateError(LCLocalized(
+            @"No usable .dylib Release was found.")));
+        return;
+    }
     __weak typeof(self) weakSelf = self;
     // An explicit .deb asset (unified import, Issue #30) selects
     // that .deb by exact name; every other caller keeps the
@@ -1379,6 +1410,12 @@ static NSArray<NSDictionary *> *LCUpdaterDylibAssetsInReleaseJSON(NSDictionary *
                 }
             });
         };
+    if (!normalized.length) {
+        finishOnMain(nil, LCUpdaterRepoAssetNone,
+                     LCUpdateError(LCLocalized(
+                         @"No usable tweak Release was found.")));
+        return;
+    }
     if ([LCUpdaterSelfUpdate isGitHubRateLimited]) {
         finishOnMain(nil, LCUpdaterRepoAssetNone,
                      LCUpdateError([LCUpdaterSelfUpdate gitHubRateLimitMessage]));
