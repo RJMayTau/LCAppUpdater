@@ -464,6 +464,30 @@ static void LCUpdaterPinNativeSheetBackdrop(
     }
     UIWindow *window = presenter.view.window;
     if (!window) { return; }
+    // The snapshot must not freeze the tapped row's highlight:
+    // didSelect already deselected it (animated), but the
+    // snapshot captures the fading highlight, which then sits
+    // frozen in the backdrop after the sheet is gone. Finish
+    // the deselection instantly before snapshotting.
+    NSMutableArray<UIView *> *walk =
+        [NSMutableArray arrayWithObject:presenter.view];
+    NSUInteger walked = 0;
+    while (walk.count && walked < 4096) {
+        UIView *view = walk.lastObject;
+        [walk removeLastObject];
+        walked++;
+        // Single-selection tables only: a multi-select table
+        // (Tweaks select mode) keeps its selection.
+        if ([view isKindOfClass:[UITableView class]] &&
+            !((UITableView *)view).allowsMultipleSelection) {
+            UITableView *table = (UITableView *)view;
+            for (NSIndexPath *path in
+                 table.indexPathsForSelectedRows ?: @[]) {
+                [table deselectRowAtIndexPath:path animated:NO];
+            }
+        }
+        [walk addObjectsFromArray:view.subviews];
+    }
     UIView *snapshot = [presenter.view
         snapshotViewAfterScreenUpdates:NO];
     if (!snapshot) { return; }
@@ -482,24 +506,40 @@ static void LCUpdaterPinNativeSheetBackdrop(
     [window addSubview:backdrop];
     __weak UIViewController *weakSheet = sheet;
     __weak UIView *weakBackdrop = backdrop;
+    // Remove as soon as the sheet is actually gone. The old
+    // poll (0.5s, minimum ~2s lifetime) left the dimmed
+    // snapshot hanging 1-2s after Cancel: screen stayed grey,
+    // the frozen row highlight showed, and scrolling the real
+    // page under the static snapshot ghosted duplicate rows.
+    // seenUp guards the pin-before-present gap (every caller
+    // presents synchronously right after pinning, so the sheet
+    // is up within the first poll); the attempt cap is the
+    // failsafe for a presentation that never happened.
+    __block BOOL seenUp = NO;
     __block void (^check)(NSUInteger) = ^(NSUInteger attempt) {
         UIViewController *liveSheet = weakSheet;
         BOOL up = liveSheet &&
             (liveSheet.presentingViewController ||
              liveSheet.isBeingPresented);
-        if (!up && attempt > 2) {
-            [weakBackdrop removeFromSuperview];
+        if (up) { seenUp = YES; }
+        if (!up && (seenUp || attempt > 20)) {
+            UIView *liveBackdrop = weakBackdrop;
+            [UIView animateWithDuration:0.2 animations:^{
+                liveBackdrop.alpha = 0;
+            } completion:^(__unused BOOL finished) {
+                [liveBackdrop removeFromSuperview];
+            }];
             check = nil;
             return;
         }
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW,
-                                     (int64_t)(0.5 * NSEC_PER_SEC)),
+                                     (int64_t)(0.1 * NSEC_PER_SEC)),
                        dispatch_get_main_queue(), ^{
             if (check) { check(attempt + 1); }
         });
     };
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW,
-                                 (int64_t)(0.5 * NSEC_PER_SEC)),
+                                 (int64_t)(0.1 * NSEC_PER_SEC)),
                    dispatch_get_main_queue(), ^{
         if (check) { check(0); }
     });

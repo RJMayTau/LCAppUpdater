@@ -44,13 +44,37 @@ static void LCUpdaterPushChoiceAttempt(UIViewController *host, NSString *title,
     // is not its navigation stack's top page (the choice would pop
     // back to a different page than the one that asked).
     UIViewController *visible = LCUpdaterPresentableHost(host);
+    // PresentableHost deliberately returns the native-tab/overlay
+    // container ancestor (sheet-background context), not the leaf
+    // page, so visible != host is the normal in-container state —
+    // not a covered host. Covered means: the host is not its
+    // navigation stack's top page, or visible is neither the host
+    // nor one of its ancestors (a modal/other page took over).
+    BOOL visibleIsHostOrAncestor = NO;
+    for (UIViewController *ancestor = host; ancestor;
+         ancestor = ancestor.parentViewController) {
+        if (ancestor == visible) {
+            visibleIsHostOrAncestor = YES;
+            break;
+        }
+    }
+    BOOL hostIsContainer =
+        [host isKindOfClass:[UINavigationController class]] ||
+        [host isKindOfClass:[UITabBarController class]];
+    BOOL hostIsStackTop = hostIsContainer ||
+        !host.navigationController ||
+        host.navigationController.topViewController == host;
+    // A leaf page hidden by a segment switch keeps its own nav
+    // stack top but leaves the window; an async completion must
+    // not push onto that hidden stack.
+    BOOL hostInWindow = host.isViewLoaded && host.view.window != nil;
     if (!visible ||
         [visible isKindOfClass:[LCUpdaterChoiceViewController class]] ||
         [visible isKindOfClass:[UIAlertController class]] ||
         visible.presentedViewController ||
-        (visible != host &&
-         ![host isKindOfClass:[UINavigationController class]] &&
-         ![host isKindOfClass:[UITabBarController class]])) {
+        (!visibleIsHostOrAncestor && !hostIsContainer) ||
+        !hostIsStackTop ||
+        !hostInWindow) {
         // A choice page already up is a double-tap: never queue a
         // second one. Other busy states (alert/modal up after the
         // user cancelled a waiting card) retry briefly; the
@@ -65,7 +89,7 @@ static void LCUpdaterPushChoiceAttempt(UIViewController *host, NSString *title,
                                            selectedIndex, onSelect,
                                            attempt + 1, maxAttempts);
             });
-        } else if (maxAttempts > 10) {
+        } else {
             LCUpdaterLog(@"Choice not presented (host busy): %@", title);
         }
         return;

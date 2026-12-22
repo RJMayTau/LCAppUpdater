@@ -8,6 +8,24 @@ Chinese, kept in the language they were originally written in.
 
 ## Unreleased
 
+- **1.5.25-beta.34** — EN: Device fixes. Language and other
+  choice entries (translation provider/model, tweak
+  restore/asset pickers) open again: the choice-push guard
+  mistook the overlay container ancestor for a covered host
+  and silently dropped the tap; it now allows host-or-ancestor
+  visibility while still blocking double-taps, modals, and
+  hidden pages, and logs final drops. Cancelling a card no
+  longer leaves the dimmed snapshot hanging: the backdrop is
+  removed (0.2s fade) as soon as the sheet is gone instead of
+  after a 1-2s poll, and the row highlight is finished before
+  snapshotting so it cannot freeze in the backdrop.
+- **1.5.25-beta.34**：真机修复。Language 等选择入口
+  （翻译 provider/model、tweak 恢复/资产选择）恢复可点：
+  choice 推送门控把 overlay 容器祖先误判为 host 被遮挡，
+  静默丢弃点击；现放行 host 本人或祖先可见，仍拦截双击、
+  modal 与隐藏页，最终丢弃打日志。卡片 Cancel 后不再残留
+  变暗快照：sheet 消失即 0.2s 淡出移除 backdrop，不再等
+  1-2s 轮询；快照前先结束行高亮，避免冻结在 backdrop 里。
 - **1.5.25-beta.33** — EN: Third-round review follow-up:
   setTabs select-after now bails off-main / when
   the entry is off like augmentation does, and a
