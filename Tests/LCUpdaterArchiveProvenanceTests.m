@@ -343,7 +343,7 @@ int main(void) {
                             LCUpdaterArchiveProvenanceSchemaVersion &&
                         [recordA[@"actualSHA256"] isEqualToString:shaA] &&
                         [recordA[@"declaredSHA256"] isEqualToString:shaA] &&
-                        [recordA[@"actualSize"] integerValue] == dataA.length &&
+                        [recordA[@"actualSize"] isEqualToNumber:@(dataA.length)] &&
                         [recordA[@"canonicalSourceURL"] isEqualToString:identityA.canonicalSourceURL] &&
                         [recordA[@"canonicalDownloadURL"] isEqualToString:identityA.canonicalDownloadURL],
                         @"commit records versioned origin identity and actual content digest");

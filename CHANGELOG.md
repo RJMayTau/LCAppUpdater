@@ -8,6 +8,15 @@ Chinese, kept in the language they were originally written in.
 
 ## Unreleased
 
+- **1.5.25-beta.30** — EN: CI fix. The archive-provenance
+  test now compares the recorded actualSize as an NSNumber
+  instead of NSInteger vs NSUInteger, clearing the restored
+  -Werror sign-compare check; a repo-wide sign-compare scan
+  found no other true positives.
+- **1.5.25-beta.30**：CI 修复。归档溯源测试的 actualSize
+  改按 NSNumber 比较，不再 NSInteger 对 NSUInteger，
+  恢复的 -Werror 符号比较检查通过；全仓符号比较扫描
+  无其他真阳性。
 - **1.5.25-beta.29** — EN: CI fix. Malformed-input test
   fixtures (non-NSNumber exemption key, non-string tab
   titles, malformed follow pairs) are now built through
