@@ -81,3 +81,5 @@ run_test LCUpdaterLogPolicy "" Sources/LCUpdaterLogPolicy.m Tests/LCUpdaterLogPo
 run_test LCUpdaterSafeValuePolicy "" Sources/LCUpdaterSafeValuePolicy.m Tests/LCUpdaterSafeValuePolicyTests.m
 run_test LCUpdaterSelfUpdatePolicy "" Sources/LCUpdaterSafeValuePolicy.m Sources/LCUpdaterVersionOrder.m Sources/LCUpdaterSelfUpdatePolicy.m Tests/LCUpdaterSelfUpdatePolicyTests.m
 run_test LCUpdaterTokenPolicy "" Sources/LCUpdaterTokenPolicy.m Tests/LCUpdaterTokenPolicyTests.m
+run_test LCUpdaterStorage "" Sources/LCUpdaterUserDefaultsStorage.m Tests/LCUpdaterStorageTests.m
+run_test LCUpdaterFileHashPolicy "" Sources/LCUpdaterFileHashPolicy.m Tests/LCUpdaterFileHashPolicyTests.m

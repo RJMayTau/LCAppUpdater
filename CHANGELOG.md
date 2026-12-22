@@ -8,6 +8,12 @@ Chinese, kept in the language they were originally written in.
 
 ## Unreleased
 
+- **Next** — EN: Structural debt batch 6 (tests). Host
+  tests for the typed-storage contract (wrong-class reads,
+  non-plist/cyclic write drops) and streaming file SHA-256
+  (FIPS vectors, symlink/missing/directory fail-closed,
+  descriptor form).
+
 - **Next** — EN: Saving a direct/.deb tweak source over
   plain HTTP now shows a warning (tampering in transit)
   with Save Anyway / Cancel; it is never blocked (LAN and
