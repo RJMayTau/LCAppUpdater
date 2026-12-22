@@ -1516,7 +1516,7 @@ measuredSourceHeadsForCurrentSurfacesWithViewport:(CGFloat)viewport {
     // Embedded plain bar only; the search controller path
     // already routes through updateSearchResultsForSearchController:.
     if (searchBar == _embeddedSearchBar) {
-        [self updateSearchResultsForSearchController:nil];
+        [self applySearchQueryChange];
     }
 }
 - (void)searchBarTextDidEndEditing:(UISearchBar *)searchBar {
@@ -1547,6 +1547,9 @@ measuredSourceHeadsForCurrentSurfacesWithViewport:(CGFloat)viewport {
     }
 }
 - (void)updateSearchResultsForSearchController:(UISearchController *)searchController {
+    [self applySearchQueryChange];
+}
+- (void)applySearchQueryChange {
     // Debounce typing; clearing the query applies immediately.
     NSUInteger generation = ++_searchGeneration;
     if (LCUpdaterNormalizeBrowseQuery(_searchBar.text).length == 0) {

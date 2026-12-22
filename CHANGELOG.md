@@ -17,7 +17,16 @@ Chinese, kept in the language they were originally written in.
   parameters marked __unused and unused locals removed after
   a repo-wide scan, clearing the restored -Werror
   nullability-completeness and unused warnings in the dylib
-  build.
+  build. Follow-up in the same beta.32: unused predicate /
+  completion block parameters marked __unused; embedded
+  search bars no longer pass nil to the nonnull
+  UISearchResultsUpdating method (they call the rebuild /
+  debounced-filter path directly); LCUpdaterConfirmInstall's
+  version parameter marked _Nullable (archived installs pass
+  nil); deprecated scrollIndicatorInsets replaced with
+  verticalScrollIndicatorInsets and the Manage button's
+  image/title edge insets with UIButtonConfiguration
+  imagePadding.
 - **1.5.25-beta.32**：CI 修复。补齐 LCUpdaterCore.h
   （SEL 出参）与 LCUpdaterUIInternal.h（整文件包
   NS_ASSUME_NONNULL，与其他头文件一致，真实可为 nil 的
@@ -25,6 +34,14 @@ Chinese, kept in the language they were originally written in.
   nullability 标注；全仓扫描后未用 block/C 参数标
   __unused、删除未用局部变量，消除 dylib 构建中恢复的
   -Werror nullability-completeness 与 unused 警告。
+  同为 beta.32 的后续修复：未用 predicate/completion
+  block 参数标 __unused；嵌入式搜索栏不再向 nonnull 的
+  UISearchResultsUpdating 方法传 nil（直接走重建/
+  防抖过滤路径）；LCUpdaterConfirmInstall 的 version
+  参数标 _Nullable（归档安装传 nil）；已弃用的
+  scrollIndicatorInsets 换 verticalScrollIndicatorInsets，
+  Manage 按钮 image/title edge insets 换
+  UIButtonConfiguration imagePadding。
 
 - **1.5.25-beta.31** — EN: CI fix. The translation cache
   loader now receives its order out-parameter through a local

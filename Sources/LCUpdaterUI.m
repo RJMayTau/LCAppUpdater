@@ -1224,7 +1224,7 @@ UIView *LCUpdaterPillRowWithControl(UIScrollView *pillScrollView,
             contentInset.bottom = bottomInset;
             scrollView.contentInset = contentInset;
         }
-        UIEdgeInsets indicatorInsets = scrollView.scrollIndicatorInsets;
+        UIEdgeInsets indicatorInsets = scrollView.verticalScrollIndicatorInsets;
         BOOL indicatorChanged = NO;
         if (inset > 0 && !refreshing &&
             fabs(indicatorInsets.top - inset) > 0.5) {
@@ -1236,7 +1236,7 @@ UIView *LCUpdaterPillRowWithControl(UIScrollView *pillScrollView,
             indicatorChanged = YES;
         }
         if (indicatorChanged) {
-            scrollView.scrollIndicatorInsets = indicatorInsets;
+            scrollView.verticalScrollIndicatorInsets = indicatorInsets;
         }
     }
     if (insetChanged && _trackedScrollView) {
@@ -3724,7 +3724,7 @@ static void LCUpdaterConfirmInstallQueued(UIViewController *host, BOOL queued,
                                     NSString *appName,
                                     NSString *fromVersion,
                                     NSString *toVersion,
-                                    LCSourceVersion *version,
+                                    LCSourceVersion * _Nullable version,
                                     LCUpdaterSourceDisplayIdentity * _Nullable sourceIdentity,
                                     NSString *confirmTitle,
                                     NSURL * _Nullable iconURL,
@@ -3917,7 +3917,7 @@ void LCUpdaterConfirmInstall(UIViewController *host,
                                     NSString *appName,
                                     NSString *fromVersion,
                                     NSString *toVersion,
-                                    LCSourceVersion *version,
+                                    LCSourceVersion * _Nullable version,
                                     LCUpdaterSourceDisplayIdentity * _Nullable sourceIdentity,
                                     NSString *confirmTitle,
                                     NSURL * _Nullable iconURL,
@@ -10339,20 +10339,32 @@ UIView *LCMakeAppSummaryHeader(CGFloat width,
     if (manageHandler) {
         manageButton = [UIButton buttonWithType:UIButtonTypeCustom];
         manageButton.translatesAutoresizingMaskIntoConstraints = NO;
-        manageButton.backgroundColor = [[UIColor systemBlueColor] colorWithAlphaComponent:0.14];
-        manageButton.layer.cornerRadius = 12;
-        manageButton.layer.cornerCurve = kCACornerCurveContinuous;
+        // imageEdgeInsets/titleEdgeInsets are deprecated in iOS 15; the
+        // 6+6pt image/title gap is configuration imagePadding 12.
+        UIButtonConfiguration *manageConfig =
+            [UIButtonConfiguration plainButtonConfiguration];
+        manageConfig.background.backgroundColor =
+            [[UIColor systemBlueColor] colorWithAlphaComponent:0.14];
+        manageConfig.background.cornerRadius = 12;
+        manageConfig.baseForegroundColor = [UIColor systemBlueColor];
+        manageConfig.contentInsets = NSDirectionalEdgeInsetsMake(0, 0, 0, 0);
+        manageConfig.imagePadding = 12;
+        manageConfig.title = LCLocalized(@"Manage");
         UIImageSymbolConfiguration *gearConfig =
             [UIImageSymbolConfiguration configurationWithPointSize:15 weight:UIImageSymbolWeightSemibold];
-        [manageButton setImage:[UIImage systemImageNamed:@"gearshape" withConfiguration:gearConfig]
-                      forState:UIControlStateNormal];
-        [manageButton setTitle:LCLocalized(@"Manage") forState:UIControlStateNormal];
-        [manageButton setTitleColor:[UIColor systemBlueColor] forState:UIControlStateNormal];
-        manageButton.tintColor = [UIColor systemBlueColor];
-        manageButton.titleLabel.font = LCScaledFont(15, UIFontWeightSemibold);
+        manageConfig.image =
+            [UIImage systemImageNamed:@"gearshape" withConfiguration:gearConfig];
+        manageConfig.titleTextAttributesTransformer =
+            ^NSDictionary<NSAttributedStringKey, id> *
+            (NSDictionary<NSAttributedStringKey, id> *attributes) {
+                NSMutableDictionary<NSAttributedStringKey, id> *updated =
+                    [attributes mutableCopy];
+                updated[NSFontAttributeName] =
+                    LCScaledFont(15, UIFontWeightSemibold);
+                return updated;
+            };
+        manageButton.configuration = manageConfig;
         manageButton.titleLabel.adjustsFontForContentSizeCategory = YES;
-        manageButton.imageEdgeInsets = UIEdgeInsetsMake(0, 0, 0, 6);
-        manageButton.titleEdgeInsets = UIEdgeInsetsMake(0, 6, 0, 0);
         manageButton.accessibilityLabel = LCLocalized(@"Manage");
         manageButton.accessibilityHint = LCLocalized(@"Open source linking, archives, and app options");
         [manageButton addAction:[UIAction actionWithHandler:^(__unused UIAction *action) {

@@ -904,7 +904,8 @@ static NSArray<NSString *> *LCUpdaterInstalledItemKeys(NSArray *items) {
     // Embedded plain bar only; the search controller path
     // already routes through updateSearchResultsForSearchController:.
     if (searchBar == _embeddedSearchBar) {
-        [self updateSearchResultsForSearchController:nil];
+        [self rebuildItems];
+        [self reloadContent];
     }
 }
 - (void)searchBarTextDidEndEditing:(UISearchBar *)searchBar {

@@ -385,13 +385,13 @@ static UIContextMenuConfiguration *LCUpdaterTweakSourceCopyMenu(LCUpdaterTweakSo
     }
     _visibleTweaks = [_tweaks filteredArrayUsingPredicate:
         [NSPredicate predicateWithBlock:^BOOL(LCUpdaterTweakItem *item,
-                                              NSDictionary *bindings) {
+                                              NSDictionary * __unused bindings) {
             return [item.displayName.lowercaseString containsString:query] ||
                 [item.relativePath.lowercaseString containsString:query];
         }]];
     _visibleFolders = [_folders filteredArrayUsingPredicate:
         [NSPredicate predicateWithBlock:^BOOL(LCUpdaterTweakItem *item,
-                                              NSDictionary *bindings) {
+                                              NSDictionary * __unused bindings) {
             return [item.displayName.lowercaseString containsString:query] ||
                 [item.relativePath.lowercaseString containsString:query];
         }]];

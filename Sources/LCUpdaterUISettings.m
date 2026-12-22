@@ -2321,7 +2321,7 @@ void LCUpdaterPushChoiceWhenFree(UIViewController *host,
         LCUpdaterEvaluateUpdateNotification();
     }
     __weak typeof(self) weakSelf = self;
-    [[LCUpdaterService sharedService] refreshAllWithCompletion:^(LCUpdaterSnapshot *snapshot) {
+    [[LCUpdaterService sharedService] refreshAllWithCompletion:^(__unused LCUpdaterSnapshot *snapshot) {
         LCUpdaterTokenViewController *controller = weakSelf;
         if (controller) { [controller.tableView reloadData]; }
         if (sourcesOrBindingsRestored) {
