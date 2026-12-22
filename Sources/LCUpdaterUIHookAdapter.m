@@ -44,42 +44,56 @@ static void LCUpdaterLogHookExceptionOnce(const char *site,
                  exception.reason ?: exception.name);
 }
 
+// Original-IMP registry (defined with the selection setters
+// below): a host subclass overriding a tab-list setter
+// without calling super bypasses the base swizzle, so
+// setViewControllers:/setTabs: resolve their original per
+// class exactly like the selection setters. Calling the base
+// original directly from a subclass hook would also skip the
+// subclass's own logic.
+static IMP LCUpdaterResolveSelectionOrigImp(id object, SEL sel, IMP fallback);
+static void LCUpdaterCallSelectionOrig(id object, SEL sel, IMP imp,
+                                       void (^call)(IMP));
+static NSArray *LCUpdaterFilteredControllersForSet(id self,
+                                                   NSArray *controllers,
+                                                   const char *site) {
+    if (!atomic_load_explicit(&LCUpdaterHideTweaksActiveFlag,
+                              memory_order_relaxed) ||
+        ![NSThread isMainThread]) {
+        return nil;
+    }
+    @try {
+        return [[LCUpdaterUI sharedUI]
+            overlayFilteredNativeTabControllers:controllers
+                                        forHost:(UITabBarController *)self];
+    } @catch (NSException *exception) {
+        LCUpdaterLogHookExceptionOnce(site, exception);
+        return nil;
+    }
+}
 static void LCUpdaterSwizzledSetViewControllers(id self, SEL _cmd,
                                                 NSArray *controllers) {
-    NSArray *filtered = nil;
-    if (atomic_load_explicit(&LCUpdaterHideTweaksActiveFlag,
-                             memory_order_relaxed) &&
-        [NSThread isMainThread]) {
-        @try {
-            filtered = [[LCUpdaterUI sharedUI]
-                overlayFilteredNativeTabControllers:controllers
-                                            forHost:(UITabBarController *)self];
-        } @catch (NSException *exception) {
-            LCUpdaterLogHookExceptionOnce("0 setViewControllers", exception);
-            filtered = nil;
-        }
-    }
-    LCUpdaterOrigSetViewControllers(self, _cmd, filtered ?: controllers);
+    NSArray *filtered = LCUpdaterFilteredControllersForSet(
+        self, controllers, "0 setViewControllers");
+    IMP orig = LCUpdaterResolveSelectionOrigImp(
+        self, _cmd, (IMP)LCUpdaterOrigSetViewControllers);
+    LCUpdaterCallSelectionOrig(self, _cmd, orig, ^(IMP imp) {
+        ((LCUpdaterSetViewControllersImp)imp)(self, _cmd,
+                                              filtered ?: controllers);
+    });
 }
 
 static void LCUpdaterSwizzledSetViewControllersAnimated(id self, SEL _cmd,
                                                         NSArray *controllers,
                                                         BOOL animated) {
-    NSArray *filtered = nil;
-    if (atomic_load_explicit(&LCUpdaterHideTweaksActiveFlag,
-                             memory_order_relaxed) &&
-        [NSThread isMainThread]) {
-        @try {
-            filtered = [[LCUpdaterUI sharedUI]
-                overlayFilteredNativeTabControllers:controllers
-                                            forHost:(UITabBarController *)self];
-        } @catch (NSException *exception) {
-            LCUpdaterLogHookExceptionOnce("1 setViewControllersAnimated", exception);
-            filtered = nil;
-        }
-    }
-    LCUpdaterOrigSetViewControllersAnimated(self, _cmd,
-                                           filtered ?: controllers, animated);
+    NSArray *filtered = LCUpdaterFilteredControllersForSet(
+        self, controllers, "1 setViewControllersAnimated");
+    IMP orig = LCUpdaterResolveSelectionOrigImp(
+        self, _cmd, (IMP)LCUpdaterOrigSetViewControllersAnimated);
+    LCUpdaterCallSelectionOrig(self, _cmd, orig, ^(IMP imp) {
+        ((LCUpdaterSetViewControllersAnimatedImp)imp)(
+            self, _cmd, filtered ?: controllers, animated);
+    });
 }
 
 // iOS 18+ tabs API: SwiftUI's UIKitTabBarController installs
@@ -91,9 +105,6 @@ static void LCUpdaterSwizzledSetViewControllersAnimated(id self, SEL _cmd,
 // base swizzle (host rebuild re-adds Tweaks), so subclass
 // overrides are hooked too and originals resolved per class
 // through the same registry as the selection setters.
-static IMP LCUpdaterResolveSelectionOrigImp(id object, SEL sel, IMP fallback);
-static void LCUpdaterCallSelectionOrig(id object, SEL sel, IMP imp,
-                                       void (^call)(IMP));
 static NSArray *LCUpdaterFilteredTabsForSetTabs(id self, NSArray *tabs) {
     if (![NSThread isMainThread] ||
         !atomic_load_explicit(&LCUpdaterHideTweaksActiveFlag,
@@ -348,6 +359,13 @@ void LCUpdaterInstallSelectionGuardForHostClass(Class hostClass) {
           (IMP)LCUpdaterSwizzledSetTabs },
         { NSSelectorFromString(@"setTabs:animated:"),
           (IMP)LCUpdaterSwizzledSetTabsAnimated },
+        // Same bypass on the viewControllers representation:
+        // a subclass override that never calls super would
+        // rebuild the host list with Tweaks back, unfiltered.
+        { @selector(setViewControllers:),
+          (IMP)LCUpdaterSwizzledSetViewControllers },
+        { @selector(setViewControllers:animated:),
+          (IMP)LCUpdaterSwizzledSetViewControllersAnimated },
     };
     for (Class cls = hostClass;
          cls && cls != [UITabBarController class];
@@ -380,6 +398,10 @@ void LCUpdaterInstallNativeTabSwizzle(void) {
         if (plain) {
             LCUpdaterOrigSetViewControllers =
                 (LCUpdaterSetViewControllersImp)method_getImplementation(plain);
+            LCUpdaterRegisterSelectionOrigImp(
+                [UITabBarController class],
+                @selector(setViewControllers:),
+                (IMP)LCUpdaterOrigSetViewControllers);
             method_setImplementation(
                 plain, (IMP)LCUpdaterSwizzledSetViewControllers);
         }
@@ -387,6 +409,10 @@ void LCUpdaterInstallNativeTabSwizzle(void) {
             LCUpdaterOrigSetViewControllersAnimated =
                 (LCUpdaterSetViewControllersAnimatedImp)
                     method_getImplementation(animated);
+            LCUpdaterRegisterSelectionOrigImp(
+                [UITabBarController class],
+                @selector(setViewControllers:animated:),
+                (IMP)LCUpdaterOrigSetViewControllersAnimated);
             method_setImplementation(
                 animated, (IMP)LCUpdaterSwizzledSetViewControllersAnimated);
         }

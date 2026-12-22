@@ -205,8 +205,14 @@ static NSTimeInterval LCUpdaterFallbackLastAttachTime = 0;
 }
 @end
 
-static void LCAttachLongPressToTabBar(UIView *view) {
-    if (!view) {
+static void LCAttachLongPressToTabBarDepth(UIView *view,
+                                           NSUInteger depth) {
+    if (!view || depth > 64 ||
+        [view isKindOfClass:[UICollectionViewCell class]] ||
+        [view isKindOfClass:[UITableViewCell class]]) {
+        // A host tab bar never lives inside a cell; pruning
+        // keeps the scan out of a 512-app grid, and the depth
+        // cap bounds a pathological hierarchy.
         return;
     }
     if ([view isKindOfClass:[UITabBar class]]) {
@@ -221,8 +227,11 @@ static void LCAttachLongPressToTabBar(UIView *view) {
         }
     }
     for (UIView *child in view.subviews) {
-        LCAttachLongPressToTabBar(child);
+        LCAttachLongPressToTabBarDepth(child, depth + 1);
     }
+}
+static void LCAttachLongPressToTabBar(UIView *view) {
+    LCAttachLongPressToTabBarDepth(view, 0);
 }
 
 static void LCAttachWindowFallbackToWindow(UIWindow *window) {
@@ -253,11 +262,14 @@ void LCUpdaterAttachFallbackGestures(void) {
     if (now - LCUpdaterFallbackLastAttachTime < 2.0) {
         return;
     }
-    LCUpdaterFallbackLastAttachTime = now;
     UIWindowScene *scene = LCUpdaterActiveScene();
     if (!scene) {
+        // Do not consume the throttle window on a scene-less
+        // call: the next call (scene up) must attach at once,
+        // not up to 2s later.
         return;
     }
+    LCUpdaterFallbackLastAttachTime = now;
     for (UIWindow *window in scene.windows) {
         if (window.hidden || window.windowLevel != UIWindowLevelNormal) {
             continue;

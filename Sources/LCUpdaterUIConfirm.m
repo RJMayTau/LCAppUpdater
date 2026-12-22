@@ -581,6 +581,13 @@ NSAttributedString *LCUpdaterConfirmNotesText(NSString *rawNotes);
     }
     // Dismiss first: callers present download progress / hand off to
     // LiveContainer from the host once confirmation returns.
+    if (!self.presentingViewController && !self.isBeingPresented) {
+        // Not presented (host teardown raced the tap): a
+        // dismiss completion may never fire, which would
+        // strand the confirm pin / backup designation.
+        if (block) { block(); }
+        return;
+    }
     [self dismissViewControllerAnimated:YES completion:^{
         if (block) { block(); }
     }];
@@ -656,7 +663,15 @@ static void LCUpdaterPresentConfirmSheetAttempt(UIViewController *host,
                                                 LCUpdaterConfirmInstallViewController *sheet,
                                                 NSUInteger attempt,
                                                 BOOL queued) {
-    if (!sheet || sheet.presentingViewController) {
+    if (![NSThread isMainThread]) {
+        dispatch_async(dispatch_get_main_queue(), ^{
+            LCUpdaterPresentConfirmSheetAttempt(host, sheet,
+                                                attempt, queued);
+        });
+        return;
+    }
+    if (!sheet || sheet.presentingViewController ||
+        sheet.isBeingPresented) {
         return;
     }
     UIViewController *presenter = LCUpdaterPresentableHost(host) ?:

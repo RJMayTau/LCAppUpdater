@@ -101,8 +101,22 @@ typedef NS_ENUM(NSInteger, LCUpdaterReplacedHostTabKind) {
 }
 - (void)installSelectedPage {
     UIViewController *page = self.selectedViewController;
-    if (!page || page.parentViewController == self) { return; }
-    [self addChildViewController:page];
+    if (!page) { return; }
+    if (page.parentViewController == self &&
+        page.view.superview == self.view) {
+        return;
+    }
+    if (page.parentViewController &&
+        page.parentViewController != self) {
+        // Reparenting without the willMove/remove dance leaves
+        // the old parent believing it still owns the page.
+        [page willMoveToParentViewController:nil];
+        [page.view removeFromSuperview];
+        [page removeFromParentViewController];
+    }
+    if (page.parentViewController != self) {
+        [self addChildViewController:page];
+    }
     page.view.translatesAutoresizingMaskIntoConstraints = NO;
     [self.view addSubview:page.view];
     [NSLayoutConstraint activateConstraints:@[
@@ -166,9 +180,10 @@ typedef NS_ENUM(NSInteger, LCUpdaterReplacedHostTabKind) {
         // walking a 512-cell grid every layout is waste.
         NSMutableArray<NSArray *> *queue =
             [NSMutableArray arrayWithObject:@[window, @0]];
-        while (queue.count) {
-            NSArray *entry = queue.firstObject;
-            [queue removeObjectAtIndex:0];
+        // Index cursor, not removeObjectAtIndex:0 (O(n) shift
+        // per node on every layout pass).
+        for (NSUInteger head = 0; head < queue.count; head++) {
+            NSArray *entry = queue[head];
             UIView *view = entry[0];
             NSUInteger depth = [entry[1] unsignedIntegerValue];
             if ([view isKindOfClass:[UITabBar class]] &&
@@ -2375,9 +2390,12 @@ static void *LCUpdaterPluginTabsKVOContext =
     BOOL wasAttached = _sourcesOverlayAttached;
     [self restoreSourcesOverlayChrome];
     [self clearSourcesOverlayBadge];
-    if (_nativeTabContainer.parentViewController ==
-            _sourcesOverlayHostController &&
-        _sourcesOverlayHostController) {
+    if (wasAttached && _nativeTabContainer.parentViewController) {
+        // Remove from whatever parent it actually has: if the
+        // host rebuilt/reparented under us, the recorded host
+        // no longer matches, and leaving the container
+        // parented elsewhere kept the overlay visible while
+        // chrome/badge were already restored.
         [_nativeTabContainer
             willMoveToParentViewController:nil];
         [_nativeTabContainer.view removeFromSuperview];
@@ -2499,8 +2517,14 @@ static void *LCUpdaterPluginTabsKVOContext =
         NSUInteger tweaksIndex =
             [self tweaksIndexInNativeTabs:tabs];
         if (hide) {
+            // Same identity gate as the setter filter: only
+            // the LC host shape (Sources + Tweaks, 3-5 tabs)
+            // is ever filtered. A wrong/foreign tab bar that
+            // merely has a Tweaks-titled tab stays untouched.
             if (tweaksIndex == NSNotFound ||
-                tabs.count < 3) {
+                tabs.count < 3 || tabs.count > 5 ||
+                [self sourcesIndexInNativeTabs:tabs] ==
+                    NSNotFound) {
                 return;
             }
             id tweaksTab = tabs[tweaksIndex];
@@ -2549,6 +2573,13 @@ static void *LCUpdaterPluginTabsKVOContext =
             cached.uiTab =
                 [self nativeTabForController:cached.controller];
         }
+        if (cached.uiTab && [tabs containsObject:cached.uiTab]) {
+            // Already back (title changed, so the title check
+            // above missed it): inserting the same tab object
+            // twice is invalid; drop the stale cache instead.
+            _replacedHostTabs = nil;
+            return;
+        }
         if (cached.uiTab) {
             NSMutableArray *restored = [tabs mutableCopy];
             NSUInteger at = cached.index < 0 ? restored.count
@@ -2573,8 +2604,11 @@ static void *LCUpdaterPluginTabsKVOContext =
     NSUInteger tweaksIndex =
         [self tweaksIndexInControllers:controllers];
     if (hide) {
+        // Same identity gate as the setter filter (above).
         if (tweaksIndex == NSNotFound ||
-            controllers.count < 3) {
+            controllers.count < 3 || controllers.count > 5 ||
+            [self sourcesIndexInControllers:controllers] ==
+                NSNotFound) {
             return;
         }
         UIViewController *tweaksController =
@@ -2628,6 +2662,13 @@ static void *LCUpdaterPluginTabsKVOContext =
             LCUpdaterLog(
                 @"Sources overlay: cached Tweaks tab has no controller yet; restore deferred");
         }
+    }
+    if (cached.controller &&
+        [controllers containsObject:cached.controller]) {
+        // Already back under a changed title: a duplicate
+        // controller in viewControllers raises; drop cache.
+        _replacedHostTabs = nil;
+        return;
     }
     if (cached.controller) {
         NSMutableArray<UIViewController *> *restored =
@@ -3592,7 +3633,6 @@ static void *LCUpdaterPluginTabsKVOContext =
         // silently consumed.
         return;
     }
-    [defaults setBool:YES forKey:kOnboardingSeenKey];
     LCUpdaterOnboardingViewController *onboarding =
         [[LCUpdaterOnboardingViewController alloc] init];
     onboarding.modalPresentationStyle = UIModalPresentationPageSheet;
@@ -3607,7 +3647,14 @@ static void *LCUpdaterPluginTabsKVOContext =
             LCUpdaterPluginContainer(weakTabs).selectedIndex = 1; // Sources
         }
     };
-    [tabs presentViewController:onboarding animated:YES completion:nil];
+    // Mark seen only once it actually landed: a presentation
+    // UIKit refused (host left the window mid-flight) must
+    // not silently consume the one-time guide.
+    [tabs presentViewController:onboarding animated:YES completion:^{
+        if (onboarding.presentingViewController) {
+            [defaults setBool:YES forKey:kOnboardingSeenKey];
+        }
+    }];
 }
 
 - (NSArray<UIViewController *> *)makePages {

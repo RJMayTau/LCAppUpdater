@@ -228,7 +228,7 @@ NSString *LCUpdaterEntryModeLabel(LCUpdaterEntryMode mode) {
     LCUpdaterCardAction *action = self.actions[button.tag];
     void (^handler)(LCUpdaterCardAction *) = action.handler;
     [self.view endEditing:YES];
-    [self dismissViewControllerAnimated:YES completion:^{
+    void (^finish)(void) = ^{
         if (handler) { handler(action); }
         // Break alert -> actions -> handler -> alert cycles
         // (text-input handlers capture the alert to read fields);
@@ -236,7 +236,15 @@ NSString *LCUpdaterEntryModeLabel(LCUpdaterEntryMode mode) {
         self->_actions = nil;
         self->_textFields = nil;
         self->_buttons = nil;
-    }];
+    };
+    if (!self.presentingViewController && !self.isBeingPresented) {
+        // Dismissing a controller that is not presented may
+        // never call its completion: run the handler directly
+        // instead of losing the action (and leaking the cycle).
+        finish();
+        return;
+    }
+    [self dismissViewControllerAnimated:YES completion:finish];
 }
 - (void)viewDidLoad {
     [super viewDidLoad];
@@ -465,8 +473,32 @@ UIViewController *LCUpdaterPresentableHost(UIViewController *host) {
 static void LCUpdaterPresentFromHostAttempt(UIViewController *host,
                                             UIViewController *controller,
                                             NSUInteger attempt) {
+    if (![NSThread isMainThread]) {
+        dispatch_async(dispatch_get_main_queue(), ^{
+            LCUpdaterPresentFromHostAttempt(host, controller, attempt);
+        });
+        return;
+    }
     if (!controller || controller.presentingViewController ||
         controller.isBeingPresented) {
+        return;
+    }
+    if (controller.isBeingDismissed) {
+        // Re-presenting a controller mid-dismissal is refused
+        // (or raises); wait out the dismissal in the same
+        // retry budget instead of dropping the sheet.
+        if (attempt < 8) {
+            __weak UIViewController *weakHost = host;
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW,
+                                         (int64_t)(0.2 * NSEC_PER_SEC)),
+                           dispatch_get_main_queue(), ^{
+                LCUpdaterPresentFromHostAttempt(weakHost, controller,
+                                                attempt + 1);
+            });
+        } else {
+            LCUpdaterLog(@"Presentation dropped (controller dismissing): %@",
+                         NSStringFromClass([controller class]));
+        }
         return;
     }
     UIViewController *presenter = LCUpdaterPresentableHost(host);
@@ -625,8 +657,24 @@ void LCUpdaterPresentResultAttempt(UIViewController *host,
                                           NSUInteger attempt,
                                           void (^onPresented)(void),
                                           void (^onDrop)(void)) {
+    if (![NSThread isMainThread]) {
+        dispatch_async(dispatch_get_main_queue(), ^{
+            LCUpdaterPresentResultAttempt(host, result, attempt,
+                                          onPresented, onDrop);
+        });
+        return;
+    }
     if (!result) {
         if (onDrop) { onDrop(); }
+        return;
+    }
+    if (result.isBeingDismissed && attempt < 2000) {
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW,
+                                     (int64_t)(0.3 * NSEC_PER_SEC)),
+                       dispatch_get_main_queue(), ^{
+            LCUpdaterPresentResultAttempt(host, result, attempt + 1,
+                                          onPresented, onDrop);
+        });
         return;
     }
     if (result.presentingViewController) {
@@ -700,10 +748,22 @@ void LCUpdaterPresentWaitingAlertAttempt(UIViewController *host,
                                                 void (^start)(void),
                                                 void (^onFailure)(void),
                                                 NSUInteger attempt) {
+    if (![NSThread isMainThread]) {
+        dispatch_async(dispatch_get_main_queue(), ^{
+            LCUpdaterPresentWaitingAlertAttempt(host, alert, start,
+                                                onFailure, attempt);
+        });
+        return;
+    }
+    if (alert.presentingViewController || alert.isBeingPresented) {
+        return; // already up; its start block already ran
+    }
     UIViewController *presenter = LCUpdaterPresentableHost(host);
     BOOL busy = !presenter ||
         [presenter isKindOfClass:[UIAlertController class]] ||
-        presenter.presentedViewController != nil;
+        presenter.presentedViewController != nil ||
+        presenter.isBeingPresented || presenter.isBeingDismissed ||
+        !presenter.view.window || alert.isBeingDismissed;
     if (busy) {
         if (attempt < 50) {
             dispatch_after(dispatch_time(DISPATCH_TIME_NOW,
@@ -1116,6 +1176,7 @@ void LCUpdaterInstallSearch(UIViewController *host, BOOL embedded,
     CGFloat _amount; // 0 = expanded, _expandedHeight = fully hidden
     BOOL _snapping;
     BOOL _snapTargetExpanded;
+    NSUInteger _snapGeneration;
     BOOL _restoreOnRelease;
     CGRect _keyboardFrame; // window coordinates, valid when _keyboardUp
     BOOL _keyboardUp;
@@ -1219,9 +1280,8 @@ void LCUpdaterInstallSearch(UIViewController *host, BOOL embedded,
     CGFloat overlap = 0;
     NSMutableArray<NSArray *> *queue =
         [NSMutableArray arrayWithObject:@[window, @0]];
-    while (queue.count) {
-        NSArray *entry = queue.firstObject;
-        [queue removeObjectAtIndex:0];
+    for (NSUInteger head = 0; head < queue.count; head++) {
+        NSArray *entry = queue[head];
         UIView *view = entry[0];
         NSUInteger depth = [entry[1] unsignedIntegerValue];
         if ([view isKindOfClass:[UITabBar class]] &&
@@ -1369,6 +1429,7 @@ void LCUpdaterInstallSearch(UIViewController *host, BOOL embedded,
     }
     _snapping = YES;
     _snapTargetExpanded = target <= 0.01;
+    NSUInteger generation = ++_snapGeneration;
     _amount = target;
     _stack.hidden = NO;
     void (^animations)(void) = ^{
@@ -1386,7 +1447,12 @@ void LCUpdaterInstallSearch(UIViewController *host, BOOL embedded,
         self->_stack.accessibilityElementsHidden = [self progress] > 0.5;
     };
     void (^completion)(BOOL) = ^(BOOL finished) {
-        if (finished) {
+        // Generation-gated: an interrupted snap (finished=NO,
+        // e.g. animations removed on disappear) must still
+        // clear _snapping or handleScrollView: ignores every
+        // non-dragging scroll forever after. A stale snap
+        // superseded by a newer one must not clear its flag.
+        if (generation == self->_snapGeneration) {
             self->_snapping = NO;
         }
         [self applyAmount];
@@ -1420,6 +1486,7 @@ void LCUpdaterInstallSearch(UIViewController *host, BOOL embedded,
     } else {
         [_stack.layer removeAllAnimations];
         _snapping = NO;
+        _snapGeneration++;
         [self setAmount:0];
         [self applyAmount];
     }
@@ -1432,11 +1499,11 @@ void LCUpdaterInstallSearch(UIViewController *host, BOOL embedded,
 - (void)handleScrollView:(UIScrollView *)scrollView {
     // Search now lives in the header stack (native mode);
     // never collapse it away while typing.
-    NSMutableArray<UIView *> *queue =
-        [NSMutableArray arrayWithObject:_stack];
-    while (queue.count) {
-        UIView *view = queue.firstObject;
-        [queue removeObjectAtIndex:0];
+    NSMutableArray<UIView *> *queue = _stack
+        ? [NSMutableArray arrayWithObject:_stack]
+        : [NSMutableArray array];
+    for (NSUInteger head = 0; head < queue.count; head++) {
+        UIView *view = queue[head];
         if (view.isFirstResponder) {
             _lastOffset = [self offsetOf:scrollView];
             return;
@@ -1471,6 +1538,7 @@ void LCUpdaterInstallSearch(UIViewController *host, BOOL embedded,
                 ? -presentation.affineTransform.ty : _amount;
             [_stack.layer removeAllAnimations];
             _snapping = NO;
+            _snapGeneration++;
             // Grabbing the header mid-snap takes manual control; an
             // armed restore must not override where this drag ends.
             _restoreOnRelease = NO;
