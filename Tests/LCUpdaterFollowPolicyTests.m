@@ -771,14 +771,16 @@ int main(void) {
               "binding chain closes in reverse");
         // Canonicalization: spellings collapse, duplicates
         // dedupe, self/malformed pairs drop.
+        NSMutableArray *malformedPairs = [NSMutableArray array];
+        [malformedPairs addObject:@[@42, @"com.example.y"]];
+        [malformedPairs addObject:@"junk"];
         NSArray *canonicalPairs = LCUpdaterFollowBindingPairs(
-            @[@[@"  Com.Example.X ", @"COM.EXAMPLE.Y"],
-              @[@"com.example.x", @"com.example.y"],
-              @[@"com.example.x", @"COM.EXAMPLE.X"],
-              @[@"com.example.only"],
-              @[@"", @"com.example.y"],
-              @[@42, @"com.example.y"],
-              @"junk"],
+            [@[@[@"  Com.Example.X ", @"COM.EXAMPLE.Y"],
+               @[@"com.example.x", @"com.example.y"],
+               @[@"com.example.x", @"COM.EXAMPLE.X"],
+               @[@"com.example.only"],
+               @[@"", @"com.example.y"]]
+                arrayByAddingObjectsFromArray:malformedPairs],
             @[],
             @[@"com.example.y"]);
         CHECK(([canonicalPairs isEqual:expectedPairXY]),

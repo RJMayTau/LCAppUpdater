@@ -83,7 +83,10 @@ int main(void) {
     failures += LCUpdaterNativeTabKnownTopLevelTabCount(@[@[@"Sources"], @[@"Settings"], @[@"Update"]]) == 2 ? LCPass(@"two known top-level tabs count two") : LCFail(@"two known top-level tabs count two");
     failures += LCUpdaterNativeTabKnownTopLevelTabCount(@[@[], @[@"Nope"], @[@" \u6e90 "]]) == 1 ? LCPass(@"empty and unknown top-level tabs do not count") : LCFail(@"empty and unknown top-level tabs do not count");
     failures += LCUpdaterNativeTabKnownTopLevelTabCount(nil) == 0 ? LCPass(@"nil top-level titles count zero") : LCFail(@"nil top-level titles count zero");
-    failures += LCUpdaterNativeTabKnownTopLevelTabCount(@[@[@(1)], @"Sources"]) == 0 ? LCPass(@"non-string titles and groups are ignored") : LCFail(@"non-string titles and groups are ignored");
+    NSMutableArray *malformedGroups = [NSMutableArray array];
+    [malformedGroups addObject:@[@(1)]];
+    [malformedGroups addObject:@"Sources"];
+    failures += LCUpdaterNativeTabKnownTopLevelTabCount(malformedGroups) == 0 ? LCPass(@"non-string titles and groups are ignored") : LCFail(@"non-string titles and groups are ignored");
 
     failures += LCUpdaterNativeTabBreakerRetryDelay(0) == 0 ? LCPass(@"no trip no retry delay") : LCFail(@"no trip no retry delay");
     failures += LCUpdaterNativeTabBreakerRetryDelay(1) == 30 ? LCPass(@"first trip retries in 30s") : LCFail(@"first trip retries in 30s");
@@ -160,7 +163,9 @@ int main(void) {
     failures += LCUpdaterNativeTabKnownItemTitleCount(@[@"\u6e90", @"App", @"\u6a21\u5757", @"\u8bbe\u7f6e"]) == 4 ? LCPass(@"chinese item titles counted") : LCFail(@"chinese item titles counted");
     failures += LCUpdaterNativeTabKnownItemTitleCount(@[@"Sources", @"Nope", @"Update"]) == 1 ? LCPass(@"unknown and own item titles not counted") : LCFail(@"unknown and own item titles not counted");
     failures += LCUpdaterNativeTabKnownItemTitleCount(nil) == 0 ? LCPass(@"nil item titles count zero") : LCFail(@"nil item titles count zero");
-    failures += LCUpdaterNativeTabKnownItemTitleCount(@[@(1), @"Apps"]) == 1 ? LCPass(@"non-string item titles ignored") : LCFail(@"non-string item titles ignored");
+    NSMutableArray *malformedTitles =
+        [NSMutableArray arrayWithObjects:@(1), @"Apps", nil];
+    failures += LCUpdaterNativeTabKnownItemTitleCount(malformedTitles) == 1 ? LCPass(@"non-string item titles ignored") : LCFail(@"non-string item titles ignored");
 
     // Host tab count / injection support.
     failures += LCUpdaterNativeTabHostTabCount(0, 4, NO) == 4 ? LCPass(@"host count uses items when vc empty") : LCFail(@"host count uses items when vc empty");

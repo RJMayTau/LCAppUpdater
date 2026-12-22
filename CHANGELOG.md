@@ -8,6 +8,16 @@ Chinese, kept in the language they were originally written in.
 
 ## Unreleased
 
+- **1.5.25-beta.29** — EN: CI fix. Malformed-input test
+  fixtures (non-NSNumber exemption key, non-string tab
+  titles, malformed follow pairs) are now built through
+  untyped mutable collections instead of typed literals,
+  so the restored -Werror literal-conversion check passes
+  without weakening the malformed-data coverage.
+- **1.5.25-beta.29**：CI 修复。畸形输入测试数据（非
+  NSNumber 豁免 key、非字符串 tab 标题、畸形 follow
+  pairs）改经无类型可变集合构造，不再用带类型字面量，
+  恢复的 -Werror 字面量转换检查通过，畸形数据覆盖不减。
 - **1.5.25-beta.28** — EN: Second clearance batch. Token and
   translation-key plaintext consent dialogs now use queued
   presentation with visible not-saved states (translation keys

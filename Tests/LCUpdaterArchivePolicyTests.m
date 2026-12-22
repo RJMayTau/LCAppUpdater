@@ -1746,8 +1746,10 @@ int main(void) {
     // malformed entries drop, next expiry is the earliest
     // future one, expired detection is exact.
     {
-        NSDictionary<NSString *, NSNumber *> *exempt =
-            LCUpdaterArchiveExemptionsByPath(@{
+        // Malformed non-NSNumber key injected through an
+        // untyped mutable dictionary, as persisted data
+        // would arrive; a typed literal cannot express it.
+        NSMutableDictionary *pathsByReason = [@{
             @(LCUpdaterArchiveExemptionBackup):
                 [NSSet setWithObjects:@"/a.ipa", @"/b.ipa", nil],
             @(LCUpdaterArchiveExemptionConfirm):
@@ -1756,8 +1758,10 @@ int main(void) {
                 [NSSet setWithObjects:@"/c.ipa", @"", nil],
             @(LCUpdaterArchiveExemptionNone):
                 [NSSet setWithObject:@"/d.ipa"],
-            @"junk": [NSSet setWithObject:@"/e.ipa"],
-        });
+        } mutableCopy];
+        pathsByReason[@"junk"] = [NSSet setWithObject:@"/e.ipa"];
+        NSDictionary<NSString *, NSNumber *> *exempt =
+            LCUpdaterArchiveExemptionsByPath(pathsByReason);
         NSDate *now = [NSDate dateWithTimeIntervalSince1970:100000];
         failures += LCExpect(
             exempt[@"/a.ipa"].unsignedIntegerValue ==
