@@ -12,6 +12,7 @@
 #import "LCUpdaterLocalization.h"
 #import "LCUpdaterLog.h"
 #import "LCUpdaterModel.h"
+#import "LCUpdaterRangeDownloadPolicy.h"
 #import "LCUpdaterRollbackPolicy.h"
 #import "LCUpdaterService.h"
 
