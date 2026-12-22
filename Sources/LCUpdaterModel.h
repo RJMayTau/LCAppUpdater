@@ -3,6 +3,7 @@
 
 #import <Foundation/Foundation.h>
 #import <UIKit/UIKit.h>
+#import "LCUpdaterSafeValuePolicy.h"
 #import "LCUpdaterTargetPolicy.h"
 
 NS_ASSUME_NONNULL_BEGIN
@@ -25,28 +26,8 @@ FOUNDATION_EXPORT NSString * const LCUpdaterJSONCacheDirectoryName;  // AltStore
 extern "C" {
 #endif
 
-NSString * _Nullable LCSafeString(id _Nullable value);
-NSArray * _Nullable LCSafeArray(id _Nullable value);
-NSDictionary * _Nullable LCSafeDictionary(id _Nullable value);
-NSNumber * _Nullable LCSafeNumber(id _Nullable value);
-/// A04 type whitelist: only NSNumber/NSString carry a boolean.
-/// Any other class (NSArray/NSDictionary/NSNull/custom objects that
-/// happen to respond to boolValue) yields `fallback` — malformed
-/// draft/prerelease/succeeded flags must never read as a plain NO
-/// when the caller needs the safe-side value.
-BOOL LCSafeBool(id _Nullable value, BOOL fallback);
-NSDate * _Nullable LCSafeDate(id _Nullable value);
-NSURL * _Nullable LCSafeURL(id _Nullable value, NSURL * _Nullable baseURL);
 NSString *LCSHA256Hex(NSString *string);
 NSString *LCSHA256HexOfData(NSData *data);
-
-/// Bundle ID with surrounding whitespace removed (nil stays nil,
-/// whitespace-only becomes @""). Sources and stored records pad
-/// bundle IDs in the wild; every grouping/matching path compares
-/// the trimmed form so a padded ID neither merges distinct apps
-/// under a whitespace key nor fails to match its installed app.
-/// Model bundleIdentifier setters apply this on assignment.
-NSString * _Nullable LCTrimmedBundleIdentifier(NSString * _Nullable bundleIdentifier);
 
 /// Semantic-ish comparison: strips a leading "v", compares numeric components
 /// (so 1.10.2 > 1.2.9), then an optional pre-release suffix (1.2.3-beta < 1.2.3),

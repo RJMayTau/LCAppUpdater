@@ -542,6 +542,13 @@ NSString *LCUpdaterPluginUpdateIdentifier(
 NSString *LCUpdaterCanonicalizedNotificationIdentifier(
     NSString *identifier);
 
+/// Newest `limit` identifiers (tail), order preserved: the
+/// 500-entry eviction for the stored notified-identifier sets.
+/// nil input or a zero limit yields @[]; at or under the limit
+/// the input is returned as-is.
+NSArray<NSString *> *LCUpdaterIdentifiersCappedToLimit(
+    NSArray<NSString *> * _Nullable identifiers, NSUInteger limit);
+
 /// Candidates that should post a priority notification now:
 /// followed, not the self plugin, downloadable, identity not
 /// already in `notifiedIdentifiers` (legacy unescaped/padded

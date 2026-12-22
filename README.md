@@ -341,6 +341,8 @@ sh Build/build.sh        # output: dist/LCAppUpdater.dylib
 sh Tests/run_tests.sh    # unit tests
 ```
 
+`make build` and `make test` are equivalent shortcuts for the two commands above.
+
 The built dylib is unsigned; sign it with your LiveContainer certificate
 after importing (see Install).
 

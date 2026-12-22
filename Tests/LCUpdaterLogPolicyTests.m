@@ -48,6 +48,36 @@ int main(void) {
         CHECK([LCUpdaterLogRedactedLine(@"version 1.5.25", nil, nil)
                   isEqualToString:@"version 1.5.25"],
               @"plain line untouched");
+        // Trimming: fits / exact fit keep everything.
+        NSData *log = [@"aaaa\nbbbb\ncccc\ndddd\n"
+            dataUsingEncoding:NSUTF8StringEncoding];
+        CHECK([LCUpdaterLogDataAfterTrimming(log, 5, 25) isEqualToData:log],
+              @"trim exact fit kept");
+        CHECK([LCUpdaterLogDataAfterTrimming(log, 4, 25) isEqualToData:log],
+              @"trim under limit kept");
+        // Over the limit: oldest half dropped at a line boundary.
+        CHECK([[NSString alloc] initWithData:
+                  LCUpdaterLogDataAfterTrimming(log, 10, 25)
+                                     encoding:NSUTF8StringEncoding]
+                  .length == 5,
+              @"trim over limit drops oldest half");
+        CHECK([[[NSString alloc] initWithData:
+                  LCUpdaterLogDataAfterTrimming(log, 10, 25)
+                                     encoding:NSUTF8StringEncoding]
+                  isEqualToString:@"dddd\n"],
+              @"trim keeps newest lines");
+        // No newline past the midpoint: everything dropped.
+        NSData *oneLine = [@"abcdefghij"
+            dataUsingEncoding:NSUTF8StringEncoding];
+        CHECK(LCUpdaterLogDataAfterTrimming(oneLine, 5, 10).length == 0,
+              @"trim single line dropped");
+        NSData *earlyNewline = [@"ab\ncdefghij"
+            dataUsingEncoding:NSUTF8StringEncoding];
+        CHECK(LCUpdaterLogDataAfterTrimming(earlyNewline, 5, 12).length == 0,
+              @"trim newline before midpoint dropped");
+        // nil existing behaves as empty.
+        CHECK(LCUpdaterLogDataAfterTrimming(nil, 5, 25).length == 0,
+              @"trim nil existing empty");
         if (failures) {
             NSLog(@"%d failures", failures);
             return 1;

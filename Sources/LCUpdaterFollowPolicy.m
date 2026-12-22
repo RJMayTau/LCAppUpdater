@@ -1498,3 +1498,15 @@ NSArray<NSString *> *LCUpdaterOrdinarySeenIdentifiersAfterPriorityNotify(
             priorityOrdinaryIdentifiers)];
     return [seen.allObjects sortedArrayUsingSelector:@selector(compare:)];
 }
+
+NSArray<NSString *> *LCUpdaterIdentifiersCappedToLimit(
+    NSArray<NSString *> *identifiers, NSUInteger limit) {
+    if (!identifiers.count || limit == 0) {
+        return @[];
+    }
+    if (identifiers.count <= limit) {
+        return identifiers;
+    }
+    return [identifiers subarrayWithRange:
+        NSMakeRange(identifiers.count - limit, limit)];
+}

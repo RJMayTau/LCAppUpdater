@@ -78,3 +78,6 @@ run_test LCUpdaterBackgroundDownloadPolicy "" Sources/LCUpdaterBackgroundDownloa
 run_test LCUpdaterTweakConflictPolicy "" Sources/LCUpdaterTweakConflictPolicy.m Tests/LCUpdaterTweakConflictPolicyTests.m
 run_test LCUpdaterSwipeSwitchPolicy "" Sources/LCUpdaterSwipeSwitchPolicy.m Tests/LCUpdaterSwipeSwitchPolicyTests.m
 run_test LCUpdaterLogPolicy "" Sources/LCUpdaterLogPolicy.m Tests/LCUpdaterLogPolicyTests.m
+run_test LCUpdaterSafeValuePolicy "" Sources/LCUpdaterSafeValuePolicy.m Tests/LCUpdaterSafeValuePolicyTests.m
+run_test LCUpdaterSelfUpdatePolicy "" Sources/LCUpdaterSafeValuePolicy.m Sources/LCUpdaterVersionOrder.m Sources/LCUpdaterSelfUpdatePolicy.m Tests/LCUpdaterSelfUpdatePolicyTests.m
+run_test LCUpdaterTokenPolicy "" Sources/LCUpdaterTokenPolicy.m Tests/LCUpdaterTokenPolicyTests.m

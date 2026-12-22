@@ -53,16 +53,10 @@ void LCUpdaterLog(NSString *format, ...) {
         if (!url) {
             return;
         }
-        NSData *existing = [NSData dataWithContentsOfURL:url];
-        if (existing.length + [line lengthOfBytesUsingEncoding:NSUTF8StringEncoding] > LCUpdaterLogMaxBytes) {
-            // Drop the oldest half (cut at a line boundary) instead of
-            // deleting the whole log.
-            NSString *text = [[NSString alloc] initWithData:existing encoding:NSUTF8StringEncoding] ?: @"";
-            NSUInteger half = text.length / 2;
-            NSRange newline = [text rangeOfString:@"\n" options:0 range:NSMakeRange(half, text.length - half)];
-            NSString *kept = newline.location != NSNotFound ? [text substringFromIndex:newline.location + 1] : @"";
-            existing = [kept dataUsingEncoding:NSUTF8StringEncoding];
-        }
+        NSData *existing = LCUpdaterLogDataAfterTrimming(
+            [NSData dataWithContentsOfURL:url],
+            [line lengthOfBytesUsingEncoding:NSUTF8StringEncoding],
+            LCUpdaterLogMaxBytes);
         NSMutableData *combined = [NSMutableData dataWithData:existing ?: [NSData data]];
         [combined appendData:[line dataUsingEncoding:NSUTF8StringEncoding]];
         [combined writeToURL:url atomically:YES];

@@ -40,6 +40,13 @@ Chinese, kept in the language they were originally written in.
   instead of after landing in RAM/disk; ConfirmInstall and
   icon-loader parameters that legitimately receive nil are
   marked _Nullable.
+  Second-round review follow-up (same beta.32): log redaction
+  regexes are compiled once via dispatch_once instead of per
+  log line; pure-logic extractions for host tests
+  (SafeValue parsing out of Model, self-update
+  newer/tag/digest decisions, token consent gate, log
+  trimming, notified-identifier 500-entry eviction) with new
+  unit tests; README documents the make shortcuts.
 - **1.5.25-beta.32**：CI 修复。补齐 LCUpdaterCore.h
   （SEL 出参）与 LCUpdaterUIInternal.h（整文件包
   NS_ASSUME_NONNULL，与其他头文件一致，真实可为 nil 的
@@ -65,7 +72,12 @@ Chinese, kept in the language they were originally written in.
   size / 32 MB Mach-O 上限、资产 272 MB 上限），不再
   全量进内存/落盘后才查；ConfirmInstall 与图标加载
   合法传 nil 的参数标 _Nullable。
-
+  第二轮复审后续（同 beta.32）：日志脱敏正则改为
+  dispatch_once 预编译，不再每行重编译；抽纯逻辑供
+  host 测试（SafeValue 解析自 Model 迁出、自更新
+  newer/tag/digest 判定、token 同意门控、日志 trimming、
+  已通知标识 500 条淘汰）并新增单元测试；README
+  补充 make 快捷命令说明。
 - **1.5.25-beta.31** — EN: CI fix. The translation cache
   loader now receives its order out-parameter through a local
   temporary instead of the static mirror variable, clearing

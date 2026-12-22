@@ -2,21 +2,13 @@
 // Copyright (c) 2026 LCAppUpdater contributors. MIT License.
 
 #import "LCUpdaterTokenStore.h"
+#import "LCUpdaterTokenPolicy.h"
 #import "LCUpdaterLog.h"
 #import "LCUpdaterModel.h"
 #import <Security/Security.h>
 
 static NSString * const kKeychainService = @"LCAppUpdater";
 static NSString * const kKeychainAccount = @"GitHubToken";
-
-static NSString *LCTokenTrimmed(NSString *value) {
-    if (![value isKindOfClass:[NSString class]]) {
-        return nil;
-    }
-    NSString *trimmed = [value stringByTrimmingCharactersInSet:
-        [NSCharacterSet whitespaceAndNewlineCharacterSet]];
-    return trimmed.length ? trimmed : nil;
-}
 
 static NSMutableDictionary *LCKeychainQuery(void) {
     return [@{
@@ -49,7 +41,7 @@ static NSString *LCKeychainReadToken(OSStatus *outStatus) {
     if (![data isKindOfClass:[NSData class]]) {
         return nil;
     }
-    return LCTokenTrimmed([[NSString alloc] initWithData:data
+    return LCUpdaterTokenTrimmedValue([[NSString alloc] initWithData:data
                                                  encoding:NSUTF8StringEncoding]);
 }
 
@@ -113,7 +105,7 @@ NSString *LCUpdaterGitHubTokenRead(void) {
         }
         NSUserDefaults *defaults = [NSUserDefaults standardUserDefaults];
         id legacyRaw = [defaults objectForKey:LCUpdaterGitHubTokenDefaultsKey];
-        NSString *legacy = LCTokenTrimmed(
+        NSString *legacy = LCUpdaterTokenTrimmedValue(
             [legacyRaw isKindOfClass:[NSString class]] ? legacyRaw : nil);
         // An empty/whitespace defaults value is a clear tombstone:
         // the user removed the token but the Keychain delete failed.
@@ -191,7 +183,7 @@ NSString *LCUpdaterGitHubTokenRead(void) {
 
 LCUpdaterTokenWriteResult LCUpdaterGitHubTokenWrite(NSString *token,
                                                    BOOL allowPlaintext) {
-    NSString *trimmed = LCTokenTrimmed(token);
+    NSString *trimmed = LCUpdaterTokenTrimmedValue(token);
     NSString *logLine = nil;
     LCUpdaterTokenWriteResult result = LCUpdaterTokenWriteKeychain;
     @synchronized (LCTokenLock()) {
@@ -212,13 +204,16 @@ LCUpdaterTokenWriteResult LCUpdaterGitHubTokenWrite(NSString *token,
             }
         } else {
             OSStatus status = errSecSuccess;
-            if (LCKeychainWriteToken(trimmed, &status)) {
+            LCUpdaterTokenWriteAction action = LCUpdaterTokenWriteDecision(
+                LCKeychainWriteToken(trimmed, &status), allowPlaintext);
+            if (action == LCUpdaterTokenWriteActionKeychain) {
                 [defaults removeObjectForKey:LCUpdaterGitHubTokenDefaultsKey];
                 gCachedToken = [trimmed copy];
                 gCacheLoaded = YES;
                 gCacheRetryable = NO;
                 gLoggedTransientFailure = NO;
-            } else if (allowPlaintext) {
+            } else if (action ==
+                       LCUpdaterTokenWriteActionPlaintextConsented) {
                 // Explicitly consented plaintext fallback. A stale
                 // Keychain copy may remain; the differing defaults
                 // copy wins on the next read (see above).
@@ -261,7 +256,7 @@ NSArray<NSString *> *LCUpdaterGitHubTokenAllStoredCopies(void) {
         }
         id legacyRaw = [[NSUserDefaults standardUserDefaults]
             objectForKey:LCUpdaterGitHubTokenDefaultsKey];
-        NSString *legacy = LCTokenTrimmed(
+        NSString *legacy = LCUpdaterTokenTrimmedValue(
             [legacyRaw isKindOfClass:[NSString class]] ? legacyRaw : nil);
         if (legacy.length) {
             [copies addObject:legacy];
@@ -284,7 +279,7 @@ BOOL LCUpdaterGitHubTokenStoredInFallback(void) {
     @synchronized (LCTokenLock()) {
         id raw = [[NSUserDefaults standardUserDefaults]
             objectForKey:LCUpdaterGitHubTokenDefaultsKey];
-        return LCTokenTrimmed(
+        return LCUpdaterTokenTrimmedValue(
             [raw isKindOfClass:[NSString class]] ? raw : nil) != nil;
     }
 }

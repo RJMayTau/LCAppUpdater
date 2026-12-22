@@ -276,6 +276,8 @@ sh Build/build.sh        # 产物：dist/LCAppUpdater.dylib
 sh Tests/run_tests.sh    # 运行单元测试
 ```
 
+`make build` 与 `make test` 是上面两条命令的等价快捷方式。
+
 生成的 dylib 未签名，导入 LiveContainer 后需用 LC 证书签名（见「安装」）。
 
 ## 更新日志

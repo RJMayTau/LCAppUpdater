@@ -1575,6 +1575,33 @@ int main(void) {
         CHECK((!LCUpdaterFollowBindingIdentityUsable(YES, YES)),
               "binding ignored when installed and listed");
 
+        // 500-entry notified-identifier eviction (tail kept).
+        CHECK(LCUpdaterIdentifiersCappedToLimit(nil, 500).count == 0,
+              "cap nil empty");
+        CHECK(LCUpdaterIdentifiersCappedToLimit(@[], 500).count == 0,
+              "cap empty stays empty");
+        CHECK(([LCUpdaterIdentifiersCappedToLimit(@[@"a", @"b"], 500)
+                  isEqualToArray:@[@"a", @"b"]]),
+              "cap under limit unchanged");
+        CHECK(([LCUpdaterIdentifiersCappedToLimit(@[@"a", @"b"], 2)
+                  isEqualToArray:@[@"a", @"b"]]),
+              "cap exact limit unchanged");
+        CHECK(([LCUpdaterIdentifiersCappedToLimit(@[@"a", @"b", @"c"], 2)
+                  isEqualToArray:@[@"b", @"c"]]),
+              "cap over limit keeps newest");
+        CHECK(LCUpdaterIdentifiersCappedToLimit(@[@"a"], 0).count == 0,
+              "cap zero limit empty");
+        NSMutableArray<NSString *> *many = [NSMutableArray array];
+        for (NSInteger i = 0; i < 501; i++) {
+            [many addObject:[NSString stringWithFormat:@"id%ld", (long)i]];
+        }
+        NSArray<NSString *> *capped =
+            LCUpdaterIdentifiersCappedToLimit(many, 500);
+        CHECK(capped.count == 500 &&
+                  [capped.firstObject isEqualToString:@"id1"] &&
+                  [capped.lastObject isEqualToString:@"id500"],
+              "cap 501 to newest 500");
+
         if (failures) {
             NSLog(@"%d follow policy test(s) failed", failures);
             return 1;

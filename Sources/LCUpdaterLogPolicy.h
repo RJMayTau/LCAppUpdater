@@ -12,4 +12,12 @@ NSString *LCUpdaterLogRedactedLine(NSString * _Nullable line,
                                    NSString * _Nullable token,
                                    NSString * _Nullable homePath);
 
+/// Existing log bytes to keep before appending a line of
+/// `incomingBytes`: unchanged while the total fits `maxBytes`,
+/// otherwise the oldest half is dropped at a line boundary
+/// (empty when no newline exists past the midpoint).
+NSData *LCUpdaterLogDataAfterTrimming(NSData * _Nullable existing,
+                                      NSUInteger incomingBytes,
+                                      NSUInteger maxBytes);
+
 NS_ASSUME_NONNULL_END

@@ -2,6 +2,7 @@
 // Copyright (c) 2026 LCAppUpdater contributors. MIT License.
 
 #import "LCUpdaterSelfUpdate.h"
+#import "LCUpdaterSelfUpdatePolicy.h"
 #import "LCUpdaterAutoCheckPolicy.h"
 #import "LCUpdaterCore.h"
 #import "LCUpdaterLocalization.h"
@@ -29,28 +30,6 @@ NSString * const LCUpdaterBetaChannelDefaultsKey = @"LCAppUpdaterBetaChannel";
 BOOL LCUpdaterBetaChannelEnabled(void) {
     return [[NSUserDefaults standardUserDefaults]
         boolForKey:LCUpdaterBetaChannelDefaultsKey];
-}
-
-/// Newer-than-installed for the plugin itself, with an explicit
-/// same-version guard: beta.8 device logs claimed "newer
-/// version" at the installed version, so equality (any
-/// spelling: v-prefix, beta8 vs beta.8) is never newer,
-/// whatever path produced the candidate version.
-static BOOL LCUpdaterSelfUpdateIsNewer(NSString *installedVersion,
-                                       NSString *candidateVersion) {
-    if (!candidateVersion.length) {
-        return NO;
-    }
-    if (!installedVersion.length) {
-        return YES; // unknown installed: latest counts as available
-    }
-    if (LCUpdaterVersionCompare(installedVersion, nil,
-                                candidateVersion, nil) ==
-        NSOrderedSame) {
-        return NO;
-    }
-    return LCVersionIsOlder(installedVersion, nil,
-                            candidateVersion, nil);
 }
 
 typedef id (*LCIdImp)(id, SEL);
@@ -277,14 +256,6 @@ static NSString *LCUpdaterSHA256HexOfFile(NSString *path) {
     return hex;
 }
 
-/// YES for exactly 64 hex characters (a GitHub asset digest).
-static BOOL LCUpdaterIsSHA256Hex(NSString *value) {
-    if (value.length != 64) return NO;
-    return [value rangeOfCharacterFromSet:
-        [[NSCharacterSet characterSetWithCharactersInString:
-            @"0123456789abcdefABCDEF"] invertedSet]].location == NSNotFound;
-}
-
 static NSError *LCUpdateError(NSString *message) {
     return [NSError errorWithDomain:@"LCAppUpdater.SelfUpdate" code:1 userInfo:@{NSLocalizedDescriptionKey: message ?: LCLocalized(@"Update Failed")}];
 }
@@ -358,14 +329,6 @@ static NSString *LCNormalizeRepo(NSString *input) {
         return [NSString stringWithFormat:@"%@/%@", parts[0], parts[1]];
     }
     return LCUpdaterSelfUpdateDefaultRepo;
-}
-
-static NSString *LCStripTag(NSString *tag) {
-    NSString *text = LCSafeString(tag);
-    if ([text hasPrefix:@"v"] || [text hasPrefix:@"V"]) {
-        return [text substringFromIndex:1];
-    }
-    return text ?: @"";
 }
 
 @interface LCUpdaterSelfUpdate ()
@@ -502,7 +465,7 @@ static NSString *LCStripTag(NSString *tag) {
         isKindOfClass:[NSString class]] ? stored[@"assetSHA256"] : nil;
     // Recompute against the now-installed version: the plugin may
     // have been updated since the result was persisted.
-    info.isNewer = LCUpdaterSelfUpdateIsNewer(self.installedVersion,
+    info.isNewer = LCUpdaterSelfUpdateVersionIsNewer(self.installedVersion,
                                               version);
     _latestInfo = info;
     _latestInfoBetaChannel = _lastCheckBetaChannel;
@@ -753,7 +716,7 @@ static NSArray<NSDictionary *> *LCUpdaterDylibAssetsInReleaseJSON(NSDictionary *
     }
     LCUpdaterSelfUpdateInfo *info = [[LCUpdaterSelfUpdateInfo alloc] init];
     info.tagName = tag;
-    info.version = LCStripTag(tag);
+    info.version = LCUpdaterSelfUpdateVersionFromTag(tag);
     info.notes = LCSafeString(json[@"body"]);
     info.browserDownloadURL = LCSafeURL(chosen[@"browser_download_url"], nil);
     info.apiAssetURL = LCSafeURL(chosen[@"url"], nil);
@@ -762,13 +725,10 @@ static NSArray<NSDictionary *> *LCUpdaterDylibAssetsInReleaseJSON(NSDictionary *
     // compares it with the recorded payload SHA, so a re-tagged identical
     // asset (common when one repo holds several tweaks) is not reported
     // as an update. Absent on older uploads — then nil, version-only.
-    NSString *digest = LCSafeString(chosen[@"digest"]);
-    if ([digest hasPrefix:@"sha256:"]) {
-        info.assetSHA256 = [digest substringFromIndex:@"sha256:".length];
-    }
+    info.assetSHA256 = LCUpdaterAssetSHA256FromDigest(chosen[@"digest"]);
     // An empty installed version means "unknown": the latest Release counts
     // as available and the UI says so instead of claiming an upgrade.
-    info.isNewer = LCUpdaterSelfUpdateIsNewer(installedVersion,
+    info.isNewer = LCUpdaterSelfUpdateVersionIsNewer(installedVersion,
                                               info.version);
     info.isPrerelease =
         LCSafeBool(json[@"prerelease"], json[@"prerelease"] != nil);
@@ -1152,16 +1112,13 @@ static NSArray<NSDictionary *> *LCUpdaterDylibAssetsInReleaseJSON(NSDictionary *
     }
     LCUpdaterSelfUpdateInfo *info = [[LCUpdaterSelfUpdateInfo alloc] init];
     info.tagName = tag;
-    info.version = LCStripTag(tag);
+    info.version = LCUpdaterSelfUpdateVersionFromTag(tag);
     info.notes = LCSafeString(release[@"body"]);
     info.browserDownloadURL = LCSafeURL(asset[@"browser_download_url"], nil);
     info.apiAssetURL = LCSafeURL(asset[@"url"], nil);
     info.size = LCSafeNumber(asset[@"size"]);
-    NSString *digest = LCSafeString(asset[@"digest"]);
-    if ([digest hasPrefix:@"sha256:"]) {
-        info.assetSHA256 = [digest substringFromIndex:@"sha256:".length];
-    }
-    info.isNewer = LCUpdaterSelfUpdateIsNewer(installedVersion,
+    info.assetSHA256 = LCUpdaterAssetSHA256FromDigest(asset[@"digest"]);
+    info.isNewer = LCUpdaterSelfUpdateVersionIsNewer(installedVersion,
                                               info.version);
     info.isPrerelease = selection.isPrerelease;
     return info;
@@ -1521,7 +1478,7 @@ static NSArray<NSDictionary *> *LCUpdaterDylibAssetsInReleaseJSON(NSDictionary *
     // code, so an offer without a well-formed GitHub asset digest
     // is never installed (previously the check was skipped when
     // the digest was absent).
-    if (!LCUpdaterIsSHA256Hex(info.assetSHA256)) {
+    if (!LCUpdaterIsSHA256HexString(info.assetSHA256)) {
         done(NO, LCLocalized(@"The GitHub Release does not provide a SHA-256 digest for this update, so it cannot be verified. Replacement was cancelled."), NO);
         return;
     }
