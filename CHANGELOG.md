@@ -8,6 +8,13 @@ Chinese, kept in the language they were originally written in.
 
 ## 1.5.25-beta.36
 
+- **1.5.25-beta.36** — EN: Fix a crash when description
+  translation landed on the Versions page (Description
+  section growing 1 to 2 rows against the table's cached
+  count); the page now reloads fully, like Installed.
+- **1.5.25-beta.36**：修复 Versions 页描述翻译完成时
+  的崩溃（Description 区行数 1 变 2 与表内缓存计数不
+  一致）；改为整表刷新，与 Installed 页一致。
 - **1.5.25-beta.36** — EN: Cleanup release since beta.35.
   About 3,200 lines of dead code removed (old entry modes,
   tab injection, snapshot backdrop); two further full

@@ -724,14 +724,12 @@ typedef NS_ENUM(NSInteger, LCUpdaterVersionsSectionKind) {
             return;
         }
         [controller reloadAppHeader];
-        if ([controller hasAppDescription]) {
-            NSInteger section = [controller versionsSectionIndex] + 1;
-            if (section < [controller numberOfSectionsInTableView:controller.tableView]) {
-                [controller.tableView reloadSections:
-                    [NSIndexSet indexSetWithIndex:(NSUInteger)section]
-                    withRowAnimation:UITableViewRowAnimationAutomatic];
-            }
-        }
+        // reloadData, not reloadSections: translation landing
+        // flips showsToggle, so the Description section grows
+        // 1 -> 2 rows; a section reload against the table's
+        // cached count crashed on device (row-count mismatch).
+        // The Installed manage page already reloads fully here.
+        [controller.tableView reloadData];
     }];
 }
 - (void)reloadAppHeader {
@@ -897,9 +895,9 @@ typedef NS_ENUM(NSInteger, LCUpdaterVersionsSectionKind) {
 }
 - (void)showAllVersionsTapped {
     _showAllVersions = YES;
-    [self.tableView reloadSections:
-        [NSIndexSet indexSetWithIndex:(NSUInteger)[self versionsSectionIndex]]
-                  withRowAnimation:UITableViewRowAnimationAutomatic];
+    // Row count changes here too; reloadData avoids the same
+    // cached-count mismatch as the translation reload above.
+    [self.tableView reloadData];
 }
 - (LCUpdaterVersionsSectionKind)sectionKindAtIndex:(NSInteger)section {
     NSInteger index = section;
