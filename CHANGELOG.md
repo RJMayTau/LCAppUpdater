@@ -8,6 +8,11 @@ Chinese, kept in the language they were originally written in.
 
 ## Unreleased
 
+- **Next** — EN: Saving a direct/.deb tweak source over
+  plain HTTP now shows a warning (tampering in transit)
+  with Save Anyway / Cancel; it is never blocked (LAN and
+  self-hosted sources stay usable).
+
 - **Next** — EN: Structural debt batch 5. Archive prune /
   delete / storage cleanup split from LCUpdaterAppDownloads.m
   into LCUpdaterAppDownloadsPrune.m (category, 1,017 lines)

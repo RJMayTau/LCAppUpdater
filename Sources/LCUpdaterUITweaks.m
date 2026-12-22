@@ -3826,6 +3826,9 @@ static UIView *LCMakeTweakSummaryHeader(CGFloat width,
     // onDismissed must run exactly once per editor (the import flow chains
     // its restart prompt behind it).
     BOOL _didNotifyDismissed;
+    // http tweak source: warn once per editor, never block
+    // (Hui 2026-12-22, option c warn-only).
+    BOOL _httpWarningConfirmed;
 }
 - (void)dealloc { _cancelled = YES; self.onDismissed = nil; [[NSNotificationCenter defaultCenter] removeObserver:self]; }
 - (instancetype)initWithItem:(LCUpdaterTweakItem *)item
@@ -4061,6 +4064,34 @@ static UIView *LCMakeTweakSummaryHeader(CGFloat width,
         }
         source.kind = _kindIndex == 1 ? @"direct" : @"deb";
         source.urlString = url.absoluteString;
+        if (!_httpWarningConfirmed &&
+            [url.scheme.lowercaseString isEqualToString:@"http"]) {
+            // Warn only: plain http can be tampered with in
+            // transit, but LAN/self-hosted sources are a
+            // legitimate use, so saving stays available.
+            UIAlertController *alert = [UIAlertController
+                alertControllerWithTitle:LCLocalized(@"Insecure HTTP Source")
+                                 message:LCLocalized(@"This source uses plain HTTP, so the download can be modified in transit. Save it anyway?")
+                          preferredStyle:UIAlertControllerStyleAlert];
+            __weak __typeof(self) weakSelf = self;
+            [alert addAction:[UIAlertAction
+                actionWithTitle:LCLocalized(@"Cancel")
+                          style:UIAlertActionStyleCancel
+                        handler:nil]];
+            [alert addAction:[UIAlertAction
+                actionWithTitle:LCLocalized(@"Save Anyway")
+                          style:UIAlertActionStyleDefault
+                        handler:^(__unused UIAlertAction *action) {
+                            LCUpdaterTweakSourceViewController *strongSelf = weakSelf;
+                            if (!strongSelf || strongSelf->_cancelled) {
+                                return;
+                            }
+                            strongSelf->_httpWarningConfirmed = YES;
+                            [strongSelf saveTapped];
+                        }]];
+            LCUpdaterPresentResult(self, alert);
+            return;
+        }
     }
     if (_kindIndex == 0 && !source.assetName.length) {
         // 1.5.11: no asset name — fetch the Release's tweak asset
