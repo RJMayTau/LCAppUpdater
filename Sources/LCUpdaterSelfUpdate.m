@@ -114,16 +114,27 @@ willPerformHTTPRedirection:(__unused NSHTTPURLResponse *)response
 @interface LCUpdaterInstallDownloadDelegate : NSObject <NSURLSessionDownloadDelegate>
 @property (nonatomic, strong) LCUpdaterAuthRedirector *redirector;
 @property (nonatomic, copy) void (^progress)(int64_t received, int64_t expected);
-@property (nonatomic, copy) void (^completion)(NSURL *fileURL, NSHTTPURLResponse *response, NSError *error);
+@property (nonatomic, copy) void (^completion)(NSURL *fileURL, NSHTTPURLResponse *response, NSError *error, BOOL capExceeded);
 @property (nonatomic, strong) NSURL *downloadedFileURL;
 @property (nonatomic, strong) NSError *moveError;
+/// Hard download ceiling (declared asset size, or the Mach-O
+/// cap when undeclared): a server sending more is cancelled
+/// mid-stream instead of filling the disk until the
+/// post-download size check. 0 = no ceiling.
+@property (nonatomic) int64_t maxBytes;
+@property (nonatomic) BOOL capExceeded;
 @end
 @implementation LCUpdaterInstallDownloadDelegate
 - (void)URLSession:(__unused NSURLSession *)session
-      downloadTask:(__unused NSURLSessionDownloadTask *)downloadTask
+      downloadTask:(NSURLSessionDownloadTask *)downloadTask
       didWriteData:(__unused int64_t)bytesWritten
  totalBytesWritten:(int64_t)totalBytesWritten
 totalBytesExpectedToWrite:(int64_t)totalBytesExpectedToWrite {
+    if (self.maxBytes > 0 && totalBytesWritten > self.maxBytes) {
+        self.capExceeded = YES;
+        [downloadTask cancel];
+        return;
+    }
     if (self.progress) {
         void (^block)(int64_t, int64_t) = self.progress;
         dispatch_async(dispatch_get_main_queue(), ^{
@@ -167,8 +178,78 @@ didCompleteWithError:(NSError *)error {
     NSHTTPURLResponse *http = [task.response isKindOfClass:[NSHTTPURLResponse class]] ? (NSHTTPURLResponse *)task.response : nil;
     if (self.completion) {
         self.completion(self.downloadedFileURL, http,
-                        error ?: self.moveError);
+                        error ?: self.moveError, self.capExceeded);
     }
+}
+@end
+
+/// Capped in-memory download for tweak assets (.dylib/.deb):
+/// the old data-task completion handler accumulated the whole
+/// body with no ceiling, so the .deb member cap (256 MB) only
+/// applied after a hostile asset was already fully in RAM.
+/// Accumulate incrementally and cancel past the ceiling:
+/// 256 MB data member + ar/control overhead slack.
+static const int64_t LCUpdaterAssetDownloadMaxBytes =
+    272LL * 1024 * 1024;
+@interface LCUpdaterCappedDataDelegate : NSObject <NSURLSessionDataDelegate>
+@property (nonatomic, strong) LCUpdaterAuthRedirector *redirector;
+@property (nonatomic, strong) NSMutableData *data;
+@property (nonatomic) BOOL capExceeded;
+@property (nonatomic, copy) void (^completion)(NSData *data, NSInteger status, NSError *error);
+@end
+@implementation LCUpdaterCappedDataDelegate
+- (void)URLSession:(__unused NSURLSession *)session
+          dataTask:(NSURLSessionDataTask *)dataTask
+didReceiveResponse:(NSURLResponse *)response
+ completionHandler:(void (^)(NSURLSessionResponseDisposition))completionHandler {
+    if (response.expectedContentLength >
+        LCUpdaterAssetDownloadMaxBytes) {
+        self.capExceeded = YES;
+        completionHandler(NSURLSessionResponseCancel);
+        return;
+    }
+    (void)dataTask;
+    completionHandler(NSURLSessionResponseAllow);
+}
+- (void)URLSession:(__unused NSURLSession *)session
+          dataTask:(NSURLSessionDataTask *)dataTask
+    didReceiveData:(NSData *)data {
+    if ((int64_t)self.data.length + (int64_t)data.length >
+        LCUpdaterAssetDownloadMaxBytes) {
+        self.capExceeded = YES;
+        [dataTask cancel];
+        return;
+    }
+    [self.data appendData:data];
+}
+- (void)URLSession:(NSURLSession *)session
+              task:(NSURLSessionTask *)task
+willPerformHTTPRedirection:(NSHTTPURLResponse *)response
+        newRequest:(NSURLRequest *)request
+ completionHandler:(void (^)(NSURLRequest * _Nullable))completionHandler {
+    if (self.redirector) {
+        [self.redirector URLSession:session task:task willPerformHTTPRedirection:response newRequest:request completionHandler:completionHandler];
+    } else {
+        completionHandler(request);
+    }
+}
+- (void)URLSession:(NSURLSession *)session
+              task:(NSURLSessionTask *)task
+didCompleteWithError:(NSError *)error {
+    // One-shot session: invalidate on every terminal path
+    // (success, failure, cap cancel) so the session ->
+    // delegate -> completion retain cycle always breaks.
+    [session finishTasksAndInvalidate];
+    NSHTTPURLResponse *http = [task.response isKindOfClass:[NSHTTPURLResponse class]] ? (NSHTTPURLResponse *)task.response : nil;
+    if (!self.completion) { return; }
+    if (self.capExceeded) {
+        self.completion(nil, http.statusCode,
+            LCUpdaterStructuredError(@"LCAppUpdater.SelfUpdate", 1,
+                @"The download size does not match the source metadata.",
+                nil));
+        return;
+    }
+    self.completion([self.data copy], http.statusCode, error);
 }
 @end
 
@@ -1027,12 +1108,20 @@ static NSArray<NSDictionary *> *LCUpdaterDylibAssetsInReleaseJSON(NSDictionary *
                      accept:(NSString *)accept
                  completion:(void (^)(NSData *, NSInteger, NSError *))completion {
     NSURLRequest *request = [self requestForURL:url accept:accept];
-    NSURLSessionDataTask *task = [_session dataTaskWithRequest:request completionHandler:^(NSData *data, NSURLResponse *response, NSError *error) {
-        NSHTTPURLResponse *http = [response isKindOfClass:[NSHTTPURLResponse class]] ? (NSHTTPURLResponse *)response : nil;
-        if (completion) {
-            completion(data, http.statusCode, error);
-        }
-    }];
+    // One-shot capped session (same ephemeral config and auth
+    // redirector as _session): tweak assets are bounded while
+    // streaming, not after the whole body lands in RAM. The
+    // delegate invalidates the session on completion.
+    NSURLSessionConfiguration *config = [NSURLSessionConfiguration ephemeralSessionConfiguration];
+    config.timeoutIntervalForRequest = 30;
+    config.HTTPAdditionalHeaders = @{@"User-Agent": [NSString stringWithFormat:@"LCAppUpdater/%@ (LiveContainer; iOS)", LCUpdaterVersion]};
+    LCUpdaterCappedDataDelegate *delegate =
+        [[LCUpdaterCappedDataDelegate alloc] init];
+    delegate.redirector = _redirector;
+    delegate.data = [NSMutableData data];
+    delegate.completion = completion;
+    NSURLSession *session = [NSURLSession sessionWithConfiguration:config delegate:delegate delegateQueue:nil];
+    NSURLSessionDataTask *task = [session dataTaskWithRequest:request];
     [task resume];
 }
 
@@ -1461,10 +1550,16 @@ static NSArray<NSDictionary *> *LCUpdaterDylibAssetsInReleaseJSON(NSDictionary *
     LCUpdaterInstallDownloadDelegate *delegate = [[LCUpdaterInstallDownloadDelegate alloc] init];
     delegate.redirector = _redirector;
     delegate.progress = progress;
+    // Declared size is exact for GitHub assets (enforced again
+    // after download); undeclared falls back to the 32 MB
+    // Mach-O ceiling validation would apply anyway.
+    delegate.maxBytes = info.size.longLongValue > 0
+        ? info.size.longLongValue
+        : 32LL * 1024 * 1024;
     NSURLSession *downloadSession = [NSURLSession sessionWithConfiguration:config delegate:delegate delegateQueue:nil];
     _installSession = downloadSession;
     __weak typeof(self) weakSelf = self;
-    delegate.completion = ^(NSURL *fileURL, NSHTTPURLResponse *http, NSError *error) {
+    delegate.completion = ^(NSURL *fileURL, NSHTTPURLResponse *http, NSError *error, BOOL capExceeded) {
         [downloadSession finishTasksAndInvalidate];
         LCUpdaterSelfUpdate *strongSelf = weakSelf;
         void (^cleanup)(void) = ^{
@@ -1484,6 +1579,10 @@ static NSArray<NSDictionary *> *LCUpdaterDylibAssetsInReleaseJSON(NSDictionary *
         int64_t fileSize = [attrs[NSFileSize] longLongValue];
         if (error || http.statusCode >= 400 || !fileURL || fileSize == 0) {
             cleanup();
+            if (capExceeded) {
+                done(NO, LCLocalized(@"The download size does not match the GitHub Release metadata. Replacement was cancelled."), NO);
+                return;
+            }
             BOOL token = [[LCUpdaterService sharedService] gitHubToken].length > 0;
             NSString *message = LCUpdaterLocalizedErrorMessage(error) ?: [strongSelf messageForStatus:http.statusCode tokenPresent:token];
             done(NO, message, NO);

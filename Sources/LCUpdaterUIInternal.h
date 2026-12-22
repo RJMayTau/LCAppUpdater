@@ -420,14 +420,14 @@ NSSet<NSString *> *LCConfigBackupBoolKeys(void);
 @end
 @interface LCUpdaterIconLoader : NSObject
 + (instancetype)sharedLoader;
-- (void)loadIconURL:(NSURL * _Nonnull)url completion:(void (^ _Nonnull)(UIImage * _Nullable image))completion;
+- (void)loadIconURL:(NSURL * _Nullable)url completion:(void (^ _Nullable)(UIImage * _Nullable image))completion;
 /// Drop in-memory icons (storage page Icon Cache clean; the disk
 /// files are deleted by the page, next display re-fetches).
 - (void)clearMemoryCache;
 @end
 void LCDismissAndInstall(UIViewController * _Nullable from, NSURL *url, NSString *bundleIdentifier, NSString * _Nullable targetVersion, NSString * _Nullable targetBuildVersion);
 NSString * _Nonnull LCUpdaterBackupStatusText(LCUpdaterArchivedIPA * _Nullable backup, BOOL protectedFlag, NSString * _Nullable currentVersion, BOOL * _Nullable outWarning);
-void LCUpdaterConfirmInstall(UIViewController * _Nonnull host, NSString * _Nonnull appName, NSString * _Nonnull fromVersion, NSString * _Nonnull toVersion, LCSourceVersion * _Nullable version, LCUpdaterSourceDisplayIdentity * _Nullable sourceIdentity, NSString * _Nonnull confirmTitle, NSURL * _Nullable iconURL, UIImage * _Nullable iconImage, NSString * _Nullable ipaPath, NSString * _Nullable expectedBundleIdentifier, NSString * _Nullable backupStatus, BOOL backupStatusWarning, NSString * _Nullable declaredVersion, NSString * _Nullable declaredBuild, NSNumber * _Nullable declaredSize, BOOL strictIdentity, NSString * _Nullable installedBuild, void (^ _Nonnull onConfirm)(NSString * _Nullable actualBundleIdentifier), void (^ _Nullable onCancel)(void));
+void LCUpdaterConfirmInstall(UIViewController * _Nonnull host, NSString * _Nullable appName, NSString * _Nullable fromVersion, NSString * _Nullable toVersion, LCSourceVersion * _Nullable version, LCUpdaterSourceDisplayIdentity * _Nullable sourceIdentity, NSString * _Nullable confirmTitle, NSURL * _Nullable iconURL, UIImage * _Nullable iconImage, NSString * _Nullable ipaPath, NSString * _Nullable expectedBundleIdentifier, NSString * _Nullable backupStatus, BOOL backupStatusWarning, NSString * _Nullable declaredVersion, NSString * _Nullable declaredBuild, NSNumber * _Nullable declaredSize, BOOL strictIdentity, NSString * _Nullable installedBuild, void (^ _Nonnull onConfirm)(NSString * _Nullable actualBundleIdentifier), void (^ _Nullable onCancel)(void));
 NSString *LCUpdaterDownloadProgressText(LCUpdaterAppDownload *download);
 NSString *LCUpdaterTruncatedNameList(NSArray<NSString *> *names);
 void LCUpdaterPresentDownloadProgressAttempt(UIViewController *host, LCUpdaterDownloadProgressViewController *card, NSUInteger attempt);

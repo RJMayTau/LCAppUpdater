@@ -5227,6 +5227,7 @@ willPerformHTTPRedirection:(NSHTTPURLResponse *)response
     // above the declared size is not the file we asked for.
     if (totalBytes > LCUpdaterRangeDownloadMaxBytes ||
         (download.expectedBytes > 0 &&
+         download.expectedBytes <= LCUpdaterRangeDownloadMaxBytes / 2 &&
          totalBytes > download.expectedBytes * 2 + 64LL * 1024 * 1024)) {
         LCUpdaterLog(@"Download range total rejected: %@ probed %lld expected %lld",
                      download.appName, totalBytes, download.expectedBytes);
@@ -5932,7 +5933,19 @@ didReceiveResponse:(NSURLResponse *)response
     if (!download.resumeFileName.length) {
         return nil;
     }
-    return [NSData dataWithContentsOfFile:[self resumeFilePathForFileName:download.resumeFileName]];
+    NSString *path =
+        [self resumeFilePathForFileName:download.resumeFileName];
+    // Resume blobs are small plists we wrote ourselves. A
+    // symlinked or oversized leaf is not ours: never load it
+    // into memory or hand it to the session.
+    struct stat resumeStat;
+    if (lstat(path.fileSystemRepresentation, &resumeStat) != 0 ||
+        !S_ISREG(resumeStat.st_mode) ||
+        resumeStat.st_size <= 0 ||
+        resumeStat.st_size > 16 * 1024 * 1024) {
+        return nil;
+    }
+    return [NSData dataWithContentsOfFile:path];
 }
 
 - (void)clearResumeMapEntryForDownload:(LCUpdaterAppDownload *)download {
@@ -6082,10 +6095,20 @@ didReceiveResponse:(NSURLResponse *)response
                 LCUpdaterRangeDownloadPlan(total);
             NSString *partialPath = [self resumeFilePathForFileName:fileName];
             NSDictionary *attrs = [fm attributesOfItemAtPath:partialPath error:nil];
+            // The partial is opened for writing at chunk offsets
+            // on resume; a planted symlink would redirect those
+            // writes outside the resume directory. The file name
+            // is already basename-checked, so reject a symlinked
+            // (or non-regular) leaf itself via lstat.
+            struct stat partialStat;
+            BOOL partialIsRegular =
+                lstat(partialPath.fileSystemRepresentation,
+                      &partialStat) == 0 &&
+                S_ISREG(partialStat.st_mode);
             NSMutableSet<NSNumber *> *completed = [NSMutableSet set];
             BOOL multiValid = plan.count > 0 &&
                 chunkBytes == LCUpdaterRangeDownloadChunkBytes &&
-                completedRaw != nil &&
+                completedRaw != nil && partialIsRegular &&
                 [(NSNumber *)attrs[NSFileSize] longLongValue] == total;
             if (multiValid) {
                 for (id entry in completedRaw) {
@@ -6216,6 +6239,24 @@ totalBytesExpectedToWrite:(int64_t)totalBytesExpectedToWrite {
                 [downloadTask cancel];
                 return;
             }
+        }
+        // Declared-size overshoot: the start precheck and the
+        // unknown-size gate above both trust the declared size,
+        // so a server sending far more than declared could fill
+        // the device up to the absolute ceiling. Mirror the
+        // range path's bound (declared*2 + 64 MB, generous for
+        // rounded encrypted-source sizes). Declared sizes above
+        // half the ceiling are already governed by the ceiling
+        // itself; the comparison stays overflow-free.
+        int64_t declaredBytes = download.expectedSize.longLongValue;
+        if (declaredBytes > 0 &&
+            declaredBytes <= LCUpdaterRangeDownloadMaxBytes / 2 &&
+            totalBytesWritten >
+                declaredBytes * 2 + 64LL * 1024 * 1024) {
+            download.finishError = LCUpdaterDownloadErrorWithKey(
+                @"The download size does not match the source metadata.", nil);
+            [downloadTask cancel];
+            return;
         }
         // Absolute ceiling: an unknown-size download must not be
         // able to fill the device. Same 8 GB bound as range plans.

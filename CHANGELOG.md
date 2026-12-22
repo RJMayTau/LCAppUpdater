@@ -26,7 +26,20 @@ Chinese, kept in the language they were originally written in.
   nil); deprecated scrollIndicatorInsets replaced with
   verticalScrollIndicatorInsets and the Manage button's
   image/title edge insets with UIButtonConfiguration
-  imagePadding.
+  imagePadding. Third-round review follow-up (same
+  beta.32): setTabs select-after now bails off-main / when
+  the entry is off like augmentation does, and a
+  subclass-only selection setter no longer drops re-entrant
+  calls; the free-space gate is overflow-safe against
+  hostile declared sizes near INT64_MAX; single-connection
+  downloads cancel past declared*2 + 64 MB like the range
+  path; restored multi-thread partials and resume blobs
+  reject symlinked/oversized leaves; self-update and tweak
+  asset downloads are size-capped while streaming (declared
+  size / 32 MB Mach-O ceiling, 272 MB asset ceiling)
+  instead of after landing in RAM/disk; ConfirmInstall and
+  icon-loader parameters that legitimately receive nil are
+  marked _Nullable.
 - **1.5.25-beta.32**：CI 修复。补齐 LCUpdaterCore.h
   （SEL 出参）与 LCUpdaterUIInternal.h（整文件包
   NS_ASSUME_NONNULL，与其他头文件一致，真实可为 nil 的
@@ -41,7 +54,17 @@ Chinese, kept in the language they were originally written in.
   参数标 _Nullable（归档安装传 nil）；已弃用的
   scrollIndicatorInsets 换 verticalScrollIndicatorInsets，
   Manage 按钮 image/title edge insets 换
-  UIButtonConfiguration imagePadding。
+  UIButtonConfiguration imagePadding。第三轮复审后续
+  （同 beta.32）：setTabs 后选 tab 与 augment 一致，
+  off-main/入口关闭时直接放行；子类独有 selection
+  setter 重入不再丢调用；磁盘预检对接近 INT64_MAX 的
+  恶意 declared size 溢出安全；单连接下载超过
+  declared*2 + 64 MB 取消，与 range 路径一致；恢复的
+  multi partial 与 resume blob 拒绝 symlink/超大文件；
+  自更新与 tweak 资产下载改为流式限大小（declared
+  size / 32 MB Mach-O 上限、资产 272 MB 上限），不再
+  全量进内存/落盘后才查；ConfirmInstall 与图标加载
+  合法传 nil 的参数标 _Nullable。
 
 - **1.5.25-beta.31** — EN: CI fix. The translation cache
   loader now receives its order out-parameter through a local

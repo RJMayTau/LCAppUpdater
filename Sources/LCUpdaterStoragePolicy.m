@@ -312,6 +312,11 @@ BOOL LCUpdaterFreeSpaceAllowsBytes(int64_t freeBytes, BOOL freeKnown,
     int64_t margin = neededBytes / 16;
     if (margin < 1024 * 1024) { margin = 1024 * 1024; }
     if (margin > 64LL * 1024 * 1024) { margin = 64LL * 1024 * 1024; }
+    // Overflow-safe: a hostile declared size near INT64_MAX
+    // (the declared-size normalizer accepts up to LLONG_MAX)
+    // must fail the gate, not wrap needed+margin negative
+    // and pass it.
+    if (neededBytes > INT64_MAX - margin) { return NO; }
     return freeBytes >= neededBytes + margin;
 }
 

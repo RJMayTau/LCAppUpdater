@@ -404,6 +404,9 @@ int main(void) {
               !LCUpdaterFreeSpaceAllowsBytes(0, YES, 1) &&
               LCUpdaterFreeSpaceAllowsBytes(0, NO, 1000000) &&
               LCUpdaterFreeSpaceAllowsBytes(0, YES, 0) &&
+              !LCUpdaterFreeSpaceAllowsBytes(INT64_MAX, YES, INT64_MAX) &&
+              !LCUpdaterFreeSpaceAllowsBytes(INT64_MAX, YES,
+                                             INT64_MAX - 1024) &&
               LCUpdaterFreeDiskBytesAtPath(nil) == -1 &&
               LCUpdaterFreeDiskBytesAtPath(@"/") >= 0,
               "A05 free-space precheck decision");

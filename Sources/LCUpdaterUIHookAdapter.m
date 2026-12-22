@@ -97,6 +97,17 @@ static NSArray *LCUpdaterAugmentedTabsForSetTabs(id self, NSArray *tabs) {
     }
 }
 static void LCUpdaterSelectAfterSetTabs(id self, NSArray *augmented) {
+    // Same gate as augmentation: the swizzled setters can be
+    // entered off-main (they bail to the original there), and
+    // the select path touches UIKit plus shared UI state, so
+    // it must bail too. While the entry is off (overlay or
+    // disabled) selection is the host's — a stale desire from
+    // before the toggle must not reselect our tab.
+    if (!atomic_load_explicit(&LCUpdaterNativeTabSwizzleActive,
+                              memory_order_relaxed) ||
+        ![NSThread isMainThread]) {
+        return;
+    }
     // Even when augmented is nil: our tab may already be in
     // the incoming list while selection was reset to Apps in
     // the same setTabs: — select checks desire/guard itself.
@@ -170,6 +181,7 @@ static void LCUpdaterRegisterSelectionOrigImp(Class cls, SEL sel, IMP imp) {
     }
 }
 static IMP LCUpdaterResolveSelectionOrigImp(id object, SEL sel, IMP fallback) {
+    IMP firstInProgress = NULL;
     @synchronized ([UITabBarController class]) {
         for (Class cls = [object class]; cls;
              cls = class_getSuperclass(cls)) {
@@ -188,9 +200,18 @@ static IMP LCUpdaterResolveSelectionOrigImp(id object, SEL sel, IMP fallback) {
                 }
             }
             if (!inProgress) { return imp; }
+            if (!firstInProgress) { firstInProgress = imp; }
         }
     }
-    return fallback;
+    // No next IMP to fall through to and no base fallback
+    // (subclass-only setter, e.g. setSelectedTab: before the
+    // base class had it): re-entering the in-progress original
+    // is ordinary recursion semantics, while returning NULL
+    // would silently drop the setter call entirely. The
+    // original cannot be calling super in this configuration
+    // (there is no super implementation to call), so this
+    // cannot recurse through the swizzle.
+    return fallback ?: firstInProgress;
 }
 static void LCUpdaterCallSelectionOrig(id object, SEL sel, IMP imp,
                                        void (^call)(IMP)) {

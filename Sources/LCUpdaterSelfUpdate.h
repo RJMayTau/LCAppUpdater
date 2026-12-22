@@ -67,8 +67,9 @@ BOOL LCUpdaterBetaChannelEnabled(void);
 /// check the header only and missed GitHub's main unauthenticated limit.
 + (BOOL)responseIndicatesGitHubRateLimit:(NSHTTPURLResponse *)response data:(nullable NSData *)data;
 
-/// Raw download through the same session (token + redirect handling) used
-/// for self-update. Completion runs on an arbitrary queue.
+/// Raw tweak-asset download with the same token + redirect handling
+/// as self-update, size-capped while streaming (272 MB ceiling).
+/// Completion runs on an arbitrary queue.
 - (void)downloadDataFromURL:(NSURL *)url
                      accept:(nullable NSString *)accept
                  completion:(void (^)(NSData * _Nullable data, NSInteger status, NSError * _Nullable error))completion;
