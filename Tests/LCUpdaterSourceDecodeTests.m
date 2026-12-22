@@ -11,9 +11,9 @@ static int fails = 0;
 
 typedef struct {
     LCUpdaterSourceDecodeResult result;
-    NSData *out;
-    NSURL *refetch;
-    NSString *error;
+    __unsafe_unretained NSData *out;
+    __unsafe_unretained NSURL *refetch;
+    __unsafe_unretained NSString *error;
 } LCDecodeOutcome;
 
 /// One independent decode: fresh sentinel out-params per call.
