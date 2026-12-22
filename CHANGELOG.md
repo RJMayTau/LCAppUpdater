@@ -8,6 +8,46 @@ Chinese, kept in the language they were originally written in.
 
 ## Unreleased
 
+- **1.5.25-beta.33** — EN: Third-round review follow-up:
+  setTabs select-after now bails off-main / when
+  the entry is off like augmentation does, and a
+  subclass-only selection setter no longer drops re-entrant
+  calls; the free-space gate is overflow-safe against
+  hostile declared sizes near INT64_MAX; single-connection
+  downloads cancel past declared*2 + 64 MB like the range
+  path; restored multi-thread partials and resume blobs
+  reject symlinked/oversized leaves; self-update and tweak
+  asset downloads are size-capped while streaming (declared
+  size / 32 MB Mach-O ceiling, 272 MB asset ceiling)
+  instead of after landing in RAM/disk; ConfirmInstall and
+  icon-loader parameters that legitimately receive nil are
+  marked _Nullable.
+  Second-round review follow-up: log redaction
+  regexes are compiled once via dispatch_once instead of per
+  log line; pure-logic extractions for host tests
+  (SafeValue parsing out of Model, self-update
+  newer/tag/digest decisions, token consent gate, log
+  trimming, notified-identifier 500-entry eviction) with new
+  unit tests; README documents the make shortcuts.
+  Releases now attach the .sha256 sidecar next to the dylib
+  (CI artifact and release assets).
+- **1.5.25-beta.33**：第三轮复审后续：setTabs 后选 tab 与 augment 一致，
+  off-main/入口关闭时直接放行；子类独有 selection
+  setter 重入不再丢调用；磁盘预检对接近 INT64_MAX 的
+  恶意 declared size 溢出安全；单连接下载超过
+  declared*2 + 64 MB 取消，与 range 路径一致；恢复的
+  multi partial 与 resume blob 拒绝 symlink/超大文件；
+  自更新与 tweak 资产下载改为流式限大小（declared
+  size / 32 MB Mach-O 上限、资产 272 MB 上限），不再
+  全量进内存/落盘后才查；ConfirmInstall 与图标加载
+  合法传 nil 的参数标 _Nullable。
+  第二轮复审后续：日志脱敏正则改为
+  dispatch_once 预编译，不再每行重编译；抽纯逻辑供
+  host 测试（SafeValue 解析自 Model 迁出、自更新
+  newer/tag/digest 判定、token 同意门控、日志 trimming、
+  已通知标识 500 条淘汰）并新增单元测试；README
+  补充 make 快捷命令说明。Release 现在随 dylib
+  附带 .sha256 校验文件（CI artifact 与 release 资产）。
 - **1.5.25-beta.32** — EN: CI fix. Nullability annotations
   completed in LCUpdaterCore.h (SEL out-parameter) and
   LCUpdaterUIInternal.h (whole file wrapped in
@@ -26,27 +66,7 @@ Chinese, kept in the language they were originally written in.
   nil); deprecated scrollIndicatorInsets replaced with
   verticalScrollIndicatorInsets and the Manage button's
   image/title edge insets with UIButtonConfiguration
-  imagePadding. Third-round review follow-up (same
-  beta.32): setTabs select-after now bails off-main / when
-  the entry is off like augmentation does, and a
-  subclass-only selection setter no longer drops re-entrant
-  calls; the free-space gate is overflow-safe against
-  hostile declared sizes near INT64_MAX; single-connection
-  downloads cancel past declared*2 + 64 MB like the range
-  path; restored multi-thread partials and resume blobs
-  reject symlinked/oversized leaves; self-update and tweak
-  asset downloads are size-capped while streaming (declared
-  size / 32 MB Mach-O ceiling, 272 MB asset ceiling)
-  instead of after landing in RAM/disk; ConfirmInstall and
-  icon-loader parameters that legitimately receive nil are
-  marked _Nullable.
-  Second-round review follow-up (same beta.32): log redaction
-  regexes are compiled once via dispatch_once instead of per
-  log line; pure-logic extractions for host tests
-  (SafeValue parsing out of Model, self-update
-  newer/tag/digest decisions, token consent gate, log
-  trimming, notified-identifier 500-entry eviction) with new
-  unit tests; README documents the make shortcuts.
+  imagePadding.
 - **1.5.25-beta.32**：CI 修复。补齐 LCUpdaterCore.h
   （SEL 出参）与 LCUpdaterUIInternal.h（整文件包
   NS_ASSUME_NONNULL，与其他头文件一致，真实可为 nil 的
@@ -61,23 +81,7 @@ Chinese, kept in the language they were originally written in.
   参数标 _Nullable（归档安装传 nil）；已弃用的
   scrollIndicatorInsets 换 verticalScrollIndicatorInsets，
   Manage 按钮 image/title edge insets 换
-  UIButtonConfiguration imagePadding。第三轮复审后续
-  （同 beta.32）：setTabs 后选 tab 与 augment 一致，
-  off-main/入口关闭时直接放行；子类独有 selection
-  setter 重入不再丢调用；磁盘预检对接近 INT64_MAX 的
-  恶意 declared size 溢出安全；单连接下载超过
-  declared*2 + 64 MB 取消，与 range 路径一致；恢复的
-  multi partial 与 resume blob 拒绝 symlink/超大文件；
-  自更新与 tweak 资产下载改为流式限大小（declared
-  size / 32 MB Mach-O 上限、资产 272 MB 上限），不再
-  全量进内存/落盘后才查；ConfirmInstall 与图标加载
-  合法传 nil 的参数标 _Nullable。
-  第二轮复审后续（同 beta.32）：日志脱敏正则改为
-  dispatch_once 预编译，不再每行重编译；抽纯逻辑供
-  host 测试（SafeValue 解析自 Model 迁出、自更新
-  newer/tag/digest 判定、token 同意门控、日志 trimming、
-  已通知标识 500 条淘汰）并新增单元测试；README
-  补充 make 快捷命令说明。
+  UIButtonConfiguration imagePadding。
 - **1.5.25-beta.31** — EN: CI fix. The translation cache
   loader now receives its order out-parameter through a local
   temporary instead of the static mirror variable, clearing
