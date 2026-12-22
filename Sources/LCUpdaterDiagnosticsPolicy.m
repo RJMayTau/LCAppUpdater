@@ -44,9 +44,11 @@ static NSString *LCDiagnosticsReplaceWithOptions(
         NSString *text, NSString *pattern, NSString *template,
         NSRegularExpressionOptions options) {
     static NSMutableDictionary<NSString *, NSRegularExpression *> *cache;
+    static NSMutableArray<NSString *> *cacheOrder;
     static dispatch_once_t once;
     dispatch_once(&once, ^{
         cache = [NSMutableDictionary dictionary];
+        cacheOrder = [NSMutableArray array];
     });
     NSString *cacheKey = [NSString stringWithFormat:@"%lu\n%@",
         (unsigned long)options, pattern];
@@ -59,7 +61,14 @@ static NSString *LCDiagnosticsReplaceWithOptions(
                                      options:options
                                        error:nil];
             if (regex) {
+                // B08 FIFO cap (patterns are internal constants,
+                // but the cache must still be bounded).
+                while (cache.count >= 128 && cacheOrder.count) {
+                    [cache removeObjectForKey:cacheOrder.firstObject];
+                    [cacheOrder removeObjectAtIndex:0];
+                }
                 cache[cacheKey] = regex;
+                [cacheOrder addObject:cacheKey];
             }
         }
     }

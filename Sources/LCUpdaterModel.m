@@ -6,7 +6,7 @@
 #import "LCUpdaterVersionOrder.h"
 #import <CommonCrypto/CommonDigest.h>
 
-NSString * const LCUpdaterVersion = @"1.5.25-beta.23";
+NSString * const LCUpdaterVersion = @"1.5.25-beta.24";
 NSString * const LCUpdaterJSONSourceDefaultsKey = @"LCAltStoreSourceURLs";
 NSString * const LCUpdaterGitHubReposDefaultsKey = @"LCAppUpdaterGitHubRepos";
 NSString * const LCUpdaterAppBindingsDefaultsKey = @"LCAppUpdaterAppBindings";
@@ -50,6 +50,14 @@ NSNumber *LCSafeNumber(id value) {
         }
     }
     return nil;
+}
+
+BOOL LCSafeBool(id value, BOOL fallback) {
+    if ([value isKindOfClass:[NSNumber class]] ||
+        [value isKindOfClass:[NSString class]]) {
+        return [value boolValue];
+    }
+    return fallback;
 }
 
 NSDate *LCSafeDate(id value) {

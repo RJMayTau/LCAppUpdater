@@ -94,6 +94,7 @@ BOOL LCUpdaterBetaChannelEnabled(void);
 /// requests for the same repository/token are coalesced.
 /// isNewer is computed against `installedVersion`; an empty installed
 /// version means "unknown — the selected Release is available".
+/// Completion runs on the main queue.
 - (void)fetchLatestReleaseForRepo:(NSString *)repo
                         assetName:(nullable NSString *)assetName
                preferredAssetName:(nullable NSString *)preferredAssetName
@@ -126,16 +127,20 @@ BOOL LCUpdaterBetaChannelEnabled(void);
             needsRestart:(BOOL)needsRestart
               completion:(void (^)(BOOL success, NSString *message, BOOL needsRestart))completion;
 
+/// Completion runs on the main queue (also for throttled/cached
+/// and rate-limited outcomes).
 - (void)checkForUpdateWithCompletion:(void (^)(LCUpdaterSelfUpdateInfo * _Nullable info, NSError * _Nullable error))completion;
 - (void)checkForUpdateForced:(BOOL)force
                   completion:(nullable void (^)(LCUpdaterSelfUpdateInfo * _Nullable info, NSError * _Nullable error))completion;
 
+/// Progress and completion run on the main queue.
 - (void)installLatestWithProgress:(nullable void (^)(int64_t received, int64_t expected))progress
                        completion:(void (^)(BOOL success, NSString *message, BOOL needsRestart))completion;
 
 /// Install exactly this captured offer (the one shown to the user),
 /// without re-reading latestInfo, which a background check may have
-/// replaced while the confirm sheet was up.
+/// replaced while the confirm sheet was up. Progress and
+/// completion run on the main queue.
 - (void)installInfo:(LCUpdaterSelfUpdateInfo *)info
            progress:(nullable void (^)(int64_t received, int64_t expected))progress
          completion:(void (^)(BOOL success, NSString *message, BOOL needsRestart))completion;

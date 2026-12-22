@@ -9,6 +9,7 @@
 #import "LCUpdaterModel.h"
 #import "LCUpdaterReleaseSelection.h"
 #import "LCUpdaterService.h"
+#import "LCUpdaterStoragePolicy.h"
 #import "LCUpdaterTweaks.h"
 #import "LCUpdaterVersionOrder.h"
 #import <objc/message.h>
@@ -387,15 +388,12 @@ static NSString *LCStripTag(NSString *tag) {
 - (void)restorePersistedCheckResult {
     NSDictionary *stored = [[NSUserDefaults standardUserDefaults]
         dictionaryForKey:kLastPluginCheckResultKey];
-    if (![stored[@"succeeded"] respondsToSelector:@selector(boolValue)] ||
-        ![stored[@"succeeded"] boolValue]) {
+    if (!LCSafeBool(stored[@"succeeded"], NO)) {
         return;
     }
     _lastCheckSucceeded = YES;
     _lastCheckBetaChannel =
-        [stored[@"betaChannel"] respondsToSelector:@selector(boolValue)]
-            ? [stored[@"betaChannel"] boolValue]
-            : LCUpdaterBetaChannelEnabled();
+        LCSafeBool(stored[@"betaChannel"], LCUpdaterBetaChannelEnabled());
     NSString *version = [stored[@"version"] isKindOfClass:[NSString class]]
         ? stored[@"version"] : nil;
     if (!version.length) {
@@ -416,9 +414,9 @@ static NSString *LCStripTag(NSString *tag) {
     info.apiAssetURL = api.length ? [NSURL URLWithString:api] : nil;
     info.size = [stored[@"size"] isKindOfClass:[NSNumber class]]
         ? stored[@"size"] : nil;
+    // Malformed stored flag reads as prerelease (safe side).
     info.isPrerelease =
-        [stored[@"isPrerelease"] respondsToSelector:@selector(boolValue)]
-            ? [stored[@"isPrerelease"] boolValue] : NO;
+        LCSafeBool(stored[@"isPrerelease"], stored[@"isPrerelease"] != nil);
     info.assetSHA256 = [stored[@"assetSHA256"]
         isKindOfClass:[NSString class]] ? stored[@"assetSHA256"] : nil;
     // Recompute against the now-installed version: the plugin may
@@ -691,8 +689,8 @@ static NSArray<NSDictionary *> *LCUpdaterDylibAssetsInReleaseJSON(NSDictionary *
     // as available and the UI says so instead of claiming an upgrade.
     info.isNewer = LCUpdaterSelfUpdateIsNewer(installedVersion,
                                               info.version);
-    info.isPrerelease = [json[@"prerelease"] respondsToSelector:@selector(boolValue)]
-        && [json[@"prerelease"] boolValue];
+    info.isPrerelease =
+        LCSafeBool(json[@"prerelease"], json[@"prerelease"] != nil);
     return info;
 }
 
@@ -873,10 +871,10 @@ static NSArray<NSDictionary *> *LCUpdaterDylibAssetsInReleaseJSON(NSDictionary *
                     }
                     LCUpdaterSelfUpdateInfo *found = nil;
                     for (NSDictionary *item in (NSArray *)list) {
-                        if ([item[@"draft"] respondsToSelector:@selector(boolValue)] && [item[@"draft"] boolValue]) {
+                        if (LCSafeBool(item[@"draft"], item[@"draft"] != nil)) {
                             continue;
                         }
-                        if ([item[@"prerelease"] respondsToSelector:@selector(boolValue)] && [item[@"prerelease"] boolValue]) {
+                        if (LCSafeBool(item[@"prerelease"], item[@"prerelease"] != nil)) {
                             continue;
                         }
                         found = [self infoFromReleaseJSON:item assetName:nil preferredAssetName:nil installedVersion:self.installedVersion];
@@ -1152,14 +1150,26 @@ static NSArray<NSDictionary *> *LCUpdaterDylibAssetsInReleaseJSON(NSDictionary *
         }
     }
     [_releasePageCache removeObjectsForKeys:remove];
-    if (_releasePageCache.count <= LCUpdaterReleasePageCacheLimit) {
-        return;
-    }
-    for (NSString *key in _releasePageCache.allKeys) {
-        [_releasePageCache removeObjectForKey:key];
-        if (_releasePageCache.count <= LCUpdaterReleasePageCacheLimit) {
+    // B08: evict oldest-first by store date (FIFO), never by
+    // dictionary enumeration order.
+    while (_releasePageCache.count > LCUpdaterReleasePageCacheLimit) {
+        NSString *oldestKey = nil;
+        NSDate *oldestDate = nil;
+        for (NSString *key in _releasePageCache) {
+            NSDate *stored = _releasePageCache[key][@"date"];
+            if (![stored isKindOfClass:[NSDate class]]) {
+                oldestKey = key;
+                break;
+            }
+            if (!oldestDate || [stored compare:oldestDate] == NSOrderedAscending) {
+                oldestDate = stored;
+                oldestKey = key;
+            }
+        }
+        if (!oldestKey) {
             break;
         }
+        [_releasePageCache removeObjectForKey:oldestKey];
     }
 }
 
@@ -1422,6 +1432,17 @@ static NSArray<NSDictionary *> *LCUpdaterDylibAssetsInReleaseJSON(NSDictionary *
         done(NO, LCLocalized(@"The GitHub Release does not provide a SHA-256 digest for this update, so it cannot be verified. Replacement was cancelled."), NO);
         return;
     }
+    // A05: known asset size must fit before downloading; the
+    // replace step re-checks for backup+temporary copies.
+    if (info.size.longLongValue > 0) {
+        int64_t freeBytes = LCUpdaterFreeDiskBytesAtPath(
+            destination.stringByDeletingLastPathComponent);
+        if (!LCUpdaterFreeSpaceAllowsBytes(freeBytes, freeBytes >= 0,
+                                           info.size.longLongValue)) {
+            done(NO, LCLocalized(@"Not enough free space to install this update."), NO);
+            return;
+        }
+    }
     NSURL *assetURL = info.apiAssetURL ?: info.browserDownloadURL;
     NSString *accept = info.apiAssetURL ? @"application/octet-stream" : @"*/*";
     NSURLRequest *request = [self requestForURL:assetURL accept:accept];
@@ -1613,6 +1634,29 @@ static NSArray<NSDictionary *> *LCUpdaterDylibAssetsInReleaseJSON(NSDictionary *
         }
     };
     NSFileManager *fm = [NSFileManager defaultManager];
+    // A05: replace stages a rollback copy of the current file
+    // plus a temporary copy of the new payload; both must fit
+    // before anything is touched.
+    {
+        NSDictionary *destAttrs =
+            [fm attributesOfItemAtPath:destination error:nil];
+        int64_t destSize = [destAttrs[NSFileSize] longLongValue];
+        int64_t newSize = filePath.length
+            ? [[fm attributesOfItemAtPath:filePath error:nil][NSFileSize]
+                  longLongValue]
+            : (int64_t)binary.length;
+        int64_t needed = destSize + newSize;
+        int64_t freeBytes = LCUpdaterFreeDiskBytesAtPath(
+            destination.stringByDeletingLastPathComponent);
+        if (needed > 0 &&
+            !LCUpdaterFreeSpaceAllowsBytes(freeBytes, freeBytes >= 0,
+                                           needed)) {
+            LCUpdaterLog(@"Replace disk precheck failed: %@ free %lld need %lld",
+                         destination.lastPathComponent, freeBytes, needed);
+            completion(NO, LCLocalized(@"Not enough free space to install this update."), NO);
+            return;
+        }
+    }
     // 1.5.16: keep a persistent backup (last 3 per tweak) before replacing,
     // so a bad update can be rolled back from the Manage page. Best-effort:
     // a backup failure must never block the update — the transient

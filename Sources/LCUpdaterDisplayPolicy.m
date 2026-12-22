@@ -11,10 +11,7 @@ BOOL LCUpdaterNativeTabEnabledFromStoredValue(id stored) {
     return [stored isKindOfClass:[NSNumber class]] && [stored boolValue];
 }
 
-LCUpdaterEntryMode LCUpdaterEntryModeFromStoredValue(
-    id stored, BOOL legacyNativeTab, BOOL legacyReplaceSources) {
-    (void)legacyNativeTab;
-    (void)legacyReplaceSources;
+LCUpdaterEntryMode LCUpdaterEntryModeFromStoredValue(id stored) {
     if ([stored isKindOfClass:[NSString class]] &&
         [stored isEqualToString:@"sourcesOverlayHideTweaks"]) {
         return LCUpdaterEntryModeSourcesOverlayHideTweaks;

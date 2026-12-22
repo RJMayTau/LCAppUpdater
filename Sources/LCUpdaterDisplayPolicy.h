@@ -34,10 +34,11 @@ typedef NS_ENUM(NSInteger, LCUpdaterEntryMode) {
 /// -> SourcesOverlayHideTweaks; everything else
 /// ("sourcesOverlay", legacy "nativeTab"/"replaceSources"/
 /// "floating", unknown, missing) -> SourcesOverlay.
+/// B07: the legacy native/replace booleans are gone — they were
+/// ignored since beta.21 (every legacy value migrates to
+/// Overlay), so callers no longer read or pass them.
 FOUNDATION_EXPORT LCUpdaterEntryMode LCUpdaterEntryModeFromStoredValue(
-    id _Nullable stored,
-    BOOL legacyNativeTab,
-    BOOL legacyReplaceSources);
+    id _Nullable stored);
 
 /// Canonical stored value ("sourcesOverlay" /
 /// "sourcesOverlayHideTweaks"). Legacy and unknown enum

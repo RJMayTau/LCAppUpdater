@@ -41,14 +41,7 @@ void LCUpdaterClearLegacyFloatingButtonPreference(void) {
 LCUpdaterEntryMode LCUpdaterEntryModeGet(void) {
     NSUserDefaults *defaults = [NSUserDefaults standardUserDefaults];
     id stored = [defaults objectForKey:LCUpdaterEntryModeDefaultsKey];
-    BOOL legacyNative = LCUpdaterNativeTabEnabledFromStoredValue(
-        [defaults objectForKey:LCUpdaterNativeTabDefaultsKey]);
-    BOOL legacyReplace =
-        LCUpdaterReplaceSourcesTabEnabledFromStoredValue(
-            [defaults objectForKey:
-                LCUpdaterReplaceSourcesTabDefaultsKey]);
-    LCUpdaterEntryMode mode = LCUpdaterEntryModeFromStoredValue(
-        stored, legacyNative, legacyReplace);
+    LCUpdaterEntryMode mode = LCUpdaterEntryModeFromStoredValue(stored);
     if (![stored isKindOfClass:[NSString class]] ||
         ![stored isEqualToString:
             LCUpdaterEntryModeStoredValue(mode)]) {

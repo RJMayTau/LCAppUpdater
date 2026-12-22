@@ -2,6 +2,7 @@
 // Copyright (c) 2026 LCAppUpdater contributors. MIT License.
 
 #import "LCUpdaterRangeDownloadPolicy.h"
+#import "LCUpdaterPreferenceStorage.h"
 
 NSString * const LCUpdaterMultiThreadDownloadDefaultsKey =
     @"LCAppUpdaterMultiThreadDownload";
@@ -19,8 +20,8 @@ BOOL LCUpdaterMultiThreadEnabledFromStoredValue(id stored) {
 
 BOOL LCUpdaterMultiThreadDownloadEnabled(void) {
     return LCUpdaterMultiThreadEnabledFromStoredValue(
-        [[NSUserDefaults standardUserDefaults]
-            objectForKey:LCUpdaterMultiThreadDownloadDefaultsKey]);
+        LCUpdaterTypedNumber([[NSUserDefaults standardUserDefaults]
+            objectForKey:LCUpdaterMultiThreadDownloadDefaultsKey]));
 }
 
 void LCUpdaterSetMultiThreadDownloadEnabled(BOOL enabled) {

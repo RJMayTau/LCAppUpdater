@@ -19,8 +19,13 @@ static NSDictionary *LCRepoImportSafeDictionary(id value) {
 /// by anyone but the repo owner, so they must not route an import.
 static BOOL LCRepoImportIsRelease(NSDictionary *release) {
     id draft = release[@"draft"];
-    return !([draft respondsToSelector:@selector(boolValue)] &&
-             [draft boolValue]);
+    // A04: NSNumber/NSString only; a present-but-malformed draft
+    // value counts as draft, never as a downloadable release.
+    if ([draft isKindOfClass:[NSNumber class]] ||
+        [draft isKindOfClass:[NSString class]]) {
+        return ![draft boolValue];
+    }
+    return draft == nil;
 }
 
 static BOOL LCRepoImportIsIPAName(NSString *lowercaseName) {
@@ -152,8 +157,9 @@ NSInteger LCUpdaterDebBoundTargetIndex(
                 NSOrderedSame) {
             return (NSInteger)i;
         }
+        // Internal NSNumber array; still whitelist the class.
         BOOL matched = i < nameMatchExists.count &&
-            [nameMatchExists[i] respondsToSelector:@selector(boolValue)] &&
+            [nameMatchExists[i] isKindOfClass:[NSNumber class]] &&
             nameMatchExists[i].boolValue;
         if (!matched) {
             unmatchedIndex = (NSInteger)i;

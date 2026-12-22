@@ -177,7 +177,10 @@ LCUpdaterReleaseSelection * _Nullable LCUpdaterSelectReleaseForDylib(
         selection.releaseJSON = release;
         selection.asset = asset;
         selection.assetName = LCRSString(asset[@"name"]) ?: wanted;
-        selection.prerelease = LCRSBool(release[@"prerelease"]);
+        selection.prerelease = release[@"prerelease"] &&
+            ![release[@"prerelease"] isKindOfClass:[NSNumber class]] &&
+            ![release[@"prerelease"] isKindOfClass:[NSString class]]
+            ? YES : LCRSBool(release[@"prerelease"]);
         NSString *tag = LCRSString(release[@"tag_name"]);
         if (!selection.prerelease) {
             if (LCRSIsNewerTag(tag, bestStableTag)) { newestStable = selection; bestStableTag = tag; }
@@ -214,7 +217,10 @@ LCUpdaterReleaseSelection * _Nullable LCUpdaterSelectReleaseForTweakAsset(
         selection.releaseJSON = release;
         selection.asset = asset;
         selection.assetName = LCRSString(asset[@"name"]) ?: assetName;
-        selection.prerelease = LCRSBool(release[@"prerelease"]);
+        selection.prerelease = release[@"prerelease"] &&
+            ![release[@"prerelease"] isKindOfClass:[NSNumber class]] &&
+            ![release[@"prerelease"] isKindOfClass:[NSString class]]
+            ? YES : LCRSBool(release[@"prerelease"]);
         NSString *tag = LCRSString(release[@"tag_name"]);
         if (!selection.prerelease) {
             if (LCRSIsNewerTag(tag, bestStableTag)) { newestStable = selection; bestStableTag = tag; }

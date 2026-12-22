@@ -5,6 +5,10 @@
 
 NS_ASSUME_NONNULL_BEGIN
 
+/// B09 thread contract: implementations must be safe to call
+/// from any queue (the NSUserDefaults adapter is). Individual
+/// calls are atomic; read-modify-write sequences are NOT — a
+/// caller doing load-then-save must serialize itself.
 @protocol LCUpdaterPreferenceStorage <NSObject>
 - (nullable id)objectForKey:(NSString *)key;
 - (void)setObject:(nullable id)value forKey:(NSString *)key;
@@ -12,17 +16,38 @@ NS_ASSUME_NONNULL_BEGIN
 @end
 
 // A07/A11: typed restore helpers — externally rewritten records
-// never flow into callers as the wrong class.
-static inline NSString * _Nullable LCUpdaterStorageString(id<LCUpdaterPreferenceStorage> s, NSString *k) {
-    id v = [s objectForKey:k]; return [v isKindOfClass:[NSString class]] ? v : nil;
+// never flow into callers as the wrong class. The value forms are
+// for direct NSUserDefaults reads; the storage forms wrap them for
+// injected storage. Wrong class (incl. NSNull) yields nil, never a
+// coerced value: callers apply their own default/migration.
+static inline NSString * _Nullable LCUpdaterTypedString(id _Nullable v) {
+    return [v isKindOfClass:[NSString class]] ? v : nil;
 }
-static inline NSNumber * _Nullable LCUpdaterStorageNumber(id<LCUpdaterPreferenceStorage> s, NSString *k) {
-    id v = [s objectForKey:k]; return [v isKindOfClass:[NSNumber class]] ? v : nil;
+static inline NSNumber * _Nullable LCUpdaterTypedNumber(id _Nullable v) {
+    return [v isKindOfClass:[NSNumber class]] ? v : nil;
 }
-static inline NSArray * _Nullable LCUpdaterStorageArray(id<LCUpdaterPreferenceStorage> s, NSString *k) {
-    id v = [s objectForKey:k]; return [v isKindOfClass:[NSArray class]] ? v : nil;
+static inline NSArray * _Nullable LCUpdaterTypedArray(id _Nullable v) {
+    return [v isKindOfClass:[NSArray class]] ? v : nil;
 }
-static inline NSDictionary * _Nullable LCUpdaterStorageDictionary(id<LCUpdaterPreferenceStorage> s, NSString *k) {
-    id v = [s objectForKey:k]; return [v isKindOfClass:[NSDictionary class]] ? v : nil;
+static inline NSDictionary * _Nullable LCUpdaterTypedDictionary(id _Nullable v) {
+    return [v isKindOfClass:[NSDictionary class]] ? v : nil;
+}
+static inline NSDate * _Nullable LCUpdaterTypedDate(id _Nullable v) {
+    return [v isKindOfClass:[NSDate class]] ? v : nil;
+}
+static inline NSString * _Nullable LCUpdaterStorageString(id<LCUpdaterPreferenceStorage> _Nullable s, NSString *k) {
+    return LCUpdaterTypedString([s objectForKey:k]);
+}
+static inline NSNumber * _Nullable LCUpdaterStorageNumber(id<LCUpdaterPreferenceStorage> _Nullable s, NSString *k) {
+    return LCUpdaterTypedNumber([s objectForKey:k]);
+}
+static inline NSArray * _Nullable LCUpdaterStorageArray(id<LCUpdaterPreferenceStorage> _Nullable s, NSString *k) {
+    return LCUpdaterTypedArray([s objectForKey:k]);
+}
+static inline NSDictionary * _Nullable LCUpdaterStorageDictionary(id<LCUpdaterPreferenceStorage> _Nullable s, NSString *k) {
+    return LCUpdaterTypedDictionary([s objectForKey:k]);
+}
+static inline NSDate * _Nullable LCUpdaterStorageDate(id<LCUpdaterPreferenceStorage> _Nullable s, NSString *k) {
+    return LCUpdaterTypedDate([s objectForKey:k]);
 }
 NS_ASSUME_NONNULL_END

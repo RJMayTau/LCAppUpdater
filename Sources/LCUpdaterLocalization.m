@@ -863,6 +863,8 @@ static NSDictionary<NSString *, NSString *> *LCUpdaterChineseStrings(void) {
             // 1.5.17: IPA download management (Livebox idea).
             @"Download Manager": @"下载管理",
             @"Download unavailable": @"下载不可用",
+            @"Not enough free space to download this app.": @"剩余空间不足，无法下载此应用。",
+            @"Not enough free space to install this update.": @"剩余空间不足，无法安装此更新。",
             @"Downloaded": @"已下载",
             @"Downloaded File Damaged": @"下载文件已损坏",
             @"Downloading: %lu": @"下载中：%lu",

@@ -24,6 +24,15 @@ static NSDictionary *LCGHSearchSafeDictionary(id value) {
     return [value isKindOfClass:[NSDictionary class]] ? value : nil;
 }
 
+/// A04: NSNumber/NSString only; other classes yield fallback.
+static BOOL LCGHSearchSafeBool(id value, BOOL fallback) {
+    if ([value isKindOfClass:[NSNumber class]] ||
+        [value isKindOfClass:[NSString class]]) {
+        return [value boolValue];
+    }
+    return fallback;
+}
+
 static NSDate *LCGHSearchSafeDate(id value) {
     NSString *text = LCGHSearchSafeString(value);
     if (!text.length) {
@@ -264,15 +273,14 @@ LCUpdaterGitHubCandidate *LCUpdaterGitHubCandidateFromSearchItem(
     }
     candidate.topics = topics;
     id stars = dict[@"stargazers_count"];
-    candidate.stars = [stars respondsToSelector:@selector(integerValue)]
-        ? MAX(0, [stars integerValue]) : 0;
+    // A04: integer whitelist — NSNumber only (a string/custom
+    // integerValue responder is malformed metadata, not a count).
+    candidate.stars = [stars isKindOfClass:[NSNumber class]]
+        ? MAX(0, [(NSNumber *)stars integerValue]) : 0;
     candidate.pushedAt = LCGHSearchSafeDate(dict[@"pushed_at"])
         ?: LCGHSearchSafeDate(dict[@"updated_at"]);
-    candidate.isFork = [dict[@"fork"] respondsToSelector:@selector(boolValue)] &&
-        [dict[@"fork"] boolValue];
-    candidate.isArchived =
-        [dict[@"archived"] respondsToSelector:@selector(boolValue)] &&
-        [dict[@"archived"] boolValue];
+    candidate.isFork = LCGHSearchSafeBool(dict[@"fork"], NO);
+    candidate.isArchived = LCGHSearchSafeBool(dict[@"archived"], NO);
     candidate.matchedVia = matchedVia;
     return candidate;
 }
@@ -330,8 +338,9 @@ void LCUpdaterApplyGitHubReleasesToCandidate(
         if (!release) {
             continue;
         }
-        if ([release[@"draft"] respondsToSelector:@selector(boolValue)] &&
-            [release[@"draft"] boolValue]) {
+        // Malformed draft (present, non-bool type) counts as draft.
+        if (LCGHSearchSafeBool(release[@"draft"],
+                               release[@"draft"] != nil)) {
             continue;
         }
         BOOL hasIPA = NO;

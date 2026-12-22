@@ -29,6 +29,12 @@ NSString * _Nullable LCSafeString(id _Nullable value);
 NSArray * _Nullable LCSafeArray(id _Nullable value);
 NSDictionary * _Nullable LCSafeDictionary(id _Nullable value);
 NSNumber * _Nullable LCSafeNumber(id _Nullable value);
+/// A04 type whitelist: only NSNumber/NSString carry a boolean.
+/// Any other class (NSArray/NSDictionary/NSNull/custom objects that
+/// happen to respond to boolValue) yields `fallback` — malformed
+/// draft/prerelease/succeeded flags must never read as a plain NO
+/// when the caller needs the safe-side value.
+BOOL LCSafeBool(id _Nullable value, BOOL fallback);
 NSDate * _Nullable LCSafeDate(id _Nullable value);
 NSURL * _Nullable LCSafeURL(id _Nullable value, NSURL * _Nullable baseURL);
 NSString *LCSHA256Hex(NSString *string);
