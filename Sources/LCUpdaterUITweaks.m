@@ -4220,8 +4220,8 @@ static UIView *LCMakeTweakSummaryHeader(CGFloat width,
     self.navigationItem.rightBarButtonItem.title =
         LCLocalized(@"Saving…");
     self.navigationItem.rightBarButtonItem.enabled = NO;
-    self.isModalInPresentation = YES;
-    self.navigationController.isModalInPresentation = YES;
+    self.modalInPresentation = YES;
+    self.navigationController.modalInPresentation = YES;
     [self.tableView reloadData];
     // Multi-dylib .deb: every bound sibling needs its own SHA
     // match (the .deb check hashes the dylib matching each
@@ -4247,8 +4247,8 @@ static UIView *LCMakeTweakSummaryHeader(CGFloat width,
         self.navigationItem.rightBarButtonItem.title =
             LCLocalized(@"Save");
         self.navigationItem.rightBarButtonItem.enabled = YES;
-        self.isModalInPresentation = NO;
-        self.navigationController.isModalInPresentation = NO;
+        self.modalInPresentation = NO;
+        self.navigationController.modalInPresentation = NO;
         [self.tableView reloadData];
         if (failure.length) {
             // The source is saved; only the SHA match failed. Tell the
