@@ -7720,12 +7720,24 @@ UIView *LCMakeAppSummaryHeader(CGFloat width,
     if (primaryHandler && primaryTitle.length) {
         primaryButton = [UIButton buttonWithType:UIButtonTypeCustom];
         primaryButton.translatesAutoresizingMaskIntoConstraints = NO;
-        primaryButton.backgroundColor = [UIColor systemBlueColor];
-        primaryButton.layer.cornerRadius = 12;
-        primaryButton.layer.cornerCurve = kCACornerCurveContinuous;
-        [primaryButton setTitle:primaryTitle forState:UIControlStateNormal];
-        [primaryButton setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
-        primaryButton.titleLabel.font = LCScaledFont(16, UIFontWeightSemibold);
+        UIButtonConfiguration *primaryConfig =
+            [UIButtonConfiguration filledButtonConfiguration];
+        primaryConfig.background.backgroundColor = [UIColor systemBlueColor];
+        primaryConfig.background.cornerRadius = 16;
+        primaryConfig.baseForegroundColor = [UIColor whiteColor];
+        primaryConfig.contentInsets = NSDirectionalEdgeInsetsMake(0, 12, 0, 12);
+        primaryConfig.title = primaryTitle;
+        primaryConfig.titleTextAttributesTransformer =
+            ^NSDictionary<NSAttributedStringKey, id> *
+            (NSDictionary<NSAttributedStringKey, id> *attributes) {
+                NSMutableDictionary<NSAttributedStringKey, id> *updated =
+                    [attributes mutableCopy];
+                updated[NSFontAttributeName] =
+                    LCScaledFont(13, UIFontWeightSemibold);
+                return updated;
+            };
+        primaryButton.configuration = primaryConfig;
+        primaryButton.titleLabel.lineBreakMode = NSLineBreakByTruncatingTail;
         primaryButton.titleLabel.adjustsFontForContentSizeCategory = YES;
         primaryButton.accessibilityLabel = primaryTitle;
         primaryButton.accessibilityHint = LCUpdaterInstallAccessibilityHint();
@@ -7769,12 +7781,22 @@ UIView *LCMakeAppSummaryHeader(CGFloat width,
             manageHandler();
         }] forControlEvents:UIControlEventTouchUpInside];
     }
-    UIStackView *text = [[UIStackView alloc] initWithArrangedSubviews:@[title, tagline, bundle, version, status, latest, fileSize, sources]];
+    // Layout (Hui): right column of same-width trailing pills
+    // (primary Update/Reinstall filled on top, Manage light
+    // below; unmatched shows only Manage at top right), title
+    // beside the icon truncating before the pills, meta lines
+    // full width below the icon row. No full-width bars.
+    UIStackView *text = [[UIStackView alloc] initWithArrangedSubviews:@[title, tagline]];
     text.axis = UILayoutConstraintAxisVertical;
     text.spacing = 4;
     text.translatesAutoresizingMaskIntoConstraints = NO;
+    UIStackView *meta = [[UIStackView alloc] initWithArrangedSubviews:@[bundle, version, status, latest, fileSize, sources]];
+    meta.axis = UILayoutConstraintAxisVertical;
+    meta.spacing = 4;
+    meta.translatesAutoresizingMaskIntoConstraints = NO;
     [card addSubview:icon];
     [card addSubview:text];
+    [card addSubview:meta];
     if (primaryButton) {
         [card addSubview:primaryButton];
     }
@@ -7786,63 +7808,56 @@ UIView *LCMakeAppSummaryHeader(CGFloat width,
         [icon.widthAnchor constraintEqualToConstant:kAppIconSize],
         [icon.heightAnchor constraintEqualToConstant:kAppIconSize],
         [icon.leadingAnchor constraintEqualToAnchor:card.leadingAnchor constant:kCellMargin],
+        [icon.topAnchor constraintEqualToAnchor:card.topAnchor constant:kCellPaddingY],
         [text.leadingAnchor constraintEqualToAnchor:icon.trailingAnchor constant:kIconTextGap],
         [text.topAnchor constraintEqualToAnchor:card.topAnchor constant:kCellPaddingY],
+        [meta.leadingAnchor constraintEqualToAnchor:card.leadingAnchor constant:kCellMargin],
+        [meta.trailingAnchor constraintEqualToAnchor:card.trailingAnchor constant:-kCellMargin],
+        [meta.bottomAnchor constraintEqualToAnchor:card.bottomAnchor constant:-kCellPaddingY],
+        [meta.topAnchor constraintGreaterThanOrEqualToAnchor:icon.bottomAnchor constant:8],
+        [meta.topAnchor constraintGreaterThanOrEqualToAnchor:text.bottomAnchor constant:8],
         [card.leadingAnchor constraintEqualToAnchor:wrap.leadingAnchor constant:20],
         [card.trailingAnchor constraintEqualToAnchor:wrap.trailingAnchor constant:-20],
         [card.topAnchor constraintEqualToAnchor:wrap.topAnchor constant:8],
         [card.bottomAnchor constraintEqualToAnchor:wrap.bottomAnchor constant:-4]
     ]];
-    if (manageButton) {
-        // Pill parallel with the title row; the text stack
-        // yields its trailing edge so long names wrap/truncate
-        // instead of running under the pill.
-        [manageButton setContentHuggingPriority:UILayoutPriorityRequired
-                                        forAxis:UILayoutConstraintAxisHorizontal];
-        [constraints addObjectsFromArray:@[
-            [manageButton.trailingAnchor constraintEqualToAnchor:card.trailingAnchor constant:-kCellMargin],
-            [manageButton.topAnchor constraintEqualToAnchor:card.topAnchor constant:kCellPaddingY],
-            [manageButton.heightAnchor constraintEqualToConstant:32],
-            [manageButton.widthAnchor constraintLessThanOrEqualToConstant:160],
-            [text.trailingAnchor constraintEqualToAnchor:manageButton.leadingAnchor constant:-kTextButtonGap]
-        ]];
+    // Meta hugs the icon row unless title/pills run taller
+    // (the >= constraints above then win over this 750 pull).
+    NSLayoutConstraint *metaPull =
+        [meta.topAnchor constraintEqualToAnchor:icon.bottomAnchor constant:8];
+    metaPull.priority = UILayoutPriorityDefaultHigh;
+    [constraints addObject:metaPull];
+    NSMutableArray<UIButton *> *pills = [NSMutableArray array];
+    if (primaryButton) [pills addObject:primaryButton];
+    if (manageButton) [pills addObject:manageButton];
+    if (pills.count) {
+        UIView *above = nil;
+        for (UIButton *pill in pills) {
+            [pill setContentHuggingPriority:UILayoutPriorityRequired
+                                    forAxis:UILayoutConstraintAxisHorizontal];
+            [pill setContentCompressionResistancePriority:UILayoutPriorityRequired
+                                                 forAxis:UILayoutConstraintAxisHorizontal];
+            [constraints addObjectsFromArray:@[
+                [pill.trailingAnchor constraintEqualToAnchor:card.trailingAnchor constant:-kCellMargin],
+                [pill.heightAnchor constraintEqualToConstant:32],
+                [pill.widthAnchor constraintLessThanOrEqualToConstant:180],
+                above
+                    ? [pill.topAnchor constraintEqualToAnchor:above.bottomAnchor constant:8]
+                    : [pill.topAnchor constraintEqualToAnchor:card.topAnchor constant:kCellPaddingY]
+            ]];
+            above = pill;
+        }
+        if (pills.count == 2) {
+            [constraints addObject:
+                [pills[0].widthAnchor constraintEqualToAnchor:pills[1].widthAnchor]];
+        }
+        [constraints addObject:
+            [meta.topAnchor constraintGreaterThanOrEqualToAnchor:above.bottomAnchor constant:8]];
+        [constraints addObject:
+            [text.trailingAnchor constraintEqualToAnchor:pills[0].leadingAnchor constant:-kTextButtonGap]];
     } else {
         [constraints addObject:
             [text.trailingAnchor constraintEqualToAnchor:card.trailingAnchor constant:-kCellMargin]];
-    }
-    NSMutableArray<UIButton *> *headerButtons = [NSMutableArray array];
-    if (primaryButton) [headerButtons addObject:primaryButton];
-    if (headerButtons.count) {
-        UIView *above = text;
-        for (UIButton *button in headerButtons) {
-            [constraints addObjectsFromArray:@[
-                [button.leadingAnchor constraintEqualToAnchor:card.leadingAnchor constant:kCellMargin],
-                [button.trailingAnchor constraintEqualToAnchor:card.trailingAnchor constant:-kCellMargin],
-                [button.topAnchor constraintEqualToAnchor:above.bottomAnchor constant:12],
-                [button.heightAnchor constraintEqualToConstant:44]
-            ]];
-            above = button;
-        }
-        [constraints addObject:
-            [icon.topAnchor constraintEqualToAnchor:card.topAnchor constant:kCellPaddingY]];
-        [constraints addObject:
-            [headerButtons.firstObject.topAnchor constraintGreaterThanOrEqualToAnchor:icon.bottomAnchor constant:12]];
-        [constraints addObject:
-            [above.bottomAnchor constraintEqualToAnchor:card.bottomAnchor constant:-kCellPaddingY]];
-    } else {
-        // No buttons (Installed Manage): icon top == 12 AND
-        // centerY == card center together lock the card at
-        // 72pt (48 icon + 2x12), so a taller text stack was
-        // compressed/clipped (Installed-version line squeezed
-        // on device). Center the icon with a top floor instead
-        // (same pattern as the tweak Manage header): the card
-        // grows with the stack's intrinsic height.
-        [constraints addObject:
-            [text.bottomAnchor constraintEqualToAnchor:card.bottomAnchor constant:-kCellPaddingY]];
-        [constraints addObject:
-            [icon.centerYAnchor constraintEqualToAnchor:card.centerYAnchor]];
-        [constraints addObject:
-            [icon.topAnchor constraintGreaterThanOrEqualToAnchor:card.topAnchor constant:kCellPaddingY]];
     }
     [NSLayoutConstraint activateConstraints:constraints];
     return wrap;

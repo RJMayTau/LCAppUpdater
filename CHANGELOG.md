@@ -18,11 +18,15 @@ Chinese, kept in the language they were originally written in.
   未匹配。列表、详情头部、空版本区统一显示已关联 + 没有
   可安装的版本（已关联 owner/repo · 暂无可用 IPA），退出
   未匹配筛选，Manage 里保留更换/取消关联。
-- **Next** — EN: Detail header Manage is now a gear pill at
-  the top right beside the title instead of a full-width
-  blue bar; long names wrap clear of it.
-- **Next**：详情头部「管理」改为标题右侧的齿轮 pill，
-  不再是整宽蓝条；长名称避开 pill 换行。
+- **Next** — EN: Detail header actions are now a right
+  column of same-width trailing pills (Update/Reinstall
+  filled on top, Manage light below; unmatched shows only
+  Manage at top right) instead of full-width bars; meta
+  lines run full width below the icon row and long names
+  wrap clear of the pills.
+- **Next**：详情头部操作改为右侧同宽 pill 列（更新/重装
+  实心在上、管理浅色在下；未匹配只有右上管理），不再是
+  整宽条；meta 行在图标行下方全宽，长名称避开 pill。
 
 - **Next** — EN: Installed Manage header no longer squeezes
   its text lines. Without header buttons the icon was pinned
