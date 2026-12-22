@@ -35,6 +35,14 @@ BOOL LCUpdaterBadgeEntryIsStale(LCUpdaterBadgePolicyEntry *entry);
 BOOL LCUpdaterBadgeKeyIsSelfPlugin(NSString *relativePath,
                                    NSString *_Nullable ownRelativePath);
 
+/// Whether a Tweaks-relative path IS LCAppUpdater's own dylib for
+/// display/source purposes (#34): the badge self-exclusion above
+/// AND the exact file name LCAppUpdater.dylib (a renamed loaded
+/// copy falls back to a plain tweak row; a nested same-name copy
+/// counts only when it is the resolved own path).
+BOOL LCUpdaterIsSelfPluginRelativePath(NSString *relativePath,
+                                       NSString *_Nullable ownRelativePath);
+
 /// Badge contribution of the cached results: available, non-stale,
 /// and not the plugin itself.
 /// Whether an app-update match is LCAppUpdater itself (its own GitHub

@@ -99,6 +99,41 @@ int main(void) {
                 nil) == 0,
             @"top-level plugin name excluded when own unresolved");
 
+        // #34 self identification for display/source: exact file
+        // name at the resolved own path (or top level unresolved);
+        // renamed loaded copy and nested duplicates fall back.
+        failures += LCExpect(
+            LCUpdaterIsSelfPluginRelativePath(
+                @"LCAppUpdater.dylib", @"LCAppUpdater.dylib"),
+            @"self: own path identified");
+        failures += LCExpect(
+            LCUpdaterIsSelfPluginRelativePath(
+                @"LCAppUpdater.dylib.disabled", @"LCAppUpdater.dylib"),
+            @"self: disabled form identified");
+        failures += LCExpect(
+            LCUpdaterIsSelfPluginRelativePath(
+                @"LCAppUpdater.dylib", nil),
+            @"self: top-level name identified when own unresolved");
+        failures += LCExpect(
+            !LCUpdaterIsSelfPluginRelativePath(
+                @"LCAppUpdater (1).dylib", @"LCAppUpdater (1).dylib"),
+            @"self: renamed loaded copy falls back");
+        failures += LCExpect(
+            !LCUpdaterIsSelfPluginRelativePath(
+                @"SomeApp/LCAppUpdater.dylib", @"LCAppUpdater.dylib"),
+            @"self: nested duplicate is a plain tweak");
+        failures += LCExpect(
+            LCUpdaterIsSelfPluginRelativePath(
+                @"SomeApp/LCAppUpdater.dylib",
+                @"SomeApp/LCAppUpdater.dylib"),
+            @"self: nested own path identified");
+        failures += LCExpect(
+            !LCUpdaterIsSelfPluginRelativePath(@"Other.dylib", nil),
+            @"self: other tweak not identified");
+        failures += LCExpect(
+            !LCUpdaterIsSelfPluginRelativePath(@"", nil),
+            @"self: empty path not identified");
+
         // Self plugin as app source: repo identity matches, name-like
         // other repos do not.
         failures += LCExpect(

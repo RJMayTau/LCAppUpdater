@@ -143,6 +143,7 @@ static void LCTweakTryPatchRPath(NSString *path) {
 // ---------------------------------------------------------------------------
 
 @interface LCUpdaterTweakManager ()
+- (nullable NSString *)ownRelativePath;
 - (void)discardCachedUpdateResultsForRelativePath:(NSString *)relativePath
                                            notify:(BOOL)notify;
 - (void)checkUpdateForItem:(LCUpdaterTweakItem *)item
@@ -651,6 +652,8 @@ static NSString * const LCUpdaterTweakOriginalSHA256DefaultsKey = @"LCAppUpdater
     item.isFramework = isDirectory && [base.lowercaseString hasSuffix:@".framework"];
     item.isFolder = isDirectory && !item.isFramework;
     item.isTweakLoader = !isDirectory && [base isEqualToString:@"TweakLoader.dylib"];
+    item.isSelfPlugin = !isDirectory &&
+        [self isSelfPluginRelativePath:relativePath];
     if (!isDirectory) {
         NSDictionary *attributes = [fm attributesOfItemAtPath:fullPath error:nil];
         item.size = LCSafeNumber(attributes[NSFileSize]);
@@ -717,9 +720,52 @@ static NSString * const LCUpdaterTweakOriginalSHA256DefaultsKey = @"LCAppUpdater
     [[NSUserDefaults standardUserDefaults] setObject:registry forKey:LCUpdaterTweakSourcesDefaultsKey];
 }
 
+- (BOOL)isSelfPluginRelativePath:(NSString *)relativePath {
+    return LCUpdaterIsSelfPluginRelativePath(relativePath,
+                                             [self ownRelativePath]);
+}
+
+/// #34: the plugin's own row binds the official repo by
+/// construction. Synthesized on every read (installed version is
+/// always the running build), never persisted.
+- (LCUpdaterTweakSource *)officialSelfSource {
+    LCUpdaterTweakSource *source =
+        [LCUpdaterTweakSource sourceWithKind:@"github"];
+    source.repo = LCUpdaterSelfUpdateDefaultRepo;
+    source.assetName = @"LCAppUpdater.dylib";
+    source.installedVersion = LCUpdaterVersion;
+    source.installedSHA256 = @"";
+    return source;
+}
+
+- (nullable LCUpdaterTweakUpdateInfo *)selfPluginUpdateInfo {
+    LCUpdaterSelfUpdateInfo *info =
+        [LCUpdaterSelfUpdate sharedUpdater].latestInfo;
+    if (!info) {
+        return nil;
+    }
+    LCUpdaterTweakUpdateInfo *result =
+        [[LCUpdaterTweakUpdateInfo alloc] init];
+    result.available = info.isNewer;
+    result.unknownInstalled = NO;
+    result.version = info.version;
+    result.sha256 = info.assetSHA256;
+    result.size = info.size;
+    result.downloadURL = info.apiAssetURL ?: info.browserDownloadURL;
+    result.notes = info.notes;
+    result.releaseInfo = info;
+    result.sourceFingerprint =
+        [LCUpdaterTweakManager fingerprintForSource:
+            [self officialSelfSource]];
+    return result;
+}
+
 - (nullable LCUpdaterTweakSource *)sourceForRelativePath:(NSString *)relativePath {
     if (!relativePath.length) {
         return nil;
+    }
+    if ([self isSelfPluginRelativePath:relativePath]) {
+        return [self officialSelfSource];
     }
     NSDictionary *registry = [self loadRegistry];
     // Case-only rename (in-app or external): the registry key's
@@ -736,7 +782,10 @@ static NSString * const LCUpdaterTweakOriginalSHA256DefaultsKey = @"LCAppUpdater
 - (void)saveSource:(LCUpdaterTweakSource *)source
     forRelativePath:(NSString *)relativePath
     fillMissingSHA:(BOOL)fillMissingSHA {
-    if (!source || !relativePath.length) {
+    if (!source || !relativePath.length ||
+        [self isSelfPluginRelativePath:relativePath]) {
+        // #34: the official self source is fixed; never persist a
+        // registry entry that could re-point it.
         return;
     }
     // Fill in the installed hash from the file on disk when unknown, so a
@@ -769,7 +818,9 @@ static NSString * const LCUpdaterTweakOriginalSHA256DefaultsKey = @"LCAppUpdater
 }
 
 - (void)removeSourceForRelativePath:(NSString *)relativePath {
-    if (!relativePath.length) {
+    if (!relativePath.length ||
+        [self isSelfPluginRelativePath:relativePath]) {
+        // #34: the official self source cannot be unbound.
         return;
     }
     NSMutableDictionary *registry = [[self loadRegistry] mutableCopy];
@@ -1331,6 +1382,38 @@ static NSNumber *LCTweakContentLength(NSString *value) {
         done(nil, LCTweakError(LCLocalized(@"No update source is set for this tweak.")));
         return;
     }
+    if (item.isSelfPlugin) {
+        // #34: share the self-update check (beta channel, cached
+        // offer, rate-limit backoff) instead of a parallel tweak
+        // check against the same repo.
+        [[LCUpdaterSelfUpdate sharedUpdater]
+            checkForUpdateForced:YES
+                      completion:^(LCUpdaterSelfUpdateInfo *info,
+                                   NSError *error) {
+            if (error || !info) {
+                done(nil, error ?: LCTweakError(
+                    LCLocalized(@"Unable to fetch GitHub Releases.")));
+                return;
+            }
+            LCUpdaterTweakUpdateInfo *result = [self selfPluginUpdateInfo];
+            if (!result) {
+                // The offer was invalidated between check and here
+                // (channel switch / failed refresh): report the
+                // captured info instead of dropping the answer.
+                result = [[LCUpdaterTweakUpdateInfo alloc] init];
+                result.available = info.isNewer;
+                result.version = info.version;
+                result.sha256 = info.assetSHA256;
+                result.size = info.size;
+                result.downloadURL =
+                    info.apiAssetURL ?: info.browserDownloadURL;
+                result.notes = info.notes;
+                result.releaseInfo = info;
+            }
+            done(result, nil);
+        }];
+        return;
+    }
     if ([source.kind isEqualToString:@"github"]) {
         NSString *installed = source.installedVersion ?: @"";
         [[LCUpdaterSelfUpdate sharedUpdater] fetchLatestReleaseForRepo:source.repo
@@ -1672,6 +1755,7 @@ static NSNumber *LCTweakContentLength(NSString *value) {
     NSMutableArray<LCUpdaterTweakItem *> *checkable = [NSMutableArray array];
     for (LCUpdaterTweakItem *item in all) {
         if (item.isEnabled && !item.isFramework && !item.isTweakLoader &&
+            !item.isSelfPlugin &&
             [self sourceForRelativePath:item.relativePath]) {
             [checkable addObject:item];
         }
@@ -2144,6 +2228,12 @@ static NSNumber *LCTweakContentLength(NSString *value) {
         done(NO, LCLocalized(@"No installable update is available. Check for an update first."));
         return;
     }
+    if (item.isSelfPlugin) {
+        // #34: nothing to pre-download; installInfo: streams the
+        // asset and enforces the mandatory SHA-256 digest itself.
+        done(YES, nil);
+        return;
+    }
     LCUpdaterTweakSource *source = [self sourceForRelativePath:item.relativePath];
     BOOL githubDebAsset = [source.kind isEqualToString:@"github"] &&
         [source.assetName.lowercaseString hasSuffix:@".deb"];
@@ -2246,6 +2336,23 @@ static NSNumber *LCTweakContentLength(NSString *value) {
         return;
     }
     BOOL needsRestart = item.isGlobal;
+    if (item.isSelfPlugin) {
+        // #34: install through the self-update pipeline (mandatory
+        // SHA-256 digest, on-disk streaming, backup/rollback), not
+        // the generic tweak replace.
+        if (!info.releaseInfo) {
+            done(NO, LCLocalized(@"No installable update is available. Check for an update first."), NO);
+            return;
+        }
+        [[LCUpdaterSelfUpdate sharedUpdater] installInfo:info.releaseInfo
+                                                progress:nil
+                                              completion:^(BOOL success,
+                                                           NSString *message,
+                                                           BOOL restart) {
+            done(success, message, restart);
+        }];
+        return;
+    }
     LCUpdaterTweakSource *source = [self sourceForRelativePath:item.relativePath];
     // A GitHub source naming a .deb asset installs through the
     // extracted-dylib path below, like a .deb-kind source.

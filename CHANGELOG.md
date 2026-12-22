@@ -6,6 +6,21 @@ Chinese, kept in the language they were originally written in.
 
 [English README](README.md) · [简体中文 README](README.zh-CN.md)
 
+## Unreleased
+
+- **2.0.1-beta.1** — EN: The Tweaks page now recognises
+  LCAppUpdater.dylib itself (#34): it shows the running version
+  and the official RainHuih/LCAppUpdater source instead of
+  Unknown Version / No update source, shares the self-update
+  status, and its Update action runs the self-update pipeline
+  (mandatory SHA-256). The official source cannot be edited or
+  unbound; a renamed copy behaves as a plain tweak.
+- **2.0.1-beta.1**：插件页现在能识别 LCAppUpdater.dylib 本身
+  （#34）：显示当前版本与官方源 RainHuih/LCAppUpdater，不再是
+  未知版本 / 未设置更新源；状态与自更新共享，更新走自更新
+  流程（强制 SHA-256 校验）。官方源不可编辑/解绑；改名后
+  按普通插件处理。
+
 ## v2.0 — Sources Overlay, hardening & cleanup / 覆盖软件源页、安全加固与清理
 
 > Formal release consolidating 1.5.25-beta.1 to beta.38. Detailed

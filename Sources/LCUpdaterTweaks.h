@@ -29,6 +29,7 @@ FOUNDATION_EXPORT NSString * const LCUpdaterTweakUpdatesDidChangeNotification;
 @property (nonatomic, assign) BOOL isFolder;
 @property (nonatomic, assign) BOOL isFramework;
 @property (nonatomic, assign) BOOL isTweakLoader; // TweakLoader.dylib: no toggle, no update
+@property (nonatomic, assign) BOOL isSelfPlugin;  // LCAppUpdater.dylib itself (#34): official source, fixed
 @property (nonatomic, strong, nullable) NSNumber *size;
 @property (nonatomic, strong, nullable) NSDate *modificationDate;
 - (BOOL)isGlobal; // relativePath has no "/"
@@ -139,7 +140,19 @@ FOUNDATION_EXPORT NSString * const LCUpdaterTweakUpdatesDidChangeNotification;
 /// Items inside one subfolder (relative path, e.g. @"YouTube").
 - (NSArray<LCUpdaterTweakItem *> *)scanFolderItems:(NSString *)relativeFolderPath;
 
+/// The registered source, or — for LCAppUpdater's own dylib (#34) —
+/// a synthesized official source (github RainHuih/LCAppUpdater,
+/// installed version = the running build). The synthesized source
+/// is never written to the registry; save/remove for the self
+/// path are no-ops, so it cannot be unbound or re-pointed.
 - (nullable LCUpdaterTweakSource *)sourceForRelativePath:(NSString *)relativePath;
+/// YES when the path is LCAppUpdater's own dylib (#34).
+- (BOOL)isSelfPluginRelativePath:(NSString *)relativePath;
+/// The self-update check's current offer as a tweak update result
+/// (#34), or nil when no self check has finished yet. Lets the
+/// Tweaks row/Manage share the Settings self-update status
+/// without a second network check.
+- (nullable LCUpdaterTweakUpdateInfo *)selfPluginUpdateInfo;
 - (void)saveSource:(LCUpdaterTweakSource *)source forRelativePath:(NSString *)relativePath;
 /// Same as saveSource:, with control over whether an empty installedSHA256 may
 /// be inferred from the original-payload cache or the on-disk file. Pass NO

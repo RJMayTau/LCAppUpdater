@@ -514,6 +514,7 @@ static NSDictionary<NSString *, NSString *> *LCUpdaterChineseStrings(void) {
             @"No backup available to roll back to.": @"没有可回退的备份。",
             @"No Tweaks Yet": @"还没有插件",
             @"No update source": @"未设置更新源",
+            @"Official Source": @"官方源",
             @"No update source is set for this tweak.": @"未给这个插件设置更新源。",
             @"No usable .dylib Release was found.": @"没有找到可用的 .dylib Release。",
             @"No usable tweak Release was found.": @"没有找到可用的插件 Release。",
