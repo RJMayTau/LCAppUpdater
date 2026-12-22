@@ -4,6 +4,7 @@
 #import "LCUpdaterLog.h"
 #import "LCUpdaterCore.h"
 #import "LCUpdaterService.h"
+#import "LCUpdaterLogPolicy.h"
 
 static const NSUInteger LCUpdaterLogMaxBytes = 256 * 1024;
 
@@ -16,25 +17,11 @@ NSURL *LCUpdaterLogFileURL(void) {
     return [[NSURL fileURLWithPath:dir] URLByAppendingPathComponent:@"LCAppUpdater.log"];
 }
 
-/// Redacts secrets before a line is written: the saved GitHub token (if
-/// any) becomes "***", and the home directory becomes "~", so an exported
-/// log can be shared without leaking credentials or paths.
 static NSString *LCUpdaterLogRedacted(NSString *line) {
-    NSString *redacted = line ?: @"";
-    NSString *token = [[LCUpdaterService sharedService] gitHubToken];
-    if (token.length > 5) {
-        redacted = [redacted stringByReplacingOccurrencesOfString:token withString:@"***"];
-    }
-    // D07: generic credential shapes (translation keys, UDID, unlock codes).
-    for (NSString *pattern in @[@"Bearer\\s+\\S+", @"sk-[A-Za-z0-9_-]{8,}", @"(?i)(udid|code)=[^&\\s]+", @"[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}", @"[0-9A-Fa-f]{8}-[0-9A-Fa-f]{16}"]) {
-        NSRegularExpression *re = [NSRegularExpression regularExpressionWithPattern:pattern options:0 error:nil];
-        redacted = [re stringByReplacingMatchesInString:redacted options:0 range:NSMakeRange(0, redacted.length) withTemplate:@"***"];
-    }
-    NSString *home = LCUpdaterHomePath();
-    if (home.length) {
-        redacted = [redacted stringByReplacingOccurrencesOfString:home withString:@"~"];
-    }
-    return redacted;
+    return LCUpdaterLogRedactedLine(
+        line,
+        [[LCUpdaterService sharedService] gitHubToken],
+        LCUpdaterHomePath());
 }
 
 void LCUpdaterLog(NSString *format, ...) {

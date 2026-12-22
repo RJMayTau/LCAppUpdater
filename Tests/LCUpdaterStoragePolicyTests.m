@@ -398,7 +398,8 @@ int main(void) {
               "65-hex SHA strings are not proof");
 
         // A05 disk precheck decision.
-        CHECK(LCUpdaterFreeSpaceAllowsBytes(100, YES, 100) &&
+        CHECK(!LCUpdaterFreeSpaceAllowsBytes(100, YES, 100) &&
+              LCUpdaterFreeSpaceAllowsBytes(100 + 1024 * 1024, YES, 100) &&
               !LCUpdaterFreeSpaceAllowsBytes(99, YES, 100) &&
               !LCUpdaterFreeSpaceAllowsBytes(0, YES, 1) &&
               LCUpdaterFreeSpaceAllowsBytes(0, NO, 1000000) &&

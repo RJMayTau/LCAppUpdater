@@ -77,3 +77,4 @@ run_test LCUpdaterRangeDownloadPolicy "" Sources/LCUpdaterRangeDownloadPolicy.m 
 run_test LCUpdaterBackgroundDownloadPolicy "" Sources/LCUpdaterBackgroundDownloadPolicy.m Tests/LCUpdaterBackgroundDownloadPolicyTests.m
 run_test LCUpdaterTweakConflictPolicy "" Sources/LCUpdaterTweakConflictPolicy.m Tests/LCUpdaterTweakConflictPolicyTests.m
 run_test LCUpdaterSwipeSwitchPolicy "" Sources/LCUpdaterSwipeSwitchPolicy.m Tests/LCUpdaterSwipeSwitchPolicyTests.m
+run_test LCUpdaterLogPolicy "" Sources/LCUpdaterLogPolicy.m Tests/LCUpdaterLogPolicyTests.m

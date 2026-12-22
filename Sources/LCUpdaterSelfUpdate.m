@@ -1136,6 +1136,10 @@ static NSArray<NSDictionary *> *LCUpdaterDylibAssetsInReleaseJSON(NSDictionary *
             repo.lowercaseString, (unsigned long)page, auth];
 }
 
+/// Caller must hold @synchronized(self): the only call site
+/// (release-page fetch completion) does. Not self-locking —
+/// @synchronized is recursive in ObjC, but the contract stays
+/// explicit so a future unlocked caller is a review catch.
 - (void)pruneReleasePageCacheLocked {
     if (_releasePageCache.count <= LCUpdaterReleasePageCacheLimit) {
         return;

@@ -45,6 +45,9 @@ FOUNDATION_EXPORT LCUpdaterEntryMode LCUpdaterEntryModeFromStoredValue(
 /// values normalize to "sourcesOverlay".
 FOUNDATION_EXPORT NSString *LCUpdaterEntryModeStoredValue(
     LCUpdaterEntryMode mode);
+/// YES when the stored value is not already the canonical
+/// string for its resolved mode (legacy/missing/wrong type).
+FOUNDATION_EXPORT BOOL LCUpdaterEntryModeMigrationNeeded(id _Nullable stored);
 
 /// Experimental: replace LiveContainer's Sources tab with
 /// the Update tab and remove its Tweaks tab (Update / Apps /

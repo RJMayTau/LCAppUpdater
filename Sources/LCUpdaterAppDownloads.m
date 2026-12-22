@@ -6173,7 +6173,7 @@ static NSError *LCUpdaterDownloadCancelledError(void) {
 
 - (void)URLSession:(__unused NSURLSession *)session
       downloadTask:(NSURLSessionDownloadTask *)downloadTask
-      didWriteData:(__unused int64_t)bytesWritten
+      didWriteData:(int64_t)bytesWritten
  totalBytesWritten:(int64_t)totalBytesWritten
 totalBytesExpectedToWrite:(int64_t)totalBytesExpectedToWrite {
     dispatch_async(_queue, ^{
@@ -6197,6 +6197,26 @@ totalBytesExpectedToWrite:(int64_t)totalBytesExpectedToWrite {
         download.receivedBytes = totalBytesWritten;
         if (totalBytesExpectedToWrite > 0) {
             download.expectedBytes = totalBytesExpectedToWrite;
+        }
+        // Unknown declared size: once the server reveals the
+        // total, apply the same free-space gate (remaining bytes
+        // + headroom) the declared-size path got up front.
+        if (totalBytesExpectedToWrite > totalBytesWritten &&
+            download.expectedSize.longLongValue <= 0 &&
+            (totalBytesWritten < 1024 * 1024 ||
+             totalBytesWritten % (64LL * 1024 * 1024) < bytesWritten)) {
+            int64_t remaining =
+                totalBytesExpectedToWrite - totalBytesWritten;
+            int64_t freeBytes =
+                LCUpdaterFreeDiskBytesAtPath([self archiveDirectory]);
+            if (!LCUpdaterFreeSpaceAllowsBytes(freeBytes,
+                                               freeBytes >= 0,
+                                               remaining)) {
+                download.finishError = LCUpdaterDownloadErrorWithKey(
+                    @"Not enough free space to download this app.", nil);
+                [downloadTask cancel];
+                return;
+            }
         }
         // Absolute ceiling: an unknown-size download must not be
         // able to fill the device. Same 8 GB bound as range plans.

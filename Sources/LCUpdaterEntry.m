@@ -51,11 +51,8 @@ LCUpdaterEntryMode LCUpdaterEntryModeGet(void) {
 void LCUpdaterEntryModeMigrateIfNeeded(void) {
     NSUserDefaults *defaults = [NSUserDefaults standardUserDefaults];
     id stored = [defaults objectForKey:LCUpdaterEntryModeDefaultsKey];
-    LCUpdaterEntryMode mode = LCUpdaterEntryModeFromStoredValue(stored);
-    if (![stored isKindOfClass:[NSString class]] ||
-        ![stored isEqualToString:
-            LCUpdaterEntryModeStoredValue(mode)]) {
-        LCUpdaterEntryModeSet(mode);
+    if (LCUpdaterEntryModeMigrationNeeded(stored)) {
+        LCUpdaterEntryModeSet(LCUpdaterEntryModeFromStoredValue(stored));
     }
 }
 

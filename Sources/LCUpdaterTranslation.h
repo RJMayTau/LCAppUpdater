@@ -62,7 +62,18 @@ NSString * _Nullable LCUpdaterTranslationAPIKeyRead(void);
 /// while there is no effective base URL (custom provider with no
 /// base) is stored unbound and reads back as nil until re-entered
 /// once a base URL exists.
-void LCUpdaterTranslationAPIKeyWrite(NSString * _Nullable key);
+typedef NS_ENUM(NSInteger, LCUpdaterTranslationKeyWriteResult) {
+    LCUpdaterTranslationKeyWriteKeychain = 0, // includes clear
+    LCUpdaterTranslationKeyWritePlaintextConsented,
+    LCUpdaterTranslationKeyWriteNeedsPlaintextConsent,
+};
+/// Plaintext fallback requires explicit consent, same gate as
+/// the GitHub token: with allowPlaintext NO and a Keychain
+/// failure, nothing is stored or rebound and the result is
+/// NeedsPlaintextConsent.
+LCUpdaterTranslationKeyWriteResult
+LCUpdaterTranslationAPIKeyWrite(NSString * _Nullable key,
+                               BOOL allowPlaintext);
 
 /// YES when the API key sits in plaintext UserDefaults because the
 /// Keychain was unavailable. Surfaced in settings, never silent.
@@ -115,6 +126,12 @@ void LCUpdaterTranslationSetModel(NSString * _Nullable model);
 /// provider never rewrites the stored custom base URL; the API
 /// key and model are stored per provider so switching providers
 /// does not clobber them.
+/// All provider ids in UI order (single source of truth:
+/// preset base URLs, default models and display names derive
+/// from the same table in the implementation).
+NSArray<NSString *> *LCUpdaterTranslationProviders(void);
+/// Display-name localization key for a provider id.
+NSString *LCUpdaterTranslationProviderDisplayNameKey(NSString * _Nullable provider);
 NSString *LCUpdaterTranslationProvider(void);
 void LCUpdaterTranslationSetProvider(NSString * _Nullable provider);
 /// Preset base URL for a provider, or nil for custom/unknown.

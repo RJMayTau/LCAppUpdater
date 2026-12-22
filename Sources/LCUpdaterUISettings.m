@@ -305,10 +305,7 @@ void LCUpdaterPushChoiceWhenFree(UIViewController *host,
 }
 
 - (NSString *)providerDisplayName:(NSString *)provider {
-    if ([provider isEqualToString:@"deepseek"]) { return @"DeepSeek"; }
-    if ([provider isEqualToString:@"qwen"]) { return LCLocalized(@"Qwen"); }
-    if ([provider isEqualToString:@"openai"]) { return @"OpenAI"; }
-    return LCLocalized(@"Custom");
+    return LCLocalized(LCUpdaterTranslationProviderDisplayNameKey(provider));
 }
 
 - (UITableViewCell *)tableView:(UITableView *)tableView
@@ -527,14 +524,64 @@ void LCUpdaterPushChoiceWhenFree(UIViewController *host,
         // Empty Save must not delete a stored key that only looks
         // absent because its bound origin no longer matches; only
         // a deliberately cleared readable key is a clear.
+        LCUpdaterTranslationKeyWriteResult result =
+            LCUpdaterTranslationKeyWriteKeychain;
         if (trimmed.length || LCUpdaterTranslationAPIKeyRead()) {
-            LCUpdaterTranslationAPIKeyWrite(value);
+            result = LCUpdaterTranslationAPIKeyWrite(value, NO);
         }
-        // Key entered: fetch the model list right away so the user
-        // picks a model the key can actually use.
-        if (trimmed.length) {
-            [weakSelf pickModel];
+        if (result != LCUpdaterTranslationKeyWriteNeedsPlaintextConsent) {
+            // Key entered: fetch the model list right away so the
+            // user picks a model the key can actually use.
+            if (trimmed.length) {
+                [weakSelf pickModel];
+            }
+            return;
         }
+        // Consent gate (same as GitHub token): nothing stored
+        // yet. Queued presentation + visible failure, and the
+        // provider/base are captured so a queued consent cannot
+        // land the key in another provider's slot.
+        NSString *providerAtSave = LCUpdaterTranslationProvider();
+        NSString *baseAtSave = LCUpdaterTranslationBaseURL();
+        NSDate *askedAt = [NSDate date];
+        UIAlertController *consent = [UIAlertController
+            alertControllerWithTitle:LCLocalized(@"Keychain Unavailable")
+            message:LCLocalized(@"The API key could not be saved to the Keychain. Save it in LiveContainer's UserDefaults in plaintext instead? Anyone with access to the app data could read it.")
+            preferredStyle:UIAlertControllerStyleAlert];
+        void (^notSaved)(void) = ^{
+            UIAlertController *failed = [UIAlertController
+                alertControllerWithTitle:LCLocalized(@"Keychain Unavailable")
+                message:LCLocalized(@"API key was not saved (Keychain unavailable).")
+                preferredStyle:UIAlertControllerStyleAlert];
+            [failed addAction:[UIAlertAction
+                actionWithTitle:LCLocalized(@"OK")
+                style:UIAlertActionStyleDefault handler:nil]];
+            LCUpdaterPresentResult(weakSelf, failed);
+            [weakSelf.tableView reloadData];
+        };
+        [consent addAction:[UIAlertAction
+            actionWithTitle:LCLocalized(@"Don't Save")
+            style:UIAlertActionStyleCancel
+            handler:^(__unused UIAlertAction *a) { notSaved(); }]];
+        [consent addAction:[UIAlertAction
+            actionWithTitle:LCLocalized(@"Save in Plaintext")
+            style:UIAlertActionStyleDestructive
+            handler:^(__unused UIAlertAction *a) {
+                if (-[askedAt timeIntervalSinceNow] > 60 ||
+                    ![LCUpdaterTranslationProvider()
+                        isEqualToString:providerAtSave] ||
+                    ![LCUpdaterTranslationBaseURL()
+                        isEqualToString:baseAtSave ?: @""]) {
+                    notSaved();
+                    return;
+                }
+                LCUpdaterTranslationAPIKeyWrite(value, YES);
+                [weakSelf.tableView reloadData];
+                if (trimmed.length) {
+                    [weakSelf pickModel];
+                }
+            }]];
+        LCUpdaterPresentResultWithHandlers(weakSelf, consent, nil, notSaved);
     }];
 }
 
@@ -547,7 +594,7 @@ void LCUpdaterPushChoiceWhenFree(UIViewController *host,
         return;
     }
     if (indexPath.row == 0) {
-        NSArray<NSString *> *providers = @[@"deepseek", @"openai", @"qwen", @"custom"];
+        NSArray<NSString *> *providers = LCUpdaterTranslationProviders();
         NSMutableArray<NSString *> *names = [NSMutableArray array];
         for (NSString *provider in providers) {
             [names addObject:[self providerDisplayName:provider]];
@@ -2370,22 +2417,55 @@ void LCUpdaterPushChoiceWhenFree(UIViewController *host,
             NSInteger result = [[LCUpdaterService sharedService]
                 setGitHubToken:token allowPlaintext:NO];
             if (result == LCUpdaterTokenWriteNeedsPlaintextConsent) {
+                // C-12: queued presentation with a visible
+                // failure state. The old fire-and-forget present
+                // could be silently dropped (busy presenter /
+                // no window), leaving the user believing the
+                // token was saved when nothing was stored.
+                controller->_githubVerifyMessage =
+                    LCLocalized(@"Keychain unavailable — token not saved yet.");
+                NSDate *askedAt = [NSDate date];
                 UIAlertController *consent = [UIAlertController
                     alertControllerWithTitle:LCLocalized(@"Keychain Unavailable")
                     message:LCLocalized(@"The token could not be saved to the Keychain. Save it in LiveContainer's UserDefaults in plaintext instead? Anyone with access to the app data could read it.")
                     preferredStyle:UIAlertControllerStyleAlert];
                 [consent addAction:[UIAlertAction
                     actionWithTitle:LCLocalized(@"Don't Save")
-                    style:UIAlertActionStyleCancel handler:nil]];
+                    style:UIAlertActionStyleCancel
+                    handler:^(__unused UIAlertAction *a) {
+                        controller->_githubVerifyMessage =
+                            LCLocalized(@"Token was not saved (Keychain unavailable).");
+                        [controller.tableView reloadData];
+                    }]];
                 [consent addAction:[UIAlertAction
                     actionWithTitle:LCLocalized(@"Save in Plaintext")
                     style:UIAlertActionStyleDestructive
                     handler:^(__unused UIAlertAction *a) {
-                        [[LCUpdaterService sharedService]
+                        // Queued presentation can surface minutes
+                        // later; a stale consent must not overwrite
+                        // a token saved in the meantime.
+                        if (-[askedAt timeIntervalSinceNow] > 60) {
+                            controller->_githubVerifyMessage =
+                                LCLocalized(@"Token was not saved (Keychain unavailable).");
+                            [controller.tableView reloadData];
+                            return;
+                        }
+                        NSInteger written = [[LCUpdaterService sharedService]
                             setGitHubToken:token allowPlaintext:YES];
+                        controller->_githubVerifyMessage =
+                            written == LCUpdaterTokenWritePlaintextConsented
+                            ? nil
+                            : LCLocalized(@"Token was not saved (Keychain unavailable).");
                         [controller.tableView reloadData];
                     }]];
-                LCUpdaterPresentFromHost(controller, consent);
+                LCUpdaterPresentResultWithHandlers(controller, consent, nil, ^{
+                    controller->_githubVerifyMessage =
+                        LCLocalized(@"Token was not saved (Keychain unavailable).");
+                    [controller.tableView reloadData];
+                });
+                controller->_rateLimitText = nil;
+                [controller.tableView reloadData];
+                return;
             }
         }
         // A changed token invalidates the last verify result and the

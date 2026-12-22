@@ -306,7 +306,13 @@ BOOL LCUpdaterFreeSpaceAllowsBytes(int64_t freeBytes, BOOL freeKnown,
     if (!freeKnown || neededBytes <= 0) {
         return YES;
     }
-    return freeBytes >= neededBytes;
+    // Headroom: filling the volume to the last byte breaks the
+    // host app and the install that follows. Require a margin
+    // of needed/16, clamped to [1 MB, 64 MB].
+    int64_t margin = neededBytes / 16;
+    if (margin < 1024 * 1024) { margin = 1024 * 1024; }
+    if (margin > 64LL * 1024 * 1024) { margin = 64LL * 1024 * 1024; }
+    return freeBytes >= neededBytes + margin;
 }
 
 int64_t LCUpdaterFreeDiskBytesAtPath(NSString *path) {

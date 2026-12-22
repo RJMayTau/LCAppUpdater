@@ -8,6 +8,23 @@ Chinese, kept in the language they were originally written in.
 
 ## Unreleased
 
+- **1.5.25-beta.28** — EN: Second clearance batch. Token and
+  translation-key plaintext consent dialogs now use queued
+  presentation with visible not-saved states (translation keys
+  gained the same consent gate as the GitHub token; declining
+  touches nothing). Disk precheck headroom and unknown-size
+  download gate; translation cache in-memory mirror; provider
+  table single source; badge own-repo constants; log redaction
+  extracted to a tested policy; entry migration predicate
+  tested; .sha256 sidecar uploaded with artifact and release.
+- **1.5.25-beta.28**：第二批清零。Token 与翻译 Key 明文确认
+  改排队呈现+未保存可见状态（翻译 Key 补齐与 GitHub Token
+  相同的 consent 门控，拒绝时什么都不动）；磁盘预检余量与
+  未知大小下载门控；翻译缓存内存镜像；provider 表单一数据源；
+  角标自有 repo 常量收口；日志脱敏抽为可测 policy；入口迁移
+  谓词加测试；.sha256 随 artifact 与 Release 上传。
+
+
 - **1.5.25-beta.27** — EN: Pre-2.0 clearance round. Hook
   replacements isolated into a dedicated adapter file;
   entry-mode migration moved out of the read path; source

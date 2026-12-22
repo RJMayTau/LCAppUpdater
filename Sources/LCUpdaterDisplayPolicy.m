@@ -29,6 +29,12 @@ NSString *LCUpdaterEntryModeStoredValue(LCUpdaterEntryMode mode) {
     return @"sourcesOverlay";
 }
 
+BOOL LCUpdaterEntryModeMigrationNeeded(id stored) {
+    LCUpdaterEntryMode mode = LCUpdaterEntryModeFromStoredValue(stored);
+    return ![stored isKindOfClass:[NSString class]] ||
+        ![stored isEqualToString:LCUpdaterEntryModeStoredValue(mode)];
+}
+
 BOOL LCUpdaterReplaceSourcesTabEnabledFromStoredValue(id stored) {
     return [stored isKindOfClass:[NSNumber class]] && [stored boolValue];
 }

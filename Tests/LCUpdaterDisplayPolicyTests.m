@@ -203,6 +203,12 @@ int main(void) {
     failures += [LCUpdaterEntryModeStoredValue(LCUpdaterEntryModeSourcesOverlayHideTweaks) isEqualToString:@"sourcesOverlayHideTweaks"] ? LCPass(@"entry mode stored overlay hide tweaks value") : LCFail(@"entry mode stored overlay hide tweaks value");
     failures += [LCUpdaterEntryModeStoredValue(LCUpdaterEntryModeNativeTab) isEqualToString:@"sourcesOverlay"] ? LCPass(@"entry mode legacy native normalizes overlay") : LCFail(@"entry mode legacy native normalizes overlay");
     failures += [LCUpdaterEntryModeStoredValue((LCUpdaterEntryMode)99) isEqualToString:@"sourcesOverlay"] ? LCPass(@"entry mode unknown normalizes overlay") : LCFail(@"entry mode unknown normalizes overlay");
+    failures += LCUpdaterEntryModeMigrationNeeded(nil) ? LCPass(@"migration needed nil") : LCFail(@"migration needed nil");
+    failures += LCUpdaterEntryModeMigrationNeeded(@YES) ? LCPass(@"migration needed wrong type") : LCFail(@"migration needed wrong type");
+    failures += LCUpdaterEntryModeMigrationNeeded(@"nativeTab") ? LCPass(@"migration needed legacy") : LCFail(@"migration needed legacy");
+    failures += LCUpdaterEntryModeMigrationNeeded(@"bogus") ? LCPass(@"migration needed bogus") : LCFail(@"migration needed bogus");
+    failures += !LCUpdaterEntryModeMigrationNeeded(@"sourcesOverlay") ? LCPass(@"migration not needed canonical") : LCFail(@"migration not needed canonical");
+    failures += !LCUpdaterEntryModeMigrationNeeded(@"sourcesOverlayHideTweaks") ? LCPass(@"migration not needed hide tweaks") : LCFail(@"migration not needed hide tweaks");
 
     // Replace Sources Tab (experimental, default off).
     failures += !LCUpdaterReplaceSourcesTabEnabledFromStoredValue(nil) ? LCPass(@"replace sources defaults off") : LCFail(@"replace sources defaults off");
