@@ -559,7 +559,7 @@ int main(void) {
 
     // B06 indexed grouping: transitive union via prefix + measured
     // head across many unrelated inputs; only the chain collides.
-    NSMutableArray *many = [NSMutableArray array];
+    NSMutableArray<LCUpdaterSourceIdentityInput *> *many = [NSMutableArray array];
     for (NSUInteger i = 0; i < 200; i++) {
         NSString *key = [NSString stringWithFormat:
             @"https://h%lu.example/a.json", (unsigned long)i];
@@ -573,7 +573,7 @@ int main(void) {
                             @"Community Beta", @"https://y.example/a.json")];
     [many addObject:LCInput(@"https://z.example/a.json",
                             @"Different Name", @"https://z.example/a.json")];
-    NSArray *grouped = LCUpdaterResolveSourceDisplayIdentities(
+    NSArray<LCUpdaterSourceDisplayIdentity *> *grouped = LCUpdaterResolveSourceDisplayIdentities(
         many,
         @{@"https://y.example/a.json": @"Same Head",
           @"https://z.example/a.json": @"same head"},
