@@ -30,6 +30,21 @@ FOUNDATION_EXPORT NSNumber * _Nullable LCUpdaterConfigNormalizedBool(
 /// fail closed instead of passing through -boolValue.
 FOUNDATION_EXPORT BOOL LCUpdaterPersistedBoolIsTrue(id _Nullable value);
 
+/// Config-backup restore caps, generous on purpose (a real
+/// backup is kilobytes; thousands of sources/bindings is
+/// already far beyond use): reject the whole backup when
+/// the file exceeds 16 MiB, when any single collection
+/// (array/dictionary, at any nesting depth up to 6) holds
+/// more than 2000 entries, or when the total entry count
+/// across the document exceeds 20000. Rejecting whole —
+/// never truncating — keeps a hostile or corrupted backup
+/// from half-restoring, and bounds the parse/sanitize/
+/// defaults-write work a picked file can force. A nil
+/// document counts as oversized only by byte size.
+FOUNDATION_EXPORT BOOL LCUpdaterConfigBackupExceedsCaps(
+    NSUInteger byteCount,
+    NSDictionary * _Nullable preferences);
+
 /// YES when `path` is a strict descendant of `rootDirectory`, every path
 /// component below the canonical root is an existing non-symlink directory,
 /// and the final entry exists without being a symlink. When

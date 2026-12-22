@@ -597,10 +597,18 @@ BOOL LCUpdaterPreUpdateBackupDesignationExpired(NSDate *designatedSince,
     if (!now) {
         return NO;
     }
+    // Future start timestamps (clock skew / restored backup)
+    // clamp to now: age 0, not expired outright, and not a
+    // negative age deferring expiry until the clock catches
+    // up with the recorded start.
+    NSDate *(^clampedStart)(NSDate *) = ^NSDate *(NSDate *date) {
+        return [date compare:now] == NSOrderedDescending
+            ? now : date;
+    };
     if (handoffDate) {
         // Handed-off but never confirmed (cancelled / signing
         // failed / abandoned): protection cannot be forever.
-        return [now timeIntervalSinceDate:handoffDate] >
+        return [now timeIntervalSinceDate:clampedStart(handoffDate)] >
             7 * 24 * 60 * 60;
     }
     if (!designatedSince) {
@@ -608,7 +616,8 @@ BOOL LCUpdaterPreUpdateBackupDesignationExpired(NSDate *designatedSince,
         // without one is malformed and must not protect forever.
         return YES;
     }
-    return [now timeIntervalSinceDate:designatedSince] > 24 * 60 * 60;
+    return [now timeIntervalSinceDate:clampedStart(designatedSince)] >
+        24 * 60 * 60;
 }
 
 

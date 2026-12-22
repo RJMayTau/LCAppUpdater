@@ -404,7 +404,75 @@ static BOOL LCUpdaterAliasRecordExpired(id record, NSTimeInterval now) {
     id expires = ((NSDictionary *)record)[@"expiresAt"];
     if (![expires isKindOfClass:[NSNumber class]]) return YES;
     NSTimeInterval expiry = [(NSNumber *)expires doubleValue];
-    return !(expiry > 0) || now >= expiry;
+    if (!(expiry > 0)) return YES;
+    // Future-dated record (clock skew / restored backup): its
+    // start (expiresAt - lifetime) clamps to now, so the
+    // effective expiry is at most now + lifetime. The record
+    // is not judged expired outright for being future-dated.
+    NSTimeInterval start = MIN(expiry - LCUpdaterReleaseAliasLifetime,
+                               now);
+    return now >= start + LCUpdaterReleaseAliasLifetime;
+}
+
+/// A future recordedAt clamps to now for ranking: unclamped it
+/// outranked every real alias and auto binding until the
+/// clock caught up with it.
+static NSTimeInterval LCUpdaterAliasClampedRecordedAt(
+    id record, NSTimeInterval now) {
+    id recordedAt = [record isKindOfClass:[NSDictionary class]]
+        ? ((NSDictionary *)record)[@"recordedAt"] : nil;
+    NSTimeInterval at =
+        [recordedAt isKindOfClass:[NSNumber class]]
+            ? [(NSNumber *)recordedAt doubleValue] : 0;
+    return at > 0 ? MIN(at, now) : at;
+}
+/// Evict oldest records down to `cap` in ONE sort (the old
+/// rescan-per-eviction loop was O(n^2) on a restored store
+/// far over cap). `protectedKey` (the record just written)
+/// is never evicted. Timestamps: alias records carry
+/// recordedAt, tombstones are bare numbers; anything else
+/// counts as oldest. Key order breaks ties deterministically.
+static void LCUpdaterAliasEvictOldestToCap(
+    NSMutableDictionary *result, NSUInteger cap,
+    NSString *protectedKey) {
+    if (result.count <= cap) {
+        return;
+    }
+    NSMutableArray<NSString *> *candidates =
+        [NSMutableArray array];
+    for (id key in result.allKeys) {
+        if ([key isKindOfClass:[NSString class]] &&
+            ![key isEqualToString:protectedKey ?: @""]) {
+            [candidates addObject:key];
+        }
+    }
+    [candidates sortUsingComparator:
+        ^NSComparisonResult(NSString *a, NSString *b) {
+            id valueA = result[a];
+            id valueB = result[b];
+            id atA = [valueA isKindOfClass:[NSDictionary class]]
+                ? ((NSDictionary *)valueA)[@"recordedAt"]
+                : valueA;
+            id atB = [valueB isKindOfClass:[NSDictionary class]]
+                ? ((NSDictionary *)valueB)[@"recordedAt"]
+                : valueB;
+            NSTimeInterval timeA =
+                [atA isKindOfClass:[NSNumber class]]
+                    ? [(NSNumber *)atA doubleValue] : 0;
+            NSTimeInterval timeB =
+                [atB isKindOfClass:[NSNumber class]]
+                    ? [(NSNumber *)atB doubleValue] : 0;
+            if (timeA != timeB) {
+                return timeA < timeB ? NSOrderedAscending
+                                     : NSOrderedDescending;
+            }
+            return [a compare:b];
+        }];
+    NSUInteger excess = result.count - cap;
+    for (NSUInteger i = 0;
+         i < excess && i < candidates.count; i++) {
+        [result removeObjectForKey:candidates[i]];
+    }
 }
 NSDictionary *LCUpdaterReleaseAliasDictionaryRecording(
     NSDictionary *aliases,
@@ -515,26 +583,8 @@ NSDictionary *LCUpdaterReleaseAliasDictionaryRecording(
     record[@"recordedAt"] = @(now);
     record[@"expiresAt"] = @(now + LCUpdaterReleaseAliasLifetime);
     result[key] = [record copy];
-    while (result.count > 200) {
-        // Evict the oldest other record, never the one just
-        // written (allKeys order is arbitrary).
-        NSString *oldestKey = nil;
-        NSTimeInterval oldestAt = 0;
-        for (NSString *existing in result.allKeys) {
-            if ([existing isEqualToString:key]) continue;
-            id value = ((NSDictionary *)result[existing])[
-                @"recordedAt"];
-            NSTimeInterval recordedAt =
-                [value isKindOfClass:[NSNumber class]]
-                    ? [(NSNumber *)value doubleValue] : 0;
-            if (!oldestKey || recordedAt < oldestAt) {
-                oldestKey = existing;
-                oldestAt = recordedAt;
-            }
-        }
-        if (!oldestKey) break;
-        [result removeObjectForKey:oldestKey];
-    }
+    // Evict oldest other records, never the one just written.
+    LCUpdaterAliasEvictOldestToCap(result, 200, key);
     return [result copy];
 }
 BOOL LCUpdaterReleaseAliasDictionaryMatches(
@@ -683,23 +733,7 @@ NSDictionary *LCUpdaterReleaseAliasTombstonesRecording(
         }
     }
     result[key] = @(now);
-    while (result.count > 200) {
-        NSString *oldestKey = nil;
-        NSTimeInterval oldestAt = 0;
-        for (NSString *existing in result.allKeys) {
-            if ([existing isEqualToString:key]) continue;
-            id value = result[existing];
-            NSTimeInterval at =
-                [value isKindOfClass:[NSNumber class]]
-                    ? [(NSNumber *)value doubleValue] : 0;
-            if (!oldestKey || at < oldestAt) {
-                oldestKey = existing;
-                oldestAt = at;
-            }
-        }
-        if (!oldestKey) break;
-        [result removeObjectForKey:oldestKey];
-    }
+    LCUpdaterAliasEvictOldestToCap(result, 200, key);
     return [result copy];
 }
 NSDictionary *LCUpdaterReleaseAliasTombstonesClearing(
@@ -804,10 +838,8 @@ NSString *LCUpdaterReleaseAliasDictionaryMostRecentSourceKeyWithRecordedAt(
         }
         id record = aliases[key];
         if (LCUpdaterAliasRecordExpired(record, now)) continue;
-        id recordedAt = ((NSDictionary *)record)[@"recordedAt"];
         NSTimeInterval at =
-            [recordedAt isKindOfClass:[NSNumber class]]
-                ? [(NSNumber *)recordedAt doubleValue] : 0;
+            LCUpdaterAliasClampedRecordedAt(record, now);
         if (!best || at > bestAt ||
             (at == bestAt &&
              [fieldSource compare:best] == NSOrderedAscending)) {
@@ -879,10 +911,8 @@ NSTimeInterval LCUpdaterReleaseAliasDictionaryExactAssetRecordedAt(
         record = legacyKey.length ? aliases[legacyKey] : nil;
         if (LCUpdaterAliasRecordExpired(record, now)) return 0;
     }
-    id recordedAt = ((NSDictionary *)record)[@"recordedAt"];
     NSTimeInterval at =
-        [recordedAt isKindOfClass:[NSNumber class]]
-            ? [(NSNumber *)recordedAt doubleValue] : 0;
+        LCUpdaterAliasClampedRecordedAt(record, now);
     // A live record with no usable timestamp still attributes;
     // report a minimal positive time so ranking sees it.
     return at > 0 ? at : 1;
@@ -1115,11 +1145,48 @@ static NSString * const LCUpdaterReleaseAliasesDefaultsKey =
     @"LCAppUpdaterInstalledReleaseAliases";
 static NSString * const LCUpdaterReleaseAliasUnlinkedDefaultsKey =
     @"LCAppUpdaterReleaseAliasUnlinked";
+/// One recursive lock for both alias stores (aliases +
+/// tombstones): every read-modify-write below runs under it,
+/// so a record/clear/restore racing another cannot resurrect
+/// the pre-write dictionary. Recursive (@synchronized) so
+/// paired reads and nested entry points compose. The change
+/// notification always posts AFTER the lock drops: its
+/// observer takes the service persist lock for the generation
+/// bump, and binding mutations take persist -> alias, so
+/// posting under the alias lock would invert that order
+/// (alias -> persist) and deadlock against a concurrent
+/// binding save/remove. Posting after the write but outside
+/// the lock preserves the synchronous generation-bump timing
+/// observers rely on.
+static NSObject *LCUpdaterAliasStoreLock(void) {
+    static NSObject *lock;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{ lock = [[NSObject alloc] init]; });
+    return lock;
+}
 static NSDictionary *LCUpdaterStoredAliasDictionary(NSString *key) {
-    id stored = [[NSUserDefaults standardUserDefaults]
-        objectForKey:key];
-    return [stored isKindOfClass:[NSDictionary class]]
-        ? stored : nil;
+    @synchronized (LCUpdaterAliasStoreLock()) {
+        id stored = [[NSUserDefaults standardUserDefaults]
+            objectForKey:key];
+        return [stored isKindOfClass:[NSDictionary class]]
+            ? stored : nil;
+    }
+}
+/// Both stores as one consistent snapshot (a tombstone write
+/// landing between the two reads must not pair new aliases
+/// with stale tombstones or vice versa).
+static void LCUpdaterStoredAliasDictionaries(
+    NSDictionary **outAliases, NSDictionary **outTombstones) {
+    @synchronized (LCUpdaterAliasStoreLock()) {
+        if (outAliases) {
+            *outAliases = LCUpdaterStoredAliasDictionary(
+                LCUpdaterReleaseAliasesDefaultsKey);
+        }
+        if (outTombstones) {
+            *outTombstones = LCUpdaterStoredAliasDictionary(
+                LCUpdaterReleaseAliasUnlinkedDefaultsKey);
+        }
+    }
 }
 static NSUInteger LCUpdaterAliasGenerationCounter;
 NSUInteger LCUpdaterInstalledReleaseAliasGeneration(void) {
@@ -1142,23 +1209,29 @@ void LCUpdaterRecordInstalledReleaseAlias(
     NSString *assetKey,
     NSString *actualVersion,
     NSString *actualBuild) {
-    NSUserDefaults *defaults = [NSUserDefaults standardUserDefaults];
-    id stored = [defaults objectForKey:LCUpdaterReleaseAliasesDefaultsKey];
-    NSDictionary *updated = LCUpdaterReleaseAliasDictionaryRecording(
-        [stored isKindOfClass:[NSDictionary class]] ? stored : nil,
-        installedBundleIdentifier, sourceKey,
-        declaredVersion, declaredBuild, assetKey,
-        actualVersion, actualBuild,
-        [NSDate date].timeIntervalSince1970);
-    if (updated.count) {
-        [defaults setObject:updated
-                     forKey:LCUpdaterReleaseAliasesDefaultsKey];
-    } else {
-        [defaults removeObjectForKey:LCUpdaterReleaseAliasesDefaultsKey];
+    BOOL changed = NO;
+    @synchronized (LCUpdaterAliasStoreLock()) {
+        NSUserDefaults *defaults =
+            [NSUserDefaults standardUserDefaults];
+        NSDictionary *previous = LCUpdaterStoredAliasDictionary(
+            LCUpdaterReleaseAliasesDefaultsKey);
+        NSDictionary *updated =
+            LCUpdaterReleaseAliasDictionaryRecording(
+                previous,
+                installedBundleIdentifier, sourceKey,
+                declaredVersion, declaredBuild, assetKey,
+                actualVersion, actualBuild,
+                [NSDate date].timeIntervalSince1970);
+        if (updated.count) {
+            [defaults setObject:updated
+                         forKey:LCUpdaterReleaseAliasesDefaultsKey];
+        } else {
+            [defaults removeObjectForKey:
+                LCUpdaterReleaseAliasesDefaultsKey];
+        }
+        changed = ![updated isEqualToDictionary:previous ?: @{}];
     }
-    NSDictionary *previous =
-        [stored isKindOfClass:[NSDictionary class]] ? stored : @{};
-    if (![updated isEqualToDictionary:previous]) {
+    if (changed) {
         LCUpdaterPostInstalledReleaseAliasDidChange();
     }
 }
@@ -1170,10 +1243,9 @@ BOOL LCUpdaterInstalledReleaseAliasMatches(
     NSString *assetKey,
     NSString *installedVersion,
     NSString *installedBuild) {
-    id stored = [[NSUserDefaults standardUserDefaults]
-        objectForKey:LCUpdaterReleaseAliasesDefaultsKey];
     return LCUpdaterReleaseAliasDictionaryMatches(
-        [stored isKindOfClass:[NSDictionary class]] ? stored : nil,
+        LCUpdaterStoredAliasDictionary(
+            LCUpdaterReleaseAliasesDefaultsKey),
         installedBundleIdentifier, sourceKey,
         declaredVersion, declaredBuild, assetKey,
         installedVersion, installedBuild,
@@ -1188,11 +1260,11 @@ NSString *LCUpdaterInstalledReleaseAliasMostRecentSourceKey(
 NSString *LCUpdaterInstalledReleaseAliasMostRecentSourceKeyWithRecordedAt(
     NSString *installedBundleIdentifier,
     NSTimeInterval *outRecordedAt) {
+    NSDictionary *aliases = nil;
+    NSDictionary *tombstones = nil;
+    LCUpdaterStoredAliasDictionaries(&aliases, &tombstones);
     return LCUpdaterReleaseAliasDictionaryMostRecentSourceKeyWithRecordedAt(
-        LCUpdaterStoredAliasDictionary(
-            LCUpdaterReleaseAliasesDefaultsKey),
-        LCUpdaterStoredAliasDictionary(
-            LCUpdaterReleaseAliasUnlinkedDefaultsKey),
+        aliases, tombstones,
         installedBundleIdentifier,
         [NSDate date].timeIntervalSince1970, outRecordedAt);
 }
@@ -1210,11 +1282,11 @@ NSTimeInterval LCUpdaterInstalledReleaseAliasExactAssetRecordedAt(
     NSString *declaredVersion,
     NSString *declaredBuild,
     NSString *assetKey) {
+    NSDictionary *aliases = nil;
+    NSDictionary *tombstones = nil;
+    LCUpdaterStoredAliasDictionaries(&aliases, &tombstones);
     return LCUpdaterReleaseAliasDictionaryExactAssetRecordedAt(
-        LCUpdaterStoredAliasDictionary(
-            LCUpdaterReleaseAliasesDefaultsKey),
-        LCUpdaterStoredAliasDictionary(
-            LCUpdaterReleaseAliasUnlinkedDefaultsKey),
+        aliases, tombstones,
         installedBundleIdentifier, sourceKey,
         declaredVersion, declaredBuild, assetKey,
         [NSDate date].timeIntervalSince1970);
@@ -1222,11 +1294,11 @@ NSTimeInterval LCUpdaterInstalledReleaseAliasExactAssetRecordedAt(
 NSDictionary *LCUpdaterInstalledReleaseAliasExactAssetEvidence(
     NSString *installedBundleIdentifier,
     NSArray<NSDictionary *> *candidates) {
+    NSDictionary *aliases = nil;
+    NSDictionary *tombstones = nil;
+    LCUpdaterStoredAliasDictionaries(&aliases, &tombstones);
     return LCUpdaterReleaseAliasDictionaryExactAssetEvidence(
-        LCUpdaterStoredAliasDictionary(
-            LCUpdaterReleaseAliasesDefaultsKey),
-        LCUpdaterStoredAliasDictionary(
-            LCUpdaterReleaseAliasUnlinkedDefaultsKey),
+        aliases, tombstones,
         installedBundleIdentifier, candidates,
         [NSDate date].timeIntervalSince1970);
 }
@@ -1238,8 +1310,11 @@ BOOL LCUpdaterInstalledReleaseAliasUnlinkBlocks(
             LCUpdaterReleaseAliasUnlinkedDefaultsKey),
         installedBundleIdentifier, sourceKey);
 }
-static void LCUpdaterStoreAliasTombstones(NSDictionary *updated,
-                                          NSDictionary *previous) {
+/// Caller holds the alias store lock; returns whether the
+/// stored tombstones changed (post the notification after
+/// the lock drops, per LCUpdaterAliasStoreLock).
+static BOOL LCUpdaterStoreAliasTombstonesLocked(
+    NSDictionary *updated, NSDictionary *previous) {
     NSUserDefaults *defaults = [NSUserDefaults standardUserDefaults];
     if (updated.count) {
         [defaults setObject:updated
@@ -1248,29 +1323,64 @@ static void LCUpdaterStoreAliasTombstones(NSDictionary *updated,
         [defaults removeObjectForKey:
             LCUpdaterReleaseAliasUnlinkedDefaultsKey];
     }
-    if (![updated isEqualToDictionary:previous ?: @{}]) {
-        LCUpdaterPostInstalledReleaseAliasDidChange();
-    }
+    return ![updated isEqualToDictionary:previous ?: @{}];
 }
 void LCUpdaterRecordInstalledReleaseAliasUnlink(
     NSString *installedBundleIdentifier,
     NSString *sourceKey) {
-    NSDictionary *previous = LCUpdaterStoredAliasDictionary(
-        LCUpdaterReleaseAliasUnlinkedDefaultsKey);
-    LCUpdaterStoreAliasTombstones(
-        LCUpdaterReleaseAliasTombstonesRecording(
-            previous, installedBundleIdentifier, sourceKey,
-            [NSDate date].timeIntervalSince1970),
-        previous);
+    BOOL changed = NO;
+    @synchronized (LCUpdaterAliasStoreLock()) {
+        NSDictionary *previous = LCUpdaterStoredAliasDictionary(
+            LCUpdaterReleaseAliasUnlinkedDefaultsKey);
+        changed = LCUpdaterStoreAliasTombstonesLocked(
+            LCUpdaterReleaseAliasTombstonesRecording(
+                previous, installedBundleIdentifier, sourceKey,
+                [NSDate date].timeIntervalSince1970),
+            previous);
+    }
+    if (changed) {
+        LCUpdaterPostInstalledReleaseAliasDidChange();
+    }
 }
 void LCUpdaterClearInstalledReleaseAliasUnlink(
     NSString *installedBundleIdentifier,
     NSString *sourceKey) {
-    NSDictionary *previous = LCUpdaterStoredAliasDictionary(
-        LCUpdaterReleaseAliasUnlinkedDefaultsKey);
-    if (!previous.count) return;
-    LCUpdaterStoreAliasTombstones(
-        LCUpdaterReleaseAliasTombstonesClearing(
-            previous, installedBundleIdentifier, sourceKey),
-        previous);
+    BOOL changed = NO;
+    @synchronized (LCUpdaterAliasStoreLock()) {
+        NSDictionary *previous = LCUpdaterStoredAliasDictionary(
+            LCUpdaterReleaseAliasUnlinkedDefaultsKey);
+        if (previous.count) {
+            changed = LCUpdaterStoreAliasTombstonesLocked(
+                LCUpdaterReleaseAliasTombstonesClearing(
+                    previous, installedBundleIdentifier, sourceKey),
+                previous);
+        }
+    }
+    if (changed) {
+        LCUpdaterPostInstalledReleaseAliasDidChange();
+    }
+}
+void LCUpdaterRestoreInstalledReleaseAliasStore(
+    NSString *defaultsKey, NSDictionary *value) {
+    NSString *key = nil;
+    if ([defaultsKey isEqualToString:
+            LCUpdaterReleaseAliasesDefaultsKey]) {
+        key = LCUpdaterReleaseAliasesDefaultsKey;
+    } else if ([defaultsKey isEqualToString:
+                   LCUpdaterReleaseAliasUnlinkedDefaultsKey]) {
+        key = LCUpdaterReleaseAliasUnlinkedDefaultsKey;
+    }
+    if (!key ||
+        ![value isKindOfClass:[NSDictionary class]]) {
+        return;
+    }
+    // Restored store obeys the same 200-record write cap
+    // as recording (newest kept, one sort), instead of
+    // landing raw and only shrinking on the next record.
+    NSMutableDictionary *capped = [value mutableCopy];
+    LCUpdaterAliasEvictOldestToCap(capped, 200, nil);
+    @synchronized (LCUpdaterAliasStoreLock()) {
+        [[NSUserDefaults standardUserDefaults] setObject:capped
+                                                  forKey:key];
+    }
 }

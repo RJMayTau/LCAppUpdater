@@ -2201,7 +2201,22 @@ void LCUpdaterPushChoiceWhenFree(UIViewController *host,
             restored++;
             continue;
         }
-        [defaults setObject:value forKey:key];
+        // Bindings and alias/tombstone stores are written
+        // through their locked entry points, never defaults
+        // directly: a concurrent save/remove/record racing
+        // this restore must not resurrect the pre-restore
+        // dictionary (or be overwritten by it mid-flight).
+        if ([key isEqualToString:LCUpdaterAppBindingsDefaultsKey]) {
+            [[LCUpdaterService sharedService]
+                restoreAppBindings:value];
+        } else if ([key isEqualToString:
+                        @"LCAppUpdaterInstalledReleaseAliases"] ||
+                   [key isEqualToString:
+                        @"LCAppUpdaterReleaseAliasUnlinked"]) {
+            LCUpdaterRestoreInstalledReleaseAliasStore(key, value);
+        } else {
+            [defaults setObject:value forKey:key];
+        }
         restored++;
         if ([key isEqualToString:LCUpdaterJSONSourceDefaultsKey] ||
             [key isEqualToString:LCUpdaterGitHubReposDefaultsKey] ||
@@ -2259,9 +2274,10 @@ void LCUpdaterPushChoiceWhenFree(UIViewController *host,
         LCUpdaterEntryModeSet(LCUpdaterEntryModeFromStoredValue(restoredEntryMode));
     }
     if (aliasesRestored) {
-        // Direct defaults writes bypass alias recording: post
-        // the change so alias-generation caches invalidate
-        // (the service observer also bumps state generation).
+        // Wholesale restore bypasses alias recording (and its
+        // per-change post): post once here so alias-generation
+        // caches invalidate (the service observer also bumps
+        // state generation).
         LCUpdaterPostInstalledReleaseAliasDidChange();
     }
     if (sourcesOrBindingsRestored) {

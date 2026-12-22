@@ -172,5 +172,47 @@ int main(void) {
                         [LCUpdaterDiagnosticSourceOrigin(nil) isEqualToString:@"unknown source"],
                         @"diagnostic origin handles local files and missing URLs safely");
 
+    // Resume-blob credential gate: a credential-bearing URL must
+    // never be persisted inside an NSURLSession resume blob.
+    const char *credentialURLs[] = {
+        "https://user:pass@downloads.example/app.ipa",
+        "https://user@downloads.example/app.ipa",
+        "https://downloads.example/app.ipa?token=abc",
+        "https://downloads.example/app.ipa?access_token=abc&v=2",
+        "https://downloads.example/app.ipa?authToken=abc",
+        "https://downloads.example/app.ipa?download_token=abc",
+        "https://downloads.example/app.ipa?api_key=abc",
+        "https://downloads.example/app.ipa?X-Amz-Signature=abc&X-Amz-Expires=60",
+        "https://downloads.example/app.ipa?sig=abc&se=2030-01-01",
+        "https://downloads.example/app.ipa?Signature=abc&Key-Pair-Id=K1",
+        "https://downloads.example/app.ipa?code=abc&udid=00008110-ABC",
+        "https://downloads.example/app.ipa#access_token=abc",
+    };
+    for (NSUInteger i = 0;
+         i < sizeof(credentialURLs) / sizeof(credentialURLs[0]); i++) {
+        NSString *url = [NSString stringWithUTF8String:credentialURLs[i]];
+        failures += LCCheck(
+            LCUpdaterURLCarriesCredentials([NSURL URLWithString:url]),
+            [@"credential URL detected: " stringByAppendingString:url]);
+    }
+    const char *cleanURLs[] = {
+        "https://downloads.example/app.ipa",
+        "https://downloads.example/app.ipa?v=2&channel=beta",
+        "https://api.github.com/repos/o/r/releases/assets/1",
+        // Redaction markers are hashes, not credentials.
+        "https://downloads.example/app.ipa?__lc_query_sha256=0123abcd",
+        "https://downloads.example/app.ipa?token=",
+        "https://downloads.example/app.ipa?token",
+    };
+    for (NSUInteger i = 0;
+         i < sizeof(cleanURLs) / sizeof(cleanURLs[0]); i++) {
+        NSString *url = [NSString stringWithUTF8String:cleanURLs[i]];
+        failures += LCCheck(
+            !LCUpdaterURLCarriesCredentials([NSURL URLWithString:url]),
+            [@"clean URL not flagged: " stringByAppendingString:url]);
+    }
+    failures += LCCheck(!LCUpdaterURLCarriesCredentials(nil),
+                        @"missing URL carries no credentials");
+
     return failures == 0 ? 0 : 1;
 }

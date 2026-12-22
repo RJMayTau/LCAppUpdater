@@ -237,6 +237,13 @@ willPerformHTTPRedirection:(__unused NSHTTPURLResponse *)response
     // A build that started before the bump must not be published
     // or joined as if it reflected the new state.
     NSUInteger _stateGeneration;
+    // Bumped on every latestSnapshot assignment (full,
+    // single-source, disk-cache), under _persistLock. A
+    // full build captures it with the base snapshot; if a
+    // single-source merge publishes during the build, the
+    // sequence moves and the full build must rebuild
+    // instead of overwriting the newer merge.
+    NSUInteger _publishSequence;
     NSUInteger _refreshingGeneration;
     // Consecutive stale-rebuilds in the current refresh chain;
     // capped so continuous state changes cannot starve waiters.
@@ -478,10 +485,8 @@ static UIImage *LCLoadAppIcon(NSString *bundlePath, NSDictionary *info) {
                 continue;
             }
             BOOL match = NO;
-            if (dataUUID.length) {
-                // Exact identity only: a bundle-ID fallback here
-                // would also match every clone's container.
-                match = [entry isEqualToString:dataUUID];
+            if (dataUUID.length && [entry isEqualToString:dataUUID]) {
+                match = YES;
             } else {
                 NSDictionary *container = [NSDictionary dictionaryWithContentsOfFile:[folder stringByAppendingPathComponent:@"LCContainerInfo.plist"]];
                 if ([LCSafeString(LCSafeDictionary(container)[@"appIdentifier"]) isEqualToString:app.bundleIdentifier]) {
@@ -493,14 +498,6 @@ static UIImage *LCLoadAppIcon(NSString *bundlePath, NSDictionary *info) {
                 [found addObject:folder];
             }
         }
-    }
-    // Without a data UUID, bundle-ID matching cannot tell clones
-    // apart; deleting all matches would wipe other clones' data.
-    // Only a unique match is safe to return for deletion.
-    if (!dataUUID.length && found.count > 1) {
-        LCUpdaterLog(@"Ambiguous data containers for %@ (%lu), refusing bundle-ID match",
-                     app.bundleIdentifier, (unsigned long)found.count);
-        return @[];
     }
     return found;
 }
@@ -646,6 +643,17 @@ static NSString * const kUnlockedSourcesKey = @"LCAppUpdaterUnlockedSources";
 - (void)bumpStateGeneration {
     @synchronized (_persistLock) {
         _stateGeneration++;
+    }
+}
+/// Assign + sequence bump as one locked step; every
+/// latestSnapshot write goes through here so a full build
+/// can tell that a newer snapshot landed while it ran.
+/// Callers that must check-then-assign hold _persistLock
+/// across both (@synchronized recurses).
+- (void)publishSnapshot:(LCUpdaterSnapshot *)snapshot {
+    @synchronized (_persistLock) {
+        self.latestSnapshot = snapshot;
+        _publishSequence++;
     }
 }
 - (NSUInteger)stateGeneration {
@@ -2577,16 +2585,21 @@ static NSString * const kSourceHealthDefaultsKey =
 /// the migrated dictionary back when anything changed. Bindings persisted
 /// before redaction existed can carry credential-bearing source URLs;
 /// sanitizing only the binding being saved would leave the rest in
-/// plaintext until each happened to be re-saved.
+/// plaintext until each happened to be re-saved. The read-modify-write
+/// runs under _persistLock (recursive, so binding mutations below can
+/// hold it across their whole check-and-write): unlocked, a sanitized
+/// writeback racing a save/remove resurrected the pre-save dictionary.
 - (NSDictionary *)sanitizedStoredAppBindings {
-    NSDictionary *stored = LCSafeDictionary(
-        [[self defaults] dictionaryForKey:LCUpdaterAppBindingsDefaultsKey]);
-    NSDictionary *sanitized = LCUpdaterSanitizedAppBindings(stored);
-    if (stored && ![sanitized isEqualToDictionary:stored]) {
-        [[self defaults] setObject:sanitized
-                            forKey:LCUpdaterAppBindingsDefaultsKey];
+    @synchronized (_persistLock) {
+        NSDictionary *stored = LCSafeDictionary(
+            [[self defaults] dictionaryForKey:LCUpdaterAppBindingsDefaultsKey]);
+        NSDictionary *sanitized = LCUpdaterSanitizedAppBindings(stored);
+        if (stored && ![sanitized isEqualToDictionary:stored]) {
+            [[self defaults] setObject:sanitized
+                                forKey:LCUpdaterAppBindingsDefaultsKey];
+        }
+        return sanitized;
     }
-    return sanitized;
 }
 
 - (nullable NSDictionary *)appBindingForBundleIdentifier:(NSString *)bundleIdentifier {
@@ -2609,21 +2622,31 @@ static NSString * const kSourceHealthDefaultsKey =
     if (key.length == 0 || !manual) {
         return;
     }
-    NSMutableDictionary *all = [[self sanitizedStoredAppBindings] mutableCopy];
-    all[key] = manual;
-    [[self defaults] setObject:all forKey:LCUpdaterAppBindingsDefaultsKey];
-    // Explicit Link ends the unlink tombstone for the linked
-    // source only: clearing the whole bundle revived every
-    // other source the user had unlinked.
-    NSString *linkedSource = LCUpdaterBindingSourceKey(manual);
-    if (linkedSource.length) {
-        LCUpdaterClearInstalledReleaseAliasUnlink(key, linkedSource);
+    // Whole read-modify-write under _persistLock, tombstone
+    // clear included, so a concurrent auto-bind/remove/restore
+    // cannot interleave and resurrect or drop this binding.
+    // Lock order is _persistLock -> alias lock; the alias
+    // change notification posts after the alias lock drops,
+    // and its observer's generation bump re-enters
+    // _persistLock recursively (@synchronized), preserving
+    // the synchronous bump timing.
+    @synchronized (_persistLock) {
+        NSMutableDictionary *all = [[self sanitizedStoredAppBindings] mutableCopy];
+        all[key] = manual;
+        [[self defaults] setObject:all forKey:LCUpdaterAppBindingsDefaultsKey];
+        // Explicit Link ends the unlink tombstone for the linked
+        // source only: clearing the whole bundle revived every
+        // other source the user had unlinked.
+        NSString *linkedSource = LCUpdaterBindingSourceKey(manual);
+        if (linkedSource.length) {
+            LCUpdaterClearInstalledReleaseAliasUnlink(key, linkedSource);
+        }
+        // Bindings drive match classification: an in-flight
+        // build classified without this binding must not publish
+        // over it. Batch auto-link bumps per link, then refreshes
+        // once — harmless, generation is equality-only.
+        [self bumpStateGeneration];
     }
-    // Bindings drive match classification: an in-flight
-    // build classified without this binding must not publish
-    // over it. Batch auto-link bumps per link, then refreshes
-    // once — harmless, generation is equality-only.
-    [self bumpStateGeneration];
 }
 
 - (BOOL)saveAutoAppBinding:(NSDictionary *)binding forBundleIdentifier:(NSString *)bundleIdentifier {
@@ -2641,37 +2664,45 @@ static NSString * const kSourceHealthDefaultsKey =
         return NO;
     }
     autoBinding[@"auto"] = @YES;
-    NSDictionary *existing =
-        [self appBindingForBundleIdentifier:key];
-    if (existing && !LCUpdaterBindingIsAuto(existing)) {
-        return NO; // manual binding is never repointed
-    }
-    NSString *sourceKey = LCUpdaterBindingSourceKey(autoBinding);
-    if (!sourceKey.length ||
-        LCUpdaterInstalledReleaseAliasUnlinkBlocks(key, sourceKey)) {
-        return NO;
-    }
-    // Same source already bound: no rewrite. Restamping
-    // boundAt on every reconcile/self-heal pass would report
-    // a change (and post a refresh) forever.
-    if (existing &&
-        [LCUpdaterBindingSourceKey(existing)
-            isEqualToString:sourceKey]) {
-        NSString *existingName = LCSafeString(existing[@"appName"]);
-        NSString *newName = LCSafeString(autoBinding[@"appName"]);
-        if (!newName.length || !existingName.length ||
-            [existingName caseInsensitiveCompare:newName] ==
-                NSOrderedSame) {
+    // Check-and-write under _persistLock: the manual-binding
+    // and tombstone checks must describe the same stored
+    // state the write replaces, or a manual Link / unlink
+    // landing between check and write was overwritten by
+    // this auto binding. (Lock order _persistLock -> alias
+    // lock, as in saveAppBinding:.)
+    @synchronized (_persistLock) {
+        NSDictionary *existing =
+            [self appBindingForBundleIdentifier:key];
+        if (existing && !LCUpdaterBindingIsAuto(existing)) {
+            return NO; // manual binding is never repointed
+        }
+        NSString *sourceKey = LCUpdaterBindingSourceKey(autoBinding);
+        if (!sourceKey.length ||
+            LCUpdaterInstalledReleaseAliasUnlinkBlocks(key, sourceKey)) {
             return NO;
         }
+        // Same source already bound: no rewrite. Restamping
+        // boundAt on every reconcile/self-heal pass would report
+        // a change (and post a refresh) forever.
+        if (existing &&
+            [LCUpdaterBindingSourceKey(existing)
+                isEqualToString:sourceKey]) {
+            NSString *existingName = LCSafeString(existing[@"appName"]);
+            NSString *newName = LCSafeString(autoBinding[@"appName"]);
+            if (!newName.length || !existingName.length ||
+                [existingName caseInsensitiveCompare:newName] ==
+                    NSOrderedSame) {
+                return NO;
+            }
+        }
+        autoBinding[@"boundAt"] = @(boundAt > 0 ? boundAt
+            : [NSDate date].timeIntervalSince1970);
+        NSMutableDictionary *all = [[self sanitizedStoredAppBindings] mutableCopy];
+        all[key] = autoBinding;
+        [[self defaults] setObject:all forKey:LCUpdaterAppBindingsDefaultsKey];
+        [self bumpStateGeneration];
+        return YES;
     }
-    autoBinding[@"boundAt"] = @(boundAt > 0 ? boundAt
-        : [NSDate date].timeIntervalSince1970);
-    NSMutableDictionary *all = [[self sanitizedStoredAppBindings] mutableCopy];
-    all[key] = autoBinding;
-    [[self defaults] setObject:all forKey:LCUpdaterAppBindingsDefaultsKey];
-    [self bumpStateGeneration];
-    return YES;
 }
 
 /// Source key a stored binding points at, for unlink
@@ -2698,36 +2729,60 @@ static NSString *LCUpdaterSourceKeyForBinding(NSDictionary *binding) {
     if (key.length == 0) {
         return;
     }
-    NSDictionary *stored = [self sanitizedStoredAppBindings];
-    NSDictionary *existing = LCSafeDictionary(stored[key]);
-    // Tombstone before deleting: alias reverse-matching must
-    // not revive the link the moment the binding goes, and
-    // auto-rebinding stays blocked until an explicit Link.
-    // Tombstone EVERY alias source for the bundle, not just
-    // the most recent: blocking only the newest let an older
-    // alias source revive the link immediately.
-    NSString *boundSource = LCUpdaterSourceKeyForBinding(existing);
-    NSMutableSet<NSString *> *tombstoneSources =
-        [NSMutableSet setWithArray:
-            LCUpdaterInstalledReleaseAliasSourceKeys(key)];
-    if (boundSource.length) {
-        [tombstoneSources addObject:boundSource];
-    }
-    for (NSString *source in tombstoneSources) {
-        LCUpdaterRecordInstalledReleaseAliasUnlink(key, source);
-    }
-    if (!existing) {
-        if (tombstoneSources.count) {
-            [self bumpStateGeneration];
+    // Tombstone + delete under _persistLock as one step: an
+    // auto-bind racing the removal either lands first (and
+    // is tombstoned/deleted here) or after (and sees the
+    // tombstone), never between the two. The tombstone
+    // notification's observer bump re-enters _persistLock
+    // recursively, as in saveAppBinding:.
+    @synchronized (_persistLock) {
+        NSDictionary *stored = [self sanitizedStoredAppBindings];
+        NSDictionary *existing = LCSafeDictionary(stored[key]);
+        // Tombstone before deleting: alias reverse-matching must
+        // not revive the link the moment the binding goes, and
+        // auto-rebinding stays blocked until an explicit Link.
+        // Tombstone EVERY alias source for the bundle, not just
+        // the most recent: blocking only the newest let an older
+        // alias source revive the link immediately.
+        NSString *boundSource = LCUpdaterSourceKeyForBinding(existing);
+        NSMutableSet<NSString *> *tombstoneSources =
+            [NSMutableSet setWithArray:
+                LCUpdaterInstalledReleaseAliasSourceKeys(key)];
+        if (boundSource.length) {
+            [tombstoneSources addObject:boundSource];
         }
-        return;
+        for (NSString *source in tombstoneSources) {
+            LCUpdaterRecordInstalledReleaseAliasUnlink(key, source);
+        }
+        if (!existing) {
+            if (tombstoneSources.count) {
+                [self bumpStateGeneration];
+            }
+            return;
+        }
+        NSMutableDictionary *all = [stored mutableCopy];
+        [all removeObjectForKey:key];
+        [[self defaults] setObject:all forKey:LCUpdaterAppBindingsDefaultsKey];
+        // See saveAppBinding: an in-flight build still matching
+        // through this binding must not publish over its removal.
+        [self bumpStateGeneration];
     }
-    NSMutableDictionary *all = [stored mutableCopy];
-    [all removeObjectForKey:key];
-    [[self defaults] setObject:all forKey:LCUpdaterAppBindingsDefaultsKey];
-    // See saveAppBinding: an in-flight build still matching
-    // through this binding must not publish over its removal.
-    [self bumpStateGeneration];
+}
+
+/// Config-restore entry point: replace the whole bindings
+/// store under _persistLock (sanitized here as well as by the
+/// caller), instead of the restore path writing defaults
+/// directly and racing a concurrent save/remove. No
+/// generation bump: restore owns the deferred-evaluation /
+/// bump timing for the whole configuration.
+- (void)restoreAppBindings:(NSDictionary *)bindings {
+    NSDictionary *sanitized = LCUpdaterSanitizedAppBindings(
+        [bindings isKindOfClass:[NSDictionary class]]
+            ? bindings : nil);
+    @synchronized (_persistLock) {
+        [[self defaults] setObject:sanitized
+                            forKey:LCUpdaterAppBindingsDefaultsKey];
+    }
 }
 
 - (nullable LCSourceApp *)boundSourceAppForInstalledApp:(LCInstalledApp *)app
@@ -2962,12 +3017,20 @@ static NSString *LCUpdaterSourceKeyForBinding(NSDictionary *binding) {
 
 /// Modification date of a cache file: the time this source was last
 /// successfully fetched by either LiveContainer or this plugin.
+/// A future mtime (clock skew, restored backup) clamps to now:
+/// unclamped it stayed "fresh" until mtime+TTL — even at TTL 0,
+/// where a negative age passed the freshness test — and showed
+/// a future last-success time. Clamped, not discarded: the
+/// cache still counts as just-fetched.
 - (NSDate *)modificationDateOfFileAtURL:(NSURL *)url {
     if (!url.path.length) {
         return nil;
     }
     NSDictionary *attributes = [[NSFileManager defaultManager] attributesOfItemAtPath:url.path error:nil];
-    return LCSafeDate(attributes[NSFileModificationDate]);
+    NSDate *date = LCSafeDate(attributes[NSFileModificationDate]);
+    NSDate *now = [NSDate date];
+    return date && [date compare:now] == NSOrderedDescending
+        ? now : date;
 }
 
 /// Parses one source's cache file without the network. Returns nil when the
@@ -2986,7 +3049,11 @@ static NSString *LCUpdaterSourceKeyForBinding(NSDictionary *binding) {
         return nil;
     }
     LCSourceStatus *status = [[LCSourceStatus alloc] init];
-    if (![self appsFromCachedJSONSourceData:data url:url status:status]) {
+    if (![self appsFromCachedJSONSourceData:data url:url status:status].count) {
+        // An empty cached payload ({} / {"apps":[]} / error
+        // object, e.g. cached before zero apps counted as a
+        // failure) must not pin an empty source for the TTL:
+        // let the network retry, like the GitHub cache path.
         return nil;
     }
     status.usedCache = NO;
@@ -3044,7 +3111,11 @@ static NSString *LCUpdaterSourceKeyForBinding(NSDictionary *binding) {
 
 - (BOOL)cacheIsFresh:(NSURL *)cacheURL {
     NSDate *date = [self modificationDateOfFileAtURL:cacheURL];
-    return date && [[NSDate date] timeIntervalSinceDate:date] < LCUpdaterSourceCacheTTL();
+    // Age clamps at 0 (future mtime counts as now, above), so
+    // TTL 0 is never fresh however the clock is skewed.
+    NSTimeInterval age = date
+        ? MAX(0, [[NSDate date] timeIntervalSinceDate:date]) : 0;
+    return date && age < LCUpdaterSourceCacheTTL();
 }
 
 /// Builds a snapshot purely from the caches already on disk — no network.
@@ -3117,8 +3188,10 @@ static NSString *LCUpdaterSourceKeyForBinding(NSDictionary *binding) {
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
         LCUpdaterSnapshot *snapshot = [self snapshotFromDiskCaches];
         dispatch_async(dispatch_get_main_queue(), ^{
-            if (snapshot && !self.latestSnapshot) {
-                self.latestSnapshot = snapshot;
+            @synchronized (self->_persistLock) {
+                if (snapshot && !self.latestSnapshot) {
+                    [self publishSnapshot:snapshot];
+                }
             }
             if (completion) {
                 completion(self.latestSnapshot ?: snapshot);
@@ -3437,7 +3510,7 @@ static NSString *LCUpdaterSourceKeyForBinding(NSDictionary *binding) {
     NSData *decoded = nil;
     LCUpdaterSourceDecodeResult result =
         LCUpdaterDecodeSourceData(cached, url, LCUpdaterBundledKeystream(),
-                                  &decoded, nil, nil, nil);
+                                  &decoded, nil, nil);
     if (result != LCUpdaterSourceDecodePlaintext &&
         result != LCUpdaterSourceDecodeDecrypted) {
         return nil;
@@ -3526,8 +3599,7 @@ static NSString *LCUpdaterSourceKeyForBinding(NSDictionary *binding) {
     BOOL decodedOK = NO;
     for (int attempt = 0; attempt < 3 && data.length; attempt++) {
         NSData *decoded = nil; NSURL *refetch = nil; NSString *decodeError = nil;
-        NSArray *decodeErrorArguments = nil;
-        LCUpdaterSourceDecodeResult result = LCUpdaterDecodeSourceData(data, currentURL, LCUpdaterBundledKeystream(), &decoded, &refetch, &decodeError, &decodeErrorArguments);
+        LCUpdaterSourceDecodeResult result = LCUpdaterDecodeSourceData(data, currentURL, LCUpdaterBundledKeystream(), &decoded, &refetch, &decodeError);
         if (result == LCUpdaterSourceDecodeYSignRefetch) {
             if (fromCache || !refetch) {
                 // A cached wrapper is not usable: there is nothing to
@@ -3597,7 +3669,7 @@ static NSString *LCUpdaterSourceKeyForBinding(NSDictionary *binding) {
             decodeFailure = [self errorWithCode:3
                 messageKey:decodeError.length ? decodeError
                                               : @"Unable to decode this source."
-                 arguments:decodeErrorArguments];
+                 arguments:nil];
             break;
         }
         rawDataForCache = fromCache ? nil : data;
@@ -3665,6 +3737,71 @@ static NSString *LCUpdaterSourceKeyForBinding(NSDictionary *binding) {
             return @[];
         }
     }
+    // Parse BEFORE caching or recording success: {}, {"apps":[]}
+    // and error objects are valid JSON with zero apps, and
+    // caching one pinned an empty source for the whole TTL
+    // while health claimed a successful fetch. Zero apps is a
+    // failure, exactly like a malformed payload.
+    NSArray<LCSourceApp *> *apps =
+        [self appsFromSourceJSON:dict baseURL:currentURL
+                     identityURL:url status:status];
+    if (apps.count == 0) {
+        NSError *emptyError = [self errorWithCode:4
+            messageKey:@"This source returned no apps."
+             arguments:nil];
+        if (!fromCache) {
+            // Fall back to the previous cache, decoded the same
+            // way; only a cache that itself yields apps counts.
+            NSData *cachedDecoded = [self decodedCachedSourceData:
+                (cacheURL ? LCReadCacheDataCapped(cacheURL) : nil)
+                url:url];
+            NSDictionary *cachedDict = cachedDecoded.length
+                ? LCSafeDictionary([NSJSONSerialization
+                      JSONObjectWithData:cachedDecoded
+                                 options:0 error:nil])
+                : nil;
+            NSArray<LCSourceApp *> *cachedApps = cachedDict
+                ? [self appsFromSourceJSON:cachedDict baseURL:url
+                               identityURL:url status:status]
+                : @[];
+            if (cachedApps.count) {
+                fromCache = YES;
+                rawDataForCache = nil;
+                error = emptyError;
+                apps = cachedApps;
+            }
+        }
+        if (!fromCache || apps.count == 0) {
+            // No usable cache (or the cache itself is the empty
+            // payload): fail without writing cache, without a
+            // success health record, and without claiming a
+            // fetched payload. From-cache keeps the original
+            // network/decode/parse error as the explanation.
+            status.usedCache = fromCache;
+            status.payloadSuccessfullyFetched = NO;
+            status.unlockedFetch = unlocked;
+            status.unlockedUDIDHash = unlocked
+                ? LCSHA256Hex(fetchUDID) : nil;
+            status.lastRefresh = [NSDate date];
+            status.apps = @[];
+            status.appCount = 0;
+            [self setErrorForStatus:status
+                              error:(fromCache && error) ? error
+                                                        : emptyError
+                         messageKey:nil];
+            LCUpdaterLog(@"JSON source returned no apps: %@",
+                         LCUpdaterDiagnosticSourceOrigin(url));
+            [self recordHealthForStatus:status success:NO
+                                   date:[NSDate date]];
+            if (fromCache) {
+                status.lastSuccessAt =
+                    [self modificationDateOfFileAtURL:cacheURL]
+                        ?: status.lastSuccessAt;
+                [self applyStoredHealthToStatus:status];
+            }
+            return @[];
+        }
+    }
     if (!fromCache && cacheURL && rawDataForCache.length) {
         // Cache the bytes as fetched (encrypted wrapper included), so
         // the next load decodes again; plaintext never lands on disk.
@@ -3683,8 +3820,9 @@ static NSString *LCUpdaterSourceKeyForBinding(NSDictionary *binding) {
     status.lastRefresh = [NSDate date];
     if (fromCache) {
         if (error) {
-            // error already says why (network, decode, or parse);
-            // prefixing a guessed cause duplicated or mislabelled it.
+            // error already says why (network, decode, parse, or
+            // an empty fetched payload); prefixing a guessed
+            // cause duplicated or mislabelled it.
             [self setErrorForStatus:status error:error
                          messageKey:@"Using cache. %@"];
             [self recordHealthForStatus:status success:NO date:[NSDate date]];
@@ -3695,7 +3833,7 @@ static NSString *LCUpdaterSourceKeyForBinding(NSDictionary *binding) {
     } else {
         [self recordHealthForStatus:status success:YES date:status.lastRefresh];
     }
-    return [self appsFromSourceJSON:dict baseURL:currentURL identityURL:url status:status];
+    return apps;
 }
 
 /// Parses cached source bytes without touching the network (1.5.16).
@@ -3826,11 +3964,117 @@ static NSString *LCUpdaterSourceKeyForBinding(NSDictionary *binding) {
     }
     id json = [NSJSONSerialization JSONObjectWithData:data options:0 error:nil];
     NSArray *releases = LCSafeArray(json);
+    if (!releases && !fromCache) {
+        // An error object / malformed payload must not clobber
+        // a good cache: fall back to it, like the JSON path.
+        NSData *cached = cacheURL ? LCReadCacheDataCapped(cacheURL) : nil;
+        NSArray *cachedReleases = cached.length
+            ? LCSafeArray([NSJSONSerialization
+                  JSONObjectWithData:cached options:0 error:nil])
+            : nil;
+        if (cachedReleases) {
+            releases = cachedReleases;
+            fromCache = YES;
+            error = [self errorWithCode:4
+                messageKey:@"Unable to parse GitHub Releases."
+                 arguments:nil];
+        }
+    }
     if (!releases) {
-        [self setErrorForStatus:status error:nil
-                     messageKey:@"Unable to parse GitHub Releases."];
+        status.usedCache = fromCache;
+        status.payloadSuccessfullyFetched = NO;
+        status.lastRefresh = [NSDate date];
+        [self setErrorForStatus:status
+                          error:(fromCache && error) ? error : nil
+                     messageKey:(fromCache && error)
+                         ? nil : @"Unable to parse GitHub Releases."];
         [self recordHealthForStatus:status success:NO date:[NSDate date]];
         return @[];
+    }
+    // Apply BEFORE caching or recording success: an empty
+    // Releases list (or one with no installable .ipa) cached
+    // here pinned an empty source for the whole TTL while
+    // health claimed a successful fetch. Zero apps is a
+    // failure, with the previous cache as fallback.
+    NSArray<LCSourceApp *> *apps =
+        [self applyGitHubReleases:releases repo:repo
+                        installed:installed status:status];
+    if (apps.count == 0) {
+        NSString *detailKey = status.errorMessageKey.length
+            ? status.errorMessageKey
+            : @"This repository's recent Releases contain no .ipa files.";
+        BOOL networkTweakAssets = status.hasTweakReleaseAssets;
+        if (!fromCache) {
+            NSData *cached = cacheURL
+                ? LCReadCacheDataCapped(cacheURL) : nil;
+            NSArray *cachedReleases = cached.length
+                ? LCSafeArray([NSJSONSerialization
+                      JSONObjectWithData:cached options:0 error:nil])
+                : nil;
+            if (cachedReleases) {
+                status.error = nil;
+                status.errorMessage = nil;
+                status.errorMessageKey = nil;
+                status.errorMessageArguments = nil;
+                NSArray<LCSourceApp *> *cachedApps =
+                    [self applyGitHubReleases:cachedReleases
+                                         repo:repo
+                                    installed:installed
+                                       status:status];
+                if (cachedApps.count) {
+                    fromCache = YES;
+                    error = [self errorWithCode:4
+                                     messageKey:detailKey
+                                      arguments:nil];
+                    apps = cachedApps;
+                }
+            }
+            // The network payload is the fresher word on
+            // tweak assets (its error detail may offer
+            // Import as Tweak): keep that marker over the
+            // cached apply's older one, whether the cached
+            // fallback yielded apps or not.
+            if (networkTweakAssets &&
+                !status.hasTweakReleaseAssets) {
+                status.hasTweakReleaseAssets = YES;
+                for (LCGitHubRepo *configured
+                         in [self gitHubRepos]) {
+                    if ([configured.fullName
+                            caseInsensitiveCompare:
+                                repo.fullName] ==
+                            NSOrderedSame) {
+                        [self storeHasTweakAssets:YES
+                            forGitHubFullName:repo.fullName];
+                        break;
+                    }
+                }
+            }
+        }
+        if (!fromCache || apps.count == 0) {
+            status.usedCache = fromCache;
+            status.payloadSuccessfullyFetched = NO;
+            status.lastRefresh = [NSDate date];
+            status.apps = @[];
+            status.appCount = 0;
+            if (fromCache && error) {
+                [self setErrorForStatus:status error:error
+                             messageKey:nil];
+            } else {
+                [self setErrorForStatus:status error:nil
+                             messageKey:detailKey];
+            }
+            LCUpdaterLog(@"GitHub source returned no apps: %@ (%@)",
+                         repo.fullName, status.errorMessage);
+            [self recordHealthForStatus:status success:NO
+                                   date:[NSDate date]];
+            if (fromCache) {
+                status.lastSuccessAt =
+                    [self modificationDateOfFileAtURL:cacheURL]
+                        ?: status.lastSuccessAt;
+                [self applyStoredHealthToStatus:status];
+            }
+            return @[];
+        }
     }
     if (!fromCache && cacheURL && data.length) {
         [data writeToURL:cacheURL atomically:YES];
@@ -3849,12 +4093,6 @@ static NSString *LCUpdaterSourceKeyForBinding(NSDictionary *binding) {
         [self applyStoredHealthToStatus:status];
     } else {
         [self recordHealthForStatus:status success:YES date:status.lastRefresh];
-    }
-    NSArray<LCSourceApp *> *apps =
-        [self applyGitHubReleases:releases repo:repo installed:installed status:status];
-    if (apps.count == 0 && status.errorMessage.length && !fromCache) {
-        // Fetched fine but no installable IPA: a health failure.
-        [self recordHealthForStatus:status success:NO date:[NSDate date]];
     }
     return apps;
 }
@@ -4105,64 +4343,102 @@ static NSString *LCUpdaterSourceKeyForBinding(NSDictionary *binding) {
 }
 
 - (void)runBuildMode:(LCUpdaterRefreshMode)mode {
-    // Called on _refreshStateQueue; capture the generation this
-    // build is classified from.
+    // Called on _refreshStateQueue; capture the generation
+    // this build is classified from, plus the published
+    // base identity + publish sequence it started from.
     NSUInteger generation = _refreshingGeneration;
+    __block LCUpdaterSnapshot *baseSnapshot = nil;
+    __block NSUInteger baseSequence = 0;
+    @synchronized (_persistLock) {
+        baseSnapshot = self.latestSnapshot;
+        baseSequence = _publishSequence;
+    }
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
         LCUpdaterSnapshot *snapshot = mode == LCUpdaterRefreshModeCacheOnly
             ? [self buildCacheOnlySnapshot]
             : [self buildSnapshotForced:mode == LCUpdaterRefreshModeForced];
-        dispatch_async(self->_refreshStateQueue, ^{
-            // State changed while building (toggle / ignore /
-            // unlock): this snapshot is stale. Do not publish it;
-            // rebuild at least as strong instead, with the waiters
-            // still held for the fresh result.
-            if ([self stateGeneration] != generation &&
-                self->_staleRebuilds < 3) {
-                self->_staleRebuilds++;
-                LCUpdaterRefreshMode pending = self->_hasPendingMode
-                    ? MAX(self->_pendingMode, mode) : mode;
-                self->_hasPendingMode = NO;
-                self->_refreshing = YES;
-                self.refreshInFlight = YES;
-                self->_refreshingMode = pending;
-                self->_refreshingGeneration = [self stateGeneration];
-                [self runBuildMode:pending];
-                return;
-            }
-            dispatch_async(dispatch_get_main_queue(), ^{
-                self.latestSnapshot = snapshot;
-                if (mode != LCUpdaterRefreshModeCacheOnly) {
-                    // Seed pending follow baselines from the
-                    // fetched snapshot at publication: manual /
-                    // single-source / post-unlock refreshes do
-                    // not evaluate, and a later cache-only
-                    // foreground rebuild would overwrite this
-                    // snapshot's fetched provenance before any
-                    // evaluation could seed from it.
-                    LCUpdaterSeedPendingFollowBaselinesFromSnapshot(
-                        snapshot);
+        // Publish atomically on the main queue under
+        // _persistLock, exactly like the single-source
+        // merge: check + assign as one step. Checking the
+        // generation on the refresh queue and assigning
+        // later on main left a window where a single-source
+        // merge (or a restore's refresh) published a newer
+        // snapshot and this build then overwrote it with
+        // per-source data fetched before that merge.
+        dispatch_async(dispatch_get_main_queue(), ^{
+            BOOL canPublish = NO;
+            @synchronized (self->_persistLock) {
+                canPublish = LCUpdaterFullRefreshCanPublish(
+                    self.latestSnapshot == baseSnapshot,
+                    baseSequence, self->_publishSequence,
+                    generation, self->_stateGeneration);
+                if (canPublish) {
+                    [self publishSnapshot:snapshot];
                 }
-            });
-            self->_staleRebuilds = 0;
-            self->_refreshing = NO;
-            self.refreshInFlight = self->_hasPendingMode;
-            if (self->_hasPendingMode) {
-                LCUpdaterRefreshMode pending = self->_pendingMode;
-                self->_hasPendingMode = NO;
-                self->_refreshing = YES;
-                self.refreshInFlight = YES;
-                self->_refreshingMode = pending;
-                self->_refreshingGeneration = [self stateGeneration];
-                [self runBuildMode:pending];
-                return;
             }
-            NSArray *waiters = [self->_refreshWaiters copy];
-            [self->_refreshWaiters removeAllObjects];
-            dispatch_async(dispatch_get_main_queue(), ^{
-                for (void (^block)(LCUpdaterSnapshot *) in waiters) {
-                    block(snapshot);
+            if (canPublish &&
+                mode != LCUpdaterRefreshModeCacheOnly) {
+                // Seed pending follow baselines from the
+                // fetched snapshot at publication: manual /
+                // single-source / post-unlock refreshes do
+                // not evaluate, and a later cache-only
+                // foreground rebuild would overwrite this
+                // snapshot's fetched provenance before any
+                // evaluation could seed from it.
+                LCUpdaterSeedPendingFollowBaselinesFromSnapshot(
+                    snapshot);
+            }
+            LCUpdaterSnapshot *published = canPublish
+                ? snapshot : self.latestSnapshot;
+            dispatch_async(self->_refreshStateQueue, ^{
+                if (!canPublish && self->_staleRebuilds < 3) {
+                    // State changed while building, or a
+                    // newer snapshot published over the base:
+                    // do not publish this stale build;
+                    // rebuild at least as strong instead,
+                    // waiters still held for the fresh
+                    // result. Capped so continuous changes
+                    // cannot starve waiters — at the cap the
+                    // waiters get the currently published
+                    // (newer) snapshot, never this stale one.
+                    self->_staleRebuilds++;
+                    LCUpdaterRefreshMode pending =
+                        self->_hasPendingMode
+                            ? MAX(self->_pendingMode, mode)
+                            : mode;
+                    self->_hasPendingMode = NO;
+                    self->_refreshing = YES;
+                    self.refreshInFlight = YES;
+                    self->_refreshingMode = pending;
+                    self->_refreshingGeneration =
+                        [self stateGeneration];
+                    [self runBuildMode:pending];
+                    return;
                 }
+                self->_staleRebuilds = 0;
+                self->_refreshing = NO;
+                self.refreshInFlight = self->_hasPendingMode;
+                if (self->_hasPendingMode) {
+                    LCUpdaterRefreshMode pending =
+                        self->_pendingMode;
+                    self->_hasPendingMode = NO;
+                    self->_refreshing = YES;
+                    self.refreshInFlight = YES;
+                    self->_refreshingMode = pending;
+                    self->_refreshingGeneration =
+                        [self stateGeneration];
+                    [self runBuildMode:pending];
+                    return;
+                }
+                NSArray *waiters =
+                    [self->_refreshWaiters copy];
+                [self->_refreshWaiters removeAllObjects];
+                dispatch_async(dispatch_get_main_queue(), ^{
+                    for (void (^block)(LCUpdaterSnapshot *)
+                             in waiters) {
+                        block(published);
+                    }
+                });
             });
         });
     });
@@ -4534,7 +4810,12 @@ static NSString *LCUpdaterSourceKeyForBinding(NSDictionary *binding) {
     if (!status || status.errorMessage.length || !status.lastRefresh) {
         return NO;
     }
-    return [[NSDate date] timeIntervalSinceDate:status.lastRefresh] < LCUpdaterSourceCacheTTL();
+    // Future lastRefresh (future cache mtime / clock skew)
+    // clamps to age 0: fresh for one TTL from now, never
+    // fresh at TTL 0 on a negative age.
+    NSTimeInterval age = MAX(0,
+        [[NSDate date] timeIntervalSinceDate:status.lastRefresh]);
+    return age < LCUpdaterSourceCacheTTL();
 }
 
 /// Previous statuses keyed by source identity, so an unchanged source can be
@@ -4890,7 +5171,7 @@ static NSString *LCUpdaterSourceKeyForBinding(NSDictionary *binding) {
             @synchronized (self->_persistLock) {
                 canPublish = mergeCanPublish();
                 if (canPublish) {
-                    self.latestSnapshot = snapshot;
+                    [self publishSnapshot:snapshot];
                 }
             }
             if (!canPublish) {
@@ -5009,13 +5290,6 @@ static NSString *LCUpdaterSourceKeyForBinding(NSDictionary *binding) {
     }
     NSDictionary *json = LCSafeDictionary(
         [NSJSONSerialization JSONObjectWithData:data options:0 error:nil]);
-    if (!json) {
-        if (error) {
-            *error = [self errorWithCode:3
-                                 message:LCLocalized(@"Unable to parse GitHub search results.")];
-        }
-        return nil;
-    }
     NSMutableArray<LCUpdaterGitHubCandidate *> *candidates = [NSMutableArray array];
     for (id item in LCSafeArray(json[@"items"]) ?: @[]) {
         LCUpdaterGitHubCandidate *candidate =

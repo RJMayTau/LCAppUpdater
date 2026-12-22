@@ -20,6 +20,20 @@ int main(void){ @autoreleasepool{
   Expect(!LCUpdaterReleaseAliasDictionaryMatches(aliases,@"com.example.app",@"gh:owner/repo",@"1.2.7",@"7",assetA,@"1.1.4",@"42",now),@"different installed not suppressed");
   Expect(!LCUpdaterReleaseAliasDictionaryMatches(aliases,@"com.example.app",@"gh:owner/repo",@"1.2.7",@"7",assetA,@"1.1.5",@"43",now),@"actual build mismatch");
   Expect(LCUpdaterReleaseAliasDictionaryMatches(aliases,@"com.example.app",@"gh:owner/repo",@"1.2.7",@"7",assetA,@"1.1.5",@"42",now+365*24*60*60),@"alias does not expire into false update");
+  // Future-dated record (clock skew / restored backup):
+  // expiresAt clamps by its start, so it is not expired
+  // outright; recordedAt clamps to now for ranking instead
+  // of outranking every real alias/binding until the clock
+  // catches up.
+  NSString *futureKey=LCUpdaterReleaseAliasKey(@"com.example.app",@"gh:owner/repo",@"1.2.7",@"7",assetA);
+  NSDictionary *futureAliases=@{futureKey:@{
+      @"actualVersion":@"1.1.5", @"actualBuild":@"42",
+      @"recordedAt":@(now+10*365*24*60*60),
+      @"expiresAt":@(now+10*365*24*60*60)}};
+  Expect(LCUpdaterReleaseAliasDictionaryMatches(futureAliases,@"com.example.app",@"gh:owner/repo",@"1.2.7",@"7",assetA,@"1.1.5",@"42",now),@"future alias not expired outright");
+  NSTimeInterval futureRecordedAt=0;
+  Expect([LCUpdaterReleaseAliasDictionaryMostRecentSourceKeyWithRecordedAt(futureAliases,nil,@"com.example.app",now,&futureRecordedAt) isEqualToString:@"gh:owner/repo"] && futureRecordedAt==now,@"future alias recordedAt clamps to now");
+  Expect(LCUpdaterReleaseAliasDictionaryExactAssetRecordedAt(futureAliases,nil,@"com.example.app",@"gh:owner/repo",@"1.2.7",@"7",assetA,now)==now,@"future exact-asset recordedAt clamps to now");
   Expect(!LCUpdaterReleaseAliasDictionaryMatches(nil,@"com.example.app",@"gh:owner/repo",@"1.2.7",nil,assetA,@"1.1.5",nil,now),@"nil aliases");
   // No asset identity: never records, never matches (legacy
   // records keyed without an asset fail closed).

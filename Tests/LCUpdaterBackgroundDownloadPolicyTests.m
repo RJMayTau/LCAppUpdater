@@ -34,6 +34,18 @@ int main(void) {
         CHECK(!LCUpdaterPendingDownloadOutcomeExpired(1000, 1000 + 3600), "fresh pending");
         CHECK(LCUpdaterPendingDownloadOutcomeExpired(1000, 1000 + 25*3600), "expired pending");
         CHECK(LCUpdaterPendingDownloadOutcomeExpired(0, 1000), "no timestamp expired");
+        // Future createdAt (clock skew / restored backup)
+        // clamps to now: not expired outright.
+        CHECK(!LCUpdaterPendingDownloadOutcomeExpired(1000 + 365*24*3600, 1000), "future pending not expired");
+        NSDictionary *futureRecords = @{@"k": @{
+            @"success": @YES, @"createdAt": @(1000 + 365*24*3600),
+            @"archivePath": @"/tmp/App.ipa",
+            @"backupPath": @"/tmp/old.ipa"}};
+        NSDictionary *futureDates =
+            LCUpdaterPendingOutcomeProtectedPathDates(futureRecords, 1000);
+        CHECK([futureDates[@"/tmp/App.ipa"] doubleValue] == 1000 &&
+              [futureDates[@"/tmp/old.ipa"] doubleValue] == 1000,
+              "future pending path dates clamp to now");
         // Pending record: display version is presentation only;
         // declared version/build + source + asset persist for
         // reconstruction handoff (never the display string).

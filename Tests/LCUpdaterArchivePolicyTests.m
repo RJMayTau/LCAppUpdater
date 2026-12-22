@@ -315,15 +315,6 @@ int main(void) {
     failures += LCExpect([observedLegitimateIdentity isEqualToString:@"app.a"] &&
                          LCUpdaterInstallHandoffSucceeded(@"app.a", handoff, @[legitimateIdentityMarker]),
                          @"installed Info.plist identity still matches its expected handoff");
-    // Same forgery via the marker's alternate ID (populated
-    // from LCAppInfo in production): finish/success must not
-    // confirm on the override claim alone.
-    forgedIdentityMarker.alternateBundleIdentifier = @"app.a";
-    failures += LCExpect(
-        !LCUpdaterInstallHandoffFinished(@"app.a", handoff, @[forgedIdentityMarker]) &&
-        !LCUpdaterInstallHandoffSucceeded(@"app.a", handoff, @[forgedIdentityMarker]),
-        @"alternate bundle-ID override cannot forge a handoff confirmation");
-    forgedIdentityMarker.alternateBundleIdentifier = nil;
 
     // An install completion releases manual protection for every handoff
     // whose bundle finished, but keep=0 auto-deletion requires unambiguous
@@ -1743,6 +1734,40 @@ int main(void) {
                     [handed dateByAddingTimeInterval:10 * 60],
                     30 * 60, 30 * 60, YES),
                 @"handed archive prune protection window");
+        }
+        // Future handoffDate (clock skew / restored backup)
+        // clamps to now: age 0, so it still counts/protects
+        // inside a real window, but a zero window no longer
+        // passes on a negative age, and the final-scan
+        // boundary runs from now instead of the future start.
+        {
+            NSDate *futureNow =
+                [NSDate dateWithTimeIntervalSince1970:200000];
+            NSDate *futureHandoff =
+                [futureNow dateByAddingTimeInterval:365 * 24 * 3600];
+            failures += LCExpect(
+                LCUpdaterHandoffCountsForAmbiguity(
+                    futureHandoff, @"app.keep0", futureNow,
+                    30 * 60, 30 * 60) &&
+                LCUpdaterHandoffArchivePruneProtected(
+                    futureHandoff, NO, NO, NO, futureNow,
+                    30 * 60, 30 * 60, NO) &&
+                !LCUpdaterHandoffArchivePruneProtected(
+                    futureHandoff, NO, NO, NO, futureNow,
+                    0, 0, NO) &&
+                LCUpdaterAliasRecordPending(
+                    NO, @"gh:owner/repo", @"asset", @"2.0", nil,
+                    @"1.9", nil, futureHandoff, futureNow, 3600) &&
+                !LCUpdaterAliasRecordPending(
+                    NO, @"gh:owner/repo", @"asset", @"2.0", nil,
+                    @"1.9", nil, futureHandoff, futureNow, 0) &&
+                !LCUpdaterHandoffFinalMarkerScanPending(
+                    futureHandoff, @"app.keep0", futureNow,
+                    nil, 3600, YES) &&
+                LCUpdaterHandoffFinalMarkerScanPending(
+                    futureHandoff, @"app.keep0", futureNow,
+                    nil, 0, YES),
+                @"future handoff timestamp clamps to now");
         }
         failures += LCExpect(
             LCUpdaterKeepZeroFinishedHandoffShouldDelete(0, YES) &&

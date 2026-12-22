@@ -255,6 +255,17 @@ int main(void) {
         failures += LCExpect(
             LCUpdaterPreUpdateBackupDesignationExpired(nil, nil, now),
             @"flag without a designation time does not protect forever");
+        // Future start timestamps clamp to now: not expired
+        // outright for being future-dated.
+        failures += LCExpect(
+            !LCUpdaterPreUpdateBackupDesignationExpired(
+                [now dateByAddingTimeInterval:365 * 24 * 3600],
+                nil, now) &&
+            !LCUpdaterPreUpdateBackupDesignationExpired(
+                nil,
+                [now dateByAddingTimeInterval:365 * 24 * 3600],
+                now),
+            @"future designation/handoff not expired outright");
 
         // --- Prune planner honours the protected backup ---
         // Newest first: new version, backup (previous), ancient.

@@ -59,6 +59,55 @@ BOOL LCUpdaterPersistedBoolIsTrue(id value) {
         [(NSNumber *)value boolValue];
 }
 
+static BOOL LCUpdaterConfigCollectionExceedsCaps(
+    id value, NSUInteger depth, NSUInteger *total) {
+    NSUInteger count = 0;
+    NSArray *children = nil;
+    if ([value isKindOfClass:[NSDictionary class]]) {
+        count = [(NSDictionary *)value count];
+        children = [(NSDictionary *)value allValues];
+    } else if ([value isKindOfClass:[NSArray class]]) {
+        count = [(NSArray *)value count];
+        children = (NSArray *)value;
+    } else {
+        return NO;
+    }
+    if (count > 2000) {
+        return YES;
+    }
+    *total += count;
+    if (*total > 20000) {
+        return YES;
+    }
+    if (depth >= 6) {
+        // Deeper nesting than any whitelisted shape: the
+        // byte cap already bounds it, and the sanitizers
+        // drop unknown structure; do not recurse forever
+        // on a crafted document.
+        return NO;
+    }
+    for (id child in children) {
+        if (LCUpdaterConfigCollectionExceedsCaps(
+                child, depth + 1, total)) {
+            return YES;
+        }
+    }
+    return NO;
+}
+
+BOOL LCUpdaterConfigBackupExceedsCaps(
+    NSUInteger byteCount, NSDictionary *preferences) {
+    if (byteCount > 16 * 1024 * 1024) {
+        return YES;
+    }
+    if (![preferences isKindOfClass:[NSDictionary class]]) {
+        return NO;
+    }
+    NSUInteger total = 0;
+    return LCUpdaterConfigCollectionExceedsCaps(
+        preferences, 0, &total);
+}
+
 NSUInteger LCUpdaterNormalizeAppArchiveKeepCount(id stored) {
     if (!LCUpdaterConfigNumberIsValid(stored)) {
         return LCUpdaterDefaultAppArchiveKeepCount;
@@ -775,13 +824,6 @@ static BOOL LCUpdaterInstallHandoffMatches(
         if (!marker.installationDate || marker.bundleIdentifier.length == 0) {
             continue;
         }
-        // Observed Info.plist identity only. The alternate ID
-        // comes from untrusted LCAppInfo override fields and
-        // cannot be distinguished from a forged claim for a
-        // different app, so it never confirms finish/success
-        // here (auto-delete/alias attribution keep their own
-        // version+uniqueness gates). Messaging nil would also
-        // compare NSOrderedSame, matching every marker.
         if ([LCUpdaterTrimmedBundleID(marker.bundleIdentifier)
                 caseInsensitiveCompare:expectedBundleIdentifier] != NSOrderedSame) {
             continue;
@@ -1222,6 +1264,18 @@ BOOL LCUpdaterHandoffCreatesBackupAmbiguity(
               isEqualToString:recordTargetBuild]));
 }
 
+/// Age of a handoff record with its start clamped to now:
+/// a future handoffDate (clock skew / restored backup) counts
+/// as just handed off (age 0), never as a negative age that
+/// satisfies every "< limit" test even at a zero limit, and
+/// never as expired outright.
+static NSTimeInterval LCUpdaterHandoffClampedAge(
+    NSDate *handoffDate, NSDate *now) {
+    NSDate *start = [handoffDate compare:now] ==
+            NSOrderedDescending ? now : handoffDate;
+    return [now timeIntervalSinceDate:start];
+}
+
 BOOL LCUpdaterHandoffCountsForAmbiguity(
     NSDate *handoffDate,
     NSString *bundleIdentifier,
@@ -1231,10 +1285,8 @@ BOOL LCUpdaterHandoffCountsForAmbiguity(
     if (!handoffDate || !now) {
         return NO;
     }
-    NSTimeInterval age = [now timeIntervalSinceDate:handoffDate];
-    if (age < 0) {
-        age = 0;
-    }
+    NSTimeInterval age =
+        LCUpdaterHandoffClampedAge(handoffDate, now);
     BOOL identified =
         LCUpdaterTrimmedBundleID(bundleIdentifier).length > 0;
     NSTimeInterval limit = protectionInterval +
@@ -1522,8 +1574,14 @@ BOOL LCUpdaterHandoffFinalMarkerScanPending(
         LCUpdaterTrimmedBundleID(bundleIdentifier).length == 0) {
         return NO;
     }
+    // Future handoffDate clamps to now (see
+    // LCUpdaterHandoffClampedAge): the attribution window
+    // runs from now, not from a future start that would
+    // defer the final scan until the clock catches up.
+    NSDate *start = [handoffDate compare:now] ==
+            NSOrderedDescending ? now : handoffDate;
     NSDate *windowEnd =
-        [handoffDate dateByAddingTimeInterval:attributionWindow];
+        [start dateByAddingTimeInterval:attributionWindow];
     if ([now compare:windowEnd] == NSOrderedAscending) {
         return NO;
     }
@@ -1803,7 +1861,8 @@ BOOL LCUpdaterHandoffArchivePruneProtected(
         // the new one.
         return NO;
     }
-    NSTimeInterval age = [now timeIntervalSinceDate:handoffDate];
+    NSTimeInterval age =
+        LCUpdaterHandoffClampedAge(handoffDate, now);
     return age < protectionInterval + graceInterval;
 }
 
@@ -2052,7 +2111,7 @@ BOOL LCUpdaterAliasRecordPending(
     if (!versionDiffers && !buildDiffers) {
         return NO;
     }
-    return [now timeIntervalSinceDate:handoffDate] <
+    return LCUpdaterHandoffClampedAge(handoffDate, now) <
         attributionWindow;
 }
 
@@ -2118,7 +2177,7 @@ BOOL LCUpdaterRecordedSizeMatches(id recordedSize,
     }
     double value = [(NSNumber *)recordedSize doubleValue];
     if (!(value > 0) || value != floor(value) ||
-        value >= 9223372036854775808.0) {
+        value > (double)INT64_MAX) {
         return YES;
     }
     return (int64_t)value == currentSize;

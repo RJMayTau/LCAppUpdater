@@ -8,47 +8,50 @@ Chinese, kept in the language they were originally written in.
 
 ## Unreleased
 
-- **Next** — EN: Fourth full-review pass, safe/blocking subset:
-  archive redirect downgrade to http fixed (policy-resolved
-  URL followed), clone uninstall no longer deletes other
-  clones' data containers, invalid tweak repo no longer falls
-  back to the plugin's own repo, persisted self-update offer
-  URLs/digest validated, token no longer sent to nonstandard
-  api.github.com ports, translation truncation retry works in
-  Chinese UI, card-alert and translation retain cycles fixed
-  (API-key field no longer leaked), .deb plan claimed at entry
-  with preflight before any install/delete, HEAD baseline
-  needs ETag or Last-Modified+length, storage failures no
-  longer labelled protected, log redaction covers GitHub
-  tokens, 2^63 declared-size UB fixed.
-- **Next**：第四轮全量 review 安全/阻塞子集：修复归档
-  重定向降级 http（跟随 policy 解析 URL）、卸载克隆不再
-  删除其他克隆数据容器、无效 tweak repo 不再回退插件
-  自身 repo、持久化自更新 offer 的 URL/digest 校验、
-  token 不再发往非标准端口 api.github.com、中文界面
-  翻译截断重试恢复、卡片 alert 与翻译 retain cycle
-  修复（API key 字段不再泄漏）、.deb plan 入口即占用
-  且安装/删除前预检、HEAD baseline 需 ETag 或
-  Last-Modified+长度、存储删除失败不再误报受保护、
-  日志脱敏覆盖 GitHub token、2^63 声明大小 UB 修复。
-
-- **Next** — EN: Third leftover-review pass: removed dead
-  helpers/wrappers in the large UI/download files, unified
-  notes/description rendering, fixed two source-decode errors
-  showing English in the Chinese UI (structured arguments),
-  GitHub search malformed JSON no longer reads as "no
-  results", and previously silent failures (hook-guard
-  exceptions, translation-key Keychain read/delete, tweak
-  rpath patch, plugin update check, batch tweak toggle,
-  check-all errors when the page is gone) now log or record.
-- **Next**：第三轮遗留 review：删除大文件中的死 helper/
-  wrapper，统一 notes/description 渲染，修复两条软件源
-  解码错误在中文界面显示英文（结构化参数），GitHub
-  搜索返回畸形 JSON 不再当作「无结果」，此前静默的失败
-  （hook 守卫异常、翻译 key 钥匙串读/删、tweak rpath
-  patch、插件更新检查、批量开关 tweak、页面已销毁时
-  check-all 错误）现在会记录日志或落库。
-
+- **Next** — EN: Empty-source and credential hardening.
+  A JSON source returning {}, {"apps":[]} or an error
+  object, or a GitHub repo whose Releases yield no
+  installable app, is now a fetch failure instead of an
+  empty success: the empty payload is not cached (it
+  pinned an empty source for the whole cache TTL), no
+  success health is recorded, and the previous cache is
+  used with a "Using cache" error when it still yields
+  apps; an already-cached empty JSON payload no longer
+  counts as fresh. Pausing a download whose request
+  carries a credential (GitHub Bearer token, signed
+  redirect URL, token-like query or userinfo) no longer
+  persists the NSURLSession resume blob that archives
+  that request — the pause keeps the entry and resume
+  restarts from scratch, re-adding the token then; the
+  resume directory is 0700 and resume files 0600 with
+  complete-until-first-unlock protection, including
+  pre-existing files tightened at launch. App-binding
+  and release-alias/tombstone stores are now written
+  under locks (config restore included), so concurrent
+  link/unlink/record/restore cannot resurrect a stale
+  dictionary. Future timestamps (clock skew / restored
+  backup) in install handoffs, backup designations,
+  pending download outcomes, alias expiry and source
+  cache mtimes clamp to now instead of deferring expiry
+  or freshness until the clock catches up.
+- **Next**：空源与凭据加固。JSON 源返回 {}、{"apps":[]}
+  或错误对象，或 GitHub 仓库 Releases 无可安装应用时，
+  现在算抓取失败而不是空成功：空 payload 不再写缓存
+  （此前会把空源钉满整个缓存 TTL），不记成功健康，
+  旧缓存仍有应用时改用旧缓存并报「已使用缓存」；
+  已缓存的空 JSON 也不再算新鲜。暂停一个请求带凭据
+  的下载（GitHub Bearer token、签名重定向 URL、
+  token 类 query 或 userinfo）时，不再落盘那个会归档
+  请求的 NSURLSession resume blob——暂停保留条目，
+  恢复时从头下载并重新加 token；resume 目录 0700、
+  文件 0600 并带首次解锁前完整保护，存量文件启动时
+  一并收紧。应用绑定与 release alias/墓碑存储改在
+  锁内写入（含配置恢复），并发
+  link/unlink/记录/恢复不再复活旧字典。安装 handoff、
+  备份 designation、pending 下载结果、alias 过期与
+  软件源缓存 mtime 里的未来时间戳（时钟偏移/恢复
+  备份）钳制到当前时间，不再把过期/新鲜判定推迟到
+  时钟追上为止。
 - **Next** — EN: Historical-leftover cleanup, no behavior
   change intended: removed the unreachable Native Tab /
   Replace Sources / Floating machinery (~2,900 lines: tab

@@ -17,7 +17,11 @@ BOOL LCUpdaterDownloadNotificationTappable(BOOL authorized,
 }
 BOOL LCUpdaterPendingDownloadOutcomeExpired(NSTimeInterval createdAt,
                                             NSTimeInterval now) {
-    return createdAt <= 0 || now - createdAt >
+    // Future createdAt (clock skew / restored backup) clamps
+    // to now: age 0, not expired outright, and not a negative
+    // age deferring expiry until the clock catches up.
+    NSTimeInterval start = MIN(createdAt, now);
+    return createdAt <= 0 || now - start >
         LCUpdaterPendingDownloadOutcomeLifetime;
 }
 NSString *LCUpdaterDownloadNotificationIdentifier(
@@ -190,6 +194,13 @@ LCUpdaterPendingOutcomePathDatesForFields(
                 [createdAt doubleValue], now)) {
             continue;
         }
+        // Future createdAt clamps to now (see
+        // LCUpdaterPendingDownloadOutcomeExpired): reported
+        // unclamped, no install marker could ever postdate
+        // the pending outcome, so the stale-pending exception
+        // stayed blocked until the clock caught up.
+        NSTimeInterval created =
+            MIN([createdAt doubleValue], now);
         for (NSString *field in fields) {
             NSString *path =
                 LCUpdaterPendingOutcomeStringField(record, field);
@@ -199,9 +210,8 @@ LCUpdaterPendingOutcomePathDatesForFields(
             // referencing the same archive re-arms its
             // protection, so an install marker between the
             // two creations must not stale the newer confirm.
-            if (!existing ||
-                [createdAt doubleValue] > existing.doubleValue) {
-                dates[path] = createdAt;
+            if (!existing || created > existing.doubleValue) {
+                dates[path] = @(created);
             }
         }
     }

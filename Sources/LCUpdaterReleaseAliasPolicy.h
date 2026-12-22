@@ -217,6 +217,14 @@ FOUNDATION_EXPORT BOOL LCUpdaterInstalledReleaseAliasUnlinkBlocks(
 /// snapshot classification.
 FOUNDATION_EXPORT void
 LCUpdaterPostInstalledReleaseAliasDidChange(void);
+/// Config restore: replace one alias store wholesale under
+/// the alias store lock. `defaultsKey` must be the aliases or
+/// tombstones defaults key; anything else is ignored. Does
+/// NOT post the change notification — restore posts once for
+/// the whole configuration after every key lands.
+FOUNDATION_EXPORT void LCUpdaterRestoreInstalledReleaseAliasStore(
+    NSString * _Nullable defaultsKey,
+    NSDictionary * _Nullable value);
 /// Monotonic counter bumped on every alias/tombstone change
 /// (the same events that post the did-change notification).
 /// Caches of alias-derived attribution key by this so an

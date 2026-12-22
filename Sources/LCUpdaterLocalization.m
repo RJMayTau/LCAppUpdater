@@ -17,13 +17,9 @@ BOOL LCUpdaterUsesEnglish(void) {
     // cached.
     NSString *override = [[NSUserDefaults standardUserDefaults]
         stringForKey:LCUpdaterLanguageDefaultsKey];
-    if ([override.lowercaseString hasPrefix:@"en"]) {
-        return YES;
+    if (override.length) {
+        return [override.lowercaseString hasPrefix:@"en"];
     }
-    if ([override.lowercaseString hasPrefix:@"zh"]) {
-        return NO;
-    }
-    // Unknown override (corrupt import): fall through to system.
     static BOOL systemEnglish = NO;
     static dispatch_once_t once;
     dispatch_once(&once, ^{
@@ -59,7 +55,6 @@ static NSDictionary<NSString *, NSString *> *LCUpdaterChineseStrings(void) {
             @"%@ %@": @"%@ %@",
             @"%@ · %@": @"%@ · %@",
             @"%@, %@": @"%@，%@",
-            @"%@, %@, %@": @"%@、%@、%@",
             @"%@: %@": @"%@：%@",
             @"%lud ago": @"%lu天前",
             @"%luh %lum ago": @"%lu小时%lu分前",
@@ -756,9 +751,6 @@ static NSDictionary<NSString *, NSString *> *LCUpdaterChineseStrings(void) {
             @"API key was not saved (Keychain unavailable).": @"API Key 未保存（钥匙串不可用）。",
             @"The GitHub Release does not provide a SHA-256 digest for this update, so it cannot be verified. Replacement was cancelled.": @"GitHub Release 未提供此更新的 SHA-256 摘要，无法校验，已取消替换。",
             @"Source response is not valid JSON.": @"软件源响应不是有效的 JSON。",
-            @"Unable to parse GitHub search results.": @"无法解析 GitHub 搜索结果。",
-            @"Source response is not valid JSON (%@).": @"软件源响应不是有效的 JSON（%@）。",
-            @"Source response is JSON but not a recognized source format.": @"软件源响应是 JSON，但不是可识别的软件源格式。",
             @"Settings": @"设置",
             @"%lu detected · %lu new · %lu duplicate · %lu invalid": @"检测 %lu · 新增 %lu · 重复 %lu · 无效 %lu",
             @"Keep IPAs": @"保留 IPA",
@@ -912,6 +904,7 @@ static NSDictionary<NSString *, NSString *> *LCUpdaterChineseStrings(void) {
             @"The GitHub token is invalid. Re-enter it in Settings.": @"GitHub Token 无效，请在设置中重新填写。",
             @"The repository may be private. Add a GitHub token in Settings.": @"该仓库可能是私有的，请在设置中填写 GitHub Token。",
             @"The source is not valid AltStore JSON.": @"软件源不是有效的 AltStore JSON。",
+            @"This source returned no apps.": @"这个软件源没有返回任何应用。",
             @"This LiveContainer version does not expose a signing API the plugin can use. Please update LiveContainer and try again.": @"当前 LiveContainer 版本没有提供可用的签名接口，无法签名。请更新 LiveContainer 后重试。",
             @"Unable to download the source.": @"无法下载软件源。",
             @"Unable to fetch GitHub Releases.": @"无法获取 GitHub Releases。",

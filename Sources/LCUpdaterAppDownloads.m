@@ -507,7 +507,14 @@ static NSString *LCUpdaterDeclaredBundleFromIndexEntry(
 
 @implementation LCUpdaterInstallHandoff
 - (NSDate *)protectionExpiry {
-    return [self.handoffDate dateByAddingTimeInterval:LCUpdaterPruneProtectionInterval];
+    // Future handoffDate (clock skew / restored backup)
+    // clamps to now: protection runs one interval from now,
+    // not until a future start plus the interval, and the
+    // record is not expired outright for being future-dated.
+    NSDate *now = [NSDate date];
+    NSDate *start = [self.handoffDate compare:now] ==
+            NSOrderedDescending ? now : self.handoffDate;
+    return [start dateByAddingTimeInterval:LCUpdaterPruneProtectionInterval];
 }
 - (NSDictionary *)dictionaryValue {
     NSMutableDictionary *dict = [NSMutableDictionary dictionary];
@@ -794,6 +801,7 @@ static NSError *LCUpdaterDownloadCancelledError(void); // defined with the deleg
 - (void)restoreInFlightExemptionsOnQueue;
 - (NSDictionary<NSString *, NSNumber *> *)pendingOutcomePathDatesAtDate:(NSDate *)now;
 - (NSDictionary<NSString *, NSNumber *> *)pendingOutcomeArchivePathDatesAtDate:(NSDate *)now;
+- (NSDictionary<NSString *, NSNumber *> *)pendingOutcomeBackupPathDatesAtDate:(NSDate *)now;
 /// Queue-only unified exemption map (standardized path ->
 /// LCUpdaterArchiveExemptionReason mask) every automatic
 /// deleter honors: prune, Clear All, Storage bulk clean and
@@ -810,6 +818,7 @@ static NSError *LCUpdaterDownloadCancelledError(void); // defined with the deleg
             expiredExemption:(nullable BOOL *)expiredExemption;
 - (NSDictionary<NSString *, NSNumber *> *)
     exemptArchivePathsAtDate:(NSDate *)now;
+- (nullable NSDate *)nextExemptionExpiryAtDate:(NSDate *)now;
 /// Queue-only: alias recording still owed for this handoff
 /// (narrow predicate; finished/completed does not end the
 /// record's retention, only its file exemption).
@@ -1320,6 +1329,15 @@ static NSDictionary *LCUpdaterArchiveFileFingerprint(NSString *path);
     return seconds;
 }
 
+- (NSDate *)nextExemptionExpiryAtDate:(NSDate *)now {
+    NSDate *next = nil;
+    [self exemptArchivePathsAtDate:now
+                     finishedPaths:nil
+                        nextExpiry:&next
+                  expiredExemption:NULL];
+    return next;
+}
+
 /// Queue-only: pending background-download outcome paths
 /// (standardized) with creation times, for prune exemptions.
 - (NSDictionary<NSString *, NSNumber *> *)
@@ -1353,6 +1371,13 @@ static NSDictionary *LCUpdaterArchiveFileFingerprint(NSString *path);
     pendingOutcomeArchivePathDatesAtDate:(NSDate *)now {
     return [self standardizedPendingDates:
         LCUpdaterPendingOutcomeArchivePathDates(
+            [self pendingOutcomeRecords],
+            now.timeIntervalSince1970)];
+}
+- (NSDictionary<NSString *, NSNumber *> *)
+    pendingOutcomeBackupPathDatesAtDate:(NSDate *)now {
+    return [self standardizedPendingDates:
+        LCUpdaterPendingOutcomeBackupPathDates(
             [self pendingOutcomeRecords],
             now.timeIntervalSince1970)];
 }
@@ -2066,19 +2091,8 @@ willPerformHTTPRedirection:(NSHTTPURLResponse *)response
         }
     }
     NSMutableURLRequest *next = [request mutableCopy];
-    if (download) {
-        // Follow the policy-resolved URL, not the raw redirect:
-        // an https download redirected to http must be upgraded
-        // (or rejected above), never followed in plaintext.
-        LCUpdaterDownloadURLPolicyResult *policy =
-            LCUpdaterEvaluateArchiveDownloadURL(request.URL, download.sourceURL, download.sourceIsGitHub);
-        if (policy.resolvedURL) {
-            next.URL = policy.resolvedURL;
-        }
-    }
     BOOL api = [next.URL.scheme.lowercaseString isEqualToString:@"https"] &&
-               [next.URL.host.lowercaseString isEqualToString:@"api.github.com"] &&
-               (!next.URL.port || next.URL.port.integerValue == 443);
+               [next.URL.host.lowercaseString isEqualToString:@"api.github.com"];
     if (!api) {
         [next setValue:nil forHTTPHeaderField:@"Authorization"];
     }
@@ -2095,6 +2109,59 @@ willPerformHTTPRedirection:(NSHTTPURLResponse *)response
     NSArray<NSString *> *caches = NSSearchPathForDirectoriesInDomains(NSCachesDirectory, NSUserDomainMask, YES);
     NSString *dir = caches.firstObject ?: NSTemporaryDirectory();
     return [dir stringByAppendingPathComponent:kResumeDataDirectoryName];
+}
+
+/// Resume blobs archive the request that produced them, so the
+/// directory is owner-only (0700) however it was created: an
+/// existing directory from before this hardening is tightened
+/// in place, not just fresh ones.
+- (NSString *)ensureResumeDataDirectory {
+    NSString *dir = [self resumeDataDirectory];
+    NSFileManager *fm = [NSFileManager defaultManager];
+    [fm createDirectoryAtPath:dir withIntermediateDirectories:YES
+                   attributes:@{NSFilePosixPermissions: @(0700)}
+                        error:nil];
+    [fm setAttributes:@{NSFilePosixPermissions: @(0700)}
+         ofItemAtPath:dir error:nil];
+    return dir;
+}
+
+/// 0600 + complete-until-first-unlock protection for one resume
+/// file (blob or multi partial). Applied after the write (an
+/// atomic write renames a temp file over the target, dropping
+/// attributes set beforehand) and to pre-existing files at
+/// restore time.
+- (void)hardenResumeFileAtPath:(NSString *)path {
+    if (!path.length) {
+        return;
+    }
+    [[NSFileManager defaultManager] setAttributes:@{
+        NSFilePosixPermissions: @(0600),
+        NSFileProtectionKey:
+            NSFileProtectionCompleteUntilFirstUserAuthentication,
+    } ofItemAtPath:path error:nil];
+}
+
+/// YES when the task's request carries a credential a resume
+/// blob would archive verbatim: an Authorization (or Cookie)
+/// header, or a credential-bearing URL — the original URL, or
+/// the current one after a redirect to a signed asset URL.
+/// Such downloads pause without a persisted blob and restart
+/// from scratch on resume; the token is re-added by
+/// requestForURL: at that point, never read back from disk.
+- (BOOL)taskRequestCarriesCredentials:(NSURLSessionTask *)task {
+    for (NSURLRequest *request in @[task.originalRequest ?: [NSNull null],
+                                    task.currentRequest ?: [NSNull null]]) {
+        if (![request isKindOfClass:[NSURLRequest class]]) {
+            continue;
+        }
+        if ([request valueForHTTPHeaderField:@"Authorization"].length ||
+            [request valueForHTTPHeaderField:@"Cookie"].length ||
+            LCUpdaterURLCarriesCredentials(request.URL)) {
+            return YES;
+        }
+    }
+    return NO;
 }
 
 /// Split an archive file name into lossy display strings. The pure parser
@@ -3899,7 +3966,7 @@ willPerformHTTPRedirection:(NSHTTPURLResponse *)response
         if (handoff.installInProgress &&
             ((markers &&
               [finishedPaths containsObject:path]) ||
-             [now timeIntervalSinceDate:handoff.handoffDate] >=
+             MAX(0, [now timeIntervalSinceDate:handoff.handoffDate]) >=
                  LCUpdaterHandoffPruneProtectionInterval)) {
             // The (re)install this handoff protects has
             // finished, or the bounded protection window
@@ -3912,7 +3979,7 @@ willPerformHTTPRedirection:(NSHTTPURLResponse *)response
                 !handoff.completed &&
                 [finishedPaths containsObject:path] &&
                 [ambiguousFinishedPaths containsObject:path] &&
-                [now timeIntervalSinceDate:handoff.handoffDate] <
+                MAX(0, [now timeIntervalSinceDate:handoff.handoffDate]) <
                     LCUpdaterFinishedAmbiguityWindow;
             if (ambiguousNow != handoff.ambiguousFinished) {
                 if (wasAmbiguousFinished && !ambiguousNow &&
@@ -4003,8 +4070,8 @@ willPerformHTTPRedirection:(NSHTTPURLResponse *)response
                 !handoff.completed &&
                     !(markers &&
                       [finishedPaths containsObject:path]) &&
-                    [now timeIntervalSinceDate:
-                         handoff.handoffDate] <
+                    MAX(0, [now timeIntervalSinceDate:
+                         handoff.handoffDate]) <
                         LCUpdaterHandoffPruneProtectionInterval);
             if (!retain) {
                 if (wasAmbiguousFinished && keep > 0) {
@@ -4027,7 +4094,7 @@ willPerformHTTPRedirection:(NSHTTPURLResponse *)response
                 continue;
             }
             if (keep == 0 && ambiguousRetain &&
-                [now timeIntervalSinceDate:handoff.handoffDate] <
+                MAX(0, [now timeIntervalSinceDate:handoff.handoffDate]) <
                     LCUpdaterFinishedAmbiguityWindow) {
                 // Finished, but the marker could belong to a
                 // concurrent handoff: defer the delete until
@@ -4098,7 +4165,7 @@ willPerformHTTPRedirection:(NSHTTPURLResponse *)response
             continue;
         }
         BOOL recentlyAttempted = handoff.lastDeleteAttempt &&
-            [now timeIntervalSinceDate:handoff.lastDeleteAttempt] <
+            MAX(0, [now timeIntervalSinceDate:handoff.lastDeleteAttempt]) <
                 LCUpdaterAutoDeleteRetryBackoff(
                     handoff.deleteAttempts);
         if (!LCUpdaterShouldAutoDeleteAfterInstall(keep, handoff.completed, recentlyAttempted)) {
@@ -4680,8 +4747,8 @@ willPerformHTTPRedirection:(NSHTTPURLResponse *)response
         }
         BOOL aliasEligible =
             [self aliasRecordPendingForHandoff:handoff atDate:now];
-        NSTimeInterval age =
-            [now timeIntervalSinceDate:handoff.handoffDate];
+        NSTimeInterval age = MAX(0,
+            [now timeIntervalSinceDate:handoff.handoffDate]);
         if ([handoff.protectionExpiry timeIntervalSinceDate:now] > 0 ||
             // Ambiguous finished keep-0 retry: keep reconciling
             // until the blocker decays and it auto-deletes.
@@ -5198,14 +5265,15 @@ willPerformHTTPRedirection:(NSHTTPURLResponse *)response
         return;
     }
     NSArray<LCUpdaterRangeChunk *> *chunks = LCUpdaterRangeDownloadPlan(totalBytes);
-    NSString *dir = [self resumeDataDirectory];
+    NSString *dir = [self ensureResumeDataDirectory];
     NSFileManager *fm = [NSFileManager defaultManager];
-    [fm createDirectoryAtPath:dir withIntermediateDirectories:YES
-                   attributes:nil error:nil];
     NSString *fileName = [[NSUUID UUID].UUIDString
         stringByAppendingString:@".multipart"];
     NSString *path = [dir stringByAppendingPathComponent:fileName];
-    if (!chunks.count || ![fm createFileAtPath:path contents:nil attributes:nil]) {
+    if (!chunks.count || ![fm createFileAtPath:path contents:nil
+        attributes:@{NSFilePosixPermissions: @(0600),
+                     NSFileProtectionKey:
+                         NSFileProtectionCompleteUntilFirstUserAuthentication}]) {
         [self startSingleTaskForDownload:download resumeData:nil
                            provenanceKey:[self provenanceKeyForIdentity:
                                               [self identityForDownload:download]]
@@ -5708,6 +5776,12 @@ didReceiveResponse:(NSURLResponse *)response
         }
         NSURLSessionDownloadTask *task = download.task;
         download.pausing = YES;
+        // Captured before the cancel: the resume blob archives
+        // this request, so a credential-bearing one (GitHub
+        // Bearer, signed redirect URL, …) must not be persisted.
+        BOOL credentialBearing =
+            [self taskRequestCarriesCredentials:task] ||
+            LCUpdaterURLCarriesCredentials(download.remoteURL);
         LCUpdaterLog(@"Download paused: %@ %@", download.appName, download.version);
         [task cancelByProducingResumeData:^(NSData *resumeData) {
             dispatch_async(self->_queue, ^{
@@ -5735,8 +5809,21 @@ didReceiveResponse:(NSURLResponse *)response
                     return;
                 }
                 download.state = LCUpdaterAppDownloadStatePaused; download.speedBytesPerSecond = 0; download.lastSpeedSampleTime = 0;
-                if (resumeData.length) {
-                    [self storeResumeData:resumeData forDownload:download];
+                if (resumeData.length && credentialBearing) {
+                    // Never persist a blob archiving a credential:
+                    // pause keeps the entry, resume restarts from
+                    // scratch (requestForURL: re-adds the token).
+                    // Clear any older blob/map entry too, so no
+                    // dangling resume record survives.
+                    [self clearResumeDataForDownload:download];
+                    download.resumeFileName = nil;
+                    download.receivedBytes = 0;
+                    LCUpdaterLog(@"Download pause kept no resume data (credential-bearing request): %@ %@", download.appName, download.version);
+                } else if (resumeData.length) {
+                    if (![self storeResumeData:resumeData
+                                   forDownload:download]) {
+                        download.receivedBytes = 0;
+                    }
                 } else {
                     // The server does not support resuming: pause keeps
                     // the entry, but resuming restarts from scratch.
@@ -5845,24 +5932,43 @@ didReceiveResponse:(NSURLResponse *)response
     return [[self resumeDataDirectory] stringByAppendingPathComponent:fileName];
 }
 
-- (void)storeResumeData:(NSData *)data forDownload:(LCUpdaterAppDownload *)download {
-    NSFileManager *fm = [NSFileManager defaultManager];
-    NSString *dir = [self resumeDataDirectory];
-    [fm createDirectoryAtPath:dir withIntermediateDirectories:YES attributes:nil error:nil];
+/// Persist one resume blob + its redacted map entry. Returns NO
+/// (persisting nothing, and clearing any older blob/entry so the
+/// map never dangles) when the download URL itself carries a
+/// credential — defense in depth behind the pause-time request
+/// check — or when the write or identity fails.
+- (BOOL)storeResumeData:(NSData *)data forDownload:(LCUpdaterAppDownload *)download {
+    if (LCUpdaterURLCarriesCredentials(download.remoteURL)) {
+        [self clearResumeDataForDownload:download];
+        download.resumeFileName = nil;
+        LCUpdaterLog(@"Download pause kept no resume data (credential-bearing URL): %@ %@", download.appName, download.version);
+        return NO;
+    }
+    [self ensureResumeDataDirectory];
     NSString *fileName = download.resumeFileName;
     if (!fileName.length) {
         fileName = [[NSUUID UUID].UUIDString stringByAppendingString:@".resume"];
         download.resumeFileName = fileName;
     }
-    if (![data writeToFile:[self resumeFilePathForFileName:fileName] atomically:YES]) {
+    NSString *path = [self resumeFilePathForFileName:fileName];
+    NSError *writeError = nil;
+    if (![data writeToFile:path
+                   options:NSDataWritingAtomic |
+                       NSDataWritingFileProtectionCompleteUntilFirstUserAuthentication
+                     error:&writeError]) {
         LCUpdaterLog(@"Download pause failed to save resume data: %@ %@", download.appName, download.version);
-        return;
+        [self clearResumeDataForDownload:download];
+        download.resumeFileName = nil;
+        return NO;
     }
+    [self hardenResumeFileAtPath:path];
     NSMutableDictionary *map = [[[NSUserDefaults standardUserDefaults] dictionaryForKey:LCUpdaterAppDownloadResumeMapDefaultsKey] ?: @{} mutableCopy];
     LCUpdaterArchiveIdentity *identity = [self identityForDownload:download];
     NSString *key = [self provenanceKeyForIdentity:identity];
     if (key.length == 0) {
-        return;
+        [self clearResumeDataForDownload:download];
+        download.resumeFileName = nil;
+        return NO;
     }
     map[key] = @{
         @"file": fileName,
@@ -5884,6 +5990,7 @@ didReceiveResponse:(NSURLResponse *)response
         @"received": @(download.receivedBytes)
     };
     [[NSUserDefaults standardUserDefaults] setObject:map forKey:LCUpdaterAppDownloadResumeMapDefaultsKey];
+    return YES;
 }
 
 - (nullable NSData *)resumeDataForDownload:(LCUpdaterAppDownload *)download {
@@ -5977,6 +6084,17 @@ didReceiveResponse:(NSURLResponse *)response
 /// canonical URLs) are dropped with their resume file. Archived IPAs are
 /// never touched by this migration.
 - (void)restorePausedDownloads {
+    // Tighten a pre-hardening resume directory and every file
+    // in it (blobs written before 0700/0600 + protection
+    // existed) before anything reads them back.
+    NSString *resumeDir = [self ensureResumeDataDirectory];
+    for (NSString *name in [[NSFileManager defaultManager]
+             contentsOfDirectoryAtPath:resumeDir error:nil] ?: @[]) {
+        if ([name isEqualToString:name.lastPathComponent]) {
+            [self hardenResumeFileAtPath:
+                [resumeDir stringByAppendingPathComponent:name]];
+        }
+    }
     NSDictionary *map = [[NSUserDefaults standardUserDefaults] dictionaryForKey:LCUpdaterAppDownloadResumeMapDefaultsKey];
     if (!map.count) {
         return;

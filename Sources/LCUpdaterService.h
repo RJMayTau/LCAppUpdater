@@ -243,6 +243,10 @@ targetWasLockedUndownloadable:(BOOL)targetWasLockedUndownloadable
 /// older alias) and auto-rebinding stays blocked until an
 /// explicit Link to that source.
 - (void)removeAppBindingForBundleIdentifier:(NSString *)bundleIdentifier;
+/// Config restore: replace the whole bindings store under the
+/// persist lock (sanitized). Caller owns generation/deferral
+/// timing for the restore as a whole.
+- (void)restoreAppBindings:(NSDictionary *)bindings;
 
 /// Resolve a binding to a library source app, or nil when there is no
 /// binding or the bound source is gone.
