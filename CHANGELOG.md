@@ -6,25 +6,42 @@ Chinese, kept in the language they were originally written in.
 
 [English README](README.md) · [简体中文 README](README.zh-CN.md)
 
-## Unreleased
+## 1.5.25-beta.36
 
-- **Next** — EN: Structural debt batch 7. Row/grid cells,
+- **1.5.25-beta.36** — EN: Cleanup release since beta.35.
+  About 3,200 lines of dead code removed (old entry modes,
+  tab injection, snapshot backdrop); two further full
+  review rounds fixed roughly 58 finding groups
+  (download/archive safety, Hide Tweaks host integration,
+  persistence, translation, notifications); structural
+  splits (LCUpdaterUI.m 10,510 to 7,754 lines,
+  AppDownloads prune/storage split out); saving an HTTP
+  tweak source now warns but never blocks. Details below.
+- **1.5.25-beta.36**：beta.35 以来的清理版。删除死代码
+  约 3,200 行（旧入口模式、tab 注入、快照 backdrop）；
+  两轮全量 review 修复约 58 组问题（下载/归档安全、
+  Hide Tweaks 宿主集成、持久化、翻译、通知）；结构拆分
+  （LCUpdaterUI.m 10,510 行降至 7,754 行，AppDownloads
+  的 prune/storage 拆出）；保存 HTTP tweak 源改为警告
+  不阻断。明细如下。
+
+- **1.5.25-beta.36** — EN: Structural debt batch 7. Row/grid cells,
   recommended sources and empty-state cell split from
   LCUpdaterUI.m into LCUpdaterUICells.m (855 lines, pure
   move; implementation list verified identical).
 
-- **Next** — EN: Structural debt batch 6 (tests). Host
+- **1.5.25-beta.36** — EN: Structural debt batch 6 (tests). Host
   tests for the typed-storage contract (wrong-class reads,
   non-plist/cyclic write drops) and streaming file SHA-256
   (FIPS vectors, symlink/missing/directory fail-closed,
   descriptor form).
 
-- **Next** — EN: Saving a direct/.deb tweak source over
+- **1.5.25-beta.36** — EN: Saving a direct/.deb tweak source over
   plain HTTP now shows a warning (tampering in transit)
   with Save Anyway / Cancel; it is never blocked (LAN and
   self-hosted sources stay usable).
 
-- **Next** — EN: Structural debt batch 5. Archive prune /
+- **1.5.25-beta.36** — EN: Structural debt batch 5. Archive prune /
   delete / storage cleanup split from LCUpdaterAppDownloads.m
   into LCUpdaterAppDownloadsPrune.m (category, 1,017 lines)
   with LCUpdaterAppDownloadsInternal.h carrying the shared
@@ -32,25 +49,25 @@ Chinese, kept in the language they were originally written in.
   list verified identical, ivar access via properties in the
   category.
 
-- **Next** — EN: Structural debt batch 4. Onboarding,
+- **1.5.25-beta.36** — EN: Structural debt batch 4. Onboarding,
   confirm-install card and download-then-install flow split
   from LCUpdaterUI.m into LCUpdaterUIConfirm.m (1,103 lines,
   pure move; six shared helpers de-static'd into
   LCUpdaterUIInternal.h; symbol list verified identical).
 
-- **Next** — EN: Structural debt batch 3. Locked-source
+- **1.5.25-beta.36** — EN: Structural debt batch 3. Locked-source
   unlock card split from LCUpdaterUI.m into
   LCUpdaterUIUnlock.m (799 lines, pure move; symbol list
   verified identical, build glob picks the file up).
 
-- **Next** — EN: Structural debt batch 2. Search setup and
+- **1.5.25-beta.36** — EN: Structural debt batch 2. Search setup and
   pill scroll/stack construction shared between Sources and
   Installed (C-06): LCUpdaterInstallSearch /
   LCUpdaterMakePillScrollView, behavior unchanged (embedded
   plain bar vs modal controller, indicator visibility and
   the 36pt height constraint preserved per page).
 
-- **Next** — EN: Structural debt batch 1. Typed-storage
+- **1.5.25-beta.36** — EN: Structural debt batch 1. Typed-storage
   contract (A-07): the NSUserDefaults adapter now drops
   non-property-list writes (nested / non-string keys /
   cyclic) instead of letting NSUserDefaults raise in the
@@ -59,7 +76,7 @@ Chinese, kept in the language they were originally written in.
   Dealloc hygiene (C-09): service pairs its observer
   registration with removeObserver in dealloc.
 
-- **Next** — EN: Presentation and restore hardening
+- **1.5.25-beta.36** — EN: Presentation and restore hardening
   (Batch 3+4). Hide Tweaks now merges the cached tab
   across host representations and restores across a flip
   (building a UITab around the cached controller, or
@@ -89,7 +106,7 @@ Chinese, kept in the language they were originally written in.
   as writing them; follows/baselines reset as a pair.
   Old backups keep merge semantics; new backups on old
   builds degrade to merge semantics.
-- **Next**：呈现与恢复加固（Batch 3+4）。Hide Tweaks
+- **1.5.25-beta.36**：呈现与恢复加固（Batch 3+4）。Hide Tweaks
   缓存跨 host 表示合并，恢复可跨表示翻转（用缓存
   controller 构造 UITab，或插入缓存 tab 的
   controller），并记录 mismatch。PresentFromHost
@@ -114,7 +131,7 @@ Chinese, kept in the language they were originally written in.
   成对重置。旧备份保持 merge 语义；新备份在旧
   版本上降级为 merge 语义。
 
-- **Next** — EN: Empty-source and credential hardening.
+- **1.5.25-beta.36** — EN: Empty-source and credential hardening.
   A JSON source returning {}, {"apps":[]} or an error
   object, or a GitHub repo whose Releases yield no
   installable app, is now a fetch failure instead of an
@@ -140,7 +157,7 @@ Chinese, kept in the language they were originally written in.
   pending download outcomes, alias expiry and source
   cache mtimes clamp to now instead of deferring expiry
   or freshness until the clock catches up.
-- **Next**：空源与凭据加固。JSON 源返回 {}、{"apps":[]}
+- **1.5.25-beta.36**：空源与凭据加固。JSON 源返回 {}、{"apps":[]}
   或错误对象，或 GitHub 仓库 Releases 无可安装应用时，
   现在算抓取失败而不是空成功：空 payload 不再写缓存
   （此前会把空源钉满整个缓存 TTL），不记成功健康，
@@ -158,7 +175,7 @@ Chinese, kept in the language they were originally written in.
   软件源缓存 mtime 里的未来时间戳（时钟偏移/恢复
   备份）钳制到当前时间，不再把过期/新鲜判定推迟到
   时钟追上为止。
-- **Next** — EN: Historical-leftover cleanup, no behavior
+- **1.5.25-beta.36** — EN: Historical-leftover cleanup, no behavior
   change intended: removed the unreachable Native Tab /
   Replace Sources / Floating machinery (~2,900 lines: tab
   injection, foreground guard, snapshot backdrop, dead
@@ -169,7 +186,7 @@ Chinese, kept in the language they were originally written in.
   export materializing the native-tab bool inverted, and
   README install/settings paths; dropped 28 redundant
   NSUserDefaults synchronize calls.
-- **Next**：历史遗留清理，预期无行为变化：删除不可达的
+- **1.5.25-beta.36**：历史遗留清理，预期无行为变化：删除不可达的
   Native Tab / Replace Sources / Floating 机制（约 2,900
   行：tab 注入、前台守卫、快照 backdrop、DisplayPolicy
   死函数及其测试、无 caller 导出），入口已锁定 Sources
@@ -177,7 +194,7 @@ Chinese, kept in the language they were originally written in.
   4 个自动 key（新用户可能被跳过 onboarding）、配置导出
   把 native-tab bool 物化写反、README 安装/设置路径；
   删除 28 处多余 NSUserDefaults synchronize。
-- **Next** — EN: Second leftover-cleanup pass, no behavior
+- **1.5.25-beta.36** — EN: Second leftover-cleanup pass, no behavior
   change intended except where noted: removed the dead
   native-tab teardown chain and the Sources-kind cache
   branches (Hide Tweaks is the only cached tab), the
@@ -195,7 +212,7 @@ Chinese, kept in the language they were originally written in.
   Sources existing-user evidence so upgraders are not
   re-onboarded; dropped presentations and host
   setViewControllers: overrides are now logged.
-- **Next**：第二轮历史遗留清理，除注明外预期无行为变化：
+- **1.5.25-beta.36**：第二轮历史遗留清理，除注明外预期无行为变化：
   删除 native-tab 死 teardown 链与 Sources 类缓存分支
   （缓存只剩 Hide Tweaks）、无 caller 的 Sources Overlay
   导出、DisplayPolicy 恒 NO/被忽略参数（宿主候选评分与
@@ -209,7 +226,7 @@ Chinese, kept in the language they were originally written in.
   presentation 与宿主 setViewControllers: override
   现在有日志。
 
-- **Next** — EN: Persisted-store caps and commit/scan
+- **1.5.25-beta.36** — EN: Persisted-store caps and commit/scan
   hardening. Config-backup restore rejects an oversized
   backup whole (16 MiB file, 2000 entries per collection,
   20000 total) before reading or writing anything, instead
@@ -237,7 +254,7 @@ Chinese, kept in the language they were originally written in.
   longer parse both plists of every installed bundle.
   Cache-only rebuilds reuse freshly built source statuses
   instead of shallow-copying every one.
-- **Next**：持久化存储上限与 commit/scan 加固。配置备份
+- **1.5.25-beta.36**：持久化存储上限与 commit/scan 加固。配置备份
   恢复整份拒绝超限备份（文件 16 MiB、单集合 2000 条、
   总计 20000 条），在读取/写入任何内容之前判定，不再
   半恢复敌意或损坏文件。关注应用、关注基线、忽略应用
