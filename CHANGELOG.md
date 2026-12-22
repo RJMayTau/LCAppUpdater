@@ -14,10 +14,20 @@ Chinese, kept in the language they were originally written in.
   foreground return) never renders it for a frame before the
   poll reconcile hides it again; selection aimed at the
   filtered-out Tweaks tab lands on Sources instead.
+  Card Cancel no longer leaves a dimmed ghost page in
+  overlay mode: the snapshot backdrop (meant to mask the
+  Apps page in the old entry modes) is skipped entirely,
+  so there is no static touch-through copy to linger,
+  freeze the row highlight, or ghost duplicate rows on
+  scroll/push after dismissal.
 - **1.5.25-beta.35**：Hide Tweaks 不再闪现：宿主 Tweaks
   tab 改为在 tab 列表 setter 里同步过滤，SwiftUI 重建
   （切 tab / 回前台）时不会先渲染一帧再被轮询隐藏；
   选中被过滤的 Tweaks tab 时改落到 Sources。
+  卡片 Cancel 后不再残留变暗重影页：overlay 模式下
+  直接跳过快照 backdrop（它本是旧入口模式遮 Apps 页
+  用的），不再有静态触摸穿透副本滞留、冻结行高亮，
+  或在滚动/推页时重影出重复行。
 - **1.5.25-beta.34** — EN: Device fixes. Language and other
   choice entries (translation provider/model, tweak
   restore/asset pickers) open again: the choice-push guard

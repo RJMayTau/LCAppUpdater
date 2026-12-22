@@ -455,6 +455,20 @@ UIViewController *LCUpdaterPresentableHost(UIViewController *host) {
 /// removed once the sheet is gone (polled, self-cleaning).
 static void LCUpdaterPinNativeSheetBackdrop(
     UIViewController *presenter, UIViewController *sheet) {
+    // Sources Overlay (the only entry mode since beta.21):
+    // the container covers the host Sources page and LC owns
+    // tab selection, so the sheet background is the live
+    // overlay page itself — there is no Apps page to mask.
+    // The snapshot backdrop only hurts here: it is a static,
+    // touch-through copy pinned over the real page, so after
+    // Cancel it lingers dimmed until the poll notices the
+    // dismissal finished, freezes the tapped row's highlight,
+    // and ghosts duplicate rows when the real page scrolls or
+    // pushes underneath it (Hui beta.34 video). The system
+    // page-sheet dimming is enough. Keep the snapshot for a
+    // future non-overlay mode, where SwiftUI could rebuild
+    // selection to Apps under the sheet.
+    if (LCUpdaterSourcesOverlayEnabled()) { return; }
     if (!presenter || !sheet ||
         ![presenter.restorationIdentifier
             isEqualToString:@"LCUpdaterNativeTab"] ||
