@@ -1857,7 +1857,8 @@ static NSString *LCUpdaterIndexBundleForDeclared(
     [request setValue:@"*/*" forHTTPHeaderField:@"Accept"];
     NSString *token = [[LCUpdaterService sharedService] gitHubToken];
     BOOL isGitHubAPI = [url.scheme.lowercaseString isEqualToString:@"https"] &&
-                       [url.host.lowercaseString isEqualToString:@"api.github.com"];
+                       [url.host.lowercaseString isEqualToString:@"api.github.com"] &&
+                       (!url.port || url.port.integerValue == 443);
     if (isGitHubAPI && token.length) {
         [request setValue:[NSString stringWithFormat:@"Bearer %@", token] forHTTPHeaderField:@"Authorization"];
     }
@@ -1907,8 +1908,19 @@ willPerformHTTPRedirection:(NSHTTPURLResponse *)response
         }
     }
     NSMutableURLRequest *next = [request mutableCopy];
+    if (download) {
+        // Apply the policy's resolved URL, not just its verdict:
+        // an https -> http redirect is upgraded back to https
+        // (loopback exempt), never followed in cleartext.
+        LCUpdaterDownloadURLPolicyResult *policy =
+            LCUpdaterEvaluateArchiveDownloadURL(request.URL, download.sourceURL, download.sourceIsGitHub);
+        if (policy.resolvedURL) {
+            next.URL = policy.resolvedURL;
+        }
+    }
     BOOL api = [next.URL.scheme.lowercaseString isEqualToString:@"https"] &&
-               [next.URL.host.lowercaseString isEqualToString:@"api.github.com"];
+               [next.URL.host.lowercaseString isEqualToString:@"api.github.com"] &&
+               (!next.URL.port || next.URL.port.integerValue == 443);
     if (!api) {
         [next setValue:nil forHTTPHeaderField:@"Authorization"];
     }

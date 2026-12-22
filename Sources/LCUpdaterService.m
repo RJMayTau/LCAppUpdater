@@ -221,7 +221,8 @@ willPerformHTTPRedirection:(__unused NSHTTPURLResponse *)response
     }
     NSMutableURLRequest *next = [request mutableCopy];
     BOOL api = [next.URL.scheme.lowercaseString isEqualToString:@"https"] &&
-               [next.URL.host.lowercaseString isEqualToString:@"api.github.com"];
+               [next.URL.host.lowercaseString isEqualToString:@"api.github.com"] &&
+               (!next.URL.port || next.URL.port.integerValue == 443);
     NSString *authorization =
         [task.originalRequest valueForHTTPHeaderField:@"Authorization"];
     if (api && authorization.length) {
@@ -3471,7 +3472,8 @@ static NSString *LCUpdaterSourceKeyForBinding(NSDictionary *binding) {
     // ever goes to https://api.github.com, whatever a caller built.
     // (Redirects are guarded by LCUpdaterServiceRedirector.)
     BOOL gitHubAPI = [url.scheme.lowercaseString isEqualToString:@"https"] &&
-                     [url.host.lowercaseString isEqualToString:@"api.github.com"];
+                     [url.host.lowercaseString isEqualToString:@"api.github.com"] &&
+                     (!url.port || url.port.integerValue == 443);
     [headers enumerateKeysAndObjectsUsingBlock:^(NSString *key, NSString *value, __unused BOOL *stop) {
         if (!gitHubAPI &&
             [key caseInsensitiveCompare:@"Authorization"] == NSOrderedSame) {

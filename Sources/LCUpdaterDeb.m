@@ -81,7 +81,8 @@ static NSData * _Nullable LCDebDataMember(NSData *debData, NSError **error) {
         NSString *name = rawName;
         NSUInteger nameLength = 0;
         if ([rawName hasPrefix:@"#1/"]) {
-            nameLength = (NSUInteger)strtoll([[rawName substringFromIndex:3] UTF8String], NULL, 10);
+            long long parsedNameLength = strtoll([[rawName substringFromIndex:3] UTF8String], NULL, 10);
+            nameLength = parsedNameLength > 0 ? (NSUInteger)parsedNameLength : 0;
             if (nameLength > 0 && nameLength <= (NSUInteger)size) {
                 name = [[NSString alloc] initWithBytes:bytes + dataOffset
                                                   length:nameLength
@@ -90,7 +91,8 @@ static NSData * _Nullable LCDebDataMember(NSData *debData, NSError **error) {
             }
         } else if ([rawName hasPrefix:@"/"] && rawName.length > 1 && gnuNameTable) {
             // GNU long name: "/<offset>" into the "//" string table.
-            NSUInteger tableOffset = (NSUInteger)strtoll([[rawName substringFromIndex:1] UTF8String], NULL, 10);
+            long long parsedOffset = strtoll([[rawName substringFromIndex:1] UTF8String], NULL, 10);
+            NSUInteger tableOffset = parsedOffset >= 0 ? (NSUInteger)parsedOffset : NSUIntegerMax;
             if (tableOffset < gnuNameTable.length) {
                 const uint8_t *table = gnuNameTable.bytes;
                 NSUInteger end = tableOffset;
@@ -273,6 +275,10 @@ static NSArray<NSString *> * _Nullable LCDebExtractTar(NSData *tarData,
             }
         }
         if (typeflag == 'L') {
+            if (size > 4096) {
+                if (error) { *error = LCDebError(LCUpdaterDebErrorCorruptArchive, @"Corrupt .deb file."); }
+                return nil;
+            }
             // GNU longname: the data is the next entry's full name.
             pendingLongName = [[NSString alloc] initWithBytes:bytes + dataOffset
                                                        length:(NSUInteger)size

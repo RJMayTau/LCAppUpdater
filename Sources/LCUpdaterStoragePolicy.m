@@ -99,13 +99,17 @@ LCUpdaterStorageSummary *LCUpdaterStorageCategorySummary(
     for (LCUpdaterStorageItem *item in LCUpdaterStorageDedupedItems(items)) {
         int64_t bytes = LCUpdaterStorageItemBytes(item);
         summary.totalCount++;
-        summary.totalBytes += bytes;
+        // Saturate: corrupt/huge sizes must not wrap negative.
+        summary.totalBytes = bytes > INT64_MAX - summary.totalBytes
+            ? INT64_MAX : summary.totalBytes + bytes;
         if (item.isProtected) {
             summary.protectedCount++;
-            summary.protectedBytes += bytes;
+            summary.protectedBytes = bytes > INT64_MAX - summary.protectedBytes
+                ? INT64_MAX : summary.protectedBytes + bytes;
         } else {
             summary.eligibleCount++;
-            summary.eligibleBytes += bytes;
+            summary.eligibleBytes = bytes > INT64_MAX - summary.eligibleBytes
+                ? INT64_MAX : summary.eligibleBytes + bytes;
         }
     }
     return summary;
@@ -295,7 +299,8 @@ int64_t LCUpdaterStorageGrandTotalBytes(
     for (LCUpdaterStorageSummary *summary in summaries ?: @[]) {
         if ([summary isKindOfClass:[LCUpdaterStorageSummary class]] &&
             summary.totalBytes > 0) {
-            total += summary.totalBytes;
+            total = summary.totalBytes > INT64_MAX - total
+                ? INT64_MAX : total + summary.totalBytes;
         }
     }
     return total;

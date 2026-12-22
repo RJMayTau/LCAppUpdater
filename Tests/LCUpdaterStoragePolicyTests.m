@@ -397,6 +397,24 @@ int main(void) {
                   @[buildOnlyA, buildOnlyB]).count == 0,
               "65-hex SHA strings are not proof");
 
+        // Saturating sums: huge sizes never wrap negative.
+        LCUpdaterStorageItem *hugeA = [LCUpdaterStorageItem
+            itemWithPath:@"/a" size:INT64_MAX - 10
+            modifiedDate:nil bundleIdentifier:@"com.example.a"
+            version:@"1" protection:LCUpdaterStorageProtectionNone];
+        LCUpdaterStorageItem *hugeB = [LCUpdaterStorageItem
+            itemWithPath:@"/b" size:INT64_MAX - 10
+            modifiedDate:nil bundleIdentifier:@"com.example.b"
+            version:@"1" protection:LCUpdaterStorageProtectionInUse];
+        LCUpdaterStorageSummary *hugeSummary =
+            LCUpdaterStorageCategorySummary(@[hugeA, hugeB]);
+        CHECK(hugeSummary.totalBytes == INT64_MAX &&
+              hugeSummary.eligibleBytes == INT64_MAX - 10 &&
+              hugeSummary.protectedBytes == INT64_MAX - 10 &&
+              LCUpdaterStorageGrandTotalBytes(
+                  @[hugeSummary, hugeSummary]) == INT64_MAX,
+              "storage byte sums saturate at INT64_MAX");
+
         // A05 disk precheck decision.
         CHECK(!LCUpdaterFreeSpaceAllowsBytes(100, YES, 100) &&
               LCUpdaterFreeSpaceAllowsBytes(100 + 1024 * 1024, YES, 100) &&
