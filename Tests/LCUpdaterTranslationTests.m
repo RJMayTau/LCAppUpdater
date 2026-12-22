@@ -462,7 +462,7 @@ int main(void) {
         LCUpdaterTranslationCacheEvictFIFO(fifoCache, fifoOrder, 2);
         CHECK(fifoCache.count == 2 && !fifoCache[@"a"] &&
               fifoCache[@"b"] && fifoCache[@"c"] &&
-              [fifoOrder isEqualToArray:@[@"b", @"c"]],
+              ([fifoOrder isEqualToArray:@[@"b", @"c"]]),
               "B08 FIFO evicts oldest");
         NSMutableDictionary *legacyCache = [@{@"z": @"1", @"a": @"2",
                                               @"m": @"3"} mutableCopy];
