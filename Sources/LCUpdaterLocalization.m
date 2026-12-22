@@ -299,7 +299,6 @@ static NSDictionary<NSString *, NSString *> *LCUpdaterChineseStrings(void) {
             @"Downloaded and ready to install: %lu": @"已下载、待安装：%lu 个",
             @"Batch stopped: %lu app(s) were not attempted.": @"整批已停止：%lu 个应用未尝试。",
             @"Failed (skipped): %@": @"失败（已跳过）：%@",
-            @"Later": @"稍后",
             @"No downloadable update.": @"没有可下载的更新。",
             @"This app is already downloading.": @"这个应用正在下载中。",
             @"%@ was skipped: its downloaded IPA is no longer in Download Manager.": @"已跳过 %@：下载好的 IPA 已不在下载管理中。",
