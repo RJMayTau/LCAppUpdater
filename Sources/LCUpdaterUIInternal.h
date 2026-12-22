@@ -67,6 +67,7 @@ extern const CGFloat kIconTextGap;
 /// syncNativeTab; installers are idempotent.
 extern _Atomic BOOL LCUpdaterNativeTabSwizzleActive;
 extern _Atomic BOOL LCUpdaterSourcesOverlayActiveFlag;
+extern _Atomic BOOL LCUpdaterHideTweaksActiveFlag;
 void LCUpdaterInstallNativeTabSwizzle(void);
 void LCUpdaterInstallSelectionGuardForHostClass(Class _Nonnull hostClass);
 
@@ -89,6 +90,15 @@ void LCUpdaterInstallSelectionGuardForHostClass(Class _Nonnull hostClass);
     (UIViewController * _Nullable)controller
     forHost:(UITabBarController * _Nonnull)host;
 - (void)selectOurNativeTabAfterSetTabsForHost:(UITabBarController * _Nonnull)host;
+/// Sources Overlay + Hide Tweaks: filter the host Tweaks tab
+/// out of an incoming setter list synchronously, so a SwiftUI
+/// rebuild never renders it for a frame (poll reconcile is
+/// only the backstop). nil = pass through unchanged.
+- (NSArray * _Nullable)overlayFilteredNativeTabs:(NSArray * _Nullable)incoming
+                                         forHost:(UITabBarController * _Nonnull)tabs;
+- (NSArray<UIViewController *> * _Nullable)overlayFilteredNativeTabControllers:
+    (NSArray<UIViewController *> * _Nullable)incoming
+    forHost:(UITabBarController * _Nonnull)tabs;
 @end
 extern const CGFloat kActionPillWidth;
 extern const CGFloat kActionPillHeight;

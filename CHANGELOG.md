@@ -8,6 +8,16 @@ Chinese, kept in the language they were originally written in.
 
 ## Unreleased
 
+- **1.5.25-beta.35** — EN: Hide Tweaks no longer flickers:
+  the host Tweaks tab is now filtered out synchronously in
+  the tab-list setters, so a SwiftUI rebuild (tab switch /
+  foreground return) never renders it for a frame before the
+  poll reconcile hides it again; selection aimed at the
+  filtered-out Tweaks tab lands on Sources instead.
+- **1.5.25-beta.35**：Hide Tweaks 不再闪现：宿主 Tweaks
+  tab 改为在 tab 列表 setter 里同步过滤，SwiftUI 重建
+  （切 tab / 回前台）时不会先渲染一帧再被轮询隐藏；
+  选中被过滤的 Tweaks tab 时改落到 Sources。
 - **1.5.25-beta.34** — EN: Device fixes. Language and other
   choice entries (translation provider/model, tweak
   restore/asset pickers) open again: the choice-push guard

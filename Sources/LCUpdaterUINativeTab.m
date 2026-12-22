@@ -458,6 +458,8 @@ static void *LCUpdaterPluginTabsKVOContext =
 - (BOOL)replaceSourcesWanted;
 - (NSUInteger)sourcesIndexInNativeTabs:(NSArray * _Nullable)tabs;
 - (NSUInteger)tweaksIndexInNativeTabs:(NSArray * _Nullable)tabs;
+- (BOOL)isTweaksNativeTabTitle:(NSString * _Nullable)title;
+- (BOOL)isTweaksHostController:(UIViewController * _Nullable)controller;
 - (NSUInteger)sourcesIndexInControllers:(NSArray<UIViewController *> * _Nullable)controllers;
 - (NSUInteger)tweaksIndexInControllers:(NSArray<UIViewController *> * _Nullable)controllers;
 - (LCUpdaterReplacedHostTab * _Nullable)replacedHostTabOfKind:(LCUpdaterReplacedHostTabKind)kind;
@@ -852,6 +854,19 @@ static NSString * const kLCUpdaterWasSelectedAtKey =
         ![self externalModalUpForHost:host];
 }
 - (id)guardedSelectedTab:(id)tab forHost:(UITabBarController *)host {
+    if (LCUpdaterSourcesOverlayHideTweaksEnabled() && tab &&
+        [self isTweaksNativeTabTitle:
+            [self nativeTabTitleOfTab:tab]]) {
+        // Selection aimed at the filtered-out Tweaks tab
+        // (SwiftUI rebuild): land on Sources instead.
+        NSArray *hostTabs = [self nativeTabsOfHost:host];
+        NSUInteger sourcesIndex =
+            [self sourcesIndexInNativeTabs:hostTabs];
+        if (sourcesIndex < hostTabs.count) {
+            return hostTabs[sourcesIndex];
+        }
+        return tab;
+    }
     if (![self nativeForegroundGuardActiveForHost:host]) { return tab; }
     id ours = [self ourNativeUITabInTabs:[self nativeTabsOfHost:host]];
     if (ours && ours != tab) {
@@ -882,6 +897,15 @@ static NSString * const kLCUpdaterWasSelectedAtKey =
 - (UIViewController *)guardedSelectedViewController:
     (UIViewController *)controller
     forHost:(UITabBarController *)host {
+    if (LCUpdaterSourcesOverlayHideTweaksEnabled() && controller &&
+        [self isTweaksHostController:controller]) {
+        NSUInteger sourcesIndex =
+            [self sourcesIndexInControllers:host.viewControllers];
+        if (sourcesIndex < host.viewControllers.count) {
+            return host.viewControllers[sourcesIndex];
+        }
+        return controller;
+    }
     if (![self nativeForegroundGuardActiveForHost:host] ||
         !_nativeTabContainer ||
         ![host.viewControllers containsObject:_nativeTabContainer]) {
@@ -3118,6 +3142,21 @@ static NSString * const kLCUpdaterNativeTabIdentifier =
         atomic_store_explicit(&LCUpdaterNativeTabSwizzleActive,
                               enabled && !overlay,
                               memory_order_relaxed);
+        BOOL hideTweaks = enabled && overlay &&
+            LCUpdaterSourcesOverlayHideTweaksEnabled();
+        atomic_store_explicit(&LCUpdaterHideTweaksActiveFlag,
+                              hideTweaks, memory_order_relaxed);
+        if (hideTweaks) {
+            // Setter filtering needs the hooks even though
+            // overlay otherwise passes host setters through;
+            // subclass setTabs: overrides are hooked once the
+            // host is recorded (reconcile re-asserts this).
+            LCUpdaterInstallNativeTabSwizzle();
+            if (_hostTabBarController) {
+                LCUpdaterInstallSelectionGuardForHostClass(
+                    [_hostTabBarController class]);
+            }
+        }
         if (_entryModeSyncKnown && overlay &&
             !_wasSourcesOverlayMode) {
             // Switched into overlay while running: land the
@@ -4544,6 +4583,82 @@ static NSString * const kLCUpdaterNativeTabIdentifier =
     }
 }
 
+/// Synchronous Hide Tweaks filter for the tab-list setters.
+/// Identity gate: incoming list must contain both Sources
+/// and Tweaks titles (the LC host shape), never our own bar,
+/// at least 3 tabs so filtering cannot empty the bar. The
+/// removed tab is cached exactly like the poll reconcile, so
+/// switching back to plain overlay restores it in place.
+- (NSArray *)overlayFilteredNativeTabs:(NSArray *)incoming
+                               forHost:(UITabBarController *)tabs {
+    if (!LCUpdaterSourcesOverlayHideTweaksEnabled() ||
+        _nativeTabSuppressReaddDepth > 0 || !incoming ||
+        incoming.count < 3 || incoming.count > 5 ||
+        [tabs.restorationIdentifier
+            isEqualToString:@"LCUpdaterRoot"] ||
+        tabs == _modalTabController ||
+        (_nativeTabContainer &&
+         tabs == (UITabBarController *)
+             _nativeTabContainer.pluginTabs) ||
+        [self isOwnNativeTabCandidate:tabs] ||
+        [self sourcesIndexInNativeTabs:incoming] == NSNotFound) {
+        return nil;
+    }
+    NSUInteger tweaksIndex =
+        [self tweaksIndexInNativeTabs:incoming];
+    if (tweaksIndex == NSNotFound) {
+        return nil;
+    }
+    [self cacheReplacedHostTabOfKind:
+              LCUpdaterReplacedHostTabKindTweaks
+                               uiTab:incoming[tweaksIndex]
+                          controller:nil
+                               index:tweaksIndex];
+    NSMutableArray *kept = [incoming mutableCopy];
+    [kept removeObjectAtIndex:tweaksIndex];
+    return kept;
+}
+
+- (NSArray<UIViewController *> *)
+    overlayFilteredNativeTabControllers:
+        (NSArray<UIViewController *> *)incoming
+        forHost:(UITabBarController *)tabs {
+    if (!LCUpdaterSourcesOverlayHideTweaksEnabled() ||
+        _nativeTabSuppressReaddDepth > 0 || !incoming ||
+        incoming.count < 3 || incoming.count > 5 ||
+        [tabs.restorationIdentifier
+            isEqualToString:@"LCUpdaterRoot"] ||
+        tabs == _modalTabController ||
+        (_nativeTabContainer &&
+         tabs == (UITabBarController *)
+             _nativeTabContainer.pluginTabs) ||
+        [self sourcesIndexInControllers:incoming] == NSNotFound) {
+        return nil;
+    }
+    for (UIViewController *controller in incoming) {
+        if ([controller.restorationIdentifier
+                isEqualToString:@"LCUpdaterRoot"] ||
+            [controller isKindOfClass:
+                [LCUpdaterNativeTabViewController class]]) {
+            return nil; // our own bar rebuilding, not the host
+        }
+    }
+    NSUInteger tweaksIndex =
+        [self tweaksIndexInControllers:incoming];
+    if (tweaksIndex == NSNotFound) {
+        return nil;
+    }
+    [self cacheReplacedHostTabOfKind:
+              LCUpdaterReplacedHostTabKindTweaks
+                               uiTab:nil
+                          controller:incoming[tweaksIndex]
+                               index:tweaksIndex];
+    NSMutableArray<UIViewController *> *kept =
+        [incoming mutableCopy];
+    [kept removeObjectAtIndex:tweaksIndex];
+    return kept;
+}
+
 /// Overlay reconcile on the visibility tick. Fast (0.15s)
 /// while unattached so the first Sources tap attaches
 /// before the native list is readable; 1Hz once attached
@@ -4560,6 +4675,10 @@ static NSString * const kLCUpdaterNativeTabIdentifier =
         return;
     }
     BOOL hide = LCUpdaterSourcesOverlayHideTweaksEnabled();
+    if (hide) {
+        LCUpdaterInstallNativeTabSwizzle();
+        LCUpdaterInstallSelectionGuardForHostClass([host class]);
+    }
     NSArray *tabs = [self nativeTabsOfHost:host];
     if (tabs.count > 0) {
         NSUInteger tweaksIndex =
@@ -5543,7 +5662,24 @@ static NSString * const kLCUpdaterNativeTabIdentifier =
     }
     if (!_embeddedOpen && (!_dockButton || _dockButton.hidden) &&
         steady && now - _lastOverlayFullSync < 1.0) {
-        return;
+        // Hide Tweaks backstop: if a rebuild re-added Tweaks
+        // past the setter filter, reconcile at tick rate
+        // (0.15s), not after the 1Hz steady-state backoff.
+        BOOL tweaksVisible = NO;
+        if (_hostTabBarController &&
+            LCUpdaterSourcesOverlayHideTweaksEnabled()) {
+            NSArray *hostTabs =
+                [self nativeTabsOfHost:_hostTabBarController];
+            tweaksVisible = hostTabs.count > 0
+                ? [self tweaksIndexInNativeTabs:hostTabs] !=
+                      NSNotFound
+                : [self tweaksIndexInControllers:
+                      _hostTabBarController.viewControllers] !=
+                      NSNotFound;
+        }
+        if (!tweaksVisible) {
+            return;
+        }
     }
     _lastOverlayFullSync = now;
     [self syncNativeTab];

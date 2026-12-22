@@ -33,6 +33,12 @@ _Atomic BOOL LCUpdaterNativeTabSwizzleActive;
 // syncNativeTab keeps this in step; hot paths read the flag
 // instead of defaults.
 _Atomic BOOL LCUpdaterSourcesOverlayActiveFlag;
+// Sources Overlay + Hide Tweaks: while set, the tab-list
+// setters filter the host Tweaks tab out of incoming lists
+// synchronously. Without this the hide was poll-only and a
+// SwiftUI rebuild (tab switch / foreground) rendered Tweaks
+// until the next reconcile tick (1Hz in steady state).
+_Atomic BOOL LCUpdaterHideTweaksActiveFlag;
 
 static void LCUpdaterSwizzledSetViewControllers(id self, SEL _cmd,
                                                 NSArray *controllers) {
@@ -44,6 +50,16 @@ static void LCUpdaterSwizzledSetViewControllers(id self, SEL _cmd,
             augmented = [[LCUpdaterUI sharedUI]
                 augmentedNativeTabControllers:controllers
                                       forHost:(UITabBarController *)self];
+        } @catch (__unused NSException *exception) {
+            augmented = nil;
+        }
+    } else if (atomic_load_explicit(&LCUpdaterHideTweaksActiveFlag,
+                                     memory_order_relaxed) &&
+               [NSThread isMainThread]) {
+        @try {
+            augmented = [[LCUpdaterUI sharedUI]
+                overlayFilteredNativeTabControllers:controllers
+                                            forHost:(UITabBarController *)self];
         } @catch (__unused NSException *exception) {
             augmented = nil;
         }
@@ -65,6 +81,16 @@ static void LCUpdaterSwizzledSetViewControllersAnimated(id self, SEL _cmd,
         } @catch (__unused NSException *exception) {
             augmented = nil;
         }
+    } else if (atomic_load_explicit(&LCUpdaterHideTweaksActiveFlag,
+                                     memory_order_relaxed) &&
+               [NSThread isMainThread]) {
+        @try {
+            augmented = [[LCUpdaterUI sharedUI]
+                overlayFilteredNativeTabControllers:controllers
+                                            forHost:(UITabBarController *)self];
+        } @catch (__unused NSException *exception) {
+            augmented = nil;
+        }
     }
     LCUpdaterOrigSetViewControllersAnimated(self, _cmd,
                                            augmented ?: controllers, animated);
@@ -83,18 +109,26 @@ static IMP LCUpdaterResolveSelectionOrigImp(id object, SEL sel, IMP fallback);
 static void LCUpdaterCallSelectionOrig(id object, SEL sel, IMP imp,
                                        void (^call)(IMP));
 static NSArray *LCUpdaterAugmentedTabsForSetTabs(id self, NSArray *tabs) {
-    if (!atomic_load_explicit(&LCUpdaterNativeTabSwizzleActive,
-                              memory_order_relaxed) ||
-        ![NSThread isMainThread]) {
+    if (![NSThread isMainThread]) {
         return nil;
     }
     @try {
-        return [[LCUpdaterUI sharedUI]
-            augmentedNativeTabs:tabs
-                        forHost:(UITabBarController *)self];
+        if (atomic_load_explicit(&LCUpdaterNativeTabSwizzleActive,
+                                 memory_order_relaxed)) {
+            return [[LCUpdaterUI sharedUI]
+                augmentedNativeTabs:tabs
+                            forHost:(UITabBarController *)self];
+        }
+        if (atomic_load_explicit(&LCUpdaterHideTweaksActiveFlag,
+                                 memory_order_relaxed)) {
+            return [[LCUpdaterUI sharedUI]
+                overlayFilteredNativeTabs:tabs
+                                  forHost:(UITabBarController *)self];
+        }
     } @catch (__unused NSException *exception) {
         return nil;
     }
+    return nil;
 }
 static void LCUpdaterSelectAfterSetTabs(id self, NSArray *augmented) {
     // Same gate as augmentation: the swizzled setters can be
@@ -233,8 +267,12 @@ static void LCUpdaterCallSelectionOrig(id object, SEL sel, IMP imp,
     }
 }
 static BOOL LCUpdaterSelectionGuardActive(void) {
-    return atomic_load_explicit(&LCUpdaterNativeTabSwizzleActive,
-                                memory_order_relaxed) &&
+    // Hide Tweaks also guards selection: SwiftUI may select
+    // the (filtered-out) Tweaks tab right after a rebuild.
+    return (atomic_load_explicit(&LCUpdaterNativeTabSwizzleActive,
+                                 memory_order_relaxed) ||
+            atomic_load_explicit(&LCUpdaterHideTweaksActiveFlag,
+                                 memory_order_relaxed)) &&
         [NSThread isMainThread];
 }
 static void LCUpdaterSwizzledSetSelectedTab(id self, SEL _cmd, id tab) {
