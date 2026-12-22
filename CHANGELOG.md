@@ -6,6 +6,20 @@ Chinese, kept in the language they were originally written in.
 
 [English README](README.md) · [简体中文 README](README.zh-CN.md)
 
+## 1.5.25-beta.37
+
+- **1.5.25-beta.37** — EN: Fix the Sources tab badge flickering
+  off for about a second after returning to the foreground or
+  switching tabs. The host rebuilds the Sources tab item
+  without our badge and the steady-state sync had backed off
+  to 1 Hz before re-asserting it; the badge is now
+  re-asserted on the fast tick with an equal-value guard, and
+  our own badge is no longer captured as the host's original.
+- **1.5.25-beta.37**：修复回前台/切 tab 后 Sources 角标
+  消失约 1 秒再回来的闪烁。宿主重建 Sources tab 时不带
+  我们的角标，而稳态同步已退避到 1Hz 才重申；现改为快
+  tick 重申并加等值守卫，且不再把自有角标捕获为宿主原值。
+
 ## 1.5.25-beta.36
 
 - **1.5.25-beta.36** — EN: Fix a crash when description
