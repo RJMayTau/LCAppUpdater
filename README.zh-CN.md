@@ -86,8 +86,9 @@ GitHub 仓库软件源、管理插件（Tweaks），并把安装交给 LiveConta
   下载管理中低于已安装版本的归档可点「回退」安装，应用管理页在有上一
   版本归档时提供「回退到上一版本」。
 - **下载管理**（设置页）管理已归档的 IPA（每个应用保留 0/1/2/3 份，默认
-  2 份；总量上限 2 GB），可安装、分享、左滑删除。保留 0 份时仅在确认安装
-  成功后自动删除。
+  2 份；总量上限 2 GB），可安装、分享、左滑删除。保留 0 份即不保留：
+  归档自动清理（启动 / 回前台 / 打开下载管理时），受保护的进行中条目
+  （更新前备份、安装交接、待确认）除外。
 
 ### 插件（Tweaks）
 
@@ -96,7 +97,9 @@ GitHub 仓库软件源、管理插件（Tweaks），并把安装交给 LiveConta
   每个插件单独的更新源、检查更新、更新前备份与回退、重新签名。
 - 同名冲突与失效的更新源会红色标出；插件页菜单可备份全部插件 / 从备份恢复。
 - 长按插件（或其管理页的「当前更新源」行）可复制更新源地址——GitHub 源复制
-  `owner/repo`，直链 / .deb 源复制 URL。
+  `owner/repo`，直链 / .deb 源复制 URL。保存明文 HTTP 的直链 / .deb 源时
+  会警告传输中可能被篡改（仍要保存 / 取消），永不阻断，局域网 / 自建源
+  照常可用。
 
 ### 设置、翻译与更多
 
@@ -126,9 +129,11 @@ GitHub 仓库软件源、管理插件（Tweaks），并把安装交给 LiveConta
 - **插件自更新**：检查 `RainHuih/LCAppUpdater`（固定，不可改），下载后校验
   （arm64 Mach-O、大小、SHA-256），原子替换并重新签名，然后提示重启
   LiveContainer。
-- **翻译**：自备 API Key（设置 → 界面 → 翻译；DeepSeek / OpenAI / 通义千问 /
-  自定义 OpenAI 兼容服务商，填 Key 后自动拉取模型列表选择，Key 按服务商存
-  钥匙串）。更新日志与应用描述 / 副标题在语言与界面不同时自动翻译，可切回
+- **翻译**：默认关闭，由「启用翻译」开关控制（设置 → 界面 → 翻译）；
+  关闭时不自动翻译，各处也不出现翻译入口。自备 API Key（DeepSeek /
+  OpenAI / 通义千问 / 自定义 OpenAI 兼容服务商，填 Key 后自动拉取模型
+  列表选择，Key 按服务商存钥匙串；明文回退需你明确同意）。打开开关后，
+  更新日志与应用描述 / 副标题在语言与界面不同时自动翻译，可切回
   原文；译文本地缓存，重复打开不重复计费。长日志分块翻译，不截断。
 - **多语言**：支持简体中文和英语；设置 → 界面 → 语言可选跟随系统 /
   English / 中文，立即生效，其他系统语言回退到英语。
@@ -211,7 +216,8 @@ Release 成为软件源，`.dylib` / `.deb` Release 导入为插件，两者都�
 「设置 → GitHub 授权」。fine-grained token（私有仓库至少需要
 Contents: Read）可避免匿名 API 限流。Token 保存在钥匙串（旧版本存在
 LiveContainer `UserDefaults` 里的 Token 会在首次读取时自动迁移；钥匙串
-不可用时回退到 `UserDefaults`），不会进入配置备份。
+不可用时，只有你在设置页明确同意才明文回退到 `UserDefaults`，否则
+什么都不保存），不会进入配置备份。
 
 ## 软件源格式
 
@@ -259,7 +265,7 @@ LiveContainer `UserDefaults` 里的 Token 会在首次读取时自动迁移；�
 ## 测试版渠道
 
 「设置 → 更新检查 → **测试版**」开关（默认关）。打开后自更新会接收 GitHub
-prerelease 测试版（如 `1.5.25-beta.2`）；关闭只接收正式版。测试版用于验证
+prerelease 测试版（如 `1.5.25-beta.N`）；关闭只接收正式版。测试版用于验证
 新功能，稳定性可能不如正式版。
 
 ## 编译
@@ -290,4 +296,14 @@ sh Tests/run_tests.sh    # 运行单元测试
 备份数据并评估风险。
 
 
-> Note: the bundled XOR keystream for encrypted sources is obfuscation, not encryption. Default sources are trusted upstream JSON without content signatures. Self-update trust boundary: the plugin only installs a dylib whose SHA-256 matches the digest GitHub reports for the release asset (missing digest = no install); there is no separate publisher signature, so trust rests on TLS plus the integrity of the RainHuih/LCAppUpdater GitHub account and repository. Manual installs can verify the same way: each release ships `LCAppUpdater.dylib.sha256` next to the dylib — run `shasum -a 256 -c LCAppUpdater.dylib.sha256` before injecting. Built-in default sources are third-party JSON fetched over HTTPS from their configured hosts; their content is not signed or hash-pinned (pinning would break legitimate source updates), so treat source contents as untrusted input — the plugin validates structure, size and download integrity, but a compromised source can still list wrong metadata. This branch is a preview (beta) line; stable releases are tagged separately.
+> 说明：加密源内置的 XOR keystream 只是混淆，不是加密。默认软件源是上游
+> JSON，没有内容签名。自更新信任边界：插件只安装 SHA-256 与 GitHub 报告的
+> Release 资产摘要一致的 dylib（缺摘要则不安装）；没有独立的发布者签名，
+> 信任建立在 TLS 以及 RainHuih/LCAppUpdater GitHub 账号与仓库的完整性上。
+> 手动安装可用同样方式校验：每个 Release 都附带
+> `LCAppUpdater.dylib.sha256`，注入前运行
+> `shasum -a 256 -c LCAppUpdater.dylib.sha256`。内置默认源是经 HTTPS 从其
+> 配置主机拉取的第三方 JSON，内容未签名、未做哈希固定（固定会破坏软件源
+> 的正常更新），应视为不可信输入——插件校验结构、大小与下载完整性，但
+> 被攻陷的软件源仍可列出错误元数据。prerelease（beta）构建与正式版分开
+> 打标签。

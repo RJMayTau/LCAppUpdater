@@ -8,16 +8,16 @@ Chinese, kept in the language they were originally written in.
 
 ## Unreleased
 
-- **Next** — EN: Detail header pills no longer fight their own
-  layout: required hugging/compression conflicted with the
-  equal-width constraint and the 180pt cap, so a long
-  "Update <version>" title (or large Dynamic Type) broke
-  constraints instead of truncating. Hugging now yields to
-  equal width and compression to the cap.
-- **Next**：详情头部 pill 不再与自身布局打架：Required 的
-  hugging/compression 与等宽约束、180pt 上限冲突，长
-  「更新 <版本号>」标题（或大字号）会破约束而不是截断；
-  现 hugging 让位于等宽、compression 让位于上限。
+- EN: Documentation alignment only (version stays 1.5.25-beta.38):
+  README (EN/中文) now states translation is off by default behind
+  Enable Translation, retention 0 retains none, HTTP tweak sources
+  warn but never block, and token/translation-key plaintext fallback
+  needs explicit consent; the Chinese README trust note is translated;
+  issue-template version example and diagnostics path updated.
+- 文档对齐（版本号保持 1.5.25-beta.38）：README（EN/中文）补明翻译
+  默认关闭（启用翻译开关）、保留 0 份即不保留、HTTP 插件源警告不
+  阻断、Token/翻译 Key 明文回退需明确同意；中文 README 信任说明
+  已翻译；issue 模板版本示例与诊断路径更新。
 
 ## 1.5.25-beta.38
 
