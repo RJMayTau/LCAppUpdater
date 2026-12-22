@@ -884,7 +884,11 @@ static NSMutableDictionary<NSString *, NSString *> *LCInMemoryCacheLocked(
     static NSMutableDictionary<NSString *, NSString *> *cache;
     static NSMutableArray<NSString *> *order;
     if (!cache) {
-        cache = LCLoadCacheLocked(&order);
+        // Local temporary for the __autoreleasing out-parameter;
+        // ARC rejects &order because order is static.
+        NSMutableArray<NSString *> *loadedOrder = nil;
+        cache = LCLoadCacheLocked(&loadedOrder);
+        order = loadedOrder;
     }
     if (outOrder) {
         *outOrder = order;

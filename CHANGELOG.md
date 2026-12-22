@@ -8,6 +8,16 @@ Chinese, kept in the language they were originally written in.
 
 ## Unreleased
 
+- **1.5.25-beta.31** — EN: CI fix. The translation cache
+  loader now receives its order out-parameter through a local
+  temporary instead of the static mirror variable, clearing
+  the ARC write-back error; a repo-wide scan found no other
+  non-local out-parameter addresses.
+- **1.5.25-beta.31**：CI 修复。翻译缓存加载的 order
+  出参改经局部临时变量接收，不再传 static 镜像变量
+  地址，ARC write-back 错误消除；全仓扫描无其他
+  非局部出参地址。
+
 - **1.5.25-beta.30** — EN: CI fix. The archive-provenance
   test now compares the recorded actualSize as an NSNumber
   instead of NSInteger vs NSUInteger, clearing the restored
